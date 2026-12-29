@@ -139,7 +139,7 @@ const KINDS: Partial<Record<ImportUnsupportedKind, Book[]>> = {
   coupons: [book('Hoja1', 'Código cupón, Descuento, Vence, Usos', 'HOLA|10|2027-01-01|3')],
   promotions: [book('Hoja1', 'Promoción, Descuento, Fecha inicio, Fecha fin', 'Navidad|10|2026-12-01|2026-12-31'), book('Promociones', 'Promoción, Descuento, Desde, Hasta', 'Navidad|10|2026-12-01|2026-12-31')],
   crm_records: [
-    book('Hoja1', 'Oportunidad, Cliente, Correo, Etapa, Responsable', 'Dotación|Ana|ana@correo.test|Propuesta|Luis'),
+    book('Hoja1', 'Oportunidad, Cliente, Etapa, Responsable', 'Dotación|Ana|Propuesta|Luis'),
     book('Tareas', 'Asunto, Responsable, Estado', 'Llamar|Ana|Abierta'),
     book('Notas', 'Asunto, Nota', 'Ana|Prefiere la tarde'),
   ],
@@ -312,8 +312,25 @@ describe('anticipos de empleados: qué encabezados piden el permiso de nómina (
     ['Proveedor, NIT, Anticipo', false],
     ['Servicio, Precio, Anticipo', false],
     ['Nombre, Cédula, Teléfono', false],
+    // Closed list: whoever it is, unless it says customer, supplier, product or service.
+    ...['Domiciliario, Vale, Fecha', 'Barbero, Anticipo, Fecha', 'Técnico, Préstamo, Saldo', 'Auxiliar, Adelanto'].map((h): [string, boolean] => [h, true]),
+    ...['Operario, Anticipo', 'Fecha, Obrero, Anticipo', 'Quien, Préstamo', 'Fecha, Anticipos'].map((h): [string, boolean] => [h, true]),
+    ...['Empleado, Avance, Fecha', 'Nombre, Cédula, Libranza, Cuota', 'Empleado, Deducción', 'Cuenta por cobrar, Empleado'].map((h): [string, boolean] => [h, true]),
+    ...['Clientes, Anticipos', 'Proveedores, Anticipo', 'Productos, Préstamo', 'Obra, Avance, Fecha', 'Cuenta por cobrar, Cliente'].map((h): [string, boolean] => [h, false]),
   ])('%s: %s', (headers, asks) => {
     expect(mayHoldStaffAdvances(headers.split(', '))).toBe(asks);
+  });
+
+  it.each([
+    ['Avances de sueldo', 'Nombre, Valor', true],
+    ['CxC empleados', 'Nombre, Cédula, Saldo', true],
+    ['Cuentas por cobrar empleados', 'Nombre, Saldo', true],
+    ['Libranzas', 'Nombre, Cuota', true],
+    ['Avance de obra', 'Nombre, Valor', false],
+    ['Anticipos de clientes', 'Nombre, Valor', false],
+    ['Cuentas por cobrar', 'Cliente, Saldo', false],
+  ])('el nombre de la hoja también cuenta: %s · %s: %s', (sheet, headers, asks) => {
+    expect(mayHoldStaffAdvances([sheet, ...headers.split(', ')])).toBe(asks);
   });
 });
 
@@ -678,5 +695,132 @@ describe('una hoja sin tipo ni módulo se pregunta con una sola seña de product
     expect(plain).toMatchObject({ status: 'unsupported', unsupported_kind: 'other' });
     for (const sign of SIGNS) expectAsked(await today('Hoja1', `${headers}, ${sign}`));
     for (const sheet of LISTS) expectAsked(await today(sheet, headers));
+  });
+});
+
+describe('lo que parece de productos o de personas se pregunta, se parezca o no a un tipo del archivo (lista cerrada)', () => {
+  asToday();
+
+  // The same sheet was asked with «Precio» and kept with «Vr. Venta».
+  const SHORT = ['Vr. Venta', 'P. Venta', 'Vlr', 'Exist', 'Stk', 'Inventario', 'EAN', 'PLU', 'Código de barras', 'Talla, Color', 'Precio', 'PVP', 'Stock', 'Existencias', 'SKU'];
+  it.each([
+    ['Repuestos vehículos', 'Repuesto, Marca, Modelo'],
+    ['Promociones', 'Prenda, Descuento'],
+    ['Hoja1', 'Prenda, Promoción, Descuento'],
+    ['Hoja1', 'Mercancía, Cupón, Descuento'],
+    ['Activos fijos', 'Equipo, Marca'],
+  ])('4a · %s · %s, con cada seña', async (sheet, headers) => {
+    // The value of an asset, a coupon or a promotion is its own.
+    const own = sheet.startsWith('Repuestos') ? [] : ['Vlr'];
+    for (const sign of SHORT.filter((s) => !own.includes(s))) expectAsked(await today(sheet, `${headers}, ${sign}`));
+    for (const sign of own) expect(await today(sheet, `${headers}, ${sign}`)).toMatchObject({ status: 'unsupported' });
+  });
+
+  it.each([
+    ...['Productos, Cantidad', 'Productos, Costo, Cantidad', 'Productos, Marca, Cantidad', 'Artículos, Bodega, Cantidad', 'Referencias, Color, Cantidad'],
+    ...['Clientes, Dirección, Barrio', 'Proveedores, Dirección', 'Nombres y apellidos, Dirección, Ciudad', 'Producto, Cantidad'],
+  ])('4b · %s, en cualquier hoja', async (headers) => {
+    for (const sheet of ['Hoja1', 'Conteo', 'Lista', 'Bodega principal', 'Sede norte']) expectAsked(await today(sheet, headers));
+  });
+
+  it.each(['Mercancía, Costo unitario, Cantidad', 'Material, Unidad de medida, Costo', 'Repuesto, Marca, Costo unitario', 'Repuesto, Marca, Und, Costo', 'Material, Valor'])(
+    'el costo de cada uno o de tantos: %s',
+    async (headers) => expectAsked(await today('Hoja1', headers)),
+  );
+
+  it('el contacto de alguien se pregunta; el del dueño de un vehículo con su placa, no', async () => {
+    expectAsked(await today('Notas clientes', 'Titular, Celular, Correo, Nota'));
+    expect(await today('Vehículos', 'Propietario, Celular, Placa')).toMatchObject({ status: 'unsupported', unsupported_kind: 'vehicles' });
+    expect(await today('Vehículos', 'Placa, Marca, Modelo, Color, Cliente, Teléfono')).toMatchObject({ status: 'unsupported', unsupported_kind: 'vehicles' });
+  });
+
+  it.each([
+    ['Lista de asistencia', 'Nombres y apellidos, Firma'],
+    ['Hoja1', 'Prenda, Costo'],
+    ['Hoja1', 'Mercancía, Disponible'],
+    ['Hoja1', 'Parámetro, Valor'],
+  ])('sin ninguna seña se guarda sola: %s · %s', async (sheet, headers) => {
+    expect(await today(sheet, headers)).toMatchObject({ status: 'unsupported', unsupported_kind: 'other' });
+  });
+
+  /** Every kind that only resembles something, and a sheet nobody knows. What already happened has its own tests. */
+  const PLAIN: [ImportUnsupportedKind, string, string][] = [
+    ['fixed_assets', 'Activos fijos', 'Activo, Estado, Responsable'],
+    ['bank_accounts', 'Cuentas bancarias', 'Banco, Tipo, Número de cuenta'],
+    ['cost_centers', 'Centros de costo', 'Código, Centro, Responsable, Estado'],
+    ['locations', 'Bodegas', 'Bodega, Dirección, Responsable'],
+    ['coupons', 'Hoja1', 'Código cupón, Descuento, Vence, Usos'],
+    ['promotions', 'Promociones', 'Promoción, Descuento, Desde, Hasta'],
+    ['crm_records', 'Tareas', 'Asunto, Responsable, Estado'],
+    ['vehicles', 'Hoja1', 'Placa, Marca, Modelo'],
+    ['shipping_rates', 'Hoja1', 'Ciudad, Tarifa de envío'],
+    ['quotes', 'Cotizaciones', 'Número, Fecha, Total'],
+    ['other', 'Encuesta', 'Pregunta, Respuesta, Puntaje'],
+  ];
+  /** Each sign, in singular and plural. */
+  const SIGNS: Record<string, string[]> = {
+    producto: ['Producto', 'Productos', 'Artículo', 'Artículos', 'Referencia', 'Referencias', 'SKU', 'EAN', 'PLU', 'Código de barras', 'Códigos de barras'],
+    precio: ['Precio', 'Precios', 'PVP', 'Vr. Venta', 'P. Venta', 'Precio de venta', 'Precios de venta'],
+    existencias: ['Existencia', 'Existencias', 'Exist', 'Stock', 'Stk', 'Inventario', 'Inventarios'],
+    variante: ['Talla, Color', 'Tallas, Colores'],
+    costo: ['Costo unitario', 'Costos unitarios', 'Costo, Cantidad', 'Costos, Cantidades'],
+    valor: ['Valor', 'Valores', 'Vlr'],
+    persona: ['Cliente', 'Clientes', 'Proveedor', 'Proveedores', 'Tercero', 'Terceros'],
+    contacto: ['Teléfono', 'Teléfonos', 'Celular', 'Celulares', 'Correo', 'Correos', 'WhatsApp'],
+    documento: ['Cédula', 'Cédulas', 'NIT'],
+  };
+  /** By name: what is of the kind itself is not a sign (§5.6). */
+  const OWN: Partial<Record<ImportUnsupportedKind, string[]>> = {
+    fixed_assets: ['valor'],
+    coupons: ['valor'],
+    promotions: ['valor'],
+    shipping_rates: ['valor'],
+    quotes: ['valor', 'persona', 'contacto'],
+    crm_records: ['valor', 'persona'],
+    vehicles: ['persona', 'contacto'],
+  };
+  it.each(PLAIN)('%s · %s · %s: se guarda sola, y con cada seña que no es suya se pregunta', async (kind, sheet, headers) => {
+    expect(await today(sheet, headers)).toMatchObject({ status: 'unsupported', unsupported_kind: kind });
+    const kept: string[] = [];
+    for (const [sign, columns] of Object.entries(SIGNS)) {
+      if (OWN[kind]?.includes(sign)) continue;
+      for (const column of columns) {
+        const table = await today(sheet, `${headers}, ${column}`);
+        if (table.status === 'unsupported') kept.push(column);
+      }
+    }
+    expect(kept).toEqual([]);
+  });
+
+  it.each([
+    ['fixed_assets', 'Activos fijos', 'Activo, Estado, Responsable, Valor'],
+    ['coupons', 'Hoja1', 'Código cupón, Descuento, Vence, Usos, Valor'],
+    ['promotions', 'Promociones', 'Promoción, Descuento, Desde, Hasta, Valor'],
+    ['shipping_rates', 'Domicilios', 'Barrio, Zona, Valor'],
+    ['shipping_rates', 'Hoja1', 'Ciudad, Tarifa de envío, Valor'],
+    ['quotes', 'Cotizaciones', 'Número, Fecha, Clientes, Teléfonos, Valor'],
+    ['crm_records', 'Hoja1', 'Oportunidad, Clientes, Etapa, Valor'],
+    ['vehicles', 'Vehículos', 'Placa, Marca, Modelo, Propietario, Teléfono, Correo'],
+  ])('%s · %s · %s: lo suyo no la lleva a preguntar', async (kind, sheet, headers) => {
+    expect(await today(sheet, headers)).toMatchObject({ status: 'unsupported', unsupported_kind: kind });
+  });
+});
+
+describe('un módulo que aún no se importa conserva su tabla (lista cerrada)', () => {
+  asToday();
+  it.each([
+    ['expenses', 'Gastos', 'Fecha, Gasto, Empleado, Anticipo, Valor'],
+    ['serial_numbers', 'Vehículos', 'Serial, Referencia, Marca, Modelo, Placa'],
+    ['bank_statement', 'Movimientos banco', 'Fecha, Descripción, Débito, Crédito, Saldo, Placa, Modelo'],
+  ])('%s · %s · %s', async (kind, sheet, headers) => {
+    expect(await today(sheet, headers)).toMatchObject({ deferred_kind: kind });
+  });
+
+  it('conservar el nombre no quita el permiso de nómina', async () => {
+    expect(await today('Gastos', 'Fecha, Gasto, Empleado, Anticipo, Valor')).toMatchObject({ is_payroll: true });
+  });
+
+  it('una hoja llamada como un tipo del archivo, sin lo que ese módulo necesita, va al archivo', async () => {
+    expect(await today('Centros de costo', 'Código, Centro, Responsable, Estado')).toMatchObject({ status: 'unsupported', unsupported_kind: 'cost_centers' });
   });
 });

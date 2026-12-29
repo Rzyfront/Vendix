@@ -33,6 +33,7 @@ import {
   isSupplierDataHeader,
   mayBeList,
   mentionsSupplier,
+  namesRecord,
   SETTLED_PAYROLL,
   offModuleSignature,
   tableNameOf,
@@ -380,6 +381,17 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
 /** Fields that do not name a record. */
 const FIGURE_TYPES: ReadonlySet<string> = new Set(['date', 'money', 'number', 'integer', 'percent']);
 
+/** Headers of any list: alone they do not tell which module it is of. */
+const ANY_LIST_HEADERS: ReadonlySet<string> = new Set(['codigo', 'cod', 'nombre', 'descripcion', 'item']);
+
+/** What the module needs is in the table under a header that says more than «Código» or «Nombre». */
+function hasOwnRequired(key: ImportTargetKey, scored: readonly RuleCandidate[], options: RuleLevelOptions, columns: readonly NormalizedColumn[]): boolean {
+  const required = new Set(options.catalog.find((s) => s.key === key)!.required_groups.flat());
+  return [...(scored.find((c) => c.key === key)?.columns ?? [])].some(
+    ([index, field]) => required.has(field) && !ANY_LIST_HEADERS.has(headerKey(columns.find((c) => c.index === index)!.header)),
+  );
+}
+
 /**
  * Nobody knows what the table is: no module finds in it what names one of its
  * records («Producto», «NIT»; a date or an amount is of anything), nor a header
@@ -391,14 +403,17 @@ function isUnknownTable(input: CascadeTableInput, scored: readonly RuleCandidate
   if (!table || table.header_source === 'positional' || table.rows.length === 0 || options.contextHint) return false;
   // A document or free text was written by the reader, not by the person.
   if (input.format !== 'sheet' && input.format !== 'zip') return false;
-  const names = (c: RuleCandidate): boolean => {
+  const names = (spec: CascadeTargetSpec): string[] => {
+    const synonyms = synonymsOf(spec);
+    return spec.required_groups.flat().flatMap((key) => (FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? '') ? [] : synonyms[key] ?? []));
+  };
+  const explains = (c: RuleCandidate): boolean => {
     const spec = options.catalog.find((s) => s.key === c.key)!;
     const required = new Set(spec.required_groups.flat());
-    return [...c.columns.values()].some(
-      (key) => required.has(key) && !FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? ''),
-    );
+    return c.required_ok || [...c.columns.values()].some((key) => required.has(key) && !FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? ''));
   };
-  if (scored.some((c) => c.required_ok || names(c)) || mayBeList(table.columns.map((c) => c.header), tableName(input))) return false;
+  const headers = table.columns.map((c) => c.header);
+  if (scored.some(explains) || namesRecord(headers, options.catalog.flatMap(names)) || mayBeList(headers, tableName(input))) return false;
   const needed = new Set(
     options.catalog.flatMap((spec) => {
       const synonyms = synonymsOf(spec);
@@ -609,9 +624,18 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // explains it; without one, a product or a person in it is asked about.
   const explaining = candidates.filter(isStrongCandidate);
   const valued = explaining.some((c) => findsPriceOrStock(c, options));
+  // A module that is off keeps the name of its table and the way to load it
+  // today. On a sheet called as the kind it needs all its required fields, and
+  // «Código, Nombre» are of anything: a cost center is not a dish.
+  const isOff = (r: Resemblance): boolean => {
+    const key = off();
+    if (key && (!r.named || hasOwnRequired(key, scored, options, table.columns))) return true;
+    if (headerSig?.outcome !== 'deferrable' || !options.deferredKinds[headerSig.kind]) return false;
+    return !r.named || scored.find((c) => c.key === headerSig.kind)?.required_ok !== false;
+  };
   const verdict = (r: Resemblance): 'stays' | 'asks' | 'archive' => {
     if (explaining.length > 0) return valued ? r.valued : r.enabled;
-    return r.off !== 'archive' && off() ? r.off : r.nobody;
+    return isOff(r) ? 'stays' : r.nobody;
   };
   let stays = false;
   if (history?.level === 'strong' && history.resembles) {
@@ -634,6 +658,8 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   if (headerSig?.outcome === 'unsupported') {
     // Loose words of an invoice on a sheet called «Productos» do not decide either.
     if (isPastStock(headerSig.kind) && isListSheet(tableName(input))) return undecided;
+    // The same signs as for the rest of the archive: «Bodega, Dirección, Producto» may be a list.
+    if (!isPastStock(headerSig.kind) && headerSig.kind !== SETTLED_PAYROLL.kind && mayBeList(headers, tableName(input), { kind: headerSig.kind })) return undecided;
     const said = isPastStock(headerSig.kind) ? invoiceColumn(headers) : undefined;
     return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers', ...(said ? { history_column: said } : {}) };
   }

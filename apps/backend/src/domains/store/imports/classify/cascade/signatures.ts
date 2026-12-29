@@ -45,36 +45,44 @@ export function formatSignature(
 /** «N° factura», «Nro. factura», «Núm. factura» and «Número factura» are the same header. */
 const wordsOf = (value: string): string => headerKey(value).replace(/\b(n|nro|num|numero)\b/g, 'no');
 
+/** The same word in singular and in plural: «clientes» and «cliente», «proveedores» and «proveedor». */
+const stemsOf = (value: string): string =>
+  wordsOf(value).split(' ').map((word) => (word.length > 3 ? word.replace(/(es|s|e)$/, '') : word)).join(' ');
+
 /** Header keys of a table with whole-word lookups (same idea as the mapper). */
 class HeaderSet {
   private readonly padded: string[];
 
-  constructor(headers: readonly string[]) {
-    this.padded = headers.map((h) => wordsOf(h)).filter(Boolean).map((k) => ` ${k} `);
+  /** `read`: how a header and a phrase are written to compare them; with {@link stemsOf}, in singular or plural. */
+  constructor(
+    headers: readonly string[],
+    private readonly read: (value: string) => string = wordsOf,
+  ) {
+    this.padded = headers.map((h) => read(h)).filter(Boolean).map((k) => ` ${k} `);
   }
 
   /** Some header contains one of the phrases as whole words. */
   has(...phrases: string[]): boolean {
     return phrases.some((phrase) => {
-      const key = wordsOf(phrase);
+      const key = this.read(phrase);
       return !!key && this.padded.some((h) => h.includes(` ${key} `));
     });
   }
 
   /** Some header IS one of the phrases («Fecha», not «Fecha de vencimiento»). */
   is(...phrases: string[]): boolean {
-    return phrases.some((phrase) => this.padded.includes(` ${wordsOf(phrase)} `));
+    return phrases.some((phrase) => this.padded.includes(` ${this.read(phrase)} `));
   }
 
   /** Some header has one word of each list, in any order and distance. */
   both(first: readonly string[], second: readonly string[]): boolean {
-    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${w} `));
+    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${this.read(w)} `));
     return this.padded.some((h) => word(h, first) && word(h, second));
   }
 
   /** Some header has a word of the first list and none of the second. */
   only(first: readonly string[], second: readonly string[]): boolean {
-    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${w} `));
+    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${this.read(w)} `));
     return this.padded.some((h) => word(h, first) && !word(h, second));
   }
 
@@ -303,11 +311,6 @@ const identifiesProduct = (h: HeaderSet): boolean =>
 /** A document with whose it is: a customer, a supplier, an employee. */
 const identifiesPerson = (h: HeaderSet): boolean =>
   h.has(...ID_DOCUMENT) && h.has(...CONTACT, 'cliente', 'nombre', 'nombres', 'apellido', 'apellidos', 'razon social');
-/** A product by its name or code next to a cost, a quantity or a value: not enough to load it, enough to ask. */
-const mayBeProduct = (h: HeaderSet): boolean =>
-  identifiesProduct(h) ||
-  (h.is(...PRODUCT_ONLY) && h.is(...COST, ...QUANTITY, ...RECORD_AMOUNT, 'valor venta')) ||
-  (h.is('codigo') && h.is('nombre', 'descripcion') && h.is(...COST, ...QUANTITY));
 /** The person of a plan or a booking, never the supplier of a product. */
 const hasClient = (h: HeaderSet): boolean =>
   h.has('cliente', 'clientes', 'comprador', 'titular', 'apellido', 'apellidos', ...CONTACT) || h.only(ID_DOCUMENT, SUPPLIER);
@@ -471,20 +474,32 @@ const ARCHIVE_SIGNATURES: readonly {
   },
 ];
 
+/** Also given to an employee, but the words have other uses: they need a person next to them. */
+const STAFF_LOAN = ['avance', 'libranza', 'deduccion'];
+/** What is owed, by anybody: it takes a word of {@link STAFF} to be of an employee. */
+const STAFF_DEBT = ['cuenta por cobrar', 'cxc', 'deuda'];
+
 /**
- * The headers may be of advances or loans to employees: data of employees, as
- * a payroll (§18.2). It is not what classifies the table: it is for the
- * permission of the download, so in doubt it says yes. A person with their
- * name or document counts, unless the table says they are a customer or a
- * supplier, or that what is paid in advance is a product or a service.
+ * The headers (or the name of the sheet) may be of advances or loans to
+ * employees: data of employees, as a payroll (§18.2). It is not what
+ * classifies the table: it is for the permission of the download, so in doubt
+ * it says yes. An advance, a loan or a voucher always asks for it, unless the
+ * table says it is of a customer, a supplier, a product or a service.
  */
 export function mayHoldStaffAdvances(headers: readonly string[]): boolean {
-  const h = new HeaderSet(headers);
-  if (!h.has(...STAFF_ADVANCE)) return false;
-  if (h.has(...STAFF, ...STAFF_JOBS, ...STAFF_DATA)) return true;
-  const somebody = h.has(...ID_DOCUMENT, 'persona', 'personas', 'nombre', 'nombres', 'apellido', 'apellidos');
-  if (!somebody || h.has('cliente', 'clientes', ...SUPPLIER)) return false;
-  return identifiesPerson(h) || !(identifiesProduct(h) || h.has(...PRODUCT_ONLY, 'servicio', 'servicios'));
+  const h = new HeaderSet(headers, stemsOf);
+  const staff = h.has(...STAFF, ...STAFF_JOBS, ...STAFF_DATA);
+  const party = h.has('cliente', ...SUPPLIER);
+  const someone = !party && identifiesPerson(h);
+  const goods = identifiesProduct(h) || h.has(...PRODUCT_ONLY, 'servicio');
+  if (h.has(...STAFF_ADVANCE)) return staff || someone || !(party || goods);
+  if (h.has(...STAFF_LOAN)) {
+    // How far a work got is not money, unless it says who got it.
+    const named = !party && !goods && !h.has('obra', 'proyecto') && h.has('persona', 'nombre', 'apellido', ...ID_DOCUMENT);
+    if (staff || someone || named) return true;
+  }
+  const ofStaff = (texts: readonly string[], set = new HeaderSet(texts, stemsOf)) => set.has(...STAFF_DEBT) && set.has(...STAFF, 'personal');
+  return headers.some((header) => ofStaff([header])) || (!party && ofStaff(headers));
 }
 
 /** Cells of a plan or a booking that already ended. */
@@ -521,7 +536,7 @@ interface PlanOrBooking {
 }
 
 /** Layaway plans or bookings (§18.3), by their headers and the name of the sheet. */
-function planOrBooking({ h, lines, product, cost }: TableFacts, sheet: string): PlanOrBooking | null {
+function planOrBooking({ h, headers, lines, product, cost }: TableFacts, sheet: string): PlanOrBooking | null {
   // A plan or a booking never has the number of an invoice.
   if (LIST_SHEET_NAME.test(sheet) || h.has(...INVOICE)) return null;
   const client = hasClient(h);
@@ -529,6 +544,8 @@ function planOrBooking({ h, lines, product, cost }: TableFacts, sheet: string): 
   const ofProducts = priced || product || lines || cost || identifiesProduct(h);
   // How many of a product are set aside is a column of the list of products.
   if (ofProducts && !client) return null;
+  const planSheet = /\b(planes? separe|separes?|layaways?)\b/.test(sheet);
+  const bookingSheet = /\b(citas|reservas|agenda|agendamientos?)\b/.test(sheet);
   /**
    * A module that explains the table keeps it, unless it has what only a plan
    * or a booking has (`own`): then it is asked. With a price, or as a loose
@@ -537,15 +554,16 @@ function planOrBooking({ h, lines, product, cost }: TableFacts, sheet: string): 
   const reading = (what: PlanOrBooking['what'], own: boolean): PlanOrBooking | null => {
     if (priced && !own) return null;
     const explained = own ? 'asks' : 'stays';
-    return { what, resembles: { valued: explained, enabled: explained, off: 'archive', nobody: priced || (!own && identifiesPerson(h)) ? 'asks' : 'archive' } };
+    const listed = mayBeList(headers, planSheet || bookingSheet ? undefined : sheet, { kind: what === 'layaway' ? 'layaway_history' : 'bookings_history' });
+    const nobody = priced || (!own && identifiesPerson(h)) || listed ? 'asks' : 'archive';
+    return { what, resembles: { valued: explained, enabled: explained, nobody, named: planSheet || bookingSheet } };
   };
-  const planSheet = /\b(planes? separe|separes?|layaways?)\b/.test(sheet);
   if ((h.has(...PLAN) || planSheet) && h.has('cliente', 'nombre', 'documento', 'cedula')) {
     const somebody = client || !h.has(...PRODUCT_REF);
     return reading('layaway', somebody && (h.has(...PLAN_FIGURES) || h.is(...PLAN_TOTAL) || (planSheet && h.is(...RECORD_AMOUNT))));
   }
   if (h.has('sku') || lines || !h.is(...BOOKING_DATE) || !h.has(...BOOKING_OWN, 'cliente')) return null;
-  if (!h.has(...BOOKING) && !/\b(citas|reservas|agenda|agendamientos?)\b/.test(sheet)) return null;
+  if (!h.has(...BOOKING) && !bookingSheet) return null;
   return reading('booking', h.has(...BOOKING_OWN));
 }
 
@@ -659,9 +677,8 @@ function archiveEvidence(
         enabled,
         // An asset has a value too: it does not make it a product.
         valued: found.about || found.kind === 'fixed_assets' ? enabled : 'stays',
-        off: quoted ? 'asks' : product || (somebody && !found.about) ? 'stays' : somebody ? 'asks' : 'archive',
-        // The person of an advance is who works in the store: nothing to ask.
-        nobody: quoted || mayBeProduct(h) || (identifiesPerson(h) && found.kind !== 'employee_advances') ? 'asks' : 'archive',
+        nobody: quoted || mayBeList(t.headers, sheetName, found) ? 'asks' : 'archive',
+        named: !!sheet && !!found.sheet?.test(sheet),
       },
     };
   }
@@ -673,30 +690,94 @@ function archiveEvidence(
 /** The code of a product, whatever the product is called. */
 const PRODUCT_CODE = ['sku', 'plu', 'ean', 'ean13', 'ean 13', 'upc', 'gtin', 'isbn', 'barras', 'barcode'];
 /** What there is of a product today. «Cantidad», «Saldo» or «Conteo» alone may be of anything. */
-const ON_HAND = ['existencia', 'existencias', 'exist', 'stock', 'stk', 'inventario'];
+const ON_HAND = ['existencia', 'exist', 'stock', 'stk', 'inventario'];
+/** An amount, also shortened, that is of the product only next to other data. */
+const LIST_VALUE = ['valor', 'vlr', 'vr'];
+/** What makes of an amount the price of a product. */
+const PRICE_KINDS = ['venta', 'de venta', 'vta', 'publico', 'unitario', 'unit'];
 /** A price, also shortened («Vr. Venta», «P. Venta»). */
 const LIST_PRICE = [
-  ...[...PRICE, 'pvp', 'vlr', 'vr', 'detal', 'mayorista', 'por mayor'],
-  ...['valor', 'v', 'p', 'pr', 'prec'].flatMap((word) => ['venta', 'de venta', 'vta', 'publico', 'unitario', 'unit'].map((kind) => `${word} ${kind}`)),
+  ...[...PRICE, 'pvp', 'detal', 'mayorista', 'por mayor'],
+  ...[...LIST_VALUE, 'v', 'p', 'pr', 'prec'].flatMap((word) => PRICE_KINDS.map((kind) => `${word} ${kind}`)),
 ];
+/** What one of them costs; a cost alone may be of anything. */
+const UNIT_COST = ['costo unitario', 'costo unit', 'cto unitario', 'cto unit', 'costo por unidad', 'costo und', 'unit cost'];
+/** How a product is counted. */
+const MEASURE = ['unidad', 'unidad de medida', 'und', 'uds', 'um', 'disponible'];
 /** A way to reach somebody, also shortened. */
-const LIST_CONTACT = [...CONTACT, 'telefonos', 'celulares', 'correos', 'emails', 'tel', 'cel', 'movil', 'whatsapp', 'e mail', 'mail'];
-/** A sheet that says it lists products, stock or people, in any part of its name («Lista de precios», «Base clientes»). */
-const LISTED_NAME =
-  /^(producto|articulo|cliente|proveedor|tercero)\b|\b(productos|articulos|clientes|proveedores|terceros|catalogo|inventarios?|existencias|stock|precios|products|customers|suppliers|inventory)\b/;
+const LIST_CONTACT = [...CONTACT, 'tel', 'cel', 'movil', 'whatsapp', 'e mail', 'mail'];
+/** What a list of products, stock or people is called, in a header or in any part of the name of its sheet («Lista de precios», «Base clientes»). */
+const LISTED_GOODS = [...PRODUCT_ONLY, 'catalogo'];
+const LISTED_PARTIES = ['cliente', 'proveedor', 'tercero', 'customer', 'supplier'];
+const LISTED_NAMES = [...LISTED_GOODS, ...LISTED_PARTIES, ...ON_HAND, ...PRICE, 'inventory'];
+
+const isValue = (column: HeaderSet): boolean => column.has(...LIST_VALUE) && !column.has(...LIST_PRICE);
+const isParty = (column: HeaderSet): boolean => column.has(...LISTED_PARTIES);
+/** Who a record is about: name, document and how to reach them. */
+const isPersonal = (column: HeaderSet): boolean => isParty(column) || column.has(...LIST_CONTACT, ...ID_DOCUMENT, 'nombre', 'apellido');
+
+/** What «Valor» is of when it is a setting or a loose figure, not the price of something. */
+const LOOSE_VALUE_OF = ['parametro', 'concepto', 'campo', 'clave', 'dato', 'opcion', 'variable', 'configuracion', 'indicador', 'fecha'];
 
 /**
- * Signs of a list of products or of people under names no module knows
- * («Mercancía, PVP», «Prenda, Existencias», «Titular, E-mail»), or on a sheet
- * that says it is one: any of them is enough to ask.
+ * What is of the kind itself says nothing of a product or a person (§5.6), by
+ * name: the value of an asset, a coupon or a promotion; the fee of a delivery;
+ * the customer, the contact and the amount of a quote; the customer and the
+ * amount of an opportunity, a task or a note; the owner of a vehicle with its
+ * plate; and whom an advance was given to. Anything else is asked about.
  */
-export function mayBeList(headers: readonly string[], sheetName?: string): boolean {
-  const h = new HeaderSet(headers);
-  if (LISTED_NAME.test(headerKey(sheetName ?? ''))) return true;
-  if (h.has(...LIST_PRICE, ...LIST_CONTACT, ...ON_HAND, ...PRODUCT_CODE)) return true;
-  if (h.has('talla', 'tallas') && h.has('color', 'colores')) return true;
-  // «Parámetro, Valor» is any pair; next to more columns, or to a stock, it is a price.
-  return (headers.length > 2 && h.is('valor', 'venta', 'publico')) || (h.has('valor', 'publico') && h.has(...STOCK_QUANTITY, 'disponible'));
+const OWN_COLUMNS: Partial<Record<ImportUnsupportedKind, (column: HeaderSet, table: HeaderSet) => boolean>> = {
+  fixed_assets: isValue,
+  coupons: isValue,
+  promotions: isValue,
+  shipping_rates: (column) => isValue(column) || (column.has(...SHIPPING_FEE) && column.has('envio', 'domicilio', 'flete')),
+  quotes: (column) => isValue(column) || isParty(column) || column.has(...LIST_CONTACT),
+  crm_records: (column) => isValue(column) || isParty(column),
+  vehicles: (column, table) => table.has('placa') && (isParty(column) || column.has(...LIST_CONTACT)),
+  employee_advances: (column) => isValue(column) || isPersonal(column),
+  // What was set aside, for whom and for how much; who comes to the appointment.
+  layaway_history: (column) => isValue(column) || isPersonal(column) || column.has(...LISTED_GOODS),
+  bookings_history: (column) => isValue(column) || isPersonal(column),
+};
+
+/**
+ * The one reading of whether a table may be a list of products or of people:
+ * any sign is enough to ask (§3.3), in singular or plural, in its headers or
+ * in the name of its sheet. For a table nobody recognizes («Mercancía, PVP»,
+ * «Titular, E-mail») and, with `kind`, for one of the archive, whose own
+ * columns ({@link OWN_COLUMNS}) and own name are no sign.
+ */
+export function mayBeList(headers: readonly string[], sheetName?: string, kind?: { kind: ImportUnsupportedKind; sheet?: RegExp }): boolean {
+  const own = kind && OWN_COLUMNS[kind.kind];
+  const table = new HeaderSet(headers, stemsOf);
+  const others = own ? headers.filter((header) => !own(new HeaderSet([header], stemsOf), table)) : headers;
+  const h = new HeaderSet(others, stemsOf);
+  const name = headerKey(sheetName ?? '');
+  const sheet = new HeaderSet([kind?.sheet ? name.replace(kind.sheet, ' ') : name], stemsOf);
+  if (sheet.has(...LISTED_NAMES)) return true;
+  if (h.has(...LISTED_GOODS, ...LISTED_PARTIES, ...LIST_PRICE, ...LIST_CONTACT, ...ON_HAND, ...PRODUCT_CODE)) return true;
+  if (h.has('talla') && h.has('color')) return true;
+  if (h.has('cedula', 'nit', 'identificacion') || (h.has('documento') && identifiesPerson(table))) return true;
+  // «Nombres y apellidos» alone is who came to a meeting.
+  if (h.has('apellido') && h.has('direccion', 'ciudad', 'municipio', 'barrio', 'documento')) return true;
+  // The cost of one, or of so many: a list of what there is. A cost center is not a cost.
+  if (h.has(...UNIT_COST) || (h.only(COST, ['centro']) && h.has(...QUANTITY, ...MEASURE))) return true;
+  if (h.is('codigo') && h.is('nombre', 'descripcion') && h.has(...QUANTITY)) return true;
+  // «Parámetro, Valor» is a setting; next to anything else, «Valor» is a price.
+  return (
+    h.has('vlr', 'vr') ||
+    (h.is('valor', 'venta', 'publico') && !(headers.length === 2 && table.is(...LOOSE_VALUE_OF))) ||
+    (h.has('valor', 'publico') && h.has(...STOCK_QUANTITY, 'disponible'))
+  );
+}
+
+/**
+ * Some header is, in singular or plural, one of the names a module needs
+ * («Productos», «Razones sociales»). The full name of a person is not:
+ * {@link mayBeList} looks at what it comes with.
+ */
+export function namesRecord(headers: readonly string[], names: readonly string[]): boolean {
+  return new HeaderSet(headers.filter((header) => !new HeaderSet([header], stemsOf).has('apellido')), stemsOf).has(...names);
 }
 
 /** What the cells of a table say about being movements of stock. */
@@ -896,14 +977,15 @@ export function isHistoryRecord(evidence: HistoryEvidence | null): evidence is E
 /**
  * What only resembles data of no module never takes a table from the module
  * that explains it (§5.6): what to do when an enabled one does, by the prices
- * or the stock it finds in it (`valued`) or without them (`enabled`); when only
- * one that is off does; and when none does.
+ * or the stock it finds in it (`valued`) or without them (`enabled`), and when
+ * none does (`nobody`). A module that is off keeps its table.
  */
 export interface Resemblance {
   valued: 'stays' | 'asks';
   enabled: 'stays' | 'asks';
-  off: 'stays' | 'asks' | 'archive';
   nobody: 'asks' | 'archive';
+  /** The name of the sheet says the kind: a module that is off needs all its required fields to keep the table. */
+  named: boolean;
 }
 
 /** What made a table look like history: a header, or the name of its sheet. */
