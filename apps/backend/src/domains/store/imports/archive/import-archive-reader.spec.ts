@@ -227,6 +227,10 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Comprobante', 'Fecha'], ['FV-120 - Laura Gómez', '31/01/2024'], null],
     [['Factura', 'Total'], ['Laura-Gómez-12', '100'], null],
     [['Factura', 'Total'], ['Total', '100'], null],
+    // Without a column of the customer: after the number, written like a name, with an initial or next to a document.
+    ...['FV-120-Ana-Ruiz', 'FV-120_Ana_Ruiz', 'FV-120-ANA-RUIZ', 'Ana.Ruiz.12', 'Laura G. 12', '52123456 Ana'].map(
+      (value): [string[], string[], null] => [['Factura', 'Total'], [value, '100'], null],
+    ),
   ])('%j · %j: ningún documento de persona queda en claro', (headers, row, searchable) => {
     const read = indexer(headers, [row]).read(row);
     expect(read.document_number).toBeNull();
@@ -310,7 +314,7 @@ describe('Índice de una fila archivada (u6-02)', () => {
     it.each([
       // (a) A prefix that only starts like the name of a document.
       'CEN-000123', 'CEN 100234', 'TIQ-123456', 'TIE-100234', 'TIE100234', 'TIEN-000123', 'PAS-000123', 'PAL-100234', 'PAR 000123',
-      'PAG-123456', 'PAGO 100234', 'PAGO 1234567', 'PAGO100234', 'CCF-000123', 'CCF-1234567', 'CCB 100234', 'CEL-123456', 'PEPA-123456', 'PPTX 123456',
+      'PAG-123456', 'PAGO 100234', 'PAGO 1234567', 'PAGO100234', 'PAGOS100234', 'CCO-000123', 'CEX-000123', 'CCF-000123', 'CCF-1234567', 'CCB 100234', 'CEL-123456', 'PEPA-123456', 'PPTX 123456',
       // (b) A prefix with a figure is one prefix.
       'FEV1-123456', 'FE01-1234567', 'F001-12345678', 'B2-123456', 'F2-1234567', 'A1-123456', 'POS1 234567', 'Factura FE01-1234567',
       // (c) With 7 figures or fewer it is a receipt; a year and a consecutive are not a document.
@@ -332,6 +336,7 @@ describe('Índice de una fila archivada (u6-02)', () => {
       'Id: 52123456', 'I.D. No. 52123456', 'ID N° 52123456', 'Doc 52123456', 'Doc. 52123456', 'Doc. No. 52123456', 'Documento 52123456', 'DOCUMENTO: 52 123 456', 'FV-1 Doc 52123456',
       // The name of a document with a figure or another word stuck to it.
       'RC1 1012345678', 'RC1-1012345678', 'ID1 52123456', 'ID1-52123456', 'DOC1 52123456', 'Doc1-52123456', 'TE1-52123456', 'NO1 52123456', 'CCNit 900123456', 'TIN 1012345678',
+      'PASAB123456', 'PAS AB123456', 'PAABC123456', 'CCo 52123456', 'CCo. 52.123.456', 'CEDU 52123456', 'CEX 123456', 'CEX No. 123456', 'PPTS 5212345',
       'NITNo. 900123456', 'RUTNo. 52123456', 'DocId 52123456', 'IDs 52123456', 'PAS 52123456', 'PAS 1234567', 'PASAP 123456', 'PAB123456',
     ])('«%s» en «Factura» no queda en claro', (value) => {
       expect(numberOf('Factura', value)).toBeNull();
@@ -339,7 +344,7 @@ describe('Índice de una fila archivada (u6-02)', () => {
 
     it.each([
       'Inquilino', 'Arrendatario', 'Arrendataria', 'Afiliado', 'Suscriptor', 'Trabajador', 'Destinatario', 'Señor', 'Señora', 'Señores', 'Customer', 'Customer ID', 'Customer Name', 'CustomerID',
-      'Client', 'Clte', 'Cli', 'Cod Cli', 'CodCli', 'Cod. Clte.', 'Apellidos y nombres',
+      'Client', 'Clte', 'Cli', 'Cod Cli', 'CodCli', 'Cod. Clte.', 'Apellidos y nombres', 'NitCliente', 'NitCli', 'CedulaCliente', 'Sr.', 'Sres.', 'Facturar a', 'Pagado a',
     ])('(d) el número de la columna «%s» es de una persona', (header) => {
       expect(numberOf('Factura', '52123456', [header, '52123456'])).toBeNull();
       expect(numberOf('Factura', 'FV-120', [header, '52123456'])).toBe('FV-120');
@@ -355,6 +360,68 @@ describe('Índice de una fila archivada (u6-02)', () => {
     it('(b) «Documento» = «FEV1-123456» es el de la factura, no el de una persona', () => {
       const row = ['FEV1-123456', '900123456'];
       expect(indexer(['Documento', 'NIT'], [row]).read(row)).toMatchObject({ document_number: 'FEV1-123456', document_hmac: hmac('900123456') });
+    });
+  });
+
+  describe('el prefijo de una factura y el nombre de la fila (u6-37)', () => {
+    const SALE = ['Sucursal', 'Factura', 'Fecha', 'NIT cliente', 'Cliente', 'Total', 'Estado'];
+    const numberOf = (headers: string[], row: string[]) => indexer(headers, [row]).read(row).document_number;
+
+    it.each<[string[], string[], number]>([
+      // The branch, the company that writes it and a channel are nobody.
+      ...['BOG', 'MED', 'CALI'].map((branch): [string[], string[], number] => [SALE, [branch, `${branch}-1000`, '31/01/2024', '52123456', 'Laura Gómez', '100', 'Pagada'], 1]),
+      [['Empresa', 'Factura', 'Cliente'], ['ACME SAS', 'ACME-1234', 'Laura Gómez'], 1],
+      [['Emisor', 'Factura', 'Cliente'], ['Acme', 'ACME-1234', 'Laura Gómez'], 1],
+      [['Compañía', 'Factura', 'Cliente'], ['Sol', 'SOL-1', 'Laura Gómez'], 1],
+      [['Ciudad cliente', 'Factura', 'Cliente'], ['Cali', 'CALI-1', 'Laura Gómez'], 1],
+      [['Factura', 'Vendedor'], ['WEB-1234', 'Web'], 0],
+      [['Factura', 'Vendedor'], ['WEB-1234', 'Tienda web'], 0],
+      [['Factura', 'Usuario'], ['ADMIN-12', 'admin'], 0],
+      [['Factura', 'Cajero'], ['ONLINE-12', 'Online'], 0],
+      [['Factura', 'Usuario'], ['TIENDA-12', 'tienda'], 0],
+      // A company, by its letters or by its NIT.
+      [['Factura', 'Cliente'], ['SA-1234', 'Acme S.A.'], 0],
+      [['Factura', 'Cliente'], ['SOL-120', 'Ferretería Sol SAS'], 0],
+      [['Factura', 'Cliente'], ['BOG-1', 'Bog Ltda'], 0],
+      [['Factura', 'Cliente', 'NIT'], ['SOL-120', 'Ferretería Sol', '900.123.456-7'], 0],
+      [['Factura', 'Cliente', 'NIT cliente'], ['LG-120', 'LG Electronics', '830123456'], 0],
+      [['Factura', 'Cliente', 'NitCliente'], ['ABC-123', 'Distribuidora ABC', '900123456'], 0],
+      [['Comprobante', 'Proveedor', 'NIT'], ['EPM-123456', 'EPM', '890904996-1'], 0],
+      // Of a movement, not of a person.
+      ...['Gastos Bancarios 12', 'Seguridad Social 05', 'Cierre Anual 2024', 'Sales Order 45', 'Credit Memo 45', 'SHOP-ORDER-1001', 'BOG-MED-100', 'Factura 120 anulada'].map(
+        (value): [string[], string[], number] => [['Comprobante', 'Total'], [value, '100'], 0],
+      ),
+    ])('%j · %j: el número se puede buscar', (headers, row, at) => {
+      expect(numberOf(headers, row)).toBe(row[at]);
+    });
+
+    it.each<[string[], string[]]>([
+      [['Factura', 'Vendedor'], ['LAURA-12', 'Laura']],
+      [['Factura', 'Vendedor'], ['LAURA-12', 'Laura Web']],
+      [['Factura', 'Usuario'], ['LAURA-12', 'laura']],
+      [['Factura', 'Cliente'], ['LAURA-12', 'Laura Gómez']],
+      [['Factura', 'Cliente', 'NIT'], ['LAURA-12', 'Laura Gómez', '52123456']],
+      // In doubt whether it is a company, or whose NIT it is.
+      [['Factura', 'Cliente'], ['SOL-120', 'Ferretería Sol']],
+      [['Factura', 'Cliente'], ['SA-12', 'Carlos Sa']],
+      [['Factura', 'Cliente', 'NIT empresa'], ['LAURA-12', 'Laura Gómez', '900123456']],
+      [['Empresa', 'NIT', 'Factura', 'Cliente'], ['Acme SAS', '900123456', 'LAURA-12', 'Laura Gómez']],
+      [['Factura', 'Cliente', 'NIT proveedor', 'Proveedor'], ['LAURA-12', 'Laura Gómez', '900123456', 'Acme']],
+      // The company is the customer; who sells is a person.
+      [['Factura', 'Cliente', 'Vendedor'], ['LAURA-12', 'Acme SAS', 'Laura Gómez']],
+      [['Factura', 'Cliente', 'Contacto'], ['LAURA-12', 'Laura Distribuciones SAS', 'Laura Gómez']],
+      // More than a prefix and a number.
+      [['Factura', 'Cliente'], ['FV-1 Gómez', 'Gómez SAS']],
+      [['Factura', 'Facturar a'], ['FV-1 Laura', 'Laura Gómez']],
+      [['Factura', 'Recibido de'], ['FV-1 Laura', 'Laura Gómez']],
+    ])('%j · %j: en la duda, el número no queda en claro', (headers, row) => {
+      expect(numberOf(headers, row)).toBeNull();
+    });
+
+    it('«NitCliente» es el documento del cliente', () => {
+      for (const header of ['NitCliente', 'NitCli', 'CedulaCliente']) {
+        expect(indexer(['Factura', header], [['FV-1', '52123456']]).read(['FV-1', '52123456']).document_hmac).toBe(hmac('52123456'));
+      }
     });
   });
 
@@ -433,7 +500,17 @@ describe('Índice de una fila archivada (u6-02)', () => {
       [['Factura', 'Cliente', 'Nombre cliente'], ['FV-1', 'Mostrador', 'Laura Gómez'], 'Laura Gómez'],
       [['Factura', 'Cliente'], ['FV-1', 'Bar 21'], 'Bar 21'],
       [['Factura', 'Cliente'], ['FV-1', 'A & B'], 'A & B'],
-      ...['Adquiriente', 'Adquirente', 'Receptor', 'Nombre comercial cliente', 'Nombre cliente 1'].map(
+      // «Cliente» with its surname apart, that may already be in it.
+      [['Factura', 'Cliente', 'Apellido cliente'], ['FV-1', 'Laura', 'Gómez'], 'Laura Gómez'],
+      [['Factura', 'Cliente', 'Apellidos'], ['FV-1', 'Laura', 'Gómez'], 'Laura Gómez'],
+      [['Factura', 'Cliente', 'Apellido cliente'], ['FV-1', 'Laura Gómez', 'Gómez'], 'Laura Gómez'],
+      [['Factura', 'Cliente', 'Nombre cliente', 'Apellido cliente'], ['FV-1', 'C-1045', 'Laura', 'Gómez'], 'Laura Gómez'],
+      [['Cédula', 'Nombre', 'Primer apellido', 'Segundo apellido'], ['52123456', 'Laura', 'Gómez', 'Gómez'], 'Laura Gómez Gómez'],
+      [['NIT', 'Nombre comercial', 'Razón social'], ['900123456', 'Tienda Sol', 'Acme SAS'], 'Acme SAS'],
+      [['NIT', 'Nombre comercial'], ['900123456', 'Acme'], 'Acme'],
+      [['Factura', 'Pagado a', 'Cliente'], ['FV-1', 'Ana Ruiz', 'Laura Gómez'], 'Laura Gómez'],
+      ...['Nombre tercero externo', 'Nombre Fiscal', 'Facturar a', 'Cliente final', 'Bill to', 'Recibido de', 'Pagado a', 'Sr.', 'Sres.',
+        'Adquiriente', 'Adquirente', 'Receptor', 'Nombre comercial cliente', 'Nombre cliente 1'].map(
         (header): [string[], string[], string | null] => [['Factura', header], ['FV-1', 'Laura Gómez'], 'Laura Gómez'],
       ),
       // In doubt, nobody.

@@ -161,23 +161,33 @@ const has = (header: string, pattern: RegExp): boolean => pattern.test(words(hea
 
 /** Words that name the third party without a doubt; «documento» alone may be the one of an invoice. */
 const IDENTITY =
-  / (nit|cc|ce|cedula|identificacion|rut|pasaporte|dni|rfc|curp|lictradnum|id tercero|tarjeta (de )?identidad|numero (de )?identidad|documento (del? )?(cliente|tercero|proveedor|empleado|identidad)|(cliente|tercero|proveedor|empleado) documento) /;
+  / (nit|cc|ce|cedula|identificacion|rut|pasaporte|dni|rfc|curp|lictradnum|id tercero|tarjeta (de )?identidad|numero (de )?identidad|documento (del? )?(cliente|tercero|proveedor|empleado|identidad)|(cliente|tercero|proveedor|empleado) documento|(nit|rut|cc|cedula|identificacion|doc|documento)(cliente|tercero|proveedor|empleado|cli|clte)) /;
 /** `IDENTITY` words {@link headerSemantic} does not know. */
-const OTHER_IDENTITY = / (dni|rfc|curp|lictradnum|tarjeta (de )?identidad|numero (de )?identidad) /;
+const OTHER_IDENTITY = / (dni|rfc|curp|lictradnum|tarjeta (de )?identidad|numero (de )?identidad|(nit|rut|cc|cedula|identificacion|doc|documento)(cliente|tercero|proveedor|empleado|cli|clte)) /;
 /** «Id Cliente»: the document of the third party, or the number another system gives them. */
 const PERSON_ID = / (id (del? )?(cliente|tercero|proveedor|empleado)|(cliente|tercero|proveedor|empleado) id|id(cliente|tercero|proveedor|empleado)) /;
 const OTHER_PERSON = 'vendedor|asesor|cajero|mesero|conductor|responsable|usuario|representante|acudiente|contacto|codeudor|fiador|conyuge|autorizado';
+/** The company that writes the document, and its branch: nobody's name. */
+const INSTITUTION = 'empresa|compania|emisor|empleador|sucursal';
 /** Somebody of the row that is not its third party: the seller, the company that writes it, who answers for a minor… */
-const SOMEBODY_ELSE = new RegExp(` (empresa|compania|emisor|empleador|sucursal|${OTHER_PERSON}) `);
+const SOMEBODY_ELSE = new RegExp(` (${INSTITUTION}|${OTHER_PERSON}) `);
+const SELLER = new RegExp(` (${OTHER_PERSON}) `);
+const COMPANY_OF_THE_BOOKS = new RegExp(` (${INSTITUTION.replace('|sucursal', '')}) `);
+/** «Sucursal», «Ciudad cliente», «Tipo de cliente»: where or of what kind, not who. «BOG» in «BOG-1000» says nobody's name. */
+const NOT_WHO = / (sucursal|sede|ciudad|municipio|departamento|pais|zona|barrio|canal|tipo|clase|categoria|segmento|estado) /;
 /** A header that names a person never holds the number of an invoice. */
 const PERSON =
   / (clientes?|proveedor(es)?|terceros?|empleados?|titular(es)?|beneficiarios?|propietarios?|pagador(es)?|pacientes?|estudiantes?|alumnos?|huesped(es)?|socios?|personas?|comprador(es)?|deudor(es)?|acreedor(es)?|adquir(i)?entes?|receptor(es)?|inquilin[oa]s?|arrendatari[oa]s?|afiliad[oa]s?|suscriptor(es)?|trabajador(es)?|destinatari[oa]s?|senor(a|es|as)?|customers?|clients?) /;
-/** «Cód. Cli»: only in a header. In a value it may be the prefix of an invoice. */
-const PERSON_ABBREVIATED = / (cli|clte)s? /;
+/** «Cód. Cli», «Sr.»: only in a header. In a value it may be the prefix of an invoice. */
+const PERSON_ABBREVIATED = / ((cli|clte)s?|srs?|sra|sres) /;
+/** «Facturar a», «Bill to»: the customer, said without naming them. */
+const BILLED_TO = /^ (facturar a|facturado a|vendido a|(bill|sold) to( name)?) $/;
+/** «Recibido de», «Pagado a»: whoever paid or was paid. */
+const PAID_BY = /^ (recibi de|recibido de|pagado a|pagar a) $/;
 /** «CodCliente», «CardCode» (SAP Business One): the same in one word. */
-const PERSON_IN_ONE_WORD = / ((id|cod|codigo|num|numero|doc|documento|nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)|(customer|client)(id|code|no|name)|cardcode|cardname) /;
+const PERSON_IN_ONE_WORD = / ((id|cod|codigo|num|numero|doc|documento|nit|rut|cc|cedula|identificacion|nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)|(customer|client)(id|code|no|name)|cardcode|cardname) /;
 /** A column that only says who somebody is. */
-const NAME = /^ (nombres?|apellidos?|nombres? (y )?apellidos?|apellidos? (y )?nombres?|nombre completo|razon social) $/;
+const NAME = /^ (nombres?|apellidos?|nombres? (y )?apellidos?|apellidos? (y )?nombres?|nombre completo|nombre fiscal|razon social) $/;
 const COMMERCIAL =
   / (factura|facturas|fact|comprobante|recibo|pedido|orden|remision|consecutivo|cotizacion|tiquete|ticket|poliza|cheque|docnum|invoice|folio|nota (credito|debito)|documento (de )?(soporte|equivalente|interno|externo|contable|referencia)) /;
 /** «Customer Invoice Number»: it names a person, and is the number of the invoice. */
@@ -219,12 +229,15 @@ const documentFigure = (digits: number, thousands: string): string => `(0*[1-9]\
 /** «FV-1 NIT 900123456», «PPT No. 5212345», «900.123.456-7»: the number of a voucher with a document inside. */
 const DOCUMENT_INSIDE = new RegExp(
   [
-    `(^|[^a-z])(pasap[a-z]*${NUMBER_WORD}|((cc|ce|ti)?nit|rut|dni|rfc|nuip|ced(ula)?|identificacion|n\\.i\\.t\\.?)${LABEL_END})${SERIES}\\d`,
-    `(^|[^a-z])(c[.\\s]*c|c[.\\s]*e|t[.\\s]*i|p[.\\s]*p[.\\s]*t|p[.\\s]*e[.\\s]*p|p[.\\s]*a)${LABEL_END}${SERIES}\\d(\\D?\\d){5,}`,
-    // «PAAB123456», «PAB123456»: a passport stuck to its name. «PAGO100234» is a payment.
-    '(^|[^a-z])pa(?!go?\\d)[a-z]{1,2}\\d{6,}',
+    `(^|[^a-z])(pasap[a-z]*${NUMBER_WORD}|((cc|ce|ti)?nit|rut|dni|rfc|nuip|ced(u[a-z]*)?|identificacion|n\\.i\\.t\\.?)${LABEL_END})${SERIES}\\d`,
+    `(^|[^a-z])(c[.\\s]*c|c[.\\s]*e|t[.\\s]*i|p[.\\s]*p[.\\s]*ts?|p[.\\s]*e[.\\s]*p|p[.\\s]*a)${LABEL_END}${SERIES}\\d(\\D?\\d){5,}`,
+    // «PAAB123456», «PAB123456», «PASAB123456»: a passport stuck to its name. «PAGO100234» is a payment.
+    '(^|[^a-z])pa(?!go?s?\\d)([a-z]{1,3}|s[a-z]{3})\\d{6,}',
+    '(^|[^a-z])pas[^a-z\\d]+[a-z]{1,3}\\d{6,}',
     // «PAS-000123» is the number of a voucher; seven figures, a passport.
     `(^|[^a-z])(pas|tin)${LABEL_END}${documentFigure(7, '\\d{1,3}([.,\\s_\'-]\\d{3}){2,3}')}`,
+    // «CCo 52123456», «CEX 123456». «CCO-000123» and «CEX-000123» are the number of a voucher.
+    `(^|[^a-z])(cco|cex)${LABEL_END}${documentFigure(6, '\\d{1,3}([.,\\s_\'-]\\d{3}){2,3}')}`,
     // «CCN 52123456»: the «No.» of a cédula cut short.
     '(^|[^a-z])ccn\\s*[1-9]\\d{6,}',
     `(^|[^a-z])(t[.\\s]*e|i[.\\s]*ds?|doc(umento)?s?([.\\s]*ids?)?)${LABEL_END}${documentFigure(6, '\\d{1,3}([.,\\s_\'-]\\d{3}){2,3}')}`,
@@ -249,20 +262,41 @@ const VOUCHER_WORD =
 const otherWords = (text: string): number =>
   text.split(/[\s,;:()]+/).filter((word) => /^[a-z]{2,}\.?$/.test(word) && !VOUCHER_WORD.test(word)).length;
 /** Words of a movement, that are nobody's name either. */
-const MOVEMENT_WORD = /^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local)$/;
+const MOVEMENT_WORD = /^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|gastos?|bancarios|seguridad|social|cierre|anual|mensual|apertura|provision|depreciacion|impuestos?|parafiscales|prestaciones|sociales|intereses|comision(es)?|arriendo|causacion|anticipos?|sales|order|invoice|credit|debit|memo|receipt|payment|shop|pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local)$/;
 const PREFIX = new RegExp(`^(${VOUCHER_PREFIX})$`);
-/** «FV-120 - Laura Gómez», «Laura-Gómez-12»: two words that are not of a voucher read as a name. «BOG-MED-100» does not. */
-function readsAsAName(text: string): boolean {
+/**
+ * «FV-120 - Laura Gómez», «Laura-Gómez-12»: two words that are not of a
+ * voucher read as a name; also short ones after the number («FV-120-Ana-Ruiz»)
+ * or written like a name («Ana.Ruiz.12»), one with an initial («Laura G. 12»)
+ * and the one that follows a document («52123456 Ana»). «BOG-MED-100» does not.
+ */
+function readsAsAName(number: string): boolean {
+  const text = plainText(number);
   const strange = (word: string, from: number) => word.length >= from && !VOUCHER_WORD.test(word) && !MOVEMENT_WORD.test(word) && !PREFIX.test(word);
   const count = (separator: RegExp, from: number) => text.split(separator).filter((part) => /^[a-z]+\.?$/.test(part) && strange(part.replace('.', ''), from)).length;
-  return count(/[\s,;:()"']+/, 2) > 1 || count(/[^a-z]+/, 4) > 1;
+  if (count(/[\s,;:()"']+/, 2) > 1 || count(/[^a-z]+/, 4) > 1) return true;
+  const some = (words: Iterable<string>) => [...words].filter((word) => strange(plainText(word), 3)).length;
+  if (some(text.replace(/^\D*\d+/, '').match(/(?<![a-z\d])[a-z]+(?![a-z\d])/g) ?? []) > 1) return true;
+  if (some(number.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,}(?!\p{L})/gu) ?? []) > 1) return true;
+  return some([/(?<![a-z\d])([a-z]{4,}) [a-z]\.(?![a-z])/.exec(text)?.[1], /^\d{7,}\W+([a-z]+)/.exec(text)?.[1]].filter((word): word is string => word !== undefined)) > 0;
 }
+/** «SOL-120», «EPM 123456»: one prefix and its number, which a company may take from its own name. */
+const PREFIX_AND_NUMBER = /^[a-z]+[\d\s./#_-]*\d$/;
+/** «Vendedor: Web», «Usuario: admin»: a channel or a job, nobody's name. */
+const CHANNEL_WORD = /^(web|admin|administrador[a]?|caja|cajer[oa]|pos|online|virtual|ecommerce|tienda|sistemas?|vendedor[a]?)$/;
+/** The letters of a kind of company, that no person has. */
+const SURE_COMPANY = /^(sas|srl|ltda|limitada|cia)$/;
+/** «S.A.», «E.S.P.» at the end and written like that: «Carlos Sa» may be a person. */
+const COMPANY_AT_THE_END = /[\p{L}\d][^\p{L}\d]+(S\.?\s?A|E\.?\s?U|S\.?\s?C|S\.?\s?L|S\.?\s?C\.?\s?A|E\.?\s?S\.?\s?P|E\.?\s?S\.?\s?E|E\.?\s?P\.?\s?S|I\.?\s?P\.?\s?S|LLC|Inc|INC)[.\s]*$/u;
+const isCompany = (name: string): boolean => importNameWords(name).some((word) => SURE_COMPANY.test(word)) || COMPANY_AT_THE_END.test(name);
+/** The NIT of a company has nine figures and starts with 8 or 9 (ten, with its check digit); no cédula does. */
+const COMPANY_NIT = /^[89]\d{8,9}$/;
 /** The words of these names that are in the number: «FV-1 Gómez», «LAURA12». */
-function sharesAWord(text: string, names: readonly string[]): boolean {
+function sharesAWord(text: string, names: readonly string[], nobody?: RegExp): boolean {
   const runs: string[] = text.match(/[a-z]+/g) ?? [];
   return names
     .flatMap(importNameWords)
-    .filter((word) => /^[a-z]{2,}$/.test(word) && !VOUCHER_WORD.test(word) && !PREFIX.test(word))
+    .filter((word) => /^[a-z]{2,}$/.test(word) && !VOUCHER_WORD.test(word) && !PREFIX.test(word) && !nobody?.test(word))
     .some((word) => runs.some((run) => run === word || (word.length >= 4 && run.includes(word))));
 }
 /** With a first and a last name, as short as a cédula may be. */
@@ -300,6 +334,12 @@ export class ImportArchiveIndexer {
   private readonly doubtful: boolean;
   /** Columns that name somebody («Código cliente»): their figures are of that person. */
   private readonly people: number[];
+  /** The ones of `people` that say who it is. «Empresa» and «Sucursal» do not. */
+  private readonly named: number[];
+  /** «Vendedor», «Usuario»: somebody, or a channel («Web»). */
+  private readonly sellers: number[];
+  /** Columns with the document of the third party and of nobody else. */
+  private readonly documentsOfParty: number[];
   /** «Documento» with nobody's name: of an invoice only when its value says so. */
   private readonly ambiguous: number[];
   private readonly party: ImportArchiveParty;
@@ -354,9 +394,20 @@ export class ImportArchiveIndexer {
     this.people = all.filter(
       (at) =>
         at !== this.number &&
-        ([PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE, PERSON_IN_ONE_WORD].some((words) => has(headers[at], words)) || NAME.test(words(headers[at]))) &&
+        ([PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE, PERSON_IN_ONE_WORD].some((words) => has(headers[at], words)) || NAME.test(words(headers[at])) || this.party.mayName(at)) &&
         ![DATE, TOTAL, AMOUNT].some((words) => has(headers[at], words)),
     );
+    const ofAPerson = (at: number) => [PERSON, PERSON_ABBREVIATED, PERSON_IN_ONE_WORD].some((words) => has(headers[at], words));
+    const who = this.people.filter((at) => !has(headers[at], NOT_WHO) && (ofAPerson(at) || !has(headers[at], COMPANY_OF_THE_BOOKS) || has(headers[at], SELLER)));
+    this.sellers = who.filter((at) => has(headers[at], SELLER) && !ofAPerson(at));
+    this.named = who.filter((at) => !this.sellers.includes(at));
+    const kinds = new Set(headers.map(kindOfPerson).filter((kind) => kind !== null));
+    const alone = kinds.size <= 1 && !headers.some((h) => has(h, COMPANY_OF_THE_BOOKS));
+    this.documentsOfParty = documents.filter((at) => {
+      if (somebody(at)) return false;
+      const kind = kindOfPerson(headers[at]);
+      return kind !== null && this.party.kind !== null ? kind === this.party.kind : alone;
+    });
   }
 
   read(cells: readonly string[]): ArchiveRowIndex {
@@ -377,18 +428,34 @@ export class ImportArchiveIndexer {
     return {
       entry_date: this.date ? dateOf(cell(this.date.at), this.date.order) : null,
       document_number:
-        number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && number === own) && !namesSomebody(number, name === null ? people : [name, ...people]) ? number : null,
+        number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && number === own) && !this.namesSomebody(number, cells, name) ? number : null,
       document_hmac: document ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value) : null,
       name_hmacs: names.length ? importNameHmacs(this.owner.secret, this.owner.store_id, names) : null,
       total: this.total ? totalOf(cell(this.total.at), this.total.rendered) : null,
     };
   }
+
+  /** Without a figure it is no number, and no name is written in clear in Postgres. */
+  private namesSomebody(number: string, cells: readonly string[], party: string | null): boolean {
+    const cell = (at: number): string => archiveText(cells[at] ?? '').trim();
+    const text = plainText(number);
+    if (!/\d/.test(text) || readsAsAName(number)) return true;
+    if (sharesAWord(text, this.sellers.map(cell).filter((seller) => !isCompany(seller)), CHANNEL_WORD)) return true;
+    const own = new Set(importNameWords(party ?? ''));
+    const partyIsCompany = party !== null && (isCompany(party) || this.documentsOfParty.some((at) => COMPANY_NIT.test(canonicalImportDocument(cell(at)) ?? '')));
+    // «SOL-120» of «Ferretería Sol», with the NIT of a company: its prefix, not the name of a person.
+    const gavePrefix = (name: string) => isCompany(name) || (partyIsCompany && importNameWords(name).every((word) => own.has(word)));
+    const names = [party ?? '', ...this.named.map(cell)];
+    return sharesAWord(text, PREFIX_AND_NUMBER.test(text) ? names.filter((name) => !gavePrefix(name)) : names);
+  }
 }
 
 /** Words of a header that say it is a name, or join the others. */
 const NAME_WORD = /^(nombres?|apellidos?|completos?|completo|razon|social|primer|segundo|name|full|del?|la|el|los|las|y|e|o|u|s|as|es)$/;
-/** «Nombre comercial cliente», «Nombre cliente 1»: only next to the word of the person. */
-const NAME_WORD_OF_SOMEBODY = /^(comercial|1)$/;
+/** «Nombre comercial cliente», «Nombre cliente 1», «Cliente final»: only next to the word of the person. */
+const NAME_WORD_OF_SOMEBODY = /^(comercial|fiscal|final|externo|1)$/;
+/** Like «Nombre», it may be the one of a product. */
+const TRADE_NAME = /^ nombre comercial $/;
 /** «Nombre» alone is the one of a product next to any of these. */
 const THINGS = / (productos?|articulos?|servicios?|sku|referencia|barras|stock|existencias?|inventario|precio|marca|categoria) /;
 const ONE_WORD_NAME = / ((nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)|(customer|client)name|cardname) /;
@@ -398,6 +465,16 @@ const SOURCE_STATE = /^ (estado|estatus|status|situacion|docstatus)( (de )?(la |
 const CUSTOMER = / (clientes?|terceros?|customers?|clients?|(cli|clte)s?|adquir(i)?entes?|receptor(es)?|(nom|nombre)(cliente|tercero|cli|clte)|(customer|client)name|cardname) /;
 const SUPPLIER = / (proveedor(es)?|acreedor(es)?|(nom|nombre)proveedor) /;
 const WORKER = / (empleados?|trabajador(es)?|(nom|nombre)empleado) /;
+/** «NitCliente» as «nit cliente». */
+const apart = (header: string): string => header.replace(/^\s*(id|cod|codigo|num|numero|doc|documento|nit|rut|cc|cedula|identificacion|nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)\s*$/i, '$1 $2');
+/** What a header says of whose it is; `null`: nothing. */
+function kindOfPerson(header: string): 'customer' | 'supplier' | 'worker' | 'other' | null {
+  const text = apart(header);
+  if (has(text, CUSTOMER) || has(text, BILLED_TO)) return 'customer';
+  if (has(text, SUPPLIER)) return 'supplier';
+  if (has(text, WORKER)) return 'worker';
+  return [PERSON, PERSON_ABBREVIATED, PAID_BY].some((person) => has(text, person)) ? 'other' : null;
+}
 /** It says «nombre», not only «Cliente», where a code may come. */
 const SAYS_NAME = / (nombres?|apellidos?|razon social|name|(nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)|(customer|client)name|cardname) /;
 /** «CLI-1045», «CC 52.123.456»: the code or the document of somebody, not their name. */
@@ -420,25 +497,35 @@ export class ImportArchiveParty {
   /** Columns of each name of the same person, the surest first: the row has the first one that says something. */
   private readonly names: number[][];
   private readonly state: number | null;
+  /** Columns with the name of somebody, also of who is not the third party. */
+  private readonly found: ReadonlySet<number>;
+  /** «Apellido cliente», next to a «Cliente» that may already have it. */
+  private readonly surnames: ReadonlySet<number>;
+  /** Whose name it is, when a header says so. */
+  readonly kind: ReturnType<typeof kindOfPerson>;
 
   constructor(columns: readonly string[]) {
     const all = columns.map((_, at) => at);
     const isName = (at: number): boolean =>
       !has(columns[at], SOMEBODY_ELSE) &&
-      (has(columns[at], ONE_WORD_NAME) ||
+      ([ONE_WORD_NAME, BILLED_TO, PAID_BY, TRADE_NAME].some((name) => has(columns[at], name)) ||
         ([PERSON, PERSON_ABBREVIATED].some((person) => has(columns[at], person))
           ? headerKey(columns[at]).split(' ').every((word) => NAME_WORD.test(word) || NAME_WORD_OF_SOMEBODY.test(word) || PERSON.test(` ${word} `) || PERSON_ABBREVIATED.test(` ${word} `))
           : NAME.test(words(columns[at])) || (has(columns[at], NAME_PART) && headerKey(columns[at]).split(' ').every((word) => NAME_WORD.test(word)))));
     const found = all.filter(isName);
-    const ofSomebody = found.filter((at) => [PERSON, PERSON_ABBREVIATED, ONE_WORD_NAME].some((person) => has(columns[at], person)));
+    this.found = new Set(found);
+    const ofSomebody = found.filter((at) => [PERSON, PERSON_ABBREVIATED, ONE_WORD_NAME, BILLED_TO, PAID_BY].some((person) => has(columns[at], person)));
     const loose = found.filter((at) => !ofSomebody.includes(at));
     const surname = loose.some((at) => has(columns[at], / apellidos? /));
     const things = columns.some((header) => has(header, THINGS));
     const identified = columns.some((header) => (has(header, IDENTITY) || has(header, OTHER_IDENTITY) || headerSemantic(header) === 'document') && !has(header, SOMEBODY_ELSE));
     // In doubt whose name it is, it is not looked at.
-    const own = loose.filter((at) => !/^ nombres? $/.test(words(columns[at])) || surname || (identified && !things));
+    const isTradeName = (at: number) => has(columns[at], TRADE_NAME);
+    const sure = loose.filter((at) => (isTradeName(at) ? identified && !things : !/^ nombres? $/.test(words(columns[at])) || surname || (identified && !things)));
+    // The legal name goes before the one of the sign.
+    const own = [...sure.filter((at) => !isTradeName(at)), ...sure.filter(isTradeName)];
     const is = (kind: RegExp) => (at: number): boolean => has(columns[at], kind);
-    const customers = ofSomebody.filter(is(CUSTOMER));
+    const customers = ofSomebody.filter((at) => is(CUSTOMER)(at) || is(BILLED_TO)(at));
     const rest = ofSomebody.filter((at) => !customers.includes(at));
     const suppliers = rest.filter(is(SUPPLIER));
     const workers = rest.filter((at) => !suppliers.includes(at) && is(WORKER)(at));
@@ -448,10 +535,14 @@ export class ImportArchiveParty {
       const named = (group: number[]) => group.some(is(SAYS_NAME));
       return [...parts.filter(named), ...parts.filter((group) => !named(group))];
     };
+    this.surnames = new Set(found.filter((at) => has(columns[at], SURNAME)));
+    // «Cliente» and a «Apellido» of nobody else are one name.
+    const whole = customers.length > 0 && own.length > 0 && own.every((at) => this.surnames.has(at)) && !customers.some((at) => this.surnames.has(at));
+    this.kind = customers.length ? 'customer' : others.length ? 'other' : own.length ? null : suppliers.length ? 'supplier' : workers.length ? 'worker' : null;
     // Nobody takes the place of an empty «Cliente»: whoever served them is not the customer.
     this.names =
       [
-        customers.length ? [...groups(customers), ...groups(own)] : [...groups(others), ...groups(own)],
+        whole ? groups([...customers, ...own]) : customers.length ? [...groups(customers), ...groups(own)] : [...groups(others), ...groups(own)],
         groups(suppliers),
         groups(workers),
       ].find((names) => names.length > 0) ?? [];
@@ -462,14 +553,23 @@ export class ImportArchiveParty {
   /** The name as it came; `null` when the row has none. */
   nameOf(cells: readonly string[]): string | null {
     for (const columns of this.names) {
-      const name = columns
-        .map((at) => archiveText(cells[at] ?? '').trim())
+      const parts = columns
+        .map((at) => ({ value: archiveText(cells[at] ?? '').trim(), surname: this.surnames.has(at) }))
         // «C-1045» and «CC 52.123.456» are the code and the document of somebody, not their name.
-        .filter((value) => !CODE.test(plainText(value)) && importNameWords(value).some((word) => /^\p{L}+$/u.test(word)))
+        .filter(({ value }) => !CODE.test(plainText(value)) && importNameWords(value).some((word) => /^\p{L}+$/u.test(word)));
+      const said = new Set(parts.filter((part) => !part.surname).flatMap((part) => importNameWords(part.value)));
+      const name = parts
+        .filter((part) => !part.surname || importNameWords(part.value).some((word) => !said.has(word)))
+        .map((part) => part.value)
         .join(' ');
       if (name) return name;
     }
     return null;
+  }
+
+  /** The column names somebody, whoever it is. */
+  mayName(at: number): boolean {
+    return this.found.has(at);
   }
 
   stateOf(cells: readonly string[]): string | null {
@@ -477,22 +577,19 @@ export class ImportArchiveParty {
   }
 }
 
-/** «Nombres» and «Apellidos» are one name; any other column is one by itself. */
+/** «Apellidos», not «Nombres y apellidos». */
+const SURNAME = /^(?!.* nombres? ).* apellidos? /;
+/** «Nombres» and «Apellidos» are one name, and so are «Cliente» and «Apellido cliente»; any other column is one by itself. */
 function inParts(columns: readonly number[], headers: readonly string[]): number[][] {
-  const surnames = columns.filter((at) => has(headers[at], / apellidos? /) && !has(headers[at], / nombres? /));
+  const surnames = columns.filter((at) => has(headers[at], SURNAME));
   if (surnames.length === 0) return columns.map((at) => [at]);
-  const names = columns.filter((at) => has(headers[at], / nombres? /) && !has(headers[at], / (apellidos?|completo) /));
+  const said = columns.filter((at) => has(headers[at], / nombres? /) && !has(headers[at], / (apellidos?|completo) /));
+  const names = said.length ? said : columns.filter((at) => !surnames.includes(at) && !has(headers[at], SAYS_NAME)).slice(0, 1);
   const parts = [...names, ...surnames];
   return [...columns.filter((at) => !parts.includes(at)).map((at) => [at]), parts.sort((a, b) => a - b)];
 }
 
 const plainText = (text: string): string => plainMarks(text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase());
-
-/** Without a figure it is no number, and no name is written in clear in Postgres. */
-function namesSomebody(number: string, names: readonly string[]): boolean {
-  const text = plainText(number);
-  return !/\d/.test(text) || readsAsAName(text) || sharesAWord(text, names);
-}
 
 /** Goes in clear to Postgres: in doubt it does not (the row is whole in S3). */
 function isCommercialNumber(number: string, documents: readonly { value: string; key: string }[], people: readonly string[], doubtful: boolean): boolean {
