@@ -53,6 +53,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.print_jobs;
   }
 
+  // QUI-1484: el repaso de comandas recorre todas las tiendas.
+  get kitchen_print_tasks() {
+    return this.baseClient.kitchen_print_tasks;
+  }
+
   /** Copias públicas de imágenes: se consultan por ruta de S3, sin tienda. */
   get public_image_sizes() {
     return this.baseClient.public_image_sizes;
