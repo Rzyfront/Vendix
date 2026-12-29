@@ -360,6 +360,28 @@ describe('AiTopupModalComponent', () => {
     expect(text()).not.toContain('no fue aprobado');
   });
 
+  it('a payment nobody made, closed later, is told as not completed, not as rejected', () => {
+    const modal = create();
+    const window = buyInWindow();
+    service.confirm.and.returnValue(answer(unfinished()));
+    window.onPending!({ status: '' });
+    modal.close();
+    fixture.detectChanges();
+
+    service.confirm.and.returnValue(
+      answer(
+        topup('failed', { payment_method: 'checkout', failure_reason: 'no_gateway_transaction' }),
+      ),
+    );
+    modal.isOpen.set(true);
+    fixture.detectChanges();
+    fixture.detectChanges();
+
+    expect(modal.step()).toBe('offer');
+    expect(text()).toContain('Tu pago anterior no se completó. No se sumaron tokens.');
+    expect(text()).not.toContain('no fue aprobado');
+  });
+
   it('a payment the person left is not told as rejected', () => {
     const modal = create();
     const window = buyInWindow();
