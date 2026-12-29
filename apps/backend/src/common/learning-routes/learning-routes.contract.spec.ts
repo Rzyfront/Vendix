@@ -1,5 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { seedPermissionsAndRoles } from '../../../prisma/seeds/permissions-roles.seed';
+import { fakeSeedClient } from '../../testing/fake-seed-client';
 import {
   LEARNING_INDUSTRIES,
   LEARNING_LIMITS,
@@ -53,16 +55,17 @@ describe('Contrato de rutas de aprendizaje (QUI-1503)', () => {
       expect({ path, equal: read(path).equals(canonical) }).toEqual({ path, equal: true });
   });
 
-  it('industrias y roles son los que existen en Vendix', () => {
+  it('industrias y roles son los que existen en Vendix', async () => {
     const schema = read('apps/backend/prisma/schema.prisma').toString();
     const values = /enum industry_enum \{([^}]+)\}/.exec(schema)?.[1].trim().split(/\s+/);
     expect([...LEARNING_INDUSTRIES]).toEqual(values);
-    const seed = read('apps/backend/prisma/seeds/permissions-roles.seed.ts').toString();
-    const missing = LEARNING_ROLES.filter(({ key }) => !seed.includes(`'${key}'`));
-    expect(missing).toEqual([]);
-    const keys: string[] = LEARNING_ROLES.map(({ key }) => key);
-    expect(keys).not.toContain('super_admin');
-    expect(keys).not.toContain('customer');
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as never);
+    // El equipo de Vendix y los clientes no aprenden en el panel de una tienda.
+    const staff = fake.roles
+      .map((role) => role.name as string)
+      .filter((name) => name !== 'super_admin' && name !== 'customer');
+    expect(LEARNING_ROLES.map(({ key }) => key as string).sort()).toEqual(staff.sort());
   });
 
   it('al leer una diapositiva solo queda lo que el contrato conoce', () => {

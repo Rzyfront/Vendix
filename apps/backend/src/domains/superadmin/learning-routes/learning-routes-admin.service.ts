@@ -213,7 +213,7 @@ export class LearningRoutesAdminService {
       ),
     );
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async (tx: Tx) => {
       await this.lockDraft(tx, id, dto.revision, {
         title: dto.title.trim(),
         summary: dto.summary,
@@ -239,7 +239,7 @@ export class LearningRoutesAdminService {
     });
     if (!source) this.notFound();
     const title = `Copia de ${source.title}`.slice(0, 160);
-    const copy = await this.prisma.$transaction(async (tx) => {
+    const copy: { id: number } = await this.prisma.$transaction(async (tx: Tx) => {
       const route = await tx.video_series.create({
         data: {
           kind: 'slides',
@@ -273,7 +273,7 @@ export class LearningRoutesAdminService {
     id: number,
     dto: PublishLearningRouteDto,
   ): Promise<LearningPublishResult> {
-    const silenced = await this.prisma.$transaction(async (tx) => {
+    const silenced: string[] = await this.prisma.$transaction(async (tx: Tx) => {
       const row = await this.lockCurrent(tx, id, dto.revision);
       const exam = toExam(row.exam);
       const fields = row.slides.map(toFields);
@@ -399,7 +399,7 @@ export class LearningRoutesAdminService {
     });
     if (!frozen) this.notFound('No se encontró esa versión.');
     const { slides, exam } = frozen.content as unknown as FrozenContent;
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async (tx: Tx) => {
       await this.lockDraft(tx, id, revision, {
         title: frozen.title,
         summary: frozen.summary,
@@ -437,7 +437,7 @@ export class LearningRoutesAdminService {
   async attachAudio(id: number, slideKey: string, audio: LearningAudioResult): Promise<void> {
     if (!audio.audio_key.startsWith(`${LEARNING_AUDIO_PATH}/`) || audio.audio_key.includes('..'))
       this.invalid('La voz no está en la carpeta de las rutas.');
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async (tx: Tx) => {
       // Mismo orden que guardar y publicar: primero la ruta, después la diapositiva.
       const route = await tx.video_series.updateMany({
         where: { id, kind: 'slides' },
