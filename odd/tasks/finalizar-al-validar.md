@@ -28,5 +28,7 @@
 - [x] T3 Pruebas y PR
 
 ## Log
-- 2026-12-29 · Backend, pantallas y pruebas listos. Las pruebas corrieron en GitHub (la Mac no dio turno), con 7 casos contra Postgres real. El CI crea el esquema desde Prisma: el SQL de la migración se revisó a mano, pero no se ha ejecutado. Faltan las capturas.
+- 2026-12-29 · Backend, pantallas y pruebas listos. Las pruebas corrieron en GitHub (la Mac no dio turno), con 7 casos contra Postgres real. El CI crea el esquema desde Prisma: el SQL de la migración se revisó a mano. Faltan las capturas.
 - 2026-12-29 · Corrección 1 de la revisión: crédito saldado desde Cuentas por cobrar, mostrador de restaurante sin cocina, motivo real en cuentas abiertas y 30 s de margen antes de la revisión de cada minuto.
+- 2026-12-29 · La revisión 2 ejecutó la migración dos veces seguidas en un Postgres 15 desechable, sin errores.
+- 2026-12-29 · Corrección 2 de la revisión: la entrega automática ya no devuelve a «Entregada» una orden recién finalizada, y un cambio de estado justo antes del cierre se vuelve a mirar en vez de darse por fallido.

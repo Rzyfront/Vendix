@@ -2195,6 +2195,9 @@ export class OrderFlowService {
         metadata.paid_at === undefined &&
         metadata.total_paid === undefined &&
         metadata.remaining_balance === undefined;
+      // QUI-1489: la entrega automática solo avanza una orden que sigue en `processing`;
+      // si la finalizaron mientras tanto, «Entregada» no la pisa.
+      const advancesFromProcessing = newState === 'delivered' && opts?.source === 'kitchen_bridge';
       const closingInclude = {
         stores: { select: { id: true, name: true, store_code: true, organization_id: true } },
         order_items: { include: { products: true, product_variants: true } },
@@ -2233,7 +2236,11 @@ export class OrderFlowService {
             );
 
             const updated_order = await tx.orders.update({
-              where: { id: orderId, ...(finishesOnce ? { state: { not: 'finished' as const } } : {}) },
+              where: {
+                id: orderId,
+                ...(finishesOnce ? { state: { not: 'finished' as const } } : {}),
+                ...(advancesFromProcessing ? { state: 'processing' as const } : {}),
+              },
               data: schemaFields,
               include: closingInclude,
             });
@@ -2315,6 +2322,8 @@ export class OrderFlowService {
           });
           if (current) return current;
         }
+        // No es un fallo: `syncOrderDeliveryFromItems` lo resuelve como «sin cambios».
+        if (advancesFromProcessing && (error as { code?: string })?.code === 'P2025') throw error;
         if (error instanceof VendixHttpException) {
           throw error;
         }
@@ -7534,12 +7543,26 @@ export class OrderFlowService {
 
     if (target === 'delivered') {
       this.validateTransition(previousState as OrderState, 'delivered');
-      const updatedOrder = await this.updateOrderState(
-        orderId,
-        'delivered',
-        { delivered_at: new Date(), all_items_delivered: true, ...meta },
-        { source: 'kitchen_bridge', ...(autoDelivery ? { autoDelivery } : {}) },
-      );
+      let updatedOrder: Awaited<ReturnType<OrderFlowService['updateOrderState']>>;
+      try {
+        updatedOrder = await this.updateOrderState(
+          orderId,
+          'delivered',
+          { delivered_at: new Date(), all_items_delivered: true, ...meta },
+          { source: 'kitchen_bridge', ...(autoDelivery ? { autoDelivery } : {}) },
+        );
+      } catch (error) {
+        if ((error as { code?: string })?.code !== 'P2025') throw error;
+        // QUI-1489: la orden dejó de estar en `processing` (p. ej. se finalizó al
+        // validar su pago) entre la lectura de arriba y la escritura.
+        const current = await this.prisma.orders.findFirst({
+          where: { id: orderId },
+          select: { id: true, state: true, delivery_type: true, order_number: true },
+        });
+        if (!current || current.state === previousState) throw error;
+        this.logger.debug(`Order #${orderId} ya está en '${current.state}' — entrega sin cambios`);
+        return { order: current, transitioned: false, previousState: current.state as order_state_enum };
+      }
       this.logger.log(
         `Order #${orderId} moved to 'delivered' (all items delivered)`,
       );

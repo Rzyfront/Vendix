@@ -191,6 +191,62 @@ describeDestructiveE2E('Finalizar la orden al validar su pago contra Postgres re
     }
   });
 
+  it('si se finaliza mientras la entrega automática termina, no vuelve a «Entregada»', async () => {
+    const { orderId, ref } = await sale();
+    await validate(ref);
+    await deliver(orderId);
+    events.emit.mockClear();
+    // La entrega ya leyó la orden en proceso; el cierre termina antes de que ella escriba.
+    let closed: string | undefined;
+    stock.commitOrderDelivery.mockImplementationOnce(async () => {
+      closed = await paid(ref);
+      return { committedItemCount: 0, totalCost: 0 };
+    });
+    const sync = await asOwner(() => orderFlow.syncOrderDeliveryFromItems(orderId, 'advance'));
+    expect(closed).toBe('finished');
+    expect(sync).toMatchObject({ transitioned: false, previousState: 'finished' });
+    expect(await stateOf(orderId)).toBe('finished');
+    expect(await closings(orderId)).toHaveLength(1);
+    expect(await db.order_events.count({ where: { order_id: orderId, to_state: 'delivered' } })).toBe(0);
+    expect(events.emit).not.toHaveBeenCalledWith('order.status_changed', expect.objectContaining({ new_state: 'delivered' }));
+  });
+
+  it('la entrega automática sola sigue pasando la orden a «Entregada»', async () => {
+    const { orderId, ref } = await sale();
+    await validate(ref);
+    await deliver(orderId);
+    const sync = await asOwner(() => orderFlow.syncOrderDeliveryFromItems(orderId, 'advance'));
+    expect(sync.transitioned).toBe(true);
+    expect(await stateOf(orderId)).toBe('delivered');
+    expect(await paid(ref)).toBe('finished');
+  });
+
+  it.each([
+    ['shipped', 'waiting', 'waiting'],
+    ['cancelled', 'closed', 'cancelled'],
+  ] as const)('si la orden pasa a %s justo antes del cierre, no se da por fallida ni avisa', async (state, outcome, status) => {
+    const { orderId, ref } = await sale();
+    await validate(ref);
+    const confirm = orderFlow.confirmDelivery.bind(orderFlow);
+    const spy = jest.spyOn(orderFlow, 'confirmDelivery').mockImplementationOnce(async (...args) => {
+      await db.orders.update({ where: { id: orderId }, data: { state } });
+      return confirm(...args);
+    });
+    try {
+      expect(await paid(ref)).toBe(outcome);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await note(orderId))?.status).toBe(status);
+    expect(await stateOf(orderId)).toBe(state);
+    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    if (state === 'shipped') {
+      await db.orders.update({ where: { id: orderId }, data: { state: 'delivered' } });
+      await later();
+      expect(await stateOf(orderId)).toBe('finished');
+    }
+  });
+
   it('sin entregar espera y dice por qué; al entregar se finaliza, aunque el servidor se haya reiniciado', async () => {
     const { orderId, ref } = await sale({ channel: 'ecommerce' });
     await validate(ref);

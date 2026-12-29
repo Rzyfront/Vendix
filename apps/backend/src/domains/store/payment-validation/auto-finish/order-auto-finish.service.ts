@@ -262,6 +262,13 @@ export class OrderAutoFinishService {
     const db = this.prisma.withoutScope();
     const attempts = row.attempts + 1;
     const rejected = error instanceof HttpException && error.getStatus() < 500;
+    if (rejected) {
+      // La orden pudo cambiar en ese instante (la despacharon, la cancelaron): si ahora
+      // le falta algo, espera; si ya se cerró, no hay nada que avisar.
+      const { blocker } = await this.look(this.prisma, row);
+      if (blocker === 'closed') return this.settle(row);
+      if (blocker) return this.wait(row, blocker);
+    }
     if (!rejected && attempts < MAX_ATTEMPTS) {
       await db.payment_order_finishes.updateMany({
         where: { id: row.id, status: 'waiting' },
