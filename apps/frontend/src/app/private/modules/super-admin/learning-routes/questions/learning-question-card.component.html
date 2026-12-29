@@ -45,6 +45,12 @@
     </div>
   }
 
+  @if (!item().route_published) {
+    <app-alert-banner variant="warning" tone="token" icon="alert-triangle">
+      Esta ruta no está publicada: nadie puede leer la respuesta hasta que la publiques otra vez.
+    </app-alert-banner>
+  }
+
   @if (writing()) {
     <div class="flex flex-col gap-1.5">
       <label class="text-sm font-medium text-text-primary" [for]="fieldId()">Respuesta</label>

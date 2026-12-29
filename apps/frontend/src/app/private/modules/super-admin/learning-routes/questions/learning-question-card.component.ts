@@ -10,6 +10,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { AlertBannerComponent } from '../../../../../shared/components/alert-banner/alert-banner.component';
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
@@ -40,7 +41,7 @@ const ROLE_LABELS = new Map<string, string>(LEARNING_ROLES.map((role) => [role.k
 @Component({
   selector: 'app-learning-question-card',
   standalone: true,
-  imports: [BadgeComponent, ButtonComponent, IconComponent, PanelDatePipe],
+  imports: [AlertBannerComponent, BadgeComponent, ButtonComponent, IconComponent, PanelDatePipe],
   templateUrl: './learning-question-card.component.html',
   host: { class: 'block' },
 })
@@ -157,7 +158,13 @@ export class LearningQuestionCardComponent {
       )
       .subscribe({
         next: (item) => {
-          this.toast.success(hidden ? 'Pregunta oculta' : 'Pregunta visible otra vez');
+          this.toast.success(
+            hidden
+              ? 'Pregunta oculta'
+              : item.status === 'pending'
+                ? 'La pregunta volvió a «Nuevas»'
+                : 'Pregunta visible otra vez',
+          );
           this.changed.emit(item);
         },
         error: (error) => this.error.set(parseApiError(error).userMessage),

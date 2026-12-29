@@ -371,6 +371,7 @@ describeDestructiveE2E('Comunidad de las rutas contra Postgres real (QUI-1503)',
       expect.objectContaining({
         id: asked!.id,
         route_title: 'Meseros de prueba',
+        route_published: true,
         alias: asked!.author.alias,
         industries: ['restaurant'],
         roles: ['waiter'],
@@ -432,6 +433,10 @@ describeDestructiveE2E('Comunidad de las rutas contra Postgres real (QUI-1503)',
     expect(asked!.slide_title).toBe('Vieja');
     await expect(answer(asked!.id, 'x', true)).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
     await inbox.hideQuestion(asked!.id);
+    // Repetirla no promete una respuesta que quizá no llegue.
+    await expect(ask(anaHere(), route, '¿Y si no hay mesas?')).rejects.toMatchObject({
+      response: expect.objectContaining({ message: 'Ya enviaste esa pregunta.' }),
+    });
     // Quien tenía la bandeja abierta desde antes no la publica al responder.
     await expect(answer(asked!.id, 'Sí.')).rejects.toMatchObject({
       errorCode: 'SYS_CONFLICT_001',
@@ -504,6 +509,18 @@ describeDestructiveE2E('Comunidad de las rutas contra Postgres real (QUI-1503)',
 
     askModel.mockResolvedValueOnce({ success: false, error: 'x' });
     await expect(inbox.draft(admin(), asked!.id)).rejects.toMatchObject({ errorCode: 'SYS_BUSY_001' });
+  });
+
+  it('la bandeja dice si la ruta ya no está publicada', async () => {
+    const route = await newRoute();
+    await ask(anaHere(), route, '¿Sigue publicada?');
+    await prisma.video_series.update({
+      where: { id: route },
+      data: { published_version_id: null },
+    });
+    expect((await inbox.questions({ route_id: route })).data).toEqual([
+      expect.objectContaining({ route_published: false }),
+    ]);
   });
 
   it('sin publicar no se califica, comenta, pregunta ni mira', async () => {

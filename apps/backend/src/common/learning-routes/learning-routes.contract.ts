@@ -475,6 +475,8 @@ export interface LearningQuestionInboxItem {
   id: string;
   route_id: number;
   route_title: string;
+  /** Si no está publicada, nadie puede leer la respuesta en la ruta. */
+  route_published: boolean;
   slide_key: string | null;
   slide_title: string | null;
   body: string;

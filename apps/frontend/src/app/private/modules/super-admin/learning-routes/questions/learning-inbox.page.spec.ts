@@ -16,6 +16,7 @@ const item = (over: Partial<LearningQuestionInboxItem> = {}): LearningQuestionIn
   id: 'q1',
   route_id: 7,
   route_title: 'Meseros',
+  route_published: true,
   slide_key: 'k',
   slide_title: 'Mesas',
   body: '¿Cómo muevo la mesa?',
@@ -157,6 +158,46 @@ describe('LearningInboxPage (QUI-1503)', () => {
     expect(api.questions).toHaveBeenCalledTimes(2);
     expect(area().value).toBe('Escribiendo');
     expect(text()).not.toContain('Llegaron preguntas nuevas.');
+  });
+
+  it('si falla «Actualizar», lo dice y conserva la lista y lo escrito', async () => {
+    await open();
+    type('Escribiendo');
+    summary.set(pending(2));
+    await fixture.whenStable();
+    api.questions.and.returnValue(throwError(() => ({ status: 0 })));
+    button('Verlas').click();
+    await fixture.whenStable();
+    expect(el().querySelector('app-alert-banner')).not.toBeNull();
+    expect(area().value).toBe('Escribiendo');
+
+    api.questions.and.returnValue(of({ data: [item()], total: 1 }));
+    button('Actualizar').click();
+    await fixture.whenStable();
+    expect(el().querySelector('app-alert-banner')).toBeNull();
+    expect(area().value).toBe('Escribiendo');
+  });
+
+  it('si falla otra pestaña, no deja la lista anterior', async () => {
+    await open();
+    api.questions.and.returnValue(throwError(() => ({ status: 0 })));
+    const tab = [...el().querySelectorAll('app-sticky-header button')].find((node) =>
+      node.textContent?.includes('Respondidas'),
+    ) as HTMLButtonElement;
+    tab.click();
+    await fixture.whenStable();
+    expect(text()).not.toContain('¿Cómo muevo la mesa?');
+    expect(el().querySelector('app-empty-state')).not.toBeNull();
+  });
+
+  it('avisa si la ruta de la pregunta no está publicada', async () => {
+    await open();
+    expect(text()).not.toContain('Esta ruta no está publicada');
+    api.questions.and.returnValue(of({ data: [item({ route_published: false })], total: 1 }));
+    button('Actualizar').click();
+    await fixture.whenStable();
+    expect(text()).toContain('Esta ruta no está publicada');
+    expect(button('Responder')).toBeDefined();
   });
 
   it('tocar la pestaña abierta conserva la lista y lo escrito', async () => {

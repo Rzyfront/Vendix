@@ -188,8 +188,13 @@ export class LearningCommunityService {
     const me = await this.learners.ensure(session);
     const row: QuestionRow = await this.prisma.$transaction(async (tx: Tx) => {
       const recent = await this.recent(tx, 'questions', me);
-      if (recent.some((item) => item.route_id === routeId && item.body === body))
-        this.refuse('Ya enviaste esa pregunta. Te avisamos cuando tenga respuesta.');
+      const same = recent.find((item) => item.route_id === routeId && item.body === body);
+      if (same)
+        this.refuse(
+          same.status === 'pending'
+            ? 'Ya enviaste esa pregunta. Te avisamos cuando tenga respuesta.'
+            : 'Ya enviaste esa pregunta.',
+        );
       return tx.learning_route_questions.create({
         data: {
           route_id: routeId,

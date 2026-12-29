@@ -3,6 +3,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Subscription, finalize, map } from 'rxjs';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { AlertBannerComponent } from '../../../../../shared/components/alert-banner/alert-banner.component';
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { EmptyStateComponent } from '../../../../../shared/components/empty-state/empty-state.component';
@@ -35,6 +36,7 @@ const PAGE_SIZE = 20;
   selector: 'app-learning-inbox-page',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     BadgeComponent,
     ButtonComponent,
     EmptyStateComponent,
@@ -78,6 +80,11 @@ export class LearningInboxPage {
   protected readonly total = signal(0);
   protected readonly loading = signal(true);
   protected readonly loadError = signal<string | null>(null);
+  /** Con algo en pantalla, un error de carga no lo quita: ahí puede haber una respuesta a medias. */
+  protected readonly hasItems = computed(
+    () =>
+      (this.tab() === 'comments' && !this.only() ? this.comments() : this.questions()).length > 0,
+  );
   protected readonly changingComment = signal<string | null>(null);
 
   protected readonly pending = computed(() => this.api.summary()?.pending ?? 0);
@@ -111,6 +118,8 @@ export class LearningInboxPage {
   });
 
   private request?: Subscription;
+  /** Pestaña, ruta y página de lo que está en pantalla. */
+  private shown = '';
 
   constructor() {
     effect(() => {
@@ -150,13 +159,22 @@ export class LearningInboxPage {
     const id = this.only();
     const tab = this.tab();
     const filters = { route_id: this.routeFilter() ?? undefined, page: this.page(), limit: PAGE_SIZE };
-    const fail = (error: unknown) => this.loadError.set(parseApiError(error).userMessage);
+    const view = JSON.stringify([id, tab, filters]);
+    const fail = (error: unknown) => {
+      // Lo de otra ruta u otra página no se puede quedar como si fuera lo pedido.
+      if (view !== this.shown) {
+        this.questions.set([]);
+        this.comments.set([]);
+      }
+      this.loadError.set(parseApiError(error).userMessage);
+    };
     if (id || tab !== 'comments') {
       this.request = this.api
         .questions(id ? { id } : { ...filters, status: tab })
         .pipe(finalize(() => this.loading.set(false)), takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: ({ data, total }) => {
+            this.shown = view;
             this.questions.set(data);
             this.total.set(total);
           },
@@ -168,6 +186,7 @@ export class LearningInboxPage {
         .pipe(finalize(() => this.loading.set(false)), takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: ({ data, total }) => {
+            this.shown = view;
             this.comments.set(data);
             this.total.set(total);
           },

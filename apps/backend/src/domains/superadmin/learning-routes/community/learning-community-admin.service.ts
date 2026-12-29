@@ -377,6 +377,7 @@ function toInboxItem(row: QuestionRow): LearningQuestionInboxItem {
     id: row.public_id,
     route_id: row.route_id,
     route_title: titleOf(row.route),
+    route_published: !!row.route.published_version,
     slide_key: row.slide_key,
     slide_title: row.slide_title,
     body: row.body,

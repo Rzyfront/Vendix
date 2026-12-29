@@ -65,7 +65,7 @@ const EMAIL = [
 const LINK = [
   /\b(https?|ftp)\s*:\s*\/\//,
   /\bwww\s*\./,
-  /[a-z0-9-]\.(com|co|net|org|edu|gov|info|biz|online|store|shop|site|io|app|dev|xyz|ly|link|tv|club|be|page|ai|ar|bo|br|cl|cr|ec|mx|pe|us|uy)(?![a-z0-9])/,
+  /[a-z0-9-]\.(com|co|net|org|edu|gov|info|biz|online|store|shop|site|io|app|dev|xyz|ly|link|tv|club|be|page|vip|top|pro|ai|ar|bo|br|cl|cr|ec|gt|hn|mx|pe|py|sv|us|uy)(?![a-z0-9])/,
   // Con espacios alrededor del punto: «example . com».
   /[a-z0-9-]\s{0,3}\.\s{0,3}(com|co|net|org)(?![a-z0-9])/,
   // «me», «la», «es» y «menú» también empiezan frase cuando falta el espacio («Fácil.Me gustó»):
@@ -84,12 +84,24 @@ const DOCUMENT =
  * Un monto de hasta nueve cifras, con o sin centavos. Con diez ya puede ser un celular o
  * una cédula, aunque lleve «$» o «pesos».
  */
-const AMOUNT =
-  /(?:\d{1,3}(?:(?:\.\d{3}){1,2}(?:,\d{1,2})?|(?:,\d{3}){1,2}(?:\.\d{1,2})?)|\d{1,7}[.,]\d{1,2}|\d{1,8})/
-    .source;
+const GROUPED =
+  /\d{1,3}(?:(?:\.\d{3}){1,2}(?:,\d{1,2})?|(?:,\d{3}){1,2}(?:\.\d{1,2})?)/.source;
+/** Sin separar los miles, con más cifras al lado puede ser un pedazo de teléfono. */
+const UNGROUPED = /(?:\d{1,7}[.,]\d{1,2}|\d{1,8})/.source;
+/** Miles o millones cerrados («50.000», «1.250.000»): se leen como plata aunque no lo digan. */
+const ROUND = /[1-9](?:\d{0,2}\.000(?:\.000)?|\.\d{3}\.000|\d{0,2},000(?:,000)?|,\d{3},000)/.source;
+const PESOS = /\s*(?:de\s+)?(?:pesos|cop)\b/.source;
 const MONEY = [
-  new RegExp(`\\$\\s?${AMOUNT}(?![.,]?\\d)`, 'g'),
-  new RegExp(`(?<![\\d.,])${AMOUNT}\\s*(?:pesos|cop)\\b`, 'g'),
+  // «$ 300.123 4567» no es plata; «$ 1.250.000 3 veces» y «$ 35.000 45.000» sí.
+  new RegExp(`\\$\\s?${GROUPED}(?![.,]?\\d)(?!\\s\\d{3,}(?![.,]\\d{3}))`, 'g'),
+  new RegExp(`\\$\\s?${UNGROUPED}(?![.,]?\\d)(?!\\s\\d)`, 'g'),
+  new RegExp(`(?<![\\d.,])${GROUPED}${PESOS}`, 'g'),
+  new RegExp(`(?<![\\d.,]|\\d\\s)${UNGROUPED}${PESOS}`, 'g'),
+  // Uno o varios seguidos, sin otras cifras pegadas: «50.000 30.000», no «300.000 0000».
+  new RegExp(
+    `(?<!\\d[\\s.,\\-_()/*+]{0,3})${ROUND}(?:(?:\\s|\\s?[-+/]\\s?)${ROUND})*(?![\\s.,\\-_()/*+]{0,3}\\d)`,
+    'g',
+  ),
 ];
 
 /** La plata no es un dato personal: «$ 1.250.000», «80.000 pesos». */

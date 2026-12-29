@@ -49,13 +49,17 @@
     </div>
   }
 
-  @if (loadError()) {
+  @if (loadError() && hasItems()) {
+    <app-alert-banner variant="danger" tone="token" icon="alert-triangle">{{ loadError() }}</app-alert-banner>
+  }
+
+  @if (loadError() && !hasItems()) {
     <app-empty-state
       mode="error"
       [description]="loadError()"
       (retry)="load()"
     ></app-empty-state>
-  } @else if (loading() && !(tab() === 'comments' && !only() ? comments().length : questions().length)) {
+  } @else if (loading() && !hasItems()) {
     <div class="flex justify-center py-12" role="status" aria-label="Cargando">
       <app-spinner></app-spinner>
     </div>
