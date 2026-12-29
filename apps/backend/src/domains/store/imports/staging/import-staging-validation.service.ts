@@ -161,6 +161,11 @@ interface ValidatingHandler {
   asideTables?(scope: { run_id: number; source_id?: number }): Promise<ReadonlyMap<string, 'box' | 'copy'>>;
 }
 
+/** Pages of a mass action: the answer of the `duplicate` card, set once a page needs it (see `closeBatch`). */
+export interface StagingEditBatch {
+  duplicate?: string;
+}
+
 interface TableValidationContext {
   run: StagingRunRecord;
   tenant: StagingTenant;
@@ -180,6 +185,7 @@ interface TableValidationContext {
   hits: Map<number, ImportLookupHit | null>;
   /** What the target read of the other tables of the run in this pass. */
   pass: Map<string, unknown>;
+  batch?: StagingEditBatch;
   /** Stops a long pass between pages (`revalidateTable`). */
   checkpoint?: () => Promise<void>;
 }
@@ -469,11 +475,21 @@ export class ImportStagingValidationService {
    * key): «editar una celda revalida la fila y sus hermanas». The whole
    * table when its target decides it as one ({@link decidesWholeTable}).
    * `documents: false` when the caller checks the document once, after its
-   * last page.
+   * last page. `batch`: one of the pages of a mass action; the caller counts
+   * the repeated rows of the table once, with {@link closeBatch}.
    */
-  async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[], { documents = true } = {}): Promise<void> {
+  async revalidateRows(
+    run: StagingRunRecord,
+    tableId: bigint,
+    rowIds: bigint[],
+    { documents = true, batch }: { documents?: boolean; batch?: StagingEditBatch } = {},
+  ): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
+    if (batch) {
+      ctx.batch = batch;
+      if (batch.duplicate) ctx.decisions = { ...ctx.decisions, duplicate: batch.duplicate };
+    }
     if (this.decidesWholeTable(ctx.table)) return this.revalidateTable(run, tableId);
     if (this.comparesWholeTable(ctx.table)) {
       await this.validateTable(run, tableId);
@@ -494,6 +510,11 @@ export class ImportStagingValidationService {
       await this.revalidateStockSheets(run, ctx.table, undefined, { stock: ctx.table.target_key !== 'customers' });
     }
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+  }
+
+  /** The `duplicate` card of a mass action, once all its pages are validated. */
+  async closeBatch(run: StagingRunRecord, tableId: bigint, batch: StagingEditBatch): Promise<void> {
+    if (batch.duplicate) await this.countRepeats(await this.contextOf(run, tableId), null);
   }
 
   /**
@@ -1239,19 +1260,11 @@ export class ImportStagingValidationService {
     // the person may be going through the repeated ones, and its answer stays
     // while they do, even once none is left.
     if (repeated.length > 0 || choice) {
-      const all = subset ? (await this.repeatsOf(ctx, await this.repo.duplicateGroups(ctx.tenant, run.id, table.id))).repeated : repeated;
-      const card = await this.decisions.ensure(run, {
-        kind: 'duplicate',
-        table_id: table.id,
-        impact: 'low',
-        options: DUPLICATE_OPTIONS,
-        suggested: 'keep_last',
-        suggested_by: 'rule',
-        resolve_with_suggestion: true,
-        details: { keys: all.length, rows: all.reduce((n, g) => n + g.count, 0) },
-      });
-      const chosen = card.chosen && typeof card.chosen === 'object' ? (card.chosen as { value?: string }).value : null;
-      choice = chosen ?? choice ?? 'keep_last';
+      if (ctx.batch) {
+        // The card is written after the last page: until then, what it would answer.
+        choice ??= 'keep_last';
+        ctx.batch.duplicate = choice;
+      } else choice = (await this.countRepeats(ctx, subset ? null : repeated)) ?? choice ?? 'keep_last';
       ctx.decisions = { ...ctx.decisions, duplicate: choice };
     }
     if (keys.length === 0) return;
@@ -1280,6 +1293,23 @@ export class ImportStagingValidationService {
     for (let i = 0; i < updates.length; i += PAGE) {
       await this.repo.updateRows(ctx.tenant, run.id, updates.slice(i, i + PAGE));
     }
+  }
+
+  /** Writes the `duplicate` card with the count of the whole table (`null`: read it), and returns its answer. */
+  private async countRepeats(ctx: TableValidationContext, repeated: StagingDuplicateGroup[] | null): Promise<string | null> {
+    const { run, table } = ctx;
+    const all = repeated ?? (await this.repeatsOf(ctx, await this.repo.duplicateGroups(ctx.tenant, run.id, table.id))).repeated;
+    const card = await this.decisions.ensure(run, {
+      kind: 'duplicate',
+      table_id: table.id,
+      impact: 'low',
+      options: DUPLICATE_OPTIONS,
+      suggested: 'keep_last',
+      suggested_by: 'rule',
+      resolve_with_suggestion: true,
+      details: { keys: all.length, rows: all.reduce((n, g) => n + g.count, 0) },
+    });
+    return card.chosen && typeof card.chosen === 'object' ? ((card.chosen as { value?: string }).value ?? null) : null;
   }
 
   /** The card is only about the rows that say nothing new (`repeated`), and the one it keeps. */
