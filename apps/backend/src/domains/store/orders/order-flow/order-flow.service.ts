@@ -3237,6 +3237,8 @@ export class OrderFlowService {
     let draftStoreId: number | null = null;
     let paymentPersisted = false;
     let paymentCompensated = false;
+    // QUI-1488 — total y propina de una orden que ya espera una transferencia.
+    let awaitedTotals: Prisma.ordersUncheckedUpdateManyInput | null = null;
     try {
     let order = await this.getOrder(orderId);
     draftStoreId = order.store_id;
@@ -3624,6 +3626,16 @@ export class OrderFlowService {
         incomingTip.amount !== previousTip ||
         newGrandTotal !== Number(order.grand_total || 0)
       ) {
+        // Si este cobro no entra, la transferencia en espera debe seguir cubriendo el total.
+        if ((order.payments ?? []).some(isAwaitingBank)) {
+          awaitedTotals = {
+            tip_amount: order.tip_amount,
+            tip_type: order.tip_type,
+            tip_value: order.tip_value,
+            tip_waiter_id: order.tip_waiter_id,
+            grand_total: order.grand_total,
+          };
+        }
         await this.prisma.orders.update({
           where: { id: orderId },
           data: {
@@ -4732,6 +4744,12 @@ export class OrderFlowService {
               draftReservations,
             );
           } else {
+            if (awaitedTotals) {
+              await this.prisma.orders.updateMany({
+                where: { id: orderId, state: 'processing' },
+                data: { ...awaitedTotals, updated_at: new Date() },
+              });
+            }
             await this.restorePreClaimState(orderId, preClaimState);
           }
         } catch (compensationError) {
