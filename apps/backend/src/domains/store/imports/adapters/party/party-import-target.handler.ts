@@ -1212,7 +1212,7 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         ...(withoutConsents.has(row.id) ? { notices: [CONSENTS_FAILED] } : {}),
       };
       // Another row of a customer the cut attempt created and «Continuar»
-      // recognised: this answer is saved first, and its item is the one of the creation.
+      // recognised: what was adopted is saved before this answer (u5-32), and its item is the one of the creation.
       const creation = id !== null && this.recognised.get(ctx.snapshot)?.has(id) ? { item_action: 'created' as const } : {};
       out.push(
         id !== null && (result.status === 'updated' || (effects.length > 0 && !links))

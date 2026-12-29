@@ -352,6 +352,9 @@ export type ImportRevertPlanEffect = Pick<
  * optional hooks a handler may add without changing the frozen contract:
  * - `revertUnit: 'target'`: every item of the target in ONE call and one
  *   transaction (the PUC of u3-09 asks for it; default one item or group);
+ *   `'page'`: its items without a group in calls of one page, each with its
+ *   own outcome (a blocked one never holds the others), when undoing them one
+ *   by one repeats a costly step;
  * - `revertReferences`: records each item points to (§9.5 «Cada adaptador
  *   dependiente declara qué registros referencia»), read-only;
  * - `requestRevertApprovals` / `revertApprovalState` / `revertRejections`:
@@ -366,7 +369,7 @@ export type ImportRevertPlanEffect = Pick<
  */
 export interface ImportRevertHandler {
   readonly key: ImportTargetKey;
-  readonly revertUnit?: 'item' | 'target';
+  readonly revertUnit?: 'item' | 'target' | 'page';
   laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]>;
   revert(
     items: ImportRunItem[],
@@ -887,13 +890,14 @@ export interface ImportRevertUnit {
   items: ImportRevertItem[];
   /** Rank of the unit: its lowest item, so every outside dependent goes first. */
   rank: number;
-  kind: 'item' | 'group' | 'target';
+  kind: 'item' | 'group' | 'target' | 'page';
 }
 
 /**
  * §9.5 «Transacción»: one per item, one per `group_key` when the group holds
  * a product tree (product + variants + its stock of the run, they fall
- * together), one per target when its handler asks for it (`revertUnit`).
+ * together), one per target when its handler asks for it (`revertUnit`), or
+ * one per page of its loose items (`byPage`).
  * The tree of a product the run created also takes the variants and the stock
  * that came in ANOTHER sheet (`links`): otherwise a product edited meanwhile
  * would stay with its stock already taken out. And an adjustment of its own
@@ -906,6 +910,7 @@ export function importRevertUnits(
   wholeTarget: (target: ImportTargetKey) => boolean = () => false,
   links: ReadonlyMap<number, readonly [string, number][]> = new Map(),
   chains: readonly (readonly number[])[] = [],
+  byPage: (target: ImportTargetKey) => boolean = () => false,
 ): ImportRevertUnit[] {
   const units: ImportRevertUnit[] = [];
   const byTarget = new Map<ImportTargetKey, ImportRevertItem[]>();
@@ -939,12 +944,15 @@ export function importRevertUnits(
     }
   }
   const byGroup = new Map<string, ImportRevertItem[]>();
+  const loose = new Map<ImportTargetKey, ImportRevertItem[]>();
   for (const item of scope) {
     const group = groups.get(item.id);
     if (wholeTarget(item.target)) {
       pushTo(byTarget, item.target, item);
     } else if (group) {
       pushTo(byGroup, group, item);
+    } else if (byPage(item.target)) {
+      pushTo(loose, item.target, item);
     } else {
       units.push({ items: [item], rank: importRevertRank(item.node), kind: 'item' });
     }
@@ -955,6 +963,10 @@ export function importRevertUnits(
   };
   for (const items of byGroup.values()) pack(items, 'group');
   for (const items of byTarget.values()) pack(items, 'target');
+  for (const items of loose.values()) {
+    const sorted = [...items].sort(compareRevertOrder);
+    for (let at = 0; at < sorted.length; at += IMPORT_LIMITS.revertPageSize) pack(sorted.slice(at, at + IMPORT_LIMITS.revertPageSize), 'page');
+  }
   const maxId = (u: ImportRevertUnit) => Math.max(...u.items.map((i) => i.id));
   return units.sort((a, b) => b.rank - a.rank || maxId(b) - maxId(a));
 }
@@ -1156,8 +1168,9 @@ export function importRevertNotices(
   value = 0,
   /** The balance is asked for, but it stays: it cannot be offered as the way out. */
   openingHeld = false,
+  /** Of what the balance included and stays although the balance goes: its modules and its value. */
+  left: { nodes: ReadonlySet<ImportRevertNode>; value: number } = { nodes: new Set(), value: 0 },
 ): { direction: ImportRevertPreview['soft_dependencies'][number]['direction']; text: string }[] {
-  const portfolio = withoutEntry.has('receivables_opening') || withoutEntry.has('payables_opening');
   const directions = new Set(soft.map((s) => s.direction));
   const out: ReturnType<typeof importRevertNotices> = [];
   if (directions.has('opening_only')) {
@@ -1166,15 +1179,24 @@ export function importRevertNotices(
       text: 'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
     });
   }
-  const labels = [
-    ...(withoutEntry.has('inventory_adjustments') || withoutEntry.has('org_inventory_adjustments') ? ['este inventario'] : []),
-    ...(portfolio ? ['esta cartera'] : []),
-  ];
+  const named = (nodes: ReadonlySet<ImportRevertNode>) => {
+    const portfolio = nodes.has('receivables_opening') || nodes.has('payables_opening');
+    const stock = nodes.has('inventory_adjustments') || nodes.has('org_inventory_adjustments');
+    return { portfolio, labels: [...(stock ? ['este inventario'] : []), ...(portfolio ? ['esta cartera'] : [])] };
+  };
+  const { portfolio, labels } = named(withoutEntry);
   if (labels.length > 0 && (openingHeld || directions.has('subledger_only'))) {
     out.push({
       direction: 'subledger_only',
       text: `El balance seguirá mostrando ${labels.join(' y ')}${value > 0 ? ` por ${formatMoney(value)}` : ''} aunque ${labels.length > 1 ? 'los' : portfolio ? 'la' : 'lo'} deshagas: ` +
         (openingHeld ? 'ajústalo con un asiento.' : 'ajústalo con un asiento o deshaz también Saldos iniciales.'),
+    });
+  }
+  const staying = named(left.nodes).labels;
+  if (staying.length > 0) {
+    out.push({
+      direction: 'opening_only',
+      text: `Al deshacer el balance, contabilidad ya no tendrá ${staying.join(' ni ')}${left.value > 0 ? ` por ${formatMoney(left.value)}` : ''}, que se ${staying.length > 1 ? 'quedan' : 'queda'} porque no se ${staying.length > 1 ? 'pueden' : 'puede'} deshacer: ajústalo con un asiento.`,
     });
   }
   return out;
@@ -1893,6 +1915,7 @@ export class ImportRevertEngine {
       (target) => this.handler(target)?.revertUnit === 'target',
       data && importRevertLinks(data.effects, data.references),
       data && costChains(data.effects),
+      (target) => this.handler(target)?.revertUnit === 'page',
     );
   }
 
@@ -2010,6 +2033,13 @@ export class ImportRevertEngine {
     } catch (caught) {
       const error = caught instanceof ImportRevertRetriesExhaustedError ? caught.original : caught;
       if (error instanceof ImportRevertOwnershipLostError) throw error;
+      if (unit.kind === 'page' && unit.items.length > 1) {
+        // Only together to save time: what failed is one of them, so each one gets its own turn.
+        this.logger.warn(`[ImportRevert] run=${c.run.public_id} page of ${unit.items.length} one by one: ${(error as Error)?.message ?? error}`);
+        const marks: ImportRevertItemMark[] = [];
+        for (const item of unit.items) marks.push(...(await this.revertUnit({ ...unit, items: [item] }, c)));
+        return marks;
+      }
       const marks = this.failureMarks(unit, error);
       this.logger.warn(
         `[ImportRevert] run=${c.run.public_id} unit of ${unit.items.length} → ${marks[0]?.status}: ${(error as Error)?.message ?? error}`,
@@ -2328,6 +2358,8 @@ interface Decision extends ImportRevertDecided {
   /** Blocks of the selection, what is already gone included. */
   blocks: LaterActivity[];
   blocked: LaterActivity[];
+  /** Of `blocked`, what goes as soon as somebody approves it. */
+  waiting: ReadonlySet<number>;
   approval: ImportRevertPreview['approval'];
 }
 
@@ -2472,6 +2504,7 @@ export class ImportRevertService {
     const required = blocked.filter((b) => b.reason === 'approval_required').length;
     const { approval, rejected } =
       required > 0 ? await this.approvalView(db, run, plan.scope, required) : { approval: undefined, rejected: undefined };
+    const waiting = new Set(blocked.flatMap((b) => (b.reason === 'approval_required' && !rejected?.has(b.item_id) ? [b.item_id] : [])));
     const links = importRevertLinks(data.effects, data.references);
     const records = importRevertRecords(plan.scope, links, ({ id }) => {
       const block = held.get(id);
@@ -2479,7 +2512,7 @@ export class ImportRevertService {
       const why = block.reason === 'approval_required' ? rejected?.get(id) : undefined;
       return { state: GONE_REASONS.has(block.reason) ? 'gone' : 'blocked', block: why ? { ...block, rejected: why } : block };
     });
-    return { data, plan, signals, held, blocks, blocked, approval, records, tables: data.tables, links };
+    return { data, plan, signals, held, blocks, blocked, waiting, approval, records, tables: data.tables, links };
   }
 
   private async previewIn(
@@ -2492,7 +2525,7 @@ export class ImportRevertService {
     tx?: ImportApplyDb,
   ): Promise<ImportRevertPreviewResult> {
     const decision = await this.decide(db, run, request, tx);
-    const { data, plan, signals, held, blocks, blocked, records, approval } = decision;
+    const { data, plan, signals, held, blocks, blocked, waiting, records, approval } = decision;
     const listed = blocked.slice(0, PREVIEW_BLOCKED_LIST_CAP);
     const full = new Map(
       (await this.store.liveItems(db, run, { ids: listed.map((b) => b.item_id), full: true })).map((i) => [i.id, i]),
@@ -2506,14 +2539,27 @@ export class ImportRevertService {
     const sources = canRead(DOCUMENT_TARGETS.entry, caller) ? importRevertEntrySources(going, data.effects) : null;
     const entries = sources && sources.ids.length + sources.adjustments.length > 0 ? await this.store.entries(db, run, sources) : null;
     const softNodes = IMPORT_REVERT_SOFT_DEPENDENCIES.opening_balances ?? [];
-    const included = softNodes.filter((node) => going.some((i) => i.node === node && withoutEntry.has(i.id)));
-    const openingHeld = blocked.some((b) => byId.get(b.item_id)?.node === 'opening_balances');
+    // What waits for an approval goes too, once it is given: only what stays for good counts as held.
+    const leaving = plan.scope.filter((i) => !held.has(i.id) || waiting.has(i.id));
+    const staying = blocked.flatMap((b) => (waiting.has(b.item_id) ? [] : (byId.get(b.item_id) ?? [])));
+    const without = (items: readonly ImportRevertItem[]) => ({
+      nodes: softNodes.filter((node) => items.some((i) => i.node === node && withoutEntry.has(i.id))),
+      value: importRevertValueWithoutEntry(data.effects, new Set(items.map((i) => i.id))),
+    });
+    const { nodes: included, value } = without(leaving);
+    const openingHeld = staying.some((i) => i.node === 'opening_balances');
+    const openingGoes = leaving.some((i) => i.node === 'opening_balances');
+    // The balance stays: there is no «only the balance» to warn about. Its box stays only while it is ticked, to untick it.
+    const onlyHeld = openingHeld && !openingGoes;
+    const left = openingGoes ? without(staying) : { nodes: [], value: 0 };
     const d17 = importRevertNotices(
-      plan.soft_dependencies,
+      plan.soft_dependencies.filter((s) => !onlyHeld || s.direction !== 'opening_only'),
       new Set(included),
-      importRevertValueWithoutEntry(data.effects, new Set(going.map((i) => i.id))),
+      value,
       openingHeld,
+      { nodes: new Set(left.nodes), value: left.value },
     );
+    const soft = plan.soft_dependencies.filter((s) => !onlyHeld || s.direction !== 'opening_only' || request.include_soft);
     const preview: ImportRevertPreview = {
       to_revert: plan.scope.length - blocks.length,
       blocked: listed.map((b) => {
@@ -2530,7 +2576,7 @@ export class ImportRevertService {
       blocked_total: blocked.length,
       already_reverted: blocks.length - blocked.length,
       dragged: plan.dragged,
-      soft_dependencies: plan.soft_dependencies.map((dependency) => {
+      soft_dependencies: soft.map((dependency) => {
         const notice = d17.find(({ direction }) => direction === dependency.direction)?.text;
         return {
           ...dependency,
