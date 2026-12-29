@@ -12,9 +12,9 @@ src/domains/store/imports/adapters/crm-segments/crm-segment-members.review.postg
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.runner.postgres.spec.ts
 src/domains/store/imports/adapters/interrupted-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts
-src/domains/store/imports/adapters/org-adjustments/org-inventory-adjustments.import-target.spec.ts
 src/domains/store/imports/adapters/layaway/layaway-opening.runner.postgres.spec.ts
 src/domains/store/imports/adapters/layaway/layaway-opening.staging.postgres.spec.ts
+src/domains/store/imports/adapters/org-adjustments/org-inventory-adjustments.import-target.spec.ts
 src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
 src/domains/store/imports/adapters/purchases/purchase-orders.import-target.spec.ts
@@ -31,6 +31,7 @@ src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.exclude-adjustments.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.interrupted.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.products.postgres.spec.ts
+src/domains/store/imports/apply/import-apply.reconciler.spec.ts
 src/domains/store/imports/apply/import-apply.runner.spec.ts
 src/domains/store/imports/apply/import-archive-job.spec.ts
 src/domains/store/imports/archive/import-archive-export.processor.spec.ts
@@ -48,6 +49,7 @@ src/domains/store/imports/match/import-existing-choice.postgres.spec.ts
 src/domains/store/imports/match/import-existing.postgres.spec.ts
 src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts
 src/domains/store/imports/revert/import-revert.postgres.spec.ts
+src/domains/store/imports/revert/posterior-activity.probe.spec.ts
 src/domains/store/imports/runs/import-run-control.service.spec.ts
 src/domains/store/imports/split/import-split.load.postgres.spec.ts
 src/domains/store/imports/split/import-split.service.spec.ts
