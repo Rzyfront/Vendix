@@ -1630,6 +1630,8 @@ export class ImportApplyRunner {
             delta = addDelta(delta, page.delta);
             processed += next.rows.length;
             stock ||= page.stock;
+            // Asking again would walk the whole table to find nothing, with its locks taken.
+            if (next.last) break;
           }
           if (errors.length > 0) throw new ImportTableRejectedError(errors);
           // Last barrier right before the commit of the whole table.
