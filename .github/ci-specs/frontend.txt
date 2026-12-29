@@ -398,6 +398,7 @@
 **/pages/categories-page/components/category-form-modal.component.spec.ts
 **/payment-center/components/held-notices/held-notices.component.spec.ts
 **/payment-center/components/notice-sources/notice-sources.component.spec.ts
+**/payment-center/components/order-auto-finish-note/order-auto-finish-note.component.spec.ts
 **/payment-center/components/payment-disclaimer/payment-disclaimer.component.spec.ts
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts

@@ -310,6 +310,12 @@ export interface TransferMark {
   bank_connected: boolean;
 }
 
+/** Why an order with its payment validated is still open (`orders/:id/auto-finish`, QUI-1489). */
+export interface OrderAutoFinishStatus {
+  status: 'waiting' | 'failed';
+  message: string;
+}
+
 export const STATE_LABELS: Record<string, string> = {
   pending: 'Pendiente',
   authorized: 'Autorizado',

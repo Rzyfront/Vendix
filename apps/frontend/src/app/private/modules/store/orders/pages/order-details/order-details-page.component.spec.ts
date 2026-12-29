@@ -466,6 +466,18 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
     expect(orderEventLabel(evt, formatAmount)).toBe('Estado: Pago Pendiente → Procesando');
   });
 
+  it('orderEventLabel dice que la orden se finalizó sola al validar el pago y qué lo validó (QUI-1489)', () => {
+    const label = (payload: Record<string, unknown>) =>
+      orderEventLabel(
+        baseEvent({ event_type: 'state_changed', from_state: 'delivered' as any, to_state: 'finished' as any, payload }),
+        formatAmount,
+      );
+    expect(label({ auto_finished_by: 'payment_validated', validated_by: 'manual' })).toBe('Finalizada automáticamente al validar el pago');
+    expect(label({ auto_finished_by: 'payment_validated', validated_by: 'assistant' })).toContain('lo validó el asistente');
+    expect(label({ auto_finished_by: 'payment_validated', validated_by: 'manual', validated_from: 'vex' })).toContain('desde Vex');
+    expect(label({})).toBe('Estado: Entregada → Finalizada');
+  });
+
   it('orderEventLabel arma payment_registered con monto y método cuando el payload los trae', () => {
     const evt = baseEvent({ event_type: 'payment_registered', amount: 5000, payload: { method: 'cash' } });
     expect(orderEventLabel(evt, formatAmount)).toBe('Pago registrado — $5000 — cash');

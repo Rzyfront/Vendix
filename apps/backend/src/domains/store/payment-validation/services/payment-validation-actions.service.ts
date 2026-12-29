@@ -33,6 +33,7 @@ import { lockVerification } from './verification-lock.util';
 import { storeScopedTx } from '../auto/store-scoped-tx';
 import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
 import type { PaymentCheckChannel } from '../contracts/payment-check.contract';
+import { OrderAutoFinishService } from '../auto-finish/order-auto-finish.service';
 
 export interface ValidatePaymentInput {
   notice_id?: number;
@@ -135,6 +136,7 @@ export class PaymentValidationActionsService {
     private readonly audit: AuditService,
     @Optional() private readonly blocked?: BlockedAttemptRecorder,
     @Optional() private readonly events?: EventEmitter2,
+    @Optional() private readonly autoFinish?: OrderAutoFinishService,
   ) {}
 
   async validate(ref: string, input: ValidatePaymentInput = {}) {
@@ -164,9 +166,10 @@ export class PaymentValidationActionsService {
     }
     if (!input.notice_id) await this.releaseOrphanUseOfPayment(ctx.storeId, parsed);
 
+    const noteOrder = await this.orderNoter(ctx, parsed, 'manual', input.check?.channel);
     let postCommitWarning: string | null = null;
     try {
-      await this.confirm(payment);
+      await this.confirm(payment, undefined, noteOrder);
     } catch (error) {
       // Carrera perdida: el confirmador rechazó ANTES de su commit porque otro
       // actor ya cobró, validó o canceló. Esta llamada no confirmó nada: se
@@ -228,6 +231,7 @@ export class PaymentValidationActionsService {
     const ctx = this.context();
     const noticeId = input.notice_id ?? null;
     let scored = noticeId ? await this.suggestedCandidate(ref, noticeId) : null;
+    const noteOrder = await this.orderNoter(ctx, parsed, 'manual', input.check?.channel);
     try {
       await this.prisma.$transaction(async (tx: any) => {
         await this.lockCollected(tx, ctx.storeId, ref, true);
@@ -248,6 +252,7 @@ export class PaymentValidationActionsService {
           };
         }
         await this.recordValidated(tx, ctx, ref, parsed, noticeId, scored, { source: 'manual', linked, collected: true });
+        await noteOrder?.(tx);
       });
     } catch (error) {
       const failure = isUniqueViolation(error) && noticeId ? await this.lostNotice(noticeId) : error;
@@ -302,6 +307,7 @@ export class PaymentValidationActionsService {
     if (!payment.collected) await this.assertCoversOrder(payment);
     const ctx: ActionContext = { ...this.context(), userId: undefined };
 
+    const noteOrder = await this.orderNoter(ctx, parsed, 'assistant');
     let scored: NoticeCandidate | null = null;
     try {
       const apply = async (tx: any) => {
@@ -323,6 +329,7 @@ export class PaymentValidationActionsService {
           source: 'assistant',
           collected: payment.collected === true,
         });
+        await noteOrder?.(tx);
         scored = accepted;
       };
       if (payment.collected) {
@@ -548,6 +555,21 @@ export class PaymentValidationActionsService {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /**
+   * QUI-1489 — con la opción encendida, lo que anota la orden en la misma transacción
+   * que valida el pago. `undefined` = apagada: validar queda igual que siempre.
+   */
+  private async orderNoter(
+    ctx: ActionContext,
+    parsed: { source_type: PaymentSourceType; source_id: number },
+    source: 'manual' | 'assistant',
+    channel?: PaymentCheckChannel,
+  ): Promise<((tx: any) => Promise<void>) | undefined> {
+    const { autoFinish } = this;
+    if (!autoFinish || !(await autoFinish.isOn(ctx.storeId))) return undefined;
+    return (tx) => autoFinish.remember(tx, { store_id: ctx.storeId, ...parsed, source, channel, user_id: ctx.userId });
+  }
 
   /** QUI-1462: el aviso ya validó OTRA venta. Se anota aquí, fuera de la transacción que falló. */
   private async recordAlreadyUsed(error: unknown, ref: string, payment: LoadedPayment, input: ValidatePaymentInput): Promise<void> {
@@ -841,13 +863,18 @@ export class PaymentValidationActionsService {
     return order.payment_form === '2' ? null : unpaid;
   }
 
-  private async confirm(payment: LoadedPayment, guard?: (tx: any) => Promise<void>): Promise<void> {
+  private async confirm(
+    payment: LoadedPayment,
+    guard?: (tx: any) => Promise<void>,
+    onConfirmed?: (tx: any) => Promise<void>,
+  ): Promise<void> {
     if (payment.source_type === 'order_payment') {
       const result: any = await this.orderFlowService.confirmPayment(payment.order_id as number, {
         source: guard ? 'job' : 'http',
         paymentId: payment.source_id,
         manualValidation: true,
         ...(guard ? { automatic: { guard } } : {}),
+        ...(onConfirmed ? { onConfirmed } : {}),
       });
       if (result?.payment_confirmation_applied === false) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);

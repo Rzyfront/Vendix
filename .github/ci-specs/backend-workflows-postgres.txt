@@ -34,6 +34,7 @@ src/domains/store/orders/order-flow/services/refund-restock-cost.postgres.integr
 src/domains/store/orders/order-flow/services/return-decision.postgres.integration.spec.ts
 src/domains/store/orders/order-flow/services/undo-added-items.postgres.integration.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.partial-receipt.postgres.integration.spec.ts
+src/domains/store/payment-validation/auto-finish/order-auto-finish.postgres.integration.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.postgres.integration.spec.ts
 src/domains/store/payment-validation/check/payment-check.postgres.integration.spec.ts
 src/domains/store/payment-validation/insights/payment-insights.postgres.integration.spec.ts

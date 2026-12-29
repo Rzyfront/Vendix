@@ -1425,8 +1425,11 @@ export class OrderFlowService {
    * QUI-1458 — la misma respuesta para quien solo tiene el número de la orden. A crédito,
    * también la saldan los abonos de Cuentas por cobrar (QUI-1360).
    */
-  async isOrderSettled(orderId: number): Promise<boolean> {
-    const order = await this.prisma.orders.findFirst({
+  async isOrderSettled(
+    orderId: number,
+    client: Prisma.TransactionClient | StorePrismaService = this.prisma,
+  ): Promise<boolean> {
+    const order = await client.orders.findFirst({
       where: { id: orderId },
       select: {
         state: true,
@@ -2010,6 +2013,8 @@ export class OrderFlowService {
       afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
       /** QUI-1458: «Entregas automáticas» movió la orden, y con qué aviso. */
       autoDelivery?: AutoDeliveryTrigger;
+      /** Lo que el historial dice de este cambio de estado (QUI-1489). */
+      historyPayload?: Prisma.InputJsonObject;
     },
   ) {
     if (opts?.inTx && (newState === 'finished' || newState === 'delivered')) {
@@ -2180,6 +2185,24 @@ export class OrderFlowService {
     // no double deduction. Side-effect events are emitted only AFTER the
     // transaction commits (never on rollback).
     if (newState === 'finished' || newState === 'delivered') {
+      // QUI-1489: dos cierres a la vez (a mano, solo, o la tarea de entregadas) son
+      // uno: el segundo no encuentra la fila y no repite historial ni avisos. El
+      // cobro no entra aquí, porque en esta misma escritura guarda su saldo.
+      const finishesOnce =
+        newState === 'finished' &&
+        previous_order != null &&
+        previous_order.state !== 'finished' &&
+        metadata.paid_at === undefined &&
+        metadata.total_paid === undefined &&
+        metadata.remaining_balance === undefined;
+      // QUI-1489: la entrega automática solo avanza una orden que sigue en `processing`;
+      // si la finalizaron mientras tanto, «Entregada» no la pisa.
+      const advancesFromProcessing = newState === 'delivered' && opts?.source === 'kitchen_bridge';
+      const closingInclude = {
+        stores: { select: { id: true, name: true, store_code: true, organization_id: true } },
+        order_items: { include: { products: true, product_variants: true } },
+        payments: true,
+      } satisfies Prisma.ordersInclude;
       const stockEvents: Array<() => void> = [];
       // docs/plans/no-overselling-stock-guard-plan.md step 9 — additive to
       // the response, only when the store's "Permitir sobreventa" switch
@@ -2213,22 +2236,13 @@ export class OrderFlowService {
             );
 
             const updated_order = await tx.orders.update({
-              where: { id: orderId },
-              data: schemaFields,
-              include: {
-                stores: {
-                  select: {
-                    id: true,
-                    name: true,
-                    store_code: true,
-                    organization_id: true,
-                  },
-                },
-                order_items: {
-                  include: { products: true, product_variants: true },
-                },
-                payments: true,
+              where: {
+                id: orderId,
+                ...(finishesOnce ? { state: { not: 'finished' as const } } : {}),
+                ...(advancesFromProcessing ? { state: 'processing' as const } : {}),
               },
+              data: schemaFields,
+              include: closingInclude,
             });
 
             const history = await this.orderHistoryService?.record(tx, {
@@ -2240,6 +2254,7 @@ export class OrderFlowService {
               fromState: opts?.historyFromState ?? previous_order?.state,
               toState: newState,
               source: historySource,
+              ...(opts?.historyPayload ? { payload: opts.historyPayload } : {}),
             });
 
             // Flujos P1.1: order.status_changed in the same transaction
@@ -2300,6 +2315,15 @@ export class OrderFlowService {
         // fails loudly instead of silently completing without deducting
         // stock/serials. Genuine infra errors also propagate (the order was
         // NOT finished, so reporting success would be a lie).
+        if (finishesOnce && (error as { code?: string })?.code === 'P2025') {
+          const current = await this.prisma.orders.findFirst({
+            where: { id: orderId, state: 'finished' },
+            include: closingInclude,
+          });
+          if (current) return current;
+        }
+        // No es un fallo: `syncOrderDeliveryFromItems` lo resuelve como «sin cambios».
+        if (advancesFromProcessing && (error as { code?: string })?.code === 'P2025') throw error;
         if (error instanceof VendixHttpException) {
           throw error;
         }
@@ -4796,7 +4820,7 @@ export class OrderFlowService {
 
   /** A projection error is reported after the payment has committed; it must
    * never enter the charge/finish compensation path. */
-  private async projectPaidOrderToTable(orderId: number, paymentId: number): Promise<void> {
+  private async projectPaidOrderToTable(orderId: number, paymentId: number | null): Promise<void> {
     // Resolve lazily: TableSessionsService itself injects OrderFlowService, so
     // constructor injection here would create a provider (and CJS) cycle.
     // Legacy service-only specs construct this class without Nest's ModuleRef.
@@ -4808,7 +4832,7 @@ export class OrderFlowService {
       // set, so the projection stays silent, but the other devices must see it.
       const storeId = RequestContextService.getStoreId();
       if (projection?.alreadyPaid && storeId) {
-        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId);
+        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId ?? undefined);
       }
     } catch (error) {
       this.logger.error(
@@ -5457,6 +5481,8 @@ export class OrderFlowService {
       paymentId?: number;
       manualValidation?: boolean;
       automatic?: { guard: (tx: Prisma.TransactionClient) => Promise<void> };
+      /** QUI-1489 — lo que queda anotado en la misma transacción del cobro. No puede lanzar. */
+      onConfirmed?: (tx: Prisma.TransactionClient) => Promise<void>;
     },
   ) {
     const initial = await this.getOrder(orderId);
@@ -5608,6 +5634,7 @@ export class OrderFlowService {
           source: opts?.source,
         });
       }
+      if (pendingPayment) await opts?.onConfirmed?.(tx);
       await this.commitCouponUseForOrder(orderId, tx, afterCommit);
 
       // B8 (release-855): checkout now persists `remaining_balance =
@@ -7516,12 +7543,26 @@ export class OrderFlowService {
 
     if (target === 'delivered') {
       this.validateTransition(previousState as OrderState, 'delivered');
-      const updatedOrder = await this.updateOrderState(
-        orderId,
-        'delivered',
-        { delivered_at: new Date(), all_items_delivered: true, ...meta },
-        { source: 'kitchen_bridge', ...(autoDelivery ? { autoDelivery } : {}) },
-      );
+      let updatedOrder: Awaited<ReturnType<OrderFlowService['updateOrderState']>>;
+      try {
+        updatedOrder = await this.updateOrderState(
+          orderId,
+          'delivered',
+          { delivered_at: new Date(), all_items_delivered: true, ...meta },
+          { source: 'kitchen_bridge', ...(autoDelivery ? { autoDelivery } : {}) },
+        );
+      } catch (error) {
+        if ((error as { code?: string })?.code !== 'P2025') throw error;
+        // QUI-1489: la orden dejó de estar en `processing` (p. ej. se finalizó al
+        // validar su pago) entre la lectura de arriba y la escritura.
+        const current = await this.prisma.orders.findFirst({
+          where: { id: orderId },
+          select: { id: true, state: true, delivery_type: true, order_number: true },
+        });
+        if (!current || current.state === previousState) throw error;
+        this.logger.debug(`Order #${orderId} ya está en '${current.state}' — entrega sin cambios`);
+        return { order: current, transitioned: false, previousState: current.state as order_state_enum };
+      }
       this.logger.log(
         `Order #${orderId} moved to 'delivered' (all items delivered)`,
       );
@@ -11461,7 +11502,15 @@ export class OrderFlowService {
    * `delivered` and `processing` are therefore accepted here; the underlying
    * `processing -> finished` transition is enabled in VALID_TRANSITIONS.
    */
-  async confirmDelivery(orderId: number) {
+  async confirmDelivery(
+    orderId: number,
+    /** QUI-1489 — la finaliza sola la validación de su pago: qué dice el historial y
+     * qué se comprueba y anota en la misma transacción (si lanza, nada cambia). */
+    automatic?: {
+      historyPayload: Prisma.InputJsonObject;
+      afterStateWrite: (tx: Prisma.TransactionClient) => Promise<void>;
+    },
+  ) {
     let order = await this.getOrder(orderId);
     // QUI-1311 — se rechaza antes de mover la orden.
     if (isEmptiedOnlyCancelable(order)) {
@@ -11474,9 +11523,15 @@ export class OrderFlowService {
     // pago y se finaliza con la transición de siempre (stock idempotente,
     // guarda de saldo). Una orden con saldo no entra aquí y conserva el 400.
     const zeroTotalFinish = isZeroTotalFinishCandidate(order);
+    // QUI-1489 — un crédito saldado desde Cuentas por cobrar sigue en `created` o
+    // `pending_payment`: se cierra desde ahí, como en `closeSettledCreditOrder`.
+    const settledCredit = automatic != null && this.isCreditSettled(order);
     if (zeroTotalFinish) {
       assertNoActiveFinancialSplit(order);
-    } else if (!FINISHABLE_STATES.includes(order.state as OrderState)) {
+    } else if (
+      !(settledCredit && ['created', 'pending_payment'].includes(order.state)) &&
+      !FINISHABLE_STATES.includes(order.state as OrderState)
+    ) {
       throw new BadRequestException(
         `Cannot confirm delivery for order in state '${order.state}'. ` +
           `Order must be in one of: [${FINISHABLE_STATES.join(', ')}].`,
@@ -11524,9 +11579,13 @@ export class OrderFlowService {
     }
 
     this.validateTransition(order.state as OrderState, 'finished');
-    const updatedOrder = await this.updateOrderState(orderId, 'finished', {
-      finished_at: new Date(),
-    }).catch(async (error: unknown) => {
+    // El abono de Cartera no pasó por la mesa: queda pagada antes de cerrar la orden.
+    if (settledCredit) await this.projectPaidOrderToTable(orderId, null);
+    const metadata = { finished_at: new Date() };
+    const updatedOrder = await (automatic
+      ? this.updateOrderState(orderId, 'finished', metadata, automatic)
+      : this.updateOrderState(orderId, 'finished', metadata)
+    ).catch(async (error: unknown) => {
       // QUI-1307 — la orden de $0 ya pasó a `processing` para cerrarse. Si el
       // cierre lo bloquea una regla (seriales, stock), vuelve a `created`, que
       // se puede editar, en vez de quedar varada en `processing`. El uso del

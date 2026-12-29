@@ -394,6 +394,7 @@ export class StorePrismaService extends BasePrismaService {
     'payment_notice_source_stores',
     'payment_validation_records',
     'payment_validation_events',
+    'payment_order_finishes',
     'payment_assistant_ai_usage',
     // QUI-1197 F4 — IA opcional (store_id propio NOT NULL).
     'payment_ai_analyses',
@@ -2770,6 +2771,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get payment_validation_events() {
     return this.scoped_client.payment_validation_events;
+  }
+
+  get payment_order_finishes() {
+    return this.scoped_client.payment_order_finishes;
   }
 
   get payment_assistant_ai_usage() {

@@ -343,6 +343,12 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       else await expect(projection).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001' });
     });
 
+    it('QUI-1489: a closed table settled from Cuentas por cobrar has nothing left to mark', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 76 });
+
+      await expect(service.projectOrderPaymentToTableSession(orderId, null)).resolves.toBeNull();
+    });
+
     it('is idempotent on a second projection: no new paid_at or event', async () => {
       prismaMock.table_sessions.findFirst
         .mockResolvedValueOnce({ id: sessionId, paid_at: null })
