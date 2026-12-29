@@ -13,6 +13,7 @@
  */
 
 import { Prisma } from '@prisma/client';
+import type { ResolvedCostingMethod } from '../inventory/shared/services/costing-method-resolver.service';
 
 /**
  * Order states that count as a CONSUMMATED sale. A sale is recognized when it
@@ -515,8 +516,12 @@ export interface StockRowValueInput {
   quantity: number;
   /** Σ(quantity_remaining × unit_cost) of the row's open cost layers; `undefined` when it has none. */
   layerValue: number | undefined;
+  /** Σ quantity_remaining of those same layers. */
+  layerUnits: number;
   /** `stock_levels.cost_per_unit` when one was recorded; `null` otherwise. */
   unitCost: number | null;
+  /** Effective costing method of the store (`CostingMethodResolverService`). */
+  costingMethod: ResolvedCostingMethod;
 }
 
 /** Value of one stock_levels row and whether it came from a real cost. */
@@ -529,13 +534,27 @@ export interface StockRowValue {
 /**
  * Current value of one stock_levels row (QUI-619). Never `products.cost_price`
  * (catalog price, not stock cost):
- *  1. open cost layers → their remaining value (CPP/FIFO snapshot);
- *  2. else `stock_levels.cost_per_unit` → quantity × unit cost;
- *  3. else → 0, flagged `costed: false` so coverage can warn about it.
+ *  1. open cost layers that hold every unit → their remaining value;
+ *  2. layers that hold only PART of the units (QUI-1497: initial stock and
+ *     positive adjustments create no layer, a received transfer does):
+ *     weighted average → quantity × unit cost, which already averages them all;
+ *     FIFO → the layers plus the remaining units at the unit cost, the same
+ *     cost `consumeCostLayers` charges for units without a layer;
+ *  3. no layers → quantity × `stock_levels.cost_per_unit`;
+ *  4. else → 0, flagged `costed: false` so coverage can warn about it.
  */
 export function resolveStockRowValue(input: StockRowValueInput): StockRowValue {
   if (input.layerValue !== undefined) {
-    return { value: input.layerValue, costed: true };
+    const unitsWithoutLayer = input.quantity - input.layerUnits;
+    if (unitsWithoutLayer <= 0 || !input.unitCost) {
+      return { value: input.layerValue, costed: true };
+    }
+    if (input.costingMethod === 'fifo') {
+      return {
+        value: input.layerValue + unitsWithoutLayer * input.unitCost,
+        costed: true,
+      };
+    }
   }
   if (input.unitCost !== null) {
     return { value: input.quantity * input.unitCost, costed: true };

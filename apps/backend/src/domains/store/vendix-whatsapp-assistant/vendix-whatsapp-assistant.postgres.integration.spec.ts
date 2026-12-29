@@ -3,6 +3,7 @@ import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { SalesAnalyticsService } from '../analytics/services/sales-analytics.service';
 import { InventoryAnalyticsService } from '../analytics/services/inventory-analytics.service';
+import { CostingMethodResolverService } from '../inventory/shared/services/costing-method-resolver.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -78,7 +79,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     scoped,
     prisma,
     new SalesAnalyticsService(scoped, cache as never),
-    new InventoryAnalyticsService(scoped, {} as never),
+    new InventoryAnalyticsService(scoped, {} as never, new CostingMethodResolverService(prisma)),
     new SessionsService(scoped, {} as never, {} as never, {} as never, {} as never),
     { getStoreCurrency: async () => 'COP' } as never,
   );

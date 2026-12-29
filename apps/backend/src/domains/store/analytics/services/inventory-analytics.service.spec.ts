@@ -82,6 +82,7 @@ function stockRowsFromProducts(products: readonly StockSource[]) {
 
 describe('InventoryAnalyticsService', () => {
   let service: InventoryAnalyticsService;
+  let costingMethodResolver: { resolveCostingMethod: jest.Mock };
   let prisma: MockStorePrismaService;
   /** stock_levels rows behind withoutScope() (see stockRowsFromProducts). */
   let stockDataset: ReturnType<typeof stockRowsFromProducts>;
@@ -139,7 +140,14 @@ describe('InventoryAnalyticsService', () => {
       is_owner: false,
     } as any);
 
-    service = new InventoryAnalyticsService(prisma as any, {} as any);
+    costingMethodResolver = {
+      resolveCostingMethod: jest.fn().mockResolvedValue('weighted_average'),
+    };
+    service = new InventoryAnalyticsService(
+      prisma as any,
+      {} as any,
+      costingMethodResolver as any,
+    );
   });
 
   afterEach(() => {
@@ -816,6 +824,38 @@ describe('InventoryAnalyticsService', () => {
         total_locations: 2,
       });
     });
+
+    it.each([
+      ['weighted_average', 102_000],
+      ['fifo', 2_000 + 100 * 1_009.901],
+    ])(
+      'QUI-1497 (%s): units without a layer still count after a transfer creates the first one',
+      async (method, expected) => {
+        costingMethodResolver.resolveCostingMethod.mockResolvedValue(method);
+        mockSnapshot({
+          products: [trackedProduct(1)],
+          stockLevels: [
+            stockRow({ product_id: 1, quantity_on_hand: 101, cost_per_unit: 1_009.901 }),
+          ],
+          layers: [
+            {
+              product_id: 1,
+              product_variant_id: null,
+              location_id: 1,
+              quantity_remaining: 1,
+              unit_cost: 2_000,
+            },
+          ],
+        });
+
+        const summary = await service.getInventorySummary({} as any);
+        const valuation = await service.getInventoryValuation({} as any);
+
+        expect(valuation.totals.total_value).toBeCloseTo(expected, 1);
+        expect(summary.total_stock_value).toBe(valuation.totals.total_value);
+        expect(costingMethodResolver.resolveCostingMethod).toHaveBeenCalledWith(1, 1);
+      },
+    );
 
     it('a product with no reorder_point nor min_stock_level is classified with the store settings threshold', async () => {
       prisma.store_settings.findFirst.mockResolvedValue({

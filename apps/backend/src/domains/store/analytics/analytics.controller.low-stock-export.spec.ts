@@ -36,7 +36,7 @@ describe('AnalyticsController low-stock XLSX export', () => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false });
     settings = jest.fn().mockResolvedValue(null);
     const prisma = { products: { findMany: jest.fn() }, store_settings: { findFirst: settings } } as unknown as StorePrismaService;
-    inventory = new InventoryAnalyticsService(prisma, new ResponseService());
+    inventory = new InventoryAnalyticsService(prisma, new ResponseService(), { resolveCostingMethod: jest.fn().mockResolvedValue('weighted_average') } as any);
     controller = new AnalyticsController(null!, inventory, null!, null!, null!, null!, null!, null!, null!, null!, new ResponseService(), prisma, null!, null!, { describe: jest.fn().mockResolvedValue([]) } as any);
     headers = {};
     body = undefined;

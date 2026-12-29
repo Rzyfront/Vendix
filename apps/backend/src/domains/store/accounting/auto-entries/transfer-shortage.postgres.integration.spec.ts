@@ -13,6 +13,7 @@ import {
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
 import { OrgTransfersService } from '../../../organization/inventory/transfers/org-transfers.service';
+import { InventoryAnalyticsService } from '../../analytics/services/inventory-analytics.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
@@ -1694,6 +1695,34 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
           units: 3,
           value: 6_000,
         });
+      },
+    );
+
+    // Las 100 del destino no tienen capa, como el stock inicial de un producto.
+    // Con PEPS, lo que no tiene capa vale lo que cobraría su salida.
+    it.each([
+      ['promedio', undefined, 102_000],
+      ['PEPS', { inventory: { costing_method: 'fifo' } }, 102_990],
+    ] as const)(
+      'Valoración con %s: cuenta las unidades que ya había aunque no tengan capa',
+      async (_name, settings, expected) => {
+        const shop = await openShop(settings as any);
+        const second = await addLocation(shop.storeId);
+        const product_id = await stock(shop, { quantity: 5, cost: 2_000 });
+        await onHand(product_id, second, 100, 1_000);
+
+        await move('tienda', 'recepción', shop, second, product_id, 1);
+
+        const analytics = new InventoryAnalyticsService(
+          prisma,
+          {} as any,
+          new CostingMethodResolverService(global),
+        );
+        const { totals } = await inContext(shop.storeId, () =>
+          analytics.getInventoryValuation({ location_id: second } as any),
+        );
+        expect(totals.total_quantity).toBe(101);
+        expect(Math.round(totals.total_value)).toBe(expected);
       },
     );
 

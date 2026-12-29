@@ -680,14 +680,35 @@ describe('Analytics-metrics contract (Anchor regression)', () => {
 
     it('resolveStockRowValue: cost layers first, then the unit cost, else 0 flagged as not costed', () => {
       expect(
-        resolveStockRowValue({ quantity: 5, layerValue: 50, unitCost: 99 }),
+        resolveStockRowValue({ quantity: 5, layerValue: 50, layerUnits: 5, unitCost: 99, costingMethod: 'weighted_average' }),
       ).toEqual({ value: 50, costed: true });
       expect(
-        resolveStockRowValue({ quantity: 3, layerValue: undefined, unitCost: 4 }),
+        resolveStockRowValue({ quantity: 3, layerValue: undefined, layerUnits: 0, unitCost: 4, costingMethod: 'weighted_average' }),
       ).toEqual({ value: 12, costed: true });
       expect(
-        resolveStockRowValue({ quantity: 2, layerValue: undefined, unitCost: null }),
+        resolveStockRowValue({ quantity: 2, layerValue: undefined, layerUnits: 0, unitCost: null, costingMethod: 'weighted_average' }),
       ).toEqual({ value: 0, costed: false });
+    });
+
+    // QUI-1497: 100 units at $1.000 without a layer, 1 received at $2.000.
+    it('resolveStockRowValue: layers that hold only part of the units never hide the rest', () => {
+      const received = { quantity: 101, layerValue: 2_000, layerUnits: 1 };
+      const averaged = resolveStockRowValue({
+        ...received,
+        unitCost: 102_000 / 101,
+        costingMethod: 'weighted_average',
+      });
+      expect(averaged.value).toBeCloseTo(102_000, 6);
+      expect(averaged.costed).toBe(true);
+      expect(
+        resolveStockRowValue({ ...received, unitCost: 1_000, costingMethod: 'fifo' }),
+      ).toEqual({ value: 102_000, costed: true });
+      // No usable unit cost: the layers are the only known value.
+      for (const unitCost of [null, 0]) {
+        expect(
+          resolveStockRowValue({ ...received, unitCost, costingMethod: 'weighted_average' }),
+        ).toEqual({ value: 2_000, costed: true });
+      }
     });
   });
 });

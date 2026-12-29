@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import {
   InventoryAnalyticsQueryDto,
   Granularity,
@@ -499,6 +500,7 @@ export class InventoryAnalyticsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly responseService: ResponseService,
+    private readonly costingMethodResolver: CostingMethodResolverService,
   ) {
     // Logger kept as an instance field (not via @InjectLogger) so the class
     // declares its logging surface at construction time — easier to grep and
@@ -648,8 +650,12 @@ export class InventoryAnalyticsService {
       store_id: context.store_id,
     };
 
-    // Both reads are independent (QUI-616 review, P3-2).
-    const [stockLevels, layers] = await Promise.all([
+    // Independent reads (QUI-616 review, P3-2).
+    const [costingMethod, stockLevels, layers] = await Promise.all([
+      this.costingMethodResolver.resolveCostingMethod(
+        context.organization_id,
+        context.store_id,
+      ),
       baseClient.stock_levels.findMany({
         where: {
           ...(locationId && { location_id: locationId }),
@@ -686,30 +692,35 @@ export class InventoryAnalyticsService {
       }),
     ]);
 
-    const layerValueByStockKey = new Map<string, number>();
+    const layersByStockKey = new Map<
+      string,
+      { value: number; units: number }
+    >();
     for (const layer of layers) {
       const key = this.getStockKey(
         layer.location_id,
         layer.product_id,
         layer.product_variant_id,
       );
-      const value =
-        Number(layer.quantity_remaining || 0) * Number(layer.unit_cost || 0);
-      layerValueByStockKey.set(
-        key,
-        (layerValueByStockKey.get(key) || 0) + value,
-      );
+      const units = Number(layer.quantity_remaining || 0);
+      const entry = layersByStockKey.get(key) ?? { value: 0, units: 0 };
+      entry.value += units * Number(layer.unit_cost || 0);
+      entry.units += units;
+      layersByStockKey.set(key, entry);
     }
 
     return stockLevels.map((sl: any): ValuedStockRow => {
       const quantity = Number(sl.quantity_on_hand || 0);
       const unitCost = sl.cost_per_unit ? Number(sl.cost_per_unit) : null;
+      const rowLayers = layersByStockKey.get(
+        this.getStockKey(sl.location_id, sl.product_id, sl.product_variant_id),
+      );
       const { value, costed } = resolveStockRowValue({
         quantity,
-        layerValue: layerValueByStockKey.get(
-          this.getStockKey(sl.location_id, sl.product_id, sl.product_variant_id),
-        ),
+        layerValue: rowLayers?.value,
+        layerUnits: rowLayers?.units ?? 0,
         unitCost,
+        costingMethod,
       });
       return {
         location_id: sl.inventory_locations?.id || 0,
