@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "online.vendix.print.nucleo"
+# Android 8 no trae la limpieza de memoria de Java 9.
+java_8_compatible = true

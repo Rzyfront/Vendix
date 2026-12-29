@@ -1,0 +1,24 @@
+{
+  "nota": "Agregado a apps/print/contrato-v1.json: lo nuevo que envía Vendix Print para Android. `connection` también puede ser `bluetooth` o `usb`; esas impresoras son siempre de rollo. Todo lo demás es el mismo contrato. Lo comprueban nucleo/src/lib.rs y vendix-print.contract.spec.ts. No se cambia ni se quita nada: si una versión nueva envía algo más, se agrega otro archivo.",
+  "peticiones": {
+    "printers": {
+      "printers": [
+        {
+          "key": "Bluetooth 66:22:3C:4D:5E:6F",
+          "name": "POS-58",
+          "connection": "bluetooth",
+          "paper_width_mm": 58,
+          "is_available": true
+        },
+        {
+          "key": "USB 0416:5011",
+          "name": "USB Printing Support",
+          "connection": "usb",
+          "paper_width_mm": 80,
+          "is_available": false,
+          "status_message": "Desconectada. Revisa el cable y que esté encendida."
+        }
+      ]
+    }
+  }
+}

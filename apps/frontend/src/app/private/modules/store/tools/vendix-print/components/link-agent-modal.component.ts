@@ -38,7 +38,7 @@ const CHECK_EVERY_MS = 10_000;
       } @else {
         <div class="space-y-4">
           <ol class="list-decimal space-y-1 pl-5 text-sm text-text-secondary">
-            <li>Abre Vendix Print en el PC donde está la impresora.</li>
+            <li>Abre Vendix Print en el equipo donde está la impresora.</li>
             <li>Escribe este código y toca «Vincular».</li>
           </ol>
           <div class="rounded-2xl border border-primary/25 bg-primary/10 px-3 py-5 text-center">

@@ -213,7 +213,7 @@ fn main() {
     match result {
         Ok((_instance, data)) if pairing => {
             let code = args.get(1).map(String::as_str).unwrap_or_default();
-            let linked = load_settings(&data).and_then(|s| link::pair_once(&setup(&data, &s), code));
+            let linked = load_settings(&data).and_then(|s| link::pair_once(&setup(&data, &s), code, &system::now()));
             std::process::exit(i32::from(linked.is_err()));
         }
         Ok((instance, data)) => run(instance, data, background),
@@ -237,6 +237,7 @@ fn load_settings(data: &Path) -> Result<Settings, String> {
 
 fn setup(data: &Path, settings: &Settings) -> link::Setup {
     link::Setup {
+        host: Arc::new(link::Windows),
         data: data.to_owned(),
         me: Me {
             installation_id: settings.installation_id.clone(),

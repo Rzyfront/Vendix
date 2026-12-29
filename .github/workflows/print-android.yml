@@ -1,0 +1,152 @@
+# Vendix Print para Android (apps/print-android). No publica nada, no usa secretos y no
+# toca las demás apps. El APK sale con firma de depuración: es para probar.
+name: Vendix Print Android
+
+on:
+  push:
+    branches: [todo/print-android]
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'apps/print-android/**'
+      # El núcleo es el mismo de Windows: un cambio allá también cambia esta app.
+      - 'apps/print/crates/core/**'
+      - 'apps/print/Cargo.toml'
+      - 'apps/print/assets/**'
+      - 'apps/print/ci/**'
+      - '.github/workflows/print-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: print-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nucleo:
+    name: Núcleo y formato
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/print-android/nucleo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/print-android/nucleo/target
+          key: print-android-nucleo-${{ hashFiles('apps/print-android/nucleo/Cargo.lock') }}
+      - name: Pruebas
+        run: cargo test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candado
+          path: apps/print-android/nucleo/Cargo.lock
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      # En la Mac del equipo no hay Rust: si el formato no cuadra, el arreglo queda listo
+      # para aplicar en el artefacto «formato-android».
+      - name: Formato
+        id: formato
+        if: always()
+        run: |
+          cargo fmt --all
+          git diff --output="$RUNNER_TEMP/formato.patch" -- '*.rs'
+          [ ! -s "$RUNNER_TEMP/formato.patch" ] || echo 'cambios=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.formato.outputs.cambios == 'true'
+        with:
+          name: formato-android
+          path: ${{ runner.temp }}/formato.patch
+      - name: El formato debe estar aplicado
+        if: always() && steps.formato.outputs.cambios == 'true'
+        run: |
+          echo 'Falta aplicar cargo fmt: descarga «formato-android» y usa git apply.'
+          exit 1
+
+  apk:
+    name: APK de prueba
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/print-android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/bin/cargo-ndk-env
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            apps/print-android/nucleo/target
+          key: print-android-apk-${{ hashFiles('apps/print-android/nucleo/Cargo.lock') }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.9.4'
+      - name: Compilar
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+          gradle --no-daemon assembleRelease
+          mkdir -p salida
+          cp app/build/outputs/apk/release/app-release.apk salida/vendix-print-android.apk
+      - name: Permisos y firma
+        run: |
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/36.* | tail -1)"
+          "$tools/apksigner" verify --print-certs salida/vendix-print-android.apk
+          "$tools/aapt2" dump badging salida/vendix-print-android.apk | tee salida/apk.txt
+          ! grep -i 'LOCATION' salida/apk.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vendix-print-android-apk
+          path: apps/print-android/salida/vendix-print-android.apk
+
+  emulador:
+    name: Android ${{ matrix.version }}
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: '8', api: 26, target: default, prueba: --corta }
+          - { version: '15', api: 35, target: google_apis, prueba: '' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: vendix-print-android-apk
+          path: apk
+      - name: Acelerar el emulador
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          python3 -m pip install --disable-pip-version-check --break-system-packages pypdfium2==4.30.0
+          fc-match Arial
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: python3 apps/print-android/ci/prueba_android.py apk/vendix-print-android.apk evidencia ${{ matrix.prueba }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidencia-android-${{ matrix.version }}
+          path: evidencia

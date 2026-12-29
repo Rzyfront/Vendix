@@ -65,8 +65,8 @@ export class ReportedPrinterDto {
   @MaxLength(120)
   name!: string;
 
-  @IsIn(['windows', 'network'])
-  connection!: 'windows' | 'network';
+  @IsIn(['windows', 'network', 'bluetooth', 'usb'])
+  connection!: 'windows' | 'network' | 'bluetooth' | 'usb';
 
   @IsOptional()
   @IsInt()

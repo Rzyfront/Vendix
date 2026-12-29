@@ -26,6 +26,13 @@ import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 
 const ROLL_WIDTHS = [80, 58];
 
+const CONNECTION_LABELS: Record<PrintPrinter['connection'], string> = {
+  windows: 'Instalada en Windows',
+  network: 'Impresora de red',
+  bluetooth: 'Bluetooth',
+  usb: 'Cable USB',
+};
+
 /** Rollos y, si está instalada en Windows, hojas. */
 function paperOptions({ connection, paper_width_mm }: PrintPrinter) {
   const widths = [...ROLL_WIDTHS, ...(connection === 'windows' ? [SHEET_PAPER_MM] : [])];
@@ -72,7 +79,7 @@ const RESOLUTIONS = [
           </div>
           <p class="text-xs text-text-secondary">
             @if (!agent().is_online) {
-              {{ lastSeen() }}. Revisa que el PC esté encendido y con Vendix Print abierto.
+              {{ lastSeen() }}. Revisa que el equipo esté encendido y con Vendix Print abierto.
             } @else if (agent().app_version) {
               Versión {{ agent().app_version }}
             }
@@ -190,7 +197,7 @@ export class PrintAgentCardComponent {
         label,
         tone,
         detail: [
-          printer.connection === 'network' ? 'Impresora de red' : 'Instalada en Windows',
+          CONNECTION_LABELS[printer.connection],
           printer.printer_key !== printer.name && printer.printer_key,
           isSheet && 'Usa el tamaño, los márgenes y la orientación de cada documento',
           printer.status_message,
