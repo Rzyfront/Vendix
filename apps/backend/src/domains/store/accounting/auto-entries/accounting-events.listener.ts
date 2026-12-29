@@ -2009,6 +2009,7 @@ export class AccountingEventsListener {
 
   // ===== LAYAWAY (PLAN SEPARÉ) =====
 
+  @OnEvent('layaway.down_payment_received')
   @OnEvent('layaway.payment_received')
   async handleLayawayPaymentReceived(event: {
     store_id: number;

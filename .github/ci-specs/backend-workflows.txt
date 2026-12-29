@@ -376,7 +376,10 @@ src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
+src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
+src/domains/store/layaway/layaway.create-reservation.spec.ts
+src/domains/store/layaway/layaway.http-contract.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
 src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
@@ -453,6 +456,7 @@ src/domains/store/orders/shared/credit-interest-return.util.spec.ts
 src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/shared/returned-parts.util.spec.ts
+src/domains/store/orders/stock-transfers/transfer-cost.spec.ts
 src/domains/store/orders/utils/customer-order-progress.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts

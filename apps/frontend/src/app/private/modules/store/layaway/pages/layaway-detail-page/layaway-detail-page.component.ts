@@ -17,6 +17,13 @@ import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pi
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { TableColumn, TableComponent } from '../../../../../../shared/components/table/table.component';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { randomUuid } from '../../../../../../shared/utils/random-uuid.util';
+import type { DepositMethodChoice } from '../../../reservations/components/service-stations/open-session-deposit/deposit-payment-methods.util';
+import {
+  LAYAWAY_METHODS_QUERY,
+  isLayawayAlreadySaved,
+  toLayawayMethodChoices,
+} from '../../utils/layaway-payment.util';
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
@@ -65,7 +72,16 @@ export class LayawayDetailPageComponent {
   paymentReference = signal('');
   paymentNotes = signal('');
   isProcessingPayment = signal(false);
-  paymentMethods = signal<any[]>([]);
+  paymentMethods = signal<DepositMethodChoice[]>([]);
+  paymentMethodsStatus = signal<'loading' | 'ready' | 'error'>('loading');
+  /** Clave del abono en curso: se conserva hasta saber que se guardó. */
+  private paymentRequestId: string | null = null;
+  canSubmitPayment = computed(
+    () =>
+      !this.isProcessingPayment() &&
+      this.paymentAmount() > 0 &&
+      this.paymentMethodId() !== null,
+  );
 
   // Cancel modal
   showCancelModal = signal(false);
@@ -101,13 +117,14 @@ export class LayawayDetailPageComponent {
   constructor() {
     const id = Number(this.route.snapshot.paramMap.get('id'));
     this.loadPlan(id);
-    this.payment_methods_service.getStorePaymentMethods({ is_active: true } as any)
+    this.payment_methods_service.getStorePaymentMethods(LAYAWAY_METHODS_QUERY)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (response: any) => {
-          const methods = response.data || response;
-          this.paymentMethods.set(Array.isArray(methods) ? methods : []);
+        next: (response) => {
+          this.paymentMethods.set(toLayawayMethodChoices(response));
+          this.paymentMethodsStatus.set('ready');
         },
+        error: () => this.paymentMethodsStatus.set('error'),
       });
   }
 
@@ -231,17 +248,20 @@ export class LayawayDetailPageComponent {
   submitPayment(): void {
     const installment = this.selectedInstallment();
     const plan = this.plan();
-    if (!installment || !plan) return;
+    const methodId = this.paymentMethodId();
+    if (!installment || !plan || methodId === null || !this.canSubmitPayment()) return;
 
     this.isProcessingPayment.set(true);
+    const requestId = (this.paymentRequestId ??= randomUuid());
     this.layaway_service.makePayment(plan.id, {
       installment_id: installment.id,
       amount: this.paymentAmount(),
-      store_payment_method_id: this.paymentMethodId() || undefined,
+      store_payment_method_id: methodId,
       transaction_id: this.paymentReference() || undefined,
       notes: this.paymentNotes() || undefined,
-    }).subscribe({
+    }, requestId).subscribe({
       next: () => {
+        this.paymentRequestId = null;
         this.isProcessingPayment.set(false);
         this.closePaymentModal();
         this.loadPlan(plan.id);
@@ -250,6 +270,12 @@ export class LayawayDetailPageComponent {
       error: (err: unknown) => {
         this.isProcessingPayment.set(false);
         this.toast.error(extractApiErrorMessage(err));
+        if (isLayawayAlreadySaved(err)) {
+          // Se muestra el abono que ya quedó; el siguiente es otro abono.
+          this.paymentRequestId = null;
+          this.closePaymentModal();
+          this.loadPlan(plan.id);
+        }
       },
     });
   }

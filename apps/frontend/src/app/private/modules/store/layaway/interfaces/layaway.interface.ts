@@ -93,6 +93,7 @@ export interface CreateLayawayRequest {
   customer_id: number;
   currency?: string;
   down_payment_amount?: number;
+  /** Required by the API when there is a down payment. */
   down_payment_method_id?: number;
   notes?: string;
   internal_notes?: string;
@@ -117,7 +118,7 @@ export interface CreateLayawayRequest {
 export interface MakePaymentRequest {
   amount: number;
   installment_id?: number;
-  store_payment_method_id?: number;
+  store_payment_method_id: number;
   transaction_id?: string;
   notes?: string;
 }
