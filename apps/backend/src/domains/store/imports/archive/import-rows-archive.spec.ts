@@ -4,12 +4,14 @@ import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { importAiBatchDedupId } from '../contracts/imports-contract';
 import { ARCHIVE_FILE as FILE, T0, buildArchiveWorld as build, hours, refused, uuid } from './import-archive.world-spec';
 import {
+  addWrittenRows,
   appendReadRows,
   dropReadRows,
   importReadBatchKey,
   importRowsArchiveKey,
   ledgerOfRows,
   moveReadRows,
+  readLedgerOf,
   writeReadBatch,
   type ImportReadRow,
 } from './import-rows-archive';
@@ -504,6 +506,31 @@ describe('Recuento de lo leído (§18.1)', () => {
     expect(moveReadRows(moved, [3, 4, 9])).toMatchObject({ received: 2, other_part: [{ from: 2, to: 5 }] });
     expect(moveReadRows(ledger, [])).toBe(ledger);
     expect(moveReadRows(null, [1])).toBeNull();
+  });
+
+  describe('filas que la persona agregó a una tabla leída (u5-43)', () => {
+    const read = appendReadRows(null, 1, 3);
+
+    it('se cuentan una vez, después de las leídas; confirmar otra vez vuelve a contar desde lo que se leyó', () => {
+      const once = addWrittenRows(read, [4, 6]);
+      expect(once).toMatchObject({ received: 5, first_row: 1, last_row: 6, other_part: [{ from: 5, to: 5 }] });
+      expect(readLedgerOf(once)).toEqual(read);
+      expect(addWrittenRows(once, [4, 6])).toEqual(once);
+      expect(addWrittenRows(once, [4])).toMatchObject({ received: 4, last_row: 4 });
+      expect(addWrittenRows(once, [])).toEqual(read);
+    });
+
+    it('un número que ya es de lo leído no suma; uno que cayó en lo que pasó a la otra parte, sí', () => {
+      expect(addWrittenRows(read, [2])).toEqual(read);
+      const cut = { ...read, received: 2, last_row: 4, other_part: [{ from: 3, to: 4 }] };
+      expect(addWrittenRows(cut, [4])).toMatchObject({ received: 3, last_row: 4, other_part: [{ from: 3, to: 3 }] });
+    });
+
+    it('volver a leer o quitar filas de la tabla sigue desde el recuento de lo leído', () => {
+      const once = addWrittenRows(read, [4]);
+      expect(appendReadRows(once, 4, 2)).toEqual(appendReadRows(read, 4, 2));
+      expect(moveReadRows(once, [3])).toEqual(moveReadRows(read, [3]));
+    });
   });
 
   it('las filas escritas a mano llevan sus propios números', () => {

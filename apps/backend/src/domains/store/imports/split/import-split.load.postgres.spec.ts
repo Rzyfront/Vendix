@@ -247,7 +247,7 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     const split = app.get(ImportSplitService, { strict: false });
     const split_group_id = randomUUID();
     await db().import_runs.update({ where: { id: run.id }, data: { status: 'analyzing', split_group_id, split_part: 1 } });
-    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
+    for (const count of ['stagedRows', 'loadRows']) jest.spyOn(split as any, count).mockResolvedValue(50_001);
     expect(await inStore(store, () => split.closeStructure({ id: run.id }))).toMatchObject({ kind: 'split' });
     await db().import_runs.update({ where: { id: run.id }, data: { status: 'ready' } });
     const other = await db().import_runs.findFirstOrThrow({ where: { split_group_id, split_part: 2 } });
@@ -506,7 +506,7 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     expect(await current(run)).toMatchObject({ status: 'needs_input', context: { pending_analysis_sources: [source.id] } });
 
     const split = app.get(ImportSplitService, { strict: false });
-    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
+    for (const count of ['stagedRows', 'loadRows']) jest.spyOn(split as any, count).mockResolvedValue(50_001);
     await expect(inStore(b, () => split.requestSplit(run.public_id))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
     await inStore(a, () => split.requestSplit(run.public_id));
     // Nothing was cut: that file is read first.
@@ -720,7 +720,7 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
       const split_group_id = randomUUID();
       await db().import_runs.update({ where: { id: run.id }, data: { status: 'analyzing', split_group_id, split_part: 1 } });
       const split = app.get(ImportSplitService, { strict: false });
-      jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
+      for (const count of ['stagedRows', 'loadRows']) jest.spyOn(split as any, count).mockResolvedValue(50_001);
       expect(await inStore(a, () => split.closeStructure({ id: run.id }))).toMatchObject({
         kind: 'row_limit',
         row_limit: { can_split: false, reason: expect.stringContaining('sin separar registros que van juntos') },
@@ -772,7 +772,7 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     await work();
     // Doubles: that file has 50.001 rows, and with the other one the preview holds them all.
     await db().import_sources.update({ where: { id: first.id }, data: { row_count_estimate: 50_001 } });
-    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_005);
+    for (const count of ['stagedRows', 'loadRows']) jest.spyOn(split as any, count).mockResolvedValue(50_005);
     const row_limit = { rows: 50_001, max: 50_000, split_max: 100_000, can_split: null };
     const second = await upload(files[1], 'dos.csv', 4);
     await db().import_runs.update({
@@ -815,7 +815,7 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     const plan = splitRules.planImportSplit;
     jest.spyOn(splitRules, 'planImportSplit').mockImplementation((tables, parents) => plan(tables, parents, 8));
     const split = app.get(ImportSplitService, { strict: false });
-    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(90_000);
+    for (const count of ['stagedRows', 'loadRows']) jest.spyOn(split as any, count).mockResolvedValue(90_000);
     jest.spyOn(app.get(ImportSourceRemoveService, { strict: false }) as any, 'stagedLeft').mockResolvedValue(60_000);
     for (const [source, table, row_count_estimate, row_count] of [[products, run.tables[0], 30_000, 10], [prices, run.tables[1], 60_000, 6]] as const) {
       await db().import_sources.update({ where: { id: source.id }, data: { lane: 'fast', format_class: 'sheet', row_count_estimate } });

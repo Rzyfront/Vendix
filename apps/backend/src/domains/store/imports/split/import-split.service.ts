@@ -21,7 +21,9 @@ import {
   type ImportTargetKey,
 } from '../contracts/imports-contract';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
+import { isSettledByAi, NO_SOURCE } from '../analysis/analysis-sources';
 import { downloadSource } from '../analysis/import-analysis-pipeline';
+import { readLedgerOf } from '../archive/import-rows-archive';
 import { BankStatementImportTarget } from '../adapters/bank-statements/bank-statement.import-target';
 import { expenseTableMayBeDocument, MAX_DOCUMENT_LINES } from '../adapters/expenses/expenses.import-target';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
@@ -33,7 +35,6 @@ import {
 } from '../extract/tabular/tabular-limits';
 import { countedImportRows, verifyImportSource } from '../extract/tabular/tabular-source-verifier';
 import { documentTablePage } from '../extract/document/document-check.types';
-import { failedAiPages, handwrittenPages, type HandwrittenTable } from '../extract/document/reread-pages';
 import type { ImportRowLedger } from '../normalize/row-ledger';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -51,7 +52,19 @@ import {
   type StagingRunRecord,
 } from '../staging/staging.types';
 import {
-  IMPORT_COUNTED_STORAGE,
+  clearSplitMark,
+  hasUnsolvedPages,
+  rowsToLoad,
+  splitSources,
+  splitStagedRows,
+  unreadFiles,
+  UNSOLVED_PAGES_DETAIL,
+  UNSOLVED_PAGES_MESSAGE,
+  waitsForUnsolvedPages,
+  withoutRowLimit,
+  type SplitSource,
+} from './import-split-notice';
+import {
   IMPORT_DIVIDED_FILES_MESSAGE,
   IMPORT_DIVIDED_MESSAGE,
   IMPORT_SPLIT_ORDER_MESSAGE,
@@ -61,7 +74,6 @@ import {
   planImportSplit,
   splitRowLedger,
   ImportSplitStage,
-  type ImportCountedSource,
   type ImportSplitOutcome,
   type ImportSplitPlan,
   type ImportSplitTable,
@@ -77,11 +89,6 @@ const SPLIT_TX_OPTIONS = { timeout: 5 * 60_000, maxWait: 10_000 } as const;
 const RELATIONS_KEY = 'split_relations';
 
 const PENDING_FILE_MESSAGE = 'Analiza primero el archivo que agregaste';
-const UNSOLVED_PAGES_MESSAGE =
-  'Quedaron páginas sin leer. Antes de dividir, vuelve a leerlas, escríbelas a mano o exclúyelas.';
-
-/** Without columns: their tables only come from the text or from the AI. */
-const NOT_TABULAR: readonly string[] = ['pdf', 'image'];
 
 /**
  * `dependsOn` that only says what loads first, not that a row names the
@@ -180,15 +187,6 @@ interface CutTable {
   document_header?: unknown;
 }
 
-/** A file of the run, as «Dividir» looks at it. */
-type SplitSource = ImportCountedSource & {
-  lane: string | null;
-  format_class: string | null;
-  pages_pending: number[] | null;
-  pages_failed_ai: unknown;
-  ai_batches: unknown;
-};
-
 /**
  * «Dividir en 2 importaciones» (odd/tasks/importador-universal.md §12.1,
  * §4.6; D6, R8, D5):
@@ -254,13 +252,15 @@ export class ImportSplitService implements ImportSplitStage {
     if (run.status !== 'uploaded' && (await this.hasUnsolvedPages(run.id, live_ids))) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, UNSOLVED_PAGES_MESSAGE, { reason: 'unsolved_pages' });
     }
-    const impossible = [limit, noticed].find((l) => l?.can_split === false);
+    // The notice of the pages keeps the rows of its last edit: the cut counts them again and says why not.
+    const solved = waitsForUnsolvedPages(run.error_detail);
+    const impossible = [limit, solved ? undefined : noticed].find((l) => l?.can_split === false);
     if (impossible) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, impossible.reason, { row_limit: impossible });
     }
     if (run.status !== 'uploaded') {
       const staged = await this.stagedRows(run.id);
-      if (staged <= IMPORT_MAX_ROWS && noticed?.can_split !== null) {
+      if (staged <= IMPORT_MAX_ROWS && noticed?.can_split !== null && !solved) {
         throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       }
       // A file waiting for «Analizar» may already have the rows of another of
@@ -272,12 +272,15 @@ export class ImportSplitService implements ImportSplitStage {
       // the cut runs now and nothing is read again.
       // Also when the card only waited for some pages: leaving them out may have
       // brought it under the cap, and then there is nothing to cut nor to read.
-      const solved = noticed?.reason === UNSOLVED_PAGES_MESSAGE;
       if ((staged > IMPORT_MAX_ROWS || solved) && !unread.length) return this.cutNow(run);
       // The analysis stopped at the cap without the rows of some file: only
       // those are read, so what was reviewed of the others stays.
       // With none waiting and all of them unread, the analysis already reads all.
-      if (unread.length && (waiting.length || unread.length < live_ids.length)) await this.leavePending(run, unread);
+      // Never a file the AI, or the person, already went through: it would ask
+      // for its pages again. The ones it still waits for go to the AI (u5-43).
+      const settled = new Set((await this.sourcesOf(run.id)).filter(isSettledByAi).map((s) => s.id));
+      const reads = (unread.length ? unread : live_ids).filter((id) => waiting.includes(id) || !settled.has(id));
+      if (waiting.length || reads.length < live_ids.length) await this.leavePending(run, reads.length ? reads : [NO_SOURCE]);
     }
     await this.mark(run);
     // The one analysis of the file (u2-04 `analyze`): a retry after a queue
@@ -295,44 +298,12 @@ export class ImportSplitService implements ImportSplitStage {
     return (await this.sourcesOf(run.id)).some((s) => pending.includes(s.id) && !s.lane);
   }
 
-  /**
-   * Whether a live file has pages the AI did not read, or left half read. The
-   * parts share their files: cut now, each would have those pages by its own,
-   * and solving them in one would not solve them in the other.
-   */
-  private async hasUnsolvedPages(runId: number, live: readonly number[]): Promise<boolean> {
-    const sources = (await this.sourcesOf(runId)).filter((s) => live.includes(s.id));
-    if (!sources.some((s) => failedAiPages(s).length > 0)) return false;
-    const manual = (await this.prisma.import_tables.findMany({
-      where: { run_id: runId, source_id: { in: sources.map((s) => s.id) }, is_manual: true },
-      select: { source_id: true, table_key: true, locator: true, status: true, is_manual: true },
-    })) as HandwrittenTable[];
-    return sources.some((s) => failedAiPages({ ...s, handwritten: handwrittenPages(s.id, manual) }).length > 0);
+  private hasUnsolvedPages(runId: number, live: readonly number[]): Promise<boolean> {
+    return hasUnsolvedPages(this.prisma, runId, live);
   }
 
-  /** Files that count and whose rows, or pages for the AI, are not in the preview. */
-  private async unreadFiles(run: StagingRunRecord, live: readonly number[]): Promise<number[]> {
-    const sources = (await this.sourcesOf(run.id)).filter((s) => live.includes(s.id));
-    const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, source_id: { in: sources.map((s) => s.id) }, is_manual: false },
-      select: { id: true, source_id: true, status: true, row_count: true },
-    })) as { id: bigint; source_id: number; status: string; row_count: number }[];
-    const unread: number[] = [];
-    for (const source of sources) {
-      const waitsForAi = source.lane === 'ai' || (NOT_TABULAR.includes(source.format_class ?? '') && !!source.pages_pending?.length);
-      if (waitsForAi) {
-        if (source.pages_pending?.length) unread.push(source.id);
-        continue;
-      }
-      const own = tables.filter((t) => t.source_id === source.id);
-      if (own.some((t) => t.row_count > 0)) continue;
-      if (own.length && own.every((t) => STAGING_IGNORED_TABLE_STATUSES.includes(t.status))) continue;
-      const rows = own.length
-        ? await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: { in: own.map((t) => t.id) } } })
-        : 0;
-      if (rows === 0) unread.push(source.id);
-    }
-    return unread;
+  private unreadFiles(run: Pick<StagingRunRecord, 'id'>, live: readonly number[]): Promise<number[]> {
+    return unreadFiles(this.prisma, run.id, live);
   }
 
   /** What the next analysis reads (`analysis_sources`). */
@@ -370,11 +341,14 @@ export class ImportSplitService implements ImportSplitStage {
       const outcome = await this.closeStructure({ id: run.id });
       if (outcome.kind === 'not_requested') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       if (outcome.kind !== 'row_limit') await this.decisions.obsolete(run.id, null, 'row_limit');
-      const { row_limit: _noticed, ...detail } = record(run.error_detail);
       await this.prisma.import_runs.updateMany({
         where: { id: run.id, revision: bumped.revision },
         data: {
-          error_detail: { ...detail, ...(outcome.kind === 'not_needed' ? {} : { row_limit: outcome.row_limit }) } as unknown as Prisma.InputJsonValue,
+          error_detail: {
+            ...withoutRowLimit(run.error_detail),
+            ...(outcome.kind === 'not_needed' ? {} : { row_limit: outcome.row_limit }),
+            ...(outcome.kind === 'row_limit' ? outcome.detail : {}),
+          } as unknown as Prisma.InputJsonValue,
         },
       });
       await this.decisions.settle(bumped);
@@ -443,8 +417,8 @@ export class ImportSplitService implements ImportSplitStage {
     }
 
     const staged = await this.stagedRows(run.id);
-    if (staged <= IMPORT_MAX_ROWS) {
-      await this.clearMark(run);
+    if ((await this.loadRows(run.id)) <= IMPORT_MAX_ROWS) {
+      await clearSplitMark(this.prisma, run);
       return { kind: 'not_needed' };
     }
     if (await this.hasUnsolvedPages(run.id, (await this.readLimit(run as unknown as StagingRunRecord)).live_ids)) {
@@ -455,7 +429,7 @@ export class ImportSplitService implements ImportSplitStage {
         split_max: IMPORT_SPLIT_MAX_ROWS,
         can_split: null,
         reason: UNSOLVED_PAGES_MESSAGE,
-      });
+      }, UNSOLVED_PAGES_DETAIL);
     }
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } },
@@ -530,7 +504,7 @@ export class ImportSplitService implements ImportSplitStage {
   }
 
   /** Not cut: the card says why and what can be done. */
-  private async leaveWhole(run: SplitRun, limit: ImportRowLimit): Promise<ImportSplitOutcome> {
+  private async leaveWhole(run: SplitRun, limit: ImportRowLimit, detail?: Readonly<Record<string, string>>): Promise<ImportSplitOutcome> {
     await this.decisions.ensure(run as unknown as StagingRunRecord, {
       kind: 'row_limit',
       table_id: null,
@@ -538,7 +512,7 @@ export class ImportSplitService implements ImportSplitStage {
       options: importRowLimitOptions(limit),
       details: { ...limit },
     });
-    return { kind: 'row_limit', row_limit: limit };
+    return { kind: 'row_limit', row_limit: limit, ...(detail ? { detail } : {}) };
   }
 
   /**
@@ -734,23 +708,8 @@ export class ImportSplitService implements ImportSplitStage {
     return states;
   }
 
-  /** Files of the run an analysis can read. */
-  private async sourcesOf(runId: number): Promise<SplitSource[]> {
-    return (await this.prisma.import_sources.findMany({
-      where: { run_id: runId, storage_status: { in: [...IMPORT_COUNTED_STORAGE] } },
-      select: {
-        id: true,
-        storage_status: true,
-        origin_ref: true,
-        row_count_estimate: true,
-        lane: true,
-        format_class: true,
-        pages_pending: true,
-        pages_failed_ai: true,
-        ai_batches: true,
-      },
-      orderBy: { id: 'asc' },
-    })) as SplitSource[];
+  private sourcesOf(runId: number): Promise<SplitSource[]> {
+    return splitSources(this.prisma, runId);
   }
 
   /** Files of the run and their reading cap, as the screen shows it. */
@@ -792,11 +751,12 @@ export class ImportSplitService implements ImportSplitStage {
     }
   }
 
-  /** Rows of the tables that load: what the cut shares out. */
+  private loadRows(runId: number): Promise<number> {
+    return rowsToLoad(this.prisma, runId);
+  }
+
   private stagedRows(runId: number): Promise<number> {
-    return this.prisma.import_staging_rows.count({
-      where: { run_id: runId, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } } } },
-    });
+    return splitStagedRows(this.prisma, runId);
   }
 
   private async sibling(
@@ -817,18 +777,6 @@ export class ImportSplitService implements ImportSplitStage {
       split_max: IMPORT_SPLIT_MAX_ROWS,
       can_split: true,
     };
-  }
-
-  /** Nothing to split: the run goes on as a plain run. */
-  private async clearMark(run: Pick<SplitRun, 'id' | 'split_group_id'>): Promise<void> {
-    await this.prisma.import_runs.updateMany({
-      where: { id: run.id, split_group_id: run.split_group_id },
-      data: { split_group_id: null, split_part: null },
-    });
-    await this.prisma.import_sources.updateMany({
-      where: { run_id: run.id },
-      data: { split_group_id: null },
-    });
   }
 
   /** Topological order of the targets (§5.4), tables without target last. */
@@ -1171,7 +1119,8 @@ export class ImportSplitService implements ImportSplitStage {
           const mirror = mirrorOf.get(String(t.id)) as bigint;
           if (!t.row_ledger) continue;
           const ledgers = splitRowLedger(
-            t.row_ledger as unknown as ImportRowLedger,
+            // Confirming counts again the rows the person added to each part.
+            readLedgerOf(t.row_ledger as unknown as ImportRowLedger),
             await importScopedQueryRaw<{ from: number; to: number }[]>(
               tx,
               importScopedSql`SELECT MIN(n)::int AS "from", MAX(n)::int AS "to" FROM (
