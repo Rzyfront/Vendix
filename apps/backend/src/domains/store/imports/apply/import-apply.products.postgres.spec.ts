@@ -243,7 +243,8 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     const read = () =>
       db().accounting_entries.findMany({
         where: { organization_id: store.organization_id, source_type: 'inventory.adjusted', source_id },
-        include: { accounting_entry_lines: true },
+        include: { accounting_entry_lines: { orderBy: { id: 'asc' } } },
+        orderBy: { id: 'asc' },
       });
     for (let i = 0; i < 100; i += 1) {
       if ((await read()).length >= expected) break;
