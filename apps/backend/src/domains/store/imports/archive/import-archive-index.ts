@@ -73,14 +73,19 @@ export function archiveText(text: string): string {
  */
 export function maskArchiveLabel(text: string): string {
   return archiveText(text)
-    .replace(/(?<![\p{L}\d])\p{L}{1,3}[\s_-]?\d{5,}(?!\d)/gu, (run) => (/[\s_]/.test(run) && isDateLike(run.replace(/^\D+/, '')) ? run : MASK))
-    .replace(/\d[\d.,/\s_-]*\d/g, (run) => (run.replace(/\D/g, '').length < 6 || isDateLike(run.trim()) ? run : MASK));
+    .replace(/(?<![\p{L}\d])\p{L}{1,3}[\s_\-\u2010-\u2015\u2212]?\d{5,}(?!\d)/gu, (run) => (/[\s_]/.test(run) && isDateLike(run.replace(/^\D+/, '')) ? run : MASK))
+    .replace(/\d[\d.,/\s_\-\u2010-\u2015\u2212\u00b7\u2022\u2219\u22c5'\u2018\u2019\u00b4`]*\d/g, (run) => (run.replace(/\D/g, '').length < 6 || isDateLike(run.trim()) ? run : MASK));
 }
 const MASK = '••••';
 
+/** The dashes, dots and apostrophes a spreadsheet writes by itself, as the keyboard has them. */
+const plainMarks = (text: string): string =>
+  text.replace(/[\u2010-\u2015\u2212]/g, '-').replace(/[\u00b7\u2022\u2219\u22c5]/g, '.').replace(/[\u2018\u2019\u00b4`]/g, "'");
+
 const between = (n: number, from: number, to: number): boolean => n >= from && n <= to;
 /** Written like a date: «2024-01-31», «31/01/2024», «202401», «2024-01», «2023-2024». Eight digits together may be a cédula. */
-function isDateLike(run: string): boolean {
+function isDateLike(written: string): boolean {
+  const run = plainMarks(written);
   if (/^(19|20)\d{2}\s*[-_]\s*(19|20)\d{2}$/.test(run)) return true;
   const year = (text: string) => between(Number(text), 1990, 2099);
   const month = (text: string) => between(Number(text), 1, 12);
@@ -105,11 +110,14 @@ const IDENTITY =
 const OTHER_IDENTITY = / (dni|rfc|curp|lictradnum|tarjeta (de )?identidad|numero (de )?identidad) /;
 /** «Id Cliente»: the document of the third party, or the number another system gives them. */
 const PERSON_ID = / (id (del? )?(cliente|tercero|proveedor|empleado)|(cliente|tercero|proveedor|empleado) id|id(cliente|tercero|proveedor|empleado)) /;
+const OTHER_PERSON = 'vendedor|asesor|cajero|mesero|conductor|responsable|usuario|representante|acudiente|contacto|codeudor|fiador|conyuge|autorizado';
 /** Somebody of the row that is not its third party: the seller, the company that writes it, who answers for a minor… */
-const SOMEBODY_ELSE =
-  / (empresa|compania|emisor|empleador|sucursal|vendedor|asesor|cajero|mesero|conductor|responsable|usuario|representante|acudiente|contacto|codeudor|fiador|conyuge|autorizado) /;
+const SOMEBODY_ELSE = new RegExp(` (empresa|compania|emisor|empleador|sucursal|${OTHER_PERSON}) `);
 /** A header that names a person never holds the number of an invoice. */
-const PERSON = / (cliente|proveedor|tercero|empleado|titular|beneficiario|propietario|pagador|paciente|estudiante|alumno|huesped|socio|persona) /;
+const PERSON =
+  / (clientes?|proveedor(es)?|terceros?|empleados?|titular(es)?|beneficiarios?|propietarios?|pagador(es)?|pacientes?|estudiantes?|alumnos?|huesped(es)?|socios?|personas?|comprador(es)?|deudor(es)?|acreedor(es)?) /;
+/** «CodCliente», «CardCode» (SAP Business One): the same in one word. */
+const PERSON_IN_ONE_WORD = / ((id|cod|codigo|num|numero|doc|documento|nom|nombre)(cliente|proveedor|tercero|empleado)|cardcode|cardname) /;
 /** A column that only says who somebody is. */
 const NAME = /^ (nombres?|apellidos?|nombres? (y )?apellidos?|nombre completo|razon social) $/;
 const COMMERCIAL =
@@ -117,7 +125,7 @@ const COMMERCIAL =
 /** A column about the document, not its number. */
 const NOT_A_NUMBER = / (fecha|date|valor|total|subtotal|monto|importe|saldo|estado|tipo|clase|cliente|proveedor|nombre|descripcion|observacion|observaciones|concepto|iva|impuesto|vence|vencimiento|dias|cantidad|forma|medio) /;
 /** «Documento externo»: whoever fills it in may put the invoice or the document of a person. */
-const COMMERCIAL_DOCUMENT = / documento /;
+const COMMERCIAL_DOCUMENT = / documento (de )?(externo|interno|referencia) /;
 const DATE = / (fecha|date|fec|docdate) /;
 const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|retiro|corte|creacion|actualizacion|modificacion|ultima|ultimo|caducidad|pago) /;
 const TOTAL = / (total|neto|doctotal) /;
@@ -125,19 +133,46 @@ const PART_OF_TOTAL = / (tax|sub|subtotal|iva|impuesto|impuestos|descuento|descu
 const AMOUNT = / (valor|monto|importe|saldo|precio total|amount) /;
 const NOT_AN_AMOUNT = / (unitario|unidad|iva|impuesto|descuento|fecha|minimo|maximo) /;
 
+const VOUCHER_PREFIX = 'fv|fe|fve|fev|fc|fac|fact|factura|nc|nce|ncv|ncvs|nd|nde|ndv|ndvs|rm|rem|oc|op|ov|nv|ped|cot|tk|tq|pos|ds|dse|setp|sett';
 /**
  * «FV-120», «OC 45»: under «Documento», only a known voucher prefix set apart
  * from its number proves that it is not a person. «AB 123456» may be a
  * passport, «RC 1012345678» a registro civil and «FV123456» a passport too.
  */
-const VOUCHER =
-  /^(fv|fe|fve|fev|fc|fac|fact|factura|nc|nce|ncv|ncvs|nd|nde|ndv|ndvs|rm|rem|oc|op|ov|nv|ped|cot|tk|tq|pos|ds|dse|setp|sett)\s*[-\s#/.]\s*\d{1,10}$/i;
-/** «FV-1 NIT 900123456», «900.123.456-7»: a number of a voucher with a document inside. */
-const DOCUMENT_INSIDE =
-  /(^|[^a-z])(nit|rut|dni|rfc|ced(ula)?|identificacion|pasaporte|n\.i\.t\.?)[^a-z\d]*\d|(^|[^a-z])(c\.?c|c\.?e|t\.?i|p\.?p\.?t|p\.?e\.?p|p\.?a)[\s.:#_-]*([a-z]{1,3}[\s-]?)?\d(\D?\d){5,}|\d{1,3}(\.\d{3}){2,3}|\d{9}\s*-\s*\d(?!\d)/;
+const VOUCHER = new RegExp(`^(${VOUCHER_PREFIX})\\s*[-\\s#/.]\\s*\\d{1,10}$`, 'i');
+/** «FV-1-100234»: prefix, kind and number with nothing but a dash between them. */
+const VOUCHER_IN_PARTS = new RegExp(`^(${VOUCHER_PREFIX})(-\\d+)+$`);
+/** Between the name of a document and its figures: «No.», «N°», «Nro», «número», «#». */
+const NUMBER_WORD = '[^a-z\\d]*((n\\.?o|nro|num|numero|n(?=[^a-z]))[^a-z\\d]*)?';
+/** Letters of a passport or of a foreign document. */
+const SERIES = '([a-z]{1,3}[^a-z\\d]*)?';
+/** «FV-1 NIT 900123456», «PPT No. 5212345», «900.123.456-7»: the number of a voucher with a document inside. */
+const DOCUMENT_INSIDE = new RegExp(
+  [
+    `(^|[^a-z])(pasaporte|(nit|rut|dni|rfc|nuip|ced(ula)?|identificacion|n\\.i\\.t\\.?)(?![a-z]))${NUMBER_WORD}${SERIES}\\d`,
+    `(^|[^a-z])(c[.\\s]*c|c[.\\s]*e|t[.\\s]*i|p[.\\s]*p[.\\s]*t|p[.\\s]*e[.\\s]*p|p[.\\s]*a)${NUMBER_WORD}${SERIES}\\d(\\D?\\d){5,}`,
+    // «52123456 C.C.»
+    '\\d(\\D?\\d){5,}[^a-z\\d]*(c\\.?c|t\\.?i|p\\.?p\\.?t|p\\.?e\\.?p)(?![a-z])',
+    '\\d{1,3}(\\.\\d{3}){2,3}',
+    '\\d{9}\\s*-\\s*\\d(?!\\d)',
+  ].join('|'),
+);
+/** Words that say, in the value itself, that its figures are of somebody: «Cliente 52123456», «Cédula de ciudadanía 52123456». */
+const SOMEBODY = [PERSON, new RegExp(` (${OTHER_PERSON}|cedula|ciudadania|extranjeria|identidad|identificacion|pasaporte|nit|nuip) `)];
 /** Nothing but figures, or like a passport. */
 const LIKE_A_PERSON = /^[a-z]{0,3}[\s.:#_-]*\d[\d\s.,_-]*$/;
-/** Digits of a figure next to the number of a voucher («FV-1 - 52123456») that may be a document. */
+/** Words a voucher may carry next to its number. */
+const VOUCHER_WORD =
+  /^(facturas?|fact|ventas?|compras?|electronic[ao]|orden|pedido|remision|recibo|comprobante|nota|credito|debito|contado|documento|soporte|equivalente|externo|interno|referencia|cotizacion|tiquete|ticket|pos|punto|caja|egreso|ingreso|servicios?|devolucion|serie|prefijo|consecutivo|folio|anulad[ao]|no|nro|num|numero|del?|la|el|en)\.?$/;
+/** The other ones, apart from the figures: in «52123456 Ana Pérez», a name. */
+const otherWords = (text: string): number =>
+  text.split(/[\s,;:()]+/).filter((word) => /^[a-z]{2,}\.?$/.test(word) && !VOUCHER_WORD.test(word)).length;
+/** With a first and a last name, as short as a cédula may be. */
+const NAMED_FIGURE_LENGTH = 7;
+/**
+ * A second figure in the number of a voucher this long may be a document
+ * («FV-1 - 52123456»). In «FV-1-100234» it is its consecutive: there, one more.
+ */
 const SECOND_FIGURE_LENGTH = 6;
 /** Shorter than this it may be a code («CC» of a cost centre). */
 const DOCUMENT_LENGTH = 5;
@@ -217,7 +252,7 @@ export class ImportArchiveIndexer {
     this.people = all.filter(
       (at) =>
         at !== this.number &&
-        ([PERSON, SOMEBODY_ELSE].some((words) => has(headers[at], words)) || NAME.test(words(headers[at]))) &&
+        ([PERSON, SOMEBODY_ELSE, PERSON_IN_ONE_WORD].some((words) => has(headers[at], words)) || NAME.test(words(headers[at]))) &&
         ![DATE, TOTAL, AMOUNT].some((words) => has(headers[at], words)),
     );
   }
@@ -245,23 +280,36 @@ export class ImportArchiveIndexer {
 }
 
 /** Goes in clear to Postgres: in doubt it does not (the row is whole in S3). */
-function isCommercialNumber(number: string, documents: readonly { key: string }[], people: readonly string[], doubtful: boolean): boolean {
+function isCommercialNumber(number: string, documents: readonly { value: string; key: string }[], people: readonly string[], doubtful: boolean): boolean {
   if (number.length > 64) return false;
-  const text = number.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  const text = plainMarks(number.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase());
   if (DOCUMENT_INSIDE.test(text)) return false;
   const own = figuresOf(text);
-  if (own.length > 1 && own.some((figure) => figure.length >= SECOND_FIGURE_LENGTH)) return false;
-  if (doubtful && !VOUCHER.test(text) && LIKE_A_PERSON.test(text) && own.join('').length >= DOCUMENT_LENGTH) return false;
-  if (people.flatMap(figuresOf).some((figure) => figure.length >= DOCUMENT_LENGTH && own.includes(figure))) return false;
+  const mayBeOfAPerson = (figure: string) => figure.length >= DOCUMENT_LENGTH;
+  if (own.some(mayBeOfAPerson) && SOMEBODY.some((words) => has(text.replace(/\d+/g, ' '), words))) return false;
+  const second = SECOND_FIGURE_LENGTH + (VOUCHER_IN_PARTS.test(text) ? 1 : 0);
+  if (own.length > 1 && own.some((figure) => figure.length >= second)) return false;
+  if (own.some((figure) => figure.length >= NAMED_FIGURE_LENGTH) && otherWords(text) > 1) return false;
+  if (doubtful && !VOUCHER.test(text) && !VOUCHER_IN_PARTS.test(text)) {
+    if (LIKE_A_PERSON.test(text) && figuresApart(text).join('').length >= DOCUMENT_LENGTH) return false;
+    if (own.some(mayBeOfAPerson) && otherWords(text) > 0) return false;
+  }
+  if ([...people, ...documents.map((d) => d.value)].flatMap(figuresOf).some((figure) => mayBeOfAPerson(figure) && own.includes(figure))) return false;
   // The same figure as the document of the row is the one of the person.
   const key = canonicalImportDocument(number);
   return key === null || !documents.some((d) => d.key.length >= DOCUMENT_LENGTH && key.includes(d.key));
 }
 
 /** The figures of a text without what splits their thousands nor the zeros on the left: «FV-1 - 52.123.456» has 1 and 52123456. */
-function figuresOf(text: string): string[] {
-  const together = text.replace(/(\d)[.,\s_'](?=\d{3}(?!\d))/g, '$1');
+function figuresApart(written: string): string[] {
+  const together = plainMarks(written).replace(/(\d)[.,\s_'](?=\d{3}(?!\d))/g, '$1');
   return (together.match(/\d+/g) ?? []).map((figure) => figure.replace(/^0+(?=\d)/, ''));
+}
+
+/** And also as one the ones that dashes split in thousands: «52-123-456» is 52123456 too, «FV-2024-100» is not 2024100. */
+function figuresOf(written: string): string[] {
+  const inThousands = plainMarks(written).match(/(?<!\d)[1-9]\d{0,2}(\s?-\s?\d{3}){2,}(?!\d)/g) ?? [];
+  return [...figuresApart(written), ...inThousands.map((figure) => figure.replace(/\D/g, ''))];
 }
 
 function dateOf(text: string, order: 'dmy' | 'mdy' | 'ymd'): string | null {

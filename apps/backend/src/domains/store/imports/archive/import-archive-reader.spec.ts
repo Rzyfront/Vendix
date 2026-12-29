@@ -188,13 +188,74 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Factura', 'Razón social'], ['52123456', '52123456'], null],
     [['Factura', 'Id Cliente'], ['52123456', '52123456'], '52123456'],
     [['Factura', 'Id Cliente'], ['52\u0000123456', '52123456'], '52123456'],
+    // Its number also in a column of the person, split with dashes.
+    [['Factura', 'Cliente'], ['52123456', '52-123-456'], null],
+    [['Factura', 'Cédula'], ['52123456', 'No. 52123456'], 'No. 52123456'],
+    ...['Comprador', 'Deudor', 'Clientes', 'CodCliente', 'CardCode'].map(
+      (header): [string[], string[], null] => [['Factura', header], ['52123456', '52123456'], null],
+    ),
+    [['Documento externo', 'Total'], ['52123456 Ana Pérez', '100'], null],
+    [['Documento externo', 'Total'], ['Ana - 52123456', '100'], null],
+    [['Factura', 'Total'], ['52123456 Ana Pérez', '100'], null],
+    [['Factura', 'Total'], ['Ana Pérez 52123456', '100'], null],
+    [['Factura', 'Total'], ['Cliente 52123456', '100'], null],
+    [['Factura', 'Total'], ['52123456 C.C.', '100'], null],
+    [['Factura', 'Total'], ['T. I. 1012345678', '100'], null],
+    [['Factura', 'Total'], ['Cédula de ciudadanía No. 52123456', '100'], null],
+    [['Factura', 'Total'], ['FV-1 - 52-123-456', '100'], null],
+    [['Factura', 'Total'], ['FV-1 – 52–123–456', '100'], null],
+    [['Factura', 'Total'], ['52·123·456', '100'], null],
+    [['Factura', 'Total'], ['FV-1 - 100234', '100'], null],
+    [['Factura', 'Total'], ['FV-2-1234567', '100'], null],
+    [['Factura', 'Total'], ['001-001-000123456', '100'], null],
+    [['Factura', 'Cliente'], ['FV-1-100234', '100234'], null],
   ])('%j · %j: ningún documento de persona queda en claro', (headers, row, searchable) => {
     const read = indexer(headers, [row]).read(row);
     expect(read.document_number).toBeNull();
     expect(read.document_hmac).toBe(searchable === null ? null : hmac(searchable));
   });
 
+  /** Every document with every way to write its number, alone and inside another text (u6-36). */
+  it('el nombre de un documento y su número, escrito de cualquier forma, no queda en claro', () => {
+    const documents: [string[], string][] = [
+      [['PPT', 'P.P.T.', 'PEP', 'P.E.P.', 'CC', 'C.C.', 'CE', 'C.E.', 'TI', 'T.I.', 'Cédula', 'CEDULA', 'NIT', 'N.I.T.', 'RUT', 'NUIP', 'DNI', 'Identificación'], '5212345'],
+      [['PA', 'P.A.', 'Pasaporte', 'PASAPORTE'], 'AB123456'],
+      [['PA', 'Pasaporte', 'PASAPORTE'], '1234567'],
+    ];
+    const numbers = [' ', ': ', '-', ' No. ', ' No ', ' no: ', ' N° ', ' Nº ', ' N.º ', ' n° ', ' Nro. ', ' nro ', ' Num. ', ' num ', ' número ', ' Número: ', ' # ', ' #', ' No.: ', ' No.'];
+    const clear: string[] = [];
+    for (const [labels, figures] of documents) {
+      for (const label of labels) {
+        for (const number of numbers) {
+          const document = `${label}${number}${figures}`;
+          for (const header of ['Factura', 'Documento externo', 'Documento interno', 'Documento de referencia']) {
+            for (const value of [document, `FV-1 ${document}`]) {
+              if (indexer([header, 'Total'], [[value, '100']]).read([value, '100']).document_number !== null) clear.push(`${header}: ${value}`);
+            }
+          }
+          if (/\d{3}/.test(maskArchiveLabel(`Ventas ${document}`))) clear.push(`nombre: ${document}`);
+        }
+      }
+    }
+    expect(clear).toEqual([]);
+  });
+
   it.each<[string[], string[], string]>([
+    [['Factura', 'Total'], ['Factura No. 1234', '100'], 'Factura No. 1234'],
+    [['Factura', 'Total'], ['Factura de venta No. 1234567', '100'], 'Factura de venta No. 1234567'],
+    [['Comprobante', 'Total'], ['CE No. 001', '100'], 'CE No. 001'],
+    [['Factura', 'Total'], ['CC No. 45', '100'], 'CC No. 45'],
+    [['Factura', 'Total'], ['Cliente 45', '100'], 'Cliente 45'],
+    [['Factura', 'Total'], ['Ruta 12-1002', '100'], 'Ruta 12-1002'],
+    [['Factura', 'Total'], ['FV-1-100234', '100'], 'FV-1-100234'],
+    [['Factura', 'NIT'], ['FV-2024-100', '900123456'], 'FV-2024-100'],
+    [['Factura', 'Total'], ['001-002-003', '100'], '001-002-003'],
+    [['Documento soporte', 'Total'], ['100234', '100'], '100234'],
+    [['Documento equivalente', 'Total'], ['100234', '100'], '100234'],
+    [['Documento contable', 'Total'], ['100234', '100'], '100234'],
+    [['Documento externo', 'Total'], ['FV-1-100234', '100'], 'FV-1-100234'],
+    [['Documento externo', 'Total'], ['Factura 100234', '100'], 'Factura 100234'],
+    [['Documento externo', 'Total'], ['1-0045', '100'], '1-0045'],
     [['Documento', 'NIT'], ['FV-120', '900123456'], 'FV-120'],
     [['Documento', 'Tercero'], ['OC 45', 'Acme'], 'OC 45'],
     [['Factura', 'NIT'], ['1045', '900123456'], '1045'],
@@ -266,6 +327,11 @@ describe('Índice de una fila archivada (u6-02)', () => {
     for (const document of ['PPT 5212345', 'PEP_912345678901234', 'PA AB_123456', '52\u0000123456']) {
       expect(maskArchiveLabel(document)).not.toMatch(/\d{3}/);
     }
+    // The marks a spreadsheet writes by itself (u6-36).
+    for (const document of ['CC–52–123–456', 'CC—52—123—456', '52·123·456', "52'123'456", '52’123’456', 'CC–52123456']) {
+      expect(maskArchiveLabel(`Ventas ${document}`)).not.toMatch(/\d{2}/);
+    }
+    for (const date of ['2023–2024', '2024–01–31', '31–01–2024', '2024–01']) expect(maskArchiveLabel(`Ventas ${date}`)).toBe(`Ventas ${date}`);
     // Postgres refuses both in a `jsonb`.
     expect(maskArchiveLabel('Pre\u0000cio \ud83d')).toBe('Precio ');
     // A cédula may read like a day.
