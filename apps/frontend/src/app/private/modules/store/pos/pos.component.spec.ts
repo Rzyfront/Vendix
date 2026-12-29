@@ -58,6 +58,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       hasUnfiredPreparedItems: signal(true),
       storeTimezone: () => 'America/Bogota',
       cartSummary: () => ({ subtotal: 100, taxAmount: 0, discountAmount: 0, total: 100 }),
+      cartService: { savedDiscountRows: () => ({ promotions: { 5: 5000 }, coupon: null }) },
       toastService: { success: jasmine.createSpy('success') },
       clearCartAfterCompletedSale: jasmine.createSpy('clearCartAfterCompletedSale'),
       focusSearchSoon: jasmine.createSpy('focusSearchSoon'),
@@ -114,6 +115,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       }),
     );
     expect(component.completedOrder().kitchenExpected).toBeTrue();
+    expect(component.completedOrder().cart_discount_rows).toEqual({ promotions: { 5: 5000 }, coupon: null });
   });
 
   it('QUI-1436: la confirmación usa los montos guardados, con propina, también tras pagar con Wompi', () => {
@@ -248,6 +250,7 @@ describe('QUI-1358 — el resumen sabe si la venta lleva platos a cocina', () =>
     const component = Object.create(PosComponent.prototype) as any;
     Object.assign(component, {
       cartState: signal({ items: [] }),
+      cartService: { savedDiscountRows: () => ({ promotions: { 5: 5000 }, coupon: null }) },
       hasUnfiredPreparedItems: signal(prepared),
       mode: signal(null),
       currentOrderId: signal(null),
