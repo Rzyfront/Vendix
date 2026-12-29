@@ -68,10 +68,31 @@ describe('AIEngineService poolDedupId (QUI-1197 F4)', () => {
     const consume = jest.fn().mockResolvedValue(undefined);
     (service as any).aiPool = { consume };
 
-    await (service as any).consumeAiPool(7, 150, 'call-1', 'payval:7:read:x');
-    await (service as any).consumeAiPool(7, 150, 'call-2');
+    await (service as any).consumeAiPool(7, 'async_queue', {
+      poolTokens: 150,
+      callId: 'call-1',
+      poolDedupId: 'payval:7:read:x',
+    });
+    await (service as any).consumeAiPool(7, 'async_queue', {
+      poolTokens: 150,
+      callId: 'call-2',
+    });
 
-    expect(consume).toHaveBeenNthCalledWith(1, 7, 150, 'payval:7:read:x');
-    expect(consume).toHaveBeenNthCalledWith(2, 7, 150, expect.stringMatching(/:call-2:pool$/));
+    expect(consume).toHaveBeenNthCalledWith(
+      1,
+      7,
+      150,
+      'payval:7:read:x',
+      undefined,
+      expect.objectContaining({ kind: 'document' }),
+    );
+    expect(consume).toHaveBeenNthCalledWith(
+      2,
+      7,
+      150,
+      expect.stringMatching(/:call-2:pool$/),
+      undefined,
+      expect.objectContaining({ kind: 'document' }),
+    );
   });
 });

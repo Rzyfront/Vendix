@@ -2575,6 +2575,11 @@ function literalError(spec: WorkflowActionInputSpec, value: unknown): string | n
         : `debe ser uno de: ${(spec.values ?? []).join(", ")}`;
     case "assignee":
       return "debe ser un responsable (rol, grupo, usuario o campo)";
+    case "text": {
+      if (!spec.values) return null;
+      const said = String(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      return spec.values.includes(said) ? null : `debe ser uno de: ${spec.values.join(", ")}`;
+    }
     default:
       return null;
   }

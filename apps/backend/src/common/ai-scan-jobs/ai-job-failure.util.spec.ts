@@ -35,6 +35,8 @@ describe('classifyAiJobFailure (QUI-1020)', () => {
     ['AI_VISION_001', 'not_configured'],
     ['AI_APP_003', 'not_configured'],
     ['SUBSCRIPTION_006', 'plan_quota'],
+    // QUI-1477: out of AI balance is the store's business, not an incident.
+    ['AI_POOL_001', 'plan_quota'],
   ])('%s -> ai_unavailable/%s', (code, reason) => {
     expect(classifyAiJobFailure(code)).toEqual({
       category: 'ai_unavailable',

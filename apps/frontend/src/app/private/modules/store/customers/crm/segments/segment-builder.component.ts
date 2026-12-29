@@ -5,12 +5,16 @@ import { firstValueFrom } from 'rxjs';
 import {
   ButtonComponent,
   IconComponent,
-  StoreUserSelectComponent,
+  MultiSelectorComponent,
+  SelectorComponent,
 } from '../../../../../../shared/components';
 import { CrmService } from '../shared/crm.service';
 import { CrmAdsService } from '../shared/crm-ads.service';
 import { adLabel } from '../shared/crm.utils';
 import { SegmentOperator } from '../shared/crm-segments.interface';
+import { DEFAULT_STATUSES, MAX_LIST_VALUES } from './segment-conditions.utils';
+import { SegmentOwnerSelectComponent } from './segment-owner-select.component';
+import { SegmentStatusesComponent } from './segment-statuses.component';
 import {
   FieldDef,
   GroupDraft,
@@ -23,13 +27,25 @@ import {
   fieldDef,
   newRule,
   nextUid,
+  offeredOptions,
   operatorLabel,
+  operatorsOf,
+  pipelineOptions,
+  stageOptions,
   usedFieldValues,
-  withMissingOptions,
 } from './segments.utils';
 
 const CONTROL =
   'h-10 rounded-xl border border-border bg-surface px-3 text-sm text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20';
+
+/** What a value that no longer exists is called, by kind of field. */
+const MISSING_LABELS: Partial<Record<FieldDef['kind'], string>> = {
+  tag: '(etiqueta eliminada)',
+  pipeline: '(pipeline eliminado)',
+  stage: '(etapa eliminada)',
+  ad: '(anuncio eliminado)',
+  ad_campaign: '(campaña eliminada)',
+};
 
 function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDraft): GroupDraft {
   if (group.uid === uid) return fn(group);
@@ -44,7 +60,16 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
 @Component({
   selector: 'app-crm-segment-builder',
   standalone: true,
-  imports: [FormsModule, NgTemplateOutlet, ButtonComponent, IconComponent, StoreUserSelectComponent],
+  imports: [
+    FormsModule,
+    NgTemplateOutlet,
+    ButtonComponent,
+    IconComponent,
+    MultiSelectorComponent,
+    SelectorComponent,
+    SegmentOwnerSelectComponent,
+    SegmentStatusesComponent,
+  ],
   template: `
     <ng-template #groupTpl let-group let-child="child">
       <div
@@ -73,18 +98,17 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
         @for (rule of group.rules; track rule.uid) {
           @let def = defOf(rule);
           <div class="flex flex-col gap-2 rounded-xl bg-background p-2 md:flex-row md:flex-wrap md:items-center">
-            <select
-              [class]="control"
-              aria-label="Campo"
-              [ngModel]="rule.field"
-              (ngModelChange)="setField(group.uid, rule.uid, $event)"
-            >
-              @for (field of fields; track field.key) {
-                @if (isAvailable(field)) {
-                  <option [value]="field.key">{{ field.label }}</option>
-                }
-              }
-            </select>
+            <div class="w-full md:w-60">
+              <app-selector
+                size="sm"
+                ariaLabel="Campo"
+                [searchable]="true"
+                searchPlaceholder="Buscar campo..."
+                [options]="fieldOptions()"
+                [value]="rule.field"
+                (valueChange)="setField(group.uid, rule.uid, $event)"
+              ></app-selector>
+            </div>
 
             <select
               [class]="control"
@@ -92,7 +116,7 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
               [ngModel]="rule.cmp"
               (ngModelChange)="setCmp(group.uid, rule.uid, $event)"
             >
-              @for (cmp of def.operators; track cmp) {
+              @for (cmp of operators(def, rule); track cmp) {
                 <option [value]="cmp">{{ opLabel(def, cmp) }}</option>
               }
             </select>
@@ -122,23 +146,22 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
                 />
               }
               @case ('multi') {
-                <div class="flex flex-wrap gap-1" role="group" aria-label="Valores">
-                  @for (option of optionsOf(def); track option.value) {
-                    <button
-                      type="button"
-                      class="rounded-full border px-3 py-1 text-xs"
-                      [class]="
-                        rule.multi.includes(option.value)
-                          ? 'border-primary bg-primary text-white'
-                          : 'border-border bg-surface text-text-secondary'
-                      "
-                      [attr.aria-pressed]="rule.multi.includes(option.value)"
-                      (click)="toggleMulti(group.uid, rule, option.value)"
-                    >
-                      {{ option.label }}
-                    </button>
-                  } @empty {
-                    <span class="text-xs text-muted">Sin opciones disponibles</span>
+                <div class="w-full md:min-w-64 md:flex-1">
+                  @if (def.kind === 'owner') {
+                    <app-crm-segment-owner-select
+                      [values]="rule.multi"
+                      (valuesChange)="patch(group.uid, rule.uid, { multi: $event })"
+                    ></app-crm-segment-owner-select>
+                  } @else {
+                    <app-multi-selector
+                      size="sm"
+                      [ariaLabel]="def.label"
+                      placeholder="Elige uno o varios"
+                      [maxSelected]="maxValues"
+                      [options]="options()[def.key]"
+                      [ngModel]="rule.multi"
+                      (ngModelChange)="setMulti(group.uid, rule.uid, $event)"
+                    ></app-multi-selector>
                   }
                 </div>
               }
@@ -162,16 +185,7 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
                 </div>
               }
               @default {
-                @if (def.kind === 'owner') {
-                  <div class="min-w-56">
-                    <app-store-user-select
-                      placeholder="Buscar persona del equipo..."
-                      lookupMode="staff"
-                      [value]="rule.value ? +rule.value : null"
-                      (valueChange)="patch(group.uid, rule.uid, { value: $event ? '' + $event : '' })"
-                    ></app-store-user-select>
-                  </div>
-                } @else if (def.kind === 'date' || def.kind === 'int' || def.kind === 'amount') {
+                @if (def.kind === 'date' || def.kind === 'int' || def.kind === 'amount') {
                   <input
                     [type]="inputType(def)"
                     [class]="control + ' w-40'"
@@ -180,17 +194,17 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
                     (ngModelChange)="patch(group.uid, rule.uid, { value: $event })"
                   />
                 } @else {
-                  <select
-                    [class]="control"
-                    aria-label="Valor"
-                    [ngModel]="rule.value"
-                    (ngModelChange)="patch(group.uid, rule.uid, { value: $event })"
-                  >
-                    <option value="">Elige una opción</option>
-                    @for (option of optionsOf(def); track option.value) {
-                      <option [value]="option.value">{{ option.label }}</option>
-                    }
-                  </select>
+                  <div class="w-full md:w-72">
+                    <app-selector
+                      size="sm"
+                      [ariaLabel]="def.label"
+                      placeholder="Elige una opción"
+                      [searchable]="true"
+                      [options]="options()[def.key]"
+                      [value]="rule.value || null"
+                      (valueChange)="patch(group.uid, rule.uid, { value: $event === null ? '' : '' + $event })"
+                    ></app-selector>
+                  </div>
                 }
               }
             }
@@ -204,6 +218,13 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
             >
               <app-icon name="x" [size]="16"></app-icon>
             </button>
+            @if (def.kind === 'pipeline') {
+              <app-crm-segment-statuses
+                class="w-full"
+                [statuses]="rule.statuses ?? defaultStatuses"
+                (statusesChange)="patch(group.uid, rule.uid, { statuses: $event })"
+              ></app-crm-segment-statuses>
+            }
           </div>
         }
 
@@ -248,9 +269,11 @@ export class SegmentBuilderComponent {
 
   protected readonly control = CONTROL;
   protected readonly maxRules = SEGMENT_MAX_RULES;
-  protected readonly fields = SEGMENT_FIELDS;
+  protected readonly maxValues = MAX_LIST_VALUES;
+  protected readonly defaultStatuses = DEFAULT_STATUSES;
 
   private readonly tags = signal<SelectOption[]>([]);
+  private readonly pipelines = signal<SelectOption[]>([]);
   private readonly stages = signal<SelectOption[]>([]);
   private readonly ads = signal<SelectOption[]>([]);
   private readonly adCampaigns = signal<SelectOption[]>([]);
@@ -262,6 +285,27 @@ export class SegmentBuilderComponent {
   protected readonly totalRules = computed(() => countRules(this.draft()));
   protected readonly canAddRule = computed(() => this.totalRules() < SEGMENT_MAX_RULES);
 
+  protected readonly fieldOptions = computed(() =>
+    SEGMENT_FIELDS.filter((field) => this.isAvailable(field)).map((field) => ({
+      value: field.key,
+      label: field.label,
+    })),
+  );
+  /** Options of each field; what a saved rule uses stays even if it was deleted or turned off. */
+  protected readonly options = computed<Record<string, SelectOption[]>>(() => {
+    const draft = this.draft();
+    return Object.fromEntries(
+      SEGMENT_FIELDS.map((field) => [
+        field.key,
+        offeredOptions(
+          this.lookupOf(field),
+          usedFieldValues(draft, field.key),
+          MISSING_LABELS[field.kind] ?? '(opción eliminada)',
+        ),
+      ]),
+    );
+  });
+
   constructor() {
     void this.loadLookups();
   }
@@ -271,13 +315,13 @@ export class SegmentBuilderComponent {
   }
 
   /** A field whose lookup failed (no permission, offline) is not offered. */
-  protected isAvailable(field: FieldDef): boolean {
+  private isAvailable(field: FieldDef): boolean {
     if (field.kind === 'tag') return this.tagsLoaded();
-    if (field.kind === 'stage') return this.stagesLoaded();
+    if (field.kind === 'stage' || field.kind === 'pipeline') return this.stagesLoaded();
     // An ad field stays while the draft uses it, even if its ad was deleted.
     if (field.kind === 'ad' || field.kind === 'ad_campaign') {
       const loaded = field.kind === 'ad' ? this.adsLoaded() : this.adCampaignsLoaded();
-      return loaded && (this.optionsOf(field).length > 0 || this.hasRule(this.draft(), field.key));
+      return loaded && (this.lookupOf(field).length > 0 || this.hasRule(this.draft(), field.key));
     }
     return true;
   }
@@ -286,20 +330,25 @@ export class SegmentBuilderComponent {
     return operatorLabel(def.kind, cmp);
   }
 
-  protected optionsOf(def: FieldDef): readonly SelectOption[] {
-    if (def.kind === 'tag') return this.tags();
-    if (def.kind === 'stage') return this.stages();
-    if (def.kind === 'ad') {
-      return withMissingOptions(this.ads(), usedFieldValues(this.draft(), def.key), '(anuncio eliminado)');
+  protected operators(def: FieldDef, rule: RuleDraft): readonly SegmentOperator[] {
+    return operatorsOf(def, rule.cmp);
+  }
+
+  private lookupOf(def: FieldDef): readonly SelectOption[] {
+    switch (def.kind) {
+      case 'tag':
+        return this.tags();
+      case 'pipeline':
+        return this.pipelines();
+      case 'stage':
+        return this.stages();
+      case 'ad':
+        return this.ads();
+      case 'ad_campaign':
+        return this.adCampaigns();
+      default:
+        return def.options ?? [];
     }
-    if (def.kind === 'ad_campaign') {
-      return withMissingOptions(
-        this.adCampaigns(),
-        usedFieldValues(this.draft(), def.key),
-        '(campaña eliminada)',
-      );
-    }
-    return def.options ?? [];
   }
 
   private hasRule(group: GroupDraft, key: string): boolean {
@@ -321,6 +370,7 @@ export class SegmentBuilderComponent {
       case 'older_than_days':
         return 'days';
       case 'in':
+      case 'not_in':
         return 'multi';
       case 'between':
         return 'between';
@@ -333,8 +383,8 @@ export class SegmentBuilderComponent {
     this.draft.update((root) => mapGroup(root, groupUid, (g) => ({ ...g, op })));
   }
 
-  protected setField(groupUid: number, ruleUid: number, field: string): void {
-    const def = fieldDef(field);
+  protected setField(groupUid: number, ruleUid: number, field: string | number | null): void {
+    const def = fieldDef(String(field));
     if (!def) return;
     this.replaceRule(groupUid, ruleUid, (rule) => ({ ...blankRule(def), uid: rule.uid }));
   }
@@ -345,7 +395,8 @@ export class SegmentBuilderComponent {
       cmp,
       value: cmp === 'exists' ? 'true' : '',
       value2: '',
-      multi: [],
+      // «es» ↔ «no es» read the same list: keep what was picked.
+      multi: this.isMulti(cmp) && this.isMulti(rule.cmp) ? rule.multi : [],
     }));
   }
 
@@ -353,11 +404,12 @@ export class SegmentBuilderComponent {
     this.replaceRule(groupUid, ruleUid, (rule) => ({ ...rule, ...changes }));
   }
 
-  protected toggleMulti(groupUid: number, rule: RuleDraft, value: string): void {
-    const multi = rule.multi.includes(value)
-      ? rule.multi.filter((item) => item !== value)
-      : [...rule.multi, value];
-    this.patch(groupUid, rule.uid, { multi });
+  protected setMulti(groupUid: number, ruleUid: number, values: readonly (string | number)[]): void {
+    this.patch(groupUid, ruleUid, { multi: values.map(String) });
+  }
+
+  private isMulti(cmp: SegmentOperator): boolean {
+    return cmp === 'in' || cmp === 'not_in';
   }
 
   protected addRule(groupUid: number): void {
@@ -427,17 +479,8 @@ export class SegmentBuilderComponent {
     }
     try {
       const pipelines = await firstValueFrom(this.crm.pipelines());
-      const multiple = pipelines.length > 1;
-      this.stages.set(
-        pipelines.flatMap((pipeline) =>
-          pipeline.stages
-            .filter((stage) => stage.is_active !== false)
-            .map((stage) => ({
-              value: String(stage.id),
-              label: multiple ? `${pipeline.name} · ${stage.name}` : stage.name,
-            })),
-        ),
-      );
+      this.pipelines.set(pipelineOptions(pipelines));
+      this.stages.set(stageOptions(pipelines));
       this.stagesLoaded.set(true);
     } catch {
       // Stages need the pipeline permission; without it the field is hidden.

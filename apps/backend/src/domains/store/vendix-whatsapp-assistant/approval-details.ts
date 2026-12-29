@@ -1079,3 +1079,16 @@ export function withKnownMethod(action: string, args: Args): Args | null {
   if (known) return { ...args, payment_method: known[1] };
   return OTHER_METHODS.test(said) && !MAYBE_CASH.test(said) ? args : null;
 }
+
+/**
+ * Cartera solo tiene efectivo, transferencia y cheque: lo ya reconocido que no
+ * es ninguno (Nequi, tarjeta, un banco) entró al banco y va como transferencia.
+ */
+export function withScreenMethod(args: Args): Args {
+  const said = String(args.payment_method);
+  if (['cash', 'bank_transfer', 'check'].includes(said)) return args;
+  return {
+    ...args,
+    payment_method: /\b(?:cheque|check)\b/i.test(said) ? 'check' : 'bank_transfer',
+  };
+}

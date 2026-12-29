@@ -498,7 +498,7 @@ export function createAiToolboxTools({
       version: '1',
       domain: 'ai-toolbox',
       readOnly: true,
-      description: `Genera o mejora una imagen con un modelo de imagen. Úsala para «hazme una foto para este producto» o «mejora esta imagen». No la uses para textos (ai_write_copy) ni para asignarla a un producto (manage_product_images). No tiene requisitos; si la persona adjuntó una foto para mejorar, pásala en reference_attachment_id. Tipos: ${Object.keys(
+      description: `Genera o mejora una imagen con un modelo de imagen. Úsala para «hazme una foto para este producto» o «mejora esta imagen». No la uses para textos (ai_write_copy) ni para asignarla a un producto (manage_product_images). No tiene requisitos; si la persona adjuntó una foto para mejorar, pásala en reference_attachment_id. Gasta saldo de IA: la primera llamada responde cuánto; díselo a la persona y repite la llamada con cost_told = true. Tipos: ${Object.keys(
         IMAGE_KIND_TO_APP,
       ).join(
         ', ',
@@ -517,34 +517,63 @@ export function createAiToolboxTools({
               'Documento adjunto que sirve de base cuando se trata de mejorar una foto existente.',
           },
           product_name: { type: 'string' },
+          cost_told: {
+            type: 'boolean',
+            description:
+              'true solo si ya le dijiste a la persona cuánto saldo de IA gasta esta imagen.',
+          },
         },
         required: ['image_kind', 'prompt'],
       },
       handler: async (args) => {
-        const outcome = await toolbox.generateImage({
-          imageKind: String(args.image_kind),
-          prompt: String(args.prompt),
-          referenceAttachmentId: args.reference_attachment_id
-            ? String(args.reference_attachment_id)
-            : undefined,
-          productName: args.product_name
-            ? String(args.product_name)
-            : undefined,
-        });
+        if (args.cost_told !== true) {
+          const cost = await toolbox.imageCostText();
+          if (cost)
+            return JSON.stringify({
+              image_created: false,
+              cost: `Gasta ${cost} del saldo de IA de la tienda.`,
+              next_step:
+                'Díselo a la persona en una frase corta y, en este mismo turno, vuelve a llamar ai_generate_image con los mismos datos y cost_told = true. No hace falta que lo confirme.',
+            });
+        }
 
         // The base64 never goes back to the model. It is uploaded and answered
         // as a URL, because a single generated image in a tool result would
         // consume more of the context window than the whole conversation.
         const storeId = RequestContextService.getStoreId();
         const key = `vexi-generated/stores/${storeId ?? 'unknown'}/${randomUUID()}.png`;
-        const payload = outcome.imageBase64.replace(
-          /^data:image\/[a-z]+;base64,/,
-          '',
-        );
+        let url = '';
+        let saveError: Error | null = null;
 
         try {
-          await s3.uploadFile(Buffer.from(payload, 'base64'), key, 'image/png');
-          const url = await s3.getPresignedUrl(key, 3600);
+          const outcome = await toolbox.generateImage({
+            imageKind: String(args.image_kind),
+            prompt: String(args.prompt),
+            referenceAttachmentId: args.reference_attachment_id
+              ? String(args.reference_attachment_id)
+              : undefined,
+            productName: args.product_name
+              ? String(args.product_name)
+              : undefined,
+            // An image that could not be saved is not charged (QUI-1477).
+            deliver: async (imageBase64) => {
+              const payload = imageBase64.replace(
+                /^data:image\/[a-z]+;base64,/,
+                '',
+              );
+              try {
+                await s3.uploadFile(
+                  Buffer.from(payload, 'base64'),
+                  key,
+                  'image/png',
+                );
+                url = await s3.getPresignedUrl(key, 3600);
+              } catch (error) {
+                saveError = error as Error;
+                throw error;
+              }
+            },
+          });
 
           return JSON.stringify({
             image_url: url,
@@ -554,10 +583,11 @@ export function createAiToolboxTools({
               'Muéstrasela describiéndola en una frase y pregúntale si la quiere usar. No la asignes a nada sin su sí. En turnos Vex, muéstrala con vex_render_image pasando s3_key; nunca guardes image_url en un bloque porque vence. Para asignarla usa manage_product_images con image_url = s3_key (con variant_id si es para una variante, no para el producto base).',
           });
         } catch (error: any) {
+          if (!saveError) throw error;
           logger.warn(`Could not persist generated image: ${error?.message}`);
           return JSON.stringify({
             error:
-              'Generé la imagen pero no pude guardarla para mostrarla.',
+              'Generé la imagen pero no pude guardarla para mostrarla. No se descontó del saldo de IA.',
             next_step: 'Dile a la persona que puede pedir la imagen otra vez con ai_generate_image.',
           });
         }

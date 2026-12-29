@@ -1,10 +1,10 @@
 import { ChangeDetectionStrategy, Component, Injector, computed, inject, signal } from '@angular/core';
 import { voiceInUseLabel } from '../../../../../../../core/services/voice-readout.types';
 import {
-  VOICE_COST_MESSAGE,
   VoiceUsageService,
   hasVoiceBalance,
   voiceBalanceMessage,
+  voiceCostMessage,
 } from '../../../../../../../core/services/voice-usage.service';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
@@ -132,7 +132,7 @@ export class KdsVoiceBarComponent {
 
   protected async askCost(): Promise<void> {
     const usage = await this.injector.get(VoiceUsageService).load();
-    this.cost.set(`${VOICE_COST_MESSAGE} ${voiceBalanceMessage(usage)}`);
+    this.cost.set(`${voiceCostMessage(usage)} ${voiceBalanceMessage(usage)}`);
     this.canActivate.set(hasVoiceBalance(usage));
   }
 

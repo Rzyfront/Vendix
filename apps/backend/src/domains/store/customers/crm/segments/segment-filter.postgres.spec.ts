@@ -83,6 +83,8 @@ describeDb('segment filter · Postgres', () => {
       CREATE TABLE cart_items (id SERIAL PRIMARY KEY, cart_id INT NOT NULL);
       CREATE TABLE crm_conversations (id INT PRIMARY KEY, store_id INT NOT NULL, customer_id INT);
       CREATE TABLE crm_ads (id INT PRIMARY KEY, store_id INT NOT NULL, campaign_id INT);
+      CREATE TABLE crm_opportunities (id SERIAL PRIMARY KEY, store_id INT NOT NULL, customer_id INT NOT NULL,
+        pipeline_id INT NOT NULL, stage_id INT NOT NULL, status TEXT NOT NULL DEFAULT 'open');
       CREATE TABLE crm_ad_chats (id SERIAL PRIMARY KEY, store_id INT NOT NULL, ad_id INT NOT NULL, conversation_id INT NOT NULL);
 
       INSERT INTO roles VALUES (1, 'customer'), (2, 'owner');

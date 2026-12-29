@@ -6,8 +6,10 @@ import {
   inject,
   signal,
   computed,
+  effect,
   input,
   output,
+  viewChild,
 } from '@angular/core';
 
 import {
@@ -20,6 +22,8 @@ import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
 import { FormStyleVariant } from '../../types/form.types';
 import { normalizeText } from '../../utils/highlight-parts';
+import { nextActiveIndex, opensUpward, revealActiveOption } from '../../utils/list-navigation.util';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 import { OPTIONS_BATCH } from '../selector/selector.component';
 
 export interface MultiSelectorOption {
@@ -27,8 +31,16 @@ export interface MultiSelectorOption {
   label: string;
   disabled?: boolean;
   description?: string;
+  /** Texto bajo el nombre, también buscable (por ejemplo, el pipeline de una etapa). */
+  detail?: string;
+  /** Texto del chip cuando el nombre solo no basta; por defecto, `label`. */
+  chipLabel?: string;
   icon?: string;
 }
+
+/** Alto aproximado del panel (`max-h-60` más el buscador). */
+const PANEL_HEIGHT = 260;
+let nextListId = 0;
 
 export type MultiSelectorSize = 'sm' | 'md' | 'lg';
 
@@ -68,24 +80,29 @@ export type MultiSelectorSize = 'sm' | 'md' | 'lg';
       <div class="relative">
         <!-- Trigger Button -->
         <button
+          #triggerButton
           type="button"
           [disabled]="disabled()"
+          [attr.aria-label]="triggerAriaLabel()"
+          [attr.aria-expanded]="isOpen()"
+          aria-haspopup="listbox"
           (click)="toggleDropdown()"
           [class]="triggerClasses"
           [class.border-border]="!errorText()"
           [class.border-destructive]="errorText()"
           >
-          <div class="flex flex-wrap gap-1.5 items-center">
+          <div class="flex min-w-0 flex-wrap gap-1.5 items-center pr-6">
             <!-- Selected chips -->
             @for (value of selectedValues(); track value) {
               <span
-              class="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium
+              class="inline-flex min-w-0 max-w-full items-center gap-1 px-2 py-0.5 text-xs font-medium
                      bg-primary-50 text-primary-600 border border-primary-200"
                 style="border-radius: var(--radius-sm);"
                 >
-                {{ getOptionLabel(value) }}
+                <span class="truncate">{{ getOptionLabel(value) }}</span>
                 <button
                   type="button"
+                  [attr.aria-label]="'Quitar ' + getOptionLabel(value)"
                   (click)="removeValue(value, $event)"
                   class="hover:text-primary-800 transition-colors"
                   >
@@ -113,38 +130,63 @@ export type MultiSelectorSize = 'sm' | 'md' | 'lg';
         <!-- Dropdown -->
         @if (isOpen()) {
           <div
-            class="absolute z-[10000] w-full mt-1 bg-[var(--color-surface)] border border-border shadow-lg max-h-60 overflow-auto"
+            class="absolute z-[10000] w-full bg-[var(--color-surface)] border border-border shadow-lg max-h-60 overflow-auto"
+            [class.mt-1]="!dropUp()"
+            [class.mb-1]="dropUp()"
+            [class.top-full]="!dropUp()"
+            [class.bottom-full]="dropUp()"
             (scroll)="onListScroll($event)"
             style="border-radius: var(--radius-sm);"
             >
             <!-- Search input -->
             <div class="p-2 border-b border-border sticky top-0 bg-[var(--color-surface)]">
               <input
+                #searchInput
                 type="text"
+                role="combobox"
+                autocomplete="off"
+                aria-expanded="true"
+                aria-autocomplete="list"
+                [attr.aria-label]="searchPlaceholder()"
+                [attr.aria-controls]="listId"
+                [attr.aria-activedescendant]="activeIndex() >= 0 ? listId + '-' + activeIndex() : null"
                 [ngModel]="searchTerm()"
                 (ngModelChange)="onSearch($event)"
+                (keydown)="onSearchKeydown($event)"
               class="w-full px-3 py-1.5 text-sm border border-border
                      hover:border-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-ring)] focus:border-[var(--color-primary)]
                      bg-[var(--color-surface)] text-[var(--color-text-primary)]"
                 style="border-radius: var(--radius-sm);"
-                placeholder="Buscar..."
+                [placeholder]="searchPlaceholder()"
                 />
+              @if (limitReached()) {
+                <p class="mt-1 text-xs text-[var(--color-text-secondary)]" role="status">
+                  Ya elegiste el máximo de {{ maxSelected() }}.
+                </p>
+              }
             </div>
             <!-- Options -->
-            <div class="py-1">
-              @for (option of renderedOptions(); track option.value) {
+            <div class="py-1" role="listbox" aria-multiselectable="true" [id]="listId">
+              @for (option of renderedOptions(); track option.value; let i = $index) {
                 <button
                   type="button"
-                  [disabled]="option.disabled"
+                  role="option"
+                  [id]="listId + '-' + i"
+                  [attr.aria-selected]="isSelected(option.value)"
+                  [attr.data-active]="i === activeIndex()"
+                  [disabled]="isBlocked(option)"
                   (click)="toggleOption(option)"
-              class="w-full px-3 py-2 text-left text-sm flex items-center gap-2 transition-colors
+              class="w-full min-h-11 scroll-mt-14 px-3 py-2 text-left text-sm flex items-center gap-2 transition-colors md:min-h-0
                      hover:bg-[var(--color-surface-hover)] disabled:opacity-50 disabled:cursor-not-allowed"
                   [class.bg-primary-50]="isSelected(option.value)"
                   [class.font-semibold]="isSelected(option.value)"
+                  [class.ring-2]="i === activeIndex()"
+                  [class.ring-inset]="i === activeIndex()"
+                  [class.ring-primary]="i === activeIndex()"
                   >
                   <!-- Checkbox indicator -->
                   <div
-                    class="w-4 h-4 border flex items-center justify-center transition-colors shadow-sm"
+                    class="w-4 h-4 shrink-0 border flex items-center justify-center transition-colors shadow-sm"
                     [class.border-primary-600]="isSelected(option.value)"
                     [class.bg-primary-600]="isSelected(option.value)"
                     [class.border-gray-300]="!isSelected(option.value)"
@@ -158,7 +200,17 @@ export type MultiSelectorSize = 'sm' | 'md' | 'lg';
                       ></app-icon>
                     }
                   </div>
-                  <span class="flex-1 min-w-0 text-[var(--color-text-primary)] truncate" [class.text-primary-700]="isSelected(option.value)">{{ option.label }}</span>
+                  @if (option.detail) {
+                    <span class="flex-1 min-w-0">
+                      <span class="block break-words text-[var(--color-text-primary)]">{{ option.label }}</span>
+                      <span
+                        class="block break-words text-xs font-normal text-[var(--color-text-secondary)]"
+                        data-testid="multi-selector-option-detail"
+                        >{{ option.detail }}</span>
+                    </span>
+                  } @else {
+                    <span class="flex-1 min-w-0 text-[var(--color-text-primary)] truncate" [class.text-primary-700]="isSelected(option.value)">{{ option.label }}</span>
+                  }
                   @if (option.description) {
                     <span
                       class="text-xs text-[var(--color-text-secondary)] truncate whitespace-nowrap overflow-hidden max-w-[40%] shrink-0"
@@ -224,7 +276,11 @@ export type MultiSelectorSize = 'sm' | 'md' | 'lg';
   `],
 })
 export class MultiSelectorComponent implements ControlValueAccessor {
-  private elementRef = inject(ElementRef);
+  private elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly uiScale = inject(UiScaleService);
+  private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
+  private readonly triggerButton = viewChild<ElementRef<HTMLButtonElement>>('triggerButton');
+  protected readonly listId = `multi-selector-list-${(nextListId += 1)}`;
 
   readonly label = input<string>('');
   readonly placeholder = input<string>('Seleccionar...');
@@ -237,17 +293,45 @@ export class MultiSelectorComponent implements ControlValueAccessor {
   readonly styleVariant = input<FormStyleVariant>('modern');
   readonly options = input<MultiSelectorOption[]>([]);
 
+  /** Nombre accesible cuando no hay `label` visible. */
+  readonly ariaLabel = input<string>('');
+  readonly searchPlaceholder = input<string>('Buscar...');
+  /** Tope de opciones elegidas; 0 = sin tope. */
+  readonly maxSelected = input<number>(0);
+
   readonly valueChange = output<(string | number)[]>();
+  /** Texto buscado ('' al abrir), para quien completa `options` desde el servidor. */
+  readonly searchChange = output<string>();
 
   readonly selectedValues = signal<(string | number)[]>([]);
   readonly isOpen = signal<boolean>(false);
   readonly searchTerm = signal<string>('');
+  /** Abre hacia arriba cuando abajo no cabe (como `app-selector`). */
+  readonly dropUp = signal(false);
+  /** Opción resaltada con el teclado; -1 = ninguna. */
+  readonly activeIndex = signal(-1);
+
+  protected readonly limitReached = computed(
+    () => this.maxSelected() > 0 && this.selectedValues().length >= this.maxSelected(),
+  );
+  protected readonly triggerAriaLabel = computed(() => {
+    if (!this.ariaLabel()) return null;
+    const chosen = this.selectedValues().map((value) => this.getOptionLabel(value)).join(', ');
+    return `${this.ariaLabel()}: ${chosen || this.placeholder()}`;
+  });
+
+  constructor() {
+    // Al abrir, el foco va al buscador para escribir de una vez.
+    effect(() => {
+      if (this.isOpen()) this.searchInput()?.nativeElement.focus();
+    });
+  }
 
   readonly filteredOptions = computed(() => {
     const term = normalizeText(this.searchTerm());
     if (!term) return this.options();
     return this.options().filter((o) =>
-      [o.label, o.description].some((text) => normalizeText(text).includes(term)),
+      [o.label, o.description, o.detail].some((text) => normalizeText(text).includes(term)),
     );
   });
 
@@ -302,12 +386,49 @@ export class MultiSelectorComponent implements ControlValueAccessor {
     if (!this.isOpen()) {
       this.searchTerm.set('');
       this.renderLimit.set(OPTIONS_BATCH);
+      this.activeIndex.set(-1);
+      this.dropUp.set(
+        opensUpward(this.elementRef.nativeElement, PANEL_HEIGHT * this.uiScale.factor()),
+      );
+      this.searchChange.emit('');
     }
     this.isOpen.update(v => !v);
   }
 
+  /** Flechas para moverse, Enter para marcar o quitar; el panel sigue abierto. */
+  onSearchKeydown(event: KeyboardEvent): void {
+    const options = this.filteredOptions();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const active = options[this.activeIndex()];
+      if (active) this.toggleOption(active);
+      return;
+    }
+    const next = nextActiveIndex(event.key, this.activeIndex(), options);
+    if (next === null) return;
+    event.preventDefault();
+    this.activeIndex.set(next);
+    if (next >= this.renderLimit()) this.renderLimit.update((limit) => limit + OPTIONS_BATCH);
+    revealActiveOption(this.elementRef.nativeElement);
+  }
+
+  /** Esc cierra solo el panel, no el modal que lo contiene (como `app-selector`). */
+  @HostListener('keydown.escape', ['$event'])
+  onEscape(event: Event): void {
+    if (!this.isOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.isOpen.set(false);
+    this.triggerButton()?.nativeElement.focus();
+  }
+
+  /** Sin tope libre solo se pueden quitar las ya elegidas. */
+  protected isBlocked(option: MultiSelectorOption): boolean {
+    return !!option.disabled || (this.limitReached() && !this.isSelected(option.value));
+  }
+
   toggleOption(option: MultiSelectorOption): void {
-    if (option.disabled) return;
+    if (this.isBlocked(option)) return;
 
     const current = this.selectedValues();
     const index = current.findIndex(v => v == option.value);
@@ -342,12 +463,14 @@ export class MultiSelectorComponent implements ControlValueAccessor {
     // productos, remisiones y promociones. La causa raíz (el preseleccionado
     // fuera del límite de paginación) se resuelve trayendo esos ítems en el
     // consumidor — ver `loadProductOptions()` en promotion-form-modal.
-    return option?.label || String(value);
+    return option?.chipLabel || option?.label || String(value);
   }
 
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.renderLimit.set(OPTIONS_BATCH);
+    this.activeIndex.set(term.trim() ? 0 : -1);
+    this.searchChange.emit(term);
   }
 
   private emitChange(): void {

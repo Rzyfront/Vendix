@@ -96,6 +96,7 @@ describe('QUI-1094 · nodos de IA de audio (transcripción y voz)', () => {
     expect(gateway.transcribe).toHaveBeenCalledWith(
       expect.objectContaining({ appKey: 'vexi_voice_stt', purpose: 'ai_step', instanceId: id, stageKey: 'ia' }),
       { data: Buffer.from('abc').toString('base64'), format: 'ogg' },
+      expect.stringContaining(`workflow-ai:${id}:ia:`),
     );
     expect(kit.aiGateway.run).not.toHaveBeenCalled();
     expect(instance(id).data).toMatchObject({ texto: 'Hola, necesito una cita.' });
@@ -138,11 +139,10 @@ describe('QUI-1094 · nodos de IA de audio (transcripción y voz)', () => {
       flow({ task: 'speak', inputs: ['texto'], outputs: ['audio'] }, ['texto']),
       { texto: 'Tu pedido está listo.' },
     );
-    gateway.speak.mockResolvedValue({
-      status: 'success',
-      value: { audioBase64: Buffer.from('ID3').toString('base64'), contentType: 'audio/mpeg' },
-      model: 'tts-1',
-      tokens: { prompt: 0, completion: 0, total: 0 },
+    const audio = { audioBase64: Buffer.from('ID3').toString('base64'), contentType: 'audio/mpeg' };
+    gateway.speak.mockImplementation(async (_ref, _text, { deliver }) => {
+      await deliver(audio);
+      return { status: 'success', value: audio, model: 'tts-1', tokens: { prompt: 0, completion: 0, total: 0 } };
     });
     files.upload.mockImplementation(async () =>
       kit.db.insert('stored_files', { store_id: 1, organization_id: 1, s3_key: 'k/a', mime_type: 'audio/mpeg', deleted_at: null }),
@@ -151,6 +151,7 @@ describe('QUI-1094 · nodos de IA de audio (transcripción y voz)', () => {
     expect(gateway.speak).toHaveBeenCalledWith(
       expect.objectContaining({ appKey: 'vexi_voice_tts', instanceId: id }),
       'Tu pedido está listo.',
+      expect.objectContaining({ chargeId: expect.stringContaining(`workflow-ai:${id}:ia:`) }),
     );
     expect(files.upload).toHaveBeenCalledWith(
       expect.objectContaining({ mimeType: 'audio/mpeg', source: 'generated', folder: `workflows/${id}` }),
@@ -172,6 +173,27 @@ describe('QUI-1094 · nodos de IA de audio (transcripción y voz)', () => {
     expect(gateway.speak).toHaveBeenCalledTimes(1);
     expect(files.upload).not.toHaveBeenCalled();
     expect(events(id).find((e) => e.type === 'ai_step_failed')?.payload).toMatchObject({ reason_code: 'invalid_output' });
+  });
+
+  it('QUI-1477: los reintentos de un audio que no se pudo guardar llevan el mismo cobro', async () => {
+    const { row } = await toAiStage(
+      flow({ task: 'speak', inputs: ['texto'], outputs: ['audio'] }, ['texto']),
+      { texto: 'Hola' },
+    );
+    files.upload.mockRejectedValue(new Error('S3'));
+    gateway.speak.mockImplementation(async (_ref, _text, { deliver }) =>
+      deliver({ audioBase64: 'SUQz', contentType: 'audio/mpeg' }).catch((e: Error) => ({
+        status: 'failed',
+        error: e.message,
+        code: null,
+        retryable: true,
+      })),
+    );
+    await expect(kit.aiStep.execute(row)).rejects.toThrow('S3');
+    await expect(kit.aiStep.execute(row)).rejects.toThrow('S3');
+    const ids = gateway.speak.mock.calls.map((call) => call[2].chargeId);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe(ids[1]);
   });
 
   it('un fallo reintentable del proveedor lanza para que el outbox reintente', async () => {

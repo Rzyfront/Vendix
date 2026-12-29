@@ -48,6 +48,7 @@ import {
   MarketingAdReferenceImageDto,
 } from '../anuncios.interface';
 import { AnunciosService } from '../anuncios.service';
+import { AiImageCostComponent } from '../../../../../../shared/components/ai-image-cost/ai-image-cost.component';
 import { referenceImagesToSend } from '../services/ad-reference-images';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
 import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
@@ -88,6 +89,7 @@ interface SelectedResourcePreview {
     AppImageDirective,
     CommonModule,
     ReactiveFormsModule,
+    AiImageCostComponent,
     AiJobProgressComponent,
     AlertBannerComponent,
     ButtonComponent,
@@ -267,6 +269,7 @@ interface SelectedResourcePreview {
                         Generar anuncio
                       </app-button>
                     </div>
+                    <app-ai-image-cost />
                     <app-ai-job-progress [progress]="suggestProgress" />
                   </section>
                 }
@@ -1111,6 +1114,9 @@ interface SelectedResourcePreview {
             placeholder="Ej: el logo salio cortado, el texto no se lee..."
             [rows]="5"
           ></app-textarea>
+          @if (correctionModalOpen()) {
+            <app-ai-image-cost />
+          }
         </div>
 
         <div slot="footer" class="flex justify-end gap-2">

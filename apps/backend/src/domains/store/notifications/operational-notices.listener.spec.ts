@@ -390,27 +390,6 @@ describe('OperationalNoticesListener', () => {
     expect(call(n, 1)[2]).toBe('Saldo de IA agotado');
   });
 
-  it('agent_voice.threshold_reached -> avisa a dueños/administradores al 80 % sin hablar de dinero (QUI-1297)', async () => {
-    const n = make();
-    await n.listener.handleVoiceQuotaWarning({
-      store_id: 3,
-      threshold: 80,
-      used_seconds: 1440,
-      cap_seconds: 1800,
-      period: '202612',
-    });
-    expect(n.notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
-    const [storeId, type, title, body, data] =
-      n.notifications.createForStoreAdmins.mock.calls[0];
-    expect(storeId).toBe(3);
-    expect(type).toBe('ai_balance_low');
-    // Its own flow (on by default), not the AI balance flow that starts off.
-    expect(data).toEqual(expect.objectContaining({ flow_variant: 'voice_quota' }));
-    expect(title).toContain('80 %');
-    expect(body).toContain('24 de 30 minutos');
-    expect(body).not.toMatch(/\$|COP|USD|precio|costo|dinero/i);
-  });
-
   it('never throws when the hub or a lookup fails', async () => {
     const n = make();
     n.notifications.createAndBroadcast.mockRejectedValue(new Error('boom'));

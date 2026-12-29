@@ -6,6 +6,9 @@
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/adjustment-list/adjustment-list.component.spec.ts
+**/ai-image-cost/ai-image-cost.component.spec.ts
+**/ai-tier-badge/ai-pool-meter.component.spec.ts
+**/ai-tier-badge/ai-tier-badge.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts
 **/analytics/config/analytics-registry.spec.ts
 **/analytics/pages/customers/state/customer-acquisition.effects.spec.ts
@@ -33,7 +36,9 @@
 **/core/interceptors/subscription-paywall.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.plan-sale.spec.ts
 **/core/models/fiscal-status.model.spec.ts
+**/core/services/ai-pool-notice.service.spec.ts
 **/core/services/ai-scan-job.service.spec.ts
+**/core/services/ai-usage-status.service.spec.ts
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts
 **/core/services/breadcrumb.service.accounting-taxes.spec.ts
@@ -70,6 +75,7 @@
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/services/vexi-voice-pipeline.service.spec.ts
 **/core/services/voice-move-notice.service.spec.ts
+**/core/services/voice-usage.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
@@ -121,8 +127,11 @@
 **/customers/crm/inbox/fill-screen.directive.spec.ts
 **/customers/crm/inbox/inbox.component.spec.ts
 **/customers/crm/pipeline/opportunity-form-modal.component.spec.ts
+**/customers/crm/pipeline/pipeline-manager.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts
 **/customers/crm/segments/campaign-detail-modal.component.spec.ts
+**/customers/crm/segments/segment-conditions.utils.spec.ts
+**/customers/crm/segments/segment-form-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
 **/customers/crm/segments/segments.component.spec.ts
 **/customers/crm/sent-emails/sent-emails.component.spec.ts
@@ -492,6 +501,7 @@
 **/print-formats/services/print-formats.facade.spec.ts
 **/print-properties-panel/__tests__/logo-panel.component.spec.ts
 **/private/layouts/store-admin/apps-menu.util.spec.ts
+**/private/layouts/store-admin/plan-chip-card/plan-chip-card.component.spec.ts
 **/private/layouts/store-admin/settings-menu.util.spec.ts
 **/private/layouts/store-admin/store-admin-accountant-menu.spec.ts
 **/private/layouts/store-admin/store-admin-employee-menu.spec.ts
@@ -679,6 +689,7 @@
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
+**/shared/components/ai-usage/ai-usage.util.spec.ts
 **/shared/components/attachment-list/attachment-list.util.spec.ts
 **/shared/components/badge/badge.component.spec.ts
 **/shared/components/bank-picker/bank-picker.component.spec.ts
@@ -700,6 +711,7 @@
 **/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts
 **/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts
 **/shared/components/forms/legal-data-form/legal-data-form.component.spec.ts
+**/shared/components/hover-card/hover-card.component.spec.ts
 **/shared/components/image-source-modal/image-source-modal.component.spec.ts
 **/shared/components/item-cancellation-modal/item-cancellation-modal.component.spec.ts
 **/shared/components/item-cancellation-modal/item-cancellation-modal.quantity.spec.ts
@@ -892,6 +904,8 @@
 **/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts
 **/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts
 **/store/vex/components/vex-payment-check-card/vex-payment-check-card.component.spec.ts
+**/store/vex/components/vex-usage-bar/vex-usage-bar.component.spec.ts
+**/store/vex/components/vex-user-menu/vex-user-menu.component.spec.ts
 **/store/vex/state/vex-chat.store.spec.ts
 **/store/vex/state/vex-context-meter.util.spec.ts
 **/store/vex/state/vex-conversation-groups.util.spec.ts
@@ -905,6 +919,7 @@
 **/stores/components/store-create-modal/store-create-modal.component.spec.ts
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts
+**/subscription/components/ai-usage-detail/ai-usage-detail.component.spec.ts
 **/subscription/pages/plans/plan-catalog.preselect.spec.ts
 **/super-admin/ai-engine/ai-engine.component.spec.ts
 **/super-admin/ai-engine/components/ai-engine-config-modal.component.spec.ts
@@ -921,6 +936,7 @@
 **/super-admin/official-uvt/official-uvt.component.spec.ts
 **/super-admin/roles/utils/superadmin-assignable-roles.spec.ts
 **/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts
+**/super-admin/subscriptions/pages/ai-rates/ai-rates.component.spec.ts
 **/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts
 **/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts
 **/super-admin/workflows-ops/**/*.spec.ts

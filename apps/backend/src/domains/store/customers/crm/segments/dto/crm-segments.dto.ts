@@ -15,6 +15,7 @@ import {
   Min,
   ValidateIf,
 } from 'class-validator';
+import { SEGMENT_SEARCH_MAX_LENGTH } from '../segment-customer-search';
 
 const toInt = ({ value }: { value: unknown }) =>
   value === undefined || value === null || value === ''
@@ -118,6 +119,12 @@ export class CrmSegmentCustomersQueryDto {
   @Min(1)
   @Max(100)
   limit?: number;
+
+  /** Name, document, phone or email of a customer, over the whole segment. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(SEGMENT_SEARCH_MAX_LENGTH)
+  search?: string;
 }
 
 /** `customer_ids=1,2,3`: the customers of a list page (at most 100). */

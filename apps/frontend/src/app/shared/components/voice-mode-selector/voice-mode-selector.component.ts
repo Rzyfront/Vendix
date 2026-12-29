@@ -24,10 +24,10 @@ import {
   type VoiceReadoutMode,
 } from '../../../core/services/voice-readout.types';
 import {
-  VOICE_COST_MESSAGE,
   VoiceUsageService,
   hasVoiceBalance,
   voiceBalanceMessage,
+  voiceCostMessage,
   type VoiceUsage,
 } from '../../../core/services/voice-usage.service';
 
@@ -74,7 +74,7 @@ import {
         <div class="vms__alert" role="alert" data-testid="voice-cost-confirm">
           <app-icon name="alert-triangle" [size]="16" />
           <div class="vms__alert-body">
-            <p><strong>Esta voz gasta saldo de IA.</strong> {{ costMessage }}</p>
+            <p><strong>Esta voz gasta saldo de IA.</strong> {{ costMessage() }}</p>
             <p>{{ balance() ?? 'Mirando cuánto saldo queda…' }}</p>
             <div class="vms__actions">
               <app-button
@@ -457,7 +457,7 @@ export class VoiceModeSelectorComponent {
   readonly modeOptions = VOICE_MODE_OPTIONS;
   readonly minRate = MIN_DEVICE_VOICE_RATE;
   readonly maxRate = MAX_DEVICE_VOICE_RATE;
-  readonly costMessage = VOICE_COST_MESSAGE;
+  protected readonly costMessage = computed(() => voiceCostMessage(this.usage()));
   readonly installSteps = spanishVoiceSteps(navigator.userAgent, navigator.maxTouchPoints);
   readonly unsupportedMessage = UNSUPPORTED_BROWSER_SPEECH_MESSAGE;
   readonly onlineVoiceNotice = ONLINE_VOICE_NOTICE;

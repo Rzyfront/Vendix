@@ -249,6 +249,7 @@ export class SuperAdminLayoutComponent {
     '/super-admin/audit': 'Auditoría',
     '/super-admin/billing': 'Facturación',
     '/super-admin/subscriptions': 'Suscripciones',
+    '/super-admin/subscriptions/ai-rates': 'Equivalencias de IA',
     '/super-admin/subscriptions/plans': 'Planes',
     '/super-admin/subscriptions/active': 'Suscripciones',
     '/super-admin/subscriptions/metrics': 'Métricas SaaS',

@@ -1,4 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { RequestContextService } from '../common/context/request-context.service';
+import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { AgentTraceService } from './observability/agent-trace.service';
 import {
@@ -98,6 +101,7 @@ export class VexClassifierService {
     prisma: GlobalPrismaService,
     @Optional() trace?: AgentTraceService,
     @Optional() @Inject(CLASSIFIER_HTTP) http?: ClassifierHttpClient,
+    @Optional() private readonly aiPool?: AiPoolService,
   ) {
     // Own instance: Vex's settings cache, json_mode memory and turn counters
     // never mix with other classifier applications.
@@ -188,10 +192,31 @@ export class VexClassifierService {
         [QUESTION_ID]: { instructions: q.instructions, criteria: q.criteria },
       },
     });
-    return (result.answers[QUESTION_ID] ?? {
+    const verdict = (result.answers[QUESTION_ID] ?? {
       value: 'unavailable',
       reason: 'config_error',
       latency_ms: result.latency_ms,
     }) as ClassifierVerdict<T>;
+    if (verdict.value !== 'unavailable') await this.charge();
+    return verdict;
+  }
+
+  /** QUI-1477 — one answered classification of the store's AI balance. */
+  private async charge(): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!this.aiPool || !storeId) return;
+    const callId = randomUUID();
+    const base = RequestContextService.getRequestId() ?? 'internal';
+    try {
+      await this.aiPool.consumeUse(
+        storeId,
+        'classification',
+        1,
+        `${base}:vex-classifier:${callId}:pool`,
+        { userId: RequestContextService.getUserId() ?? null },
+      );
+    } catch {
+      // The pool logs its own failures; the verdict never waits for them.
+    }
   }
 }

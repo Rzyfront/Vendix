@@ -238,7 +238,10 @@ function build(method: string) {
       resolve: async ({ mapping_key }: Row) =>
         codeFor(mapping_key) ? { account_code: codeFor(mapping_key) } : null,
     } as any,
-    { resolveAccountingEntityForFiscal: async () => entity } as any,
+    {
+      resolveAccountingEntityForFiscal: async () => entity,
+      getFiscalScope: async () => entity.scope,
+    } as any,
     gate as any,
     failures as any,
   );

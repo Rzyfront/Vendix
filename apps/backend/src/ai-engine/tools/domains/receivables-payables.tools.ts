@@ -5,6 +5,11 @@ import {
 } from '../interfaces/tool.interface';
 import { AccountsReceivableService } from '../../../domains/store/accounts-receivable/accounts-receivable.service';
 import { AccountsPayableService } from '../../../domains/store/accounts-payable/accounts-payable.service';
+import {
+  AR_PAYMENT_METHODS,
+  AR_PAYMENT_METHOD_LABELS,
+  type ArPaymentMethod,
+} from '../../../domains/store/accounts-receivable/dto/register-ar-payment.dto';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
 import { withReadMany } from '../read-many';
@@ -38,6 +43,12 @@ const PERM_AP_READ = 'store:accounts_payable:read';
 const PERM_AP_PAYMENT = 'store:accounts_payable:payment';
 
 const AR_STATUSES = ['open', 'partial', 'overdue', 'paid', 'written_off'] as const;
+const AR_METHOD_MISSING =
+  'Falta el medio de pago: pregúntale a la persona si le pagaron en efectivo (cash), por transferencia (bank_transfer) o con cheque (check). No lo supongas.';
+
+const arMethodOf = (value: unknown): ArPaymentMethod | null =>
+  AR_PAYMENT_METHODS.find((method) => method === value) ?? null;
+
 const PAYABLE_FINAL = ['paid', 'written_off'] as const;
 
 const guard =
@@ -348,7 +359,7 @@ export function createReceivablesPayablesTools(
       version: '1',
       domain: 'receivables-payables',
       description:
-        'Registra un abono o el pago total de una cuenta por cobrar. Úsala para «Juan me abonó 50 mil» o «ya me pagaron esa cuenta»; antes confirma saldo y estado con get_receivable. No la uses para pagar a un proveedor (pay_payable) ni para castigar una deuda incobrable (write_off_receivable). Requiere que la cuenta no esté pagada ni castigada, que el monto no pase del saldo, que la venta de origen no esté anulada ni reembolsada y, si la tienda maneja caja, tu caja abierta. Devuelve el abono registrado y cómo quedó la cuenta.',
+        'Registra un abono o el pago total de una cuenta por cobrar. Úsala para «Juan me abonó 50 mil» o «ya me pagaron esa cuenta»; antes confirma saldo y estado con get_receivable. No la uses para pagar a un proveedor (pay_payable) ni para castigar una deuda incobrable (write_off_receivable). Requiere que la cuenta no esté pagada ni castigada, que el monto no pase del saldo, que la venta de origen no esté anulada ni reembolsada y, si la tienda maneja caja, tu caja abierta. Si la persona no dijo por dónde entró el dinero, pregúntaselo antes de proponer. Devuelve el abono registrado y cómo quedó la cuenta.',
       parameters: {
         type: 'object',
         properties: {
@@ -362,12 +373,14 @@ export function createReceivablesPayablesTools(
           },
           payment_method: {
             type: 'string',
-            description: 'Medio de pago, como efectivo o transferencia (opcional).',
+            enum: [...AR_PAYMENT_METHODS],
+            description:
+              'Por dónde entró el dinero: cash (efectivo), bank_transfer (transferencia, consignación, tarjeta, Nequi, Daviplata o Bre-B) o check (cheque). Pregúntalo, no lo supongas.',
           },
           reference: { type: 'string', description: 'Referencia (opcional).' },
           notes: { type: 'string', description: 'Notas (opcional).' },
         },
-        required: ['receivable_id', 'amount'],
+        required: ['receivable_id', 'amount', 'payment_method'],
       },
       requiredPermissions: [PERM_AR_PAYMENT],
       requiresConfirmation: true,
@@ -388,6 +401,8 @@ export function createReceivablesPayablesTools(
             'El monto (amount) debe ser un número mayor que cero: pide el valor a la persona.',
           );
         }
+        const method = arMethodOf(args?.payment_method);
+        if (!method) return previewError('Cobrar cartera', AR_METHOD_MISSING);
         let ar: Record<string, any> | null;
         try {
           ar = (await deps.accountsReceivableService.findOne(
@@ -429,6 +444,12 @@ export function createReceivablesPayablesTools(
               to: Number.isFinite(balance) ? balance - amount : 'menor',
             },
             { field: 'amount', label: 'Abono', from: null, to: amount },
+            {
+              field: 'payment_method',
+              label: 'Medio de pago',
+              from: null,
+              to: AR_PAYMENT_METHOD_LABELS[method],
+            },
           ],
           domain: 'receivables-payables',
         };
@@ -446,6 +467,13 @@ export function createReceivablesPayablesTools(
           return {
             error: 'amount debe ser mayor que cero.',
             next_step: 'Pasa el monto del abono.',
+          };
+        }
+        const method = arMethodOf(args?.payment_method);
+        if (!method) {
+          return {
+            error: 'Falta el medio de pago del abono.',
+            next_step: AR_METHOD_MISSING,
           };
         }
         if (!context.user_id) {
@@ -476,8 +504,8 @@ export function createReceivablesPayablesTools(
             next_step: 'Ajusta el monto al saldo con get_receivable.',
           };
         }
-        const dto: Record<string, any> = { amount };
-        for (const key of ['payment_method', 'reference', 'notes']) {
+        const dto: Record<string, any> = { amount, payment_method: method };
+        for (const key of ['reference', 'notes']) {
           if (typeof args?.[key] === 'string' && args[key].trim()) {
             dto[key] = args[key].trim();
           }

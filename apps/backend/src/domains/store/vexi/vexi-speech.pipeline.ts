@@ -104,8 +104,8 @@ export function isSynthesisLoss(value: unknown): value is SynthesisLoss {
 }
 
 /**
- * Receives the duration of every segment the provider actually generated
- * (cache hits and fillers excluded), keyed by its playback index so the
+ * Receives the duration of every segment the provider generated for the
+ * listener (cache hits, fillers and interrupted audio excluded), keyed by its playback index so the
  * consumer can dedupe. Fire-and-forget: it must never throw into the turn.
  */
 export type VoiceMeter = (seconds: number, index: number) => void;
@@ -128,6 +128,8 @@ export interface SpeechSource {
     text: string,
     params: SpeechCacheParams,
     currency?: string,
+    /** Asked when the audio arrives: `false` = nobody hears it, not charged. */
+    wanted?: () => boolean,
   ): Promise<MeteredAudio | SynthesisLoss | null>;
   pickFiller(previous?: string | null): string;
   fillerAudio(
@@ -454,6 +456,7 @@ export class VexiSpeechTurn {
         job.text,
         this.params,
         this.currency,
+        () => !this.aborted,
       );
       // Nothing speakable after cleaning: not a loss, just nothing to say.
       if (!audio) {
@@ -467,8 +470,11 @@ export class VexiSpeechTurn {
         return;
       }
 
-      // Metered before the abort check: audio the provider already generated
-      // was paid for even when nobody is listening any more.
+      // Audio nobody hears is neither metered nor charged (QUI-1477).
+      if (this.aborted) {
+        this.skipped.add(job.index);
+        return;
+      }
       if (audio.generated && audio.seconds && audio.seconds > 0) {
         try {
           this.meter?.(audio.seconds, job.index);
@@ -477,10 +483,6 @@ export class VexiSpeechTurn {
             `Voice meter threw for segment ${job.index}: ${(error as Error).message}`,
           );
         }
-      }
-      if (this.aborted) {
-        this.skipped.add(job.index);
-        return;
       }
 
       this.synthesized++;

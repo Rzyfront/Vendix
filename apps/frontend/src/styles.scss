@@ -1818,7 +1818,7 @@ $glass-panes:
   .cta-card, .loading-card, \
   .modal-content, .modal-actions, .quick-book-modal, .sheet-drawer, \
   .table-action-sheet__panel, .bill-panel__drawer, .bill-panel__summary, \
-  .dropdown-menu, .notif-panel, .dropdown-header, .card-menu-dropdown, \
+  .dropdown-menu, .floating-panel, .notif-panel, .dropdown-header, .card-menu-dropdown, \
   .tier-menu, .search-suggestions, .wr-banner__menu-panel, .card-tooltip, \
   .shortcuts-help-content, .store-switcher__select, \
   .summary-panel, .selected-summary, .reservations-panel, \
@@ -1871,7 +1871,7 @@ html[data-theme-preset="glass"] :is(#{$glass-panes}):has(.modal-content) {
 $glass-floating:
   ".modal-content, .modal-actions, .card-footer, .sheet-drawer, \
   .table-action-sheet__panel, .bill-panel__drawer, .quick-book-modal, \
-  .dropdown-menu, .notif-panel, .card-menu-dropdown, .tier-menu, \
+  .dropdown-menu, .floating-panel, .notif-panel, .card-menu-dropdown, .tier-menu, \
   .search-suggestions, .wr-banner__menu-panel, .card-tooltip, \
   .store-switcher__select, .shortcuts-help-content";
 
@@ -1907,6 +1907,7 @@ html[data-theme-preset="glass"]
    relleno y conservar el resto (contornos, sombra). */
 html[data-theme-preset="glass"]
   :is(
+    .floating-panel,
     .notif-panel,
     .card-menu-dropdown,
     .tier-menu,

@@ -1609,9 +1609,6 @@ export class SubscriptionAccessService {
     const remaining: AccessCheckResult['remaining'] = {};
     if (feature === 'text_generation') remaining.tokens = remainingUnits;
     else if (feature === 'streaming_chat') remaining.messages = remainingUnits;
-    else if (feature === 'async_queue') remaining.jobs = remainingUnits;
-    else if (feature === 'realtime_voice')
-      remaining.voice_seconds = remainingUnits;
     else if (feature === 'tool_agents') remaining.tool_calls = remainingUnits;
 
     return {

@@ -1276,7 +1276,7 @@ export interface WorkflowActionInputSpec {
   required?: boolean;
   /** `int` / `number` / `money`: minimum literal value. */
   min?: number;
-  /** `enum` only. */
+  /** `enum`; in a `text`, the only fixed texts allowed (any case or accents). */
   values?: readonly string[];
   /** `int` / `number` / `money`: maximum literal value. */
   max?: number;
@@ -1931,7 +1931,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     inputs: {
       receivable_id: inId("Cuenta por cobrar"),
       amount: inMoney("Monto"),
-      payment_method: inText("Medio de pago"),
+      payment_method: {
+        ...inText("Medio de pago (efectivo, transferencia o cheque)", true),
+        values: ["efectivo", "transferencia", "cheque", "cash", "bank_transfer", "check"],
+      },
       reference: inText("Referencia"),
     },
   },

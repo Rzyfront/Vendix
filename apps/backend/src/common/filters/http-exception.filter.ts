@@ -8,6 +8,7 @@ import {
 import { Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import {
+  type ErrorCodeEntry,
   ErrorCodes,
   FinancialSplitErrors,
   VendixHttpException,
@@ -93,6 +94,13 @@ function readableUniqueField(meta: unknown): string | undefined {
   return undefined;
 }
 
+/** Errores de datos de Prisma que se responden como 4xx: único, inexistente y en uso. */
+const DATA_ERROR_ENTRIES: Record<string, ErrorCodeEntry | undefined> = {
+  P2002: ErrorCodes.SYS_DUPLICATE_001,
+  P2025: ErrorCodes.SYS_RECORD_MISSING_001,
+  P2003: ErrorCodes.SYS_IN_USE_001,
+};
+
 /**
  * Un error de datos que nadie atrapó y que este filtro responde como 4xx (ya
  * existe, no está, valor inválido): ese código. `null` si no es uno de ellos.
@@ -100,9 +108,8 @@ function readableUniqueField(meta: unknown): string | undefined {
 export function uncaughtDataErrorStatus(error: unknown): number | null {
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     if (error.code === 'P2020') return ErrorCodes.SYS_VALUE_OUT_OF_RANGE_001.httpStatus;
-    if (error.code === 'P2002') return ErrorCodes.SYS_DUPLICATE_001.httpStatus;
-    if (error.code === 'P2025') return ErrorCodes.SYS_RECORD_MISSING_001.httpStatus;
-    if (error.code === 'P2003') return ErrorCodes.SYS_IN_USE_001.httpStatus;
+    const entry = DATA_ERROR_ENTRIES[error.code];
+    if (entry) return entry.httpStatus;
   }
   return error instanceof Prisma.PrismaClientValidationError &&
     PRISMA_VALUE_TYPE_MISMATCH.test(error.message)
@@ -236,7 +243,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       );
     } else if (
       exception instanceof Prisma.PrismaClientKnownRequestError &&
-      ['P2002', 'P2025', 'P2003'].includes(exception.code)
+      DATA_ERROR_ENTRIES[exception.code]
     ) {
       /**
        * FQ2 (RQ2.2) — red de seguridad para los errores de datos que un servicio
@@ -247,12 +254,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
        * usuario veía «Internal server error». El texto crudo de Prisma (tabla,
        * columna, invocación) solo va al log.
        */
-      const entry =
-        exception.code === 'P2002'
-          ? ErrorCodes.SYS_DUPLICATE_001
-          : exception.code === 'P2025'
-            ? ErrorCodes.SYS_RECORD_MISSING_001
-            : ErrorCodes.SYS_IN_USE_001;
+      const entry = DATA_ERROR_ENTRIES[exception.code]!;
       // Cada rama lleva SIEMPRE su `error_code` propio (nunca uno que un
       // servicio también lance): así el frontend distingue esta red de
       // seguridad de un 409/404 de negocio (P1-1 de la revisión r1).

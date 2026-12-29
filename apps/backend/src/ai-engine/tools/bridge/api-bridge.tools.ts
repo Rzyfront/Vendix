@@ -14,8 +14,10 @@ import {
 import {
   changeRiskWarning,
   IRREVERSIBLE_DOMAINS,
+  missingMethodRefusal,
   typedToolRefusal,
 } from './capability-registry.service';
+import { AR_PAYMENT_METHOD_LABELS } from '../../../domains/store/accounts-receivable/dto/register-ar-payment.dto';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
 import {
@@ -75,6 +77,9 @@ function requestPath(rawPath: unknown): string {
     .replace(/^\/+/, '')
     .replace(/\/+$/, '');
 }
+
+/** Campos con el número interno de un medio de pago de la tienda. */
+const METHOD_ID_FIELDS = ['store_payment_method_id', 'down_payment_method_id'];
 
 const ARCHIVE_CONSEQUENCE =
   'Dejará de aparecer en listados. Esta acción no se puede deshacer. La información histórica se conserva.';
@@ -250,6 +255,9 @@ function labelOf(field: string): string {
     ai_enabled: 'Revisar comprobantes con IA',
     disclaimer_version: 'Aviso de responsabilidad, versión',
     payment_source: 'De dónde sale la plata',
+    payment_method: 'Medio de pago',
+    store_payment_method_id: 'Medio de pago',
+    down_payment_method_id: 'Medio de pago de la cuota inicial',
   };
 
   if (known[field]) return known[field];
@@ -461,6 +469,26 @@ export function createApiBridgeTools({
       if (isAgentAbort(error)) throw error;
       return null;
     }
+  }
+
+  /** El medio de pago como lo ve la persona: el nombre, no el número ni el código. */
+  async function methodName(field: string, value: unknown): Promise<unknown> {
+    if (field === 'payment_method') {
+      return (
+        AR_PAYMENT_METHOD_LABELS[value as keyof typeof AR_PAYMENT_METHOD_LABELS] ??
+        value
+      );
+    }
+    if (!METHOD_ID_FIELDS.includes(field) || !(Number(value) > 0)) return value;
+    const method = await readCurrentState(
+      `store/payment-methods/${Number(value)}`,
+    );
+    const system = method?.['system_payment_method'] as
+      | { display_name?: unknown }
+      | null
+      | undefined;
+    const name = method?.['display_name'] || system?.display_name;
+    return name ? String(name) : `n.º ${value} (no pude leer su nombre)`;
   }
 
   return [
@@ -890,6 +918,9 @@ export function createApiBridgeTools({
           return { status: 'error' as const, message: invalid };
         }
 
+        const no_method = missingMethodRefusal(method, entry.path, body);
+        if (no_method) return { status: 'error' as const, message: no_method };
+
         if (entry.multipart && !args.attachment_id) {
           return {
             status: 'error' as const,
@@ -949,6 +980,17 @@ export function createApiBridgeTools({
                 to: typeof value === 'object' ? JSON.stringify(value) : value,
               }))
           : undefined;
+
+        for (const change of changes ?? []) {
+          change.from = (await methodName(
+            change.field,
+            change.from,
+          )) as typeof change.from;
+          change.to = (await methodName(
+            change.field,
+            change.to,
+          )) as typeof change.to;
+        }
 
         // A DELETE has no body, so the card would be empty. Naming the record
         // being archived is the whole content of that decision.
@@ -1023,6 +1065,15 @@ export function createApiBridgeTools({
         const typed = typedToolRefusal(method, entry.path);
         if (typed) {
           return JSON.stringify({ applied: false, error: typed, next_step: typed });
+        }
+
+        const no_method = missingMethodRefusal(
+          method,
+          entry.path,
+          args.body as Record<string, unknown> | undefined,
+        );
+        if (no_method) {
+          return JSON.stringify({ applied: false, error: no_method, next_step: no_method });
         }
 
         const attachmentId = args.attachment_id

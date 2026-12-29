@@ -462,7 +462,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 [min]="0"
                 formControlName="ai_monthly_tokens"
                 [control]="form.get('ai_monthly_tokens')"
-                helperText="La semana (35 %) y cada 5 horas (10 %) se calculan solas, redondeadas hacia abajo. 50.000.000 ≈ 250 mensajes. 0 = sin IA."
+                helperText="La semana (45 %) y cada 5 horas (20 %) se calculan solas, redondeadas hacia abajo. 50.000.000 ≈ 250 mensajes. Texto, imágenes y voz gastan este mismo saldo. 0 = sin IA."
               ></app-input>
             </div>
           </div>
