@@ -1321,7 +1321,13 @@ export class SubscriptionAccessService {
         created_at: { gte: from, lte: to },
       },
       _count: { _all: true },
-      _sum: { prompt_tokens: true, completion_tokens: true },
+      // The cached part of the prompt has its own columns (QUI-1474).
+      _sum: {
+        prompt_tokens: true,
+        cache_read_tokens: true,
+        cache_creation_tokens: true,
+        completion_tokens: true,
+      },
     });
     if (rows.length === 0) return result;
 
@@ -1345,7 +1351,10 @@ export class SubscriptionAccessService {
       );
       result[group].calls += row._count._all;
       result[group].tokens +=
-        (row._sum.prompt_tokens ?? 0) + (row._sum.completion_tokens ?? 0);
+        (row._sum.prompt_tokens ?? 0) +
+        (row._sum.cache_read_tokens ?? 0) +
+        (row._sum.cache_creation_tokens ?? 0) +
+        (row._sum.completion_tokens ?? 0);
     }
     return result;
   }

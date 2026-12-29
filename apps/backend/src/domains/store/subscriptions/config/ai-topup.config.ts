@@ -1,26 +1,21 @@
 /**
- * Cuotas de IA T7 — single source of truth for the paid AI top-up offer.
+ * Cuotas de IA T7 / QUI-1475 — rules of the paid AI top-ups.
  *
- * R10/R18: 100.000.000 tokens for $25.000 COP, charged with the same payment
- * method as the store's subscription. R28: each top-up expires 30 days after
- * its own purchase. Change these values here only; backend and the panel
- * (via `GET store/subscriptions/ai-topups`) read them from this object.
+ * Sizes, prices and validity live in `ai_topup_offers` (edited by the super
+ * admin, read by `AiTopupOffersService`), never here and never in the client.
  */
-export interface AiTopupOffer {
-  /** Tokens credited per top-up. */
-  tokens: number;
-  /** Price in `currency` (COP, whole pesos). */
-  price: number;
-  currency: string;
-  /** Days each top-up lives after its own confirmed purchase. */
-  validity_days: number;
-}
 
-export const AI_TOPUP_OFFER: Readonly<AiTopupOffer> = Object.freeze({
-  tokens: 100_000_000,
-  price: 25_000,
-  currency: 'COP',
-  validity_days: 30,
+/** How a top-up is paid: the saved card or Wompi's window (PSE, Nequi...). */
+export const AI_TOPUP_PAYMENT_METHODS = ['card', 'checkout'] as const;
+export type AiTopupPaymentMethod = (typeof AI_TOPUP_PAYMENT_METHODS)[number];
+
+/** Limits of what the super admin may save (`tokens` is a 32-bit column). */
+export const AI_TOPUP_OFFER_LIMITS = Object.freeze({
+  min_tokens: 1_000_000,
+  max_tokens: 2_000_000_000,
+  min_price: 1_500,
+  max_price: 10_000_000,
+  max_validity_days: 365,
 });
 
 /** Wompi reference prefix. Not SaaS-invoice shaped on purpose: the platform
@@ -40,6 +35,16 @@ export const AI_TOPUP_RECONCILE_MIN_AGE_MS = 2 * 60 * 1000;
 export const AI_TOPUP_RECONCILE_BATCH = 50;
 
 /**
+ * A closed window payment (rejected, abandoned, expired) can still be approved
+ * by the bank: the cron keeps asking for it this long. The webhook and the
+ * panel have no limit.
+ */
+export const AI_TOPUP_LATE_APPROVAL_MS = 3 * 24 * 60 * 60 * 1000;
+
+/** Closed window payments re-checked per cron tick, least recent first. */
+export const AI_TOPUP_LATE_APPROVAL_BATCH = 20;
+
+/**
  * Subscription states that may buy a top-up: the ones whose AI access is not
  * blocked by `SubscriptionAccessService` (active, trial, the grace states and
  * the transient pending_payment). Suspended, blocked, cancelled, expired,
@@ -55,3 +60,6 @@ export const AI_TOPUP_REVERSAL_REASONS = [
   'chargeback',
 ] as const;
 export type AiTopupReversalReason = (typeof AI_TOPUP_REVERSAL_REASONS)[number];
+
+/** A lookup at Wompi slower than this counts as «could not be asked» (QUI-1475). */
+export const AI_TOPUP_LOOKUP_TIMEOUT_MS = 10_000;

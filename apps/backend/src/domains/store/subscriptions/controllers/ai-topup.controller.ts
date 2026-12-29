@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
@@ -18,6 +19,7 @@ import { RolesGuard } from '../../../auth/guards/roles.guard';
 import { UserRole } from '../../../auth/enums/user-role.enum';
 import { AiTopupService } from '../services/ai-topup.service';
 import { AiTopupPurchaseDto } from '../dto/ai-topup-purchase.dto';
+import { AiTopupAbandonDto, AiTopupConfirmDto, AiTopupHistoryQueryDto } from '../dto/ai-topup-query.dto';
 
 /**
  * Cuotas de IA T7 — paid AI token top-ups of the CURRENT store.
@@ -33,7 +35,7 @@ export class AiTopupController {
     private readonly responseService: ResponseService,
   ) {}
 
-  /** Offer, live balance and live/in-flight top-ups (confirms pending ones). */
+  /** Sizes on sale, live balance and live/in-flight top-ups (confirms pending ones). */
   @Permissions('subscriptions:read')
   @Get()
   async list() {
@@ -41,12 +43,27 @@ export class AiTopupController {
     return this.responseService.success(result, 'AI top-ups');
   }
 
-  /** Buys one top-up with the subscription's saved card. */
+  /** Paid, returned and in-flight top-ups of the store, newest first. */
+  @Permissions('subscriptions:read')
+  @Get('history')
+  async history(@Query() query: AiTopupHistoryQueryDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 10;
+    const { items, total } = await this.topups.listHistory(this.storeId(), { page, limit });
+    return this.responseService.paginated(items, total, page, limit, 'AI top-up history');
+  }
+
+  /** Buys one size with the saved card or in Wompi's window (PSE, Nequi...). */
   @Permissions('subscriptions:write')
   @Post()
   async purchase(@Body() dto: AiTopupPurchaseDto) {
     const result = await this.topups.purchase(this.storeId(), {
       idempotencyKey: dto.idempotency_key,
+      offerCode: dto.offer_code,
+      offerVersion: dto.offer_version,
+      paymentMethod: dto.payment_method,
+      userId: this.userId(),
+      returnUrl: dto.return_url,
     });
     return this.responseService.success(result, 'AI top-up purchase');
   }
@@ -59,9 +76,27 @@ export class AiTopupController {
   @Permissions('subscriptions:write')
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post(':id/confirm')
-  async confirm(@Param('id', ParseIntPipe) id: number) {
-    const result = await this.topups.confirm(this.storeId(), id);
+  async confirm(@Param('id', ParseIntPipe) id: number, @Body() dto: AiTopupConfirmDto) {
+    const result = await this.topups.confirm(this.storeId(), id, {
+      userId: this.userId(),
+      returnUrl: dto.return_url,
+    });
     return this.responseService.success(result, 'AI top-up status');
+  }
+
+  /** Leaves an unfinished PSE/Nequi payment to start another one. */
+  @Permissions('subscriptions:write')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post(':id/abandon')
+  async abandon(@Param('id', ParseIntPipe) id: number, @Body() dto: AiTopupAbandonDto) {
+    const result = await this.topups.abandon(this.storeId(), id, {
+      acceptDoubleCharge: dto.accept_double_charge,
+    });
+    return this.responseService.success(result, 'AI top-up left');
+  }
+
+  private userId(): number | null {
+    return RequestContextService.getContext()?.user_id ?? null;
   }
 
   private storeId(): number {

@@ -25,12 +25,18 @@ export interface AILogEntry {
   store_id?: number;
   user_id?: number;
   model?: string;
+  /** Who really served behind a router (OpenRouter); absent = not reported. */
+  provider?: string;
+  /** Without the cached part, which goes in `cache_read_tokens`. */
   prompt_tokens: number;
   completion_tokens: number;
   cost_usd: number;
   latency_ms: number;
   status: 'success' | 'error';
+  /** Raw text: never stored. What is kept is {@link failure}. */
   error_message?: string;
+  /** Safe cause (closed code + HTTP status) of a failed call. */
+  failure?: { code: string; status?: number };
   input_preview?: string;
   /** Provider finish reason of the final answer (`length` = cut). */
   finish_reason?: string;
@@ -75,8 +81,14 @@ export interface AIUsageStats {
 /** One row of the per-app health board (super admin). Rates are 0-100. */
 export interface AIAppHealthRow {
   app_key: string;
+  /** Every logged call, plan refusals included. */
   total_calls: number;
+  /** Real failures only; plan refusals are in `plan_blocked_calls`. */
   error_calls: number;
+  /** Stopped because the store's plan or quota does not cover it. */
+  plan_blocked_calls: number;
+  /** Most frequent cause of the real failures, in plain Spanish. */
+  main_failure: string | null;
   truncated_calls: number;
   validation_failed_calls: number;
   error_rate: number;

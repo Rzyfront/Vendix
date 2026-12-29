@@ -5,6 +5,7 @@ import { FormControl, FormGroup } from '@angular/forms';
 
 import { AIEngineService } from '../services/ai-engine.service';
 import { AIAppHealthQuery, AIAppHealthRow } from '../interfaces';
+import { AIConnectionStatusComponent } from './ai-connection-status.component';
 import {
   ButtonComponent,
   CardComponent,
@@ -48,12 +49,15 @@ export function buildAppHealthQuery(
   standalone: true,
   imports: [
     DecimalPipe,
+    AIConnectionStatusComponent,
     ButtonComponent,
     CardComponent,
     EmptyStateComponent,
     DateRangePickerComponent,
   ],
   template: `
+    <app-ai-connection-status class="block mb-4"></app-ai-connection-status>
+
     <div
       class="rounded-lg border border-border bg-background p-4 space-y-1 mb-4"
     >
@@ -62,8 +66,10 @@ export function buildAppHealthQuery(
         Cada fila es una app de IA. <strong>% cortadas</strong> son respuestas
         que el modelo no terminó por falta de tokens (las cargas las parten y
         reintentan); <strong>% validación</strong> son respuestas que no
-        cumplieron el esquema; <strong>% error</strong> son llamadas que el
-        proveedor no respondió. Por defecto, los últimos 7 días.
+        cumplieron el esquema; <strong>% error</strong> son fallas reales, con
+        su causa más repetida. <strong>No incluidas</strong> son las que el plan
+        de la tienda no cubre: no son fallas y no cuentan en los porcentajes.
+        Por defecto, los últimos 7 días.
       </p>
     </div>
 
@@ -106,7 +112,11 @@ export function buildAppHealthQuery(
               <tr class="border-b border-border text-left text-text-secondary">
                 <th class="py-2 pr-4 font-medium">App</th>
                 <th class="py-2 pr-4 text-right font-medium">Llamadas</th>
+                <th class="py-2 pr-4 text-right font-medium">
+                  No incluidas en el plan
+                </th>
                 <th class="py-2 pr-4 text-right font-medium">% error</th>
+                <th class="py-2 pr-4 font-medium">Causa principal</th>
                 <th class="py-2 pr-4 text-right font-medium">% cortadas</th>
                 <th class="py-2 pr-4 text-right font-medium">% validación</th>
                 <th class="py-2 text-right font-medium">
@@ -123,12 +133,18 @@ export function buildAppHealthQuery(
                   <td class="py-2 pr-4 text-right">
                     {{ row.total_calls | number }}
                   </td>
+                  <td class="py-2 pr-4 text-right text-text-secondary">
+                    {{ row.plan_blocked_calls | number }}
+                  </td>
                   <td
                     class="py-2 pr-4 text-right"
                     [class.text-red-600]="row.error_rate >= alertRate"
                     [class.font-semibold]="row.error_rate >= alertRate"
                   >
                     {{ row.error_rate | number: '1.0-1' }} %
+                  </td>
+                  <td class="py-2 pr-4 text-text-secondary">
+                    {{ row.main_failure ?? '—' }}
                   </td>
                   <td
                     class="py-2 pr-4 text-right"

@@ -37,8 +37,10 @@ metadata:
 ## Sources
 
 - `ai-engine/embeddings/embedding.service.ts`, `rag.service.ts`.
-- `embedding-events.listener.ts` (canonical `EMBEDDABLE_ENTITY_TYPES`).
-- `embedding-backfill.service.ts`, `src/jobs/embedding-sync.job.ts`.
+- `embedding-source.service.ts` (canonical `EMBEDDABLE_ENTITY_TYPES`; what belongs in the index and its text).
+- `embedding-events.listener.ts`, `embed-job.ts`, `search-index-eligibility.service.ts` (plan).
+- `embedding-backfill.service.ts`, `search-index-reconciler.service.ts`, `src/jobs/embedding-sync.job.ts`.
+- `smart-search.service.ts` (smart search with the normal one as fallback).
 - `queue/processors/ai-embedding.processor.ts` (EmbeddingModule registration).
 - `tools/domains/search.tools.ts` (`semantic_search`).
 - `embeddings/knowledge-{search,embedding}.service.ts`,
@@ -62,8 +64,11 @@ filter both tenant dimensions; background writes must validate positive payload 
 
 ## Entity/event pipeline
 
-The listener covers five entity families, not only products. It re-reads relevant records
-when events omit organization IDs, and scopes by the entity's store. Orders include line
+The listener covers five entity families, not only products. It queues only ids; the
+processor reads the current text through `EmbeddingSourceService`, scoped by the store.
+Never compose an entity's text elsewhere: the daily comparison (fingerprint = md5 of the
+text, up to 5,000/day and 1,000/store; it also takes out what no longer belongs) would
+find differences forever. Orders include line
 items/customer context; expenses are indexed at approval/payment, not draft creation.
 Read the current listener event names rather than inventing a new emitter contract.
 Products also enqueue deletion. Backfill/job paths cover incremental indexing; existing

@@ -198,7 +198,8 @@ export class PlatformWebhookController {
   /**
    * Recarga de IA: misma bitácora y mismo contrato de ACK que el camino SaaS
    * (fila antes del negocio, outcome pesimista, siempre 200). Si el proceso
-   * falla, `AiTopupReconcileJob` re-consulta la pendiente cada 5 minutos.
+   * falla, `AiTopupReconcileJob` re-consulta cada 5 minutos la pendiente y la
+   * pagada que Wompi no dejó verificar.
    */
   private async handleAiTopup(body: any): Promise<{ received: boolean }> {
     const check = await this.aiTopups.verifyWebhook(body);

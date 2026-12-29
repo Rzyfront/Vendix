@@ -1,6 +1,6 @@
-import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked, viewChild } from '@angular/core';
 import { DatePipe, CurrencyPipe } from '@angular/common';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   CardComponent,
@@ -25,6 +25,7 @@ import {
   CancellationFlowModalComponent,
   CancellationConfirmedPayload,
 } from '../../components/cancellation-flow-modal/cancellation-flow-modal.component';
+import { AiTopupModalComponent } from '../../components/ai-topup';
 
 @Component({
   selector: 'app-my-subscription',
@@ -36,6 +37,7 @@ import {
     EmptyStateComponent,
     StickyHeaderComponent,
     CancellationFlowModalComponent,
+    AiTopupModalComponent,
     DatePipe,
     CurrencyPipe,
     AiUsageDetailComponent,
@@ -543,9 +545,14 @@ import {
           <!-- Feature usage detail -->
           <app-card>
             <div class="p-5 md:p-6 space-y-5">
-              <div class="flex items-center gap-2">
-                <app-icon name="bar-chart-3" [size]="20" class="text-text-primary"></app-icon>
-                <h3 class="text-base font-bold text-text-primary">Uso de IA</h3>
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <div class="flex items-center gap-2">
+                  <app-icon name="bar-chart-3" [size]="20" class="text-text-primary"></app-icon>
+                  <h3 class="text-base font-bold text-text-primary">Uso de IA</h3>
+                </div>
+                <app-button variant="ghost" size="sm" (clicked)="openTopupHistory()">
+                  Historial de recargas
+                </app-button>
               </div>
 
               <app-ai-usage-detail [embedded]="true" />
@@ -586,6 +593,11 @@ import {
             actionButtonIcon="arrow-right"
             (actionClick)="goToPicker()"
           ></app-empty-state>
+          <div class="flex justify-center">
+            <app-button variant="ghost" size="sm" (clicked)="openTopupHistory()">
+              Historial de recargas
+            </app-button>
+          </div>
         }
       </div>
 
@@ -598,11 +610,21 @@ import {
         (confirmed)="onCancellationConfirmed($event)"
         (closed)="onCancellationModalClosed()"
       ></app-cancellation-flow-modal>
+
+      <!-- Recargas de IA: historial, o resultado al volver del banco -->
+      <app-ai-topup-modal
+        [isOpen]="topupOpen()"
+        (isOpenChange)="onTopupOpenChange($event)"
+        [topupId]="returnedTopupId()"
+        [initialView]="returnedTopupId() ? 'offer' : 'history'"
+        (purchased)="onTopupPurchased()"
+      ></app-ai-topup-modal>
     </div>
   `,
 })
 export class MySubscriptionComponent implements OnInit {
   private router = inject(Router);
+  private route = inject(ActivatedRoute);
   private facade = inject(SubscriptionFacade);
   private toastService = inject(ToastService);
   private subscriptionService = inject(StoreSubscriptionService);
@@ -1059,6 +1081,11 @@ export class MySubscriptionComponent implements OnInit {
 
   readonly cancelModalOpen = signal(false);
 
+  readonly topupOpen = signal(false);
+  /** `?recarga=<id>`: the bank (PSE) sent the person back from paying it. */
+  readonly returnedTopupId = signal<number | null>(null);
+  private readonly aiUsage = viewChild(AiUsageDetailComponent);
+
   /** Fecha de fin del periodo actual, expuesta al wizard de cancelación. */
   readonly cancellationPeriodEnd = computed(
     () => this.current()?.current_period_end ?? this.current()?.next_billing_at ?? null,
@@ -1067,6 +1094,36 @@ export class MySubscriptionComponent implements OnInit {
   ngOnInit(): void {
     this.facade.loadCurrent();
     this.facade.loadAccess();
+    const returned = Number(this.route.snapshot.queryParamMap.get('recarga'));
+    if (Number.isInteger(returned) && returned > 0) {
+      this.returnedTopupId.set(returned);
+      this.topupOpen.set(true);
+    }
+  }
+
+  openTopupHistory(): void {
+    this.returnedTopupId.set(null);
+    this.topupOpen.set(true);
+  }
+
+  /** The payment was confirmed with the page already loaded: show its balance. */
+  onTopupPurchased(): void {
+    this.aiUsage()?.load();
+  }
+
+  onTopupOpenChange(open: boolean): void {
+    this.topupOpen.set(open);
+    if (open || !this.returnedTopupId()) return;
+    // Seen: reloading the page must not show it again. If the person is
+    // leaving to another page, that navigation wins.
+    this.returnedTopupId.set(null);
+    if (this.router.getCurrentNavigation()) return;
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { recarga: null, id: null, env: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   onHeaderAction(id: string): void {

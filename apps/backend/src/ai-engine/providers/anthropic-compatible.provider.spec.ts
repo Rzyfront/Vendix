@@ -1314,6 +1314,42 @@ describe('AnthropicCompatibleProvider native tool search (F7)', () => {
     expect(rejected.success).toBe(false);
   });
 
+  it.each(['chat', 'chatStream'] as const)(
+    'without native search, %s accepts an authorized tool that was not loaded and rejects the rest',
+    async (mode) => {
+      const provider = buildProvider();
+      const create = jest.fn().mockRejectedValue(rejection(400));
+      (provider as any).client.messages.create = create;
+      await expect(provider.probeNativeToolSearch()).resolves.toEqual({
+        native: false,
+      });
+      const call = async (name: string) => {
+        const message = {
+          content: [{ type: 'tool_use', id: 'toolu_1', name, input: {} }],
+          model: 'test-model',
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        };
+        if (mode === 'chat') {
+          create.mockReset().mockResolvedValueOnce(message);
+          return (await provider.chat(history, agentOptions)).tool_calls;
+        }
+        (provider as any).client.messages.stream = jest.fn().mockReturnValue({
+          [Symbol.asyncIterator]: async function* () {},
+          finalMessage: jest.fn().mockResolvedValue(message),
+        });
+        const chunks: any[] = [];
+        for await (const chunk of provider.chatStream(history, agentOptions))
+          chunks.push(chunk);
+        return chunks.find((chunk) => chunk.type === 'done')?.tool_calls;
+      };
+      expect((await call('get_cash_status'))?.[0].function.name).toBe(
+        'get_cash_status',
+      );
+      expect((await call('forbidden_tool')) ?? []).toEqual([]);
+    },
+  );
+
   it('native: chatStream sends deferred tools and the recorded beta header', async () => {
     const provider = buildProvider();
     const create = jest

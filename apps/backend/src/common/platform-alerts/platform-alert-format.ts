@@ -32,6 +32,8 @@ export const SOURCE_LABELS: Record<string, string> = {
   worker: 'Proceso de fondo sin latido',
   incident: 'Incidente reportado',
   ai_cost: 'Gasto de IA de la plataforma',
+  ai_provider: 'Conexión con el proveedor de IA',
+  ai_topup: 'Recarga de IA pagada de más',
   test: 'Alerta de prueba',
 };
 
@@ -42,6 +44,7 @@ export const RESOLUTION_LABELS: Record<PlatformAlertResolution, string> = {
   auto_quiet: 'dejó de repetirse',
   recovered: 'el proceso se recuperó',
   ticket_closed: 'su ticket se cerró',
+  superseded: 'la reemplazó un aviso más urgente',
   manual: 'marcada como resuelta en Superadmin',
 };
 
