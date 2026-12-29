@@ -397,18 +397,22 @@ impl Bridge {
         let _ = self.link.send(Msg::Unlink);
     }
 
-    pub fn add_network(&self, ip: String, port: String) {
+    /// El papel va desde el principio: Vendix toma el ancho la primera vez que la ve.
+    pub fn add_network(&self, ip: String, port: String, paper_mm: u32, dpi: Option<u32>) {
         self.change(|s| {
-            let added = network(&ip, &port).and_then(|t| s.settings.add(t.key(), t.label()));
+            let added = network(&ip, &port).and_then(|t| {
+                s.settings
+                    .add(t.key(), t.label(), roll(paper_mm), dpi.and_then(Dpi::of))
+            });
             s.added(added);
         });
         self.refresh();
     }
 
     /// `key` empieza por `Bluetooth ` o `USB `.
-    pub fn add_cable(&self, key: String, name: String) {
+    pub fn add_cable(&self, key: String, name: String, paper_mm: u32, dpi: Option<u32>) {
         self.change(|s| {
-            let added = s.settings.add(key, name);
+            let added = s.settings.add(key, name, roll(paper_mm), dpi.and_then(Dpi::of));
             s.added(added);
         });
         self.refresh();
@@ -426,7 +430,7 @@ impl Bridge {
     pub fn adjust(&self, key: String, paper_mm: u32, dpi: Option<u32>) {
         self.change(|s| {
             if let Some(p) = s.settings.printers.iter_mut().find(|p| p.key == key) {
-                p.roll = if paper_mm == 58 { Roll::Mm58 } else { Roll::Mm80 };
+                p.roll = roll(paper_mm);
                 p.dpi = dpi.and_then(Dpi::of);
             }
             s.save();
@@ -443,6 +447,10 @@ impl Bridge {
     pub fn refresh(&self) {
         let _ = self.survey.send(());
     }
+}
+
+fn roll(paper_mm: u32) -> Roll {
+    if paper_mm == 58 { Roll::Mm58 } else { Roll::Mm80 }
 }
 
 impl Bridge {
@@ -640,7 +648,9 @@ mod tests {
         let file = std::env::temp_dir().join(format!("vendix-print-android-{}.json", std::process::id()));
         let mut settings = Settings::default();
         for (key, name, roll) in printers {
-            settings.add((*key).into(), (*name).into()).unwrap();
+            settings
+                .add((*key).into(), (*name).into(), Roll::default(), None)
+                .unwrap();
             settings.printers.last_mut().unwrap().roll = *roll;
         }
         Shared {
@@ -688,8 +698,9 @@ mod tests {
     #[test]
     fn a_sheet_for_a_printer_that_is_not_here_never_goes_anywhere() {
         let mut settings = Settings::default();
-        settings.add("192.168.1.50:9100".into(), "Red".into()).unwrap();
-        assert!(settings.add("192.168.1.50:9100".into(), "Otra".into()).is_err());
+        let mut add = |name: &str| settings.add("192.168.1.50:9100".into(), name.into(), Roll::Mm58, None);
+        assert!(add("Red").is_ok());
+        assert!(add("Otra").is_err());
         assert_eq!(settings.printers[0].address(), "192.168.1.50:9100".parse().ok());
         assert_eq!(settings.printers[0].connection(), "network");
         assert!(settings.printer("Cocina").is_none());

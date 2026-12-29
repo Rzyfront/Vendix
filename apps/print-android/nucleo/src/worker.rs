@@ -23,6 +23,8 @@ const LOGO: &[u8] = include_bytes!("../../../print/assets/logo-prueba.png");
 /// no se espera: avisa en vez de salir por sorpresa.
 const STALE: Duration = Duration::from_secs(150);
 const MAX_COPIES: u32 = 20;
+/// Cómo termina `core` cada hoja.
+const CUT: [u8; 4] = [0x1D, b'V', 66, 0];
 
 pub enum Order {
     Sheet(Sheet, SystemTime),
@@ -82,7 +84,7 @@ fn put(android: &dyn Android, s: &Sheet, allowed_at: SystemTime, printer: Option
         head,
     )?;
     let copies = s.copies.clamp(1, MAX_COPIES) as usize;
-    deliver(android, printer, &escpos::render_image(&image, head).repeat(copies))
+    deliver(android, printer, &sheet(&image, head, s.paper_width_mm).repeat(copies))
 }
 
 fn test(android: &dyn Android, shared: &Arc<Mutex<Shared>>, key: &str) -> Result<(), Fault> {
@@ -100,7 +102,7 @@ fn test(android: &dyn Android, shared: &Arc<Mutex<Shared>>, key: &str) -> Result
     let date = android.now().map_err(String::from)?;
     let page = html::render(&sample_ticket(mark, date), printer.roll, layout, LOGO)?;
     let image = draw(android, page, html::MEASURE_JS.into(), layout, head)?;
-    deliver(android, &printer, &escpos::render_image(&image, head))
+    deliver(android, &printer, &sheet(&image, head, paper))
 }
 
 /// El HTML ya en puntos, a todo el ancho del papel.
@@ -125,10 +127,37 @@ fn draw(android: &dyn Android, html: String, script: String, layout: PageLayout,
         .ok_or_else(|| "El documento quedó vacío".into())
 }
 
+/// Las de 58 mm casi nunca cortan, y sin cortador se saltan también el avance que trae el
+/// corte: el final quedaría dentro de la impresora.
+fn sheet(image: &Mono, head: Head, paper_mm: u32) -> Vec<u8> {
+    let mut out = escpos::render_image(image, head);
+    if paper_mm <= 58 {
+        let cut = out.split_off(out.len() - CUT.len());
+        debug_assert_eq!(cut, CUT);
+        out.extend([0x1B, b'd', 3]);
+        out.extend(cut);
+    }
+    out
+}
+
 fn deliver(android: &dyn Android, printer: &Printer, bytes: &[u8]) -> Result<(), Fault> {
     match printer.address() {
         Some(a) => net::send(*a.ip(), a.port(), bytes),
         None => cable::send(android, &printer.key, bytes),
     }
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_paper_comes_out_before_the_cut() {
+        let feed = [0x1B, b'd', 3];
+        let end = |paper| sheet(&Mono::blank(8, 8), head(paper, None, 0, None), paper);
+        assert!(end(58).ends_with(&[&feed[..], &CUT[..]].concat()));
+        let wide = end(80);
+        assert!(wide.ends_with(&CUT) && !wide.ends_with(&[&feed[..], &CUT[..]].concat()));
+    }
 }

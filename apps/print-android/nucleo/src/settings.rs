@@ -69,15 +69,15 @@ impl Settings {
         self.printers.iter().find(|p| p.key == key)
     }
 
-    pub fn add(&mut self, key: String, name: String) -> Result<(), String> {
+    pub fn add(&mut self, key: String, name: String, roll: Roll, dpi: Option<Dpi>) -> Result<(), String> {
         if self.printer(&key).is_some() {
             return Err("Esa impresora ya está en la lista.".into());
         }
         self.printers.push(Printer {
             key,
             name,
-            roll: Roll::default(),
-            dpi: None,
+            roll,
+            dpi,
         });
         Ok(())
     }

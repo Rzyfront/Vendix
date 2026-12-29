@@ -34,6 +34,8 @@ ella a los pocos segundos.
 ## Límites conocidos
 
 - Dos impresoras USB del mismo modelo en un equipo se ven como una sola.
+- Por USB se ven las que se anuncian como impresora y las que se anuncian como equipo del fabricante (muchas Epson TM). Las que
+  van por un adaptador de puerto serie, no.
 - Las Bluetooth se emparejan en los ajustes de Android; así la app no pide la ubicación.
 - Bluetooth de bajo consumo (BLE) y las impresoras integradas en datáfonos no están incluidas.
 

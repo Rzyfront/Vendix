@@ -118,6 +118,7 @@ class Cables(private val app: Context) {
             link.close()
             fail("Otra app está usando la impresora.")
         }
+        if (port.alternateSetting != 0) link.setInterface(port)
         val ends = (0 until port.endpointCount).map(port::getEndpoint).filter { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK }
         return Wired(
             link,
@@ -182,13 +183,17 @@ class Cables(private val app: Context) {
 
         fun usbPrinters(app: Context) = usb(app).deviceList.values.filter { printerPort(it) != null }
 
-        private fun printerPort(device: UsbDevice): UsbInterface? =
-            (0 until device.interfaceCount).map(device::getInterface).firstOrNull { port ->
-                // 1, 2 y 3 hablan directo con la impresora; 4 es impresión por internet.
-                port.interfaceClass == UsbConstants.USB_CLASS_PRINTER && port.interfaceProtocol in 1..3 &&
-                    (0 until port.endpointCount).map(port::getEndpoint).any {
-                        it.type == UsbConstants.USB_ENDPOINT_XFER_BULK && it.direction == UsbConstants.USB_DIR_OUT
-                    }
+        /** Por dónde se le escribe. Muchas Epson TM no se anuncian como impresora sino como
+         *  equipo del fabricante, y reciben lo mismo. */
+        private fun printerPort(device: UsbDevice): UsbInterface? {
+            val ports = (0 until device.interfaceCount).map(device::getInterface).filter { port ->
+                (0 until port.endpointCount).map(port::getEndpoint).any {
+                    it.type == UsbConstants.USB_ENDPOINT_XFER_BULK && it.direction == UsbConstants.USB_DIR_OUT
+                }
             }
+            // El protocolo 4 es impresión por internet.
+            return ports.firstOrNull { it.interfaceClass == UsbConstants.USB_CLASS_PRINTER && it.interfaceProtocol != 4 }
+                ?: ports.firstOrNull { it.interfaceClass == UsbConstants.USB_CLASS_VENDOR_SPEC }
+        }
     }
 }

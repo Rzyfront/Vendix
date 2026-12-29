@@ -9,6 +9,9 @@ use vendix_print_core::net::{Health, Wire, deliver};
 
 /// Lo que puede tardar en salir un tiquete largo que ya está en la impresora.
 const PRINTING: Duration = Duration::from_secs(10);
+/// Por USB ya la recibió completa: solo se espera para ver si se acabó el papel. Algunas
+/// económicas no contestan esta pregunta y no deben demorar la siguiente hoja.
+const PRINTING_USB: Duration = Duration::from_secs(3);
 /// Lo que Android puede tener todavía en camino por Bluetooth, y lo que quema por
 /// segundo una impresora lenta.
 const BUFFER: usize = 64 * 1024;
@@ -34,7 +37,7 @@ impl Wire for Cable<'_> {
             // `GS r 1`: a diferencia de `DLE EOT`, contesta cuando le llega el turno,
             // es decir, después de imprimir todo lo anterior.
             if self.write(&[0x1D, b'r', 1]) {
-                self.read(PRINTING);
+                self.read(if self.usb { PRINTING_USB } else { PRINTING });
             }
         } else if !self.usb {
             std::thread::sleep(Duration::from_millis(500 + sent.min(BUFFER) as u64 / BYTES_PER_MS));

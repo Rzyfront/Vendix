@@ -262,7 +262,11 @@ class MainActivity : Activity() {
             addView(port)
         }
         AlertDialog.Builder(this).setTitle("Impresora de red").setView(form)
-            .setPositiveButton("Agregar") { _, _ -> bridge?.addNetwork(ip.text.toString(), port.text.toString()) }
+            .setPositiveButton("Seguir") { _, _ ->
+                choosePaper("¿Qué papel usa?") { mm, dpi ->
+                    bridge?.addNetwork(ip.text.toString(), port.text.toString(), mm, dpi)
+                }
+            }
             .setNegativeButton("Volver", null)
             .show()
     }
@@ -282,7 +286,7 @@ class MainActivity : Activity() {
             ?: return toast("Este equipo no tiene Bluetooth.")
         val devices = if (adapter.isEnabled) adapter.bondedDevices.toList() else emptyList()
         choose("Impresora Bluetooth", "Enciende el Bluetooth y empareja la impresora. El PIN casi siempre es 0000 o 1234.", devices, ::radioName) {
-            bridge?.addCable(Cables.bluetoothKey(it), radioName(it))
+            choosePaper("¿Qué papel usa?") { mm, dpi -> bridge?.addCable(Cables.bluetoothKey(it), radioName(it), mm, dpi) }
         }.setNeutralButton("Emparejar otra") { _, _ -> go(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }.show()
     }
 
@@ -292,8 +296,10 @@ class MainActivity : Activity() {
     private fun addUsb() {
         val devices = Cables.usbPrinters(this)
         choose("Impresora USB", "No se ve ninguna impresora. Conéctala con el adaptador, enciéndela y vuelve a intentar.", devices, ::cableName) {
-            bridge?.addCable(Cables.usbKey(it), cableName(it))
-            askForUsb(it)
+            choosePaper("¿Qué papel usa?") { mm, dpi ->
+                bridge?.addCable(Cables.usbKey(it), cableName(it), mm, dpi)
+                askForUsb(it)
+            }
         }.show()
     }
 
@@ -320,7 +326,10 @@ class MainActivity : Activity() {
         usb.requestPermission(device, PendingIntent.getBroadcast(this, 0, answer, flags))
     }
 
-    private fun adjust(p: PrinterView) {
+    private fun adjust(p: PrinterView) =
+        choosePaper("Papel de ${p.name}", p.paperMm to p.dpi) { mm, dpi -> bridge?.adjust(p.key, mm, dpi) }
+
+    private fun choosePaper(title: String, current: Pair<UInt, UInt?>? = null, use: (UInt, UInt?) -> Unit) {
         // Papel y resolución: `null` es automática.
         val options = listOf(80u to null, 58u to null, 80u to 203u, 58u to 203u, 80u to 180u, 58u to 180u)
         val names = options.map { (mm, dpi) ->
@@ -330,10 +339,10 @@ class MainActivity : Activity() {
                 else -> " · $dpi dpi"
             }
         }
-        AlertDialog.Builder(this).setTitle("Papel de ${p.name}")
-            .setSingleChoiceItems(names.toTypedArray(), options.indexOf(p.paperMm to p.dpi)) { dialog, i ->
-                bridge?.adjust(p.key, options[i].first, options[i].second)
+        AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(names.toTypedArray(), options.indexOf(current)) { dialog, i ->
                 dialog.dismiss()
+                use(options[i].first, options[i].second)
             }
             .setNegativeButton("Volver", null)
             .show()

@@ -127,10 +127,7 @@ def main():
     shell("settings put system screen_off_timeout 1800000; wm dismiss-keyguard; input keyevent KEYCODE_WAKEUP")
 
     # Solo se cambia a dónde se conecta; lo demás se hace tocando la pantalla.
-    settings = {
-        "server": f"http://127.0.0.1:{API}/api",
-        "printers": [{"key": NET, "name": "Cocina"}],
-    }
+    settings = {"server": f"http://127.0.0.1:{API}/api"}
     (OUT / "ajustes.json").write_text(json.dumps(settings), "utf-8")
     adb("push", OUT / "ajustes.json", "/data/local/tmp/ajustes.json")
     shell(
@@ -162,6 +159,27 @@ def main():
         until(lambda: seen("Vincular con Vendix"), 60, "no abrió")
         assert not on_duty(), "sin vínculo no debe quedarse encendida"
         picture("1-sin-vincular")
+
+        # Agregar la impresora: primero de 58 mm, y luego otra vez de 80
+        def add(paper):
+            tap(id="agregar")
+            tap(text="Red o wifi")
+            tap(text="Dirección IP, por ejemplo 192.168.1.50")
+            shell("input text 127.0.0.1")
+            tap(text="9100")
+            shell("input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL KEYCODE_DEL KEYCODE_DEL")
+            shell(f"input text {PAPER}")
+            tap(text="Seguir")
+            tap(text=paper)
+            until(lambda: seen("Imprimir prueba"), 20, "no agregó la impresora")
+
+        add("58 mm")
+        assert any(n.get("text") == "58 mm" for n in nodes()), "no quedó con el papel elegido"
+        tap(id="quitar")
+        until(lambda: seen("¿Quitar"), 20, "no preguntó antes de quitar")
+        tap(text="Quitar")
+        until(lambda: seen("Agrega tu impresora"), 20, "no la quitó")
+        add("80 mm")
 
         def pair(code):
             tap(id="codigo")

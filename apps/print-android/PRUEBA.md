@@ -20,11 +20,20 @@ Necesitas un celular o tablet con Android 8 o más y una impresora térmica de 5
 
 Toca **Agregar** y elige cómo está conectada:
 
+- **Cable USB:** con un adaptador OTG. Android pide permiso: marca que la use siempre.
 - **Red o wifi:** la IP de la impresora (sale al encenderla con el botón de avance presionado) y el puerto 9100.
 - **Bluetooth:** emparéjala antes en los ajustes de Android (PIN 0000 o 1234).
-- **Cable USB:** con un adaptador OTG. Android pide permiso: marca que la use siempre.
 
-Toca el botón **80 mm** si tu rollo es de 58 mm. Después toca **Imprimir prueba**: deben verse bien las tildes, las eñes y los dos bordes.
+Luego elige el papel. Vendix toma ese ancho al vincular:
+
+| Impresora | Elige |
+| --- | --- |
+| De 58 mm, como la Jaltech JAL 58M | 58 mm |
+| Epson TM-T88 (por ejemplo TM-T88V) | 80 mm · 180 dpi (Epson TM-T88) |
+| Otra de 80 mm | 80 mm |
+
+Si te equivocas, cámbialo con el botón que dice el papel **y** en Vendix, en Impresoras. Si la impresora no corta sola, arranca
+la hoja a mano. Después toca **Imprimir prueba**: deben verse bien las tildes, las eñes y los dos bordes.
 
 En Vendix, en la misma pantalla de Impresoras, elige qué sale en ella.
 
