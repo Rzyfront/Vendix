@@ -64,6 +64,7 @@ import {
   type StagingColumn,
 } from './staging-layout';
 import {
+  ADVANCES_KIND,
   IMPORT_PENDING_ANALYSIS_KEY,
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
@@ -199,7 +200,7 @@ export class ImportStagingService {
     try {
       const run = await this.access.authored(publicId);
       if (!this.access.isEditable(run) || stagingEditLease(run)) return;
-      const whole = (await this.view.tables(run.id)).filter((t) => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? ''));
+      const whole = (await this.view.tables(run.id)).filter((t) => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '') || this.validation.loadsWhole(t));
       const rows = (await this.prisma.import_staging_rows.findMany({
         where: {
           run_id: run.id,
@@ -1158,7 +1159,7 @@ export class ImportStagingService {
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
     if (!isDecisionAnswer(card.kind, options, record(card.suggested).details, body.value)) throw invalid('Esa opción no está en la tarjeta.');
-    if (this.decisions.requiresTypedConfirmation(card.kind, body.value) && (body.typed_confirmation ?? '').trim().toUpperCase() !== 'CARGAR') {
+    if (this.decisions.requiresTypedConfirmation(card.kind, body.value, record(card.suggested).details) && (body.typed_confirmation ?? '').trim().toUpperCase() !== 'CARGAR') {
       throw invalid('Escribe CARGAR para confirmar.');
     }
     const table = card.table_id !== null ? await this.view.table(run.id, card.table_id) : null;
@@ -1214,6 +1215,8 @@ export class ImportStagingService {
       } else if (card.kind === IMPORT_SUBLEDGERS_KIND) {
         // D17 is of the whole run: its stock, its portfolio and its entries read it.
         await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
+      } else if (card.kind === ADVANCES_KIND) {
+        await this.validation.revalidateAdvances(bumped);
       }
       await this.settle(bumped);
       return { revision: bumped.revision };

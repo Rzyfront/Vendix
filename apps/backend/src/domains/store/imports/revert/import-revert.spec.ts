@@ -1896,6 +1896,25 @@ describe('D17 soft dependents (§9.5)', () => {
     expect((await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([]);
   });
 
+  it('customer balances without entry (u6-09): counted when only the balance goes, named when only they go', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    const wallets = h.table('wallets_opening');
+    for (const id of [2, 3]) {
+      h.addItem(wallets, id, 'wallets_opening', 500 + id);
+      h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'wallet_transactions', ref_id: 500 + id, ref_status: 'skipped_by_decision', amount: '50000' });
+    }
+    const balanceOnly = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(balanceOnly.preview.notices).toEqual([
+      '2 saldos a favor de clientes se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+    ]);
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['wallets_opening'] }));
+    expect(only.preview.notices).toEqual([
+      'El balance seguirá mostrando estos saldos a favor de clientes por $100.000 aunque los deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
+    ]);
+  });
+
   it('stock of the organization is stock too: undone alone, or with the balance held, it is named', async () => {
     const h = new Harness();
     h.addRun();
@@ -2092,6 +2111,22 @@ describe('job: transactions, retries and pages', () => {
     expect(await seen()).toEqual({ screen: generic, file: generic, notices: ['sin valor'] });
     const whole = expect.stringMatching(/AE-77 por \$1\.000 es de Octubre 2026/);
     expect(await seen('store:accounting:journal_entries:read')).toEqual({ screen: whole, file: whole, notices: ['con valor'] });
+  });
+
+  it('the notices of a module know what is undone with it, of every module (u6-09)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('journal_entries'), 1, 'journal_entries', 600);
+    h.addItem(h.table('wallets_opening'), 2, 'wallets_opening', 700);
+    const notices = jest.fn(async (..._args: unknown[]) => [] as string[]);
+    for (const target of ['journal_entries', 'wallets_opening'] as const) Object.assign(h.handler(target), { revertNotices: notices });
+    const seen = async (request: Parameters<typeof h.service.preview>[1]) => {
+      notices.mockClear();
+      await h.admin(() => h.service.preview(RUN_UUID, request));
+      return notices.mock.calls.map((call) => [call[1], [...(call[4] as number[])].sort()]).sort();
+    };
+    expect(await seen({ scope: 'all' })).toEqual([[[1], [1, 2]], [[2], [1, 2]]]);
+    expect(await seen({ scope: 'modules', modules: ['wallets_opening'] })).toEqual([[[2], [2]]]);
   });
 
   it('an undone import with an entry that counts again: only that one is undone, once (PERLA-U311 N1)', async () => {

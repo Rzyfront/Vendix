@@ -235,13 +235,14 @@ export function importRevertSoft(
   const included = of('opening_only');
   if (included.length > 0) {
     const portfolio = sum(included.filter(({ target }) => PORTFOLIO.has(target)));
-    const stock = sum(included.filter(({ target }) => !PORTFOLIO.has(target)));
+    const balances = sum(included.filter(({ target }) => target === 'wallets_opening'));
+    const stock = sum(included.filter(({ target }) => !PORTFOLIO.has(target) && target !== 'wallets_opening'));
     out.push({
       direction: 'opening_only',
-      notice: also.stock ? '' : copy.softOpening(stock > 0, portfolio > 0),
+      notice: also.stock ? '' : balances > 0 ? copy.softOpeningBalances(balances, stock + portfolio > 0) : copy.softOpening(stock > 0, portfolio > 0),
       full: included[0].notice ?? '',
       label: copy.softAlso(
-        importRevertList([...(stock > 0 ? [copy.softStock(stock)] : []), ...(portfolio > 0 ? [copy.softPortfolio(portfolio)] : [])]),
+        importRevertList([...(stock > 0 ? [copy.softStock(stock)] : []), ...(portfolio > 0 ? [copy.softPortfolio(portfolio)] : []), ...(balances > 0 ? [copy.softBalances(balances)] : [])]),
       ),
       targets: included.map(({ target }) => target),
       checked: also.stock,
@@ -256,7 +257,11 @@ export function importRevertSoft(
     const portfolio = nodes.some((node) => PORTFOLIO.has(node));
     out.push({
       direction: 'subledger_only',
-      notice: ticked ? '' : copy.softSubledger(nodes.some((node) => STOCK.has(node)) || !portfolio, portfolio),
+      notice: ticked
+        ? ''
+        : nodes.includes('wallets_opening')
+          ? copy.softSubledgerBalances(portfolio || nodes.some((node) => STOCK.has(node)))
+          : copy.softSubledger(nodes.some((node) => STOCK.has(node)) || !portfolio, portfolio),
       full: outside[0]?.notice ?? '',
       label: copy.softAlso(copy.softBalance(entries)),
       targets: ['opening_balances'],

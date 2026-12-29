@@ -1035,6 +1035,67 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         expect(t.seen()).not.toHaveProperty(D17);
       });
 
+      it('anticipos (u6-09): una tarjeta por cuenta para toda la importación; la que declara de más pide CARGAR, y si el balance cambia se pregunta otra vez', async () => {
+        const ADVANCES = 'opening_includes_advances';
+        const card = (code: string, balance: number, missing: Record<string, number> = {}) => ({
+          column: `account:${code}`, options: ['wallets', 'none'].map(option), suggested: null, subject: `${code}|${balance}`,
+          details: { message: `¿${code}?`, account_code: code, balance, missing },
+        });
+        const advancesCards = jest.fn(async (_tenant: unknown, _run: number) => [card('A', 50), card('B', 10, { wallets: 40 })]);
+        const wallets = {
+          ...fakeHandler({ key: 'wallets_opening', fields: [field('balance', 'Saldo a favor', true, ['saldo'])], matchKeys: [], movements: ['opening_balance'] }),
+          advancesCards, atomicity: 'table',
+        };
+        const w = build({ handlers: [wallets as any] });
+        const { run, tableId } = await analyzed(w, AUTHOR, [['50']], {
+          target_key: 'wallets_opening', movement: 'opening_balance', column_map: [{ column_index: 0, header: 'Saldo', field: 'balance', decided_by: 'rule' }],
+        });
+        const again = () => asUser(AUTHOR, async () => {
+          await w.validation.revalidateTable(await w.access.reload(run), tableId);
+          await w.decisions.settle(await w.access.reload(run));
+        });
+        const at = (code: string) => w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === ADVANCES && c.status !== 'obsolete' && c.suggested.column === `account:${code}`);
+        const decide = (code: string, value: string, typed_confirmation?: string) =>
+          asUser(AUTHOR, () => w.staging.decide(run.public_id, at(code).id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
+        const seen = () => (wallets.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
+        await again();
+        expect([at('A'), at('B')]).toEqual([expect.objectContaining({ table_id: null, status: 'open', impact: 'high' }), expect.objectContaining({ table_id: null, status: 'open' })]);
+        expect(advancesCards.mock.calls[0][0]).toMatchObject({ store_id: run.store_id, organization_id: run.organization_id });
+        expect(fresh(w, run).status).not.toBe('ready');
+
+        await decide('A', 'wallets');
+        await expect(decide('B', 'wallets')).rejects.toBeDefined();
+        expect(at('B').status).toBe('open');
+        await decide('B', 'wallets', 'CARGAR');
+        expect(seen()).toMatchObject({ [`${ADVANCES}:account:A`]: 'wallets', [`${ADVANCES}:account:B`]: 'wallets' });
+
+        advancesCards.mockResolvedValue([card('A', 60)]);
+        await again();
+        expect([at('A').status, at('B')]).toEqual(['open', undefined]);
+        expect(Object.keys(seen()).filter((k) => k.startsWith(ADVANCES))).toEqual([]);
+      });
+
+      it('dos hojas de saldos a favor (u6-09): validar una vuelve a leer las que siguen, que muestran el «antes», y no las anteriores', async () => {
+        const map = [{ column_index: 0, header: 'Saldo', field: 'balance', decided_by: 'rule' }];
+        const wallets = fakeHandler({ key: 'wallets_opening', fields: [field('balance', 'Saldo a favor', true, ['saldo'])], matchKeys: [], movements: ['opening_balance'] });
+        const w = build({ handlers: [wallets] });
+        const { run, source, tableId: first } = await analyzed(w, AUTHOR, [['50']], { target_key: 'wallets_opening', movement: 'opening_balance', column_map: map });
+        w.db.rows('import_runs', { id: run.id })[0].status = 'analyzing';
+        const second = await asUser(AUTHOR, async () => {
+          const id = (await w.writer.ensureTable(run, { source_id: source.id, table_key: 's2', locator: 'Hoja 2', layout: 'grid' }))!;
+          Object.assign(w.db.rows('import_tables', { id })[0], { target_key: 'wallets_opening', movement: 'opening_balance', column_map: map, status: 'ready' });
+          await w.writer.writeRows(run, { id, source_id: source.id, table_key: 's2' }, [{ row_number: 1, cells: ['30'] }]);
+          return id;
+        });
+        w.db.rows('import_runs', { id: run.id })[0].status = 'ready';
+        const validated = async (id: number) => {
+          wallets.validateRows.mockClear();
+          await asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), id));
+          return (wallets.validateRows.mock.calls as any[]).map(([, scope]) => scope.table_id);
+        };
+        expect([await validated(first), await validated(second)]).toEqual([[String(first), String(second)], [String(second)]]);
+      });
+
       it('responder D17 valida una sola vez la hoja de existencias de la organización (u5-25)', async () => {
         const question = { options: [option('yes'), option('no')], suggested: 'yes', subject: 'run', details: { message: '¿Ya incluyen…?' } };
         const subledgersCard = jest.fn(async (..._args: unknown[]) => question);

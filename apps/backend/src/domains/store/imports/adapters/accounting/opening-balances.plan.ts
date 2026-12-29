@@ -27,6 +27,7 @@ import {
   type ComparedLeaf,
   type RecordedAccount,
   type RecordedAmount,
+  type RecordedSource,
 } from './double-count.rule';
 
 /**
@@ -380,7 +381,9 @@ export interface OpeningPlanInput {
   rows: readonly ImportStagingRow[];
   /** The excluded ones: they do not load, but they still tell which rows are totals. */
   excluded_rows?: readonly ImportStagingRow[];
-  /** What the entries of the initial stock and of the opening portfolio left before this run (§6.4). */
+  /** Customer balances and plans that loaded without entry because the balance being replaced brought them. */
+  without_entry?: string | null;
+  /** What the entries of the initial stock, of the opening portfolio and of the customer balances left before this run (§6.4). */
   recorded?: readonly RecordedAmount[];
   accounts: ReadonlyMap<string, OpeningAccount>;
   decisions: Partial<Record<string, string>>;
@@ -728,7 +731,7 @@ function existingCard(input: OpeningPlanInput, cutoff: string): OpeningCard | nu
       {
         value: OPENING_VALUES.replace(own.entry_id, legacy.map((o) => o.entry_id)),
         label: 'Reemplazar',
-        description: `${legacy.length > 0 ? `${list(legacy.map((o) => o.entry_number), 3)} no se ${legacy.length === 1 ? 'toca: sus' : 'tocan: sus'} saldos y los de este archivo quedarán dos veces. ` : ''}Los saldos de la importación #${own.run_number ?? ''} quedarán deshechos. Si después deshaces esta importación, la entidad quedará sin saldos iniciales: el anterior no se restaura.`,
+        description: `${legacy.length > 0 ? `${list(legacy.map((o) => o.entry_number), 3)} no se ${legacy.length === 1 ? 'toca: sus' : 'tocan: sus'} saldos y los de este archivo quedarán dos veces. ` : ''}Los saldos de la importación #${own.run_number ?? ''} quedarán deshechos. Si después deshaces esta importación, la entidad quedará sin saldos iniciales: el anterior no se restaura.${input.without_entry ? ` ${input.without_entry}` : ''}`,
       },
       leave('Cancelar'),
     ], [own, ...legacy]);
@@ -1081,9 +1084,12 @@ function usableEmpty(rows: readonly Parsed[], input: OpeningPlanInput): Parsed[]
   return probes.filter((p) => p.probe.outcome.issues.length === 0).map((p) => p.row);
 }
 
+/** What each kind of entry is called in the card. */
+const RECORDED_NAMES = [['stock', 'inventario'], ['portfolio', 'cartera'], ['advances', 'saldos a favor de clientes']] as const satisfies readonly (readonly [RecordedSource, string])[];
+
 /**
- * The balance came after the entries of the initial stock or of the opening
- * portfolio: loading it whole counts them twice. «Descontar» loads only what
+ * The balance came after the entries of the initial stock, of the opening
+ * portfolio or of the customer balances: loading it whole counts them twice. «Descontar» loads only what
  * is missing in each leaf, so every subtree ends as the file says.
  */
 function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPlanInput, add: AddCard, skip: (p: Parsed, code: string, message: string) => void): Counted {
@@ -1100,10 +1106,8 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
     empty.map((p) => p.code as string),
   );
   const leaves = compareLeaves(attributed, balance);
-  const what = [
-    ...(recorded.some((r) => r.source === 'stock') ? ['inventario'] : []),
-    ...(recorded.some((r) => r.source === 'portfolio') ? ['cartera'] : []),
-  ].join(' y ');
+  const names = RECORDED_NAMES.filter(([source]) => recorded.some((r) => r.source === source)).map(([, name]) => name);
+  const what = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
   const shown = leaves.slice(0, 5).map(leafText);
   if (leaves.length > shown.length) shown.push(`y ${leaves.length - shown.length} cuentas más`);
   const card = add(DOUBLE_COUNT, `Ya registraste ${what} con asiento: el balance completo los contaría dos veces`, [
@@ -1112,10 +1116,11 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
       label: 'Descontar lo ya registrado',
       description: `Recomendada. Cada cuenta carga lo que trae el archivo menos lo ya registrado${shown.length > 0 ? `. ${shown.join('; ')}` : ''}.`,
     },
-    { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: 'Entiendo que inventario y cartera quedarán dos veces.' },
+    { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: names.includes('saldos a favor de clientes') ? `Entiendo que ${what} quedarán dos veces.` : 'Entiendo que inventario y cartera quedarán dos veces.' },
   ], {
     accounts: attributed.map((a) => a.code),
     count: attributed.length,
+    sources: RECORDED_NAMES.flatMap(([source]) => (recorded.some((r) => r.source === source) ? [source] : [])),
     leaves: leaves.slice(0, 50).map((l) => ({ code: l.code, file: l.file.toFixed(2), recorded: l.recorded.toFixed(2), loads: l.loads.toFixed(2), from: l.from })),
   });
   const chosen = chosenIn(card, decisions[DOUBLE_COUNT]) ? decisions[DOUBLE_COUNT] : null;
@@ -1186,7 +1191,7 @@ function absentText(absent: readonly RecordedAccount[], amount: Decimal): string
   const portfolio = absent.filter((a) => !a.sources.has('stock'));
   const stock = absent.filter((a) => a.sources.has('stock'));
   return [
-    ...portfolio.map((a) => `${a.code} no está en tu archivo: ya tiene $${formatAmount(a.net.abs())} de la cartera`),
+    ...portfolio.map((a) => `${a.code} no está en tu archivo: ya tiene $${formatAmount(a.net.abs())} de ${[...(a.sources.has('portfolio') ? ['la cartera'] : []), ...(a.sources.has('advances') ? ['los saldos a favor de clientes'] : [])].join(' y ')}`),
     `Al no descontar ${(stock.length > 0 ? stock : portfolio).map((a) => `${a.code} (${formatAmount(a.net.abs())}, que no está en el archivo)`).join(' ni ')} el balance queda descuadrado por ${formatAmount(amount)}`,
   ].join('. ');
 }

@@ -111,6 +111,10 @@ const BEFORE_UNDO: Readonly<Partial<Record<ImportRevertNode, Partial<Record<Reve
     used_downstream: 'Ya se aprobó, se rechazó o está en un documento recibido; gestiónalo desde Gastos',
     payment_registered: 'Ya se pagó; gestiónalo desde Gastos',
   },
+  wallets_opening: {
+    used_downstream: 'El cliente ya usó parte de ese saldo o lo tiene apartado en una venta',
+    changed_after_import: 'La billetera del cliente está desactivada; actívala para deshacer su saldo',
+  },
 };
 
 export const importRevertTargetText = (target: ImportRevertNode, reason: RevertBlockReason): string | undefined =>

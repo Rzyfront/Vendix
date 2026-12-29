@@ -42,10 +42,24 @@ export interface ImportTargetCard {
 
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
- * also asks one card per account, so there it carries which one (§6.4).
+ * and `opening_includes_advances` ask one card per account, so there it
+ * carries which one (§6.4, §18.6.1).
  */
 export const importDecisionKey = (kind: string, column?: string | null): string =>
-  kind === 'opening_double_count' && column ? `${kind}:${column}` : kind;
+  column && (kind === 'opening_double_count' || kind === 'opening_includes_advances') ? `${kind}:${column}` : kind;
+
+/**
+ * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
+ * not in its adapter, which reads the staging: the staging needs it while it
+ * loads, and a cycle would leave it `undefined` without an error.
+ */
+export const ADVANCES_KIND = 'opening_includes_advances' satisfies ImportDecisionKind;
+
+/** Whether an answer to it asks to type CARGAR: the books have less than what it declares. */
+export const isTypedAdvancesChoice = (value: string, details: unknown): boolean => {
+  const missing = (details as { missing?: Record<string, unknown> } | null | undefined)?.missing;
+  return Number(missing?.[value] ?? 0) > 0;
+};
 
 /** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
 export const IMPORT_TARGET_NOTICES = {
@@ -65,6 +79,8 @@ export const IMPORT_TARGET_NOTICES = {
   initialStockElsewhere: 'imports.notice.initial_stock_elsewhere',
   /** Entries that move inventory in accounts the initial stock does not use (PERLA-U311 N3). */
   inventoryOtherAccounts: 'imports.notice.inventory_other_accounts',
+  /** Using a wallet books nothing in this store: the opening advances would stay open (PERLA-O6 e.9). */
+  walletFlowOff: 'imports.notice.wallet_flow_off',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);

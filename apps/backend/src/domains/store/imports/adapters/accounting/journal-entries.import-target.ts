@@ -35,6 +35,7 @@ import { INITIAL_STOCK_WAY_OUT, initialStockGap, initialStockWayOut, undoPlaces 
 import { readAutoEntriesChoice } from '../../accounting/auto-entries-choice';
 import { ImportEntryReversalAdapter, withEntryReversalRetry, type EntryReversalAttempt } from '../../accounting/import-entry-reversal.adapter';
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
+import { advancesWithoutEntry, advancesWithoutEntryText, type AdvancesWithoutEntry } from '../wallets/advances';
 import { livePortfolio, portfolioInsideHistory, type PortfolioHistory } from '../../accounting/portfolio-overlap';
 import { VOID_ENTRIES, mayInBooks, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import {
@@ -1331,8 +1332,25 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     return sharedRevertPermissions(db, this.key, run, undoing);
   }
 
+  /** Customer balances without entry in an account these entries move (u6-09), but the ones that are undone with them (`going`). */
+  private async advancesMovedBy(db: Db, run: { id: number; organization_id: number; store_id: number }, undoing: readonly number[], going: readonly number[]): Promise<AdvancesWithoutEntry> {
+    const none = { count: 0, amount: new Prisma.Decimal(0) };
+    if (undoing.length === 0) return none;
+    const shared = await storesSharingBooks(db, this.fiscalScope, run.organization_id);
+    const tenant = shared === null ? { store_id: run.store_id } : { organization_id: run.organization_id };
+    // Almost no store has them: the lines are read only then.
+    if ((await advancesWithoutEntry(db, tenant, { not_items: going })).count === 0) return none;
+    const moved = await query<{ code: string }>(
+      db,
+      importScopedSql`SELECT DISTINCT c."code" FROM "import_run_items" i
+        JOIN "accounting_entry_lines" l ON l."entry_id" = i."entity_id" JOIN "chart_of_accounts" c ON c."id" = l."account_id" AND c."organization_id" = i."organization_id"
+        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."id" = ANY(${undoing.map(BigInt)}::bigint[]) AND i."entity" = 'journal_entries'`,
+    );
+    return moved.length === 0 ? none : advancesWithoutEntry(db, tenant, { account_codes: moved.map((c) => c.code), not_items: going });
+  }
+
   /** «El inventario inicial sigue revertido porque quedan N asientos que lo incluyen» (point 1.4). */
-  async revertNotices(where: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
+  async revertNotices(where: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true, going: readonly number[] = undoing): Promise<string[]> {
     /** Values of the books, only for who can open them. */
     const worth = (amount: Prisma.Decimal, written: (value: string) => string): string => (may_read ? written(`$${formatAmount(amount)}`) : '');
     const out = new Set(await sharedRevertNotices(db, where, undoing));
@@ -1342,6 +1360,8 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     if (inside.documents > 0) {
       out.add(`Cargaste cartera${worth(inside.amount, (v) => ` por ${v}`)} sin asiento porque tus asientos históricos ya la traían: si los deshaces, contabilidad no la tendrá.`);
     }
+    const advances = await this.advancesMovedBy(db, run, undoing, going);
+    if (advances.count > 0) out.add(`${advancesWithoutEntryText(advances, may_read)} porque tu contabilidad ya ${advances.count === 1 ? 'lo' : 'los'} traía. Si eran estos asientos, al deshacerlos contabilidad no tendrá esos anticipos.`);
     if (registers.length === 0) return [...out];
     const gone = new Set(undoing);
     for (const register of registers) {
