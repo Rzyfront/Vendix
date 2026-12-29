@@ -1122,14 +1122,16 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   // ── Tarjetas con 50.000 productos: «Cantidad» y bodega ──
 
-  fase('tarjetas', async () => {
+  const tarjetas = (caso: string, archivo: (filas: number, prefijo: string) => Promise<Archivo>) => async () => {
     const t = await crearTienda(e, { bodegas: ['Principal', 'Norte'] });
-    const imp = await abrir(t, await productos(n(50_000), 'TAR'));
+    const imp = await abrir(t, await archivo(n(50_000), 'TAR'));
     const m = w.marcar();
     const analisis_s = await analizar(imp);
     const tarjetas_s = await responder(imp, { column_movement: () => 'initial_stock' });
-    anotar('tarjetas', { filas: n(50_000), analisis_s, tarjetas_s, abrir: await abrirMedido(imp), editar_s: await editarCelda(imp, 'products', 'name', 'Editado'), limite_proxy_s: 60, ...m() });
-  });
+    anotar(caso, { filas: n(50_000), analisis_s, tarjetas_s, abrir: await abrirMedido(imp), editar_s: await editarCelda(imp, 'products', 'name', 'Editado'), limite_proxy_s: 60, ...m() });
+  };
+  fase('tarjetas', tarjetas('tarjetas', productos));
+  fase('tarjetas-variantes', tarjetas('tarjetas-variantes', conVariantes));
 
   // ── F4: clientes ──
 

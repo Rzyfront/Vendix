@@ -119,6 +119,7 @@ interface ValidatingHandler {
       movement?: MovementKind;
       decisions?: Partial<Record<ImportDecisionKind, string>>;
       pass?: Map<string, unknown>;
+      whole_table?: boolean;
     },
   ): Promise<ImportRowValidation[]>;
   /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written. */
@@ -185,6 +186,8 @@ interface TableValidationContext {
   hits: Map<number, ImportLookupHit | null>;
   /** What the target read of the other tables of the run in this pass. */
   pass: Map<string, unknown>;
+  /** The whole table is being checked and its rows are already projected (`ImportValidateScope.whole_table`). */
+  whole_table?: boolean;
   batch?: StagingEditBatch;
   /** Stops a long pass between pages (`revalidateTable`). */
   checkpoint?: () => Promise<void>;
@@ -424,12 +427,13 @@ export class ImportStagingValidationService {
 
   /** {@link revalidateTable} without the stock sheets that depend on the table. */
   private async validateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<StagingTableRecord> {
-    const ctx = { ...(await this.contextOf(run, tableId)), checkpoint };
+    const ctx: TableValidationContext = { ...(await this.contextOf(run, tableId)), checkpoint };
 
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
       await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
     }, PAGE, PROJECTED_AT_ONCE);
+    ctx.whole_table = true;
 
     await this.syncSegmentCard(ctx);
 
@@ -1663,6 +1667,7 @@ export class ImportStagingValidationService {
       ...(ctx.table.movement ? { movement: ctx.table.movement as MovementKind } : {}),
       decisions: ctx.decisions,
       pass: ctx.pass,
+      ...(ctx.whole_table ? { whole_table: true } : {}),
     };
   }
 
