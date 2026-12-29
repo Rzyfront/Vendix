@@ -10,6 +10,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { allocateNoteDocumentAllowance } from '../services/invoice-calculator.service';
+import { addTaxes, noteTaxKey, type CreditedTaxes } from './note-source-resolver.util';
 
 export interface CreditNoteCandidate {
   total_amount: Prisma.Decimal.Value;
@@ -29,11 +30,19 @@ export interface CreditNoteRemainingLine {
   prior_notes?: number;
   /** Descuento de la línea que esas notas ya tomaron. */
   prior_discount?: Prisma.Decimal;
+  /** Impuestos de la línea que esas notas ya tomaron. */
+  prior_taxes?: CreditedTaxes;
   /**
    * Lo que toman los borradores, que todavía no gastan saldo: sólo sirve para
-   * repartir los centavos del descuento entre notas creadas antes de validar.
+   * repartir los centavos del descuento y del impuesto entre notas creadas
+   * antes de validar.
    */
-  drafts?: { notes: number; quantity: Prisma.Decimal; discount: Prisma.Decimal };
+  drafts?: {
+    notes: number;
+    quantity: Prisma.Decimal;
+    discount: Prisma.Decimal;
+    taxes?: CreditedTaxes;
+  };
   /** Tarifas incluidas en el precio de la línea, cuando son más de una. */
   inclusive_rates?: number;
 }
@@ -300,12 +309,13 @@ export class CreditNoteBalanceService {
   async remaining(
     sourceId: number,
     excludeNoteId?: number,
+    requireAcceptedSource = true,
   ): Promise<{
     remaining_total: Prisma.Decimal;
     lines: Map<number, CreditNoteRemainingLine>;
   }> {
     const context = this.getTenantContext();
-    const source = await this.readVisibleInvoice(sourceId, context);
+    const source = await this.readVisibleInvoice(sourceId, context, requireAcceptedSource);
     const notes = await this.readCreditNotes(source, context, undefined);
     const noteIds = notes.map((note) => note.id);
     const ledgers = await this.readTransmissionRows(source, noteIds);
@@ -885,6 +895,7 @@ export class CreditNoteBalanceService {
       base: Prisma.Decimal;
       total: Prisma.Decimal;
       discount: Prisma.Decimal;
+      taxes: CreditedTaxes;
       notes: number;
     }>();
     for (const note of notes) {
@@ -898,11 +909,13 @@ export class CreditNoteBalanceService {
             notes: 0,
             quantity: ZERO,
             discount: ZERO,
+            taxes: new Map(),
           };
           draftsBySource.set(item.source_invoice_item_id, {
             notes: draft.notes + 1,
             quantity: draft.quantity.plus(item.quantity),
             discount: draft.discount.plus(item.discount_amount ?? ZERO),
+            taxes: addTaxes(draft.taxes ?? new Map(), this.lineTaxes(note, item)),
           });
         }
         continue;
@@ -933,6 +946,7 @@ export class CreditNoteBalanceService {
           base: ZERO,
           total: ZERO,
           discount: ZERO,
+          taxes: new Map(),
           notes: 0,
         };
         current.notes += 1;
@@ -940,6 +954,7 @@ export class CreditNoteBalanceService {
         current.base = current.base.plus(line.effective_base);
         current.total = current.total.plus(line.effective_total);
         current.discount = current.discount.plus(line.item.discount_amount ?? ZERO);
+        current.taxes = addTaxes(current.taxes, this.lineTaxes(note, line.item));
         consumedBySource.set(sourceItemId, current);
         onConsumedLine?.(
           note,
@@ -957,6 +972,7 @@ export class CreditNoteBalanceService {
         base: ZERO,
         total: ZERO,
         discount: ZERO,
+        taxes: new Map(),
         notes: 0,
       };
       const inclusiveRates = this.countInclusiveRates(source, sourceLine.item);
@@ -968,7 +984,11 @@ export class CreditNoteBalanceService {
         remaining_base: this.clampZero(sourceLine.effective_base.minus(consumed.base)),
         remaining_total: this.clampZero(sourceLine.effective_total.minus(consumed.total)),
         ...(consumed.notes > 0
-          ? { prior_notes: consumed.notes, prior_discount: consumed.discount }
+          ? {
+              prior_notes: consumed.notes,
+              prior_discount: consumed.discount,
+              prior_taxes: consumed.taxes,
+            }
           : {}),
         ...(drafts ? { drafts } : {}),
         ...(inclusiveRates > 1 ? { inclusive_rates: inclusiveRates } : {}),
@@ -1019,6 +1039,33 @@ export class CreditNoteBalanceService {
         effective_total: new Prisma.Decimal(effective.total_amount),
       };
     });
+  }
+
+  /**
+   * Cuotas de una línea por impuesto. Sin filas propias, sólo se saben si la
+   * nota tiene una tarifa: la cuota es la de la línea, no la de la cabecera.
+   */
+  private lineTaxes(
+    invoice: BalanceInvoice,
+    item: BalanceInvoice['invoice_items'][number],
+  ): Map<string, Prisma.Decimal> {
+    const linked = invoice.invoice_taxes.filter((tax) => tax.invoice_item_id === item.id);
+    const header = invoice.invoice_taxes.filter((tax) => tax.invoice_item_id === null);
+    const rows: BalanceInvoice['invoice_taxes'] = linked.length > 0
+      ? linked
+      : header.length === 1
+        ? [{ ...header[0], tax_amount: item.tax_amount }]
+        : [];
+    return rows.reduce(
+      (sum, tax) =>
+        addTaxes(
+          sum,
+          new Map([
+            [noteTaxKey(tax.tax_type, tax.tax_rate), new Prisma.Decimal(tax.tax_amount ?? 0)],
+          ]),
+        ),
+      new Map<string, Prisma.Decimal>(),
+    );
   }
 
   /** Filas propias de la línea o, en el histórico sin desglose, las de cabecera. */

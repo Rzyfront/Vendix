@@ -137,13 +137,23 @@ export function estimateLine(selection: NoteLineSelection): {
         is_inclusive: tax.is_inclusive,
       })),
     });
-    const copies_invoice_tax =
-      context.full_line_tax != null &&
-      qty === num(context.quantity) &&
-      unit_price === num(context.unit_price) &&
-      discount_amount === num(context.discount_amount);
-    const tax = copies_invoice_tax
-      ? toDecimal(num(context.full_line_tax))
+    // Whole line or last units: the server takes the invoice tax, or what is left of it.
+    const fixed_tax = [
+      {
+        quantity: context.quantity,
+        discount_amount: context.discount_amount,
+        tax_amount: context.full_line_tax,
+      },
+      ...(context.closing_discounts ?? []),
+    ].find(
+      (row) =>
+        row.tax_amount != null &&
+        unit_price === num(context.unit_price) &&
+        qty === num(row.quantity) &&
+        discount_amount === num(row.discount_amount),
+    )?.tax_amount;
+    const tax = fixed_tax != null
+      ? toDecimal(num(fixed_tax))
       : solved.closed_total.minus(solved.base);
     base = solved.base.toNumber();
     total = solved.base.plus(tax).toNumber();

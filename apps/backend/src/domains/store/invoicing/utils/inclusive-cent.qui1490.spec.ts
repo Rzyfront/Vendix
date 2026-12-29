@@ -5,7 +5,7 @@ import { UblCommonBuilder, type UblDocumentLine } from '../providers/dian-direct
 import { DianTotalsValidator } from '../providers/dian-direct/xml/dian-totals.validator';
 import { UBL_NAMESPACES } from '../providers/dian-direct/xml/xml-namespaces';
 import { InvoiceCalculatorService } from '../services/invoice-calculator.service';
-import type { NoteSourceInvoiceSnapshot } from '../credit-notes/note-source-resolver.util';
+import { addTaxes, noteTaxKey, type NoteSourceInvoiceSnapshot } from '../credit-notes/note-source-resolver.util';
 import { recalculateNote } from '../credit-notes/recalculate-note.util';
 import { absorbInclusiveLine, clearInclusiveLine, dianAmount, dianLineExtension } from './dian-money.util';
 import { projectOrderInvoiceLines, settleLineGross } from './order-invoice-lines.util';
@@ -355,6 +355,171 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
         }
       }
       expect(failures).toEqual([]);
+    });
+
+    // La última nota toma el impuesto adicional que dejaron las otras: sin eso
+    // quedaba un centavo abierto (venta) o el total se pasaba (incluido + adicional).
+    describe('anulada en varias notas parciales', () => {
+      type Tax = (typeof RATES)[number] & { is_inclusive: boolean };
+      const invoiceOf = (
+        quantity: number,
+        unit_price: Prisma.Decimal.Value,
+        taxes: Tax[],
+        amounts: { base: Prisma.Decimal.Value; quotas: Prisma.Decimal.Value[] },
+      ) => {
+        const tax_amount = amounts.quotas.reduce<Prisma.Decimal>((sum, quota) => sum.plus(quota), D(0));
+        return {
+          ...source,
+          invoice_items: [{
+            ...source.invoice_items[0],
+            quantity: D(quantity),
+            unit_price: D(unit_price),
+            tax_amount,
+            total_amount: tax_amount.plus(amounts.base),
+            is_inclusive: taxes.some((tax) => tax.is_inclusive),
+          }],
+          invoice_taxes: taxes.map((tax, index) => ({
+            ...source.invoice_taxes[0],
+            tax_name: tax.name,
+            tax_type: tax.tax_type,
+            tax_rate: D(tax.rate),
+            taxable_amount: D(amounts.base),
+            tax_amount: D(amounts.quotas[index]),
+            is_inclusive: tax.is_inclusive,
+          })),
+          subtotal_amount: D(amounts.base),
+          tax_amount,
+          total_amount: tax_amount.plus(amounts.base),
+        } as NoteSourceInvoiceSnapshot;
+      };
+      const creditInParts = (invoice: NoteSourceInvoiceSnapshot, parts: number[], as_drafts = false) => {
+        const [line] = invoice.invoice_items;
+        let quantity = D(0);
+        let discount = D(0);
+        let taxes = new Map<string, Prisma.Decimal>();
+        return parts.map((part, notes) => {
+          const taken = { notes, quantity, discount, taxes };
+          const note = recalculateNote(
+            new InvoiceCalculatorService(),
+            invoice,
+            [{ source_invoice_item_id: 501, quantity: part, unit_price: Number(line.unit_price) }],
+            {
+              copy_full_line_tax: true,
+              remaining_lines: new Map([[501, as_drafts
+                ? { remaining_quantity: D(line.quantity), ...(notes ? { drafts: taken } : {}) }
+                : {
+                    remaining_quantity: D(line.quantity).minus(quantity),
+                    prior_notes: notes,
+                    prior_discount: discount,
+                    prior_taxes: taxes,
+                  }]]),
+            },
+          );
+          quantity = quantity.plus(part);
+          discount = discount.plus(note.resolved_lines[0].item.discount_amount);
+          for (const tax of note.calculated.lines[0].taxes) {
+            taxes = addTaxes(taxes, new Map([[noteTaxKey(tax.tax_type, tax.tax_rate), D(tax.tax_amount)]]));
+          }
+          return note;
+        });
+      };
+      const sumOf = (notes: ReturnType<typeof creditInParts>, field: 'total_amount' | 'tax_amount') =>
+        notes.reduce((sum, note) => sum.plus(note[field]), D(0));
+      const saleOf = (quantity: number, unit_gross: number, rates: typeof RATES) => {
+        const gross = D(quantity).times(unit_gross);
+        const unit = settleLineGross(
+          D(unit_gross),
+          rates.map((r) => ({ tax_name: r.name, tax_rate: r.rate / 100, tax_type: r.tax_type })),
+          D(unit_gross),
+        )!;
+        // El motor recalcula; el centavo que falta va a la primera cuota, como en la venta.
+        const base = unit.base.times(quantity);
+        const quotas = rates.map((r) => D(dianAmount(base.times(r.rate).dividedBy(100))));
+        const missing = gross.minus(base).minus(quotas.reduce((sum, quota) => sum.plus(quota), D(0)));
+        if (missing.abs().lessThanOrEqualTo(0.01)) quotas[0] = quotas[0].plus(missing);
+        return invoiceOf(quantity, unit.base, rates.map((r) => ({ ...r, is_inclusive: false })), { base, quotas });
+      };
+
+      it.each([false, true])('una venta de 2 por $314.000, de a una unidad (en borrador: %s)', (as_drafts) => {
+        const invoice = invoiceOf(2, '131932.77', [{ ...RATES[0], is_inclusive: false }], {
+          base: '263865.54',
+          quotas: ['50134.46'],
+        });
+        const notes = creditInParts(invoice, [1, 1], as_drafts);
+        expect(notes.map((note) => note.total_amount.toFixed(2))).toEqual(['156999.99', '157000.01']);
+      });
+
+      it('ventas de 2 a 10 unidades cierran total e impuesto exactos', () => {
+        const failures: string[] = [];
+        for (const rates of [...RATES.map((r) => [r]), [RATES[0], RATES[2]]]) {
+          for (let unit_gross = 10_000; unit_gross <= 200_000; unit_gross += 7_000) {
+            for (const quantity of [2, 3, 10]) {
+              const invoice = saleOf(quantity, unit_gross, rates);
+              const notes = creditInParts(invoice, Array(quantity).fill(1));
+              if (
+                !sumOf(notes, 'total_amount').equals(invoice.total_amount) ||
+                !sumOf(notes, 'tax_amount').equals(invoice.tax_amount)
+              ) failures.push(`${quantity} x ${unit_gross} (${rates.length})`);
+            }
+          }
+        }
+        expect(failures).toEqual([]);
+      });
+
+      it('con IVA incluido e INC adicional la última nota no pide de más', () => {
+        const failures: string[] = [];
+        const taxes: Tax[] = [{ ...RATES[0], is_inclusive: true }, { ...RATES[2], is_inclusive: false }];
+        for (let unit_price = 10_000; unit_price <= 200_000; unit_price += 1_000) {
+          for (const parts of [[1, 1], [1, 7, 1], Array<number>(9).fill(1)]) {
+            const quantity = parts.reduce((a, b) => a + b, 0);
+            const [saved] = new InvoiceCalculatorService().calculate({
+              items: [{
+                quantity,
+                unit_price,
+                is_inclusive: true,
+                taxes: taxes.map((t) => ({ tax_name: t.name, tax_rate: t.rate, tax_type: t.tax_type, is_inclusive: t.is_inclusive })),
+              }],
+            }).lines;
+            const invoice = invoiceOf(quantity, unit_price, taxes, {
+              base: saved.line_extension_amount,
+              quotas: saved.taxes.map((tax) => tax.tax_amount),
+            });
+            const total = sumOf(creditInParts(invoice, parts), 'total_amount');
+            if (!total.equals(invoice.total_amount)) failures.push(`${parts.join('+')} x ${unit_price}: ${total}`);
+          }
+        }
+        expect(failures).toEqual([]);
+      });
+
+      it('si una nota previa llevó otro precio, el impuesto se recalcula', () => {
+        const invoice = saleOf(2, 157_000, [RATES[0]]);
+        const note = recalculateNote(
+          new InvoiceCalculatorService(),
+          invoice,
+          [{ source_invoice_item_id: 501, quantity: 1, unit_price: Number(invoice.invoice_items[0].unit_price) }],
+          {
+            remaining_lines: new Map([[501, {
+              remaining_quantity: D(1),
+              prior_notes: 1,
+              prior_discount: D(0),
+              prior_taxes: new Map([[noteTaxKey('iva', 19), D(1900)]]),
+            }]]),
+          },
+        );
+        expect(note.tax_amount.toFixed(2)).toBe('25067.22');
+      });
+
+      it('una cantidad decimal con impuesto adicional se puede acreditar por líneas', () => {
+        const [saved] = new InvoiceCalculatorService().calculate({
+          items: [{ quantity: 2.1958, unit_price: 342188.1, taxes: [{ tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' }] }],
+        }).lines;
+        const invoice = invoiceOf(2.1958, 342188.1, [{ ...RATES[0], is_inclusive: false }], {
+          base: saved.line_extension_amount,
+          quotas: [saved.tax_amount],
+        });
+        const [note] = creditInParts(invoice, [2.1958]);
+        expect(note.total_amount.toFixed(2)).toBe(saved.total_amount);
+      });
     });
 
     it('un precio que no corresponde a la base guardada sigue rechazado', () => {

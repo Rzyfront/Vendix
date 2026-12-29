@@ -113,6 +113,7 @@ src/domains/store/invoicing/invoice-flow/invoice-flow.b1-draft-gate.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.late-withholding.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
+src/domains/store/invoicing/invoicing.b1-gate-correlation.spec.ts
 src/domains/store/invoicing/invoicing.service.contract-creation.spec.ts
 src/domains/store/invoicing/invoicing.service.order-base-form.spec.ts
 src/domains/store/invoicing/invoicing.service.order-discount.spec.ts
@@ -122,6 +123,7 @@ src/domains/store/invoicing/invoicing.shipping-tax.e2e-chain.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/dian-totals.validator.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
+src/domains/store/invoicing/services/invoice-calculator-aiu-contrato-pinning.spec.ts
 src/domains/store/invoicing/services/invoice-calculator.service.spec.ts
 src/domains/store/invoicing/services/invoice-retry.listener.spec.ts
 src/domains/store/invoicing/support-documents/support-document-adjustment.util.spec.ts

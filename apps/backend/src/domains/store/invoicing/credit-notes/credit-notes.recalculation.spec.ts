@@ -321,6 +321,54 @@ describe('CreditNotesService calculator-backed writer and note context', () => {
     expect(cheaper.total_amount).toEqual(decimal(119));
   });
 
+  // QUI-1490 — venta de 2 unidades por $314.000, con una ya acreditada.
+  it('la última nota de una venta toma el impuesto que queda, y la pantalla lo recibe', async () => {
+    const base = sourceInvoice();
+    const h = setup({
+      ...base,
+      subtotal_amount: decimal('263865.54'),
+      tax_amount: decimal('50134.46'),
+      total_amount: decimal(314000),
+      invoice_items: [{
+        ...base.invoice_items[0],
+        unit_price: decimal('131932.77'),
+        tax_amount: decimal('50134.46'),
+        total_amount: decimal(314000),
+      }],
+      invoice_taxes: [{
+        ...base.invoice_taxes[0],
+        taxable_amount: decimal('263865.54'),
+        tax_amount: decimal('50134.46'),
+      }],
+    });
+    h.balance.remaining.mockResolvedValue({
+      remaining_total: decimal('157000.01'),
+      lines: new Map([[501, {
+        remaining_quantity: decimal(1),
+        remaining_base: decimal('131932.77'),
+        remaining_total: decimal('157000.01'),
+        prior_notes: 1,
+        prior_discount: decimal(0),
+        prior_taxes: new Map([['iva|19.00', decimal('25067.22')]]),
+      }]]),
+    } as never);
+
+    const context = await h.service.getNoteContext(7100, 'credit_note');
+    expect(context.items[0].closing_discounts).toEqual([
+      { quantity: '1', discount_amount: '0', tax_amount: '25067.24' },
+    ]);
+    const note = await h.service.createCreditNote({
+      related_invoice_id: 7100,
+      items: [{ source_invoice_item_id: 501, quantity: 1, unit_price: 131932.77 }],
+    });
+    expect(note.total_amount).toEqual(decimal('157000.01'));
+    // La devolución se ve aunque la DIAN no haya aceptado todavía la factura.
+    h.prisma.invoices.findFirst.mockResolvedValue(h.parent);
+    const preview = await h.service.previewNote(7100, [{ source_invoice_item_id: 501, quantity: 1, unit_price: 131932.77 }]);
+    expect(preview.total_amount).toBe(157000.01);
+    expect(h.balance.remaining).toHaveBeenLastCalledWith(7100, undefined, false);
+  });
+
   it('rejects client fiscal fields, foreign lines, and currency changes before numbering', async () => {
     const h = setup();
     await expect(h.service.createCreditNote({

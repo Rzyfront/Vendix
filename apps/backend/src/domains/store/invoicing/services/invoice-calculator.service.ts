@@ -389,10 +389,13 @@ export interface InvoiceCalculatorLineInput {
   tax_amount?: DianNumericInput;
   /**
    * Cuotas de la factura que esta línea anula completa, en el orden de `taxes`.
-   * Las pone el servidor (nunca un DTO) y sólo mandan si cada una está a 1 ¢ o
-   * menos de la recalculada.
+   * Las pone el servidor (nunca un DTO) y sólo mandan si cada una está a
+   * `frozen_quota_cents` (1 por defecto) o menos de la recalculada. `null` deja
+   * la recalculada en ese impuesto.
    */
-  frozen_quotas?: readonly DianNumericInput[];
+  frozen_quotas?: readonly (DianNumericInput | null)[];
+  /** Centavos que las notas anteriores pudieron dejar por truncado. */
+  frozen_quota_cents?: number;
 }
 
 /**
@@ -1525,16 +1528,19 @@ export class InvoiceCalculatorService {
     });
 
     const line_extension_amount = dianAmount(kernel.base);
+    const frozen_slack = ONE_CENT.times(item.frozen_quota_cents ?? 1);
     const frozen_quotas =
       item.frozen_quotas?.length === document_taxes.length &&
-      item.frozen_quotas.every((frozen, i) =>
-        toDecimal(frozen).minus(kernel.quotas[i].quota).abs().lessThanOrEqualTo(ONE_CENT),
+      item.frozen_quotas.every(
+        (frozen, i) =>
+          frozen === null ||
+          toDecimal(frozen).minus(kernel.quotas[i].quota).abs().lessThanOrEqualTo(frozen_slack),
       )
         ? item.frozen_quotas
         : undefined;
     const taxes: CalculatedTax[] = document_taxes.map((tax, tax_index) => {
       const quota: AbsorbKernelQuota = kernel.quotas[tax_index];
-      const computed = dianAmount(frozen_quotas ? frozen_quotas[tax_index] : quota.quota);
+      const computed = dianAmount(frozen_quotas?.[tax_index] ?? quota.quota);
 
       this.reportTaxDivergence(
         divergences,

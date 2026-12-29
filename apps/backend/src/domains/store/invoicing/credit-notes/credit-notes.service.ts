@@ -510,7 +510,8 @@ export class CreditNotesService {
     const note = recalculateNote(this.calculator, source, items, {
       ...options,
       copy_full_line_tax: true,
-      remaining_lines: await this.discountBalance(source),
+      // La devolución se puede ver antes de que la DIAN acepte la factura.
+      remaining_lines: await this.closingBalance(source, false),
     });
     return {
       lines: note.resolved_lines.map((line, index) => ({
@@ -523,13 +524,19 @@ export class CreditNotesService {
     };
   }
 
-  /** Saldo por línea para repartir el descuento; sin descuento no hace falta leerlo. */
-  private async discountBalance(source: NoteSourceInvoiceSnapshot) {
-    const has_discount =
+  /**
+   * Saldo por línea para que la última nota tome los centavos del descuento y
+   * del impuesto adicional; sin ninguno de los dos no hace falta leerlo.
+   */
+  private async closingBalance(source: NoteSourceInvoiceSnapshot, require_accepted = true) {
+    const leaves_cents =
       new Prisma.Decimal(source.discount_amount ?? 0).gt(0) ||
-      source.invoice_items.some((item) => new Prisma.Decimal(item.discount_amount ?? 0).gt(0));
-    return has_discount
-      ? (await this.credit_note_balance.remaining(source.id))?.lines
+      source.invoice_items.some((item) => new Prisma.Decimal(item.discount_amount ?? 0).gt(0)) ||
+      source.invoice_taxes.some(
+        (tax) => tax.is_inclusive !== true && new Prisma.Decimal(tax.tax_amount ?? 0).gt(0),
+      );
+    return leaves_cents
+      ? (await this.credit_note_balance.remaining(source.id, undefined, require_accepted))?.lines
       : undefined;
   }
 
@@ -780,7 +787,7 @@ export class CreditNotesService {
     const remaining = note_type === 'credit_note'
       ? await this.credit_note_balance.remaining(source.id)
       : null;
-    // Descuento de la nota que cierra cada línea, con la misma regla que la crea.
+    // Descuento e impuesto de la nota que cierra cada línea, con la misma regla que la crea.
     const closingDiscounts = (item: CreateInvoiceNoteItemDto) =>
       lineClosings(remaining?.lines.get(item.source_invoice_item_id)).map(({ quantity }) => {
         const [line] = resolveNoteSourceLines(
@@ -791,6 +798,9 @@ export class CreditNotesService {
         return {
           quantity: quantity.toString(),
           discount_amount: line.item.discount_amount.toString(),
+          tax_amount: line.calculator_input.frozen_quotas
+            ? this.calculator.calculate({ items: [line.calculator_input] }).lines[0].tax_amount
+            : null,
         };
       });
     return {
@@ -1054,7 +1064,7 @@ export class CreditNotesService {
         ? {
             ...options,
             copy_full_line_tax: true,
-            remaining_lines: await this.discountBalance(source),
+            remaining_lines: await this.closingBalance(source),
           }
         : options,
     );

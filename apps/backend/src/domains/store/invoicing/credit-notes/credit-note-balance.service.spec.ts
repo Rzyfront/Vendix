@@ -372,6 +372,20 @@ describe('CreditNoteBalanceService', () => {
       });
     });
 
+    it('informa el impuesto que ya tomaron las notas, con fila de cabecera o de línea', async () => {
+      const iva = { tax_rate_id: 1, tax_name: 'IVA', tax_type: 'iva', tax_rate: decimal(19), taxable_amount: decimal('33613.45'), is_inclusive: true };
+      const by_header = { ...first, invoice_taxes: [{ ...iva, invoice_item_id: null, tax_amount: decimal(99999) }] };
+      const by_line = {
+        ...first,
+        id: 92,
+        invoice_items: first.invoice_items.map((row) => ({ ...row, id: 172, invoice_id: 92 })),
+        invoice_taxes: [{ ...iva, invoice_item_id: 172, tax_amount: decimal('6386.55') }],
+      };
+      const harness = createHarness({ parent, notes: [by_header, by_line] as never });
+      const { lines } = await runInStoreContext(() => harness.service.remaining(PARENT_ID));
+      expect(lines.get(SOURCE_ITEM_ID)?.prior_taxes).toEqual(new Map([['iva|19.00', decimal('12773.10')]]));
+    });
+
     it('un centavo de más en el total sigue bloqueado', async () => {
       await expect(attempt(last('100840.34', '120000.01'))).rejects.toThrow(VendixHttpException);
     });
@@ -583,6 +597,7 @@ describe('CreditNoteBalanceService', () => {
       remaining_total: decimal(35000),
       prior_notes: 1,
       prior_discount: decimal(0),
+      prior_taxes: new Map(),
     });
   });
 

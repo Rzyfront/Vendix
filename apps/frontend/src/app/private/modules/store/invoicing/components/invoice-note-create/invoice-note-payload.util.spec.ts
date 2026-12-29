@@ -157,6 +157,17 @@ describe('invoice-note-payload.util', () => {
     expect(estimateLine({ item, quantity: 1, discount_amount: 53.78, context: sale }).tax_amount).toBe(25536);
   });
 
+  it('la última nota de una venta muestra el impuesto que queda por acreditar', () => {
+    const sale = {
+      ...context, quantity: 2, unit_price: 131932.77, discount_amount: 0, price_unit_quantity: 1,
+      remaining_quantity: 1, closing_discounts: [{ quantity: '1', discount_amount: '0', tax_amount: '25067.24' }],
+    };
+    const item = { ...source, quantity: 2, unit_price: 131932.77, discount_amount: 0 };
+    expect(estimateLine({ item, quantity: 1, context: sale }).total).toBe(157000.01);
+    expect(estimateLine({ item, quantity: 1, unit_price: 100, context: sale }).tax_amount).toBe(19);
+    expect(estimateLine({ item, quantity: 1, discount_amount: 32.77, context: sale }).tax_amount).toBe(25061);
+  });
+
   it('omits all line amounts for total notes and keeps both note DTOs source-only', () => {
     const payload = buildNotePayload({
       invoice: { id: 7 } as never,
