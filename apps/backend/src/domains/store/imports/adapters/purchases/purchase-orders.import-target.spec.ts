@@ -264,6 +264,41 @@ describe('un NIT que las dos páginas imprimen y puede ser el del comprador (u5-
   });
 });
 
+describe('las dos páginas imprimen el NIT de la tienda y la persona escribe el del proveedor (u5-50)', () => {
+  const [A, B, C] = ['900123456', '901999888', '830111222'];
+  type Pairs = [string, string][];
+  const both = (pages: [string | null, Pairs][]): number[][][] => {
+    const stored = pages.map(([nit, pairs], i) => ({
+      page: i + 1,
+      header: { detected: [...pairs, ['NIT', B]].map(([key, value]) => ({ key, value })), assigned: nit ? { nit: { value: nit } } : {} },
+    }));
+    const tables = stored.map(({ page, header: said }) => ({ id: String(page), table_key: `ai-p${page}`, header: readPurchaseHeader(said) }));
+    return [groupDocuments(stored).map((g) => g.map((t) => t.page)), groupPurchaseDocuments(tables).map((g) => g.map((t) => Number(t.id)))];
+  };
+  const FE: Pairs = [['Factura No.', 'FE-1']];
+  const SUR: Pairs = [['Proveedor', 'Ferretería Sur']];
+  const NORTE: Pairs = [['Proveedor', 'Textiles Norte']];
+
+  it.each<[string, [string | null, Pairs], [string | null, Pairs]]>([
+    ['escribe los dos, sin número', [A, []], [C, []]],
+    ['escribe los dos, con otro nombre', [A, SUR], [C, NORTE]],
+    ['escribe los dos, con FE-1', [A, FE], [C, FE]],
+    ['escribe los dos, con otro nombre y FE-1', [A, [...FE, ...SUR]], [C, [...FE, ...NORTE]]],
+    ['escribe los dos, con totales', [A, [['Total', '100']]], [C, [['Total', '60']]]],
+    ['escribe solo el de la primera, con otro nombre', [A, SUR], [null, NORTE]],
+    ['escribe solo el de la segunda, con otro nombre', [null, SUR], [A, NORTE]],
+    ['escribe solo uno, con otro nombre y FE-1', [A, [...FE, ...SUR]], [null, [...FE, ...NORTE]]],
+  ])('%s: la comprobación y la carga las separan', (_label, first, second) => {
+    expect(both([first, second])).toEqual([[[1], [2]], [[1], [2]]]);
+  });
+
+  it('la página que repite el NIT mal leído, sin nombre o con el mismo, sigue en su factura', () => {
+    for (const more of [[], FE]) {
+      for (const second of [[], SUR]) expect(both([[A, [...more, ...SUR]], [null, [...more, ...second]]])).toEqual([[[1, 2]], [[1, 2]]]);
+    }
+  });
+});
+
 describe('la columna del impuesto (u5-50)', () => {
   const rate = (titles: string[]): string[][] => {
     const spec = { ...new RegistryCascadeTargetCatalog(new ImportTargetRegistry()).get('suppliers')!, key: 'purchase_orders' as const, fields: pure().fields };
@@ -2141,6 +2176,60 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
       await w.load();
       expect((await w.orders()).map((o) => [Number(o.total_amount), o.supplier_id])).toEqual([[100, seller.id]]);
     });
+  });
+
+  describe('las dos páginas imprimen el NIT de la tienda y la persona escribe el del proveedor', () => {
+    const FE = { Factura: 'FE-1' };
+    const names = [{ Proveedor: 'Ferretería Sur' }, { Proveedor: 'Textiles Norte' }];
+    it.each<[string, Record<string, string>[], [boolean, boolean], number[]]>([
+      ['los dos, sin número ni nombres', [{}, {}], [true, true], [100000, 60000]],
+      ['los dos, con otro nombre', names, [true, true], [100000, 60000]],
+      ['los dos, con otro nombre y FE-1', names.map((name) => ({ ...name, ...FE })), [true, true], [100000, 60000]],
+      ['los dos, con otro nombre y totales', [{ ...names[0], Total: '100.000' }, { ...names[1], Total: '60.000' }], [true, true], [100000, 60000]],
+      ['solo el de la primera, con otro nombre', names, [true, false], [100000]],
+      ['solo el de la segunda, con otro nombre', names, [false, true], [60000]],
+    ])('escribe %s: nunca una sola orden de 160.000', async (_label, more, written, totals) => {
+      await catalogue(shop);
+      const [sur, norte, buyer] = [nit(), nit(), nit()];
+      const sellers = [await supplier(shop, 'Ferretería Sur', sur), await supplier(shop, 'Textiles Norte', norte)];
+      const w = await review(shop, [
+        [
+          { header: { NIT: buyer, Fecha: '2026-12-01', ...more[0] }, lines: [CAM('100.000')] },
+          { header: { NIT: buyer, Fecha: '2026-12-01', ...more[1] }, lines: [PAN('60.000')] },
+        ],
+      ]);
+      for (const [i, value] of [sur, norte].entries()) {
+        if (!written[i]) continue;
+        await as(shop, async () => staging.setHeader(w.run.public_id, w.tables[i], { revision: (await w.fresh()).revision, fields: { nit: { value } } }));
+      }
+      const codes = await w.codes();
+      written.forEach((is, i) => (is ? expect(codes[i]).not.toContain('error') : expect(codes[i]).toEqual(expect.arrayContaining(['error', 'supplier_not_found']))));
+      await w.load();
+      const orders = (await w.orders()).map((o) => [Number(o.total_amount), o.supplier_id]);
+      expect(orders).toEqual(totals.map((total) => [total, sellers[total === 100000 ? 0 : 1].id]));
+    });
+  });
+
+  it('la línea ya neta y un solo «Descuento» que junta el suyo y uno general: sin tarjeta, y lo dice', async () => {
+    const figures = { Descuento: '1.500', IVA: '1.615', Total: '10.115' };
+    const w = await invoice((tax) => [
+      { columns: DISCOUNTS, header: { NIT: tax, Factura: 'T-30', Fecha: '2026-12-01', ...figures }, lines: [['CAM-1', 10, '1.000', '10 %', 19, '9.000']] },
+    ]);
+    expect((await w.cards()).map((c) => c.kind)).toEqual([]);
+    expect((await w.codes())[0]).toContain('document_discount');
+    expect(await said(w)).toContain('descuento general de 500');
+  });
+
+  it.each<[string, string | null, number, string[]]>([
+    ['«Total 9,00»: es 1 de dinero', '9,00', 9, []],
+    ['«Total 9,90»: es el 1 %', '9,90', 9.9, []],
+    ['sin total avisa', null, 9.9, ['discount_percent_assumed']],
+  ])('un descuento «1» en 10 × 1,00, %s', async (_label, total, order, codes) => {
+    const columns = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['discount_percentage', 'Descuento'], ['tax_rate', 'IVA']] as const;
+    const w = await invoice((tax) => [{ columns, header: { NIT: tax, Factura: 'T-31', Fecha: '2026-12-01', ...(total ? { Total: total } : {}) }, lines: [['CAM-1', 10, '1,00', 1, 0]] }]);
+    expect((await w.codes())[0].slice(2)).toEqual(codes);
+    await w.load();
+    expect(Number((await w.orders())[0].total_amount)).toBe(order);
   });
 
   const boxOf = (figures: Record<string, string>): (string | number)[][] => Object.entries(figures).map(([label, value]) => ['', label, '', '', '', value]);

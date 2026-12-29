@@ -1103,7 +1103,8 @@ function explainPrinted(lines: readonly PurchaseLine[], whole: number, total: nu
  */
 function settleDiscounts(lines: readonly PurchaseLine[], printed: number | null, figures: PrintedFigures): readonly PurchaseLine[] {
   const kinds = new Set(lines.flatMap((l) => (l.doubt ? [l.doubt.of] : [])));
-  if (printed === null || kinds.size === 0) return lines;
+  if (printed === null) return lines;
+  if (kinds.size === 0) return nearestDiscounts(lines, printed, figures);
   const flips = ([[], ['cost'], ['amount'], ['cost', 'amount']] as DiscountDoubt['of'][][]).filter((of) => of.every((kind) => kinds.has(kind)));
   let best: { charges: number; lines: readonly PurchaseLine[] } | null = null;
   for (const flipped of flips) {
@@ -1112,7 +1113,23 @@ function settleDiscounts(lines: readonly PurchaseLine[], printed: number | null,
     const charges = totals.matches ? 0 : explainPrinted(read, totals.total, printed, ownCharges(read, figures))?.used.length;
     if (charges !== undefined && (!best || charges < best.charges)) best = { charges, lines: read };
   }
-  return best?.lines ?? lines;
+  return nearestDiscounts(best?.lines ?? lines, printed, figures);
+}
+
+/**
+ * «Descuento: 1» of 10 × 1,00 with «Total: 9,00»: in a currency with cents, 1 %
+ * and 1 are both within the margin of the printed total. The nearest one wins.
+ */
+function nearestDiscounts(lines: readonly PurchaseLine[], printed: number, figures: PrintedFigures): readonly PurchaseLine[] {
+  const asMoney = lines.map((l) => {
+    const isAssumed = l.discount_percentage !== null && l.issues.some((i) => i.code === 'discount_percent_assumed');
+    return isAssumed && l.discount_percentage! <= l.quantity * l.unit_cost ? { ...l, discount: l.discount_percentage!, discount_percentage: null } : l;
+  });
+  if (asMoney.every((l, i) => l === lines[i])) return lines;
+  const [asShare, asIs] = [lines, asMoney].map((read) => documentTotals(read, printed, figures));
+  const nearer =
+    asShare.matches && asIs.matches && asShare.includes_tax === asIs.includes_tax && Math.abs(asIs.total - printed) < Math.abs(asShare.total - printed);
+  return nearer ? asMoney : lines;
 }
 
 /** The printed total agrees with how the discounts were read: nothing to check in them. */

@@ -137,6 +137,44 @@ describe('groupDocuments · el NIT escrito y el del comprador (u5-50)', () => {
   });
 });
 
+describe('groupDocuments · las dos páginas imprimen el NIT de la tienda y la persona escribe el del proveedor (u5-50)', () => {
+  const C = '830111222';
+  const FE: Pairs = [['Factura No.', 'FE-1']];
+  const SUR: Pairs = [['Proveedor', 'Ferretería Sur']];
+  const NORTE: Pairs = [['Proveedor', 'Textiles Norte']];
+  const page = (nit: string | null, pairs: Pairs = []) => ({ detected: read([...pairs, ['NIT', B]]), assigned: nit ? { nit: { value: nit } } : {} });
+
+  it.each<[string, Pairs, Pairs]>([
+    ['sin número', [], []],
+    ['con otro nombre', SUR, NORTE],
+    ['con el mismo número', FE, FE],
+    ['con otro nombre y el mismo número', [...FE, ...SUR], [...FE, ...NORTE]],
+    ['con otro total', [['Total', '100']], [['Total', '60']]],
+    ['con el mismo nombre', SUR, SUR],
+  ])('dos NIT escritos y distintos son dos facturas: %s', (_label, first, second) => {
+    expect(groups(page(A, first), page(C, second))).toEqual([[1], [2]]);
+    // Uno de los dos es el que se imprimió: también lo escribió la persona.
+    expect(groups(page(A, first), page(B, second))).toEqual([[1], [2]]);
+    // Tres páginas: la del medio repite el NIT impreso y sigue en la primera.
+    expect(groups(page(A, first), page(null, first), page(C, second))).toEqual([[1, 2], [3]]);
+  });
+
+  it('con uno solo escrito, otro nombre de proveedor separa; sin nombre o con el mismo, sigue en su factura', () => {
+    for (const more of [[], FE] as Pairs[]) {
+      expect(groups(page(A, [...more, ...SUR]), page(null, [...more, ...NORTE]))).toEqual([[1], [2]]);
+      expect(groups(page(null, [...more, ...SUR]), page(A, [...more, ...NORTE]))).toEqual([[1], [2]]);
+      for (const second of [[], SUR, [['Proveedor', 'FERRETERIA SUR S.A.S.']]] as Pairs[]) {
+        expect(groups(page(A, [...more, ...SUR]), page(null, [...more, ...second]))).toEqual([[1, 2]]);
+        expect(groups(page(null, [...more, ...SUR]), page(A, [...more, ...second]))).toEqual([[1, 2]]);
+      }
+    }
+  });
+
+  it('el mismo NIT escrito en las dos, con su dígito o sin él, es una', () => {
+    expect(groups(page(A), page(withDv(A)))).toEqual([[1, 2]]);
+  });
+});
+
 describe('groupDocuments · el dígito de verificación mal leído (u5-50)', () => {
   const misread = (nit: string) => `${nit}-${(Number(computeNitDv(nit)) + 1) % 10}`;
   it.each<[string, Pairs, Pairs]>([
@@ -262,6 +300,25 @@ describe('una sola base para las líneas y su IVA (u5-50)', () => {
     ],
   ])('las líneas ya netas y un descuento general: %s', (_label, lines, pairs, right) => {
     expect(balanced(pairs, lines)).toEqual([right]);
+  });
+
+  it.each<[string, Line[], Pairs, boolean]>([
+    ['con el IVA impreso', [line({ 'Valor total': '9.000' })], [['Descuento', '1.500'], ['IVA', '1.615'], ['Total', '10.115']], true],
+    ['sin el IVA impreso', [line({ 'Valor total': '9.000' })], [['Descuento', '1.500'], ['Total', '10.115']], true],
+    ['sin restar el de la línea', [line({ 'Valor total': '9.000' })], [['Descuento', '1.500'], ['IVA', '1.615'], ['Total', '11.115']], false],
+    ['con otro total', [line({ 'Valor total': '9.000' })], [['Descuento', '1.500'], ['IVA', '1.615'], ['Total', '10.215']], false],
+    ['el general impreso también aparte se resta una vez', [line({ 'Valor total': '9.000' })], [['Total descuentos', '1.500'], ['Descuento general', '500'], ['IVA', '1.615'], ['Total', '10.115']], true],
+    ['ese, restado dos veces', [line({ 'Valor total': '9.000' })], [['Total descuentos', '1.500'], ['Descuento general', '500'], ['IVA', '1.615'], ['Total', '9.615']], false],
+    ['con el de la línea impreso aparte, el otro es entero', [line({ 'Valor total': '9.000' })], [['Total descuentos', '1.000'], ['Descuento general', '1.500'], ['IVA', '1.425'], ['Total', '9.925']], false],
+    ['ese, con el general entero', [line({ 'Valor total': '9.000' })], [['Total descuentos', '1.000'], ['Descuento general', '1.500'], ['IVA', '1.425'], ['Total', '8.925']], true],
+    ['uno todo general: el IVA impreso lo dice', [line({ 'Valor total': '9.000' })], [['Descuento general', '1.500'], ['IVA', '1.425'], ['Total', '9.925']], false],
+    ['sin IVA, el rótulo «general» lo dice', [line({ 'Valor total': '9.000', 'IVA %': '0' })], [['Descuento general', '1.500'], ['Total', '8.500']], false],
+    ['uno todo general, bien restado', [line({ 'Valor total': '9.000' })], [['Descuento general', '1.500'], ['IVA', '1.425'], ['Total', '8.925']], true],
+    ['un anticipo no junta el de la línea', [line({ 'Valor total': '9.000' })], [['Anticipo', '1.500'], ['IVA', '1.615'], ['Total', '10.115']], false],
+  ])('la línea ya neta y un «Descuento» que junta el suyo y uno general: %s', (_label, lines, pairs, right) => {
+    const totals = check(pairs, lines);
+    expect(totals.map((t) => t.balanced)).toEqual([right]);
+    if (!right) expect(Math.abs(totals[0].difference)).toBeGreaterThan(1);
   });
 
   it.each<[string, boolean]>([['9.550', false], ['8.550', true], ['8.500', true], ['9.500', true]])('10 %% por línea y «Descuento: 5 %%» sin IVA, total %s', (total, right) => {
