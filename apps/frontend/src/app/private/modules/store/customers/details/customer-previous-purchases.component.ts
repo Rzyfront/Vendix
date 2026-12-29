@@ -70,6 +70,9 @@ const PERMISSIONS = [IMPORT_PERMISSIONS.archive_read, 'store:customers:read'];
         @if (notice()) {
           <p class="mb-3 text-xs text-text-secondary" role="status">{{ notice() }}</p>
         }
+        @if (purchases().length === 0 && !failed()) {
+          <p class="text-sm text-text-secondary">Por ahora no vemos compras de este cliente.</p>
+        }
         <ul class="flex flex-col" role="list">
           @for (purchase of purchases(); track keyOf(purchase)) {
             <li class="border-b border-border last:border-b-0">
@@ -77,7 +80,7 @@ const PERMISSIONS = [IMPORT_PERMISSIONS.archive_read, 'store:customers:read'];
                 type="button"
                 class="flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-1 py-3 text-left hover:bg-background"
                 [attr.aria-expanded]="opened().has(keyOf(purchase))"
-                [attr.aria-controls]="'previous-purchase-' + keyOf(purchase)"
+                [attr.aria-controls]="opened().has(keyOf(purchase)) ? 'previous-purchase-' + keyOf(purchase) : null"
                 (click)="toggle(purchase)"
               >
                 <span class="min-w-0">
@@ -129,7 +132,7 @@ const PERMISSIONS = [IMPORT_PERMISSIONS.archive_read, 'store:customers:read'];
                                 <span>Cant. {{ quantityOf(line.quantity) }}</span>
                               }
                               @if (line.unit_price !== null) {
-                                <span> × {{ line.unit_price | currency }}</span>
+                                <span>{{ line.quantity !== null ? ' × ' : 'Precio ' }}{{ line.unit_price | currency }}</span>
                               }
                             </p>
                           </div>
@@ -179,8 +182,8 @@ export class CustomerPreviousPurchasesComponent {
   readonly failed = signal(false);
   readonly opened = signal<ReadonlyMap<string, DetailState>>(new Map());
 
-  /** While it is not known that there is something, it takes no place. */
-  readonly visible = computed(() => this.canRead() && (this.purchases().length > 0 || this.failed()));
+  /** While it is not known that there is something, or that something may be missing, it takes no place. */
+  readonly visible = computed(() => this.canRead() && (this.purchases().length > 0 || this.failed() || this.notice() !== null));
 
   /** Only the answers of the customer on screen count. */
   private turn = 0;
@@ -224,7 +227,10 @@ export class CustomerPreviousPurchasesComponent {
           if (turn !== this.turn) return;
           this.loading.set(false);
           // The permission was taken away meanwhile: as if it had never been there.
-          if (error.status === 403) this.purchases.set([]);
+          if (error.status === 403) {
+            this.purchases.set([]);
+            this.notice.set(null);
+          }
           this.failed.set(error.status !== 403);
         },
       });

@@ -81,22 +81,37 @@ describe('CustomerPreviousPurchasesComponent (u6-06)', () => {
     expect(text().trim()).toBe('');
   });
 
+  it('si faltan datos por guardar lo dice, también cuando aún no se ven compras', async () => {
+    await create([ARCHIVE, CUSTOMERS]);
+    await answer(URL, { data: [], meta: { next_cursor: null, notice: 'Todavía estamos guardando datos de tu sistema anterior: pueden faltar compras.' } });
+    expect(text()).toContain('Todavía estamos guardando');
+    expect(text()).toContain('Por ahora no vemos compras de este cliente.');
+    fixture.componentRef.setInput('customerId', 8);
+    await fixture.whenStable();
+    http.expectOne(URL.replace('/7/', '/8/')).flush({ data: [], meta: { next_cursor: null } });
+    await fixture.whenStable();
+    expect(text().trim()).toBe('');
+  });
+
   it('al abrir una compra muestra sus productos, y enlaza el que existe en la tienda solo a quien puede verlo', async () => {
     await create([ARCHIVE, CUSTOMERS]);
     await answer(URL, { data: [purchase(2)], meta: {} });
+    expect(button('FV-2').getAttribute('aria-controls')).toBeNull();
     button('FV-2').click();
     await answer(`${URL}/3/2`, {
       data: {
         ...purchase(2),
         lines: [
           { row_number: 5, sku: 'A', name: 'Café', quantity: 1.5, unit_price: 1000, total: 1500, product: { id: 9, name: 'Café de origen' } },
-          { row_number: 6, sku: null, name: 'Té', quantity: null, unit_price: null, total: null, product: null },
+          { row_number: 6, sku: null, name: 'Té', quantity: null, unit_price: 700, total: null, product: null },
         ],
         lines_note: null,
       },
     });
-    for (const shown of ['Café', 'SKU A', 'Cant. 1,5', '$1000', '$1500', 'Té']) expect(text()).toContain(shown);
+    for (const shown of ['Café', 'SKU A', 'Cant. 1,5', '$1000', '$1500', 'Té', 'Precio $700']) expect(text()).toContain(shown);
+    expect(text()).not.toContain('× $700');
     expect(button('FV-2').getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(button('FV-2').getAttribute('aria-controls')!)).not.toBeNull();
     expect(fixture.nativeElement.querySelector('a')).toBeNull();
     permissions.update((all) => [...all, 'store:products:read']);
     await fixture.whenStable();
