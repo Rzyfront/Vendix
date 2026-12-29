@@ -40,13 +40,19 @@ export interface ImportTargetCard {
   column?: string;
 }
 
+/** `column` of the cards that ask which service of Vendix a name of the file is (`service:corte`, u6-11): never the ref of a column. */
+export const BOOKING_SERVICE_CARD = 'service:';
+
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
  * and `opening_includes_advances` ask one card per account, so there it
- * carries which one (§6.4, §18.6.1).
+ * carries which one (§6.4, §18.6.1). So does the `relation` card of a booking,
+ * one per service the store does not have by that name (u6-11).
  */
 export const importDecisionKey = (kind: string, column?: string | null): string =>
-  column && (kind === 'opening_double_count' || kind === 'opening_includes_advances') ? `${kind}:${column}` : kind;
+  column && (kind === 'opening_double_count' || kind === 'opening_includes_advances' || (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD)))
+    ? `${kind}:${column}`
+    : kind;
 
 /**
  * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
@@ -81,6 +87,8 @@ export const IMPORT_TARGET_NOTICES = {
   inventoryOtherAccounts: 'imports.notice.inventory_other_accounts',
   /** Using a wallet books nothing in this store: the opening advances would stay open (PERLA-O6 e.9). */
   walletFlowOff: 'imports.notice.wallet_flow_off',
+  /** Nobody hears of the bookings today, the usual reminders go out later, and what the file brings paid in advance (u6-11). */
+  bookings: 'imports.notice.bookings',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);
