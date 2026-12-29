@@ -930,8 +930,11 @@ export function importDecisionText(
     }
     case 'segment':
       return { title: '¿A qué segmento entran estos clientes?', name: 'Segmento' };
-    case 'relation':
-      return { title: detail(decision, 'message') || `¿Con qué se relaciona «${where.column || where.sheet}»?`, name: `Relación de «${where.column || where.sheet}»` };
+    case 'relation': {
+      // A service of the opening bookings is not a column of the file: the card says which one it is.
+      const about = detail(decision, 'service') || where.column || where.sheet;
+      return { title: detail(decision, 'message') || `¿Con qué se relaciona «${about}»?`, name: `Relación de «${about}»` };
+    }
     case 'duplicate':
       return {
         title: keys > 0 ? `${plural(keys, 'registro se repite', 'registros se repiten')} en el archivo` : 'Hay registros repetidos en el archivo',
