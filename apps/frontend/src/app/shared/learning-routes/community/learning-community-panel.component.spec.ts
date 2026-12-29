@@ -120,6 +120,9 @@ describe('LearningCommunityPanelComponent (QUI-1503)', () => {
     submit();
     submit();
     expect(api.comment).toHaveBeenCalledOnceWith(7, 'Corta.');
+    // La respuesta llega después de pintar lo escrito, como en la red.
+    await fixture.whenStable();
+    expect(el().querySelector('textarea')!.value).toBe('  Corta.  ');
     reply.next(comment({ id: 'c2', body: 'Corta.', mine: true }));
     reply.complete();
     await fixture.whenStable();
