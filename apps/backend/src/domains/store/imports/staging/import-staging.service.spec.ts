@@ -1467,6 +1467,9 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           other,
           { key: 'imports.notice.initial_stock_missing', params: { amount: '300.00', message: 'Faltan $300 de inventario', general: 'Falta inventario en tu contabilidad' } },
           { key: 'imports.notice.initial_stock_waiting', params: { loads: '1', message: 'el asiento AE-2026-000007, de Octubre 2026', general: 'Falta 1 carga' } },
+          { key: 'imports.notice.initial_stock_elsewhere', params: { loads: '1', message: '1 carga inicial, por $400: está en 199505', general: '1 carga inicial no está en tu cuenta de inventario' } },
+          // Saved before it had a text without figures.
+          { key: 'imports.notice.initial_stock_elsewhere', params: { loads: '1', message: 'por $500: está en 199505' } },
         ],
       };
       const seen = async (extra: string[]) =>
@@ -1476,11 +1479,15 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         other,
         { key: 'imports.notice.initial_stock_missing', params: { message: 'Falta inventario en tu contabilidad' } },
         { key: 'imports.notice.initial_stock_waiting', params: { message: 'Falta 1 carga' } },
+        { key: 'imports.notice.initial_stock_elsewhere', params: { message: '1 carga inicial no está en tu cuenta de inventario' } },
+        { key: 'imports.notice.initial_stock_elsewhere', params: { message: expect.stringMatching(/^[^$\d]*Pide el detalle[^$\d]*$/) } },
       ]);
       expect(await seen(['store:accounting:journal_entries:read'])).toEqual([
         other,
         { key: 'imports.notice.initial_stock_missing', params: { amount: '300.00', message: 'Faltan $300 de inventario' } },
         { key: 'imports.notice.initial_stock_waiting', params: { loads: '1', message: 'el asiento AE-2026-000007, de Octubre 2026' } },
+        { key: 'imports.notice.initial_stock_elsewhere', params: { loads: '1', message: '1 carga inicial, por $400: está en 199505' } },
+        { key: 'imports.notice.initial_stock_elsewhere', params: { loads: '1', message: 'por $500: está en 199505' } },
       ]);
     });
 

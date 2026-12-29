@@ -345,6 +345,26 @@ export class InitialStockEntries {
   }
 
   /**
+   * What the import and its retries took out and still holds the close of its
+   * month: the same loads as {@link periodWaitsForInitialStock}. One brought
+   * back by hand counts again and owes nothing; one whose stock was undone
+   * never comes back, but its month waits all the same (u5-51).
+   */
+  async holding(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id' | 'organization_id'>): Promise<InitialStockRegister[]> {
+    const out: InitialStockRegister[] = [];
+    for (const member of await this.family(db, run)) {
+      for (const register of await this.registers(db, member, { outstanding: true })) {
+        const ids = register.loads.filter((l) => l.restored_by === null && !l.closed).map((l) => l.entry_id);
+        const scope = ids.length > 0 ? await this.scopeOf(db, run, register) : null;
+        if (!scope) continue;
+        const chains = await readEntryChains(db, scope, ids);
+        if (ids.some((id) => chains.get(id)?.kind === 'reverted')) out.push(register);
+      }
+    }
+    return out;
+  }
+
+  /**
    * Holds what the import and its retries have out, until `tx` ends: a sheet
    * that loads instead of it and the undo that brings it back cannot cross
    * (N2). `false` = some of it came back meanwhile.
