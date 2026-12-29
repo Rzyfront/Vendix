@@ -123,6 +123,8 @@ def main():
     listen_without_answering()
     vendix, printer = Vendix(API), prueba_conectada.Printer()
     wire()
+    # El emulador es lento y su pantalla de inicio a veces se cuelga: que su aviso no tape la app.
+    shell("settings put global hide_error_dialogs 1; am force-stop com.google.android.apps.nexuslauncher")
     adb("install", "-r", APK)
     level = int(shell("getprop ro.build.version.sdk"))
     if level >= 33:
@@ -363,6 +365,7 @@ def main():
         say("Desvinculada en Vendix deja de imprimir, borra el token y apaga el servicio")
 
         assert not vendix.problems, vendix.problems
+        assert f"ANR in {APP}".encode() not in adb("logcat", "-d"), "la app se colgó"
         assert "print-container" not in shell(f"cat {DATA}/cola/*.json"), "quedaron documentos de clientes"
     finally:
         (OUT / "registro.txt").write_bytes(adb("exec-out", "cat", f"{DATA}/registro.txt", check=False))
