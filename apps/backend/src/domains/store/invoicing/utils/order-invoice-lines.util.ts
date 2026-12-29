@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
-import { resolveInclusiveClearing } from './dian-money.util';
+import { resolveInclusiveClearing, settleInclusiveCents } from './dian-money.util';
 
 /**
  * Proyección orden → líneas de factura cuando la base o el impuesto que la
@@ -199,37 +199,11 @@ function clearLine(
 }
 
 /**
- * ¿La cuota de la fila la acepta el prevalidador? `checkTaxSubtotals` compara
- * contra `round2(base × tarifa)` con 1 ¢ de tolerancia (FAX07 da ±2,00).
- */
-function withinTolerance(
-  base: Prisma.Decimal,
-  row: OrderInvoiceLineTaxRow,
-  amount: Prisma.Decimal,
-): boolean {
-  const fraction = fractionOf(row);
-  if (fraction === 0) return amount.isZero();
-  if (amount.isNegative()) return false;
-  return amount
-    .minus(base.times(fraction).toDecimalPlaces(2))
-    .abs()
-    .lessThanOrEqualTo(CENT);
-}
-
-/**
- * Cierra la línea EXACTO al bruto objetivo. Un bruto que la tarifa no alcanza
- * (con IVA 19 % ~1 de cada 5 valores en centavos: `b + trunc(0,19·b)` salta de
- * a 2 ¢) deja el despeje unos centavos por debajo; y en una orden ya cobrada
- * la factura TIENE que sumar lo cobrado. En este orden:
- *
- * 1. ±1 ¢ por fila de tributo, la de mayor tarifa primero, mientras la cuota
- *    siga dentro de la tolerancia del prevalidador (`withinTolerance`).
- * 2. Lo que falte, a la base (con `max_base` como tope: la base no puede
- *    superar `total_price` o el descuento de línea quedaría negativo),
- *    siempre que TODAS las cuotas sigan dentro de la tolerancia.
- *
- * Sólo si ninguna de las dos cabe queda residuo (y el llamador decide). Nunca
- * mueve una cuota más de 1 ¢: eso ya no sería truncado sino inventar impuesto.
+ * Cierra la línea EXACTO al bruto objetivo: en una orden ya cobrada la factura
+ * TIENE que sumar lo cobrado. La regla (±1 ¢ por cuota, la de mayor tarifa
+ * primero, y el resto a la base con `max_base` como tope para que el descuento
+ * de línea no quede negativo) vive en el núcleo, `settleInclusiveCents`, y es
+ * la misma de la factura hecha a mano, las notas y Súper Admin (QUI-1490).
  */
 function settleToTarget(
   cleared: Clearing,
@@ -238,42 +212,16 @@ function settleToTarget(
   max_base?: Prisma.Decimal,
 ): Clearing {
   if (cleared.invalid) return cleared;
-  let base =
-    max_base && cleared.base.greaterThan(max_base) ? max_base : cleared.base;
-  const amounts = [...cleared.amounts];
-  const gap = () =>
-    target
-      .minus(base)
-      .minus(amounts.reduce((a, b) => a.plus(b), ZERO))
-      .times(100)
-      .toNumber();
-  let cents = gap();
-  if (cents !== 0) {
-    const step = cents > 0 ? CENT : CENT.negated();
-    const by_rate = rows
-      .map((row, index) => ({ index, fraction: fractionOf(row) }))
-      .filter((r) => r.fraction > 0)
-      .sort((a, b) => b.fraction - a.fraction);
-    for (const { index } of by_rate) {
-      if (cents === 0) break;
-      const next = amounts[index].plus(step);
-      if (!withinTolerance(base, rows[index], next)) continue;
-      amounts[index] = next;
-      cents -= Math.sign(cents);
-    }
-  }
-  if (cents !== 0) {
-    const candidate = base.plus(new Prisma.Decimal(cents).dividedBy(100));
-    if (
-      !candidate.isNegative() &&
-      (!max_base || candidate.lessThanOrEqualTo(max_base)) &&
-      rows.every((row, index) => withinTolerance(candidate, row, amounts[index]))
-    ) {
-      base = candidate;
-      cents = 0;
-    }
-  }
-  return { ...cleared, base, amounts, residual_cents: cents };
+  const settled = settleInclusiveCents({
+    base: cleared.base,
+    rows: rows.map((row, index) => ({
+      fraction: new Prisma.Decimal(fractionOf(row)),
+      amount: cleared.amounts[index],
+    })),
+    target,
+    max_base,
+  });
+  return { ...cleared, ...settled };
 }
 
 /**

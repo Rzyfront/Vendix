@@ -555,6 +555,8 @@ export interface CalculatedLine {
     kernel: string;
     /** `base_final − B0` en centavos: lo que el absorb movió. */
     residual_absorbed_cents: number;
+    /** Centavos llevados a la cuota porque la tarifa no alcanza el bruto. */
+    settled_cents: number;
     /** `bruto − total_cerrado` en centavos: 0 ⇔ cierre exacto. */
     unclosed_residual_cents: number;
     /** Iteraciones de la búsqueda acotada consumidas. */
@@ -674,10 +676,10 @@ export type InvoiceCalculatorDivergenceScope =
   /** A caller selected snapshot reversal without supplying trusted server data. */
   | 'missing_trusted_snapshot'
   /**
-   * A.2 (ADR-04) — el bruto inclusivo es INALCANZABLE: `f(base)` salta el
-   * objetivo por escalón (multi-tasa, $17 @ 8 %, descuentos que dejan brutos
-   * no representables) y la búsqueda acotada persistió el closest-below, jamás
-   * overshoot. `expected` = bruto cobrado, `received` = total cerrado,
+   * A.2 (ADR-04) — el bruto inclusivo no cierra NI llevando el centavo a la
+   * cuota (`settleInclusiveCents`, QUI-1490). Con tarifas reales no ocurre:
+   * queda para tarifas absurdas, donde la búsqueda acotada persiste el
+   * closest-below, jamás overshoot. `expected` = bruto cobrado, `received` = total cerrado,
    * `difference` = `received − expected` (≤ 0, en centavos de residuo).
    * Recomendación de cableado: **rechazar** pre-numeración
    * (`INVOICING_CALC_005`) — emitir el corto en silencio es el bug, y
@@ -1470,7 +1472,8 @@ export class InvoiceCalculatorService {
 
   /**
    * Camino del kernel (A.2, ADR-01): la base sale de `absorbInclusiveLine` y
-   * cada cuota es `trunc(base_final × r)` — la regla DIAN por construcción.
+   * cada cuota es `trunc(base_final × r)`, con a lo sumo 1 ¢ más cuando la
+   * tarifa no alcanza el bruto (holgura del Anexo 1.9 §5.2.1.1).
    * Sólo lo alcanzan líneas donde cada cuota grava `line_extension_amount`
    * (sin split AIU, sin base fija, sin `omit_tax_total`: ver el carve-out en
    * `calculateLine`), así que `taxable_amount` es la base entera.
@@ -1594,6 +1597,7 @@ export class InvoiceCalculatorService {
       absorb: {
         kernel: INCLUSIVE_ABSORB_KERNEL_VERSION,
         residual_absorbed_cents: kernel.residual_absorbed_cents,
+        settled_cents: kernel.settled_cents,
         unclosed_residual_cents: kernel.unclosed_residual_cents,
         steps: kernel.steps,
       },

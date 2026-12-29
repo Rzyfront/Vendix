@@ -109,6 +109,7 @@ export interface AbsorbKernelResult {
   quotas: AbsorbKernelQuota[];
   closed_total: Prisma.Decimal;
   residual_absorbed_cents: number;
+  settled_cents: number;
   unclosed_residual_cents: number;
   closed_exactly: boolean;
   steps: number;
@@ -200,6 +201,51 @@ export function absorbInclusiveLine(input: AbsorbKernelLineInput): AbsorbKernelR
       fraction: toPrismaDecimal(q.fraction),
       quota: toPrismaDecimal(q.quota),
     })),
+  };
+}
+
+const INVALID_LINE_INPUT_LABELS: ReadonlyArray<[RegExp, string]> = [
+  [/^net:negative/, 'el descuento es mayor que el valor de la línea: bájalo'],
+  [/^quantity:/, 'la cantidad no es un número válido: escríbela de nuevo'],
+  [/^(unit_price|gross):/, 'el precio no es un número válido: escríbelo de nuevo'],
+  [/^discount_amount:/, 'el descuento no es un número válido: escríbelo de nuevo'],
+  [/^price_unit_quantity:/, 'las unidades por precio deben ser un número entero desde 1'],
+  [/rate:negative/, 'la tarifa del impuesto es negativa: elige una tarifa válida'],
+  [/tax_type:unknown/, 'el tipo de impuesto no es válido: elige otro impuesto'],
+  [/rate/, 'la tarifa del impuesto no es válida: elige una tarifa de la lista'],
+];
+
+/** Código `campo:motivo` del núcleo ⇒ qué dato está mal y qué hacer. */
+export function describeInvalidLineInput(code: string | undefined): string {
+  return (
+    INVALID_LINE_INPUT_LABELS.find(([pattern]) => pattern.test(code ?? ''))?.[1] ??
+    'revisa la cantidad, el precio, el descuento y la tarifa'
+  );
+}
+
+/**
+ * Ver {@link Kernel.settleInclusiveCents}: el centavo que la tarifa no alcanza
+ * va a la cuota. Misma regla para la factura de una venta y el resto.
+ */
+export function settleInclusiveCents(input: {
+  base: Prisma.Decimal;
+  rows: ReadonlyArray<{ fraction: Prisma.Decimal; amount: Prisma.Decimal }>;
+  target: Prisma.Decimal;
+  max_base?: Prisma.Decimal;
+}): { base: Prisma.Decimal; amounts: Prisma.Decimal[]; residual_cents: number } {
+  const result = Kernel.settleInclusiveCents({
+    base: Kernel.toDecimal(input.base),
+    rows: input.rows.map((row) => ({
+      fraction: Kernel.toDecimal(row.fraction),
+      amount: Kernel.toDecimal(row.amount),
+    })),
+    target: Kernel.toDecimal(input.target),
+    ...(input.max_base ? { max_base: Kernel.toDecimal(input.max_base) } : {}),
+  });
+  return {
+    base: toPrismaDecimal(result.base),
+    amounts: result.amounts.map(toPrismaDecimal),
+    residual_cents: result.residual_cents,
   };
 }
 
