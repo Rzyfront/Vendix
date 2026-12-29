@@ -107,6 +107,20 @@ describe('u6-09 · plan de los saldos a favor', () => {
     expect(said(found, 1)).toEqual(['error', ['opening_table']]);
   });
 
+  it.each([
+    ['una llave rota', { broken_accounts: [{ label: 'Anticipos de clientes', configured_code: '280505' }] }],
+    ['un mes cerrado', { cutoff: { date: '2026-12-31', period_id: null, create: null, error: 'Diciembre 2026 está cerrado', card: null } }],
+  ])('%s deja en error todas las filas que iban a cargar, no solo la primera; las demás conservan su motivo', (_what, extra) => {
+    const found = plan([row(1, 50_000), row(2, 10_000, '52000002'), row(3, -5_000), row(4, 0)], extra);
+    expect([1, 2, 3, 4].map((id) => said(found, id))).toEqual([
+      ['error', ['opening_table']], ['error', ['opening_table']], ['error', ['balance_negative']], ['skip', ['zero_balance']],
+    ]);
+    // What none of them adds is not counted for the next sheet; the card still compares the whole sum.
+    expect([found.added.size, +found.total]).toEqual([0, 60_000]);
+    // Nothing was going to load: the first one still says it.
+    expect(said(plan([row(1, -5_000)], extra), 1)).toEqual(['error', ['balance_negative', 'opening_table']]);
+  });
+
   it('sin asiento no pide periodo ni contabilidad lista', () => {
     const not_ready = [{ code: 'OPEN_PERIOD', message: 'Abre un periodo.' }];
     expect(plan([row(1, 50_000)], { not_ready }).pending?.kind).toBe('fiscal_not_ready');

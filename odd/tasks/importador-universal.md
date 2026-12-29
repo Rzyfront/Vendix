@@ -4027,6 +4027,7 @@ Por `JournalEntriesService.importEntries`, con `source_type` propio y cuentas de
 - `source_type`: `import_opening_wallet` e `import_opening_layaway`, registrados en `source-document-registry.ts`. `source_id`: la fila de `wallet_transactions` (nunca la billetera: la segunda carga al mismo cliente chocaría con la primera) y el plan.
 - No se emiten `wallet.credited`, `layaway.created` ni `layaway.payment_received`. El plan de apertura no crea filas en `layaway_payments`; lo pagado va en el plan. Con pagado 0 no hay asiento.
 - Las llaves se validan siempre en la vista previa, también si se carga sin asiento.
+- Saldos a favor: un error de toda la tabla (llave rota, mes cerrado) deja en error cada fila que iba a cargar, así que ninguna entra. El error de una fila, como un saldo negativo, solo la detiene a ella; por eso `wallets_opening` no está en `IMPORT_ALL_OR_NOTHING_TARGETS`.
 
 *Doble conteo: tarjeta propia, aparte de la D17*
 - Una tarjeta por cuenta que resuelvan las llaves. Muestra lo que trae el balance en esa cuenta, los saldos a favor, los planes separe, la suma y la diferencia.

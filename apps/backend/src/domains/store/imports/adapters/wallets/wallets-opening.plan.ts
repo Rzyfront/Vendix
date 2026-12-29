@@ -75,7 +75,7 @@ export interface WalletsPlan {
   /** Kinds of every card without a valid answer; `pending` is the first one. */
   unanswered: ImportTargetCard['kind'][];
   table_errors: string[];
-  /** What the rows that load add up to. */
+  /** What the rows that load add up to; with `table_errors`, what they would: the card about the advances still compares it. */
   total: Decimal;
   /** What they add to each customer, for the sheets that load after this one. */
   added: Map<string, Decimal>;
@@ -173,10 +173,16 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
   let added = new Map<string, Decimal>();
   const finish = (): WalletsPlan => {
     const total = [...rows.values()].reduce((sum, r) => (r.action === 'create' && r.credit ? sum.plus(r.credit.amount) : sum), ZERO);
-    const head = [...rows.values()].find((r) => r.action !== 'skip');
-    if (head && table_errors.length > 0) {
-      head.issues.push(...table_errors.map((m) => issue(undefined, 'opening_table', m)));
-      head.action = 'error';
+    if (table_errors.length > 0) {
+      // Every row that was going to load, not only the first one: the table is
+      // not in IMPORT_ALL_OR_NOTHING_TARGETS, so what is left clean could load.
+      const live = [...rows.values()].filter((r) => r.action !== 'skip');
+      const loading = live.filter((r) => r.action === 'create');
+      for (const row of loading.length > 0 ? loading : live.slice(0, 1)) {
+        row.issues.push(...table_errors.map((m) => issue(undefined, 'opening_table', m)));
+        row.action = 'error';
+      }
+      added = new Map();
     }
     const open = cards.filter((c) => c === unseen || !c.options.some((o) => o.value === decisions[c.kind]));
     return {
