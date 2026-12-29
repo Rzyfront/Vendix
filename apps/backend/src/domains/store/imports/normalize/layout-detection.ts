@@ -59,6 +59,19 @@ function isLabelText(text: string): boolean {
   );
 }
 
+/**
+ * The name written above a table: the text alone in its row nearest to the
+ * header. Not a figure, a date, «NIT: 900…» nor «Generado el…».
+ */
+export function tableTitle(above: readonly SourceLine[]): string | undefined {
+  for (const line of [...above].reverse()) {
+    const [text, ...more] = line.cells.filter((c) => c !== '');
+    if (text === undefined || more.length > 0) continue;
+    if (isLabelText(text) && !isFooterLine(line.cells)) return text;
+  }
+  return undefined;
+}
+
 /** A year written alone («2024»): a column label of pivot and comparative reports. */
 function isYearText(text: string): boolean {
   if (!/^\d{4}$/.test(text)) return false;

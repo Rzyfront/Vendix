@@ -99,6 +99,7 @@ interface TableLayout {
   table_key: string;
   locator: string;
   sheet_name?: string;
+  title?: string;
   columns: NormalizedColumn[];
   header_source: NormalizedTable['header_source'];
   sample: NormalizedRow[];
@@ -367,6 +368,7 @@ export class ImportTableAnalysisService {
           table_key: table.table_key.replace(/\./g, '-'),
           locator: table.locator,
           ...(isWorkbook(source, part.locator) ? { sheet_name: sheetNameOf(part.locator) } : {}),
+          ...(table.title ? { title: table.title } : {}),
           columns: table.columns,
           header_source: table.header_source,
           sample: part.hidden && table.header_source !== 'positional' ? [] : entry.sample,
@@ -548,6 +550,7 @@ export class ImportTableAnalysisService {
       row_ledger: t.row_ledger,
       ...(t.set_aside ? { set_aside: t.set_aside } : {}),
       ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
+      ...(t.title ? { title: t.title } : {}),
       ...(heads.has(t.source.row.id) ? { head_text: heads.get(t.source.row.id) } : {}),
       ...correctsOf(t, replaced.twins.get(refOf(t))),
     }));

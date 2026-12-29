@@ -435,7 +435,7 @@ export class ImportCascadeService {
   /**
    * `is_payroll`, for the permission of the download, when nothing else kept
    * of the table says it: one of no module keeps no columns, and an advance to
-   * employees may only be in the name of its sheet.
+   * employees may only be in the name of its sheet or in its title.
    */
   private withPayrollMark(result: CascadeTableResult, input: CascadeRunInput): CascadeTableResult {
     const kind = result.unsupported_kind ?? result.deferred_kind;
@@ -443,7 +443,7 @@ export class ImportCascadeService {
     const table = input.tables.find((t) => t.table_id === result.table_id);
     if (!table?.table) return result;
     const headers = table.table.columns.map((c) => c.header);
-    const advances = mayHoldStaffAdvances([table.sheet_name ?? tableNameOf(table.locator), ...headers]);
+    const advances = mayHoldStaffAdvances([table.sheet_name ?? tableNameOf(table.locator), ...(table.title ? [table.title] : []), ...headers]);
     // The kind already says a list of employees; what they owe, only its columns.
     const marked = kind ? advances || (kind !== 'employees' && hasPayrollHeaders(headers)) : advances && !mayHoldStaffAdvances(headers);
     return marked ? { ...result, is_payroll: true } : result;

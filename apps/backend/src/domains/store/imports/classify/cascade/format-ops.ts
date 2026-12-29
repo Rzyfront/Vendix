@@ -5,6 +5,7 @@
  * Columnas panel into the same op (D20: without AI the partition is done by
  * hand and gives the same result). Pure.
  */
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { CascadeFormatOp } from './cascade.types';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
 import { unitOf } from '../../normalize/value-parsers';
@@ -32,6 +33,19 @@ export const FORMAT_CHOICES: Readonly<Record<FormatDoubtKind, readonly string[]>
 };
 
 const TRAILING_UNIT = /\s(\d+(?:[.,]\d+)?)\s?([a-zA-Z.]{1,12})$/;
+
+const NAMES_PRODUCT = /\b(nombres?|productos?|articulos?|descripcion|detalle|items?|servicios?|platos?|insumos?|name|product|description)\b/;
+const NAMES_AMOUNT = /\b(cantidad(es)?|cant|contenido|peso|gramaje|volumen|presentacion|medida|tamano|unidad(es)?|empaque|porcion|rendimiento)\b/;
+
+/**
+ * The column names the product, so its unit is the presentation («Café molido
+ * 500 g»): it stays as it comes and nothing is asked (u5-54). A column of how
+ * much there is («Contenido», «Peso del producto») is still asked.
+ */
+function isProductName(column: NormalizedColumn): boolean {
+  const key = headerKey(column.header);
+  return (column.semantic === 'product_name' || NAMES_PRODUCT.test(key)) && !NAMES_AMOUNT.test(key);
+}
 
 /** Unit most cells of the column end with («500 g» → `g`). */
 function dominantUnit(index: number, rows: readonly NormalizedRow[]): string | null {
@@ -61,7 +75,7 @@ export function formatDoubts(
     const base = { index: column.index, header: column.header };
     if (column.compound_separator) {
       doubts.push({ ...base, kind: 'split', separator: column.compound_separator });
-    } else if (column.embedded_unit) {
+    } else if (column.embedded_unit && !isProductName(column)) {
       const unit = dominantUnit(column.index, rows);
       if (unit) doubts.push({ ...base, kind: 'unit', unit });
     } else if (column.date_ambiguous) {

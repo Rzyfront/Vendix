@@ -1517,6 +1517,58 @@ const STAFF_SHEET = [
 /** «CC», «C.C.» and «Doc.» too. Only read in hidden sheets: a visible list of customers has them as well. */
 const PERSON_DOCUMENT = ['cedula', 'cc', 'c c', 'documento', 'doc', 'identificacion', 'document number', 'id number'];
 
+/** How a person is named in a list. */
+const PERSON_NAME = ['nombre', 'apellido'];
+/** What a supplier has and a customer does not. */
+const SUPPLIER_DATA = [
+  ...['razon social', 'empresa', 'compania', 'nit', 'rut', 'codigo', 'cod', 'condicion de pago', 'plazo', 'dia de entrega', 'tiempo de entrega'],
+  ...['banco', 'cuenta', 'moneda', 'web', 'representante', 'asesor'],
+];
+/** What a list of the people who work in the store has, besides {@link STAFF_DATA}. */
+const WORK_DATA = ['contrato', 'contratacion', 'ingreso', 'vinculacion', 'turno', 'jornada', 'area', 'dependencia', 'pension', 'cesantia', 'afp'];
+/** People who are not the customers of the store, or nobody knows whether they are. */
+const OTHER_PEOPLE = [
+  ...['tercero', 'socio', 'miembro', 'afiliado', 'membresia', 'suscriptor', 'suscripcion', 'plan', 'contratista', 'acreedor', 'candidato', 'aspirante'],
+  ...['estudiante', 'alumno', 'acudiente', 'curso', 'grado', 'docente', 'profesor', 'asistente', 'asistencia', 'invitado', 'voluntario', 'usuario'],
+  ...['paciente', 'residente', 'propietario', 'huesped', 'beneficiario', 'codeudor', 'fiador', 'referido', 'prospecto', 'lead', 'donante', 'votante'],
+];
+/** «Granos Andinos S.A.S.», «Lácteos LTDA». */
+const COMPANY_NAME = /\b(s\.?\s?a\.?\s?s|s\.?\s?a|ltda|limitada|e\.?\s?u|e\.?\s?s\.?\s?p|y c[ií]a|inc|llc|corp)\.?$/i;
+/** A NIT of a company: nine digits that start with 8 or 9, with or without its check digit. */
+const COMPANY_NIT = /^[89]\d{8}\d?$/;
+
+/**
+ * A table called «Empleados», «Socios» or «Contactos»: whoever is in it, its
+ * name does not say they are customers, also when nothing else explains it
+ * (a list without documents, that suppliers cannot take).
+ */
+export function isListOfOthers(name: string): boolean {
+  return new HeaderSet([name], stemsOf).has(...STAFF, ...STAFF_JOBS, 'socio', 'miembro', 'afiliado', 'contacto');
+}
+
+/**
+ * A list of persons with their document and how to reach them («Nombre,
+ * Cédula, Celular»): customers, when nothing in it says they are suppliers,
+ * employees or somebody else (u5-54). `names`: what the table is called. One
+ * company among them is already a doubt, and in doubt the person is asked.
+ */
+export function isCustomerList(headers: readonly string[], names: readonly string[], rows: readonly (readonly string[])[]): boolean {
+  const h = new HeaderSet(headers, stemsOf);
+  const called = new HeaderSet(names, stemsOf);
+  const document = (set: HeaderSet) => set.only(PERSON_DOCUMENT, ['tipo', 'type', 'nit', ...SUPPLIER]);
+  if (!h.has(...PERSON_NAME) || !document(h) || !h.has(...LIST_CONTACT, 'direccion', 'domicilio')) return false;
+  if (h.has(...SUPPLIER, ...SUPPLIER_DATA) || h.only(['contacto'], LIST_CONTACT)) return false;
+  if (h.has(...STAFF, ...STAFF_DATA, ...WORK_DATA) || h.is(...STAFF_JOBS) || headers.some(isEmployeeHeader)) return false;
+  if (h.has(...OTHER_PEOPLE)) return false;
+  if (called.has(...STAFF, ...STAFF_JOBS, ...STAFF_DATA, ...OTHER_PEOPLE, ...SUPPLIER, 'contacto')) return false;
+  return !headers.some((header, i) => {
+    const column = new HeaderSet([header], stemsOf);
+    const cells = rows.map((row) => (row[i] ?? '').trim());
+    if (document(column)) return cells.some((cell) => /nit/i.test(cell) || COMPANY_NIT.test(cell.replace(/[\s.-]/g, '')));
+    return column.has(...PERSON_NAME) && cells.some((cell) => COMPANY_NAME.test(cell));
+  });
+}
+
 /**
  * {@link hasPayrollHeaders} for a hidden sheet, which nobody sees: its name
  * counts too, and one sign is enough next to a person's document («Nombre |

@@ -28,6 +28,8 @@ import {
   invoiceColumn,
   isHistoryRecord,
   isInvoiceList,
+  isCustomerList,
+  isListOfOthers,
   isListSheet,
   isPastStock,
   isSupplierDataHeader,
@@ -362,10 +364,12 @@ const PARTY_OWN_FIELDS: Partial<Record<ImportTargetKey, string>> = { suppliers: 
  * the sheet or a header that names one («Nombre cliente») does; without them,
  * a field only one of the two has. `undefined`: it is not that doubt, the
  * score decides. `null`: nothing tells them apart, or the name says one and
- * the columns are not of it: the person is asked.
+ * the columns are not of it: the person is asked. `names[0]` is the one of the
+ * table; the rest, its headers.
  */
 function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: readonly string[]): RuleCandidate | null | undefined {
   if (!PARTY_SHEET_NAMES[best.key]) return undefined;
+  if (best.key === 'customers' && isListOfOthers(names[0]) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
   const rival = live.find((c) => c.key !== best.key && PARTY_SHEET_NAMES[c.key]);
   if (!rival) return undefined;
   // Another module explains it as well: that tie is not about the party.
@@ -376,6 +380,24 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
   const own = PARTY_OWN_FIELDS[best.key]!;
   const identified = named.length === 0 && [...best.columns.values()].includes(own) && best.score - rival.score >= RULE_MIN_MARGIN;
   return identified ? best : null;
+}
+
+/**
+ * The customers of a table that only says it is of persons, with their
+ * document and how to reach them (u5-54). `null`: it is not that table, or
+ * something else speaks: a name that says one of the two parties, the screen
+ * it was opened from, or another module that explains a column customers do not.
+ */
+function listedCustomers(live: readonly RuleCandidate[], input: CascadeTableInput, options: RuleLevelOptions): RuleCandidate | null {
+  const customers = live.find((c) => c.key === 'customers');
+  if (!customers || !isStrongCandidate(customers)) return null;
+  const headers = input.table!.columns.map((c) => c.header);
+  const said = [tableName(input), ...headers].map(headerKey);
+  if (Object.values(PARTY_SHEET_NAMES).some((party) => said.some((name) => party!.test(name)))) return null;
+  const others = live.filter((c) => c !== customers && isStrongCandidate(c));
+  if (others.some((c) => c.key === options.contextHint)) return null;
+  if (others.some((c) => !PARTY_SHEET_NAMES[c.key] && [...c.columns.keys()].some((index) => !customers.columns.has(index)))) return null;
+  return isCustomerList(headers, [tableName(input)], cellsOf(input)) ? customers : null;
 }
 
 /** Fields that do not name a record. */
@@ -485,11 +507,36 @@ function ublSignature(input: CascadeTableInput): SignatureKind | null {
   return isUbl ? { outcome: 'deferrable', kind: UBL_DERIVED_TARGET, via: 'format' } : null;
 }
 
+const verdictOf = (rule: RuleOutcome): string =>
+  rule.kind === 'target' ? `target:${rule.target ?? ''}` : rule.kind === 'deferred' ? `deferred:${rule.deferred_kind}` : `unsupported:${rule.unsupported_kind}`;
+
 /**
  * Level R for one table. Never throws; an empty catalog simply leaves the
  * table for C / K / U.
+ *
+ * The title written above it is a hint like the name of its sheet (u5-54). It
+ * speaks when it changes what the columns alone say; if the name of the sheet
+ * speaks too and says something else, the person is asked. It never touches
+ * what is already settled (the export of another system, a template, a module
+ * that is off, the archive), and it never makes a table history by itself:
+ * Revisar does not see the title, and the lock of a history is read again there.
  */
 export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
+  const named = ruleByName(input, options);
+  if (!input.title || !input.table || named.kind !== 'target' || named.source_system) return named;
+  const readAs = (sheet_name: string) => ruleByName({ ...input, sheet_name }, { ...options, profiles: null });
+  const titled = readAs(input.title);
+  if (verdictOf(titled) === verdictOf(named)) return named;
+  const plain = verdictOf(readAs(''));
+  if (verdictOf(titled) === plain) return named;
+  const sheetSpeaks = verdictOf(named) !== plain || isListSheet(tableName(input));
+  const archives = titled.kind === 'unsupported' && (!!named.target || !!titled.locked || isPastStock(titled.unsupported_kind));
+  if (!sheetSpeaks && !archives) return titled;
+  return { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates: named.candidates, undecided: true };
+}
+
+/** {@link ruleLevel} by the columns and the name of the sheet. */
+function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
   const formatSig = formatSignature(input.format, input.head_text) ?? ublSignature(input);
   if (formatSig) {
     if (formatSig.outcome === 'unsupported')
@@ -699,7 +746,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   const [best, second] = live;
   if (!best) return { ...empty, candidates, ...unknown } as RuleOutcome;
   const tied = candidates.filter((c) => isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
-  const party = partyOf(best, live, [tableName(input), ...headers]);
+  const party = listedCustomers(live, input, options) ?? partyOf(best, live, [tableName(input), ...headers]);
   const strong = isStrongCandidate;
   let winner: RuleCandidate | null = null;
   let decidedBy: 'rule' | 'context' | null = null;
