@@ -1030,28 +1030,45 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
       });
     });
 
-    it('50.000 filas cargadas después de las últimas estadísticas: cada tramo escribe sus estados en menos de 15 segundos (u6-37)', async () => {
+    // Each one leaves its own tables as they are: what an earlier test left does not count.
+    it.each<[string, (load: (rows: number) => Promise<unknown>, tx: any) => Promise<unknown>]>([
+      ['nada', async () => undefined],
+      // The pages of the load stay, with rows nobody sees: the statistics say 0 of a table that is not empty.
+      ['los restos de una carga que se deshizo', async (load, tx) => {
+        await tx.$executeRawUnsafe('SAVEPOINT leftovers');
+        await load(50_000);
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT leftovers');
+      }],
+      ['otras 20 importaciones', async (load) => {
+        for (let i = 0; i < 20; i++) await load(5_000);
+      }],
+    ])('50.000 filas cargadas después de las últimas estadísticas, que solo conocen %s: cada tramo escribe sus estados en menos de 15 segundos (u6-37)', async (before, prepare) => {
       await withTwoStores(async (h) => {
         const ROWS = 50_000;
         const w = await world(h);
+        const load = async (rows: number) => {
+          const { run, source } = await w.loaded(
+            h.a, 'productos.csv', Buffer.from(`sku\n${Array.from({ length: rows }, (_, i) => `A-${i}`).join('\n')}\n`),
+            (_k, n) => (n % 10 === 0 ? { outcome: 'error', failure_code: 'price_invalid' } : { outcome: 'created', entity: 'products', entity_id: n }), 'text/csv',
+          );
+          const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+          await h.tx.$executeRawUnsafe(
+            `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, updated_at)
+             SELECT run_id, store_id, organization_id, $2::bigint, $3::int || ':s1:' || row_number, row_number, 'create', 'valid', now() FROM import_row_outcomes WHERE run_id = $1`,
+            run.id, table_id, source,
+          );
+          await h.tx.$executeRawUnsafe(
+            `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, revert_status)
+             SELECT run_id, store_id, organization_id, $2::bigint, $3::int || ':s1:' || row_number, entity, entity_id, 'created', CASE WHEN row_number % 7 = 0 THEN 'reverted' ELSE 'pending' END
+             FROM import_row_outcomes WHERE run_id = $1 AND outcome = 'created'`,
+            run.id, table_id, source,
+          );
+          return run;
+        };
+        await prepare(load, h.tx);
         // The statistics know nothing of what is loaded next; in this transaction no autovacuum brings them up to date.
         for (const table of ['import_archives', 'import_archive_entries', 'import_row_outcomes', 'import_staging_rows', 'import_run_items']) await h.tx.$executeRawUnsafe(`ANALYZE ${table}`);
-        const { run, source } = await w.loaded(
-          h.a, 'productos.csv', Buffer.from(`sku\n${Array.from({ length: ROWS }, (_, i) => `A-${i}`).join('\n')}\n`),
-          (_k, n) => (n % 10 === 0 ? { outcome: 'error', failure_code: 'price_invalid' } : { outcome: 'created', entity: 'products', entity_id: n }), 'text/csv',
-        );
-        const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
-        await h.tx.$executeRawUnsafe(
-          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, updated_at)
-           SELECT run_id, store_id, organization_id, $2::bigint, $3::int || ':s1:' || row_number, row_number, 'create', 'valid', now() FROM import_row_outcomes WHERE run_id = $1`,
-          run.id, table_id, source,
-        );
-        await h.tx.$executeRawUnsafe(
-          `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, revert_status)
-           SELECT run_id, store_id, organization_id, $2::bigint, $3::int || ':s1:' || row_number, entity, entity_id, 'created', CASE WHEN row_number % 7 = 0 THEN 'reverted' ELSE 'pending' END
-           FROM import_row_outcomes WHERE run_id = $1 AND outcome = 'created'`,
-          run.id, table_id, source,
-        );
+        const run = await load(ROWS);
         const took: number[] = [];
         const stretch = (w.repo as any).syncStretch.bind(w.repo);
         jest.spyOn(w.repo as any, 'syncStretch').mockImplementation(async (...args: unknown[]) => {
@@ -1062,7 +1079,7 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
         // A plan that compares every row with every row is cut, not waited for.
         await h.tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '15s'`);
         expect(await w.write(run)).toBe('complete');
-        process.stdout.write(`[u6-37] 50.000 filas sin estadísticas, ms por tramo: ${JSON.stringify(took)}\n`);
+        process.stdout.write(`[u6-37] 50.000 filas sin estadísticas (${before}), ms por tramo: ${JSON.stringify(took)}\n`);
         expect(took).toHaveLength(10);
         expect(Math.max(...took)).toBeLessThan(15_000);
 

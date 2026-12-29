@@ -434,13 +434,15 @@ export class ImportArchiveRepository {
    *
    * After a big load the statistics of Postgres still say there is nothing in
    * those tables, and it would compare every row with every row until the
-   * transaction is cut: here, and only here, it is told not to.
+   * transaction is cut: here, and only here, it is told not to. Without the
+   * merge too, that joined a stretch with the whole load by its import alone:
+   * what is left joins by every key at once.
    */
   private syncStretch(storeId: number, archiveId: number, from: number, to: number): Promise<void> {
     return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
       await importScopedQueryRaw(
         tx,
-        importScopedSql`SELECT a."id", set_config('enable_nestloop', 'off', true) AS planned
+        importScopedSql`SELECT a."id", set_config('enable_nestloop', 'off', true) AS no_loops, set_config('enable_mergejoin', 'off', true) AS no_merges
           FROM "import_archives" a WHERE a."id" = ${archiveId} AND ${tenantSql({ store_id: storeId }, 'a')} FOR UPDATE`,
       );
       await this.writeStates(tx, storeId, archiveId, from, to);

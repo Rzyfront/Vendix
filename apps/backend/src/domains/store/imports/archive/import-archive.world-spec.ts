@@ -33,7 +33,7 @@ export const uuid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, 
 /** The `$transaction` of a service inside the one of the harness: what it sets for itself ends with it. */
 export async function ownTransaction<T>(tx: any, fn: (tx: any) => Promise<T>): Promise<T> {
   const done = await fn(tx);
-  await tx.$executeRawUnsafe('SET LOCAL enable_nestloop = on');
+  for (const plan of ['enable_nestloop', 'enable_mergejoin']) await tx.$executeRawUnsafe(`SET LOCAL ${plan} = on`);
   return done;
 }
 
