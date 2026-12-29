@@ -123,6 +123,8 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
 
       expect(root().querySelectorAll('.nonprintable').length).toBe(sample.band ? 2 : 0);
       if (sample.band) {
+        // QUI-1508: el papel deja 1,5 mm entre el borde imprimible y el texto.
+        expect(parseFloat(margins.style.right)).toBe(sample.band + 1.5);
         expect(root().textContent).toContain(`No imprimible (${sample.band} mm por lado)`);
       }
     });

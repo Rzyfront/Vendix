@@ -124,6 +124,8 @@ export interface PrintOverrides {
   marginMm?: number;
   /** Printable width of a roll in millimetres; clamped by the geometry kernel. */
   printableWidthMm?: number;
+  /** Calibration ruler only: uses the whole printable width of the roll. */
+  edgeToEdge?: boolean;
 }
 
 /**
@@ -463,6 +465,7 @@ export class DocumentPrintService {
           : null,
       printable_width_mm:
         overrides?.printableWidthMm ?? configured?.printable_width_mm ?? null,
+      edge_to_edge: overrides?.edgeToEdge,
     });
     const { margins } = geometry;
 

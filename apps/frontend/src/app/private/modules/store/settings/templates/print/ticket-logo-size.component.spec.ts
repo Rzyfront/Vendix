@@ -71,7 +71,7 @@ describe('TicketLogoSizeComponent (QUI-1442)', () => {
   it('a la medida: no pasa del ancho que imprime el papel y un campo vacío no cambia nada', () => {
     setup(ticket(undefined, 'thermal_58'));
     measure('70');
-    expect(changes.at(-1)!.logo!.size_mm).toBe(48);
+    expect(changes.at(-1)!.logo!.size_mm).toBe(45);
     const field = measure('');
     expect(changes.length).toBe(1);
     expect(field.value).toBe('20');

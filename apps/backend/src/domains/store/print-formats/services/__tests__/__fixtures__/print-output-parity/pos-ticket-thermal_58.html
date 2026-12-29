@@ -6,7 +6,7 @@
   <style>
     @page {
       size: 58mm auto;
-      margin: 1.5mm 5mm 1.5mm 5mm;
+      margin: 1.5mm 6.5mm 1.5mm 6.5mm;
     }
     @media print {
       body { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: #fff !important; }
@@ -29,8 +29,8 @@
       line-height: 1.35;
     }
     .print-container {
-      width: 48mm;
-      max-width: 48mm;
+      width: 45mm;
+      max-width: 45mm;
       box-sizing: border-box;
       margin: 0 auto;
       padding: 0;
@@ -349,9 +349,9 @@
     .section-cash-session-report .csr-h1 { font-size: 11pt; font-weight: bold; text-align: center; letter-spacing: 1px; margin: 0 0 2px; }
     .section-cash-session-report .csr-meta { font-size: 7.5pt; text-align: center; margin: 2px 0; }
     .section-cash-session-report .csr-title { font-size: 8pt; font-weight: bold; text-transform: uppercase; margin: 8px 0 2px; padding-top: 4px; border-top: 1px dashed #000; }
-    .section-cash-session-report table.csr-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
+    .section-cash-session-report table.csr-table { width: 100%; table-layout: auto; border-collapse: collapse; margin: 0; }
     .section-cash-session-report table.csr-table td { padding: 1px 0; vertical-align: top; overflow-wrap: anywhere; border: 0; }
-    .section-cash-session-report td.csr-amt { width: 40%; text-align: right; white-space: nowrap; overflow: hidden; padding-left: 6px; }
+    .section-cash-session-report td.csr-amt { width: 40%; text-align: right; white-space: nowrap; padding-left: 6px; }
     .section-cash-session-report .csr-sub td.csr-label { padding-left: 8px; }
     .section-cash-session-report .csr-strong td { font-weight: bold; }
     .section-cash-session-report .csr-empty { font-size: 7.5pt; overflow-wrap: anywhere; }
@@ -496,7 +496,7 @@
       <div class="print-section section-items" data-section-id="sec_items">
         <table class="print-table">
           <thead>
-            <tr><th data-column-id="col_desc" data-element-id="col_col_desc" style="width: 45.49%; text-align: left; cursor: pointer;">Descripción</th><th data-column-id="col_qty" data-element-id="col_col_qty" style="width: 19.51%; text-align: center; cursor: pointer;">Cant.</th><th data-column-id="col_tot" data-element-id="col_col_tot" style="width: 35%; text-align: right; cursor: pointer;">Total</th></tr>
+            <tr><th data-column-id="col_desc" data-element-id="col_col_desc" style="width: 44.19%; text-align: left; cursor: pointer;">Descripción</th><th data-column-id="col_qty" data-element-id="col_col_qty" style="width: 20.81%; text-align: center; cursor: pointer;">Cant.</th><th data-column-id="col_tot" data-element-id="col_col_tot" style="width: 35%; text-align: right; cursor: pointer;">Total</th></tr>
           </thead>
           <tbody>
             <tr><td data-column-id="col_desc" data-element-id="col_col_desc" style="text-align: left;">Camiseta básica<br><small class="item-sub item-variants">Talla M · Azul</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-booking">15/12/2026 10:00 · Ana López</small><br><small class="item-note">Nota: Sin cebolla</small><br><small class="item-sub item-tax">IVA: 19%</small></td><td data-column-id="col_qty" data-element-id="col_col_qty" style="text-align: center;">2</td><td data-column-id="col_tot" data-element-id="col_col_tot" style="text-align: right;">$80.000</td></tr><tr><td data-column-id="col_desc" data-element-id="col_col_desc" style="text-align: left;">Camiseta básica<br><small class="item-sub item-variants">Talla M · Azul</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-booking">15/12/2026 10:00 · Ana López</small><br><small class="item-note">Nota: Sin cebolla</small><br><small class="item-sub item-tax">IVA: 19%</small></td><td data-column-id="col_qty" data-element-id="col_col_qty" style="text-align: center;">2</td><td data-column-id="col_tot" data-element-id="col_col_tot" style="text-align: right;">$80.000</td></tr>
@@ -559,7 +559,7 @@
         <div class="section-label">REEMBOLSOS</div>
         <table class="print-table">
           <thead>
-            <tr><th style="text-align: left; width: 34.36%;">Producto</th><th style="text-align: center; width: 33.24%;">Cant. devuelta</th><th style="text-align: right; width: 32.4%;">Monto</th></tr>
+            <tr><th style="text-align: left; width: 36.65%;">Producto</th><th style="text-align: center; width: 34.67%;">Cant. devuelta</th><th style="text-align: right; width: 28.68%;">Monto</th></tr>
           </thead>
           <tbody><tr data-element-id="rf_line_undefined" data-section-id="sec_refunds" data-token="custom_variables.refunds.lines">
           <td>Camiseta básica</td>
@@ -612,7 +612,7 @@
         <div><small class="item-sub" data-element-id="cr_pay_0" data-section-id="sec_credit" data-token="custom_variables.credit.payments">08/12/2026 · Efectivo (inicial): $30.000</small></div><div><small class="item-sub" data-element-id="cr_pay_1" data-section-id="sec_credit" data-token="custom_variables.credit.payments">08/12/2026 · Efectivo (inicial): $30.000</small></div>
         <table class="print-table">
           <thead>
-            <tr><th style="text-align: left; width: 34.36%;">Cuota pendiente</th><th style="text-align: center; width: 34.08%;">Vence</th><th style="text-align: right; width: 31.56%;">Saldo</th></tr>
+            <tr><th style="text-align: left; width: 36.65%;">Cuota pendiente</th><th style="text-align: center; width: 36.35%;">Vence</th><th style="text-align: right; width: 27%;">Saldo</th></tr>
           </thead>
           <tbody><tr data-element-id="cr_inst_2" data-section-id="sec_credit" data-token="custom_variables.credit.pending_installments">
           <td>Cuota 2</td>

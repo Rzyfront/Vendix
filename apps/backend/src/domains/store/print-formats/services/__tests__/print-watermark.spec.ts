@@ -138,7 +138,7 @@ describe('QUI-1200 P6 · contramarca (compositor)', () => {
     expect(html).toContain('.vx-watermark-layer { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }');
     expect(html).toContain('.vx-watermark-layer .vx-watermark { filter: grayscale(1); }');
     expect(html).not.toContain('position: fixed');
-    const width = paper === 'thermal_58' ? 48 : 72;
+    const width = paper === 'thermal_58' ? 45 : 69;
     expect(layer(html)).toContain(`width: ${Math.min(70, width)}mm;`);
   });
 
