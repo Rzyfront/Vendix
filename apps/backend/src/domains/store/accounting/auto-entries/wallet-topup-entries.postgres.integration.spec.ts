@@ -182,7 +182,7 @@ describeDestructiveE2E('Cada recarga de saldo a favor deja su asiento (QUI-1499)
     );
     // Antes de la corrección: tres recargas y un solo asiento, con el número de la billetera.
     const balances = new WalletBalanceService(prisma);
-    const before = [];
+    const before: Array<{ id: number }> = [];
     for (const [amount, method] of [[50_000, 'cash'], [30_000, 'bank_transfer'], [20_000, 'cash']] as const) {
       const { transaction } = await t.as(() =>
         balances.credit(wallet_id, amount, { reference_type: 'topup', description: `Top-up via ${method}` }),
