@@ -4923,7 +4923,7 @@ describe('OrdersService', () => {
       const saved = { promotion_id: 7, promotions: { code: 'MARTES10', is_auto_apply: false } };
       let contextSpy: jest.SpyInstance;
       /** Guarda con ese código y devuelve lo que quedó escrito en la orden. */
-      const save = async (code: { coupon_code?: string | null }) => {
+      const save = async (code: { coupon_code?: string | null }, items = fullDto.items, fixed?: number) => {
         setupContext();
         contextSpy = spyContext();
         arrangeEditableDraft();
@@ -4943,13 +4943,13 @@ describe('OrdersService', () => {
         }));
         // Motor: el 10 % de $119 solo si la promoción sigue pedida.
         mockPromotionEngine.quoteDiscounts.mockImplementation((async (input: any) => {
-          const amount = input.manual_promotion_ids.includes(7) ? 11.9 : 0;
+          const amount = fixed ?? (input.manual_promotion_ids.includes(7) ? 11.9 : 0);
           return {
             total_discount: amount, applied_promotions: [], items: [],
             order_promotions_snapshot: amount ? [{ promotion_id: 7, discount_amount: amount }] : [],
           };
         }) as any);
-        await service.updateOrderFromEditor(500, { ...fullDto, ...code });
+        await service.updateOrderFromEditor(500, { ...fullDto, ...code, items });
         return written;
       };
       afterEach(() => {
@@ -4980,6 +4980,21 @@ describe('OrdersService', () => {
         const written = await save({ coupon_code: 'DIEZ' });
         expect((mockCouponsService.validate.mock.calls.at(-1) as any)[0].cart_subtotal).toBe(119);
         expect(written).toMatchObject({ discount_amount: 10, grand_total: 117.1, coupon_id: 9, coupon_code: 'DIEZ' });
+      });
+
+      it('QUI-1492: un cupón que va a su producto no baja lo demás y recibe la promoción de la línea', async () => {
+        const bag = { product_name: 'Bolsa', quantity: 1, unit_price: 50, final_unit_price: 50, total_price: 50, tax_amount_item: 0, tax_rate: 0 };
+        mockCouponsService.validate.mockImplementationOnce((async (dto: any) => {
+          const left = dto.items[0].line_total - dto.items[0].promotion_discount;
+          return { valid: true, coupon_id: 9, code: 'PREMIO', discount_amount: left, discount_by_line: [left] };
+        }) as any);
+        // Promoción de $16,90 de toda la orden: $11,90 del producto y $5 de la bolsa.
+        const written = await save({ coupon_code: 'PREMIO' }, [bag, fullDto.items[0]], 16.9);
+        expect((mockCouponsService.validate.mock.calls.at(-1) as any)[0].items).toEqual([
+          expect.objectContaining({ product_id: 1, line_total: 119, promotion_discount: 11.9 }),
+        ]);
+        // La bolsa queda en $45 y el producto en $0; más $10 de envío.
+        expect(written).toMatchObject({ discount_amount: 105, tax_amount: 0, grand_total: 55 });
       });
 
       it('si quien guarda no menciona el código (app móvil), la orden lo conserva', async () => {
