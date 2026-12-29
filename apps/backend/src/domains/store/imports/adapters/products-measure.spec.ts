@@ -1,5 +1,5 @@
 import type { UomRef } from '@common/money-kernel/uom-conversion';
-import { asksMeasure, inexactCost, measureCard, measureRow, measuredData, readMeasureAnswer, withMeasure, withStatedUnits, type MeasureColumn } from './products-measure';
+import { asksMeasure, columnDecimal, doubtfulQuantity, inexactCost, measureCard, measureRow, measuredData, readMeasureAnswer, withMeasure, withStatedUnits, type ColumnDecimal, type MeasureColumn } from './products-measure';
 
 /** u5-55 · «12,375 kg» of the file → 12.375 g, $32.000 per kg and $21 per g, as the product editor saves it. */
 const CATALOG = new Map<string, UomRef>(
@@ -7,14 +7,14 @@ const CATALOG = new Map<string, UomRef>(
     ([code, dimension, factor_to_base], i) => [code, { id: i + 1, code, dimension, factor_to_base }],
   ),
 );
-const row = (text: string, value: string, unit = '', headers: Partial<Record<'quantity' | 'price' | 'cost', string>> = {}) => {
+const row = (text: string, value: string, unit = '', headers: Partial<Record<'quantity' | 'price' | 'cost', string>> = {}, use: ColumnDecimal = null, own: Partial<MeasureColumn> = {}) => {
   const columns: MeasureColumn[] = [
-    { field: 'stock_quantity', header: headers.quantity ?? 'Cantidad', text },
+    { field: 'stock_quantity', header: headers.quantity ?? 'Cantidad', text, ...own },
     { field: 'base_price', header: headers.price ?? 'Precio', text: '32000' },
     { field: 'cost_price', header: headers.cost ?? 'Costo', text: '21000' },
     { field: null, header: 'U.M.', text: unit },
   ];
-  return withStatedUnits({ name: 'Queso', stock_quantity: value, base_price: '32000', cost_price: '21000' }, columns);
+  return withStatedUnits({ name: 'Queso', stock_quantity: value, base_price: '32000', cost_price: '21000' }, columns, use);
 };
 const convert = (data: Record<string, unknown>, value: string, cost: number | null = 21_000) => {
   const result = measureRow(data, readMeasureAnswer(value), CATALOG, cost);
@@ -77,5 +77,66 @@ describe('products-measure (u5-55)', () => {
     const result = convert(data, 'measure:kg/') as { measure: Parameters<typeof withMeasure>[1] };
     expect(measuredData(withMeasure(data, result.measure))).toMatchObject({ stock_quantity: '12375', cost_price: '21', base_price: '32000' });
     expect(measuredData(data)).toBe(data);
+  });
+
+  describe('el separador se decide con toda la columna', () => {
+    const of = (...cells: (string | [string, string])[]) => columnDecimal(cells.map((c) => (typeof c === 'string' ? { text: c, value: c } : { text: c[0], value: c[1] })));
+
+    it.each([
+      ['«7,5»', of('7,5', '1.500'), ','],
+      ['«2.250,5 kg»', of('2.250,5 kg', '1.500 kg'), ','],
+      ['«1,234.5»', of('1,234.5', '1,500'), '.'],
+      ['miles repetidos', of('1.234.567', '12,375'), ','],
+      ['«0,125»', of('0,125', '1.500'), ','],
+      ['un número de Excel con tres decimales', of(['12.375', '12.3750'], '1,500'), '.'],
+      ['nada, con un solo separador', of('12,375', '1,500'), null],
+      ['nada, con los dos', of('12,375', '1.500'), 'mixed'],
+      ['cada una lo suyo', of('7,5', '7.5', '1.500'), 'both'],
+      ['nada: enteros y textos', of('12', 'N/A', 'aprox. 2,5'), null],
+    ])('%s', (_name, found, expected) => expect(found).toBe(expected));
+
+    it('con la coma probada «1.500» kg son mil quinientos, y «12,375» doce y algo, sin preguntarlo', () => {
+      const rice = row('1.500', '1500', 'kg', {}, ',');
+      const cheese = row('12,375', '12375', 'kg', {}, ',');
+      expect([asksMeasure(rice), asksMeasure(cheese)]).toEqual([false, true]);
+      expect(convert(rice, 'measure:kg/')).toMatchObject({ measure: { quantity: 1_500_000 } });
+      expect(convert(cheese, 'measure:kg/')).toMatchObject({ measure: { quantity: 12_375 } });
+      const card = measureCard([{ name: 'Queso', data: cheese, price: 1, cost: 1 }], null, CATALOG);
+      expect(card?.options.map((o) => o.value)).toEqual(['measure:kg/', 'unit']);
+      // También en lo que no se pesa: 12,375 cajas no son doce mil.
+      expect(row('12,375', '12375', 'caja', {}, ',').stock_quantity).toBe('12.3750');
+      expect(row('0,125', '125').stock_quantity).toBe('0.1250');
+    });
+
+    it('con los dos separadores y sin prueba, la tarjeta pregunta cuál es el de los decimales', () => {
+      const cheese = row('12,375', '12375', 'kg', {}, 'mixed');
+      const rice = row('1.500', '1500', 'kg', {}, 'mixed');
+      const plain = Array.from({ length: 4 }, (_, i) => ({ name: `P${i}`, data: row('2.5000', '2.5000', 'kg'), price: 1, cost: 1 }));
+      const card = measureCard([...plain, { name: 'Queso', data: cheese, price: 1, cost: 1 }, { name: 'Arroz', data: rice, price: 1, cost: 1 }], null, CATALOG);
+      expect(card?.options.map((o) => [o.value, o.label, o.description])).toEqual([
+        ['measure:kg//comma', 'Sí, por peso, y la coma separa los decimales', 'Queso: 12,375 kg entran como 12.375 g. Arroz: 1.500 kg entran como 1.500.000 g.'],
+        ['measure:kg//dot', 'Sí, por peso, y el punto separa los decimales', 'Queso: 12.375 kg entran como 12.375.000 g. Arroz: 1,5 kg entran como 1.500 g.'],
+        ['unit', expect.any(String), expect.any(String)],
+      ]);
+      // Primero lo que cambia con la respuesta.
+      expect(card?.details.examples.map((e) => [e.name, e.stock_quantity])).toEqual([['Queso', 12_375], ['Arroz', 1_500_000], ['P0', 2_500]]);
+    });
+
+    it('si la columna se contradice no se pregunta ni se adivina', () => {
+      const data = row('1.500', '1500', 'kg', {}, 'both');
+      expect(asksMeasure(data)).toBe(false);
+      expect(doubtfulQuantity(data)).toEqual({ decimal: 1.5, thousands: 1_500, contradicted: true });
+    });
+
+    it('manda la respuesta de formato de la persona, también en la celda que ella escribe', () => {
+      expect(doubtfulQuantity(row('1500', '1500', 'kg', {}, 'both', { decimal: ',' }))).toBeNull();
+      expect(row('12,375', '12375', 'kg', {}, 'both', { decimal: ',', typed: true }).stock_quantity).toBe('12.3750');
+      expect(row('1.500', '1500', 'kg', {}, null, { decimal: ',', typed: true }).stock_quantity).toBe('1500');
+    });
+  });
+
+  it('sin unidad en el archivo, la tarjeta dice que lo entero queda por unidad', () => {
+    const card = measureCard([{ name: 'Aceite', data: row('7.5', '7.5'), price: 1, cost: 1 }], null, CATALOG);
+    expect(card?.details.message).toContain('Las cantidades enteras que no dicen su unidad se cargan por unidad.');
   });
 });

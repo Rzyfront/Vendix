@@ -392,6 +392,20 @@ export class ImportStagingRepository {
     }));
   }
 
+  /** Different figures with a separator the file wrote in a cell of the rows of a table, and how each one was read. `without`: rows that are not data. */
+  async figuresOf(tenant: StagingTenant, runId: number, tableId: bigint, cell: number, without: string[]): Promise<{ text: string; value: string }[]> {
+    const value = Prisma.sql`raw->'cells'->>${cell}::int`;
+    const text = Prisma.sql`coalesce(raw->'file'->>${String(cell)}::text, ${value})`;
+    return importScopedQueryRaw<{ text: string; value: string }[]>(
+      this.client,
+      importScopedSql`
+      SELECT DISTINCT ${text} AS text, coalesce(${value}, '') AS value
+      FROM import_staging_rows
+      WHERE ${tenantSql(storeScope(tenant))} AND run_id = ${runId} AND table_id = ${tableId}
+        AND row_ref <> ALL(${without}::text[]) AND ${text} ~ '[.,]'`,
+    );
+  }
+
   /**
    * Rows of a table with one of `keys`, by key and in the order of the file,
    * without the ones of `without`. As two arrays: a table may repeat more keys

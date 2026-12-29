@@ -372,4 +372,173 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     );
     expect([saffron.status, codes(saffron)]).toEqual(['error', ['measure_not_exact']]);
   });
+
+  it('«12,375» por unidad queda con error: nunca doce mil unidades', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, '12,375', 'kg']], HEADERS);
+    await answer(a, p, 'unit');
+    const [row] = await rowsOf(a, p);
+    expect([row.status, row.issues.map((i) => i.message)]).toEqual([
+      'error',
+      ['La cantidad puede ser 12,375 o 12.375. Si se vende por unidad, escríbela entera, sin punto ni coma.'],
+    ]);
+  });
+
+  it.each(['und', 'caja', 'gal', 'oz'])('2,5 %s: no se pregunta por peso y la fila sigue en error', async (unit) => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Pintura', `P-${uid()}`, 90_000, 50_000, '2,5', unit]], HEADERS);
+    const [row] = await rowsOf(a, p);
+    expect([await cardOf(p), row.status, codes(row)]).toEqual([undefined, 'error', ['invalid_type']]);
+  });
+
+  it('kg y und con decimales: se pregunta por el kilo, y la caja sigue en error antes y después de responder', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, '7,5', 'kg'], ['Vaso', `V-${uid()}`, 900, 500, '2,5', 'und']], HEADERS);
+    const look = async () => (await rowsOf(a, p)).map((r) => [r.status, codes(r)]);
+    expect((await cardOf(p)).suggested.details.rows).toBe(1);
+    expect(await look()).toEqual([['warning', ['measure_pending']], ['error', ['invalid_type']]]);
+    await answer(a, p, (await cardOf(p)).options[0].value);
+    expect(await look()).toEqual([['warning', ['sold_by_measure']], ['error', ['invalid_type']]]);
+  });
+
+  it('«2.250,5» prueba la coma: «1.500» kg son mil quinientos kilos y no se pregunta el separador', async () => {
+    const a = await createStore('A');
+    const [rice, cheese, sugar] = [`R-${uid()}`, `Q-${uid()}`, `S-${uid()}`];
+    const p = await preview(a, 'products', PRODUCT, [['Arroz', rice, 4_000, 3_000, '1.500', 'kg'], ['Queso', cheese, 32_000, 21_000, '12,375', 'kg'], ['Azúcar', sugar, 4_000, 3_000, '2.250,5', 'kg']], HEADERS);
+    const card = await cardOf(p);
+    expect(card.options.map((o: any) => o.value)).toEqual(['measure:kg/', 'unit']);
+    await answer(a, p, card.options[0].value);
+    expect((await load(a, p)).counters).toMatchObject({ created: 3, errors: 0 });
+    expect([(await seen(a, rice)).stock, (await seen(a, cheese)).stock, (await seen(a, sugar)).stock]).toEqual([1_500_000, 12_375, 2_250_500]);
+  });
+
+  it('«12,375» y «1.500» sin prueba: la persona dice cuál separa los decimales', async () => {
+    const a = await createStore('A');
+    const [cheese, rice] = [`Q-${uid()}`, `R-${uid()}`];
+    const p = await preview(a, 'products', PRODUCT, [['Queso', cheese, 32_000, 21_000, '12,375', 'kg'], ['Arroz', rice, 4_000, 3_000, '1.500', 'kg']], HEADERS);
+    const card = await cardOf(p);
+    expect(card.options.map((o: any) => o.value)).toEqual(['measure:kg//comma', 'measure:kg//dot', 'unit']);
+    await answer(a, p, 'measure:kg//comma');
+    await load(a, p);
+    expect([(await seen(a, cheese)).stock, (await seen(a, rice)).stock]).toEqual([12_375, 1_500_000]);
+  });
+
+  it('«7,5» y «7.5» se contradicen: la de tres cifras queda en error hasta que la persona la corrija', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['A', `A-${uid()}`, 1, 1, '7,5', 'kg'], ['B', `B-${uid()}`, 1, 1, '7.5', 'kg'], ['Arroz', `R-${uid()}`, 4_000, 3_000, '1.500', 'kg']], HEADERS);
+    const rice = async () => (await rowsOf(a, p))[2];
+    expect([(await rice()).status, codes(await rice())]).toEqual(['error', ['quantity_unclear']]);
+    await answer(a, p, (await cardOf(p)).options[0].value);
+    expect(codes(await rice())).toEqual(['quantity_unclear']);
+    const fixed = await edit(a, p, 2, { stock_quantity: '1,5000' });
+    expect([fixed.status, fixed.issues.map((i) => i.message)]).toEqual(['warning', ['Se vende por kg: 1,5 kg entran como 1.500 g.']]);
+  });
+
+  describe('producto con variantes en otras filas', () => {
+    const FIELDS = ['name', 'sku', 'parent_sku', 'variant_size', 'base_price', 'cost_price', 'stock_quantity', '_unit'];
+    const TITLES = ['Producto', 'SKU', 'SKU padre', 'Talla', 'Precio', 'Costo', 'Cantidad', 'Unidad'];
+
+    it('el padre no se vende por peso: conserva su costo, y el asiento es el de sus variantes', async () => {
+      const a = await createStore('A');
+      const [cheese, ham] = [`Q-${uid()}`, `J-${uid()}`];
+      const p = await preview(a, 'products', FIELDS, [
+        ['Queso', cheese, '', '', 32_000, 21_000, '', 'kg'],
+        ['Queso bloque', `${cheese}-B`, cheese, 'Bloque', 30_000, '', 4, ''],
+        ['Jamón', ham, '', '', 40_000, 30_000, '12,375', 'kg'],
+      ], TITLES);
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      expect((await rowsOf(a, p)).map((r) => codes(r).includes('sold_by_measure'))).toEqual([false, false, true]);
+      expect((await load(a, p)).counters).toMatchObject({ errors: 0 });
+      expect(await seen(a, cheese)).toMatchObject({ pricing_type: 'unit', stock_unit: null, scale: 1, cost: 21_000 });
+      expect(await seen(a, ham)).toMatchObject({ pricing_type: 'weight', stock_unit: 'g', cost: 30, stock: 12_375 });
+      const totals = (await entriesOf(a, p, 2)).map((e: any) => Number(e.total_debit)).sort((x, y) => x - y);
+      expect(totals).toEqual([84_000, 371_250]);
+    });
+
+    it('un padre con «12,375 kg» no abre la tarjeta; sin su variante, sí', async () => {
+      const a = await createStore('A');
+      const cheese = `Q-${uid()}`;
+      const p = await preview(a, 'products', FIELDS, [['Queso', cheese, '', '', 32_000, 21_000, '12,375', 'kg'], ['Queso bloque', `${cheese}-B`, cheese, 'Bloque', 30_000, '', 4, '']], TITLES);
+      expect(await cardOf(p)).toBeUndefined();
+      await edit(a, p, 1, { parent_sku: '', variant_size: '' });
+      expect((await cardOf(p))?.suggested.details.rows).toBe(1);
+      expect(codes((await rowsOf(a, p))[0])).toContain('measure_pending');
+      await edit(a, p, 1, { parent_sku: cheese, variant_size: 'Bloque' });
+      expect(await cardOf(p)).toBeUndefined();
+    });
+  });
+
+  it('un servicio con «2,5» no carga: queda en error', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', [...PRODUCT, 'product_type'], [['Corte', `C-${uid()}`, 9_000, 0, '2,5', 'kg', 'servicio']], [...HEADERS, 'Tipo']);
+    expect([await cardOf(p), (await rowsOf(a, p))[0].status]).toEqual([undefined, 'error']);
+  });
+
+  /** Cargué por peso, me equivoqué, deshice y vuelvo a subir la lista. */
+  describe('volver a cargar después de deshacer', () => {
+    const again = async (a: SpecStore, sku: string, movement: 'create' | 'upsert', cells: Cells) => {
+      const [p] = await previewSheets(a, 'products', [{ fields: PRODUCT, headers: HEADERS, rows: [['Queso', sku, ...cells]] }], movement);
+      if (movement === 'create') {
+        // Está archivado: la persona elige «Actualizar».
+        const { revision } = await runOf(p);
+        await inStore(a, () => staging.setExistingChoices(p.run.public_id, p.table_id, { revision, choice: 'update' }));
+      }
+      return p;
+    };
+    const byWeight = async (a: SpecStore, sku: string) => {
+      const p = await preview(a, 'products', PRODUCT, [['Queso', sku, 32_000, 21_000, '12,375', 'kg']], HEADERS);
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      await load(a, p);
+      await entriesOf(a, p, 1);
+      expect(await undo(a, p)).toBe('reverted');
+      return seen(a, sku);
+    };
+
+    it.each(['create', 'upsert'] as const)('por peso → deshacer → por unidad (%s): 12 unidades son 12, y deshacer otra vez devuelve lo que tenía', async (movement) => {
+      const a = await createStore('A');
+      const sku = `Q-${uid()}`;
+      const archived = await byWeight(a, sku);
+      const p = await again(a, sku, movement, [32_000, 21_000, 12, 'und']);
+      expect((await load(a, p)).counters).toMatchObject({ errors: 0 });
+      expect(await seen(a, sku)).toEqual({
+        pricing_type: 'unit', stock_unit: null, purchase_unit: null, factor: null, scale: 1, sale_units: [],
+        price: 32_000, cost: 21_000, track: true, total: 12, stock: 12, value: 252_000,
+      });
+      expect((await entriesOf(a, p, 1)).map((e: any) => Number(e.total_debit))).toEqual([252_000]);
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await seen(a, sku)).toEqual(archived);
+    });
+
+    it.each(['create', 'upsert'] as const)('por peso → deshacer → por peso (%s): queda igual que a mano', async (movement) => {
+      const a = await createStore('A');
+      const [sku, hand] = [`Q-${uid()}`, `M-${uid()}`];
+      await byWeight(a, sku);
+      const p = await again(a, sku, movement, [32_000, 21_000, '12,375', 'kg']);
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      expect((await load(a, p)).counters).toMatchObject({ errors: 0 });
+      await byHand(a, hand);
+      expect(await seen(a, sku)).toEqual(await seen(a, hand));
+      expect((await entriesOf(a, p, 1)).map((e: any) => Number(e.total_debit))).toEqual([259_875]);
+    });
+
+    it('sin cantidad, el costo por gramo de la primera carga no queda como el de una unidad', async () => {
+      const a = await createStore('A');
+      const sku = `Q-${uid()}`;
+      await byWeight(a, sku);
+      await load(a, await again(a, sku, 'upsert', [32_000, 21_000, '', '']));
+      expect(await seen(a, sku)).toMatchObject({ pricing_type: 'unit', scale: 1, cost: 21_000, stock: 0 });
+    });
+
+    it('si la fila falla, el producto vuelve al archivo con las unidades que tenía', async () => {
+      const a = await createStore('A');
+      const sku = `Q-${uid()}`;
+      const archived = await byWeight(a, sku);
+      const p = await again(a, sku, 'upsert', [32_000, 21_000, 12, 'und']);
+      const adapter: any = registry.get('products');
+      jest.spyOn(adapter.writer, 'uploadProducts').mockRejectedValueOnce(new Error('sin conexión'));
+      expect((await load(a, p)).counters).toMatchObject({ errors: 1 });
+      expect((await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } })).state).toBe('archived');
+      expect(await seen(a, sku)).toEqual(archived);
+    });
+  });
 });

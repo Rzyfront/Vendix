@@ -47,7 +47,7 @@ import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening
 import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-opening.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import type { ProductsImportTargetAdapter } from '../adapters/products-import-target.adapter';
-import { asksMeasure, withStatedUnits } from '../adapters/products-measure';
+import { asksMeasure, columnDecimal, needsColumn, withStatedUnits, type ColumnDecimal } from '../adapters/products-measure';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
@@ -80,6 +80,7 @@ import {
 } from './import-staging.repository';
 import {
   applyStructural,
+  cellsOfColumn,
   columnRef,
   compileLayout,
   entryRef,
@@ -199,6 +200,10 @@ interface TableValidationContext {
   batch?: StagingEditBatch;
   /** Rows of this pass whose quantity has decimals, or may have them (u5-55). */
   fractional: bigint[];
+  /** What the column of the quantities of the products says of its decimals; `undefined` until a cell needs it. */
+  decimal?: ColumnDecimal;
+  /** Its reading, for the pages that need it at once. */
+  decimal_read?: Promise<ColumnDecimal>;
   /** Stops a long pass between pages (`revalidateTable`). */
   checkpoint?: () => Promise<void>;
 }
@@ -281,6 +286,8 @@ const issue = (code: string, message: string, severity: 'error' | 'warning' = 'w
 });
 
 const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: solo se tiene en cuenta la otra.');
+/** What the row of a product says of how it is sold (u5-55): also when the person chose to bring it back. */
+const MEASURE_NOTICES: ReadonlySet<string> = new Set(['measure_pending', 'sold_by_measure', 'measure_cost_rounded', 'quantity_doubtful']);
 const REACTIVATE_ISSUE = issue('will_reactivate', 'Se reactivará');
 const INACTIVE_ISSUE = issue('inactive_record', 'El registro existe pero está inactivo: decide si reactivarlo.');
 const INACTIVE_SKIPPED_ISSUE = issue('inactive_skipped', 'El registro está inactivo: la fila se omite.');
@@ -447,7 +454,7 @@ export class ImportStagingValidationService {
 
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
-      const projected = rows.map((row) => this.project(ctx, row));
+      const projected = await this.projectRows(ctx, rows);
       if (ctx.table.target_key === 'products') ctx.fractional.push(...projected.flatMap((row) => (row.data && asksMeasure(row.data) ? [row.id] : [])));
       await this.repo.updateRows(ctx.tenant, run.id, projected);
     }, PAGE, PROJECTED_AT_ONCE);
@@ -530,6 +537,11 @@ export class ImportStagingValidationService {
     // What the rows said before the edit also decided the ones with their name.
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
+    // An edited variant came to a product the table asks about, or left it.
+    if (ctx.table.target_key === 'products' && !batch?.measure && (await this.touchesMeasure(ctx, touched))) {
+      if (!batch) return this.revalidateTable(run, tableId, undefined, { documents });
+      batch.measure = true;
+    }
     if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
     await this.syncFileRepeats(run, ctx.table);
     await this.syncLocationCard(ctx);
@@ -992,7 +1004,8 @@ export class ImportStagingValidationService {
   private async touchesMeasure(ctx: TableValidationContext, rowIds: bigint[]): Promise<boolean> {
     for (let i = 0; i < rowIds.length; i += PAGE) {
       const rows = await this.rowsByIds(ctx.run.id, ctx.table.id, rowIds.slice(i, i + PAGE));
-      if (rows.some((row) => asksMeasure(dataOf(row.data)) || asksMeasure(dataOf(this.project(ctx, row).data)))) return true;
+      if (rows.some((row) => asksMeasure(dataOf(row.data)))) return true;
+      if ((await this.projectRows(ctx, rows)).some((row) => asksMeasure(dataOf(row.data)))) return true;
     }
     return false;
   }
@@ -1013,7 +1026,9 @@ export class ImportStagingValidationService {
     if (quantity !== undefined && format?.status !== 'open') {
       for (let i = 0; i < ctx.fractional.length; i += PAGE) {
         const page = await this.rowsByIds(run.id, table.id, ctx.fractional.slice(i, i + PAGE));
-        rows.push(...page.filter((row) => !row.excluded && row.action !== 'skip' && !row.matched_by).map((row) => this.stagingRow(ctx, row)));
+        // A repeated one only counts when the person chose to change it: it may come back from the archive.
+        const counted = page.filter((row) => !row.excluded && row.action !== 'skip' && (!row.matched_by || isChangingChoice(row.existing_choice)));
+        rows.push(...counted.map((row) => this.stagingRow(ctx, row)));
       }
     }
     const card = rows.length > 0 ? await ask.call(handler, rows, this.scopeOf(ctx)) : null;
@@ -1030,7 +1045,7 @@ export class ImportStagingValidationService {
     // The rows whose verdict depended on what these said before the edit…
     subset = await this.withTogether(ctx, subset, subset);
     const oldKeys = subset.map((r) => r.match_key).filter((k): k is string => !!k);
-    let projected = subset.map((row) => this.project(ctx, row));
+    let projected = await this.projectRows(ctx, subset);
     await this.repo.updateRows(ctx.tenant, run.id, projected);
     if (ctx.existing) {
       // …and on what they say now.
@@ -1039,7 +1054,7 @@ export class ImportStagingValidationService {
       subset = await this.withTogether(ctx, subset, now);
       const added = subset.slice(before);
       oldKeys.push(...added.map((r) => r.match_key).filter((k): k is string => !!k));
-      const more = added.map((row) => this.project(ctx, row));
+      const more = await this.projectRows(ctx, added);
       await this.repo.updateRows(ctx.tenant, run.id, more);
       projected = [...projected, ...more];
     }
@@ -1330,6 +1345,29 @@ export class ImportStagingValidationService {
     })) as StagingRowRecord[];
   }
 
+  /** {@link project} of a page. The first cell only its column can tell has the whole column read. */
+  private async projectRows(ctx: TableValidationContext, rows: readonly StagingRowRecord[]): Promise<StagingRowUpdate[]> {
+    const quantity = ctx.table.target_key === 'products' && ctx.decimal === undefined ? ctx.columns.find((c) => c.field === 'stock_quantity')?.ref : undefined;
+    const unsettled =
+      quantity !== undefined &&
+      rows.some((row) => {
+        const raw = readRaw(row.raw);
+        const values = layoutRow(row.row_ref, raw, ctx.layout);
+        return !!values && needsColumn(writtenTexts(raw, ctx.layout)[quantity] ?? values[quantity] ?? '');
+      });
+    if (unsettled) ctx.decimal = await (ctx.decimal_read ??= this.readDecimal(ctx, quantity));
+    return rows.map((row) => this.project(ctx, row));
+  }
+
+  /** What the file wrote in the whole column `ref`; what a person typed proves nothing of it. */
+  private async readDecimal(ctx: TableValidationContext, ref: string): Promise<ColumnDecimal> {
+    const { layout, table } = ctx;
+    const [cell, ...others] = cellsOfColumn(ref, layout, readColumnMap(table.column_map).length + layout.merges.length);
+    if (cell === undefined || others.length > 0 || layout.splits.some((op) => op.col === Number(ref))) return null;
+    const out = [...layout.dropped, ...(layout.headerRowRef ? [layout.headerRowRef] : [])];
+    return columnDecimal(await this.repo.figuresOf(ctx.tenant, ctx.run.id, table.id, cell, out));
+  }
+
   /** Row → layout → field data + match key. Excluded rows keep their state. */
   private project(ctx: TableValidationContext, row: StagingRowRecord): StagingRowUpdate {
     const raw = readRaw(row.raw);
@@ -1346,11 +1384,12 @@ export class ImportStagingValidationService {
     const wasDropped = !!raw.layout_dropped;
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
-    const read = rowData(values, ctx.columns, ctx.fields, writtenTexts(raw, ctx.layout));
+    const written = writtenTexts(raw, ctx.layout);
+    const read = rowData(values, ctx.columns, ctx.fields, written);
     // A missing SKU or supplier code comes from another cell of the row
     // before anything compares it (R21-4).
     const { data: keyed, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
-    const data = ctx.table.target_key === 'products' ? this.statedUnits(ctx, raw, values, keyed) : keyed;
+    const data = ctx.table.target_key === 'products' ? this.statedUnits(ctx, raw, values, written, keyed) : keyed;
     const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data) ?? matchKeyOf(data, ctx.handler.matchKeys)) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };
@@ -1372,16 +1411,22 @@ export class ImportStagingValidationService {
   }
 
   /** `data` with the units the row and the headers say (u5-55). */
-  private statedUnits(ctx: TableValidationContext, raw: StagingRaw, values: Record<string, string>, data: Record<string, unknown>): Record<string, unknown> {
-    const written = writtenTexts(raw, ctx.layout);
+  private statedUnits(
+    ctx: TableValidationContext,
+    raw: StagingRaw,
+    values: Record<string, string>,
+    written: Record<string, string>,
+    data: Record<string, unknown>,
+  ): Record<string, unknown> {
     return withStatedUnits(
       data,
       readColumnMap(ctx.table.column_map).flatMap((entry) => {
         const ref = entryRef(entry);
         if (!ref) return [];
-        const answered = ctx.layout.parses.some((op) => columnRef(op.col) === ref && !!op.decimal);
-        return [{ field: entry.field, header: entry.header, text: written[ref] ?? values[ref] ?? '', answered }];
+        const decimal = ctx.layout.parses.find((op) => columnRef(op.col) === ref && !!op.decimal)?.decimal;
+        return [{ field: entry.field, header: entry.header, text: written[ref] ?? values[ref] ?? '', decimal, typed: raw.edits?.[ref] !== undefined }];
       }),
+      ctx.decimal ?? null,
     );
   }
 
@@ -1922,18 +1967,22 @@ export class ImportStagingValidationService {
     // Of a customer of another store only the link is added: its cells say nothing.
     const own = chosen.filter((row) => row.matched_by !== IMPORT_MATCHED_OTHER_STORE);
     const issues = new Map<number, ImportRowIssue[]>();
+    /** With the measure a product that comes back from the archive is sold by (u5-55). */
+    const measured = new Map<number, Record<string, unknown>>();
     if (own.length > 0) {
       const asked = own.map(({ record: _record, choice: _choice, ...row }) => ({ ...row, action: 'update' as const, status: 'valid' as const }));
       const validations = await handler.validateRows(asked, { ...this.scopeOf(ctx), movement: IMPORT_CHOSEN_MOVEMENT, pass: new Map() });
       // The email a row was recognised by is of its own record, whatever document it brings.
       const byEmail = new Set(own.filter((row) => row.matched_by === 'email').map((row) => row.id));
       for (const v of validations) {
-        const found = (v.issues ?? []).filter((i) => i.severity === 'error' && !CREATE_ONLY_CODES.has(i.code));
+        const found = (v.issues ?? []).filter((i) => (i.severity === 'error' || MEASURE_NOTICES.has(i.code)) && !CREATE_ONLY_CODES.has(i.code));
+        if (v.data && ctx.table.target_key === 'products') measured.set(v.row_id, v.data);
         issues.set(v.row_id, found.filter((i) => !(i.code === 'email_in_use' && byEmail.has(v.row_id))));
       }
     }
     const mapped = mappedFields(ctx.table.column_map);
-    const plans = await existing.planExisting(chosen, { mapped }, importReadCtx(this.prisma, ctx.run, RequestContextService.getContext() ?? {}));
+    const asPlanned = chosen.map((row) => ({ ...row, data: measured.get(row.id) ?? row.data }));
+    const plans = await existing.planExisting(asPlanned, { mapped }, importReadCtx(this.prisma, ctx.run, RequestContextService.getContext() ?? {}));
     const updates = chosen.map((row): StagingRowUpdate => {
       const plan = plans.get(row.id);
       const found = [...(issues.get(row.id) ?? []), ...(plan?.issues ?? [])];
@@ -1956,6 +2005,7 @@ export class ImportStagingValidationService {
         action: failed ? 'error' : 'update',
         status: failed ? 'error' : 'warning',
         errors: [...prior, ...(same && !failed ? [NOTHING_TO_CHANGE_ISSUE] : []), ...found],
+        ...(measured.has(row.id) ? { data: measured.get(row.id) } : {}),
         raw: { ...readRaw(row.record.raw), shown },
       };
     });
