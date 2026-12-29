@@ -3,11 +3,10 @@
   customClasses="kds-confirm md:!max-w-3xl"
   [fullScreenOnMobile]="true"
   [showCloseButton]="false"
-  [canClose]="canClose()"
   labelledBy="kds-confirm-title"
   (cancel)="dismissed.emit()"
 >
-  <header class="head" [class.head--ready]="isReady()">
+  <header [class]="'head head--' + action()">
     <div class="head__main">
       <h2 id="kds-confirm-title" class="head__place">{{ destination() }}</h2>
       @if (details()) {
@@ -16,12 +15,12 @@
     </div>
     <p class="head__time">
       {{ elapsed() }}
-      <small>{{ isReady() ? 'en cocina' : 'esperando' }}</small>
+      <small>{{ action() === 'start' ? 'esperando' : 'en cocina' }}</small>
     </p>
   </header>
 
   <div class="step">
-    <app-badge size="md" [variant]="statusVariant(ticket().status)">{{ statusLabel(ticket().status) }}</app-badge>
+    <app-badge size="md" [variant]="statusVariant(current())">{{ statusLabel(current()) }}</app-badge>
     @if (!moved()) {
       <app-icon name="arrow-right" [size]="20" />
       <app-badge size="md" [variant]="statusVariant(target())">{{ statusLabel(target()) }}</app-badge>
@@ -39,12 +38,12 @@
   @if (moved()) {
     <p class="notice" role="alert" data-testid="kds-confirm-moved">
       <app-icon name="circle-alert" [size]="20" />
-      Este ticket ya cambió en otra pantalla: ahora está en «{{ statusLabel(ticket().status) }}». No hay nada que confirmar.
+      Este ticket ya cambió en otra pantalla: ahora está en «{{ statusLabel(current()) }}». No hay nada que confirmar.
     </p>
   } @else {
-    @if (problem(); as text) {
-      <p class="notice notice--error" role="alert" data-testid="kds-confirm-problem">
-        <app-icon name="alert-triangle" [size]="20" />
+    @if (notice(); as text) {
+      <p class="notice" role="alert" data-testid="kds-confirm-notice">
+        <app-icon name="circle-alert" [size]="20" />
         {{ text }}
       </p>
     }
@@ -73,7 +72,7 @@
               class="dish__row dish__row--button"
               role="checkbox"
               [attr.aria-checked]="dish.checked"
-              [disabled]="dish.locked || saving() || moved()"
+              [disabled]="dish.locked || moved()"
               (click)="toggleMark(dish)"
               data-testid="kds-confirm-check"
             >
@@ -152,6 +151,11 @@
         El que no marques sigue {{ ticket().status === 'pending' ? 'pendiente' : 'en preparación' }}.
         El ticket pasa a «Listos» cuando estén todos.
       </p>
+    } @else if (action() === 'revert' && itemId() !== undefined && !moved()) {
+      <p class="hint">
+        El ticket ya está listo. Si desmarcas este plato, todo el ticket vuelve a
+        «{{ statusLabel(target()) }}».
+      </p>
     }
     <div class="actions">
       @if (moved()) {
@@ -159,27 +163,22 @@
           Cerrar
         </button>
       } @else {
-        <button type="button" class="action" [disabled]="saving()" (click)="dismissed.emit()" data-testid="kds-confirm-back">
+        <button type="button" class="action" (click)="dismissed.emit()" data-testid="kds-confirm-back">
           Volver
         </button>
         @if (isReady()) {
-          <button type="button" class="action" [disabled]="saving() || allChecked()" (click)="markAll()" data-testid="kds-confirm-all">
+          <button type="button" class="action" [disabled]="allChecked()" (click)="markAll()" data-testid="kds-confirm-all">
             Marcar todos
           </button>
         }
         <button
           type="button"
-          class="action action--go"
-          [class.action--ready]="isReady()"
+          [class]="'action action--go action--' + action()"
           [disabled]="!canConfirm()"
           (click)="confirm()"
           data-testid="kds-confirm-go"
         >
-          @if (saving()) {
-            <app-icon name="loader" [size]="20" class="animate-spin" /> Guardando…
-          } @else {
-            {{ confirmLabel() }}
-          }
+          {{ confirmLabel() }}
         </button>
       }
     </div>
