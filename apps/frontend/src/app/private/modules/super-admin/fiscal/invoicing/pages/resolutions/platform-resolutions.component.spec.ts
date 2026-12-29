@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { DeferBlockState, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -33,7 +33,9 @@ const resolution = (over: Partial<PlatformResolution>): PlatformResolution => ({
 
 /** QUI-1487: se lee la tabla real, que pinta «—» si la fila no trae la propiedad. */
 describe('PlatformResolutionsComponent · tabla de resoluciones', () => {
-  const renderCells = (rows: PlatformResolution[]): Record<string, string>[] => {
+  const renderCells = async (
+    rows: PlatformResolution[],
+  ): Promise<Record<string, string>[]> => {
     TestBed.configureTestingModule({
       imports: [PlatformResolutionsComponent],
       providers: [
@@ -69,6 +71,10 @@ describe('PlatformResolutionsComponent · tabla de resoluciones', () => {
     });
     const fixture = TestBed.createComponent(PlatformResolutionsComponent);
     fixture.detectChanges();
+    // El cuerpo de la tabla espera a entrar en pantalla (`@defer (on viewport)`).
+    for (const block of await fixture.getDeferBlocks()) {
+      await block.render(DeferBlockState.Complete);
+    }
 
     const labels = fixture.componentInstance.columns.map((c) => c.label);
     const table = fixture.debugElement.query(By.directive(TableComponent))
@@ -81,8 +87,8 @@ describe('PlatformResolutionsComponent · tabla de resoluciones', () => {
     });
   };
 
-  it('muestra el rango y la vigencia de cada fila', () => {
-    const [first, second] = renderCells([
+  it('muestra el rango y la vigencia de cada fila', async () => {
+    const [first, second] = await renderCells([
       resolution({ id: 1 }),
       resolution({
         id: 2,
@@ -100,8 +106,8 @@ describe('PlatformResolutionsComponent · tabla de resoluciones', () => {
     expect(second['Vigencia']).toBe('2025-03-01 → 2027-03-01');
   });
 
-  it('si falta una fecha, solo ese lado dice «—»', () => {
-    const [noStart, noEnd] = renderCells([
+  it('si falta una fecha, solo ese lado dice «—»', async () => {
+    const [noStart, noEnd] = await renderCells([
       resolution({ id: 1, valid_from: null }),
       resolution({ id: 2, valid_to: null }),
     ]);
@@ -110,8 +116,8 @@ describe('PlatformResolutionsComponent · tabla de resoluciones', () => {
     expect(noEnd['Vigencia']).toBe('2026-01-15 → —');
   });
 
-  it('«Numeración» y «Archivada» siguen en «—» cuando no aplican', () => {
-    const [row] = renderCells([resolution({})]);
+  it('«Numeración» y «Archivada» siguen en «—» cuando no aplican', async () => {
+    const [row] = await renderCells([resolution({})]);
 
     expect(row['Numeración']).toBe('—');
     expect(row['Archivada']).toBe('—');
