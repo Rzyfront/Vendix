@@ -97,7 +97,11 @@ describe('KitchenTicketPrintService', () => {
       expect(follow).not.toHaveBeenCalled();
       restaurant(on);
       service().followOrder(5);
-      expect(follow).toHaveBeenCalledOnceWith(5);
+      expect(follow).toHaveBeenCalledOnceWith(5, []);
+      // Tras un envío, solo la comanda de ese envío.
+      claimFirePrint.and.returnValue(of([]));
+      service().printAfterFire([10, 11, 10], undefined, 5);
+      expect(follow).toHaveBeenCalledWith(5, [10, 11]);
     });
   });
 

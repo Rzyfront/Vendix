@@ -94,6 +94,25 @@ describe('KitchenPrintLiveService', () => {
     expect(printGatewayBatch).not.toHaveBeenCalled();
   });
 
+  it('a quien pidió le responde por la comanda de su envío', async () => {
+    service.start();
+    await settle();
+    await answerStatus(false);
+    jasmine.clock().install();
+    try {
+      void service.follow(5, [10, 11]);
+      jasmine.clock().tick(3_000);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    await settle();
+    const asked = http.expectOne((r) => r.url.endsWith('/orders/5'));
+    expect(asked.request.params.get('ticket_ids')).toBe('10,11');
+    asked.flush({ data: { state: 'printed' } });
+    await settle();
+    expect(TestBed.inject(ToastService).success).toHaveBeenCalledOnceWith('La comanda ya salió.');
+  });
+
   it('«Imprimir en este equipo» dice que falló si la hoja no se pudo armar', async () => {
     printGatewayBatch.and.resolveTo({ printedIds: [], failedIds: ['90'] });
     const printed = service.printHere(3);

@@ -46,7 +46,9 @@ export class KitchenPrintListener {
 
   /**
    * Tienda en línea: entra a cocina al quedar pagada o confirmada. «Registrar
-   * pago» no llega por aquí (sale de `processing`): lo pide `payOrder`.
+   * pago» no llega por aquí (sale de `processing`): lo pide `payOrder`. Lo de
+   * caja tampoco: «Procesar orden completa» emite el mismo aviso y entrega todo
+   * enseguida, así que lo pide quien cobra (`confirmPayment`, `PaymentsService`).
    */
   @OnEvent('order.status_changed')
   async handleStatusChanged(event: {

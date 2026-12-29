@@ -232,6 +232,13 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
       expect(t.printClaims()).toBe(0);
     });
 
+    it('si no se pueden leer los ajustes la petición falla: la pantalla no se queda callada', async () => {
+      const t = build({ kitchen_mode: 'physical' });
+      t.prisma.store_settings.findFirst.mockRejectedValueOnce(new Error('db'));
+      await expect(t.service.claimFirePrint([40])).rejects.toThrow('db');
+      expect(t.printClaims()).toBe(0);
+    });
+
     it('con la opción, lo que ya está en la cola no lo imprime ninguna pantalla', async () => {
       const t = build({ kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true } } as Restaurant);
       t.ticket.auto_printed_at = new Date() as any;

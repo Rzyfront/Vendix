@@ -5030,10 +5030,9 @@ export class KitchenFireService {
       select: { id: true, kds_id: true },
       orderBy: { id: 'asc' },
     });
-    const policy = await resolveHybridPrintPolicy(this.prisma, store_id).catch(
-      (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
-    );
-    if (!(policy instanceof Error) && policy.physicalOnScreen) return tickets.map((t) => t.id);
+    // Sin ajustes no se sabe quién imprime: falla, y la pantalla que envió imprime o avisa.
+    const policy = await resolveHybridPrintPolicy(this.prisma, store_id);
+    if (policy.physicalOnScreen) return tickets.map((t) => t.id);
     return this.claimAutoPrint(store_id, tickets, 'on_fire', Promise.resolve(policy));
   }
 

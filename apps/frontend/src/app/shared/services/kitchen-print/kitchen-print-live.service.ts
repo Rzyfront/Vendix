@@ -250,8 +250,9 @@ export class KitchenPrintLiveService {
   /**
    * Le dice a quien pidió si la comanda ya salió. Su equipo no abre ninguna
    * ventana de impresión. No hace nada si la comanda no la imprime el servidor.
+   * `ticketIds`: las comandas de ese envío; vacío, todas las del pedido.
    */
-  async follow(orderId: number): Promise<void> {
+  async follow(orderId: number, ticketIds: number[] = []): Promise<void> {
     const generation = this.generation;
     for (const wait of FOLLOW_MS) {
       await new Promise((resolve) => setTimeout(resolve, wait));
@@ -259,7 +260,9 @@ export class KitchenPrintLiveService {
       let state: OrderPrintState;
       try {
         ({ state } = await this.call(
-          this.http.get<{ data: { state: OrderPrintState } }>(`${this.baseUrl}/orders/${orderId}`),
+          this.http.get<{ data: { state: OrderPrintState } }>(`${this.baseUrl}/orders/${orderId}`, {
+            params: ticketIds.length ? { ticket_ids: ticketIds.join(',') } : {},
+          }),
         ));
       } catch {
         continue;

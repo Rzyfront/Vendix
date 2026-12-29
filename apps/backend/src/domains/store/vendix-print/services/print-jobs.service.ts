@@ -371,6 +371,11 @@ export class PrintJobsService {
       error_message: null,
       expires_at: new Date(Date.now() + JOB_TTL_MS),
     });
+    // QUI-1484 — si esta comanda vuelve a fallar, la campana avisa otra vez.
+    await this.prisma.kitchen_print_tasks.updateMany({
+      where: { status: 'queued', print_job_ids: { has: id } },
+      data: { alerted_at: null, queued_at: new Date() },
+    });
     this.hub.notify(printer.agent_id, 'jobs');
     return this.publish(id);
   }

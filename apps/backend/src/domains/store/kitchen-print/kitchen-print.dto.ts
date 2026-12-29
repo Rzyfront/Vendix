@@ -1,5 +1,8 @@
+import { Transform } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsBoolean,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -17,6 +20,15 @@ export class KitchenPrintStatusQueryDto {
   @IsOptional()
   @IsUUID()
   device_key?: string;
+}
+
+/** `ticket_ids=1,2`: las comandas de un solo envío. Ausente, todas las del pedido. */
+export class KitchenPrintOrderQueryDto {
+  @IsOptional()
+  @Transform(({ value }) => String(value).split(',').map(Number))
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  ticket_ids?: number[];
 }
 
 /** «Este equipo imprime las comandas». */

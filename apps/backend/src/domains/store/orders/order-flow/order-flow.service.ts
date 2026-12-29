@@ -5683,6 +5683,11 @@ export class OrderFlowService {
         order_number: result.order.order_number,
         old_state: 'pending_payment', new_state: 'processing',
       });
+      // QUI-1484 — lo de caja se pide aquí: el oyente de ese aviso solo atiende
+      // la tienda en línea y el chat.
+      if (autoFireSourceOf(result.order.channel) === 'counter') {
+        this.requestKitchenAfterCharge(result.order, undefined);
+      }
     }
     // Pago en vivo guest (`/pedido/:token`): tras el commit, y sólo si se
     // aplicó — un no-op no cambió ningún pago y sería ruido. Va antes del

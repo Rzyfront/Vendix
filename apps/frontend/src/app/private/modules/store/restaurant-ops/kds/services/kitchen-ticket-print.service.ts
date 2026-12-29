@@ -140,10 +140,13 @@ export class KitchenTicketPrintService {
     () => this.settingsFacade.settings()?.restaurant?.kitchen_auto_fire?.enabled === true,
   );
 
-  /** Le dice a quien pidió si la comanda ya salió. Apagada la opción, nada. */
-  followOrder(orderId: number | null | undefined): void {
+  /**
+   * Le dice a quien pidió si la comanda ya salió. Apagada la opción, nada.
+   * `ticketIds`: solo la de ese envío, no una ronda anterior sin resolver.
+   */
+  followOrder(orderId: number | null | undefined, ticketIds: number[] = []): void {
     if (orderId && this.autoFire() && this.canPrintTickets()) {
-      void this.injector.get(KitchenPrintLiveService).follow(orderId);
+      void this.injector.get(KitchenPrintLiveService).follow(orderId, ticketIds);
     }
   }
 
@@ -159,9 +162,9 @@ export class KitchenTicketPrintService {
     orderId?: number | null,
   ): void {
     if (!ticketIds?.length) return;
-    this.followOrder(orderId);
+    const valid = [...new Set(ticketIds.filter((id): id is number => id != null))];
+    this.followOrder(orderId, valid);
     if (this.isPhysicalKitchen()) {
-      const valid = [...new Set(ticketIds.filter((id): id is number => id != null))];
       // QUI-1484: pregunta siempre. Un equipo con ajustes viejos no sabe que el
       // servidor ya se quedó la comanda, y saldría dos veces.
       if (this.autoFire()) void this.claimAndPrint(valid, onFailure);

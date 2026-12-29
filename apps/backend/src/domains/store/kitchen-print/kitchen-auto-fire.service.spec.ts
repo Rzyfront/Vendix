@@ -108,10 +108,20 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
     expect(t.fire.fireOrderItems).not.toHaveBeenCalled();
   });
 
-  it('una venta de caja pagada no pasa por aquí', async () => {
+  // La pide quien cobra: «Procesar orden completa» emite este mismo aviso.
+  it('el cambio de estado de una venta de caja no la envía por sí solo', async () => {
     const t = setup({ order: { channel: 'pos' } });
     await t.listener.handleStatusChanged(paid);
     expect(t.fire.fireOrderItems).not.toHaveBeenCalled();
+  });
+
+  it('el domicilio de caja ya pagado entra a cocina; con «Caja» apagada, no', async () => {
+    const t = setup({ order: { channel: 'pos' } });
+    await t.listener.handleAutoFire({ ...request, source: 'counter' });
+    expect(t.fire.fireOrderItems).toHaveBeenCalledTimes(1);
+    const off = setup({ order: { channel: 'pos' }, on: { enabled: true, sources: { counter: false } } });
+    await off.listener.handleAutoFire({ ...request, source: 'counter' });
+    expect(off.fire.fireOrderItems).not.toHaveBeenCalled();
   });
 
   it('apagado no envía nada', async () => {

@@ -7212,6 +7212,25 @@ describe('OrderFlowService.confirmPayment — B8 (release-855) settles the balan
     )).toBe(false);
   });
 
+  // El domicilio que la caja guarda sin cobrar y luego cobra con Wompi.
+  it.each([
+    ['caja pagada en línea', { channel: 'pos', delivery_type: 'home_delivery' }, 1],
+    ['tienda en línea: la pide el aviso de estado', { channel: 'ecommerce' }, 0],
+    ['una estación tiene su propio envío', { channel: 'pos', service_session_id: 4 }, 0],
+  ])('QUI-1484: %s', async (_name, sale, times) => {
+    const grandTotal = new Prisma.Decimal('59.50');
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(buildOrder({
+      id: ORDER_ID, state: 'pending_payment', grand_total: grandTotal, ...sale,
+      payments: [buildPayment({ id: 5001, state: 'pending', amount: grandTotal })],
+    } as any));
+
+    await service.confirmPayment(ORDER_ID, { source: 'webhook' });
+
+    const sent = emitter.emit.mock.calls.filter(([event]) => event === 'kitchen.auto_fire_requested');
+    expect(sent).toHaveLength(times);
+    if (times) expect(sent[0][1]).toMatchObject({ order_id: ORDER_ID, source: 'counter' });
+  });
+
   it('PLAN-pago-multimetodo-pendientes paso 2 — emite payment.received UNA vez para el pago confirmado', async () => {
     const grandTotal = new Prisma.Decimal('59.50');
     const order = buildOrder({

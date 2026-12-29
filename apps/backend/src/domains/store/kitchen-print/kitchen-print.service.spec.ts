@@ -167,6 +167,44 @@ describe('KitchenPrintService (QUI-1484)', () => {
     });
   });
 
+  it('quien envía la segunda ronda sabe de la suya, no de una anterior sin resolver', async () => {
+    const t = setup();
+    t.ticket(90);
+    t.ticket(91);
+    await t.send(90);
+    await t.send(91);
+    Object.assign(t.tasks()[0], { status: 'failed' });
+    Object.assign(t.tasks()[1], { status: 'printed' });
+    await t.at(async () => {
+      expect((await t.service.orderStatus(500, [91])).state).toBe('printed');
+      expect((await t.service.orderStatus(500, [90])).state).toBe('failed');
+      expect((await t.service.orderStatus(500)).state).toBe('failed');
+    });
+  });
+
+  it('si un reintento en Vendix Print vuelve a fallar, la campana avisa otra vez', async () => {
+    const t = setup();
+    const { printers } = t.linkAgent(STORE, 'Cocina');
+    t.route(STORE, 'kitchen_ticket', printers[0]);
+    t.ticket();
+    await t.send();
+    await t.at(async () => {
+      await t.service.dispatchPending(500);
+      const job = t.db.rows('print_jobs')[0];
+      job.status = 'failed';
+      await t.service.settle();
+      await t.service.settle();
+      expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+      await t.jobs.retry(job.id);
+      // Mientras se reintenta no se repite el aviso.
+      await t.service.settle();
+      expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+      job.status = 'failed';
+      await t.service.settle();
+      expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('con reglas por área, cada hoja que sale sola conserva la marca de su ronda', async () => {
     const t = setup();
     const { printers } = t.linkAgent(STORE, 'Cocina');

@@ -479,10 +479,17 @@ export class KitchenPrintService {
     };
   }
 
-  /** «Enviado a cocina»: si las comandas de este pedido ya salieron. */
-  async orderStatus(orderId: number) {
+  /**
+   * «Enviado a cocina»: si las comandas de este pedido ya salieron. Con
+   * `ticketIds`, solo las de ese envío: una ronda anterior sin resolver no es la suya.
+   */
+  async orderStatus(orderId: number, ticketIds?: number[]) {
     const tasks = await this.prisma.kitchen_print_tasks.findMany({
-      where: { order_id: orderId, NOT: { status: 'cancelled' } },
+      where: {
+        order_id: orderId,
+        NOT: { status: 'cancelled' },
+        ...(ticketIds?.length && { kitchen_ticket_id: { in: ticketIds } }),
+      },
       orderBy: { id: 'asc' },
       select: TASK_VIEW,
     });

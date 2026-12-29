@@ -18,6 +18,7 @@ import { VENDIX_PRINT_PERMISSIONS } from '../vendix-print/vendix-print.constants
 import {
   FinishKitchenPrintDto,
   KitchenPrintDeviceKeyDto,
+  KitchenPrintOrderQueryDto,
   KitchenPrintStatusQueryDto,
   MarkKitchenPrintDeviceDto,
 } from './kitchen-print.dto';
@@ -43,8 +44,11 @@ export class KitchenPrintController {
 
   @Get('orders/:orderId')
   @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
-  async orderStatus(@Param('orderId', ParseIntPipe) orderId: number) {
-    return this.responseService.success(await this.print.orderStatus(orderId));
+  async orderStatus(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Query() query: KitchenPrintOrderQueryDto,
+  ) {
+    return this.responseService.success(await this.print.orderStatus(orderId, query.ticket_ids));
   }
 
   @Put('device')

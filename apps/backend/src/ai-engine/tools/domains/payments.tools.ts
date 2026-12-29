@@ -565,6 +565,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             const result = await paymentsService.processPaymentWithOrder(
               checked.dto,
               buildUser(context),
+              { createdByAgent: true },
             );
             const answer = await describeCharge(result, context, {
               done: `Orden creada y cobrada: $${args.amount} a ${String(args.customer_name)} vía ${methodName}`,
