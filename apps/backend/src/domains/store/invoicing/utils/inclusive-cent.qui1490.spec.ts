@@ -228,7 +228,7 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
       for (let gross = 10_000; gross <= 300_000; gross += 1_000) {
         for (const rates of [...RATES.map((r) => [r]), [RATES[0], RATES[2]]]) {
           check(1, gross, rates);
-          check((gross / 1_000) * 0.0137, gross + 990, rates);
+          check(((gross / 1_000) * 137) / 10_000, gross + 990, rates);
         }
       }
       expect(failures).toEqual([]);
