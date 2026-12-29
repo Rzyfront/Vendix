@@ -133,7 +133,11 @@ describe('QUI-1329 — foto del tablero con memoria acotada', () => {
     expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 9 } }));
     expect(push).toHaveBeenCalledWith(
       9,
-      expect.objectContaining({ type: 'settings.updated', confirm_status_change: false }),
+      expect.objectContaining({
+        type: 'settings.updated',
+        confirm_status_change: false,
+        kitchen: expect.objectContaining({ kitchen_auto_fire: { enabled: false } }),
+      }),
     );
   });
 

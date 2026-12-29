@@ -254,6 +254,23 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
     sub.unsubscribe();
   });
 
+  // QUI-1484: un panel abierto recibe los ajustes de cocina; no es un aviso.
+  it('applies the kitchen settings of the store and keeps them out of the bell', async () => {
+    const emitted: Action[] = [];
+    const sub = effects.connectSse$.subscribe((a) => emitted.push(a));
+    actions$.next(NotificationsActions.connectSse());
+    await Promise.resolve();
+
+    const kitchen = { kitchen_mode: 'physical' as const, kitchen_auto_fire: { enabled: true } };
+    FakeEventSource.instances[0].emit({ type: 'settings.updated', kitchen });
+    FakeEventSource.instances[0].emit({ type: 'settings.updated', kitchen: null });
+    expect(emitted.filter((a) => a.type === AuthActions.storeKitchenSettingsSynced.type)).toEqual([
+      AuthActions.storeKitchenSettingsSynced({ kitchen }),
+    ]);
+    expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(false);
+    sub.unsubscribe();
+  });
+
   it('prepares the payment voice only in staff apps', () => {
     const sub = effects.armPaymentVoice$.subscribe();
     appType = 'STORE_ECOMMERCE';

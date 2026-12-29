@@ -12,7 +12,7 @@ import {
   MessageEvent,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { Observable, concatMap, interval, map, merge, filter } from 'rxjs';
+import { Observable, concatMap, defer, interval, map, merge, filter } from 'rxjs';
 import { NotificationsService } from './notifications.service';
 import { NotificationsSseService } from './notifications-sse.service';
 import { NotificationsPushService } from './notifications-push.service';
@@ -286,6 +286,17 @@ export class NotificationsController {
       map(() => ({ data: `: heartbeat ${Date.now()}` }) as MessageEvent),
     );
 
-    return merge(events$, heartbeat$);
+    if (context?.app_type !== 'STORE_ADMIN') return merge(events$, heartbeat$);
+
+    // QUI-1484: el panel guarda una copia de los ajustes al iniciar sesión. Al
+    // conectar (entrar, recargar o volver la red) recibe los de cocina al día.
+    const kitchen$ = defer(() => this.notifications_service.kitchenSettings(store_id)).pipe(
+      filter((kitchen) => kitchen !== null),
+      map(
+        (kitchen) =>
+          ({ data: JSON.stringify({ type: 'settings.updated', kitchen }) }) as MessageEvent,
+      ),
+    );
+    return merge(events$, heartbeat$, kitchen$);
   }
 }

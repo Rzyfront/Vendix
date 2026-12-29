@@ -102,14 +102,35 @@ describe('KitchenTicketPrintService', () => {
   });
 
   describe('físico sin cambios', () => {
-    it('imprime una hoja por orden tras enviar, sin preguntar al backend', async () => {
+    it('imprime una hoja por orden tras enviar', async () => {
       restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(of([10, 11]));
+      service().printAfterFire([10, 11]);
+      // Doble toque: la misma orden no sale dos veces.
       service().printAfterFire([10, 11]);
       await flush();
-      expect(claimFirePrint).not.toHaveBeenCalled();
+      expect(claimFirePrint).toHaveBeenCalledOnceWith([10, 11]);
       expect(printViaGateway).toHaveBeenCalledOnceWith(
         jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: 10, trigger: 'automatic' }),
       );
+    });
+
+    it('QUI-1484: con ajustes viejos no imprime la comanda que ya se quedó el servidor', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(of([]));
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(printViaGateway).not.toHaveBeenCalled();
+    });
+
+    it('si la pregunta falla, la comanda sale igual y sin aviso', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(throwError(() => new Error('403')));
+      spyOn(console, 'error');
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledTimes(1);
+      expect(toast.warning).not.toHaveBeenCalled();
     });
   });
 
@@ -164,7 +185,9 @@ describe('KitchenTicketPrintService', () => {
   describe('QUI-1333 — comanda de corrección tras cancelar unidades', () => {
     it('físico: imprime la hoja de corrección de la orden aunque se acabe de imprimir al enviar', async () => {
       restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(of([10]));
       service().printAfterFire([10]);
+      await flush();
       service().printCorrection(['10:correction:101:1']);
       await flush();
       expect(printViaGateway).toHaveBeenCalledTimes(2);

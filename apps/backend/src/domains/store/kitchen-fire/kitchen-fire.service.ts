@@ -42,6 +42,8 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
   confirmsKdsStatusChange,
+  kitchenPanelSettings,
+  type KitchenPanelSettings,
   normalizeKitchenMode,
   type HybridPrintPolicy,
   resolveHybridPrintPolicy,
@@ -485,6 +487,8 @@ export interface KdsSseEvent {
     | 'ping';
   /** QUI-1457 — solo en `settings.updated`. */
   confirm_status_change?: boolean;
+  /** QUI-1484 — solo en `settings.updated`: lo aplica cada panel abierto. */
+  kitchen?: KitchenPanelSettings | null;
   ticket?: any;
   tickets?: any[];
   ts?: number;
@@ -631,6 +635,7 @@ export class KitchenFireService {
       this.pushKitchenEvent(event.store_id, {
         type: 'settings.updated',
         confirm_status_change: confirmsKdsStatusChange(row?.settings),
+        kitchen: kitchenPanelSettings(row?.settings),
         ts: Date.now(),
       });
     } catch (err) {
@@ -5011,7 +5016,9 @@ export class KitchenFireService {
    * cocina (disparador `on_fire` de la cocina híbrida). Devuelve los tickets que
    * este llamado debe imprimir: los de estaciones que imprimen y que nadie
    * reclamó antes. Doble clic, reintentos o dos pantallas → solo uno los recibe.
-   * Fuera de híbrido (físico incluido) devuelve siempre [].
+   * En física decide el servidor, no la copia de ajustes de la pantalla
+   * (QUI-1484): con «Enviar a cocina al pedir» comparte el candado con la cola; sin
+   * ella los devuelve todos y no escribe nada. En virtual devuelve siempre [].
    */
   async claimFirePrint(ticketIds: number[]): Promise<number[]> {
     const store_id = RequestContextService.getContext()?.store_id;
@@ -5023,7 +5030,11 @@ export class KitchenFireService {
       select: { id: true, kds_id: true },
       orderBy: { id: 'asc' },
     });
-    return this.claimAutoPrint(store_id, tickets, 'on_fire');
+    const policy = await resolveHybridPrintPolicy(this.prisma, store_id).catch(
+      (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+    );
+    if (!(policy instanceof Error) && policy.physicalOnScreen) return tickets.map((t) => t.id);
+    return this.claimAutoPrint(store_id, tickets, 'on_fire', Promise.resolve(policy));
   }
 
   /**

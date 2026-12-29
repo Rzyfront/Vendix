@@ -203,6 +203,11 @@ export interface TableSessionView {
    * shortfall while reserving the appended items. Never an empty array.
    */
   stock_warnings?: InsufficientStockItem[];
+  /**
+   * QUI-1484 — solo al agregar desde el panel: si la tienda envía a cocina lo
+   * agregado. Lo dice el servidor porque la copia de ajustes del equipo puede ser vieja.
+   */
+  auto_fire_on_add?: boolean;
   order?: {
     id: number;
     state: string;
@@ -1605,9 +1610,17 @@ export class TableSessionsService {
       `Items appended: session=${sessionId} order=${session.order_id} lines=${dto.items.length}`,
     );
     const view = await this.findOne(sessionId);
-    return stockWarnings.length > 0
-      ? { ...view, stock_warnings: stockWarnings }
-      : view;
+    const restaurant = (
+      storeSettings as { restaurant?: { tables_auto_fire_on_add?: unknown } } | null | undefined
+    )?.restaurant;
+    return {
+      ...view,
+      ...(stockWarnings.length > 0 && { stock_warnings: stockWarnings }),
+      ...(options.channel !== 'ecommerce' &&
+        storeSettings !== undefined && {
+          auto_fire_on_add: restaurant?.tables_auto_fire_on_add === true,
+        }),
+    };
   }
 
   /**

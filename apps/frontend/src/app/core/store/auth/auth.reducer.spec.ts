@@ -267,6 +267,31 @@ describe('authReducer · voz de la tienda en otro equipo (QUI-1466)', () => {
   });
 });
 
+describe('authReducer · envío a cocina en un equipo ya abierto (QUI-1484)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const off = { kitchen_mode: 'physical', tables_auto_fire_on_add: false, kitchen_auto_fire: { enabled: false } } as const;
+  const on = { ...off, tables_auto_fire_on_add: true, kitchen_auto_fire: { enabled: true } } as const;
+  const session = {
+    ...initialAuthState,
+    user: { id: 1 },
+    tokens: { access_token: 'a', refresh_token: 'r' },
+    store_settings: { general: { name: 'Norte' }, restaurant: { ...off, auto_delivery: true } } as any,
+  };
+
+  it('aplica lo nuevo sin tocar los demás ajustes y queda guardado para cuando recargue', () => {
+    const next = authReducer(session, AuthActions.storeKitchenSettingsSynced({ kitchen: on }));
+    const expected = { general: { name: 'Norte' }, restaurant: { ...on, auto_delivery: true } } as any;
+    expect(next.store_settings).toEqual(expected);
+    expect(JSON.parse(localStorage.getItem('vendix_auth_state')!).store_settings).toEqual(expected);
+  });
+
+  it('si nada cambió no toca los ajustes', () => {
+    expect(authReducer(session, AuthActions.storeKitchenSettingsSynced({ kitchen: off }))).toBe(session);
+  });
+});
+
 describe('authReducer panelOrderSynced (QUI-1392)', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());

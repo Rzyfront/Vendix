@@ -706,6 +706,24 @@ export const authReducer = createReducer(
     return newState;
   }),
 
+  // QUI-1484: el celular ya abierto se entera de que la tienda cambió cómo envía a
+  // cocina. Si nada cambió, quien lee los ajustes no se entera.
+  on(AuthActions.storeKitchenSettingsSynced, (state, { kitchen }) => {
+    const settings = state.store_settings;
+    if (!settings) return state;
+    const current = settings.restaurant as Record<string, unknown> | undefined;
+    const changed = Object.entries(kitchen).some(
+      ([key, value]) => JSON.stringify(value) !== JSON.stringify(current?.[key]),
+    );
+    if (!changed) return state;
+    const newState = {
+      ...state,
+      store_settings: { ...settings, restaurant: { ...settings.restaurant, ...kitchen } },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   on(AuthActions.updateStoreSettingsSuccess, (state, { store_settings }) => {
     const newState = {
       ...state,

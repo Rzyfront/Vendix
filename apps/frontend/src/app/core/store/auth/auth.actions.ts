@@ -2,6 +2,7 @@ import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { createAction, props } from '@ngrx/store';
 import type { ReadingPreferences } from '../../../shared/utils/panel-reading.util';
 import type { VoiceReadoutMode } from '../../services/voice-readout.types';
+import type { KitchenPanelSettings } from '../../models/store-settings.interface';
 import type { VexPreferences } from '../../services/vex-preferences.service';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
 import type { HideablePanel, PanelOrder } from '../../../shared/constants/panel-order';
@@ -386,6 +387,12 @@ export const vexPreferencesSynced = createAction(
 export const storeVoiceModeSynced = createAction(
   '[Auth] Store Voice Mode Synced',
   props<{ voice_mode: VoiceReadoutMode }>(),
+);
+
+/** QUI-1484 · Ajustes de cocina de la tienda, recién leídos del servidor. */
+export const storeKitchenSettingsSynced = createAction(
+  '[Auth] Store Kitchen Settings Synced',
+  props<{ kitchen: KitchenPanelSettings }>(),
 );
 
 /** QUI-1395 · Cambió la cantidad por página: las listas con estado propio vuelven a la 1. */

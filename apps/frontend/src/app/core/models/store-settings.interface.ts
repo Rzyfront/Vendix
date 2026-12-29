@@ -589,6 +589,12 @@ export interface KitchenAutoFireSettings {
   before?: { tables_auto_fire_on_add?: boolean; qr_auto_fire?: boolean };
 }
 
+/** QUI-1484 — lo que un panel abierto recibe en vivo, sin volver a entrar. */
+export type KitchenPanelSettings = Pick<
+  RestaurantSettings,
+  'kitchen_mode' | 'tables_auto_fire_on_add' | 'kitchen_auto_fire' | 'hybrid_printing'
+>;
+
 /** Hotelería (H0.5): check-in/check-out hours (`HH:mm`) and RNT number. */
 export interface HospitalitySettings {
   check_in_time: string;

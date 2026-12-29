@@ -1,4 +1,5 @@
 import {
+  kitchenPanelSettings,
   normalizeHybridPrintTrigger,
   normalizeKitchenMode,
   resolveHybridPrintPolicyFrom,
@@ -91,5 +92,19 @@ describe('política de impresión híbrida (QUI-1301)', () => {
     expect(shouldAutoPrintTicket(p, 'on_fire', 3)).toBe(false);
     // Solo el evento configurado.
     expect(shouldAutoPrintTicket(p, 'on_preparation', 2)).toBe(false);
+  });
+});
+
+describe('kitchenPanelSettings (QUI-1484)', () => {
+  it('normaliza lo que falta y solo lleva los ajustes de cocina', () => {
+    expect(kitchenPanelSettings({ restaurant: { kitchen_mode: 'physical', auto_delivery: true } })).toEqual({
+      kitchen_mode: 'physical',
+      tables_auto_fire_on_add: false,
+      kitchen_auto_fire: { enabled: false },
+    });
+  });
+
+  it.each([null, {}, { general: {} }])('sin ajustes de restaurante no dice nada (%j)', (settings) => {
+    expect(kitchenPanelSettings(settings)).toBeNull();
   });
 });

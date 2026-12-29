@@ -41,8 +41,9 @@ export function isStaffBellEvent(payload: unknown): boolean {
   // the orders list read it from their own streams; it has no flow because it
   // is not a notice (no id, title nor body), so it never reaches the bell.
   if (type.startsWith('ticket.')) return false;
-  // QUI-1457: a store setting that the kitchen boards read live; not a notice.
-  if (type === 'settings.updated') return false;
+  // QUI-1484: a store setting that changed. It shares the staff stream so every
+  // open panel applies it; without `id` the panel never treats it as a notice.
+  if (type === 'settings.updated') return true;
   return !DINER_TABLE_ECHO_TYPES.has(type);
 }
 

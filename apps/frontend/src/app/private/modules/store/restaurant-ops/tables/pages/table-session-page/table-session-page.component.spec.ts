@@ -1196,6 +1196,20 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(toast.warning).not.toHaveBeenCalled();
     });
 
+    for (const [local, server, sends] of [[false, true, true], [true, false, false], [true, undefined, true]] as const) {
+      it(`QUI-1484: al agregar manda el servidor (equipo ${local}, servidor ${server})`, () => {
+        settings.set({ restaurant: { tables_auto_fire_on_add: local } });
+        component.session.set(session([]));
+        api.addItems.and.returnValue(of({ ...session([pending(1)]), auto_fire_on_add: server }));
+        api.getSession.and.returnValue(new Subject<TableSession>());
+        kitchen.fireOrderItems.and.returnValue(of(fireResult));
+
+        component.onAddItems([{ product_id: 1, quantity: 1 } as TableSessionAddItem]);
+
+        expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(sends ? 1 : 0);
+      });
+    }
+
     it('avisa qué plato va sin receta y cuál tiene una receta sin ingredientes, y los envía igual', () => {
       component.session.set(session([pending(1), pending(2), pending(3)]));
       kitchen.previewFire.and.returnValue(of(preview([
