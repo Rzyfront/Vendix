@@ -2,9 +2,10 @@ import { resolveLineTotals } from '@money-kernel/tax-inclusive-math';
 import {
   applyGrossDiscountRetax,
   resolveGrossDiscountByLine,
+  resolveGrossPromotionByLine,
 } from '../../../../../../../../backend/src/domains/store/taxes/utils/order-discount-tax.util';
 import type { CartDiscount, CartItem, PromotionLineScope } from '../models/cart.model';
-import { cartDiscountDisplay, discountedCartTotals, promotionLineScope } from './pos-discount-tax.util';
+import { cartDiscountDisplay, cartPromotionByLine, discountedCartTotals, promotionLineScope } from './pos-discount-tax.util';
 
 /**
  * Como cajero, quiero que el descuento y el IVA que veo sean los que quedan en
@@ -120,7 +121,7 @@ describe('contra las funciones del servidor', () => {
     expect(Math.round((totals.subtotal - totals.discountAmount + totals.taxAmount) * 100)).toBe(2475000);
   });
 
-  it('reparte y recalcula igual en 400 carritos variados', () => {
+  it('reparte y recalcula igual en 400 carritos variados, también con un cupón que va a su producto', () => {
     let seed = 2211;
     const next = (max: number) => {
       seed = (seed * 48271) % 2147483647;
@@ -154,14 +155,67 @@ describe('contra las funciones del servidor', () => {
           couponTotal,
         }),
       );
-      const actual = discountedCartTotals(items, [
-        promo(promotionTotal, scoped ? { product_ids: [target + 1] } : undefined),
-        coupon(couponTotal),
-      ]);
+      const promotion = promo(promotionTotal, scoped ? { product_ids: [target + 1] } : undefined);
+      const actual = discountedCartTotals(items, [promotion, coupon(couponTotal)]);
       expect([actual.discountAmount, actual.taxAmount])
         .withContext(`carrito ${n}`)
         .toEqual([expected.totalBaseDiscount, expected.totalTax]);
+
+      // QUI-1492: el mismo carrito con un cupón que descuenta en una sola línea.
+      const promotionByLine = scoped ? gross.map((_, i) => (i === target ? promotionTotal : 0)) : null;
+      const taken = resolveGrossPromotionByLine(gross, { promotionTotal, promotionByLine });
+      expect(cartPromotionByLine(items, [promotion])).withContext(`promoción ${n}`).toEqual(taken);
+      const gift = next(items.length);
+      const wanted = round2((gross[gift] * (1 + next(130))) / 100);
+      const giftTotal = round2(Math.max(0, Math.min(wanted, gross[gift] - taken[gift])));
+      const own = applyGrossDiscountRetax(
+        server,
+        resolveGrossDiscountByLine(gross, {
+          promotionTotal,
+          promotionByLine,
+          couponTotal: giftTotal,
+          couponByLine: gross.map((_, i) => (i === gift ? wanted : 0)),
+        }),
+      );
+      const shown = discountedCartTotals(items, [
+        promotion,
+        { ...coupon(giftTotal), coupon_by_line: { [items[gift].id]: wanted } },
+      ]);
+      expect([shown.discountAmount, shown.taxAmount])
+        .withContext(`cupón de un producto ${n}`)
+        .toEqual([own.totalBaseDiscount, own.totalTax]);
     }
+  });
+});
+
+/** QUI-1492 — Como cajero, quiero que el premio cubra su producto y no toque el resto de la cuenta. */
+describe('cupón que va a su producto', () => {
+  const burger = () => line(1, 22000, 20370.37, [0.08]);
+  const soda = () => line(2, 8000, 6722.69, [0.19]);
+  const lemonade = () => line(2, 8000, 7407.41, [0.08]);
+  const reward = (amount: number) => ({ ...coupon(amount), coupon_by_line: { l1: 22000 } }) as CartDiscount;
+  const twenty = promo(4400, { product_ids: [1] });
+  const cases: Array<[string, CartItem[], CartDiscount[], number, number]> = [
+    ['hamburguesa de regalo y gaseosa: INC 0 e IVA $1.277,31', [burger(), soda()], [reward(22000)], 1277.31, 8000],
+    ['20 % en la hamburguesa: el premio descuenta $17.600', [burger(), lemonade()], [twenty, reward(17600)], 592.59, 8000],
+    ['10 % de toda la orden: el premio descuenta $19.800', [burger(), lemonade()], [promo(3000), reward(19800)], 533.33, 7200],
+  ];
+  for (const [name, items, discounts, tax, paid] of cases) {
+    it(name, () => {
+      const totals = discountedCartTotals(items, discounts);
+      expect(totals.taxAmount).toBe(tax);
+      expect(Math.round((totals.subtotal - totals.discountAmount + tax) * 100)).toBe(paid * 100);
+      // Lo que se ve por línea y por descuento suma lo mismo que el resumen.
+      const shown = cartDiscountDisplay(items, discounts, totals);
+      expect(shown.lineTax).toEqual({ l1: 0, l2: tax });
+      const amounts = Object.values(shown.amounts).reduce((a, b) => a + b, 0);
+      expect(Math.round(amounts * 100)).toBe(Math.round(totals.discountAmount * 100));
+    });
+  }
+
+  it('si su producto ya no está en la venta, se reparte como cualquier cupón', () => {
+    const items = [soda(), lemonade()].map((item, i) => ({ ...item, id: `x${i}` }));
+    expect(discountedCartTotals(items, [reward(5000)])).toEqual(discountedCartTotals(items, [coupon(5000)]));
   });
 });
 

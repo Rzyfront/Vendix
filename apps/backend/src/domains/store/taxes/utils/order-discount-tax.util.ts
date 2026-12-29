@@ -382,39 +382,43 @@ export function distributeAmount(
  *   alineado por índice con las líneas del caller. `null` cuando no hay un
  *   mapeo confiable o cuando todas las promociones aplicadas son de alcance
  *   ORDEN: en ese caso se conserva el reparto histórico por bruto.
- * - `couponTotal`: monto agregado del cupón (sin desglose por línea).
+ * - `couponTotal`: monto agregado del cupón.
+ * - `couponByLine`: lo que el cupón descuenta en cada línea, alineado por
+ *   índice con las del caller. Ausente o `null` (todos los cupones de hoy) = el
+ *   cupón se reparte por el bruto que queda, como siempre.
  */
 export interface GrossDiscountSplit {
   promotionTotal: number;
   promotionByLine: ReadonlyArray<number> | null;
   couponTotal: number;
+  couponByLine?: ReadonlyArray<number> | null;
+}
+
+/** Montos por línea alineados con las líneas del caller; `null` si no sirven. */
+function alignedByLine(
+  byLine: ReadonlyArray<number> | null | undefined,
+  lineCount: number,
+): ReadonlyArray<number> | null {
+  return byLine && byLine.length === lineCount ? byLine : null;
 }
 
 /**
- * Reparte el descuento BRUTO de una venta entre sus líneas respetando el
- * alcance de la promoción (F1): la parte promocional va a las líneas a las que
- * el motor la aplicó —nunca a una línea fuera de alcance, que con tarifas
- * mezcladas declararía mal el IVA— y el cupón se reparte proporcional al
- * bruto que le queda a cada línea después de la promoción.
- *
- * Sin desglose por línea (`promotionByLine` null o de otro largo) el
- * resultado es EXACTAMENTE el histórico: `distributeAmount(promo + cupón,
- * bruto)`. Así las promociones de alcance orden no cambian un centavo.
- *
- * Σ resultado = `promotionTotal + couponTotal` a centavo, y ninguna línea
- * recibe más que su bruto mientras el total quepa.
+ * Parte BRUTA de las promociones que le toca a cada línea: la del motor si hay
+ * desglose, o por bruto si la promoción es de toda la orden. Es el primer paso
+ * de `resolveGrossDiscountByLine` y lo que se le informa a
+ * `CouponsService.validate` en `promotion_discount`.
  */
-export function resolveGrossDiscountByLine(
+export function resolveGrossPromotionByLine(
   grossByLine: ReadonlyArray<number>,
-  split: GrossDiscountSplit,
+  split: Pick<GrossDiscountSplit, 'promotionTotal' | 'promotionByLine'>,
 ): number[] {
   const gross = grossByLine.map((g) => Math.max(0, Number(g) || 0));
   const promotionTotal = round2(Math.max(0, Number(split.promotionTotal) || 0));
-  const couponTotal = round2(Math.max(0, Number(split.couponTotal) || 0));
-  const byLine = split.promotionByLine;
-  if (!byLine || byLine.length !== gross.length) {
-    const total = round2(promotionTotal + couponTotal);
-    return total > 0 ? distributeAmount(total, gross) : gross.map(() => 0);
+  const byLine = alignedByLine(split.promotionByLine, gross.length);
+  if (!byLine) {
+    return promotionTotal > 0
+      ? distributeAmount(promotionTotal, gross)
+      : gross.map(() => 0);
   }
 
   const promo = gross.map((g, i) =>
@@ -455,13 +459,82 @@ export function resolveGrossDiscountByLine(
       excess -= take;
     }
   }
+  return promo;
+}
 
-  const coupon =
-    couponTotal > 0
-      ? distributeAmount(
-          couponTotal,
-          gross.map((g, i) => Math.max(0, g - promo[i])),
-        )
+/**
+ * Cupón con desglose: cada línea recibe lo suyo hasta lo que le dejó la
+ * promoción. Si el total trae más, se completa dentro de esas mismas líneas; a
+ * las demás solo pasan centavos de redondeo (máximo 1 ¢ por línea), nunca
+ * dinero del cupón: con tarifas mezcladas declararía mal el impuesto.
+ */
+function resolveCouponByLine(
+  remaining: ReadonlyArray<number>,
+  couponTotal: number,
+  byLine: ReadonlyArray<number>,
+): number[] {
+  const toCents = (v: number) =>
+    Math.round((Math.max(0, Number(v) || 0) + Number.EPSILON) * 100);
+  const room = remaining.map(toCents);
+  const wanted = byLine.map(toCents);
+  const taken = room.map((r, i) => Math.min(r, wanted[i]));
+  let left = toCents(couponTotal) - taken.reduce((a, b) => a + b, 0);
+
+  if (left < 0) {
+    const order = taken.map((v, i) => ({ i, v })).sort((a, b) => b.v - a.v);
+    for (const { i } of order) {
+      const cut = Math.min(-left, taken[i]);
+      taken[i] -= cut;
+      left += cut;
+    }
+  }
+  const fill = (weights: number[]) => {
+    const cents = Math.min(left, weights.reduce((a, b) => a + b, 0));
+    distributeCents(cents, weights).forEach((c, i) => (taken[i] += c));
+    left -= cents;
+  };
+  if (left > 0) fill(room.map((r, i) => (wanted[i] > 0 ? r - taken[i] : 0)));
+  if (left > 0 && left <= room.length) fill(room.map((r, i) => r - taken[i]));
+  return taken.map((c) => round2(c / 100));
+}
+
+/**
+ * Reparte el descuento BRUTO de una venta entre sus líneas, en un solo orden:
+ * promoción (de producto o de toda la orden) y luego cupón.
+ *
+ * La promoción va a las líneas a las que el motor la aplicó (F1) —nunca a una
+ * fuera de alcance, que con tarifas mezcladas declararía mal el IVA—. El cupón
+ * con `couponByLine` va a las suyas, hasta lo que quede en cada una; sin él se
+ * reparte proporcional al bruto que le queda a cada línea.
+ *
+ * Sin ningún desglose por línea (null o de otro largo) el resultado es
+ * EXACTAMENTE el histórico: `distributeAmount(promo + cupón, bruto)`. Así las
+ * promociones de alcance orden no cambian un centavo.
+ *
+ * Σ resultado = `promotionTotal + couponTotal` a centavo, y ninguna línea
+ * recibe más que su bruto mientras el total quepa. Con `couponByLine`, lo que
+ * no quepa en las líneas del cupón no se descuenta.
+ */
+export function resolveGrossDiscountByLine(
+  grossByLine: ReadonlyArray<number>,
+  split: GrossDiscountSplit,
+): number[] {
+  const gross = grossByLine.map((g) => Math.max(0, Number(g) || 0));
+  const promotionTotal = round2(Math.max(0, Number(split.promotionTotal) || 0));
+  const couponTotal = round2(Math.max(0, Number(split.couponTotal) || 0));
+  const alignedCoupon = alignedByLine(split.couponByLine, gross.length);
+  const couponByLine = alignedCoupon?.some((v) => v > 0) ? alignedCoupon : null;
+  if (!couponByLine && !alignedByLine(split.promotionByLine, gross.length)) {
+    const total = round2(promotionTotal + couponTotal);
+    return total > 0 ? distributeAmount(total, gross) : gross.map(() => 0);
+  }
+
+  const promo = resolveGrossPromotionByLine(gross, split);
+  const remaining = gross.map((g, i) => Math.max(0, g - promo[i]));
+  const coupon = couponByLine
+    ? resolveCouponByLine(remaining, couponTotal, couponByLine)
+    : couponTotal > 0
+      ? distributeAmount(couponTotal, remaining)
       : gross.map(() => 0);
   return gross.map((_, i) => round2(promo[i] + coupon[i]));
 }

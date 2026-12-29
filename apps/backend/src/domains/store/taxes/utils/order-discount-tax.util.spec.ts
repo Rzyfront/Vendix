@@ -5,6 +5,7 @@ import {
   distributeAmount,
   preDiscountTaxAmounts,
   resolveGrossDiscountByLine,
+  resolveGrossPromotionByLine,
   DiscountableLine,
   GrossDiscountableLine,
 } from './order-discount-tax.util';
@@ -430,3 +431,173 @@ describe('resolveGrossDiscountByLine — F1: la promoción va sólo a sus línea
 function round(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
+
+/**
+ * QUI-1492 — copia congelada del reparto anterior (`origin/develop` 21f86edfb5).
+ * No se actualiza: prueba que ningún cupón o promoción actual cambia un centavo.
+ */
+function frozenDistributeCents(targetCents: number, weights: number[]): number[] {
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  if (totalWeight <= 0 || targetCents <= 0) return weights.map(() => 0);
+  const raw = weights.map((w) => (targetCents * w) / totalWeight);
+  const result = raw.map((r) => Math.floor(r));
+  let remaining = targetCents - result.reduce((a, b) => a + b, 0);
+  const order = raw
+    .map((r, i) => ({ i, frac: r - result[i], w: weights[i] }))
+    .sort((a, b) => b.frac - a.frac || b.w - a.w);
+  for (let k = 0; k < order.length && remaining > 0; k++, remaining--) result[order[k].i] += 1;
+  return result;
+}
+function frozenDiscountByLine(
+  gross: number[],
+  split: { promotionTotal: number; promotionByLine: number[] | null; couponTotal: number },
+): number[] {
+  const amount = (total: number, weights: number[]) =>
+    frozenDistributeCents(Math.round((total + Number.EPSILON) * 100), weights).map((c) => round(c / 100));
+  const { promotionTotal, couponTotal, promotionByLine: byLine } = split;
+  if (!byLine || byLine.length !== gross.length) {
+    const total = round(promotionTotal + couponTotal);
+    return total > 0 ? amount(total, gross) : gross.map(() => 0);
+  }
+  const promo = gross.map((g, i) => round(Math.min(g, Math.max(0, byLine[i] || 0))));
+  const leftover = Math.round((promotionTotal - promo.reduce((s, v) => s + v, 0)) * 100);
+  if (leftover > 0) {
+    const extra = frozenDistributeCents(leftover, gross.map((g, i) => (promo[i] > 0 ? Math.max(0, g - promo[i]) : 0)));
+    const placed = extra.reduce((s, v) => s + v, 0);
+    const rest = placed < leftover
+      ? frozenDistributeCents(leftover - placed, gross.map((g, i) => Math.max(0, g - promo[i] - extra[i] / 100)))
+      : gross.map(() => 0);
+    gross.forEach((_, i) => (promo[i] = round(promo[i] + (extra[i] + rest[i]) / 100)));
+  } else if (leftover < 0) {
+    let excess = -leftover;
+    for (const { i } of promo.map((v, i) => ({ i, v })).sort((a, b) => b.v - a.v)) {
+      if (excess <= 0) break;
+      const take = Math.min(excess, Math.round(promo[i] * 100));
+      promo[i] = round(promo[i] - take / 100);
+      excess -= take;
+    }
+  }
+  const coupon = couponTotal > 0
+    ? amount(couponTotal, gross.map((g, i) => Math.max(0, g - promo[i])))
+    : gross.map(() => 0);
+  return gross.map((_, i) => round(promo[i] + coupon[i]));
+}
+
+describe('couponByLine — el cupón que va a su producto (QUI-1492)', () => {
+  const cents = (n: number) => Math.round(n * 100);
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  const RATES = [[], [0.19], [0.05], [0.08], [0.19, 0.08]];
+
+  /** Ventas con semilla fija: tarifas mixtas, incluidas y sumadas, promoción por línea o de toda la orden. */
+  function* sales(count: number) {
+    let seed = 1492;
+    const next = (max: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % max;
+    };
+    for (let n = 0; n < count; n++) {
+      const lines: GrossDiscountableLine[] = Array.from({ length: 1 + next(6) }, () => {
+        const rates = RATES[next(RATES.length)];
+        const is_inclusive = next(2) === 1;
+        const units = 1 + next(4);
+        const unit = resolveLineTotals((100 + next(5_000_000)) / 100, rates.map((rate) => ({ rate, is_inclusive })));
+        const base = round(unit.base * units);
+        const tax = sum(unit.taxes.map((row) => round(row.amount * units)));
+        return { base, grossOriginal: round(base + tax), taxRows: rates.map((rate) => ({ rate, is_inclusive })) };
+      });
+      const gross = lines.map((l) => l.grossOriginal);
+      const mode = ['line', 'order', 'none'][next(3)];
+      const raw = gross.map((g) => (mode === 'line' && next(2) === 0 ? 0 : round((g * next(101)) / 100)));
+      // A veces el total del motor no cuadra con sus líneas por unos centavos.
+      const drift = mode === 'line' && sum(raw) > 1 ? (next(7) - 3) / 100 : 0;
+      const promotionTotal = mode === 'none' ? 0 : Math.min(round(sum(gross)), Math.max(0, round(sum(raw) + drift)));
+      yield {
+        n, lines, gross, promotionTotal, next,
+        promotionByLine: mode === 'line' ? raw : null,
+        couponTotal: round(((sum(gross) - promotionTotal) * next(101)) / 100),
+      };
+    }
+  }
+
+  it('sin `couponByLine`, 6.000 ventas dan lo mismo que hoy, al centavo', () => {
+    let count = 0;
+    for (const { n, lines, gross, promotionTotal, promotionByLine, couponTotal } of sales(6000)) {
+      const split = { promotionTotal, promotionByLine, couponTotal };
+      const before = frozenDiscountByLine(gross, split);
+      for (const now of [split, { ...split, couponByLine: null }, { ...split, couponByLine: gross.map(() => 0) }]) {
+        const byLine = resolveGrossDiscountByLine(gross, now);
+        if (JSON.stringify(byLine) !== JSON.stringify(before)) {
+          throw new Error(`venta ${n}: ${JSON.stringify({ gross, now, byLine, before })}`);
+        }
+      }
+      expect(applyGrossDiscountRetax(lines, resolveGrossDiscountByLine(gross, split))).toEqual(
+        applyGrossDiscountRetax(lines, before),
+      );
+      count++;
+    }
+    expect(count).toBe(6000);
+  });
+
+  it('6.000 ventas con cupón por línea: cierra al centavo, ninguna línea pasa su valor y las demás no se tocan', () => {
+    for (const { n, lines, gross, promotionTotal, promotionByLine, next } of sales(6000)) {
+      const promo = resolveGrossPromotionByLine(gross, { promotionTotal, promotionByLine });
+      const target = next(gross.length);
+      const wanted = gross.map((g, i) => (i === target || next(4) === 0 ? round((g * next(131)) / 100) : 0));
+      const capped = wanted.map((w, i) => round(Math.min(w, Math.max(0, gross[i] - promo[i]))));
+      const couponTotal = round(sum(capped));
+      const byLine = resolveGrossDiscountByLine(gross, { promotionTotal, promotionByLine, couponTotal, couponByLine: wanted });
+      const errors: string[] = [];
+      if (couponTotal > 0) {
+        gross.forEach((_, i) => {
+          if (cents(byLine[i]) !== cents(promo[i]) + cents(capped[i])) errors.push(`línea ${i}`);
+        });
+      }
+      if (gross.some((g, i) => cents(byLine[i]) > cents(g))) errors.push('pasa su valor');
+      if (cents(sum(byLine)) !== cents(promotionTotal) + cents(couponTotal)) errors.push('no cierra');
+      const { totalBase, totalTax } = applyGrossDiscountRetax(lines, byLine);
+      if (cents(totalBase + totalTax) !== cents(sum(gross)) - cents(sum(byLine))) errors.push('impuesto');
+      if (errors.length) throw new Error(`venta ${n}: ${errors.join(', ')} ${JSON.stringify({ gross, promo, wanted, byLine })}`);
+    }
+  });
+
+  const burger = { base: 20370.37, grossOriginal: 22000, taxRows: [{ rate: 0.08, tax_type: 'inc' }] };
+  const soda = { base: 6722.69, grossOriginal: 8000, taxRows: [{ rate: 0.19, tax_type: 'iva' }] };
+  const lemonade = { base: 7407.41, grossOriginal: 8000, taxRows: [{ rate: 0.08, tax_type: 'inc' }] };
+
+  it('hamburguesa de regalo y gaseosa: INC 0 e IVA $1.277,31; hoy declararía $775,19', () => {
+    const split = { promotionTotal: 0, promotionByLine: null, couponTotal: 22000 };
+    const own = applyGrossDiscountRetax(
+      [burger, soda],
+      resolveGrossDiscountByLine([22000, 8000], { ...split, couponByLine: [22000, 0] }),
+    );
+    expect(own.lines.map((l) => l.taxTotal)).toEqual([0, 1277.31]);
+    expect(round(own.totalBase + own.totalTax)).toBe(8000);
+    const spread = applyGrossDiscountRetax([burger, soda], resolveGrossDiscountByLine([22000, 8000], split));
+    expect(spread.totalTax).toBe(775.19);
+  });
+
+  it.each([
+    ['20 % en la hamburguesa', { promotionTotal: 4400, promotionByLine: [4400, 0] }, 17600, 8000],
+    ['10 % de toda la orden', { promotionTotal: 3000, promotionByLine: null }, 19800, 7200],
+  ])('%s y premio de $22.000: descuenta hasta lo que queda', (_name, promotion, coupon, paid) => {
+    // Aunque pidan $22.000, lo que no cabe en la hamburguesa no baja la limonada.
+    for (const couponTotal of [coupon, 22000]) {
+      const byLine = resolveGrossDiscountByLine([22000, 8000], { ...promotion, couponTotal, couponByLine: [22000, 0] });
+      expect(round(sum(byLine))).toBe(promotion.promotionTotal + coupon);
+      const { totalBase, totalTax } = applyGrossDiscountRetax([burger, lemonade], byLine);
+      expect(round(totalBase + totalTax)).toBe(paid);
+    }
+  });
+
+  it('el total manda: completa en las líneas del cupón, recorta si sobra y solo pasa centavos a las demás', () => {
+    const split = { promotionTotal: 0, promotionByLine: null };
+    const by = (couponTotal: number, couponByLine: number[]) =>
+      resolveGrossDiscountByLine([100, 50, 30], { ...split, couponTotal, couponByLine });
+    expect(by(60, [40, 10, 0])).toEqual([46, 14, 0]);
+    expect(by(30, [40, 10, 0])).toEqual([20, 10, 0]);
+    expect(by(100.01, [100, 0, 0])).toEqual([100, 0.01, 0]);
+    expect(by(130, [100, 0, 0])).toEqual([100, 0, 0]);
+    // De otro largo no sirve: reparto de siempre.
+    expect(by(18, [18])).toEqual([10, 5, 3]);
+  });
+});
