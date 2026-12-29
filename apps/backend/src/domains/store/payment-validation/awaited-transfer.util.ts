@@ -7,7 +7,7 @@ interface AwaitedPayment {
   receipt_uploaded_at?: Date | string | null;
 }
 
-type AwaitedMetadata = { awaiting_bank?: boolean; bank_rejected_at?: string };
+type AwaitedMetadata = { awaiting_bank?: boolean; awaiting_since?: string; bank_rejected_at?: string };
 
 const metadataOf = (payment: AwaitedPayment): AwaitedMetadata =>
   (payment.gateway_response as { metadata?: AwaitedMetadata } | null)?.metadata ?? {};
@@ -35,18 +35,28 @@ export function isAwaitedTablePayment(payment: AwaitedPayment): boolean {
   return sessionId != null && isAwaitingBank(payment);
 }
 
+/** QUI-1488 — cuándo confirmó el mesero el pago del comensal; antes nadie lo esperaba en el banco. */
+export function awaitingBankSince(payment: AwaitedPayment): Date | null {
+  const { awaiting_since } = metadataOf(payment);
+  return awaiting_since ? new Date(awaiting_since) : null;
+}
+
 /** QUI-1488 — suma de lo que ya espera al banco. */
 export function awaitingBankAmount(payments: ReadonlyArray<AwaitedPayment & { amount?: unknown }>): number {
   return payments.filter(isAwaitingBank).reduce((sum, payment) => sum + Number(payment.amount ?? 0), 0);
 }
 
 /** `gateway_response` de un pago del comensal que el mesero confirmó y ahora espera al banco. */
-export function withAwaitedTablePayment(gatewayResponse: unknown, tableSessionId: number): Prisma.InputJsonObject {
+export function withAwaitedTablePayment(gatewayResponse: unknown, tableSessionId: number, at: Date): Prisma.InputJsonObject {
   const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;
   return {
     ...response,
     table_session_id: response.table_session_id ?? tableSessionId,
-    metadata: { ...((response.metadata as Prisma.InputJsonObject) ?? {}), awaiting_bank: true },
+    metadata: {
+      ...((response.metadata as Prisma.InputJsonObject) ?? {}),
+      awaiting_bank: true,
+      awaiting_since: at.toISOString(),
+    },
   };
 }
 

@@ -462,6 +462,98 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
         expect(await received(check.orderId)).toBe(TOTAL);
       });
 
+      describe('«Registrar Pago» con la transferencia del comensal sin confirmar', () => {
+        beforeEach(() => {
+          (orderFlow as any).sessionsService = { assertSessionForSales: async () => undefined };
+          (orderFlow as any).settingsService = { getSettings: async () => settings };
+        });
+        afterEach(() => {
+          (orderFlow as any).settingsService = { getSettings: async () => ({}) };
+        });
+        const register = (orderId: number) =>
+          asStaff(() => orderFlow.payOrder(orderId, {
+            store_payment_method_id: transferMethodId, payment_type: 'direct', payment_reference: 'REF-1',
+          } as any));
+
+        it('queda esperando al banco y se cobra una sola vez al verificarla', async () => {
+          const check = await openCheck();
+          await db.orders.update({ where: { id: check.orderId }, data: { delivery_type: 'dine_in' } });
+          const transfer = await dinerTransfer(check);
+          expect(await register(check.orderId)).toMatchObject({
+            awaiting_transfer: true, payment: { id: transfer.id },
+          });
+          expect(await received(check.orderId)).toBe(0);
+          expect(await isAwaiting(check)).toBe(true);
+          expect((await orderOf(check.orderId)).state).toBe('draft');
+          const rows = await db.payments.findMany({ where: { order_id: check.orderId } });
+          expect(rows).toHaveLength(1);
+          expect(rows[0].gateway_reference).toBe('REF-1');
+          await verify(check, transfer.id);
+          expect(await received(check.orderId)).toBe(TOTAL);
+        });
+
+        it('si no es exactamente ese cobro, no anula ni cambia lo que pidió el comensal', async () => {
+          const check = await openCheck();
+          await db.orders.update({ where: { id: check.orderId }, data: { delivery_type: 'dine_in' } });
+          const part = await dinerTransfer(check, 60_000);
+          await expect(register(check.orderId)).rejects.toMatchObject(awaitingError);
+          expect((await orderOf(check.orderId)).state).toBe('draft');
+          const row = await db.payments.findUniqueOrThrow({ where: { id: part.id } });
+          expect([row.state, Number(row.amount)]).toEqual(['pending', 60_000]);
+        });
+      });
+
+      describe('llegó al banco más de lo que hoy se debe', () => {
+        const verifyByHand = (check: { orderId: number }, paymentId: number) =>
+          asStaff(() => orderFlow.confirmPayment(check.orderId, { source: 'http', paymentId, manualValidation: true }));
+
+        it('la cuenta bajó: se registra completa, se asienta lo que se debía y avisa el sobrante', async () => {
+          const check = await openCheck();
+          const transfer = await dinerTransfer(check);
+          await confirm(check, transfer.id);
+          await db.orders.update({
+            where: { id: check.orderId }, data: { subtotal_amount: 60_000, grand_total: 60_000 },
+          });
+          await db.order_items.updateMany({
+            where: { order_id: check.orderId }, data: { unit_price: 60_000, total_price: 60_000 },
+          });
+          // El asistente no decide qué hacer con lo que sobra.
+          await expect(verify(check, transfer.id)).rejects.toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+          expect(await received(check.orderId)).toBe(0);
+
+          notifications.createAndBroadcast.mockClear();
+          await verifyByHand(check, transfer.id);
+          expect(await received(check.orderId)).toBe(TOTAL);
+          expect(sales()).toEqual([[
+            'payment.received',
+            expect.objectContaining({ amount: 60_000, received_amount: TOTAL, subtotal_amount: 60_000, bank_verified: true }),
+          ]]);
+          expect((await db.payments.findUniqueOrThrow({ where: { id: transfer.id } })).gateway_response).toMatchObject({
+            overpaid_amount: 40_000, reconciliation_reason: 'table_overpaid',
+          });
+          expect(notifications.createAndBroadcast).toHaveBeenCalledWith(
+            storeId, 'table_payment_confirmed', 'Transferencia de más en una mesa',
+            expect.stringContaining('devuelve lo que sobra'), expect.anything(),
+          );
+          expect(await verifyByHand(check, transfer.id)).toMatchObject({ payment_confirmation_applied: false });
+          expect(await received(check.orderId)).toBe(TOTAL);
+        });
+
+        it('el comensal también pagó en línea: la transferencia no se anula y se registra sin otra venta', async () => {
+          const check = await openCheck();
+          const transfer = await dinerTransfer(check);
+          await confirm(check, transfer.id);
+          const online = await payOnline(check.orderId, TOTAL, `doble-${check.orderId}`);
+          await asStaff(() => sessions.projectOrderPaymentToTableSession(check.orderId, online.id));
+          expect((await db.payments.findUniqueOrThrow({ where: { id: transfer.id } })).state).toBe('pending');
+
+          sessionEvents.emit.mockClear();
+          await verifyByHand(check, transfer.id);
+          expect(await received(check.orderId)).toBe(2 * TOTAL);
+          expect(sales()).toHaveLength(0);
+        });
+      });
+
       it('si Pagos la rechaza, no se confirma otra vez y la mesa se cobra con «Cobrar»', async () => {
         const check = await openCheck();
         const lost = await dinerTransfer(check);

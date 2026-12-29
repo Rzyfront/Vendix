@@ -208,7 +208,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
       const bill = await service.getBill(TOKEN);
       expect(bill.pending_payments).toEqual([
-        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true, awaiting_bank: false },
+        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true, awaiting_bank: false, bank_rejected: false },
       ]);
     });
 
@@ -792,9 +792,14 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         prismaMock.payments.findMany.mockResolvedValue([
           { ...awaited(40000), ...method },
           { id: 6, state: 'pending', amount: 20000, gateway_response: { table_session_id: SESSION_ID }, ...method },
+          { ...awaited(9000, { bank_rejected_at: '2026-12-29T10:00:00.000Z' }), id: 7, ...method },
         ]);
         await expect(service.getBill(TOKEN)).resolves.toMatchObject({
-          pending_payments: [{ payment_id: 5, awaiting_bank: true }, { payment_id: 6, awaiting_bank: false }],
+          pending_payments: [
+            { payment_id: 5, awaiting_bank: true, bank_rejected: false },
+            { payment_id: 6, awaiting_bank: false, bank_rejected: false },
+            { payment_id: 7, awaiting_bank: false, bank_rejected: true },
+          ],
         });
       });
     });

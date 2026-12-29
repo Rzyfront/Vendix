@@ -16,7 +16,7 @@ describe('TableReceiptUploadComponent (QUI-1351, comprobante del comensal)', () 
       imports: [TableReceiptUploadComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: TableContextService, useValue: { receiptSentFor, uploadPaymentReceipt } },
+        { provide: TableContextService, useValue: { receiptSentFor, uploadPaymentReceipt, pendingBankRejected: signal(false) } },
       ],
     });
     const fixture = TestBed.createComponent(TableReceiptUploadComponent);

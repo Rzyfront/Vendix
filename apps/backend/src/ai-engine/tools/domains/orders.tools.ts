@@ -46,6 +46,7 @@ import {
 } from '../_adapters/order.adapter';
 import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-labels.util';
 import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
+import { isAwaitingBank } from '../../../domains/store/payment-validation/awaited-transfer.util';
 import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
 import { requiresPaymentRegistration } from '../../../domains/store/orders/order-flow/order-action-policy.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
@@ -2062,7 +2063,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           const check = await readOrderBack(orderId, (order) => {
             const waiting = (order.payments ?? []).filter(
               (p: any) =>
-                !seen.has(p.id) && ['pending', 'authorized'].includes(p.state),
+                (!seen.has(p.id) && ['pending', 'authorized'].includes(p.state)) ||
+                // QUI-1488: la transferencia que pidió el comensal ya existía y ahora espera al banco.
+                isAwaitingBank(p),
             );
             return {
               ...savedOrder(order),

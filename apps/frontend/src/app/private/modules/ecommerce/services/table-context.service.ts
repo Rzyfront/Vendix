@@ -307,6 +307,8 @@ export interface TableBill {
     has_receipt: boolean;
     /** QUI-1488 — caja ya lo confirmó; falta que llegue al banco. */
     awaiting_bank?: boolean;
+    /** QUI-1488 — caja marcó que no llegó al banco. */
+    bank_rejected?: boolean;
   }>;
   /** Propina sugerida informativa (no se paga por QR). null si no aplica. */
   suggested_tip?: {
@@ -454,6 +456,11 @@ export class TableContextService {
   readonly pendingAwaitsBank = computed(() => {
     const id = this.paymentPending()?.payment_id;
     return (this.bill()?.pending_payments ?? []).some((p) => p.payment_id === id && p.awaiting_bank === true);
+  });
+  /** QUI-1488 — el pago en espera no llegó al banco: falta otro comprobante u otro método. */
+  readonly pendingBankRejected = computed(() => {
+    const id = this.paymentPending()?.payment_id;
+    return (this.bill()?.pending_payments ?? []).some((p) => p.payment_id === id && p.bank_rejected === true);
   });
   /** QUI-1351 — pagos a los que este comensal (o su mesa) ya envió comprobante. */
   readonly receiptSentFor = signal<ReadonlySet<number>>(new Set());
@@ -987,7 +994,20 @@ export class TableContextService {
         form,
         { headers: this.getHeaders() },
       )
-      .pipe(map(() => this.receiptSentFor.update((ids) => new Set([...ids, paymentId]))));
+      .pipe(
+        map(() => {
+          this.receiptSentFor.update((ids) => new Set([...ids, paymentId]));
+          // QUI-1488 — con un comprobante nuevo, el pago rechazado vuelve a esperar al banco.
+          this.bill.update((bill) =>
+            bill && {
+              ...bill,
+              pending_payments: bill.pending_payments?.map((p) =>
+                p.payment_id === paymentId && p.bank_rejected ? { ...p, bank_rejected: false, awaiting_bank: true } : p,
+              ),
+            },
+          );
+        }),
+      );
   }
 
   /**

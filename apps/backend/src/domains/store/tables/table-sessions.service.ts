@@ -57,6 +57,8 @@ import {
 } from '../taxes/utils/final-price.util';
 import {
   resolvePaymentReceivedSaleFields,
+  saleShareMatches,
+  withOverpaidSale,
   withRecognizedSale,
 } from '../payments/utils/payment-sale-share.util';
 import {
@@ -196,6 +198,12 @@ export interface BankVerifiedConfirmation {
   automatic?: { guard: (tx: Prisma.TransactionClient) => Promise<void> };
   /** Lo que queda anotado en la misma transacción del cobro. No puede lanzar. */
   onConfirmed?: (tx: Prisma.TransactionClient) => Promise<void>;
+}
+
+/** Lo que el cajero anotó en «Registrar Pago» sobre la transferencia del comensal. */
+export interface ReceivedTransferDetails {
+  bank_account_id?: number | null;
+  payment_reference?: string | null;
 }
 
 /**
@@ -3253,6 +3261,8 @@ export class TableSessionsService {
    * celular y nadie confirmó ya no se van a recibir. Se anulan con el cobro, para
    * que ni él ni caja los sigan esperando. No mueven saldo, caja ni asientos: un
    * pago pendiente nunca los tuvo. Los pagos en línea los cierra su pasarela.
+   * La transferencia que espera al banco no se anula (QUI-1488): el dinero puede
+   * llegar, y en Pagos se verifica o se rechaza.
    */
   private async cancelDinerPendingPayments(
     client: Prisma.TransactionClient,
@@ -3269,10 +3279,11 @@ export class TableSessionsService {
             system_payment_method: { type: { in: [...STAFF_CONFIRMED_METHODS] } },
           },
         },
-        select: { id: true, amount: true, gateway_response: true },
+        select: { id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true },
       })
     ).filter(
       (payment) =>
+        !isAwaitingBank(payment) &&
         (payment.gateway_response as { table_session_id?: number } | null)
           ?.table_session_id != null,
     );
@@ -4656,23 +4667,42 @@ export class TableSessionsService {
     paymentId: number,
     bank: BankVerifiedConfirmation,
   ): Promise<TablePaymentConfirmation> {
-    const { storeId } = this.requireStoreContext();
     if (!bank.automatic) {
       await this.cashRegisterSessionsService.assertSessionForSales(this.requireContext().userId);
     }
+    return this.confirmSessionPayment(await this.latestSessionOfOrder(orderId), paymentId, bank);
+  }
+
+  /**
+   * QUI-1488 — «Registrar Pago» en el detalle de la orden, con la transferencia que
+   * pidió el comensal: la misma confirmación de la mesa, que espera al banco. Quien
+   * llama ya revisó el permiso y la caja.
+   */
+  async confirmDinerTransfer(
+    orderId: number,
+    paymentId: number,
+    received: ReceivedTransferDetails,
+  ): Promise<TablePaymentConfirmation> {
+    return this.confirmSessionPayment(await this.latestSessionOfOrder(orderId), paymentId, undefined, received);
+  }
+
+  /** La cuenta abierta de la orden o, si ya se cerró, la última. */
+  private async latestSessionOfOrder(orderId: number): Promise<{ id: number; order_id: number }> {
+    const { storeId } = this.requireStoreContext();
     const session = await this.prisma.table_sessions.findFirst({
       where: { order_id: orderId, store_id: storeId },
       orderBy: [{ closed_at: { sort: 'desc', nulls: 'first' } }, { id: 'desc' }],
       select: { id: true, order_id: true },
     });
     if (!session) throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
-    return this.confirmSessionPayment(session, paymentId, bank);
+    return session;
   }
 
   private async confirmSessionPayment(
     session: { id: number; order_id: number },
     paymentId: number,
     bank?: BankVerifiedConfirmation,
+    received?: ReceivedTransferDetails,
   ): Promise<TablePaymentConfirmation> {
     const { storeId } = this.requireStoreContext();
     const sessionId = session.id;
@@ -4818,10 +4848,22 @@ export class TableSessionsService {
       if (!bank && Number(payment.amount) > balanceDue - awaitedAmount + 0.01) {
         assertNoTransferAwaited(awaited);
       }
-      if (Number(payment.amount) > balanceDue + 0.01) {
+      // QUI-1488 — una persona vio en el banco una transferencia mayor que lo que hoy se debe
+      // (bajó la cuenta, o también se pagó en línea): el dinero ya entró. Se registra completa
+      // y el sobrante queda por devolver, igual que un pago en línea de más. A crédito no.
+      const exceeds = Number(payment.amount) > balanceDue + 0.01;
+      const surplus =
+        exceeds && bank && !bank.automatic && payment.orders.payment_form !== '2'
+          ? Math.round((Number(payment.amount) - Math.max(balanceDue, 0)) * 100) / 100
+          : 0;
+      if (exceeds && !surplus) {
         if (balanceDue <= 0.01) rejectTableAlreadyCharged();
         rejectTableBalanceChanged(
-          `Este pago es de ${formatTableMoney(Number(payment.amount))} y a la cuenta solo le falta ${formatTableMoney(balanceDue)}. ${bank ? 'Recházalo en Pagos y cobra' : 'Cobra'} ese saldo con «Cobrar».`,
+          `Este pago es de ${formatTableMoney(Number(payment.amount))} y a la cuenta solo le falta ${formatTableMoney(balanceDue)}. ${
+            bank
+              ? 'Si el dinero ya llegó, no lo rechaces ni lo cobres otra vez: revisa la cuenta antes de registrarlo.'
+              : 'Cobra ese saldo con «Cobrar».'
+          }`,
           balanceDue,
         );
       }
@@ -4861,8 +4903,10 @@ export class TableSessionsService {
         const marked = await tx.payments.updateMany({
           where: { id: payment.id, state: 'pending' },
           data: {
-            gateway_response: withAwaitedTablePayment(payment.gateway_response, sessionId),
+            gateway_response: withAwaitedTablePayment(payment.gateway_response, sessionId, new Date()),
             collected_by_user_id: userId ?? null,
+            ...(received?.bank_account_id != null ? { bank_account_id: received.bank_account_id } : {}),
+            ...(received?.payment_reference ? { gateway_reference: received.payment_reference } : {}),
             updated_at: new Date(),
           },
         });
@@ -4931,26 +4975,45 @@ export class TableSessionsService {
       //    Cuenta dividida: cada pago lleva SU porción de subtotal / impuesto /
       //    flete / propina (el último, el remanente exacto). Con los totales
       //    de la orden el asiento DR pago / CR orden no cuadraba.
-      const sale_fields = await resolvePaymentReceivedSaleFields(tx, {
-        order_id: order.id,
-        payment_id: payment.id,
-        amount: Number(payment.amount),
-      });
+      const owedPart = Math.round((Number(payment.amount) - surplus) * 100) / 100;
+      const sale_fields =
+        owedPart > 0
+          ? await resolvePaymentReceivedSaleFields(tx, {
+              order_id: order.id,
+              payment_id: payment.id,
+              amount: owedPart,
+            })
+          : null;
+      // Con sobrante solo se asienta lo que se debía, y solo si la porción cuadra.
+      const booked = sale_fields && (!surplus || saleShareMatches(sale_fields, owedPart)) ? owedPart : 0;
+      const response = surplus
+        ? {
+            ...((payment.gateway_response ?? {}) as Prisma.JsonObject),
+            reconciliation_required: true,
+            reconciliation_reason: 'table_overpaid',
+          }
+        : payment.gateway_response;
       // The check stays open and may still grow: keep what THIS payment
       // recognized, so the balance only recognizes what is missing.
       await tx.payments.update({
         where: { id: payment.id },
         data: {
-          gateway_response: withRecognizedSale(payment.gateway_response, sale_fields),
+          gateway_response:
+            !booked || !sale_fields
+              ? (response as Prisma.InputJsonObject)
+              : surplus
+                ? withOverpaidSale(response, sale_fields, surplus)
+                : withRecognizedSale(response, sale_fields),
         },
       });
-      this.eventEmitter.emit('payment.received', {
+      if (booked && sale_fields) this.eventEmitter.emit('payment.received', {
         payment_id: payment.id,
         store_id: storeId,
         organization_id: order?.stores?.organization_id,
         order_id: order?.id,
         order_number: order?.order_number,
-        amount: Number(payment.amount),
+        amount: booked,
+        ...(surplus ? { received_amount: Number(payment.amount) } : {}),
         ...sale_fields,
         // Desglose por tipo sólo con descuento de orden proyectado.
         tax_breakdown: sale_fields.tax_breakdown ?? [],
@@ -4974,6 +5037,8 @@ export class TableSessionsService {
         orderNumber: order?.order_number ?? '',
         orderId: order.id,
         amount: Number(payment.amount),
+        surplus,
+        unbooked: Math.round((Number(payment.amount) - booked) * 100) / 100,
         methodType,
         newTotalPaid: orderTotalPaid,
         shouldProject:
@@ -5093,10 +5158,16 @@ export class TableSessionsService {
       await this.notificationsService.createAndBroadcast(
         storeId,
         'table_payment_confirmed',
-        'Pago confirmado',
-        bank ? `Pago de mesa #${sessionId} verificado en el banco` : `Pago de mesa #${sessionId} confirmado por staff`,
+        result.surplus ? 'Transferencia de más en una mesa' : 'Pago confirmado',
+        result.surplus
+          ? `Llegó una transferencia de ${formatTableMoney(result.amount ?? 0)} en la orden ${result.orderNumber || `#${result.orderId}`} y sobran ${formatTableMoney(result.surplus)}. Revisa los pagos y devuelve lo que sobra. En contabilidad faltan ${formatTableMoney(result.unbooked ?? 0)} por registrar.`
+          : bank
+            ? `Pago de mesa #${sessionId} verificado en el banco`
+            : `Pago de mesa #${sessionId} confirmado por staff`,
         {
-          route: `/admin/restaurant-ops/tables/session/${sessionId}`,
+          route: result.surplus
+            ? `/admin/orders/sales/${result.orderId}`
+            : `/admin/restaurant-ops/tables/session/${sessionId}`,
           table_session_id: sessionId,
           order_id: result.orderId,
           payment_id: result.payment_id,

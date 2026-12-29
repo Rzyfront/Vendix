@@ -44,7 +44,7 @@ import { refusedByGateway } from '../../store/payments/connectors/payment-gatewa
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
 import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
-import { awaitingBankAmount, isAwaitingBank } from '../../store/payment-validation/awaited-transfer.util';
+import { awaitingBankAmount, isAwaitingBank, isRejectedAwaitedTransfer } from '../../store/payment-validation/awaited-transfer.util';
 import { S3Service } from '@common/services/s3.service';
 import {
   resolveTip,
@@ -269,6 +269,8 @@ export interface DinerPendingPayment {
   has_receipt: boolean;
   /** QUI-1488 — el personal ya lo confirmó; falta que llegue al banco. */
   awaiting_bank: boolean;
+  /** QUI-1488 — en Pagos marcaron que no llegó: hace falta otro comprobante u otro método. */
+  bank_rejected: boolean;
 }
 
 /** QUI-1351 — métodos que confirma el personal y admiten comprobante. */
@@ -1935,6 +1937,7 @@ export class EcommerceTablesService {
       method_type: row.store_payment_method?.system_payment_method?.type ?? '',
       has_receipt: !!row.receipt_s3_key,
       awaiting_bank: isAwaitingBank(row),
+      bank_rejected: isRejectedAwaitedTransfer(row),
     }));
   }
 

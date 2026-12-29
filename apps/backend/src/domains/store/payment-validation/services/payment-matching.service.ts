@@ -35,7 +35,7 @@ import {
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
-import { isAwaitedTablePayment, isAwaitingBank } from '../awaited-transfer.util';
+import { awaitingBankSince, isAwaitedTablePayment, isAwaitingBank } from '../awaited-transfer.util';
 import { rowsOfReceipt } from '../auto/payment-auto-rules';
 import { paymentSourceSql } from './payment-source.sql';
 import { onlyAccountOfBank, SourceAccounts } from './recipient-account.util';
@@ -61,6 +61,8 @@ export interface LoadedPayment extends ScorablePayment {
   currency?: string | null;
   /** QUI-1488: transferencia que cobró la tienda con «Esperar la confirmación». */
   awaiting_bank?: boolean;
+  /** QUI-1488: cuándo se confirmó en la mesa el pago por QR que espera al banco. */
+  awaiting_since?: Date | null;
   /** QUI-1488: pago por QR que espera al banco; puede cubrir solo una parte de la cuenta. */
   at_table?: boolean;
 }
@@ -491,6 +493,7 @@ export class PaymentMatchingService {
       resubmitted_at: payment.receipt_uploaded_at ?? null,
       receipt_key: payment.receipt_s3_key ?? null,
       awaiting_bank: isAwaitingBank(payment),
+      awaiting_since: awaitingBankSince(payment),
       at_table: atTable,
     };
   }
