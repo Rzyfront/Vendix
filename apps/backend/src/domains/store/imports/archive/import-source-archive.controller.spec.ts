@@ -302,6 +302,10 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       ['Hoja1', ['Mesero', 'Vale', 'Fecha']],
       ['Vales de personal', ['Nombre', 'Valor', 'Fecha']],
       ['Hoja1', ['Nombre', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Barbero', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Quien', 'Préstamo', 'Fecha']],
+      ['Avances de sueldo', ['Nombre', 'Valor', 'Fecha']],
+      ['Libranzas', ['Nombre', 'Cuota', 'Fecha']],
     ])('una hoja visible con anticipos a alguien por su oficio o su nombre («%s»: %s): 403 sin los dos permisos, 200 con ellos', async (sheet, headers) => {
       const { run, source } = await loaded();
       const [table] = await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '200000', '2026-01-02'][i])]], undefined, sheet);
