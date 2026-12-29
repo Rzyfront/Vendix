@@ -598,8 +598,8 @@ export class AiPoolService {
       if (threshold === 0) return;
       const key = `ai:pool:alert:${storeId}:month:${monthEndsAt.getTime()}:${threshold}`;
       if (this.alreadyAnnounced(key, now)) return;
-      // The notice starts off: while the store keeps it off the mark is not
-      // spent, so a store that turns it on later this month still gets it.
+      // While the store keeps the notice off the mark is not spent, so a
+      // store that turns it on later this month still gets it, once.
       if (this.flowPolicy && !(await this.balanceNoticeOn(storeId, now))) return;
       const ttl =
         Math.max(Math.ceil((monthEndsAt.getTime() - now.getTime()) / 1000), 0) +
