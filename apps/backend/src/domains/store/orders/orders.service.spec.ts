@@ -5234,6 +5234,11 @@ describe('OrdersService', () => {
             args?.select?.id
               ? [61, 62].map((id) => ({ id, product_id: 1, product_variant_id: null }))
               : []) as any);
+          // Dos líneas de $100 + IVA 19 y envío 10.
+          mockPrismaService.orders.findFirst.mockReset();
+          mockPrismaService.orders.findFirst
+            .mockResolvedValueOnce(draftOrder as any)
+            .mockResolvedValue({ ...persistedOrder, subtotal_amount: 200, tax_amount: 38, grand_total: 248 } as any);
           const saved = { product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2030-01-10T00:00:00Z'), start_time: '09:00', end_time: '10:00' };
           (mockPrismaService.bookings as any).findFirst.mockImplementation(async ({ where }: any) => ({
             ...saved, id: where.id, cart_item_id: where.id === 31 ? 'cart-21' : null,
@@ -5247,6 +5252,34 @@ describe('OrdersService', () => {
             [32, 'oi-62'],
           ]);
         } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1501: con solo booking_id la cita sigue a su línea sin reagendarse, aunque ya haya empezado', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        const releaseBooking = jest.fn();
+        const allocateBooking = jest.fn();
+        const previous = (service as any).allocationCoordinator;
+        try {
+          arrangeBookings({ id: 31, cart_item_id: 'cart-21', product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2020-01-10T00:00:00Z'), start_time: '09:00', end_time: '10:00' });
+          mockPrismaService.products.findFirst.mockResolvedValue({
+            service_pricing_type: 'per_session', requires_booking: true, requires_station: true, rental_pricing_mode: null,
+          } as any);
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { ...productTaxRow(1, { id: 10, name: 'IVA 19%', rate: 0.19, is_inclusive: false }), requires_station: true },
+          ] as any);
+          (service as any).allocationCoordinator = { releaseBooking, allocateBooking };
+          await service.updateOrderFromEditor(500, tourLine({ booking_id: 31 }));
+          expect(bookingsUpdate.mock.calls).toEqual([
+            [{ where: { id: 31 }, data: { cart_item_id: 'cart-61' } }],
+          ]);
+          expect(releaseBooking).not.toHaveBeenCalled();
+          expect(allocateBooking).not.toHaveBeenCalled();
+          expect(resolveEditorSlot).not.toHaveBeenCalled();
+        } finally {
+          (service as any).allocationCoordinator = previous;
           contextSpy.mockRestore();
         }
       });

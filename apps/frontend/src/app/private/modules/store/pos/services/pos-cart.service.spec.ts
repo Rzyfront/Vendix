@@ -183,6 +183,17 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
       });
     }
 
+    it('la línea vigente sin cita no toma la de la cancelada', async () => {
+      const service7 = (id: number, extra: any = {}) => ({ ...line(7, 20000), id, ...extra });
+      await firstValueFrom(service.loadFromOrder({
+        ...buildOrder([service7(21, cancelled), service7(22)]),
+        bookings: [{ id: 31, cart_item_id: 'cart-21', product_id: 7, product_variant_id: null,
+          status: 'confirmed', date: '2030-01-07', start_time: '09:00', end_time: '10:00' }],
+      }));
+      expect(service.cartState().items.map((item) => item.booking)).toEqual([undefined]);
+      expect(service.cartState().pendingBookings).toEqual([]);
+    });
+
     it('con todo cancelado abre vacía, sin pedir los productos cancelados', async () => {
       await firstValueFrom(service.loadFromOrder(buildOrder([{ ...line(2, 20000, cancelled), products: undefined }])));
       expect(service.cartState().items).toEqual([]);

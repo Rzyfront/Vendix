@@ -5598,8 +5598,13 @@ export class PosComponent {
       // the backend editor creates/updates the `bookings` row in the
       // same $transaction that persists the order_items. Re-agendar
       // sends `booking_id` so the existing row is updated in place.
-      const bookingBlock =
+      const scheduled =
         this.cartBookingsFromChild?.()?.get?.(item?.id) ?? null;
+      // QUI-1501 — una cita ya guardada que no se movió en esta sesión viaja
+      // solo con su id: el servidor la enlaza a la línea recreada y no la cambia.
+      const savedBookingId = Number(item?.booking?.booking_id ?? 0);
+      const keepsBooking = savedBookingId > 0 && !scheduled?.booking_id;
+      const bookingBlock = keepsBooking ? null : scheduled;
 
       return {
         item_type: isCustomItem ? 'custom' : (item?.itemType ?? 'product'),
@@ -5660,6 +5665,7 @@ export class PosComponent {
         // pipeline; the editor DTO only accepts the canonical booking
         // shape (booking_id?, provider_id?, date, start_time, end_time,
         // notes?, service_location_type?).
+        ...(keepsBooking ? { booking: { booking_id: savedBookingId } } : {}),
         ...(bookingBlock
           ? {
               booking: {

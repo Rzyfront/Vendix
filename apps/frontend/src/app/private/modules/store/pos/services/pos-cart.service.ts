@@ -1744,8 +1744,13 @@ export class PosCartService {
     const rows: any[] = order?.order_items ?? [];
     const cancelled = rows.filter((row) => row.cancelled_at);
     if (cancelled.length === 0) return order;
+    // Su cita tampoco pasa a otra línea del mismo servicio.
+    const cancelledRefs = new Set(cancelled.flatMap((row) => [`cart-${row.id}`, `oi-${row.id}`]));
     return {
       ...order,
+      ...(Array.isArray(order.bookings)
+        ? { bookings: order.bookings.filter((b: any) => !cancelledRefs.has(b?.cart_item_id)) }
+        : {}),
       order_items: rows.filter((row) => !row.cancelled_at),
       cancelled_items: cancelled.map((row): CancelledCartLine => {
         const line = this.mapOrderItemToCartItem(row, null, new Map());

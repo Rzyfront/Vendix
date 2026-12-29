@@ -491,6 +491,14 @@ type EmptiedCancelFacts = Pick<
   'refunds' | 'undeliveredDispatchNote' | 'lodging_folio' | 'payments'
 >;
 
+/**
+ * QUI-1501 — cita del editor con solo `booking_id`: no cambia de horario, solo
+ * sigue a su línea recreada.
+ */
+const keepsBooking = (
+  booking: { booking_id?: number; date?: string; start_time?: string; end_time?: string } | null | undefined,
+): boolean => !!booking?.booking_id && !booking.date && !booking.start_time && !booking.end_time;
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -6042,7 +6050,7 @@ export class OrdersService {
       const requiredStationProducts = new Set(productRows.filter((p) => p.requires_station).map((p) => p.id));
       for (const item of dto.items) {
         if (item.product_id && requiredStationProducts.has(item.product_id)) {
-          if (item.quantity !== 1 || !item.booking?.date || !item.booking.start_time || !item.booking.end_time || (!item.booking.booking_id && !item.booking.station_id)) {
+          if (item.quantity !== 1 || (!keepsBooking(item.booking) && (!item.booking?.date || !item.booking.start_time || !item.booking.end_time || (!item.booking.booking_id && !item.booking.station_id)))) {
             throw new VendixHttpException(ErrorCodes.STATION_012, 'El servicio requiere una reserva y estación para cada unidad.');
           }
           if (!this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
@@ -7352,7 +7360,7 @@ export class OrdersService {
       const itemsWithBooking = dto.items
         .map((item, idx) => ({ item, idx }))
         .filter(({ item }) => item.booking);
-      if (itemsWithBooking.length > 0 && !dto.customer_id) {
+      if (itemsWithBooking.some(({ item }) => !keepsBooking(item.booking)) && !dto.customer_id) {
         throw new VendixHttpException(
           ErrorCodes.POS_BOOKING_REQUIRES_CUSTOMER,
           'Para agendar un servicio la orden requiere un cliente asignado.',
@@ -7395,6 +7403,17 @@ export class OrdersService {
                 { stage: 'booking_update' },
               );
             }
+            // La línea se recreó con otro id: la cita la sigue. Conserva su
+            // prefijo, porque `cart-` decide a qué cuenta va un depósito.
+            const cart_item_id = isOrderLineCartItemId(existing.cart_item_id)
+              ? orderLineCartItemId(orderItemId)
+              : `oi-${orderItemId}`;
+            if (keepsBooking(b)) {
+              // Sin tocar horario, profesional ni estación: una cita que ya
+              // empezó no se puede volver a apartar y frenaría el guardado.
+              await tx.bookings.update({ where: { id: existing.id }, data: { cart_item_id } });
+              continue;
+            }
             const product = await tx.products.findFirst({ where: { id: existing.product_id, store_id: storeId }, select: { requires_station: true } });
             const previousAllocation = product?.requires_station ? await tx.service_allocations.findFirst({ where: { store_id: storeId, booking_id: existing.id, state: { in: ['held', 'payment_pending', 'confirmed', 'in_service'] } }, select: { station_id: true } }) : null;
             if (product?.requires_station) await this.allocationCoordinator!.releaseBooking(tx, storeId, existing.id, 'cancelled');
@@ -7435,11 +7454,7 @@ export class OrdersService {
             await tx.bookings.update({
               where: { id: b.booking_id },
               data: {
-                // La línea se recreó con otro id: la cita la sigue. Conserva su
-                // prefijo, porque `cart-` decide a qué cuenta va un depósito.
-                cart_item_id: isOrderLineCartItemId(existing.cart_item_id)
-                  ? orderLineCartItemId(orderItemId)
-                  : `oi-${orderItemId}`,
+                cart_item_id,
                 provider_id: nextProviderId,
                 date: b.date ? new Date(b.date) : undefined,
                 start_time: b.start_time ?? undefined,

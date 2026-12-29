@@ -8780,7 +8780,7 @@ export class PaymentsService {
       existingOrder
         ? () =>
             tx.order_items.findMany({
-              where: { order_id: existingOrder.id },
+              where: { order_id: existingOrder.id, cancelled_at: null },
               select: {
                 product_id: true,
                 product_variant_id: true,
@@ -8842,10 +8842,11 @@ export class PaymentsService {
         // Orden adoptada: las líneas PERSISTIDAS son la verdad. El impuesto
         // pre-descuento se reconstruye de `tax_rate × total_price` (las filas
         // guardadas pueden venir ya descontadas: `existingOrder.tax_amount`
-        // NO es pre-descuento), así el cobro es idempotente.
+        // NO es pre-descuento), así el cobro es idempotente. Lo cancelado se
+        // conserva en la orden, pero no se cobra (QUI-1501).
         const adoptedItems: any[] = existingOrder
           ? await tx.order_items.findMany({
-              where: { order_id: existingOrder.id },
+              where: { order_id: existingOrder.id, cancelled_at: null },
               include: { order_item_taxes: true },
             })
           : [];
@@ -9204,7 +9205,7 @@ export class PaymentsService {
           ? await tx.orders.update({
               where: { id: existingOrder.id, store_id: dtoStoreId },
               data: adoptedOrderData,
-              include: { order_items: true, stores: true },
+              include: { order_items: { where: { cancelled_at: null } }, stores: true },
             })
           : await createPosOrderWithLines(tx, orderData);
 
@@ -9280,7 +9281,7 @@ export class PaymentsService {
             order = await tx.orders.update({
               where: { id: order.id, store_id: dtoStoreId },
               data: { shipping_address_id: addressId },
-              include: { order_items: true, stores: true },
+              include: { order_items: { where: { cancelled_at: null } }, stores: true },
             });
           }
         }
@@ -9341,7 +9342,7 @@ export class PaymentsService {
             order = await tx.orders.update({
               where: { id: order.id, store_id: dtoStoreId },
               data: { shipping_address_id: linkedAddressId },
-              include: { order_items: true, stores: true },
+              include: { order_items: { where: { cancelled_at: null } }, stores: true },
             });
           }
         }
