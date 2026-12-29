@@ -32,6 +32,7 @@ import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { splitRowLedger } from '../split/import-split.rules';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { confirmService, ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
@@ -530,12 +531,172 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
         }
         expect(ends[0]).toEqual({
           loaded: ['AGREGADA'],
-          count: { received: 3, excluded: 3 },
-          copy: linesOf('FAC', 3).map((cells, i) => ['ai-p1', i + 1, cells]),
-          outcomes: [1, 2, 3].map((n) => ['ai-p1', n, 'excluded', 'page_excluded']),
+          count: { received: 4, created: 1, excluded: 3 },
+          copy: [...linesOf('FAC', 3).map((cells, i) => ['ai-p1', i + 1, cells]), ['ai-p1', 4, ['AGREGADA', '']]],
+          outcomes: [...[1, 2, 3].map((n) => ['ai-p1', n, 'excluded', 'page_excluded']), ['ai-p1', 4, 'created', null]],
         });
         expect(ends[1]).toEqual(ends[0]);
       });
+    });
+  });
+
+  /**
+   * u5-43 · Como dueño que revisa una factura leída con IA y agrega la línea
+   * que faltaba, quiero que esa línea se cargue, quede guardada con las leídas
+   * y salga en el recuento una sola vez, pase lo que pase con su página.
+   */
+  describe('una fila agregada a una tabla leída con IA (u5-43)', () => {
+    const FACTS = (w: Awaited<ReturnType<typeof world>>, store: HarnessStore, run: Pick<HarnessRun, 'id' | 'store_id' | 'public_id'>) => async () => ({
+      loaded: await w.loaded(run),
+      count: await w.count(run),
+      copy: (await w.kept(store, run)).map((r) => [r.table_key, r.row_number, r.page, r.cells[0]]),
+      outcomes: (await w.outcomesOf(run)).map((o) => [o.table_key, o.row_number, o.outcome]),
+    });
+    const READ = [1, 2, 3].map((n) => ['ai-p1', n, 1, `FAC-${n}`]);
+
+    it('sin excluir nada, confirmando dos veces: 4 filas, una sola vez cada una; 8 días después siguen ahí y otra tienda no cambia', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const photo = await photoOf(400);
+        const run = await w.upload(h.a, photo);
+        await w.read(h.a, run, [linesOf('FAC', 3)]);
+        const theirs = await w.upload(h.b, photo);
+        await w.read(h.b, theirs, [linesOf('FAC', 3)]);
+        const before = await everything(h, h.b);
+        await w.setRun(run, { status: 'ready' });
+        await w.writeRow(h.a, run, 'ai-p1', 'AGREGADA');
+        await w.review(run);
+        // A first «Importar» that did not go on, and one more row before the second.
+        const from = await w.runOf(run);
+        await w.as(h.a, () => (w.archive as any).rowsArchive.handWritten(from));
+        await w.writeRow(h.a, run, 'ai-p1', 'OTRA');
+        await w.review(run);
+        expect(await w.load(h.a, run)).toBe('completed');
+        const facts = FACTS(w, h.a, run);
+        const expected = {
+          loaded: ['FAC-1', 'FAC-2', 'FAC-3', 'AGREGADA', 'OTRA'],
+          count: { received: 5, created: 5 },
+          copy: [...READ, ['ai-p1', 4, 1, 'AGREGADA'], ['ai-p1', 5, 1, 'OTRA']],
+          outcomes: [1, 2, 3, 4, 5].map((n) => ['ai-p1', n, 'created']),
+        };
+        expect(await facts()).toEqual(expected);
+        await w.eightDaysLater(run);
+        expect(await facts()).toEqual(expected);
+        // Where a row comes from is not part of what the screen receives.
+        expect(Object.keys((await w.kept(h.a, run))[3]).sort()).toEqual(['cells', 'headers', 'page', 'row_number', 'table_key']);
+        // Its historical archive has them too, with the same count.
+        const { ended, tables } = await w.history(run);
+        expect(ended).toBe('complete');
+        expect(tables.map((t) => [t.key, t.row_count, t.rows.map((r) => r.c[0])])).toEqual([['ai-p1', 5, ['FAC-1', 'FAC-2', 'FAC-3', 'AGREGADA', 'OTRA']]]);
+        expect(await everything(h, h.b)).toBe(before);
+      });
+    });
+
+    it('al dividir: queda en su parte, una sola vez; la otra parte del mismo archivo no la trae en su copia', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const split_group_id = '00000000-0000-4000-8000-000000000543';
+        const one = await w.upload(h.a, await photoOf(400), { split_group_id, split_part: 1 });
+        await w.read(h.a, one, [linesOf('FAC', 3)]);
+        await w.setRun(one, { status: 'ready' });
+        await w.writeRow(h.a, one, 'ai-p1', 'AGREGADA');
+        const from = await w.sourceOf(one);
+        const cut = await w.tableOf(one, 'ai-p1');
+        // The cut as «Dividir» leaves it: row 3 goes to part 2.
+        const { id, public_id } = await h.tx.import_runs.create({
+          data: {
+            store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id, number: 9_543, status: 'ready',
+            revision: 0, split_group_id, split_part: 2,
+          },
+        });
+        const two = { ...one, id, public_id };
+        const tenant = { run_id: id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+        const source = await h.tx.import_sources.create({
+          data: {
+            ...tenant, s3_key: from.s3_key, sha256: from.sha256, file_name: from.file_name, size_bytes: from.size_bytes, mime: from.mime,
+            format_class: from.format_class, storage_status: 'stored', split_group_id, pages_total: 1,
+          },
+        });
+        const ledgers = splitRowLedger(cut.row_ledger as never, [{ from: 3, to: 3 }]);
+        const table = await h.tx.import_tables.create({
+          data: {
+            ...tenant, source_id: source.id, table_key: 'ai-p1', layout: cut.layout, status: 'ready', target_key: 'products', movement: 'create',
+            column_map: cut.column_map as never, row_count: 1, row_ledger: ledgers.part2 as never,
+          },
+        });
+        await h.tx.import_staging_rows.updateMany({ where: { run_id: one.id, store_id: h.a.store_id, row_number: 3 }, data: { run_id: id, table_id: table.id } });
+        await h.tx.import_tables.updateMany({ where: { id: cut.id, store_id: h.a.store_id }, data: { row_count: 3, row_ledger: ledgers.part1 as never } });
+
+        await w.review(one);
+        expect(await w.load(h.a, one)).toBe('completed');
+        // Its working copies went away: part 2 takes what was read from the copy of part 1.
+        await w.eightDaysLater(one);
+        await w.review(two);
+        expect(await w.load(h.a, two)).toBe('completed');
+        expect(await FACTS(w, h.a, one)()).toMatchObject({
+          loaded: ['FAC-1', 'FAC-2', 'AGREGADA'], count: { received: 3, created: 3 }, copy: [...READ, ['ai-p1', 4, 1, 'AGREGADA']],
+        });
+        expect(await FACTS(w, h.a, two)()).toMatchObject({ loaded: ['FAC-3'], count: { received: 1, created: 1 }, copy: READ });
+      });
+    });
+
+    it('al reintentar: la que falló se reintenta con su número, la nueva toma el siguiente de la de origen y la copia trae las dos', async () => {
+      await withTwoStores(async (h) => {
+        const options: HandlerOptions = { failSku: 'FAC-2' };
+        const w = await world(h, options);
+        const parent = await w.upload(h.a, await photoOf(400));
+        await w.read(h.a, parent, [linesOf('FAC', 3)]);
+        await w.setRun(parent, { status: 'ready' });
+        await w.writeRow(h.a, parent, 'ai-p1', 'AGREGADA');
+        await w.review(parent);
+        await w.load(h.a, parent);
+        expect(await w.count(parent)).toEqual({ received: 4, created: 3, error: 1 });
+
+        const { public_id } = await w.as(h.a, () => w.env.control.retryErrors(parent.public_id));
+        const { id } = await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } });
+        const child = { ...parent, id, public_id };
+        await w.writeRow(h.a, child, 'ai-p1', 'NUEVA');
+        options.failSku = undefined;
+        await w.review(child);
+        expect(await w.load(h.a, child)).toBe('completed');
+        await w.eightDaysLater(parent, child);
+        const inherited = [...READ, ['ai-p1', 4, 1, 'AGREGADA']];
+        expect(await FACTS(w, h.a, parent)()).toMatchObject({ copy: inherited });
+        expect(await FACTS(w, h.a, child)()).toEqual({
+          loaded: ['FAC-2', 'NUEVA'],
+          count: { received: 2, created: 2 },
+          copy: [...inherited, ['ai-p1', 5, 1, 'NUEVA']],
+          outcomes: [['ai-p1', 2, 'created'], ['ai-p1', 5, 'created']],
+        });
+      });
+    });
+  });
+
+  /** u5-43 · punto 2: una tabla a mano nueva y vacía no tapa las filas de la importación de origen. */
+  it('reintento con una tabla a mano nueva y vacía que comparte llave con una del origen: las filas del origen siguen en la copia (u5-43)', async () => {
+    await withTwoStores(async (h) => {
+      const options: HandlerOptions = { failSku: 'M1-1' };
+      const w = await world(h, options);
+      const parent = await w.halfRead(h.a, await photoOf(1600));
+      await w.writePage(h.a, parent);
+      await w.writePage(h.a, parent);
+      await w.writeRow(h.a, parent, 'm1', 'M1-1');
+      await w.writeRow(h.a, parent, 'm2', 'M2-1');
+      await w.review(parent);
+      await w.load(h.a, parent);
+      const before = (await w.kept(h.a, parent)).map((r) => [r.table_key, r.cells[0]]);
+      expect(before).toContainEqual(['m2', 'M2-1']);
+
+      const { public_id } = await w.as(h.a, () => w.env.control.retryErrors(parent.public_id));
+      const { id } = await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } });
+      const child = { ...parent, id, public_id };
+      await w.writePage(h.a, child);
+      expect((await h.tx.import_tables.findMany({ where: { run_id: id, store_id: h.a.store_id }, orderBy: { id: 'asc' } })).map((t) => t.table_key)).toEqual(['m1', 'm2']);
+      await w.writeRow(h.a, child, 'm1', 'M1-2');
+      options.failSku = undefined;
+      await w.review(child);
+      expect(await w.load(h.a, child)).toBe('completed');
+      expect((await w.kept(h.a, child)).map((r) => [r.table_key, r.cells[0]])).toEqual([...before, ['m1', 'M1-2']]);
     });
   });
 
