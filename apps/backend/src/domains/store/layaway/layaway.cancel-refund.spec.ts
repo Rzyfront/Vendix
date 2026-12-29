@@ -28,6 +28,7 @@ describe('LayawayService.cancel — refund method (QUI-893 B2)', () => {
   ) => {
     const plan = { ...PLAN, ...opts.plan };
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: plan.id }]),
       layaway_plans: {
         findUnique: jest.fn().mockResolvedValue(plan),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),

@@ -58,6 +58,24 @@ describe('LayawayConfigModalComponent — medio de pago del abono inicial', () =
     );
   });
 
+  it('mientras se crea no se puede cerrar: el separado se guarda igual', async () => {
+    await build();
+    const closed = jasmine.createSpy('close');
+    component.close.subscribe(closed);
+    const press = () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="Cerrar modal"]')!.click();
+
+    fixture.componentRef.setInput('isSaving', true);
+    await fixture.whenStable();
+    press();
+    expect(closed).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('isSaving', false);
+    await fixture.whenStable();
+    press();
+    expect(closed).toHaveBeenCalled();
+  });
+
   it('sin abono inicial no pide medio de pago', async () => {
     await build();
     component.onSave();

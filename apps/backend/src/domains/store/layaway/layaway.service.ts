@@ -1,4 +1,5 @@
 import { assertSaleNatureLines } from '../products/services/product-usage-nature.util';
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -9,7 +10,7 @@ import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { tracksNonCashPayments } from '../cash-registers/movements/cash-movement-policy.util';
 import { WalletService } from '../wallet/wallet.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { Prisma } from '@prisma/client';
+import { payment_method_state_enum, Prisma } from '@prisma/client';
 import { resolveTierSnapshotsForItems } from '../products/services/tier-snapshot.util';
 import { resolvePackSize } from '../products/services/packaging.util';
 import {
@@ -50,6 +51,32 @@ const isTerminalLayawayState = (state: string | null | undefined): boolean =>
 
 type LayawayEvent = [name: string, payload: Record<string, unknown>];
 
+/** Se confirman o se descuentan en su propio flujo: aquí nadie recibe ese dinero. */
+const METHODS_NOT_RECEIVED_HERE: readonly string[] = [
+  'wallet',
+  'wompi',
+  'cash_on_delivery',
+];
+
+const PLAN_INCLUDE = {
+  layaway_items: true,
+  layaway_installments: { orderBy: { installment_number: 'asc' } },
+  layaway_payments: { orderBy: { created_at: 'desc' } },
+  customer: {
+    select: { id: true, first_name: true, last_name: true, email: true },
+  },
+} satisfies Prisma.layaway_plansInclude;
+
+/** Un envío de la pantalla: su reintento trae la misma clave y los mismos datos. */
+interface LayawayAttempt {
+  store_id: number;
+  idempotency_key: string;
+  body_hash: string;
+}
+
+const sha256 = (text: string): string =>
+  createHash('sha256').update(text).digest('hex');
+
 @Injectable()
 export class LayawayService {
   constructor(
@@ -85,13 +112,24 @@ export class LayawayService {
             id: input.store_payment_method_id,
             store_id: input.store_id,
           },
-          select: { system_payment_method: { select: { type: true } } },
+          select: {
+            state: true,
+            system_payment_method: { select: { type: true } },
+          },
         })
       : null;
     if (!method) {
       throw new VendixHttpException(ErrorCodes.LAY_PAYMENT_METHOD_REQUIRED_001);
     }
     const type = method.system_payment_method.type;
+    if (
+      method.state !== payment_method_state_enum.enabled ||
+      METHODS_NOT_RECEIVED_HERE.includes(type)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.LAY_PAYMENT_METHOD_NOT_ALLOWED_001,
+      );
+    }
     if (input.user_id) {
       await this.movementsService.recordModuleCashMovement(tx, {
         store_id: input.store_id,
@@ -115,15 +153,121 @@ export class LayawayService {
     for (const [name, payload] of events) this.eventEmitter.emit(name, payload);
   }
 
+  /**
+   * Abonar, cancelar, completar y cambiar cuotas van uno tras otro: cada uno lee
+   * el saldo que dejó el anterior. La tx no filtra por tienda; se filtra aquí.
+   */
+  private async lockPlan(
+    tx: Prisma.TransactionClient,
+    plan_id: number,
+  ): Promise<void> {
+    const store_id = RequestContextService.getContext()?.store_id ?? null;
+    const locked = await tx.$queryRaw<
+      { id: number }[]
+    >`SELECT id FROM layaway_plans WHERE id = ${plan_id} AND store_id = ${store_id} FOR UPDATE`;
+    if (!locked.length) {
+      throw new VendixHttpException(ErrorCodes.LAY_FIND_001);
+    }
+  }
+
+  // ===== REINTENTOS =====
+
+  private attemptOf(
+    operation: string,
+    request_key: string | undefined,
+    store_id: number | undefined,
+    body: unknown,
+  ): LayawayAttempt | null {
+    const key = request_key?.trim();
+    if (!key || !store_id) return null;
+    return {
+      store_id,
+      // Prefijo propio: la tabla es la misma del checkout de la tienda en línea.
+      idempotency_key: `layaway:${sha256(`${operation}:${key}`)}`,
+      body_hash: sha256(JSON.stringify(body)),
+    };
+  }
+
+  /** Lo que ya guardó este mismo envío; `null` si todavía no se ha guardado. */
+  private async savedByAttempt(
+    attempt: LayawayAttempt | null,
+  ): Promise<number | null> {
+    if (!attempt) return null;
+    const { store_id, idempotency_key, body_hash } = attempt;
+    const row = await this.prisma.checkout_idempotency_keys.findUnique({
+      where: { store_id_idempotency_key: { store_id, idempotency_key } },
+      select: { response: true },
+    });
+    if (!row) return null;
+    const saved = row.response as { id: number; body_hash: string };
+    if (saved.body_hash !== body_hash) {
+      throw new VendixHttpException(ErrorCodes.LAY_REQUEST_CHANGED_001);
+    }
+    return saved.id;
+  }
+
+  /**
+   * Guarda una sola vez por envío. La clave se aparta en la misma transacción:
+   * si algo falla se libera, y un envío simultáneo espera y recibe lo guardado.
+   */
+  private async saveOnce<T extends { id: number }>(
+    attempt: LayawayAttempt | null,
+    save: (tx: any) => Promise<T>,
+    read: (id: number) => Promise<T | null>,
+  ): Promise<T | null> {
+    if (!attempt) return this.prisma.$transaction(save);
+    const { store_id, idempotency_key, body_hash } = attempt;
+    try {
+      return await this.prisma.$transaction(async (tx: any) => {
+        const claim = await tx.checkout_idempotency_keys.create({
+          data: {
+            store_id,
+            idempotency_key,
+            status: 'completed',
+            expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+        });
+        const saved = await save(tx);
+        await tx.checkout_idempotency_keys.update({
+          where: { id: claim.id },
+          data: { response: { id: saved.id, body_hash } },
+        });
+        return saved;
+      });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== 'P2002') throw error;
+      const id = await this.savedByAttempt(attempt);
+      if (id === null) throw error;
+      return read(id);
+    }
+  }
+
+  private readPlan(id: number) {
+    return this.prisma.layaway_plans.findFirst({
+      where: { id },
+      include: PLAN_INCLUDE,
+    });
+  }
+
+  private readPayment(id: number) {
+    return this.prisma.layaway_payments.findFirst({ where: { id } });
+  }
+
   // ===== CREATE =====
 
-  async create(dto: CreateLayawayDto) {
+  /** `request_key`: la misma en cada reintento del mismo envío (`Idempotency-Key`). */
+  async create(dto: CreateLayawayDto, request_key?: string) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
 
     if (!store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
+
+    // Antes de cualquier regla: lo ya guardado se devuelve aunque la caja cerrara.
+    const attempt = this.attemptOf('create', request_key, store_id, dto);
+    const saved_id = await this.savedByAttempt(attempt);
+    if (saved_id !== null) return this.readPlan(saved_id);
 
     // Un separado es una venta: Insumo / Uso interno no entran.
     await assertSaleNatureLines(this.prisma, dto.items);
@@ -141,7 +285,7 @@ export class LayawayService {
     }
 
     const events: LayawayEvent[] = [];
-    const created = await this.prisma.$transaction(async (tx: any) => {
+    const created = await this.saveOnce(attempt, async (tx: any) => {
       // 1. Generar plan_number
       const last_plan = await tx.layaway_plans.findFirst({
         where: { store_id },
@@ -400,21 +544,9 @@ export class LayawayService {
       // 10. Retornar plan completo
       return tx.layaway_plans.findUnique({
         where: { id: plan.id },
-        include: {
-          layaway_items: true,
-          layaway_installments: { orderBy: { installment_number: 'asc' } },
-          layaway_payments: { orderBy: { created_at: 'desc' } },
-          customer: {
-            select: {
-              id: true,
-              first_name: true,
-              last_name: true,
-              email: true,
-            },
-          },
-        },
+        include: PLAN_INCLUDE,
       });
-    });
+    }, (id) => this.readPlan(id));
     this.emitAll(events);
     return created;
   }
@@ -551,8 +683,22 @@ export class LayawayService {
 
   // ===== MAKE PAYMENT =====
 
-  async makePayment(plan_id: number, dto: MakeLayawayPaymentDto) {
+  /** `request_key`: ver `create`. */
+  async makePayment(
+    plan_id: number,
+    dto: MakeLayawayPaymentDto,
+    request_key?: string,
+  ) {
     const context = RequestContextService.getContext();
+
+    const attempt = this.attemptOf(
+      `payment:${plan_id}`,
+      request_key,
+      context?.store_id,
+      dto,
+    );
+    const saved_id = await this.savedByAttempt(attempt);
+    if (saved_id !== null) return this.readPayment(saved_id);
 
     if (!dto.store_payment_method_id) {
       throw new VendixHttpException(ErrorCodes.LAY_PAYMENT_METHOD_REQUIRED_001);
@@ -564,10 +710,10 @@ export class LayawayService {
     );
 
     const events: LayawayEvent[] = [];
-    const received = await this.prisma.$transaction(async (tx: any) => {
+    const received = await this.saveOnce(attempt, async (tx: any) => {
       // QUI-1498 — dos abonos a la vez van uno tras otro: el segundo lee la
       // cuota ya pagada y el saldo nuevo, y se rechaza en vez de duplicarse.
-      await tx.$executeRaw`SELECT id FROM layaway_plans WHERE id = ${plan_id} AND store_id = ${context?.store_id ?? null} FOR UPDATE`;
+      await this.lockPlan(tx, plan_id);
 
       // 1. Obtener plan
       const plan = await tx.layaway_plans.findUnique({
@@ -735,7 +881,7 @@ export class LayawayService {
       }
 
       return payment;
-    });
+    }, (id) => this.readPayment(id));
     this.emitAll(events);
     return received;
   }
@@ -804,6 +950,7 @@ export class LayawayService {
 
   async modifyInstallments(plan_id: number, dto: ModifyInstallmentsDto) {
     return this.prisma.$transaction(async (tx: any) => {
+      await this.lockPlan(tx, plan_id);
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
         include: {
@@ -908,6 +1055,8 @@ export class LayawayService {
     }
 
     return this.prisma.$transaction(async (tx: any) => {
+      // Un abono que está entrando termina primero, y su dinero también se devuelve.
+      await this.lockPlan(tx, plan_id);
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
       });
@@ -1072,6 +1221,7 @@ export class LayawayService {
 
   async complete(plan_id: number) {
     return this.prisma.$transaction(async (tx: any) => {
+      await this.lockPlan(tx, plan_id);
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
       });

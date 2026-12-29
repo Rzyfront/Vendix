@@ -9,15 +9,11 @@ import {
 } from '../../../../../../shared/components';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
-import { PaymentMethodState } from '../../../settings/payments/interfaces/payment-methods.interface';
+import type { DepositMethodChoice } from '../../../reservations/components/service-stations/open-session-deposit/deposit-payment-methods.util';
 import {
-  DepositMethodChoice,
-  storePaymentMethodRows,
-  toDepositMethodChoices,
-} from '../../../reservations/components/service-stations/open-session-deposit/deposit-payment-methods.util';
-
-/** No se reciben en el mostrador: se confirman o se descuentan en su propio flujo. */
-const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
+  LAYAWAY_METHODS_QUERY,
+  toLayawayMethodChoices,
+} from '../../../layaway/utils/layaway-payment.util';
 
 export interface LayawayConfigResult {
   down_payment_amount: number;
@@ -45,6 +41,7 @@ export interface LayawayConfigResult {
       (isOpenChange)="onIsOpenChange($event)"
       (cancel)="close.emit()"
       [dialog]="true"
+      [canClose]="canClose"
       title="Configurar Plan Separé"
       subtitle="Define el abono inicial y las cuotas del plan"
       size="md"
@@ -209,7 +206,7 @@ export interface LayawayConfigResult {
 
       <!-- Footer -->
       <div slot="footer" class="lw-footer">
-        <app-button variant="secondary" size="md" (clicked)="close.emit()">
+        <app-button variant="secondary" size="md" [disabled]="isSaving()" (clicked)="close.emit()">
           Cancelar
         </app-button>
         <app-button
@@ -610,21 +607,19 @@ export class LayawayConfigModalComponent {
 
   constructor() {
     this.paymentMethodsApi
-      .getStorePaymentMethods({ state: PaymentMethodState.ENABLED, limit: 50 })
+      .getStorePaymentMethods(LAYAWAY_METHODS_QUERY)
       .pipe(takeUntilDestroyed(inject(DestroyRef)))
       .subscribe({
         next: (res) => {
-          const enabled = storePaymentMethodRows(res).filter(
-            (row) => row.state === PaymentMethodState.ENABLED,
-          );
-          this.payment_methods.set(
-            toDepositMethodChoices(enabled).filter((c) => !NOT_AT_THE_DESK.includes(c.type)),
-          );
+          this.payment_methods.set(toLayawayMethodChoices(res));
           this.methods_status.set('ready');
         },
         error: () => this.methods_status.set('error'),
       });
   }
+
+  /** Mientras se crea no se cierra: cerrar parecería cancelar algo que sí se guarda. */
+  readonly canClose = (): boolean => !this.isSaving();
 
   onIsOpenChange(isOpen: boolean): void {
     if (!isOpen) {

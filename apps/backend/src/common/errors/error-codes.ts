@@ -6625,6 +6625,20 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Falta el medio de pago: elige cómo entró el dinero.',
   },
+  // Medio apagado, o que se confirma o descuenta en otro flujo (billetera, Wompi).
+  LAY_PAYMENT_METHOD_NOT_ALLOWED_001: {
+    code: 'LAY_PAYMENT_METHOD_NOT_ALLOWED_001',
+    httpStatus: 400,
+    devMessage:
+      'Ese medio no sirve para recibir dinero de un separado: elige otro, como efectivo o transferencia.',
+  },
+  // Mismo Idempotency-Key con otro cuerpo: no se guarda ni se responde lo viejo.
+  LAY_REQUEST_CHANGED_001: {
+    code: 'LAY_REQUEST_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'El intento anterior sí se guardó. Revisa el separado antes de guardar otra vez con datos distintos.',
+  },
   LAY_PAYMENT_001: {
     code: 'LAY_PAYMENT_001',
     httpStatus: 400,

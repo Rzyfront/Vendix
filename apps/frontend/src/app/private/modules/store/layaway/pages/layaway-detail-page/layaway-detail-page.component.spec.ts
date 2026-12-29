@@ -28,6 +28,14 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
     layaway_installments: [],
   } as unknown as LayawayPlan;
 
+  const method = (id: number, type: string, state = 'enabled') => ({
+    id, state, display_name: null, system_payment_method: { type, display_name: type },
+  });
+  // El servicio entrega la lista sin envoltura, aunque su tipo diga otra cosa.
+  const METHODS = [
+    method(4, 'cash'), method(5, 'wallet'), method(6, 'card', 'disabled'), method(7, 'bank_transfer'),
+  ] as any;
+
   const httpError = (status: number, error_code: string, message: string) =>
     new HttpErrorResponse({
       status,
@@ -58,7 +66,7 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
         },
         {
           provide: PaymentMethodsService,
-          useValue: { getStorePaymentMethods: () => of({ data: [] }) },
+          useValue: { getStorePaymentMethods: () => of(METHODS) },
         },
         { provide: CurrencyFormatService, useValue: { format: String } },
       ],
@@ -170,7 +178,41 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
       expect(api.makePayment).toHaveBeenCalledOnceWith(
         5,
         jasmine.objectContaining({ amount: 50000, installment_id: 8, store_payment_method_id: 4 }),
+        jasmine.any(String),
       );
+    });
+
+    it('no ofrece los medios apagados ni el saldo del cliente', () => {
+      expect(fixture.componentInstance.paymentMethods().map((m) => m.type)).toEqual([
+        'cash',
+        'bank_transfer',
+      ]);
+    });
+
+    it('reintentar tras una falla de red lleva la misma clave, aunque se cierre la ventana', () => {
+      api.makePayment.and.returnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
+      const pay = () => {
+        const component = open();
+        component.paymentMethodId.set(4);
+        component.submitPayment();
+        component.closePaymentModal();
+      };
+      pay();
+      pay();
+      const [first, second] = api.makePayment.calls.allArgs().map(([, , key]) => key);
+      expect(first).toBeTruthy();
+      expect(second).toBe(first);
+    });
+
+    it('si el intento anterior ya quedó con otros datos, muestra el plan al día', () => {
+      api.makePayment.and.returnValue(
+        throwError(() => httpError(409, 'LAY_REQUEST_CHANGED_001', 'ya se guardó')),
+      );
+      const component = open();
+      component.paymentMethodId.set(4);
+      component.submitPayment();
+      expect(component.showPaymentModal()).toBeFalse();
+      expect(api.getById).toHaveBeenCalledTimes(2);
     });
   });
 });

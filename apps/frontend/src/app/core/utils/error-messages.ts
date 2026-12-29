@@ -831,6 +831,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No se puede realizar esta acción en el estado actual del plan.',
   LAY_PAYMENT_METHOD_REQUIRED_001:
     'Falta el medio de pago: elige cómo entró el dinero.',
+  LAY_PAYMENT_METHOD_NOT_ALLOWED_001:
+    'Ese medio no sirve para recibir dinero de un separado: elige otro, como efectivo o transferencia.',
+  LAY_REQUEST_CHANGED_001:
+    'El intento anterior sí se guardó. Revisa el separado antes de guardar otra vez con datos distintos.',
   LAY_PAYMENT_001: 'El monto del pago excede el saldo pendiente.',
   LAY_REFUND_METHOD_REQUIRED_001: 'Elige cómo se le devuelve el dinero al cliente.',
   RETURN_ORDER_SALES_USE_REFUND_001:

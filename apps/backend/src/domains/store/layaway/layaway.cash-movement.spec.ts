@@ -18,8 +18,8 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
     layaway_installments: [],
   };
 
-  const makeTx = (methodType: string | null) => ({
-    $executeRaw: jest.fn().mockResolvedValue(1),
+  const makeTx = (methodType: string | null, state = 'enabled') => ({
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 12 }]),
     layaway_plans: {
       findUnique: jest.fn().mockResolvedValue(PLAN),
       update: jest.fn().mockResolvedValue({}),
@@ -31,7 +31,9 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
       findFirst: jest
         .fn()
         .mockResolvedValue(
-          methodType ? { system_payment_method: { type: methodType } } : null,
+          methodType
+            ? { state, system_payment_method: { type: methodType } }
+            : null,
         ),
     },
   });
@@ -134,6 +136,22 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
       expect(tx.store_payment_methods.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 99, store_id: 10 } }),
       );
+      expect((service as any).eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['wallet', 'enabled'],
+      ['wompi', 'enabled'],
+      ['cash_on_delivery', 'enabled'],
+      ['cash', 'disabled'],
+      ['card', 'archived'],
+    ])('no recibe dinero con %s (%s)', async (type, state) => {
+      const record = jest.fn();
+      const service = build(makeTx(type, state), record);
+      await expect(
+        service.makePayment(12, { amount: 50000, store_payment_method_id: 4 } as any),
+      ).rejects.toMatchObject({ errorCode: 'LAY_PAYMENT_METHOD_NOT_ALLOWED_001' });
+      expect(record).not.toHaveBeenCalled();
       expect((service as any).eventEmitter.emit).not.toHaveBeenCalled();
     });
 

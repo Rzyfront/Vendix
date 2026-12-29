@@ -351,12 +351,14 @@
                     'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:border-blue-300': paymentMethodId() !== method.id
                   }"
                 >
-                  {{ method.display_name || method.system_payment_method?.display_name }}
+                  {{ method.label }}
                 </button>
               }
             </div>
-            @if (paymentMethodsLoading()) {
+            @if (paymentMethodsStatus() === 'loading') {
               <p class="text-xs text-[var(--color-text-secondary)]">Cargando medios de pago…</p>
+            } @else if (paymentMethodsStatus() === 'error') {
+              <p class="text-xs font-medium" style="color: var(--color-error)" data-testid="payment-method-hint">No pudimos cargar los medios de pago. Recarga la página e inténtalo de nuevo.</p>
             } @else if (!paymentMethods().length) {
               <p class="text-xs font-medium" style="color: var(--color-error)" data-testid="payment-method-hint">No hay medios de pago disponibles. Revísalos en Configuración › Métodos de pago.</p>
             } @else if (paymentMethodId() === null) {

@@ -13,6 +13,7 @@ import { AccountMappingService } from '../accounting/account-mappings/account-ma
 import { AccountingEntryFailureService } from '../accounting/auto-entries/accounting-entry-failure.service';
 import { AccountingEventsListener } from '../accounting/auto-entries/accounting-events.listener';
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
+import { MovementsService } from '../cash-registers/movements/movements.service';
 import { LayawayService } from './layaway.service';
 
 /**
@@ -65,6 +66,8 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
     return true;
   };
   const sent: [string, unknown][] = [];
+  /** Sin caja encendida no escribe nada; con caja, el movimiento real del arqueo. */
+  const movements = new MovementsService(prisma, { emit: () => true } as any);
   const service = new LayawayService(
     prisma,
     {
@@ -77,7 +80,7 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
         return deliver(name, payload);
       },
     } as any,
-    { recordModuleCashMovement: async () => null } as any,
+    movements,
     { assertSessionForSales: async () => undefined } as any,
     {} as any,
   );
@@ -90,10 +93,12 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
   let cash: number;
   let transfer: number;
   let foreign: number;
+  let wallet: number;
+  let other: number;
 
-  const asOwner = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const asOwner = async <T>(fn: () => Promise<T>, at = store_id): Promise<T> => {
     const result = await RequestContextService.runIsolated(
-      { organization_id, store_id, user_id, is_super_admin: false, is_owner: true, permissions: [] },
+      { organization_id, store_id: at, user_id, is_super_admin: false, is_owner: true, permissions: [] },
       async () => {
         const settled = await fn().then(
           (value) => ({ value }),
@@ -116,7 +121,7 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
     return Number(_sum.debit_amount ?? 0) - Number(_sum.credit_amount ?? 0);
   };
 
-  const create = (over: Record<string, unknown> = {}) =>
+  const create = (over: Record<string, unknown> = {}, key?: string) =>
     service.create({
       customer_id: user_id,
       down_payment_amount: 50_000,
@@ -129,7 +134,7 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
         { amount: 50_000, due_date: '2027-02-15' },
       ],
       ...over,
-    } as any);
+    } as any, key);
 
   beforeAll(async () => {
     assertDisposableDatabase();
@@ -157,7 +162,7 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
     const store = (slug: string) =>
       db.stores.create({ data: { name: slug, slug, organization_id, tax_id: '900111222' } });
     store_id = (await store(name)).id;
-    const other = (await store(`${name}-b`)).id;
+    other = (await store(`${name}-b`)).id;
     await new DefaultChartOfAccountsSeederService(global, scope).seed({ organization_id, store_id });
     product_id = (
       await db.products.create({ data: { store_id, name: 'Bicicleta', slug: name, base_price: 200_000 } })
@@ -167,7 +172,7 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
         data: { organization_id, store_id, name: 'Bodega', code: name },
       })
     ).id;
-    const method = async (type: 'cash' | 'bank_transfer', at: number) => {
+    const method = async (type: 'cash' | 'bank_transfer' | 'wallet', at: number) => {
       const system = await db.system_payment_methods.create({
         data: { name: `${name}-${type}-${at}`, display_name: type, type, provider: 'system' },
       });
@@ -180,6 +185,7 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
     cash = await method('cash', store_id);
     transfer = await method('bank_transfer', store_id);
     foreign = await method('cash', other);
+    wallet = await method('wallet', store_id);
   });
 
   afterAll(() => Promise.all([prisma.$disconnect(), global.$disconnect()]));
@@ -237,6 +243,111 @@ describeDestructiveE2E('Separado: todo lo recibido llega a contabilidad (QUI-149
     expect(await db.layaway_plans.count({ where: { store_id } })).toBe(0);
     expect(sent).toEqual([]);
     expect(await balance(ADVANCE)).toBe(0);
+  });
+
+  it('el saldo del cliente no sirve para abonar ni para la cuota inicial', async () => {
+    const refused = { errorCode: 'LAY_PAYMENT_METHOD_NOT_ALLOWED_001' };
+    await expect(asOwner(() => create({ down_payment_method_id: wallet }))).rejects.toMatchObject(refused);
+    const plan = await asOwner(() => create());
+    await expect(
+      asOwner(() => service.makePayment(plan.id, { amount: 50_000, store_payment_method_id: wallet })),
+    ).rejects.toMatchObject(refused);
+    expect(await balance(BANK)).toBe(0);
+    expect(await balance(ADVANCE)).toBe(-50_000);
+  });
+
+  it('cancelar mientras entra un abono devuelve también ese abono', async () => {
+    const plan = await asOwner(() => create());
+    let paying!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => (paying = resolve));
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    const drawer = jest
+      .spyOn(movements, 'recordModuleCashMovement')
+      .mockImplementationOnce(async () => {
+        paying();
+        await gate;
+        return null;
+      });
+
+    await asOwner(async () => {
+      const payment = service.makePayment(plan.id, { amount: 100_000, store_payment_method_id: cash });
+      await started;
+      const cancel = service.cancel(plan.id, { cancellation_reason: 'Desiste', refund_method: 'cash' });
+      // Le da tiempo a leer el plan antes de que el abono termine.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      finish();
+      await Promise.all([payment, cancel]);
+    });
+    drawer.mockRestore();
+
+    expect(sent.find(([name]) => name === 'layaway.cancelled')?.[1]).toMatchObject({
+      total_paid: 150_000,
+      refund_amount: 150_000,
+    });
+    expect(await balance(ADVANCE)).toBe(0);
+    expect(await balance(CASH)).toBe(0);
+  });
+
+  it('desde otra tienda no se abona, no se completa ni se cambian las cuotas', async () => {
+    const plan = await asOwner(() => create());
+    const hidden = { errorCode: 'LAY_FIND_001' };
+    await expect(
+      asOwner(() => service.makePayment(plan.id, { amount: 50_000, store_payment_method_id: cash }), other),
+    ).rejects.toMatchObject(hidden);
+    await expect(asOwner(() => service.complete(plan.id), other)).rejects.toMatchObject(hidden);
+    await expect(
+      asOwner(
+        () => service.modifyInstallments(plan.id, { installments: [{ amount: 150_000, due_date: '2027-03-15' }] }),
+        other,
+      ),
+    ).rejects.toMatchObject(hidden);
+    expect(await db.layaway_payments.count({ where: { layaway_plan_id: plan.id } })).toBe(1);
+    expect(await db.layaway_installments.count({ where: { layaway_plan_id: plan.id } })).toBe(2);
+  });
+
+  it('reintentar el mismo separado devuelve el que ya se guardó; con otros datos avisa', async () => {
+    const [first, second] = await asOwner(() => Promise.all([create({}, 'k-1'), create({}, 'k-1')]));
+    const later = await asOwner(() => create({}, 'k-1'));
+    expect([second.id, later.id]).toEqual([first.id, first.id]);
+    expect(await db.layaway_plans.count({ where: { store_id } })).toBe(1);
+    expect(await balance(CASH)).toBe(50_000);
+
+    await expect(
+      asOwner(() => create({ notes: 'otro' }, 'k-1')),
+    ).rejects.toMatchObject({ errorCode: 'LAY_REQUEST_CHANGED_001' });
+    // Otra venta igual, con su propia clave, sí es otro separado.
+    expect((await asOwner(() => create({}, 'k-2'))).id).not.toBe(first.id);
+  });
+
+  it('reintentar un abono parcial no lo recibe dos veces, y un intento fallido no gasta la clave', async () => {
+    const plan = await asOwner(() => create());
+    const pay = (store_payment_method_id: number) =>
+      service.makePayment(plan.id, { amount: 20_000, store_payment_method_id }, 'k-1');
+    await expect(asOwner(() => pay(wallet))).rejects.toBeDefined();
+    const [first, second] = await asOwner(() => Promise.all([pay(cash), pay(cash)]));
+    const later = await asOwner(() => pay(cash));
+    expect([second.id, later.id]).toEqual([first.id, first.id]);
+    expect(await balance(CASH)).toBe(70_000);
+    const saved = await db.layaway_plans.findUniqueOrThrow({ where: { id: plan.id } });
+    expect(Number(saved.paid_amount)).toBe(70_000);
+  });
+
+  it('con la caja abierta, el efectivo de la cuota inicial suma al arqueo y la transferencia no', async () => {
+    await db.store_settings.create({
+      data: { store_id, settings: { pos: { cash_register: { enabled: true } } } },
+    });
+    const register = await db.cash_registers.create({ data: { store_id, name: 'Caja', code: 'C1' } });
+    const session = await db.cash_register_sessions.create({
+      data: { cash_register_id: register.id, store_id, opened_by: user_id, opening_amount: 0 },
+    });
+    await asOwner(() => create());
+    await asOwner(() => create({ down_payment_method_id: transfer }));
+
+    const rows = await db.cash_register_movements.findMany({ where: { session_id: session.id } });
+    expect(rows.map((row) => [row.type, Number(row.amount), row.source_type])).toEqual([
+      ['cash_in', 50_000, 'layaway_payment'],
+    ]);
   });
 
   it('la revisión de solo lectura lista el separado viejo y no el nuevo', async () => {
