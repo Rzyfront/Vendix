@@ -1335,14 +1335,25 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(asked).toEqual([]);
   });
 
-  it('u5-54 · el nombre del archivo, también dentro de un ZIP, frena la regla de Clientes', async () => {
+  describe('u5-54 · el nombre del archivo frena la regla de Clientes, no decide', () => {
+    // ZIP opens in a later phase.
+    useImportScope({ formats: ['csv', 'zip'] }, []);
     const people = csv([['Nombre', 'Cédula', 'Celular'], ['Ana Prueba', '1090000900', '3005550090'], ['Luis Prueba', '52123456', '3005550091']]);
-    const targetOf = async (files: Record<string, Buffer>) => (await tablesOf(await analyzed(a, files))).map((t) => t.target_key);
-    expect(await targetOf({ 'ferreteria-el-tornillo.csv': people })).toEqual(['customers']);
-    expect(await targetOf({ 'proveedores.csv': people })).not.toContain('customers');
-    const zip = new AdmZip();
-    zip.addFile('proveedores.csv', people);
-    expect(await targetOf({ 'datos.zip': zip.toBuffer() })).not.toContain('customers');
+    const zipOf = (name: string) => {
+      const zip = new AdmZip();
+      zip.addFile(name, people);
+      return zip.toBuffer();
+    };
+
+    it.each<[string, string, Buffer, boolean]>([
+      ['un CSV con el nombre del negocio', 'ferreteria-el-tornillo.csv', people, true],
+      ['un CSV de empleados', 'empleados.csv', people, false],
+      ['el mismo CSV del negocio dentro de un ZIP', 'datos.zip', zipOf('ferreteria-el-tornillo.csv'), true],
+      ['un CSV de empleados dentro de un ZIP', 'datos.zip', zipOf('empleados.csv'), false],
+    ])('%s', async (_what, name, body, customers) => {
+      const run = await analyzed(a, { [name]: body });
+      expect((await tablesOf(run)).map((t) => t.target_key)).toEqual([customers ? 'customers' : null]);
+    });
   });
 
   /**

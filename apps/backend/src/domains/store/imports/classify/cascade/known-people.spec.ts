@@ -344,9 +344,9 @@ describe('lo que dicen las celdas, el archivo y la pantalla (u5-54)', () => {
 
   it.each([
     ['ferreteria-el-tornillo.csv', ['ferreteria-el-tornillo.csv'], CUSTOMERS],
-    ['datos/El Tornillo.csv', ['todo.zip', 'datos/El Tornillo.csv'], CUSTOMERS],
+    ['datos/El Tornillo.csv · datos/El Tornillo.csv', ['todo.zip', 'datos/El Tornillo.csv'], CUSTOMERS],
     ['empleados.csv', ['empleados.csv'], ASKED],
-    ['datos/socios.csv', ['todo.zip', 'datos/socios.csv'], ASKED],
+    ['datos/socios.csv · datos/socios.csv', ['todo.zip', 'datos/socios.csv'], ASKED],
   ])('un CSV no tiene hoja: «%s» frena si habla de otras personas, y no se le exige ser neutro', async (locator, file_names, expected) => {
     const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator, rows: list('Nombre, Cédula, Celular') });
     const [read] = (await today.classify({ ...RUN, tables: [{ ...inputOf('', table), sheet_name: undefined, file_names }] })).tables;
