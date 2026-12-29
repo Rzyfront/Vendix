@@ -1317,6 +1317,24 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await runOf(run)).status).toBe('queued');
   });
 
+  it('u5-54 · el libro real de un negocio: 10 tablas reconocidas sin preguntar qué datos tienen, y el título de cada tabla cuenta', async () => {
+    const run = await analyzed(a, { 'negocio-completo.xlsx': fs.readFileSync(path.resolve(__dirname, '../classify/cascade/testing/negocio-completo.xlsx')) });
+    expect((await tablesOf(run)).map((t) => [t.locator, t.target_key ?? t.deferred_kind ?? t.unsupported_kind])).toEqual([
+      ['Productos', 'products'],
+      ['Hoja2', 'customers'],
+      ['Proveedores', 'suppliers'],
+      ['Ventas 2026', 'historical_sales'],
+      ['Gastos', 'expenses'],
+      ['Asientos', 'journal_entries'],
+      ['PUC', 'chart_of_accounts'],
+      ['Cartera', 'receivables_opening'],
+      ['tabla 1 de Todo junto', 'products'],
+      ['tabla 2 de Todo junto', 'customers'],
+    ]);
+    const asked = await db().import_decisions.findMany({ where: { run_id: run.id, status: 'open', kind: { in: ['target', 'format'] } } });
+    expect(asked).toEqual([]);
+  });
+
   /**
    * u6-03 · como dueño que sube el libro de su otro sistema, quiero que lo que
    * no tiene módulo se guarde para consulta, para confirmarlo sin responder
