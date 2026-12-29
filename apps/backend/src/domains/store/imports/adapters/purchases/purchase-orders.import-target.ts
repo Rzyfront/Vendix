@@ -1749,8 +1749,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
   /**
    * Rows of the pages that are not lines to add: the box of taxes, and the
    * copy of a page when the person says which one stays. Without an answer the
-   * whole invoice waits (`misread`: and their totals are not the same). Read whole also when loading: a line left out must
-   * not make two pages look the same, and a copy is still a copy.
+   * whole invoice waits (`misread`: and their totals are not the same). Read
+   * whole also when loading: a line left out must not make two pages look the
+   * same, and a copy is still a copy.
    */
   private pagesAside(
     document: PurchaseDocument,
