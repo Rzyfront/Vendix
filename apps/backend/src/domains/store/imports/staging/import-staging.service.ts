@@ -66,6 +66,7 @@ import {
 import {
   ADVANCES_KIND,
   IMPORT_PENDING_ANALYSIS_KEY,
+  MEASURE_CARD,
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
   importPendingAnalysis,
@@ -1200,6 +1201,9 @@ export class ImportStagingService {
           // Same outcome as `PATCH …/layout`: the answer changes how the column is read.
           const details = record(record(card.suggested).details);
           await this.answerGroup(bumped, table, card, (each, batch) => this.applyFormat(bumped, each, Number(column), body.value, details, batch));
+        } else if (card.kind === 'format' && column === MEASURE_CARD) {
+          // How its products are sold (u5-55): the rows are worked out again.
+          await this.validation.revalidateTable(bumped, table.id);
         } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
           // Same outcome as `PATCH …/relation` with `to_target: null`.
           const columns = await this.view.columnsOf(bumped, table);
@@ -1740,7 +1744,7 @@ export class ImportStagingService {
   ): Promise<unknown[]> {
     const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
     const stored = record(table.decided_by).notices;
-    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format');
+    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format' && decisionColumn(d.suggested) !== MEASURE_CARD);
     const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
     const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
       // What a target said of its table goes with it to no other module.

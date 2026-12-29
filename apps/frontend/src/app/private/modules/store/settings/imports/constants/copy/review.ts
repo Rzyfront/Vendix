@@ -294,6 +294,16 @@ export const IMPORT_REVIEW_COPY = {
   stockLoads: {
     title: 'O elige qué cargas de inventario inicial reemplaza tu archivo',
     hint: 'Primero verás cómo queda tu inventario; nada se carga todavía',
+  /** How the products sold by weight or measure are loaded (`format` of the whole table). */
+  measure: {
+    caption: 'Así quedan los productos',
+    quantity: 'Cantidad en inventario',
+    price: 'Precio de venta',
+    cost: 'Costo',
+    stockCost: 'Costo que se guarda',
+    value: 'Valor del inventario',
+    inexact: 'El costo no da exacto en la unidad pequeña: se guarda redondeado a dos decimales',
+  },
     detail: (from: string, to: string, count: number): string =>
       `${from === to ? from : `${from} a ${to}`} · ${plural(count, 'asiento', 'asientos')}`,
     otherStore: (store: string): string => `Es de otra tienda: ${store}`,
@@ -892,6 +902,10 @@ export function importDecisionText(
   where: { sheet: string; column: string; target?: ImportTargetKey | null },
 ): ImportDecisionText {
   const keys = Number(decision.details?.['keys'] ?? 0);
+/** «¿Se vende por peso?»: a `format` of the whole table, which no column answers. */
+export const importIsMeasureDecision = (decision: { kind: ImportDecisionView['kind']; column?: string | null }): boolean =>
+  decision.kind === 'format' && decision.column === 'measure';
+
   const offers = (value: string): boolean => decision.options.some((option) => option.value === value);
   const card = MESSAGE_CARDS[decision.kind];
   if (decision.kind === 'opening_double_count' && card) {
@@ -960,6 +974,7 @@ export function importDecisionText(
       return { title: `¿Quitamos la unidad de «${where.column}»?`, name: `Unidad de «${where.column}»` };
     case 'row_limit': {
       const reason = detail(decision, 'reason');
+      if (importIsMeasureDecision(decision)) return { title: detail(decision, 'message') || '¿Se venden por peso o medida?', name: 'Cómo se venden' };
       return { title: `No pudimos dividir tu archivo${reason ? `: ${reason}` : ''}`, name: 'Máximo de filas' };
     }
     case 'staging_capacity':

@@ -1,0 +1,81 @@
+import type { UomRef } from '@common/money-kernel/uom-conversion';
+import { asksMeasure, inexactCost, measureCard, measureRow, measuredData, readMeasureAnswer, withMeasure, withStatedUnits, type MeasureColumn } from './products-measure';
+
+/** u5-55 · «12,375 kg» of the file → 12.375 g, $32.000 per kg and $21 per g, as the product editor saves it. */
+const CATALOG = new Map<string, UomRef>(
+  ([['g', 'mass', 1], ['kg', 'mass', 1000], ['lb', 'mass', 500], ['ml', 'volume', 1], ['L', 'volume', 1000], ['mm', 'length', 1], ['m', 'length', 1000]] as const).map(
+    ([code, dimension, factor_to_base], i) => [code, { id: i + 1, code, dimension, factor_to_base }],
+  ),
+);
+const row = (text: string, value: string, unit = '', headers: Partial<Record<'quantity' | 'price' | 'cost', string>> = {}) => {
+  const columns: MeasureColumn[] = [
+    { field: 'stock_quantity', header: headers.quantity ?? 'Cantidad', text },
+    { field: 'base_price', header: headers.price ?? 'Precio', text: '32000' },
+    { field: 'cost_price', header: headers.cost ?? 'Costo', text: '21000' },
+    { field: null, header: 'U.M.', text: unit },
+  ];
+  return withStatedUnits({ name: 'Queso', stock_quantity: value, base_price: '32000', cost_price: '21000' }, columns);
+};
+const convert = (data: Record<string, unknown>, value: string, cost: number | null = 21_000) => {
+  const result = measureRow(data, readMeasureAnswer(value), CATALOG, cost);
+  return result.kind === 'measure' ? result : { kind: result.kind, code: (result as { code?: string }).code };
+};
+
+describe('products-measure (u5-55)', () => {
+  it.each([
+    ['la columna de unidad', row('12.3750', '12.3750', 'Kg')],
+    ['el título de la cantidad', row('12.3750', '12.3750', '', { quantity: 'Cantidad (kg)' })],
+    ['«Kilos» como título', row('12.3750', '12.3750', '', { quantity: 'Kilos' })],
+    ['el título del precio', row('12.3750', '12.3750', '', { price: 'Precio por kg' })],
+    ['la celda', row('12,375 kg', '12,375 kg')],
+    ['una coma con tres decimales, que también son miles', row('12,375', '12375', 'kilos')],
+  ])('lee la unidad de %s', (_name, data) => {
+    expect(asksMeasure(data)).toBe(true);
+    expect(convert(data, 'measure:kg/')).toMatchObject({
+      measure: { unit: 'kg', stock_unit: 'g', scale: 1000, pricing_type: 'weight', quantity: 12_375, cost: 21 },
+    });
+  });
+
+  it('un entero, una talla o una caja no preguntan nada', () => {
+    for (const data of [row('12', '12', 'kg'), row('12', '12', '', { quantity: 'Talla L' }), row('1.500', '1500'), row('24', '24', 'caja')]) {
+      expect(asksMeasure(data)).toBe(false);
+    }
+    expect(measureCard([{ name: 'Caja', data: row('2.5', '2.5', 'caja'), price: 1, cost: 1 }], null, CATALOG)).toBeNull();
+  });
+
+  it('un entero en la misma unidad también se convierte; sin unidad o en otra, no', () => {
+    expect(convert(row('8', '8', 'kg'), 'measure:kg/')).toMatchObject({ measure: { quantity: 8_000 } });
+    expect(convert(row('8', '8'), 'measure:kg/lb')).toEqual({ kind: 'none', code: undefined });
+    expect(convert(row('8', '8', 'und'), 'measure:kg/')).toEqual({ kind: 'none', code: undefined });
+    expect(convert(row('2.5', '2.5'), 'unit')).toEqual({ kind: 'none', code: undefined });
+  });
+
+  it('«12.375» puede ser doce mil: la tarjeta ofrece las dos lecturas', () => {
+    const data = row('12.375', '12375', 'kg');
+    const card = measureCard([{ name: 'Queso', data, price: 32_000, cost: 21_000 }], null, CATALOG);
+    expect(card?.options.map((o) => [o.value, o.description])).toEqual([
+      ['measure:kg/', 'Queso: 12,375 kg entran como 12.375 g.'],
+      ['measure:kg//thousands', 'Queso: 12.375 kg entran como 12.375.000 g.'],
+      ['unit', expect.any(String)],
+    ]);
+  });
+
+  it('precio por libra y cantidad en kilos: cada uno en lo suyo', () => {
+    const data = row('12.3750', '12.3750', 'kg', { price: 'Precio x lb' });
+    expect(convert(data, 'measure:kg/', 10_500)).toMatchObject({ measure: { unit: 'lb', scale: 500, quantity: 12_375, cost: 21 } });
+    expect(convert(row('1.5', '1.5', 'kg', { price: 'Precio por litro' }), 'measure:kg/')).toEqual({ kind: 'error', code: 'measure_units_differ' });
+  });
+
+  it('nada se redondea callado', () => {
+    expect(convert(row('0.12345', '0.12345', 'kg'), 'measure:kg/')).toEqual({ kind: 'error', code: 'measure_not_exact' });
+    const result = measureRow(row('12.3750', '12.3750', 'kg'), readMeasureAnswer('measure:kg/'), CATALOG, 18_505);
+    expect(result.kind === 'measure' && inexactCost(result)).toEqual({ stored: 18.51, value: 229_061.25, file_value: 228_999.38 });
+  });
+
+  it('las celdas que carga el escritor van en la unidad del inventario', () => {
+    const data = row('12.3750', '12.3750', 'kg');
+    const result = convert(data, 'measure:kg/') as { measure: Parameters<typeof withMeasure>[1] };
+    expect(measuredData(withMeasure(data, result.measure))).toMatchObject({ stock_quantity: '12375', cost_price: '21', base_price: '32000' });
+    expect(measuredData(data)).toBe(data);
+  });
+});

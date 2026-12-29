@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { RequestContextService } from '@common/context/request-context.service';
+import type { UomRef } from '@common/money-kernel/uom-conversion';
 import { generateSlug } from '@common/utils/slug.util';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../bulk-import/bulk-import.types';
@@ -19,6 +20,7 @@ import type { ProductsBulkService } from '../../products/products-bulk.service';
 import { INITIAL_QUANTITY_NOT_FOR_PREPARED } from '../../products/services/product-kitchen-fields.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { TAX_APPROVE_PERMISSION, canApproveTaxesInContext } from '../../products/tax-review/product-tax-approval';
+import { syncProductSaleUoms } from '../../products/services/sale-uoms-sync.util';
 import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
 import {
@@ -121,6 +123,21 @@ import {
   computeImportAfterHash,
   type BulkImportTargetAdapterConfig,
 } from './bulk-import-target.adapter';
+import {
+  MEASURE_CODES,
+  MEASURE_DECISION,
+  SOLD_BY_UNIT,
+  asksMeasure,
+  measureCard,
+  measureNotices,
+  measureOf,
+  measureRow,
+  measuredData,
+  readMeasureAnswer,
+  withMeasure,
+  withoutMeasure,
+  type MeasureCard,
+} from './products-measure';
 import { TAX_NOT_APPROVED, bringsIva, loadChangesTaxes, readProductTaxState, recordProductTaxChange, saysTaxNotApproved } from './products-tax-change';
 
 /**
@@ -517,6 +534,10 @@ const hasVariantSignals = (data: Record<string, unknown>): boolean =>
   VARIANT_AXIS_FIELDS.some((f) => filled(data, f)) ||
   VARIANT_ATTR_INDEXES.some((n) => filled(data, `attr_name_${n}`) && filled(data, `attr_value_${n}`));
 
+/** A new product that keeps inventory and has no variants: the only one a file can sell by weight (u5-55). */
+const canBeMeasured = (data: Record<string, unknown>, parsers: ProductTreeParsers): boolean =>
+  !hasVariantSignals(data) && newProductTracks(data.product_type, parsers.parseBoolean(data.track_inventory));
+
 /** `group` with only the rows in `ids`; `null` when its product row is not one of them. */
 function onlyRows(group: ProductsPreviewGroup, ids: ReadonlySet<number>): ProductsPreviewGroup | null {
   const row_ids = group.row_ids.filter((id) => ids.has(id));
@@ -790,7 +811,8 @@ function buildGroups(
   const byPosition = new Map<number, TableRow>();
   const raw: ProductTreeRawRow[] = ordered.map((row, i) => {
     byPosition.set(i + 1, row);
-    return { row_number: i + 1, mapped: toMapped(row.data) };
+    // Sold by weight: with the quantity and the cost in the unit of its inventory.
+    return { row_number: i + 1, mapped: toMapped(measuredData(row.data)) };
   });
   const { nodes } = buildProductTree(raw, storeProducts, parsers, table);
   const groups: ProductsPreviewGroup[] = [];
@@ -910,6 +932,60 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
   }
 
   override async refineValidations(
+    validations: ImportRowValidation[],
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    // What an earlier validation decided of the measure of a row says nothing now.
+    const now = rows.map((row) => ({ ...row, data: withoutMeasure(row.data) }));
+    return this.withMeasures(await this.refineRows(validations, now, scope), now, scope);
+  }
+
+  /**
+   * Quantities with decimals (u5-55). With «se venden por peso» the row is
+   * loaded converted; while nobody answers it waits, and with «por unidad» it
+   * keeps its error. Only a new product without variants takes a measure: one
+   * of the store keeps the units it has.
+   */
+  private async withMeasures(validations: ImportRowValidation[], rows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
+    const decision = (scope.decisions as Partial<Record<string, string>> | undefined)?.[MEASURE_DECISION];
+    const answer = readMeasureAnswer(decision);
+    const rowById = new Map(rows.map((row) => [row.id, row]));
+    const catalog = answer ? await this.units() : new Map<string, UomRef>();
+    return validations.map((validation) => {
+      const row = rowById.get(validation.row_id);
+      if (!row || validation.action === 'skip' || (!answer && !asksMeasure(row.data))) return validation;
+      const back = validation.issues.some((i) => i.field === 'sku' && i.code === 'will_reactivate');
+      if (isChosenRow(row) || scope.movement === 'price_update' || (validation.existing_id != null && !back) || !canBeMeasured(row.data, this.parsers)) {
+        return { ...validation, data: row.data };
+      }
+      const others = validation.issues.filter((i) => !(i.field === 'stock_quantity' && i.code === 'invalid_type'));
+      if (!answer) {
+        if (decision === SOLD_BY_UNIT) return validation;
+        const waiting = issue('stock_quantity', 'measure_pending', 'La cantidad trae decimales: responde si se vende por peso.', 'warning');
+        return settle({ ...validation, issues: [...others, waiting] });
+      }
+      const result = measureRow(row.data, answer, catalog, this.parsers.parseMoney(row.data.cost_price));
+      if (result.kind === 'none') return { ...validation, data: row.data };
+      if (result.kind === 'error') return settle({ ...validation, data: row.data, issues: [...others, issue(result.field, result.code, result.message)] });
+      return settle({
+        ...validation,
+        data: withMeasure(row.data, result.measure),
+        issues: [...others, ...measureNotices(result).map((n) => issue(n.field, n.code, n.message, 'warning'))],
+      });
+    });
+  }
+
+  /** Units the products can be sold by, by code. */
+  async units(): Promise<ReadonlyMap<string, UomRef>> {
+    const found = (await this.prisma.units_of_measure.findMany({
+      where: { code: { in: [...MEASURE_CODES] }, is_active: true },
+      select: { id: true, code: true, name: true, dimension: true, factor_to_base: true, is_base: true, is_stock_eligible: true },
+    })) as UomRef[];
+    return new Map(found.map((unit) => [unit.code, unit]));
+  }
+
+  private async refineRows(
     validations: ImportRowValidation[],
     rows: ImportStagingRow[],
     scope: ImportValidateScope,
@@ -1771,6 +1847,23 @@ export class ProductsImportTargetAdapter
 
   /** A product or variant without a SKU takes its barcode. */
   deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
+  /** What the table is asked about its quantities with decimals (u5-55); `null` = nothing. `rows`: the new ones that bring them. */
+  async measureCard(rows: readonly ImportStagingRow[], scope: ImportValidateScope): Promise<MeasureCard | null> {
+    if (scope.movement === 'price_update') return null;
+    const candidates = rows.filter((row) => canBeMeasured(row.data, this.parsers));
+    if (candidates.length === 0) return null;
+    return measureCard(
+      candidates.map(({ data }) => ({
+        name: text(data.name) ?? text(data.sku) ?? 'Sin nombre',
+        data,
+        price: this.parsers.parseMoney(data.base_price),
+        cost: this.parsers.parseMoney(data.cost_price),
+      })),
+      (scope.decisions as Partial<Record<string, string>> | undefined)?.[MEASURE_DECISION] ?? null,
+      await this.validator.units(),
+    );
+  }
+
     const barcode = text(data.barcode);
     if (filled(data, 'sku') || !barcode) return { data };
     return {
@@ -2463,6 +2556,8 @@ export class ProductsImportTargetAdapter
       const idsOf = (list: readonly { sku?: unknown }[]) => list.flatMap((v) => (keyValue(v.sku) ? [stored.get(keyValue(v.sku))] : []));
       const variantWhole = (sent: ParsedVariantItem): boolean => {
         const id = stored.get(keyValue(sent.sku));
+      // The interrupted page took its unit of sale with it.
+      if (!added) await this.saveSaleUnit(ctx.tx, productId, group, rowById);
         return savedVariant(id === undefined ? undefined : variants.get(id), sent, id === undefined ? null : costs.variants.get(id));
       };
       const results = await this.groupResults(
@@ -2626,7 +2721,8 @@ export class ProductsImportTargetAdapter
     for (const row of stagingRows) {
       const result = byRow.get(row.id);
       if (!result || (result.status !== 'created' && result.status !== 'updated')) continue;
-      const quantity = this.parsers.parseInteger(row.data.stock_quantity);
+      const data = measuredData(row.data);
+      const quantity = this.parsers.parseInteger(data.stock_quantity);
       const chosen = isChosenRow(row);
       const shown = chosen ? shownChanges(row.raw) : null;
       if (shown?.stock) {
@@ -2642,7 +2738,7 @@ export class ProductsImportTargetAdapter
       if (quantity === null || (quantity === 0 && (result.status === 'created' || result.reactivated))) continue;
       const sku = text(result.stock_sku);
       if (!sku) continue;
-      const unitCost = this.parsers.parseMoney(row.data.cost_price);
+      const unitCost = this.parsers.parseMoney(data.cost_price);
       out.push({
         row_id: row.id,
         row_ref: row.row_ref,
@@ -3468,6 +3564,14 @@ export class ProductsImportTargetAdapter
   }
 
   /** Writes the groups with the writer and builds the row results. */
+    const measure = group.node.variants.length === 0 ? measureOf(head.data) : null;
+    if (measure) {
+      // The same columns the product editor saves; its unit of sale goes apart (`saveSaleUnit`).
+      payload.pricing_type = measure.pricing_type;
+      payload.stock_uom_code = measure.stock_unit;
+      payload.purchase_uom_code = measure.unit;
+      payload.price_unit_quantity = measure.scale;
+    }
   private async writeGroups(
     groups: ProductsPreviewGroup[],
     rowById: Map<number, ImportStagingRow>,
@@ -3586,6 +3690,7 @@ export class ProductsImportTargetAdapter
         const head = rowById.get(group.head_row_id) as ImportStagingRow;
         for (const [rowId, result] of rowResults) {
           const own = taxStays.has(rowId) ? onlyTaxStayed(result, head) : result;
+        await this.saveSaleUnit(ctx.tx, productId, group, rowById);
           out.set(rowId, taxKept.has(rowId) ? { ...own, notices: [TAX_NOT_APPROVED] } : own);
         }
       }
@@ -3602,6 +3707,15 @@ export class ProductsImportTargetAdapter
    * The writer asks its context whether the person may change taxes, and the
    * one of a job is an older copy: it gets what the person may do now.
    */
+  /** «Se vende por kg»: the main unit of sale, which the bulk writer does not take (u5-55). */
+  private async saveSaleUnit(db: Db, productId: number, group: ProductsPreviewGroup, rowById: ReadonlyMap<number, ImportStagingRow>): Promise<void> {
+    const measure = group.node.variants.length === 0 ? measureOf(rowById.get(group.head_row_id)?.data ?? {}) : null;
+    if (!measure) return;
+    const unit = (await db.units_of_measure.findUnique({ where: { code: measure.unit }, select: { id: true } })) as { id: number } | null;
+    if (!unit) throw new Error(`units_of_measure ${measure.unit} not found`);
+    await syncProductSaleUoms(db, productId, [{ uom_id: unit.id, is_principal: true }]);
+  }
+
   private asWhoLoads<T>(ctx: ApplyCtx, fn: () => Promise<T>): Promise<T> {
     const current = RequestContextService.asyncLocalStorage.getStore();
     if (!current) return fn();

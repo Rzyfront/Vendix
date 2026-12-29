@@ -40,6 +40,9 @@ export interface ImportTargetCard {
   column?: string;
 }
 
+/** `import_decisions.column` of how the products of a table are sold (u5-55), of kind `format`: it is of the whole table and not of one column. */
+export const MEASURE_CARD = 'measure';
+
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
  * and `opening_includes_advances` ask one card per account, and
@@ -47,7 +50,9 @@ export interface ImportTargetCard {
  * payables: there it carries which (§6.4, §18.6.1).
  */
 const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers'];
-export const importDecisionKey = (kind: string, column?: string | null): string => (column && COLUMN_KINDS.includes(kind) ? `${kind}:${column}` : kind);
+export const importDecisionKey = (kind: string, column?: string | null): string =>
+  // How the products are sold (u5-55) is of the table; the rest of `format`, of a column.
+  column && (COLUMN_KINDS.includes(kind) || (kind === 'format' && column === MEASURE_CARD)) ? `${kind}:${column}` : kind;
 
 /**
  * §18.6.1: one card per account for the whole run (`table_id = null`). Here and

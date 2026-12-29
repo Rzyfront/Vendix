@@ -46,6 +46,8 @@ import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm
 import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
 import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-opening.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
+import type { ProductsImportTargetAdapter } from '../adapters/products-import-target.adapter';
+import { asksMeasure, withStatedUnits } from '../adapters/products-measure';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
@@ -98,6 +100,7 @@ import {
 import {
   ADVANCES_KIND,
   importDecisionKey,
+  MEASURE_CARD,
   isTargetNotice,
   STAGING_IGNORED_TABLE_STATUSES,
   isStagingTableReplaced,
@@ -168,6 +171,8 @@ interface ValidatingHandler {
 /** Pages of a mass action: the answer of the `duplicate` card, set once a page needs it (see `closeBatch`). */
 export interface StagingEditBatch {
   duplicate?: string;
+  /** A quantity with decimals came or went: the table is asked again how it is sold. */
+  measure?: boolean;
 }
 
 interface TableValidationContext {
@@ -192,6 +197,8 @@ interface TableValidationContext {
   /** The whole table is being checked and its rows are already projected (`ImportValidateScope.whole_table`). */
   whole_table?: boolean;
   batch?: StagingEditBatch;
+  /** Rows of this pass whose quantity has decimals, or may have them (u5-55). */
+  fractional: bigint[];
   /** Stops a long pass between pages (`revalidateTable`). */
   checkpoint?: () => Promise<void>;
 }
@@ -214,6 +221,9 @@ type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 
 /** The stock target says what counting a product the store already has does to its stock. */
 type CountsExisting = Pick<InventoryAdjustmentsImportTarget, 'existingCounts' | 'approvalCard'>;
+
+/** The products target asks how the quantities with decimals are sold (u5-55). */
+type AsksMeasure = Pick<ProductsImportTargetAdapter, 'measureCard'>;
 
 const OPENING_TARGET = 'opening_balances';
 const ENTRIES_TARGET = 'journal_entries';
@@ -437,7 +447,9 @@ export class ImportStagingValidationService {
 
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
-      await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
+      const projected = rows.map((row) => this.project(ctx, row));
+      if (ctx.table.target_key === 'products') ctx.fractional.push(...projected.flatMap((row) => (row.data && asksMeasure(row.data) ? [row.id] : [])));
+      await this.repo.updateRows(ctx.tenant, run.id, projected);
     }, PAGE, PROJECTED_AT_ONCE);
     ctx.whole_table = true;
 
@@ -457,6 +469,7 @@ export class ImportStagingValidationService {
 
     // 4. Cards of the target, then validateRows + reactivation, page by page:
     //    the rows are told with the answers that still hold.
+    await this.syncMeasureCard(ctx);
     await this.syncTargetCards(ctx);
     await this.syncTargetNotices(ctx);
     let personInactive = 0;
@@ -510,6 +523,10 @@ export class ImportStagingValidationService {
       if (isOrgStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
       return;
     }
+    if (ctx.table.target_key === 'products' && (await this.touchesMeasure(ctx, rowIds))) {
+      if (!batch) return this.revalidateTable(run, tableId, undefined, { documents });
+      batch.measure = true;
+    }
     // What the rows said before the edit also decided the ones with their name.
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
@@ -526,6 +543,7 @@ export class ImportStagingValidationService {
 
   /** The `duplicate` card of a mass action, once all its pages are validated. */
   async closeBatch(run: StagingRunRecord, tableId: bigint, batch: StagingEditBatch): Promise<void> {
+    if (batch.measure) return this.revalidateTable(run, tableId, undefined, { documents: false });
     if (batch.duplicate) await this.countRepeats(await this.contextOf(run, tableId), null);
   }
 
@@ -970,6 +988,40 @@ export class ImportStagingValidationService {
     ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
   }
 
+  /** One of the rows had, or has now, a quantity with decimals: the question of the table may change. */
+  private async touchesMeasure(ctx: TableValidationContext, rowIds: bigint[]): Promise<boolean> {
+    for (let i = 0; i < rowIds.length; i += PAGE) {
+      const rows = await this.rowsByIds(ctx.run.id, ctx.table.id, rowIds.slice(i, i + PAGE));
+      if (rows.some((row) => asksMeasure(dataOf(row.data)) || asksMeasure(dataOf(this.project(ctx, row).data)))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * How the products whose quantity has decimals are sold (u5-55): asked once
+   * per table, with the conversion in view, before the rows are validated with
+   * the answer. While nobody has said how the decimals of the column are
+   * written there is nothing to convert yet.
+   */
+  private async syncMeasureCard(ctx: TableValidationContext): Promise<void> {
+    const { run, table, handler } = ctx;
+    const ask = (handler as unknown as Partial<AsksMeasure> | null)?.measureCard;
+    if (table.target_key !== 'products' || !ask) return;
+    const rows: ImportMatchRow[] = [];
+    const quantity = ctx.columns.find((c) => c.field === 'stock_quantity')?.ref;
+    const format = quantity === undefined ? null : await this.decisions.find(run.id, table.id, 'format', quantity);
+    if (quantity !== undefined && format?.status !== 'open') {
+      for (let i = 0; i < ctx.fractional.length; i += PAGE) {
+        const page = await this.rowsByIds(run.id, table.id, ctx.fractional.slice(i, i + PAGE));
+        rows.push(...page.filter((row) => !row.excluded && row.action !== 'skip' && !row.matched_by).map((row) => this.stagingRow(ctx, row)));
+      }
+    }
+    const card = rows.length > 0 ? await ask.call(handler, rows, this.scopeOf(ctx)) : null;
+    if (card) await this.decisions.ensure(run, { kind: 'format', table_id: table.id, column: MEASURE_CARD, impact: 'high', options: card.options, details: { ...card.details } });
+    else await this.decisions.obsolete(run.id, table.id, 'format', MEASURE_CARD);
+    ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
+  }
+
   /** {@link revalidateRows} without the homonyms of the file; returns the ids it validated. */
   private async validateSubset(ctx: TableValidationContext, rowIds: bigint[]): Promise<bigint[]> {
     const { run } = ctx;
@@ -1208,6 +1260,7 @@ export class ImportStagingValidationService {
       decisions: await this.decisions.resolvedOf(run.id, tableId),
       hits: new Map(),
       pass: new Map(),
+      fractional: [],
     };
   }
 
@@ -1296,7 +1349,8 @@ export class ImportStagingValidationService {
     const read = rowData(values, ctx.columns, ctx.fields, writtenTexts(raw, ctx.layout));
     // A missing SKU or supplier code comes from another cell of the row
     // before anything compares it (R21-4).
-    const { data, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
+    const { data: keyed, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
+    const data = ctx.table.target_key === 'products' ? this.statedUnits(ctx, raw, values, keyed) : keyed;
     const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data) ?? matchKeyOf(data, ctx.handler.matchKeys)) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };
@@ -1315,6 +1369,20 @@ export class ImportStagingValidationService {
       excluded: false,
       ...(nextRaw ? { raw: nextRaw } : {}),
     };
+  }
+
+  /** `data` with the units the row and the headers say (u5-55). */
+  private statedUnits(ctx: TableValidationContext, raw: StagingRaw, values: Record<string, string>, data: Record<string, unknown>): Record<string, unknown> {
+    const written = writtenTexts(raw, ctx.layout);
+    return withStatedUnits(
+      data,
+      readColumnMap(ctx.table.column_map).flatMap((entry) => {
+        const ref = entryRef(entry);
+        if (!ref) return [];
+        const answered = ctx.layout.parses.some((op) => columnRef(op.col) === ref && !!op.decimal);
+        return [{ field: entry.field, header: entry.header, text: written[ref] ?? values[ref] ?? '', answered }];
+      }),
+    );
   }
 
   /**
