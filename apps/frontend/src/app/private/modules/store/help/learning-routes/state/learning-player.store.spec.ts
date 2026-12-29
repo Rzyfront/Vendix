@@ -15,6 +15,7 @@ class FakeAudio extends EventTarget {
   preload = '';
   muted = false;
   ended = false;
+  error: object | null = null;
   paused = true;
   currentTime = 0;
   loads: string[] = [];
@@ -25,6 +26,7 @@ class FakeAudio extends EventTarget {
   }
   set src(value: string) {
     this.source = value;
+    this.error = null;
     this.currentTime = 0;
   }
   getAttribute(): string | null {
@@ -39,7 +41,12 @@ class FakeAudio extends EventTarget {
   play(): Promise<void> {
     if (FakeAudio.refuse) return Promise.reject(new DOMException('no', 'NotAllowedError'));
     this.paused = false;
+    if (this.error) return Promise.reject(new DOMException('no', 'NotSupportedError'));
     return Promise.resolve();
+  }
+  fail(): void {
+    this.error = {};
+    this.dispatchEvent(new Event('error'));
   }
   pause(): void {
     this.paused = true;
@@ -217,6 +224,38 @@ describe('LearningPlayerStore (QUI-1503)', () => {
     expect(store.playing()).toBeTrue();
   });
 
+  it('una voz que falló al precargarse se pide otra vez, y si vuelve a fallar da tiempo de leer', () => {
+    store.open(route([slide('a'), slide('b'), slide('c')]));
+    store.start();
+    const spare = FakeAudio.all.find((audio) => audio.getAttribute() === voice('b'))!;
+    spare.fail();
+    expect(store.index()).toBe(0);
+    expect(store.segment()?.kind).toBe('voice');
+
+    FakeAudio.playing(voice('a')).dispatchEvent(new Event('ended'));
+    expect(store.index()).toBe(1);
+    expect(spare.error).toBeNull();
+    expect(FakeAudio.playing(voice('b'))).toBe(spare);
+
+    spare.fail();
+    expect(store.segment()?.kind).toBe('read');
+    expect(store.playing()).toBeTrue();
+    store.repeat();
+    expect(store.segment()?.kind).toBe('voice');
+  });
+
+  it('una voz que el navegador rechaza sin avisar tampoco detiene la ruta', async () => {
+    store.open(route([slide('a'), slide('b')]));
+    store.start();
+    spyOn(FakeAudio.prototype, 'play').and.rejectWith(new DOMException('no', 'NotSupportedError'));
+    store.next();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.index()).toBe(1);
+    expect(store.segment()?.kind).toBe('read');
+    expect(store.playing()).toBeTrue();
+  });
+
   it('si el navegador no deja sonar, queda en pausa esperando un toque', async () => {
     store.open(route([slide('a')]));
     FakeAudio.refuse = true;
@@ -249,6 +288,49 @@ describe('LearningPlayerStore (QUI-1503)', () => {
     expect(saveRoute.calls.mostRecent().args[1]).toEqual({ slide_key: 'a', seconds: 40 });
     store.videoEnded();
     expect(store.index()).toBe(1);
+  });
+
+  it('un video sin duración registrada continúa donde iba y aprende cuánto dura', () => {
+    const unknown = { ...clip(4), duration_seconds: 0 };
+    store.open(
+      route([slide('a', { kind: 'video', video: unknown, audio_url: null })], {
+        resume: { index: 0, seconds: 42 },
+      }),
+    );
+    store.start({ index: 0, seconds: 42 });
+    expect(store.cue().at).toBe(42);
+    store.videoTime(50, 100.2);
+    expect(store.slideRatio()).toBe(0.5);
+  });
+
+  it('tocar el video mientras habla la voz pasa al video', () => {
+    store.open(route([slide('a', { kind: 'video', video: clip(4) }), slide('b')]));
+    store.start();
+    const audio = FakeAudio.playing(voice('a'));
+    store.videoRequested(99);
+    expect(store.videoId()).toBeNull();
+    store.videoRequested(4);
+    expect(store.videoId()).toBe(4);
+    expect(audio.paused).toBeTrue();
+  });
+
+  it('un video que no carga le da paso al siguiente de la misma diapositiva', () => {
+    const block = { id: 'v', type: 'video' as const, video_id: 5, video: clip(5) };
+    store.open(
+      route([
+        slide('a', {
+          kind: 'video',
+          video: clip(4),
+          audio_url: null,
+          content: { version: 1, theme: 'surface', blocks: [block] },
+        }),
+      ]),
+    );
+    store.start();
+    store.videoFailed();
+    expect(store.videoId()).toBe(5);
+    store.videoFailed();
+    expect(store.waiting()).toBeTrue();
   });
 
   it('al terminar lo marca una vez y no se devuelve con avisos tardíos', () => {
@@ -309,6 +391,33 @@ describe('LearningPlayerStore (QUI-1503)', () => {
     jasmine.clock().tick(20_000);
     expect(saveRoute).toHaveBeenCalledTimes(1);
     expect(saver.failing()).toBeFalse();
+  });
+
+  it('un rechazo definitivo al reintentar quita el aviso de sin conexión', () => {
+    const saver = TestBed.inject(ProgressSaver);
+    saveRoute.and.returnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
+    saver.saveRoute(7, { slide_key: 'a', seconds: 1 });
+    expect(saver.failing()).toBeTrue();
+    saveRoute.and.returnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    jasmine.clock().tick(8000);
+    expect(saver.failing()).toBeFalse();
+  });
+
+  it('con la suscripción vencida lo intenta una sola vez, también al salir', () => {
+    const saver = TestBed.inject(ProgressSaver);
+    saveRoute.and.returnValue(
+      throwError(
+        () => new HttpErrorResponse({ status: 402, error: { error_code: 'SUBSCRIPTION_009' } }),
+      ),
+    );
+    store.open(route([slide('a'), slide('b')]));
+    store.start();
+    expect(saver.refused()).toBeTrue();
+    store.next();
+    jasmine.clock().tick(20_000);
+    FakeAudio.playing(voice('b')).at(9);
+    store.leave();
+    expect(saveRoute).toHaveBeenCalledTimes(1);
   });
 
   describe('series anteriores de solo video', () => {

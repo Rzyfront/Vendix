@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -22,6 +23,7 @@ import type {
   LearningExamView,
 } from '../../../../../../shared/learning-routes/learning-routes.contract';
 import { LearningRoutesService } from '../../../../../../shared/learning-routes/learning-routes.service';
+import { isSubscriptionRefusal } from '../state/progress-saver';
 
 /**
  * El repaso opcional: una pregunta por pantalla y la respuesta al instante. No toca
@@ -76,8 +78,8 @@ import { LearningRoutesService } from '../../../../../../shared/learning-routes/
             <strong>{{ graded.is_correct ? '¡Correcto!' : 'Casi. Esta es la explicación:' }}</strong>
             <p>{{ graded.explanation }}</p>
           </div>
-        } @else if (failed()) {
-          <p class="lx-error">No pudimos revisar tu respuesta. Tócala otra vez.</p>
+        } @else if (failed(); as message) {
+          <p class="lx-error">{{ message }}</p>
         }
       </div>
       <div class="lx-actions">
@@ -103,13 +105,15 @@ export class LearningExamComponent {
   readonly exam = input.required<LearningExamView>();
   /** Con el resultado si contestó todo; `null` si salió antes. */
   readonly closed = output<LearningExamResult | null>();
+  /** Apenas se contesta todo: ya quedó guardado, aunque después se repita y se salga. */
+  readonly graded = output<LearningExamResult>();
 
   protected readonly index = linkedSignal({ source: this.exam, computation: () => 0 });
   protected readonly question = computed(() => this.exam().questions[this.index()] ?? null);
   protected readonly chosen = signal<number | null>(null);
   protected readonly reply = signal<LearningExamReply['answers'][number] | null>(null);
   protected readonly sending = signal(false);
-  protected readonly failed = signal(false);
+  protected readonly failed = signal<string | null>(null);
   /** Llega con la última respuesta; se muestra después de leer la explicación. */
   protected readonly finalResult = signal<LearningExamResult | null>(null);
   protected readonly result = signal<LearningExamResult | null>(null);
@@ -124,7 +128,7 @@ export class LearningExamComponent {
     if (!question || this.sending() || this.reply()) return;
     this.chosen.set(option);
     this.sending.set(true);
-    this.failed.set(false);
+    this.failed.set(null);
     const answers = [...this.answers, { question_id: question.id, option }];
     this.routes
       .answerExam(this.routeId(), { version: this.version(), answers })
@@ -135,11 +139,12 @@ export class LearningExamComponent {
           this.sending.set(false);
           this.reply.set(graded.answers.find((item) => item.question_id === question.id) ?? null);
           this.finalResult.set(graded.result);
+          if (graded.result) this.graded.emit(graded.result);
         },
-        error: () => {
+        error: (error: unknown) => {
           this.sending.set(false);
           this.chosen.set(null);
-          this.failed.set(true);
+          this.failed.set(failureMessage(error));
         },
       });
   }
@@ -171,10 +176,19 @@ export class LearningExamComponent {
   private clearQuestion(): void {
     this.chosen.set(null);
     this.reply.set(null);
-    this.failed.set(false);
+    this.failed.set(null);
   }
 
   private focusHeading(): void {
     afterNextRender(() => this.heading()?.nativeElement.focus(), { injector: this.injector });
   }
+}
+
+/** Solo invita a tocar otra vez cuando repetir puede servir. */
+function failureMessage(error: unknown): string {
+  if (error instanceof HttpErrorResponse && error.status === 404)
+    return 'Esta ruta ya no está disponible, así que no podemos revisar el repaso.';
+  if (isSubscriptionRefusal(error))
+    return 'No podemos revisar el repaso: la suscripción de la tienda no está activa.';
+  return 'No pudimos revisar tu respuesta. Tócala otra vez.';
 }

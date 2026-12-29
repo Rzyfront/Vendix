@@ -164,6 +164,11 @@ describe('Tramos de una diapositiva (QUI-1503)', () => {
     expect(locateSecond(segments, 500)).toEqual({ segment: 2, at: 0 });
   });
 
+  it('un video sin duración registrada conserva el segundo guardado', () => {
+    const segments = slideSegments(slide('a', { kind: 'video', video: video(1, 0) }));
+    expect(locateSecond(segments, 42)).toEqual({ segment: 0, at: 42 });
+  });
+
   it('sin voz da tiempo de leer; un video que ya no está publicado no la deja sin tiempo', () => {
     expect(slideSegments(slide('a'))[0]).toEqual({ kind: 'read', seconds: 5 });
     expect(slideSegments(slide('a', { kind: 'video', video: null }))[0].kind).toBe('read');

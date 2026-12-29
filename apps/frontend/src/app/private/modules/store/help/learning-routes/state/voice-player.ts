@@ -45,11 +45,15 @@ export class VoicePlayer {
       this.url = url;
     }
     const player = this.players[this.active];
-    if (player.getAttribute('src') !== url) player.src = url;
+    // Falló mientras se precargaba: ese aviso no contó, así que se pide otra vez.
+    if (player.getAttribute('src') !== url || player.error) player.src = url;
     if (Math.abs(player.currentTime - at) > 0.5 || player.ended) player.currentTime = at;
     player.muted = this.muted;
     player.play()?.catch((error: DOMException) => {
-      if (error?.name === 'NotAllowedError' && this.isActive(player, url)) this.events.blocked();
+      // `AbortError`: la propia pausa o el cambio de archivo.
+      if (error?.name === 'AbortError' || !this.isActive(player, url)) return;
+      if (error?.name === 'NotAllowedError') this.events.blocked();
+      else this.events.failed();
     });
   }
 

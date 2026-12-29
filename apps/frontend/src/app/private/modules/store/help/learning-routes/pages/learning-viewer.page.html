@@ -162,6 +162,11 @@
                     Ya sabes más de Vendix que cuando empezaste.
                   }
                 </p>
+                @if (saver.refused()) {
+                  <p class="lv-muted" data-testid="viewer-not-saved">
+                    Tu avance no quedó guardado: la suscripción de la tienda no está activa.
+                  </p>
+                }
 
                 @if (route()?.exam; as exam) {
                   @if (examOffered()) {
@@ -179,8 +184,13 @@
                         </button>
                       </div>
                     </section>
-                  } @else if (examResult(); as last) {
-                    <p class="lv-muted">En el repaso acertaste {{ last.correct }} de {{ last.total }}.</p>
+                  } @else {
+                    @if (examResult(); as last) {
+                      <p class="lv-muted">En el repaso acertaste {{ last.correct }} de {{ last.total }}.</p>
+                    }
+                    <button type="button" class="lv-link" data-testid="viewer-exam-again" (click)="player.phase.set('exam')">
+                      {{ examResult() ? 'Repetir el repaso' : 'Hacer el repaso' }}
+                    </button>
                   }
                 }
 
@@ -209,6 +219,7 @@
                     [routeId]="open.id"
                     [version]="open.version"
                     [exam]="open.exam"
+                    (graded)="examResult.set($event)"
                     (closed)="closeExam($event)"
                   />
                 </div>
@@ -227,8 +238,12 @@
         }
         <footer class="lv-controls">
           <p class="lv-now">
-            @if (saver.failing()) {
-              <span role="status">Sin conexión. Guardaremos tu avance apenas vuelva.</span>
+            @if (saver.refused()) {
+              <span class="lv-notice" role="status" data-testid="viewer-refused">
+                Tu avance no se guarda: la suscripción de la tienda no está activa.
+              </span>
+            } @else if (saver.failing()) {
+              <span class="lv-notice" role="status">Sin conexión. Guardaremos tu avance apenas vuelva.</span>
             } @else {
               <span class="lv-now-title">{{ player.slide()?.title }}</span>
               <span> · quedan {{ remaining() }}</span>
@@ -242,16 +257,16 @@
               <button type="button" class="lv-icon" aria-label="Repetir" data-testid="viewer-repeat" (click)="player.repeat()">
                 <app-icon name="rotate-ccw" [size]="20" />
               </button>
-              <button
-                type="button"
-                class="lv-icon"
-                data-testid="viewer-mute"
-                [attr.aria-label]="player.muted() ? 'Activar el sonido' : 'Quitar el sonido'"
-                (click)="player.toggleMuted()"
-              >
-                <app-icon [name]="player.muted() ? 'volume-x' : 'volume-2'" [size]="20" />
-              </button>
               @if (!player.untracked()) {
+                <button
+                  type="button"
+                  class="lv-icon"
+                  data-testid="viewer-mute"
+                  [attr.aria-label]="player.muted() ? 'Activar el sonido' : 'Quitar el sonido'"
+                  (click)="player.toggleMuted()"
+                >
+                  <app-icon [name]="player.muted() ? 'volume-x' : 'volume-2'" [size]="20" />
+                </button>
                 <button
                   #mainAction
                   type="button"
@@ -283,7 +298,7 @@
             </div>
             <button
               type="button"
-              class="lv-btn lv-btn-main"
+              class="lv-btn lv-btn-main lv-forward"
               data-testid="viewer-next"
               [class.lv-ready]="player.waiting() || player.untracked()"
               (click)="go(1)"

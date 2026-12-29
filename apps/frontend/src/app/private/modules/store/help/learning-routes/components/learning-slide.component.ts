@@ -43,10 +43,11 @@ const TEXT_SIZE = { eyebrow: 20, title: 54, text: 28, list: 26, button: 24 } as 
                 [playing]="player.playing()"
                 [muted]="player.muted()"
                 [cue]="player.cue()"
-                (time)="player.videoTime($event)"
+                (time)="player.videoTime($event.seconds, $event.duration)"
                 (ended)="player.videoEnded()"
                 (playingChange)="player.videoPlaying($event)"
                 (failed)="player.videoFailed()"
+                (requested)="player.videoRequested(clip.id)"
               />
             </div>
           } @else if (item.image_url) {
@@ -104,10 +105,11 @@ const TEXT_SIZE = { eyebrow: 20, title: 54, text: 28, list: 26, button: 24 } as 
                       [playing]="player.playing()"
                       [muted]="player.muted()"
                       [cue]="player.cue()"
-                      (time)="player.videoTime($event)"
+                      (time)="player.videoTime($event.seconds, $event.duration)"
                       (ended)="player.videoEnded()"
                       (playingChange)="player.videoPlaying($event)"
                       (failed)="player.videoFailed()"
+                      (requested)="player.videoRequested(block.video.id)"
                     />
                   }
                 }

@@ -38,6 +38,11 @@ const isFinal = (error: unknown): boolean =>
   error.status < 500 &&
   ![401, 408, 429].includes(error.status);
 
+/** La tienda no puede guardar por su suscripción o su plan. */
+export const isSubscriptionRefusal = (error: unknown): boolean =>
+  error instanceof HttpErrorResponse &&
+  /^(SUBSCRIPTION|PLAN|TRIAL)_/.test(String(error.error?.error_code ?? ''));
+
 /**
  * Guarda el avance sin que la persona lo note: un envío a la vez, siempre el más
  * nuevo, y lo que falla se reintenta mientras el visor siga abierto. Al salir manda
@@ -56,6 +61,11 @@ export class ProgressSaver {
 
   /** El último intento falló y se va a repetir. */
   readonly failing = signal(false);
+  /**
+   * La suscripción no deja guardar. Cada intento abre la ventana de pago, así que se
+   * deja de enviar hasta volver a abrir el visor.
+   */
+  readonly refused = signal(false);
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {
@@ -90,6 +100,7 @@ export class ProgressSaver {
   }
 
   private push(job: Job, leaving: boolean): void {
+    if (this.refused()) return;
     const key = keyOf(job);
     this.queue.set(key, merge(this.queue.get(key), job));
     if (leaving || !this.retry) this.flush(leaving);
@@ -115,8 +126,15 @@ export class ProgressSaver {
       },
       error: (error: unknown) => {
         done();
-        if (this.closed) return;
+        if (this.closed || this.refused()) return;
+        if (isSubscriptionRefusal(error)) {
+          this.refused.set(true);
+          this.failing.set(false);
+          this.queue.clear();
+          return;
+        }
         if (isFinal(error)) {
+          this.failing.set(false);
           this.flush();
           return;
         }

@@ -7,6 +7,7 @@ import {
   inject,
   input,
   output,
+  signal,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -19,6 +20,8 @@ const YOUTUBE = 'https://www.youtube-nocookie.com';
 const VIMEO = 'https://player.vimeo.com';
 /** Cuánto se espera a que un video incrustado arranque antes de pedir un toque. */
 const START_MS = 5000;
+/** Cuánto se espera a que YouTube o Vimeo respondan: hay redes que los bloquean. */
+const ANSWER_MS = 10_000;
 
 /**
  * El reproductor de la biblioteca, manejado por el visor: arranca, pausa, se ubica
@@ -41,8 +44,28 @@ const START_MS = 5000;
     } @else if (video().thumbnail_url) {
       <img class="block w-full aspect-video rounded-2xl object-cover" [src]="video().thumbnail_url" alt="" />
     }
+    @if (broken()) {
+      <p class="lv-broken" role="status">
+        No pudimos cargar este video. Toca «Repetir» para intentarlo otra vez o sigue con la ruta.
+      </p>
+    }
   `,
-  styles: `:host { display: block; min-width: 0; }`,
+  styles: `
+    :host { display: block; position: relative; min-width: 0; }
+    .lv-broken {
+      position: absolute;
+      inset: 0 0 auto;
+      margin: 0;
+      padding: 0.75rem 1rem;
+      border-radius: 1rem 1rem 0 0;
+      background: color-mix(in srgb, black 80%, transparent);
+      color: white;
+      font-size: var(--fs-sm);
+      line-height: 1.35;
+      text-align: center;
+      pointer-events: none;
+    }
+  `,
 })
 export class LearningVideoComponent {
   readonly video = input.required<LearningVideo>();
@@ -52,10 +75,12 @@ export class LearningVideoComponent {
   readonly muted = input(false);
   readonly cue = input<PlayerCue>({ at: 0, nonce: 0 });
 
-  readonly time = output<number>();
+  readonly time = output<{ seconds: number; duration: number }>();
   readonly ended = output<void>();
   readonly playingChange = output<boolean>();
   readonly failed = output<void>();
+  /** La persona lo reprodujo antes de que le tocara. */
+  readonly requested = output<void>();
 
   protected readonly source = computed(() => this.video().video_source as VideoSourceType);
   protected readonly loom = computed(() => this.source() === 'LOOM');
@@ -65,7 +90,12 @@ export class LearningVideoComponent {
   private readonly element = computed(() => this.player()?.html5Player()?.nativeElement ?? null);
   private readonly frame = computed(() => this.player()?.iframePlayer()?.nativeElement ?? null);
 
+  /** No cargó en su último intento. */
+  protected readonly broken = signal(false);
   private ready = false;
+  /** Se le pidió arrancar y todavía no ha contestado. */
+  private asked = false;
+  private frameDuration = 0;
   private frameState: 'playing' | 'paused' | 'idle' = 'idle';
   private startTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -105,10 +135,19 @@ export class LearningVideoComponent {
   private bindElement(element: HTMLVideoElement, signal: AbortSignal): void {
     const on = (name: string, handler: () => void) =>
       element.addEventListener(name, () => this.turn() && handler(), { signal });
-    on('timeupdate', () => this.time.emit(element.currentTime));
+    on('timeupdate', () =>
+      this.time.emit({ seconds: element.currentTime, duration: element.duration || 0 }),
+    );
     on('ended', () => this.ended.emit());
-    on('error', () => this.failed.emit());
+    on('error', () => this.fail());
     on('play', () => this.playingChange.emit(true));
+    element.addEventListener(
+      'play',
+      () => {
+        if (!this.turn() && !element.paused) this.requested.emit();
+      },
+      { signal },
+    );
     on('pause', () => {
       if (!element.ended && this.playing()) this.playingChange.emit(false);
     });
@@ -133,6 +172,7 @@ export class LearningVideoComponent {
         if (!message) return;
         if (!this.ready) {
           this.ready = true;
+          this.broken.set(false);
           if (source === 'VIMEO')
             for (const value of ['play', 'pause', 'ended', 'timeupdate'])
               this.post({ method: 'addEventListener', value });
@@ -151,7 +191,8 @@ export class LearningVideoComponent {
     const info = message['info'];
     if (message['event'] === 'onStateChange' && typeof info === 'number') this.onYoutubeState(info);
     if (typeof info !== 'object' || info === null) return;
-    const { currentTime, playerState } = info as { currentTime?: unknown; playerState?: unknown };
+    const { currentTime, duration, playerState } = info as Record<string, unknown>;
+    if (typeof duration === 'number') this.frameDuration = duration;
     if (typeof playerState === 'number') this.onYoutubeState(playerState);
     if (typeof currentTime === 'number') this.onFrameTime(currentTime);
   }
@@ -163,7 +204,8 @@ export class LearningVideoComponent {
   }
 
   private onVimeo(message: Record<string, unknown>): void {
-    const seconds = (message['data'] as { seconds?: unknown } | undefined)?.seconds;
+    const { seconds, duration } = (message['data'] ?? {}) as Record<string, unknown>;
+    if (typeof duration === 'number') this.frameDuration = duration;
     switch (message['event']) {
       case 'play':
         return this.onFrameState('playing');
@@ -177,15 +219,31 @@ export class LearningVideoComponent {
   }
 
   private onFrameTime(seconds: number): void {
-    if (this.turn() && this.frameState === 'playing') this.time.emit(seconds);
+    if (this.turn() && this.frameState === 'playing')
+      this.time.emit({ seconds, duration: this.frameDuration });
   }
 
   private onFrameState(state: 'playing' | 'paused'): void {
     if (this.frameState === state) return;
     this.frameState = state;
     if (state === 'playing') this.clearStart();
-    if (!this.turn()) return;
+    if (!this.turn()) {
+      if (state === 'playing') this.playedEarly();
+      return;
+    }
+    if (state === 'playing') this.asked = false;
     if (state === 'playing' || this.playing()) this.playingChange.emit(state === 'playing');
+  }
+
+  /** Arrancó sin ser su turno: tarde, por una orden vieja, o porque lo tocó la persona. */
+  private playedEarly(): void {
+    if (!this.asked) {
+      this.requested.emit();
+      return;
+    }
+    this.asked = false;
+    if (this.source() === 'YOUTUBE') this.command('pauseVideo');
+    else this.post({ method: 'pause' });
   }
 
   /** YouTube repite el final en varios mensajes: cuenta uno. */
@@ -200,6 +258,11 @@ export class LearningVideoComponent {
   private seek(at: number): void {
     const element = this.element();
     if (element) {
+      if (element.error) {
+        // `load()` borra el error y vuelve a pedir el archivo.
+        element.load();
+        this.broken.set(false);
+      }
       if (Math.abs(element.currentTime - at) > 0.5 || element.ended) element.currentTime = at;
       return;
     }
@@ -211,21 +274,29 @@ export class LearningVideoComponent {
   }
 
   private sync(): void {
+    this.clearStart();
     const active = this.active();
     const muted = this.muted();
     const element = this.element();
     if (element) {
       element.muted = muted;
       if (!active) element.pause();
-      else if (element.error) this.failed.emit();
+      else if (element.error) this.fail();
       else if (element.paused)
         element.play()?.catch((error: DOMException) => {
           if (error?.name === 'NotAllowedError' && this.active()) this.playingChange.emit(false);
         });
       return;
     }
-    this.clearStart();
-    if (!this.ready) return;
+    if (!this.ready) {
+      // Un archivo propio avisa sus errores y Loom no avisa nada.
+      if (active && !this.loom() && this.source() !== 'DIRECT_S3')
+        this.startTimer = setTimeout(() => {
+          if (this.active() && !this.ready) this.fail();
+        }, ANSWER_MS);
+      return;
+    }
+    if (active) this.asked = this.frameState !== 'playing';
     if (this.source() === 'YOUTUBE') {
       this.command(muted ? 'mute' : 'unMute');
       if (active) this.command('playVideo');
@@ -237,8 +308,14 @@ export class LearningVideoComponent {
     }
     if (active && this.frameState !== 'playing')
       this.startTimer = setTimeout(() => {
+        this.asked = false;
         if (this.active() && this.frameState !== 'playing') this.playingChange.emit(false);
       }, START_MS);
+  }
+
+  private fail(): void {
+    this.broken.set(true);
+    this.failed.emit();
   }
 
   private command(func: string, args: unknown[] = []): void {

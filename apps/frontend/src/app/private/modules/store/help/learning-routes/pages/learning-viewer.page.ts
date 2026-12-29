@@ -217,6 +217,7 @@ export class LearningViewerPage {
 
   protected begin(): void {
     this.swiped.set(false);
+    this.examOffered.set(true);
     this.player.start();
   }
 

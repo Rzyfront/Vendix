@@ -80,7 +80,7 @@
   background: color-mix(in srgb, white 14%, transparent);
 }
 
-:is(.lv-icon, .lv-count, .lv-play, .lv-next, .lv-panel-close):focus-visible {
+:is(.lv-icon, .lv-link, .lv-count, .lv-play, .lv-next, .lv-panel-close):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -338,6 +338,18 @@
   text-align: left;
 }
 
+.lv-link {
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: inherit;
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .lv-caption {
   display: grid;
   place-items: center;
@@ -365,6 +377,11 @@
   color: var(--lv-muted);
   font-size: var(--fs-sm);
   white-space: nowrap;
+}
+
+.lv-notice {
+  text-align: center;
+  white-space: normal;
 }
 
 .lv-now-title {
@@ -462,6 +479,17 @@
 
   .lv-tools {
     gap: 0;
+  }
+}
+
+/* Con los cuatro controles no cabe la flecha de «Siguiente». */
+@media (max-width: 400px) {
+  .lv-buttons .lv-btn {
+    padding-inline: 0.5rem;
+  }
+
+  .lv-forward app-icon {
+    display: none;
   }
 }
 

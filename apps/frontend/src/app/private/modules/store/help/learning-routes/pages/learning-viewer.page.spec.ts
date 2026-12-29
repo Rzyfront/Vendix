@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, input } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
@@ -238,6 +239,10 @@ describe('LearningViewerPage (QUI-1503)', () => {
     await tap('viewer-exam-skip');
     expect(at('viewer-exam-offer')).toBeNull();
     expect(routes.answerExam).not.toHaveBeenCalled();
+    // Quien se arrepiente lo tiene a la mano, y al verla de nuevo se le ofrece otra vez.
+    expect(at('viewer-exam-again')!.textContent!.trim()).toBe('Hacer el repaso');
+    await tap('viewer-exam-again');
+    expect(at('viewer-exam')).not.toBeNull();
   });
 
   it('el repaso: una pregunta por pantalla, respuesta al instante, resultado y repetir', async () => {
@@ -293,6 +298,34 @@ describe('LearningViewerPage (QUI-1503)', () => {
     await click('Repetir');
     expect(exam().textContent).toContain('Pregunta 1 de 3');
     expect(routes.saveProgress.calls.count()).toBe(saves);
+    await click('Salir del repaso');
+    expect(at('viewer-exam-offer')!.textContent).toContain('acertaste 2 de 3');
+  });
+
+  it('si la ruta se retiró durante el repaso no pide tocar otra vez', async () => {
+    routes.answerExam.and.returnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    await open(view({ exam: EXAM }));
+    await tap('viewer-start');
+    for (let step = 0; step < 3; step += 1) await tap('viewer-next');
+    await tap('viewer-exam-start');
+    at('viewer-exam')!.querySelector<HTMLElement>('.lx-option')!.click();
+    await fixture.whenStable();
+    expect(at('viewer-exam')!.textContent).toContain('ya no está disponible');
+    expect(at('viewer-exam')!.textContent).not.toContain('Tócala otra vez');
+  });
+
+  it('con la suscripción vencida dice que el avance no se guarda', async () => {
+    routes.saveProgress.and.returnValue(
+      throwError(
+        () => new HttpErrorResponse({ status: 402, error: { error_code: 'SUBSCRIPTION_009' } }),
+      ),
+    );
+    await open();
+    await tap('viewer-start');
+    expect(at('viewer-refused')!.textContent).toContain('Tu avance no se guarda');
+    for (let step = 0; step < 3; step += 1) await tap('viewer-next');
+    expect(at('viewer-not-saved')).not.toBeNull();
+    expect(routes.saveProgress).toHaveBeenCalledTimes(1);
   });
 
   it('sin comunidad no deja un espacio vacío; con ella recibe la diapositiva que se ve', async () => {

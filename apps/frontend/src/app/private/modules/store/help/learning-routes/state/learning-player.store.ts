@@ -70,6 +70,8 @@ export class LearningPlayerStore {
   private readonly elapsed = signal(0);
   /** Diapositivas cuya voz no se pudo oír: siguen con su tiempo de lectura. */
   private readonly silent = signal<ReadonlySet<string>>(new Set());
+  /** Duración que dio el reproductor, para los videos que no la tienen registrada. */
+  private readonly measured = signal<ReadonlyMap<number, number>>(new Map());
 
   readonly muted = computed(() => this.preferences().muted);
   readonly captions = computed(() => this.preferences().captions);
@@ -80,7 +82,14 @@ export class LearningPlayerStore {
   private readonly segments = computed<PlayerSegment[]>(() => {
     const slide = this.slide();
     if (!slide) return [];
-    return slideSegments(this.silent().has(slide.key) ? { ...slide, audio_url: null } : slide);
+    const measured = this.measured();
+    return slideSegments(
+      this.silent().has(slide.key) ? { ...slide, audio_url: null } : slide,
+    ).map((segment) =>
+      segment.kind === 'video' && !segment.seconds
+        ? { ...segment, seconds: measured.get(segment.video.id) ?? 0 }
+        : segment,
+    );
   });
   readonly segment = computed<PlayerSegment | null>(
     () => this.segments()[this.segmentIndex()] ?? null,
@@ -227,8 +236,23 @@ export class LearningPlayerStore {
 
   // ── Avisos del video ──────────────────────────────────────────────────────
 
-  videoTime(seconds: number): void {
-    if (this.inVideo()) this.tick(seconds);
+  videoTime(seconds: number, duration = 0): void {
+    const segment = this.segment();
+    if (!this.inVideo() || segment?.kind !== 'video') return;
+    if (!segment.seconds && duration > 0)
+      this.measured.update((all) => new Map(all).set(segment.video.id, Math.round(duration)));
+    this.tick(seconds);
+  }
+
+  /** Lo reprodujo la persona antes de su turno: la lección pasa a ese video. */
+  videoRequested(videoId: number): void {
+    if (this.phase() !== 'playing') return;
+    const index = this.segments().findIndex(
+      (segment) => segment.kind === 'video' && segment.video.id === videoId,
+    );
+    if (index < 0 || index === this.segmentIndex()) return;
+    this.waiting.set(false);
+    this.enterSegment(index);
   }
 
   videoEnded(): void {
@@ -243,9 +267,13 @@ export class LearningPlayerStore {
     else this.save();
   }
 
-  /** El video no se pudo ver: no se queda esperando algo que no va a terminar. */
+  /** El video no se pudo ver: sigue con el que venga, o espera un toque. */
   videoFailed(): void {
     if (!this.inVideo()) return;
+    if (this.segmentIndex() < this.segments().length - 1) {
+      this.enterSegment(this.segmentIndex() + 1);
+      return;
+    }
     this.playing.set(false);
     this.waiting.set(true);
   }
@@ -266,6 +294,7 @@ export class LearningPlayerStore {
     this.halt();
     this.index.set(index);
     this.waiting.set(false);
+    this.retryVoice();
     const { segment, at } = locateSecond(this.segments(), seconds);
     this.enterSegment(segment, at);
     // Después de arrancar esta: el reproductor libre era el que ya la tenía cargada.
@@ -333,6 +362,13 @@ export class LearningPlayerStore {
     this.halt();
     this.waiting.set(true);
     this.save();
+  }
+
+  /** Volver a una diapositiva le da otra oportunidad a la voz que no cargó. */
+  private retryVoice(): void {
+    const key = this.slide()?.key;
+    if (key && this.silent().has(key))
+      this.silent.update((keys) => new Set([...keys].filter((item) => item !== key)));
   }
 
   private voiceFailed(): void {

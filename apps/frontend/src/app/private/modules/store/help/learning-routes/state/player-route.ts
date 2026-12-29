@@ -161,8 +161,10 @@ export function locateSecond(
     left -= segments[index].seconds;
   }
   const last = Math.max(0, segments.length - 1);
-  // Un segundo de más (cambió la voz o el video) cae al comienzo de ese tramo.
-  return { segment: last, at: left < (segments[last]?.seconds ?? 0) ? left : 0 };
+  const length = segments[last]?.seconds ?? 0;
+  // Un segundo de más (cambió la voz o el video) cae al comienzo de ese tramo. Sin
+  // duración registrada no se sabe si sobra: vale el segundo guardado.
+  return { segment: last, at: !length || left < length ? left : 0 };
 }
 
 /** El guion en frases cortas, para leerlo como subtítulo. */
