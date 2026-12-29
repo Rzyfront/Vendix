@@ -94,7 +94,7 @@ describe('u6-09 · tarjeta de anticipos', () => {
       require('./advances');
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { IMPORT_RUN_CARD_KINDS } = require('../../staging/import-staging-decisions.service') as { IMPORT_RUN_CARD_KINDS: readonly string[] };
-      expect(IMPORT_RUN_CARD_KINDS).toEqual(['opening_includes_subledgers', 'opening_includes_advances']);
+      expect(IMPORT_RUN_CARD_KINDS).toEqual(['opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses']);
     });
   });
 

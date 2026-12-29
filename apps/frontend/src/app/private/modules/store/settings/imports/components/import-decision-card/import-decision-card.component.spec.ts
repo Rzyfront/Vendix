@@ -331,7 +331,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
 
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
     const kinds: ImportDecisionView['kind'][] = [
-      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances',
+      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses',
       'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'journal_repeated', 'stock_difference', 'portfolio_overlap', 'puc_seed', 'puc_intermediate',
       'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
     ];
@@ -437,6 +437,33 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(answers).toEqual([]);
       expect(el.textContent).toContain('Elige una opción');
     });
+  });
+
+  it('gastos anteriores al corte (u5-41): dice cuántos y cuánto, explica las dos salidas y no marca ninguna', () => {
+    const message =
+      'Esta importación trae 12 gastos por $3.400.000 con fecha hasta el 31/12/2026, el corte de tus saldos iniciales. ¿Tus saldos iniciales ya incluyen estos gastos?';
+    const el = show({
+      kind: 'opening_includes_expenses',
+      impact: 'high',
+      suggested: null,
+      suggested_by: null,
+      details: { message, count: 12, amount: 3400000, cutoff_date: '2026-12-31' },
+      options: [
+        { value: 'included:2026-12-31', label: 'Sí, ya los incluyen', description: 'No se cargan.' },
+        { value: 'not_included:2026-12-31', label: 'No, no los incluyen', description: 'Se cargan pendientes.' },
+      ],
+    });
+    expect(el.textContent).toContain(message);
+    expect(el.textContent).toContain('Se cargan pendientes.');
+    expect(el.textContent).not.toContain('Recomendada');
+    expect(el.querySelectorAll('input:checked').length).toBe(0);
+    button(el, 'Guardar decisión').click();
+    fixture.detectChanges();
+    expect(answers).toEqual([]);
+    el.querySelector<HTMLInputElement>('input[value="included:2026-12-31"]')!.click();
+    fixture.detectChanges();
+    button(el, 'Guardar decisión').click();
+    expect(answers).toEqual([{ value: 'included:2026-12-31' }]);
   });
 
   describe('anticipos de clientes (u6-09, §18.6.1)', () => {

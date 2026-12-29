@@ -204,7 +204,9 @@ src/domains/store/documents/templates/issued-documents.service.spec.ts
 src/domains/store/documents/templates/template-body.spec.ts
 src/domains/store/documents/templates/template-pdf.spec.ts
 src/domains/store/documents/templates/template-tokens.spec.ts
+src/domains/store/expenses/expense-flow/expense-flow.opening.spec.ts
 src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
+src/domains/store/expenses/expense-flow/expense-opening.service.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts

@@ -32,6 +32,7 @@ import {
   foldExpenseDocument,
   readExpenseDocumentHeader,
 } from './expenses.import-target';
+import type { ExpensesOpeningDeps } from './expenses-opening';
 
 /**
  * u3-15 · gastos en lote como handler
@@ -86,6 +87,12 @@ const forbidden = (name: string): never =>
     },
   ) as never;
 
+/** A store without opening balances. */
+const NO_OPENINGS: ExpensesOpeningDeps = {
+  live: { bookOf: async () => null, liveOpenings: async () => [] },
+  coming: () => null,
+};
+
 /** Category catalog double for the row rules (no database). */
 const categoriesDb = (categories: { id: number; name: string }[]) => ({
   expense_categories: { findMany: jest.fn(async () => categories) },
@@ -97,7 +104,7 @@ const withStore = <T>(storeId: number, organizationId: number, fn: () => Promise
 // ─── Pure contract checks (always run) ───────────────────────────────────────
 
 describe('ExpensesImportTarget · contract', () => {
-  const target = new ExpensesImportTarget({} as never, {} as never, {} as never);
+  const target = new ExpensesImportTarget({} as never, {} as never, {} as never, NO_OPENINGS);
 
   it('declares the §5.5 permissions (create to load, cancel to undo) and the registry accepts it', () => {
     expect(importHandlerPermissionProblems(target)).toEqual([]);
@@ -114,7 +121,7 @@ describe('ExpensesImportTarget · contract', () => {
     expect(target.undo).toBe('exact');
     expect(target.atomicity).toBe('page');
     expect(target.impact()).toBe('low');
-    expect(target.dependsOn).toEqual([]);
+    expect(target.dependsOn).toEqual(['opening_balances']);
     expect(target.fields.map((f) => [f.key, f.required])).toEqual([
       ['expense_date', true],
       ['amount', true],
@@ -137,6 +144,7 @@ describe('ExpensesImportTarget · row rules', () => {
     { withoutScope: () => categoriesDb([{ id: 4, name: 'Servicios públicos' }]) } as never,
     forbidden('writer'),
     forbidden('flow'),
+    NO_OPENINGS,
   );
   const validate = (data: Record<string, unknown>) =>
     withStore(7, 3, () => target.validateRows([staging(1, data)], { table_id: 't1' })).then((v) => v[0]);
@@ -218,6 +226,7 @@ describe('ExpensesImportTarget · row rules', () => {
       { withoutScope: () => categoriesDb([{ id: 4, name: 'Papelería' }, { id: 5, name: 'Papeleria' }]) } as never,
       forbidden('writer'),
       forbidden('flow'),
+      NO_OPENINGS,
     );
     const [v] = await withStore(7, 3, () =>
       twins.validateRows([staging(1, { expense_date: '2026-12-01', amount: 1000, category: 'papeleria' })], { table_id: 't1' }),
@@ -236,6 +245,7 @@ describe('ExpensesImportTarget · row rules', () => {
       { withoutScope: () => categoriesDb([{ id: 9, name: 'NA' }]) } as never,
       forbidden('writer'),
       forbidden('flow'),
+      NO_OPENINGS,
     );
     const [v] = await withStore(7, 3, () =>
       na.validateRows([staging(1, { expense_date: '2026-12-01', amount: 1000, category: 'NA' })], { table_id: 't1' }),
@@ -338,7 +348,7 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
   });
 
   it('«Cargar» (can_confirm of the preview) opens for a receipt: date and total come from «Datos del documento», not from a column', () => {
-    const target = new ExpensesImportTarget({} as never, {} as never, {} as never);
+    const target = new ExpensesImportTarget({} as never, {} as never, {} as never, NO_OPENINGS);
     const view = new ImportRunViewService(
       {} as never,
       {} as never,
@@ -479,7 +489,7 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
 describe('ExpensesImportTarget · D20: an Excel of 20 expenses is recognized without any AI call', () => {
   const aiFreeCascade = () => {
     const registry = new ImportTargetRegistry();
-    registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never));
+    registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never, NO_OPENINGS));
     return new ImportCascadeService(
       new RegistryCascadeTargetCatalog(registry),
       forbidden('classifier (AI)'),
@@ -598,7 +608,8 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
     const target = new ExpensesImportTarget(
       { withoutScope: () => h.tx } as never,
       new ExpensesService(scoped),
-      new ExpenseFlowService(scoped, events as never, {} as never),
+      new ExpenseFlowService(scoped, events as never, {} as never, {} as never),
+      NO_OPENINGS,
     );
     const run = await h.createRun(store);
     return {

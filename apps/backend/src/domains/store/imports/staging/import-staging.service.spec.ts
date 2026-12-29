@@ -1095,6 +1095,58 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         expect(Object.keys(seen()).filter((k) => k.startsWith(ADVANCES))).toEqual([]);
       });
 
+      it('gastos anteriores al corte (u5-41): una tarjeta para toda la importación, sin sugerida; se vuelve a preguntar con otro corte o con más gastos, y se retira si ya no aplica', async () => {
+        const KIND = 'opening_includes_expenses';
+        const card = (cutoff: string, count: number) => ({
+          subject: cutoff,
+          options: [option(`included:${cutoff}`), option(`not_included:${cutoff}`)],
+          details: { message: `¿${count}?`, count, amount: count * 10, cutoff_date: cutoff },
+        });
+        const openingCard = jest.fn(async (_tenant: unknown, _run: number): Promise<any> => card('2026-12-31', 2));
+        const expenses = {
+          ...fakeHandler({ key: 'expenses', fields: [field('amount', 'Total', true, ['total'])], matchKeys: [], movements: ['create'] }),
+          openingCard,
+        };
+        const w = build({ handlers: [expenses as any] });
+        const { run, tableId } = await analyzed(w, AUTHOR, [['50'], ['60']], {
+          target_key: 'expenses', movement: 'create', column_map: [{ column_index: 0, header: 'Total', field: 'amount', decided_by: 'rule' }],
+        });
+        const again = () => asUser(AUTHOR, async () => {
+          await w.validation.revalidateTable(await w.access.reload(run), tableId);
+          await w.decisions.settle(await w.access.reload(run));
+        });
+        const live = () => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.kind === KIND && c.status !== 'obsolete');
+        const decide = (value: string) =>
+          asUser(AUTHOR, () => w.staging.decide(run.public_id, live()[0].id, { revision: fresh(w, run).revision, value } as any));
+        const seen = () => (expenses.validateRows.mock.calls as any[]).at(-1)?.[1].decisions[KIND];
+        await again();
+        expect(live()).toEqual([expect.objectContaining({ table_id: null, status: 'open', impact: 'high', chosen: null })]);
+        expect((live()[0].suggested as any).value).toBeNull();
+        expect(openingCard.mock.calls[0]).toEqual([{ store_id: run.store_id, organization_id: run.organization_id }, run.id]);
+        expect(fresh(w, run).status).toBe('needs_input');
+
+        await decide('included:2026-12-31');
+        expect([seen(), fresh(w, run).status]).toEqual(['included:2026-12-31', 'ready']);
+        // Fewer expenses: the answer holds and the sheet is not validated twice.
+        openingCard.mockResolvedValue(card('2026-12-31', 1));
+        expenses.validateRows.mockClear();
+        await again();
+        expect([live()[0].status, expenses.validateRows.mock.calls.length]).toEqual(['resolved', 1]);
+        // More than the ones it listed.
+        openingCard.mockResolvedValue(card('2026-12-31', 3));
+        await again();
+        expect([live()[0].status, seen(), fresh(w, run).status]).toEqual(['open', undefined, 'needs_input']);
+        await decide('not_included:2026-12-31');
+        // Another cut-off.
+        openingCard.mockResolvedValue(card('2026-11-30', 3));
+        await again();
+        expect([live()[0].status, seen()]).toEqual(['open', undefined]);
+        await decide('included:2026-11-30');
+        openingCard.mockResolvedValue(null);
+        await again();
+        expect([live(), seen(), fresh(w, run).status]).toEqual([[], undefined, 'ready']);
+      });
+
       it('dos hojas de saldos a favor (u6-09): validar una vuelve a leer las que siguen, que muestran el «antes», y no las anteriores', async () => {
         const map = [{ column_index: 0, header: 'Saldo', field: 'balance', decided_by: 'rule' }];
         const wallets = fakeHandler({ key: 'wallets_opening', fields: [field('balance', 'Saldo a favor', true, ['saldo'])], matchKeys: [], movements: ['opening_balance'] });
@@ -4187,7 +4239,9 @@ describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
   /** Whoever continues may still load Gastos: here only the erased header is on trial. */
   const SPENDER = { ...AUTHOR, permissions: [...AUTHOR.permissions, ...IMPORT_TARGET_PERMISSIONS.expenses.load.create!] };
   /** The real adapter of Gastos: it is the one that says when a receipt lost its header. */
-  const expenses = new ExpensesImportTarget({} as never, {} as never, {} as never);
+  const expenses = new ExpensesImportTarget({} as never, {} as never, {} as never, {} as never);
+  /** No opening balances here: nothing to ask about them (u5-41). */
+  expenses.openingCard = async () => null;
 
   async function partial(table: { document_header: unknown; column_map: unknown }, data: Record<string, unknown> = {}) {
     const w = build({ handlers: [products, expenses as any] });

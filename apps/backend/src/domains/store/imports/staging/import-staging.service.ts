@@ -42,7 +42,7 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
+import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, OPENING_EXPENSES_KIND, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService, type StagingEditBatch } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { ImportStagingWriterService, stagingRowRef } from './import-staging-writer.service';
@@ -1107,7 +1107,8 @@ export class ImportStagingService {
   /**
    * After «Quitar archivo» (u6-27): the stock sheets of the other files are
    * validated again, because what they load is what the run creates, and so
-   * are the documents that said the removed file repeated them (u4-07). The file
+   * are the documents that said the removed file repeated them (u4-07). The
+   * expenses, because that file may have had their opening balances (u5-41). The file
    * is already gone: a failure here is not one of the removal, and the load
    * rejects by itself the stock of a product nobody creates.
    */
@@ -1118,7 +1119,7 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock'))
+      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock'))
     ) {
       return { revision };
     }
@@ -1219,6 +1220,8 @@ export class ImportStagingService {
         await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
       } else if (card.kind === ADVANCES_KIND) {
         await this.validation.revalidateAdvances(bumped);
+      } else if (card.kind === OPENING_EXPENSES_KIND) {
+        await this.validation.revalidateOpeningExpenses(bumped, undefined, { answered: true });
       }
       await this.settle(bumped);
       return { revision: bumped.revision };
