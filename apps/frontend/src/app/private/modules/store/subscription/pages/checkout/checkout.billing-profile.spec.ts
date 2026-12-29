@@ -1,7 +1,7 @@
 import { WritableSignal, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { Subject, of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { GeocodingService } from '../../../../ecommerce/services/geocoding.service';
 import { SubscriptionFacade } from '../../../../../../core/store/subscription/subscription.facade';
 import { PlanIntentService } from '../../../../../../core/services/plan-intent.service';
@@ -560,6 +560,92 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
     await pay();
     expect(service.checkoutCommit).toHaveBeenCalledTimes(1);
   });
+
+  it('QUI-1483: el NIT de la empresa no queda como número de cédula, y vuelve al elegir NIT', async () => {
+    await setup(PROFILE);
+    await choose('Tipo de persona', '2');
+    await choose('Tipo de documento', '13');
+    expect(field('Número de documento')!.value).toBe('');
+
+    await pay();
+    expectLinkedError(field('Número de documento')!, 'es obligatorio');
+    expect(service.checkoutCommit).not.toHaveBeenCalled();
+
+    await type(field('Número de documento') as HTMLInputElement, '1000000001');
+    await choose('Tipo de documento', '22');
+    expect(field('Número de documento')!.value).toBe('1000000001');
+
+    await choose('Tipo de documento', '31');
+    expect(field('NIT')!.value).toBe('900123456');
+
+    // El último tipo elegido y el último NIT escrito son los que mandan.
+    await type(field('NIT') as HTMLInputElement, '800987654');
+    await choose('Tipo de documento', '13');
+    expect(field('Número de documento')!.value).toBe('1000000001');
+    await choose('Tipo de persona', '1');
+    expect(field('NIT')!.value).toBe('800987654');
+    await choose('Tipo de persona', '2');
+    expect(field('Tipo de documento')!.value).toBe('13');
+    expect(field('Número de documento')!.value).toBe('1000000001');
+  });
+
+  it('QUI-1483: con un NIT de 10 dígitos sugiere Persona Natural, que lo acepta completo', async () => {
+    await setup({ ...PROFILE, legal_name: 'Persona De Prueba', person_type: null, tax_id: '1000000001' });
+    await pay();
+    expect(el('#billing-tax-id-error')?.textContent).toContain('Si eres persona natural');
+
+    await choose('Tipo de persona', '2');
+    await pay();
+    expect(sentProfile()).toEqual(
+      jasmine.objectContaining({ tax_id: '1000000001', document_type: '31', person_type: '2' }),
+    );
+  });
+
+  it('QUI-1483: una empresa guardada con el dígito pegado al NIT abre el formulario y no paga así', async () => {
+    await setup({ ...PROFILE, tax_id: '9001234568' }, true);
+    expect(field('NIT')!.value).toBe('9001234568');
+
+    await pay();
+    expect(service.checkoutCommit).not.toHaveBeenCalled();
+
+    await type(field('NIT') as HTMLInputElement, '900123456');
+    await pay();
+    expect(sentProfile()?.tax_id).toBe('900123456');
+  });
+
+  it('QUI-1483: un NIT guardado de 10 dígitos sin ser empresa sigue pagando desde la tarjeta', async () => {
+    await setup({ ...PROFILE, person_type: '2', tax_id: '1000000001' }, true);
+    expect(el('app-address-form-fields')).toBeNull();
+    await pay();
+    expect(service.checkoutCommit).toHaveBeenCalledTimes(1);
+  });
+
+  for (const failed of [false, true]) {
+    it(`QUI-1483: tras ${failed ? 'un pago que falla' : 'cerrar la pasarela'}, cancelar la edición muestra lo que quedó guardado`, async () => {
+      await setup(PROFILE, true);
+      const cmp = fixture.componentInstance;
+      cmp.startBillingEdit();
+      await fixture.whenStable();
+      await type(field('NIT') as HTMLInputElement, '800987654');
+      service.getBillingProfile.and.returnValue(
+        of({
+          profile: { ...PROFILE, tax_id: '800987654' },
+          enabled: true,
+          complete: true,
+          locked: false,
+        } as any),
+      );
+      if (failed) service.checkoutCommit.and.returnValue(throwError(() => new Error('sin red')));
+      await pay();
+      expect(field('NIT')!.value).toBe('800987654');
+
+      cmp.committing.set(false);
+      cmp.cancelBillingEdit();
+      await fixture.whenStable();
+      expect(el('app-address-form-fields')).toBeNull();
+      expect(el('dl')?.textContent).toContain('800987654');
+    });
+  }
 
   it('los datos demasiado cortos dicen el mínimo que falta y no cobran', async () => {
     await setup({ ...PROFILE, legal_name: 'AB', tax_id: '1234' });

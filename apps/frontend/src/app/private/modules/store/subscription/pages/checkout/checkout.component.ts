@@ -658,7 +658,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                         <span class="text-xs font-medium text-text-secondary">Tipo de documento</span>
                         <select
                           [value]="billingDocumentType()"
-                          (change)="setBillingField(billingDocumentType, $event)"
+                          (change)="onBillingDocumentTypeChange($event)"
                           class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
                         >
                           <option value="13">Cédula de ciudadanía</option>
@@ -1052,12 +1052,14 @@ export class CheckoutComponent implements OnInit {
   readonly billingInitialAddress = signal<AddressPayload | null>(null);
 
   /**
-   * Documento escrito en cada tipo de persona. Una cédula no identifica a una
-   * empresa, así que no se arrastra; vuelve si el cliente regresa.
+   * Números escritos, aparte para el NIT y para el documento personal, y el
+   * último tipo de documento elegido como persona natural.
    */
-  private billingDocumentDrafts: Partial<
-    Record<string, { type: string; taxId: string }>
-  > = {};
+  private billingDocumentDrafts: {
+    nit?: string;
+    personal?: string;
+    naturalType?: string;
+  } = {};
 
   /** Últimos valores en archivo, para poder descartar una edición. */
   private billingProfileSnapshot: BillingProfileStatus['profile'] = null;
@@ -1149,7 +1151,13 @@ export class CheckoutComponent implements OnInit {
       : (BILLING_DOCUMENT_DIGITS[type] ?? BILLING_DOCUMENT_DIGITS_DEFAULT);
     if (number.length < min || number.length > max) {
       const suffix = isNit ? ', sin el dígito de verificación' : '';
-      return `${subject} debe tener entre ${min} y ${max} dígitos${suffix}`;
+      // Un NIT de 10 dígitos puede ser la cédula de un independiente: sin esta
+      // salida, el mensaje lo invitaría a borrarle un dígito.
+      const personHint =
+        this.billingIsCompany() && number.length === 10
+          ? '. Si eres persona natural, cámbialo en «Tipo de persona»'
+          : '';
+      return `${subject} debe tener entre ${min} y ${max} dígitos${suffix}${personHint}`;
     }
     if (isPlaceholderDocument(number)) {
       return `${subject} no parece real. Escribe el que aparece en tu documento`;
@@ -1607,7 +1615,14 @@ export class CheckoutComponent implements OnInit {
           this.billingProfileSnapshot = status.profile;
           this.applyBillingProfile(status.profile);
           this.billingProfileEnabled.set(status.enabled);
-          this.billingProfileComplete.set(status.complete);
+          // Una empresa guardada con un NIT que el formulario rechaza no se
+          // confirma en la tarjeta: se abre el formulario para corregirlo.
+          this.billingProfileComplete.set(
+            status.complete &&
+              (status.locked ||
+                status.profile?.person_type !== BILLING_PERSON_COMPANY ||
+                this.billingTaxIdProblem() === null),
+          );
           this.billingProfileLocked.set(status.locked);
           this.billingProfileLoaded.set(true);
         },
@@ -1619,6 +1634,25 @@ export class CheckoutComponent implements OnInit {
           this.billingProfileLocked.set(false);
           this.billingProfileLoaded.set(true);
         },
+      });
+  }
+
+  /**
+   * El servidor guarda los datos antes de cobrar, así que quedan en archivo
+   * aunque el pago no termine. Se releen para que «Cancelar edición» muestre
+   * los que llevará la factura. No toca un formulario abierto.
+   */
+  private refreshSavedBillingProfile(): void {
+    this.subscriptionService
+      .getBillingProfile()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ profile }) => {
+          this.billingProfileSnapshot = profile;
+          if (this.billingSummaryVisible()) this.applyBillingProfile(profile);
+        },
+        // Sin respuesta se conserva la copia anterior; el pago no depende de esto.
+        error: () => undefined,
       });
   }
 
@@ -1751,38 +1785,49 @@ export class CheckoutComponent implements OnInit {
 
   /**
    * Cambia los datos que se piden. Nombre, correo y dirección se conservan. El
-   * documento es el que ya se escribió para ese tipo de persona. El NIT sirve
-   * para ambos: si el otro lado también usa NIT, o no tiene documento, manda el
-   * último escrito y nunca vuelve uno anterior.
+   * NIT sirve para ambos tipos de persona y siempre manda el último escrito; el
+   * documento personal solo vuelve con Persona Natural.
    */
   onBillingPersonTypeChange(event: Event): void {
     const next = (event.target as HTMLSelectElement).value;
     if (next === this.billingPersonType()) return;
 
-    const current = {
-      type: this.billingDocumentType(),
-      taxId: this.billingTaxId(),
-    };
-    this.billingDocumentDrafts[this.billingPersonType()] = current;
-    const draft = this.billingDocumentDrafts[next];
-    const keepsNit =
-      current.type === BILLING_DOCUMENT_TYPE_NIT &&
-      (draft?.taxId.trim()
-        ? draft.type === BILLING_DOCUMENT_TYPE_NIT
-        : !!current.taxId.trim());
-    if (!keepsNit) {
-      this.billingDocumentType.set(
-        draft?.type ??
-          (next === BILLING_PERSON_COMPANY
-            ? BILLING_DOCUMENT_TYPE_NIT
-            : BILLING_DOCUMENT_TYPE_CC),
+    if (next === BILLING_PERSON_COMPANY) {
+      this.billingDocumentDrafts.naturalType = this.billingDocumentType();
+      this.switchBillingDocument(BILLING_DOCUMENT_TYPE_NIT);
+    } else {
+      // Se viene de empresa: el número en pantalla es el NIT.
+      const { naturalType, personal } = this.billingDocumentDrafts;
+      const keepsNit = !personal?.trim() && !!this.billingTaxId().trim();
+      this.switchBillingDocument(
+        keepsNit
+          ? BILLING_DOCUMENT_TYPE_NIT
+          : (naturalType ?? BILLING_DOCUMENT_TYPE_CC),
       );
-      this.billingTaxId.set(draft?.taxId ?? '');
     }
 
     this.billingPersonType.set(next);
     // Los datos recién pedidos no nacen en rojo.
     this.billingErrorsShown.set(false);
+  }
+
+  onBillingDocumentTypeChange(event: Event): void {
+    this.switchBillingDocument((event.target as HTMLSelectElement).value);
+  }
+
+  /**
+   * Cambia el tipo de documento sin que un NIT pase por cédula ni al revés:
+   * cada uno recuerda su número. Entre documentos personales se conserva.
+   */
+  private switchBillingDocument(next: string): void {
+    const wasNit = this.billingDocumentIsNit();
+    const isNit = next === BILLING_DOCUMENT_TYPE_NIT;
+    if (wasNit !== isNit) {
+      const drafts = this.billingDocumentDrafts;
+      drafts[wasNit ? 'nit' : 'personal'] = this.billingTaxId();
+      this.billingTaxId.set(drafts[isNit ? 'nit' : 'personal'] ?? '');
+    }
+    this.billingDocumentType.set(next);
   }
 
   /**
@@ -1952,6 +1997,7 @@ export class CheckoutComponent implements OnInit {
 
     this.committing.set(true);
     const couponCode = this.appliedCoupon()?.code;
+    const billingProfile = this.buildBillingProfile();
     this.subscriptionService
       .checkoutCommit(
         planId,
@@ -1960,13 +2006,14 @@ export class CheckoutComponent implements OnInit {
         ackFlag,
         acknowledgedAt,
         couponCode,
-        this.buildBillingProfile(),
+        billingProfile,
         terms ? { accepted: this.termsAccepted(), version: terms.version } : undefined,
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.facade.loadCurrent();
+          if (billingProfile) this.refreshSavedBillingProfile();
           // Paid fresh purchase → backend returns Wompi widget config.
           // Free plan / inline-charged upgrade / trial swap → widget is null.
           const widget = res?.data?.widget as WompiWidgetConfig | null;
@@ -2019,6 +2066,7 @@ export class CheckoutComponent implements OnInit {
         },
         error: (err) => {
           this.committing.set(false);
+          if (billingProfile) this.refreshSavedBillingProfile();
           // S3.7 — Translate backend error_code into precise Spanish copy via
           // the canonical helper. Critical for SUBSCRIPTION_GATEWAY_003,
           // SUBSCRIPTION_CARD_DECLINED, SUBSCRIPTION_PROVIDER_UNAVAILABLE.
