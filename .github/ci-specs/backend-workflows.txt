@@ -101,8 +101,10 @@ src/common/workflows/contract/workflow-validator.p3.spec.ts
 src/common/workflows/contract/workflow-validator.p6.spec.ts
 src/common/workflows/contract/workflow-validator.spec.ts
 src/domains/api-v1/api-v1-support-documents.controller.spec.ts
+src/domains/ecommerce/account/account-order-stream.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
 src/domains/ecommerce/payment-requests/payment-requests-public.service.spec.ts
+src/domains/ecommerce/shared/order-progress-stream.util.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
 src/domains/ecommerce/workflows-public/ecommerce-documents-signing.controller.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
@@ -222,6 +224,7 @@ src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
 src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
 src/domains/store/dispatch-notes/return-replacement.service.spec.ts
+src/domains/store/dispatch-routes/dispatch-routes.service.spec.ts
 src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-flow.controller.quick-close.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-flow.partial-delivery.spec.ts
@@ -413,6 +416,7 @@ src/domains/store/orders/shared/credit-interest-return.util.spec.ts
 src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/shared/returned-parts.util.spec.ts
+src/domains/store/orders/utils/customer-order-progress.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/orders/utils/pos-order-number.util.spec.ts

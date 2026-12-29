@@ -217,7 +217,8 @@ export class GuestOrderPrintService {
       pending: 'Pendiente',
       in_preparation: 'En preparación',
       ready: 'Listo',
-      delivered: 'Entregado',
+      // Entregado en cocina = salió de cocina, no que llegó al cliente.
+      delivered: 'Listo',
       cancelled: 'Cancelado',
       expired: 'Vencido',
     };
