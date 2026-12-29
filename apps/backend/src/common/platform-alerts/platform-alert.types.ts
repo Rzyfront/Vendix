@@ -32,6 +32,8 @@ export const PLATFORM_ALERT_SEVERITIES: readonly PlatformAlertSeverity[] = [
  *   alcanzó (techo mensual del clasificador del importador).
  * - `ai_provider`: la conexión con un proveedor de IA se rechaza, se queda sin
  *   saldo, no responde o está por vencer (`AiProviderHealthService`).
+ * - `ai_topup`: una recarga de IA se pagó más de una vez y hay que devolver lo
+ *   que sobra (`AiTopupService`).
  * - `test`: alerta de prueba disparada desde Superadmin.
  */
 export type PlatformAlertSource =
@@ -45,6 +47,7 @@ export type PlatformAlertSource =
   | 'fiscal'
   | 'ai_cost'
   | 'ai_provider'
+  | 'ai_topup'
   | 'test';
 
 export type PlatformAlertStatus = 'open' | 'resolved';

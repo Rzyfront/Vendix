@@ -33,6 +33,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   incident: 'Incidente reportado',
   ai_cost: 'Gasto de IA de la plataforma',
   ai_provider: 'Conexión con el proveedor de IA',
+  ai_topup: 'Recarga de IA pagada de más',
   test: 'Alerta de prueba',
 };
 

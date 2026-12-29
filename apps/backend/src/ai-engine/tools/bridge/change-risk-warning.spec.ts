@@ -109,6 +109,7 @@ describe('automatic validation risk on the approval card', () => {
     ['store/wallets/:customerId/topup', 'store/wallets/3/topup', { amount: 1000, payment_method: 'efectivo' }, { payment_method: 'cash' }],
     ['store/wallets/:customerId/topup', 'store/wallets/3/topup', { amount: 1000, payment_method: 'caja' }, { payment_method: 'cash' }],
     ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', { result: 'delivered', collected_amount: 1000 }, { payment_method: 'transfer' }],
+    ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', { result: 'delivered', collected_amount: 1000, payment_method: 'efectivo' }, { payment_method: 'cash' }],
     ['store/dispatch-routes/:id/scan/confirm', 'store/dispatch-routes/3/scan/confirm', { stops: [{ stop_id: 4, result: 'delivered', collected_amount: 1000 }] }, { stops: [{ stop_id: 4, result: 'delivered', collected_amount: 1000, payment_method: 'transfer' }] }],
     ['store/reservations', 'store/reservations', { deposit: { mode: 'desk', amount: 1 } }, { deposit: { mode: 'desk', amount: 1, method: 'cash' } }],
   ])('money in through %s is not proposed without its method', async (pattern, path, body, method) => {
@@ -159,6 +160,7 @@ describe('automatic validation risk on the approval card', () => {
       const args = close([{ stop_id: 1, action: 'deliver', payment_method: 'transfer' }]);
       const card: any = await write.preview!(args, {} as never);
       expect(card).toMatchObject({ status: 'error', message: expect.stringContaining('Falta el medio de pago de Luis (REM-2):') });
+      expect(card.message).toContain('envía su token nuevo en preview_token');
       const out = JSON.parse(await write.handler!(args, {} as never));
       expect(out).toMatchObject({ applied: false, error: expect.stringContaining('Luis (REM-2)') });
       expect(closed(fetchSpy)).toHaveLength(0);

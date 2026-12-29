@@ -603,7 +603,9 @@ function problemText(
       const expired =
         probe.kind === 'rejected'
           ? probe.expired
-          : probe.kind === 'ok' && probe.expires_at !== null;
+          : probe.kind === 'ok' &&
+            probe.expires_at !== null &&
+            probe.expires_at <= Date.now();
       const cause =
         probe.kind === 'missing_key'
           ? 'falta la clave del proveedor o no se puede leer'

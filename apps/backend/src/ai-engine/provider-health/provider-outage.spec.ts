@@ -530,6 +530,20 @@ describe('AI provider outage', () => {
     });
   });
 
+  it.each([
+    ['2099-01-01T00:00:00Z', 'el proveedor rechaza la clave'],
+    ['2026-05-01T00:00:00Z', 'la clave del proveedor venció'],
+  ])('the real use is refused with a key valid until %s: %s', async (until, cause) => {
+    expiresAt = until;
+    const refused = { code: 'credentials_rejected', status: 401 };
+    await signals.note(1, 'error', refused, START - 6 * MIN);
+    await signals.note(1, 'error', refused, START);
+    await health.check(START);
+    expect(alerts.recordNow.mock.calls.map(([e]) => e.title)).toEqual([
+      `La IA de Vendix está caída: ${cause}`,
+    ]);
+  });
+
   it('without a free check, lets work through every 5 minutes to find out', async () => {
     config = { provider: 'other', base_url: 'https://ai.example.test/v1' };
     await signals.note(

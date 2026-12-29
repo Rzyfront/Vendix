@@ -17,6 +17,7 @@ import { currentRequestUserId } from '../queue/job-origin';
 import { PlatformIncidentService } from '../incidents/platform-incident.service';
 import {
   PLATFORM_INCIDENT_REPORTED_EVENT,
+  type PlatformIncidentInput,
   type PlatformIncidentReportedEvent,
 } from '../incidents/platform-incident.types';
 import { PROVIDER_OUTAGE_KEY } from '../queue/provider-hold';
@@ -91,10 +92,13 @@ const PLAN_LIMIT_ERROR_TYPES = Object.keys(PLAN_LIMIT_CODES);
  * avisa de una venta pagada sin factura o de una entidad fiscal inconsistente;
  * eso no se arregla solo porque deje de repetirse. Mientras siga la condición
  * queda una sola alerta y un solo ticket; se cierra a mano o al cerrar el
- * ticket. `ai_provider` (QUI-1478) la cierra su propia revisión.
+ * ticket. `ai_provider` (QUI-1478) la cierra su propia revisión. `ai_topup`
+ * (QUI-1475) es dinero por devolver: la cierra quien lo devuelve.
  */
-const PERSISTENT_CONDITION_SOURCES = ['fiscal', 'ai_provider'];
-/** Espera antes de reenviar un aviso del proveedor de IA que no salió. */
+const PERSISTENT_CONDITION_SOURCES = ['fiscal', 'ai_provider', 'ai_topup'];
+/** Se avisan una sola vez y nada los repite: si el aviso no salió, se reenvía. */
+const RESENT_SOURCES = ['ai_provider', 'ai_topup'];
+/** Espera antes de reenviar uno de esos avisos. */
 const RESEND_AFTER_MS = 2 * 60_000;
 
 const SEVERITY_RANK: Record<PlatformAlertSeverity, number> = {
@@ -614,19 +618,19 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    await this.resendProviderAlerts(now);
+    await this.resendUnsentAlerts(now);
   }
 
   /**
-   * QUI-1478: el aviso del proveedor de IA se abre una sola vez y nada lo
+   * QUI-1478: un aviso de `RESENT_SOURCES` se abre una sola vez y nada lo
    * repite. Si Telegram, el ticket y el correo fallaron en ese momento (o el
    * proceso murió a mitad), aquí se intenta de nuevo hasta que salga.
    */
-  private async resendProviderAlerts(now: Date): Promise<void> {
+  private async resendUnsentAlerts(now: Date): Promise<void> {
     const unsent = await this.prisma.platform_alerts.findMany({
       where: {
         status: 'open',
-        source: 'ai_provider',
+        source: { in: RESENT_SOURCES },
         // Quien la abrió puede estar enviándola todavía.
         first_seen_at: { lt: new Date(now.getTime() - RESEND_AFTER_MS) },
       },
@@ -638,6 +642,9 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         // No repite correo ni ticket: `report` recuerda los que ya salieron.
         const ticketNumber = await this.openIncident(alert);
         if (ticketNumber) data.ticket_number = ticketNumber;
+      } else if (alert.severity === 'critical') {
+        // El ticket se abrió, pero su correo pudo fallar.
+        await this.incidents.resendOwedEmail(await this.incidentOf(alert));
       }
       if (!alert.telegram_message_id && this.telegram.isEnabled()) {
         const messageId = await this.telegram.send(
@@ -920,12 +927,17 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
 
   /** Ticket + correo a soporte de QUI-1009: uno por episodio. */
   private async openIncident(alert: PlatformAlertRow): Promise<string | null> {
+    const result = await this.incidents.report(await this.incidentOf(alert));
+    return result.ticketNumber;
+  }
+
+  private async incidentOf(alert: PlatformAlertRow): Promise<PlatformIncidentInput> {
     const platformOrgId = await this.platformOrg
       .getPlatformOrganizationId()
       .catch(() => null);
     const source = SOURCE_LABELS[alert.source] ?? alert.source;
     const context = await this.contextOf(alert);
-    const result = await this.incidents.report({
+    return {
       dedupeKey: `api-monitor:alert:${alert.id}`,
       source: API_MONITOR_INCIDENT_SOURCE,
       severity: 'critical',
@@ -952,8 +964,7 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
       userId: null,
       errorCode: alert.error_type,
       correlationId: `alerta-${alert.id}`,
-    });
-    return result.ticketNumber;
+    };
   }
 
   /** «Repeticiones: N» del ticket que abrió el bot, al día. */

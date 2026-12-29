@@ -127,6 +127,7 @@ const NAMES: AlertNames = {
 describe('PlatformAlertService', () => {
   let prisma: ReturnType<typeof fakePrisma>;
   let report: jest.Mock;
+  let resendOwedEmail: jest.Mock;
   let send: jest.Mock;
   let edit: jest.Mock;
   let env: Record<string, string>;
@@ -137,7 +138,7 @@ describe('PlatformAlertService', () => {
   const build = () =>
     new PlatformAlertService(
       prisma as never,
-      { report } as never,
+      { report, resendOwedEmail } as never,
       { getPlatformOrganizationId: jest.fn().mockResolvedValue(1) } as never,
       { send, edit, isEnabled: () => true } as never,
       { get: (k: string) => env[k] } as never,
@@ -167,6 +168,7 @@ describe('PlatformAlertService', () => {
       });
       return { ticketNumber, created: true, emailed: 1 };
     });
+    resendOwedEmail = jest.fn();
     send = jest.fn().mockResolvedValue('555');
     edit = jest.fn().mockResolvedValue(true);
     redis = fakeRedis();
@@ -251,6 +253,29 @@ describe('PlatformAlertService', () => {
     });
     expect(send).toHaveBeenCalledTimes(3);
     expect(report).toHaveBeenCalledTimes(2);
+    // Con el ticket ya abierto solo queda el correo, si se debe.
+    expect(resendOwedEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ dedupeKey: `api-monitor:alert:${prisma.rows[0].id}` }),
+    );
+  });
+
+  it('recarga de IA pagada de más: grave, con ticket, y sigue abierta hasta que alguien la cierre (QUI-1475)', async () => {
+    const service = build();
+    await service.recordNow({
+      source: 'ai_topup',
+      process: 'Recargas de IA',
+      errorType: 'ai_topup_double_approval',
+      severity: 'critical',
+      title: 'Pago de más en la recarga de IA #9',
+      details: { 'Valor de la recarga': 25_000 },
+      storeId: 105,
+      groupKey: 'ai_topup|double_approval|9',
+    });
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toContain('Recarga de IA pagada de más');
+
+    await service.sweepOpenAlerts(new Date(Date.now() + 24 * 60 * 60_000));
+    expect(prisma.rows[0]).toMatchObject({ status: 'open', store_id: 105 });
   });
 
   it('con la IA caída, las demás fallas de IA se suman a ese aviso (QUI-1478)', async () => {

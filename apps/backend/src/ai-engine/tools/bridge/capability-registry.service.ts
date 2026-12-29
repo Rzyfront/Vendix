@@ -201,7 +201,9 @@ const MONEY_IN_WITHOUT_METHOD: Record<
       (body.result === 'delivered' || body.result === 'partial') &&
       Number(body.collected_amount || 0) + Number(body.anticipo_amount || 0) > 0 &&
       breakdownLines(body.payment_breakdown).length === 0 &&
-      !given(body.payment_method),
+      // Any other word («efectivo») is saved as it comes and the route's
+      // expected cash does not count it.
+      !STOP_METHOD_NAMES.has(body.payment_method),
     send: 'payment_method: cash, transfer o card',
   },
 };
@@ -262,7 +264,7 @@ export function stopMethods(
   const missing = stops.filter((stop) => !label(stop));
   return missing.length
     ? {
-        refusal: `Falta el medio de pago de ${missing.map((stop) => stop.name).join(', ')}: ${ASK_METHOD}, y envíalo en payment_method de cada parada dentro de stops (cash, transfer o card). La vista previa supone efectivo: no lo copies sin preguntar.`,
+        refusal: `Falta el medio de pago de ${missing.map((stop) => stop.name).join(', ')}: ${ASK_METHOD}, y envíalo en payment_method de cada parada dentro de stops (cash, transfer o card). La vista previa supone efectivo: no lo copies sin preguntar. En el cierre rápido, con los medios ya dichos pide otra vez la vista previa (quick-close/preview) con esos stops y envía su token nuevo en preview_token: el anterior ya no sirve.`,
       }
     : { shown: stops.map((stop) => `${stop.name}: ${label(stop)}`).join(' · ') };
 }

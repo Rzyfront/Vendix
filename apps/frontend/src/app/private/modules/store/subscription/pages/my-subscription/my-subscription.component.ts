@@ -1,4 +1,4 @@
-import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked, viewChild } from '@angular/core';
 import { DatePipe, CurrencyPipe } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -617,6 +617,7 @@ import { AiTopupModalComponent } from '../../components/ai-topup';
         (isOpenChange)="onTopupOpenChange($event)"
         [topupId]="returnedTopupId()"
         [initialView]="returnedTopupId() ? 'offer' : 'history'"
+        (purchased)="onTopupPurchased()"
       ></app-ai-topup-modal>
     </div>
   `,
@@ -1083,6 +1084,7 @@ export class MySubscriptionComponent implements OnInit {
   readonly topupOpen = signal(false);
   /** `?recarga=<id>`: the bank (PSE) sent the person back from paying it. */
   readonly returnedTopupId = signal<number | null>(null);
+  private readonly aiUsage = viewChild(AiUsageDetailComponent);
 
   /** Fecha de fin del periodo actual, expuesta al wizard de cancelación. */
   readonly cancellationPeriodEnd = computed(
@@ -1102,6 +1104,11 @@ export class MySubscriptionComponent implements OnInit {
   openTopupHistory(): void {
     this.returnedTopupId.set(null);
     this.topupOpen.set(true);
+  }
+
+  /** The payment was confirmed with the page already loaded: show its balance. */
+  onTopupPurchased(): void {
+    this.aiUsage()?.load();
   }
 
   onTopupOpenChange(open: boolean): void {

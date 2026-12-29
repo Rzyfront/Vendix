@@ -14,6 +14,8 @@ import {
 } from './platform-incident.types';
 
 export const INCIDENT_DEDUPE_KEY_PREFIX = 'incidents:dedupe:';
+/** Ticket opened, e-mail not sent: value = the ticket number. */
+export const INCIDENT_EMAIL_OWED_KEY_PREFIX = 'incidents:email-owed:';
 export const INCIDENT_DEDUPE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const PENDING = 'pending';
 const NO_TICKET = 'no-ticket';
@@ -133,7 +135,45 @@ export class PlatformIncidentService {
         `Incident ${input.dedupeKey} ticket number not stored: ${(error as Error)?.message}`,
       );
     }
+    if (ticketNumber !== null && emailed === 0) await this.oweEmail(input, ticketNumber);
     return { ticketNumber, created: true, emailed };
+  }
+
+  private async oweEmail(
+    input: PlatformIncidentInput,
+    ticketNumber: string,
+  ): Promise<void> {
+    try {
+      await this.redis.set(
+        `${INCIDENT_EMAIL_OWED_KEY_PREFIX}${input.dedupeKey}`,
+        ticketNumber,
+        'EX',
+        input.dedupeTtlSeconds ?? INCIDENT_DEDUPE_TTL_SECONDS,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Incident ${input.dedupeKey} owed e-mail not stored: ${(error as Error)?.message}`,
+      );
+    }
+  }
+
+  /**
+   * Sends the e-mail of an incident whose ticket was opened but whose e-mail
+   * reached nobody. Does nothing when none is owed. Never throws. Callers run
+   * one at a time (the bot's sweep holds a lock), so it is not sent twice.
+   */
+  async resendOwedEmail(input: PlatformIncidentInput): Promise<void> {
+    const key = `${INCIDENT_EMAIL_OWED_KEY_PREFIX}${input.dedupeKey}`;
+    try {
+      const ticketNumber = await this.redis.get(key);
+      if (ticketNumber && (await this.sendEmails(input, ticketNumber)) > 0) {
+        await this.redis.del(key);
+      }
+    } catch (error) {
+      this.logger.error(
+        `Incident ${input.dedupeKey} e-mail failed again: ${(error as Error)?.message}`,
+      );
+    }
   }
 
   /** Losers of the SET NX race read the number the winner stores in the same key. */
