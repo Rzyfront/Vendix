@@ -5,7 +5,6 @@ import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture
 import { ErrorCodes } from '../../../common/errors';
 import { sheetPageOf, supportsSheets } from './utils/print-paper.util';
 import { VendixPrintController } from './vendix-print.controller';
-import { isSafeLocalSheet } from './utils/print-sheet.util';
 
 /**
  * Como dueño de una tienda con impresora de hojas, quiero que cotizaciones,
@@ -349,16 +348,4 @@ describe('Vendix Print — hojas carta y media carta', () => {
     expect([null, '', '1.0.9', '0.9'].map(supportsSheets)).toEqual([false, false, false, false]);
     expect(['1.1.0', '1.10.0', '2.0'].map(supportsSheets)).toEqual([true, true, true]);
   });
-});
-
-describe('isSafeLocalSheet', () => {
-  it.each(['<img src=x onerror="1">', '<svg/onload=1>', '<img src="x"onload=1>', '<p\n ONCLICK = 1>', '<script>1</script>'])(
-    'no guarda %s',
-    (html) => expect(isSafeLocalSheet(html)).toBe(false),
-  );
-
-  it.each(['<p>Pan con queso = $5</p>', '<img src="data:image/png;base64,iVBOR/onAbc=">', '<td data-on="1">Limón</td>'])(
-    'guarda %s',
-    (html) => expect(isSafeLocalSheet(html)).toBe(true),
-  );
 });

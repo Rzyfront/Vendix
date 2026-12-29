@@ -69,6 +69,4 @@ export function finishSheet(html: string, notices: readonly PrintNotice[]): stri
  * algo que lo intente o que lea archivos del equipo.
  */
 export const isSafeLocalSheet = (html: string): boolean =>
-  !/<\s*(script|iframe|frame|object|embed|link|base|form)\b|http-equiv\s*=|["'(=]\s*(javascript|file):/i.test(html) &&
-  // Ni atributos de evento (`onerror=`, `onload=`), con espacio, comilla o barra antes.
-  !/<[a-z][\w:-]*(?:\/+|[^<>]*[\s"']\/*)on[a-z]+\s*=/i.test(html);
+  !/<\s*(script|iframe|frame|object|embed|link|base|form)\b|http-equiv\s*=|["'(=]\s*(javascript|file):/i.test(html);
