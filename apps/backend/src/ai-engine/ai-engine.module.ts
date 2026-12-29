@@ -24,6 +24,8 @@ import { createApiBridgeTools } from './tools/bridge/api-bridge.tools';
 import { AIEngineService } from './ai-engine.service';
 import { AgentRuntimeConfigService } from './agent-runtime-config.service';
 import { AILoggingService } from './ai-logging.service';
+import { AiProviderHealthService } from './provider-health/ai-provider-health.service';
+import { AiProviderSignalsService } from './provider-health/ai-provider-signals.service';
 import { AgentTraceService } from './observability/agent-trace.service';
 import { VexClassifierService } from './vex-classifier.service';
 import { ClassifierClientService } from './classifier/classifier-client.service';
@@ -44,6 +46,7 @@ import { createSearchTools } from './tools/domains/search.tools';
 import { uiTools } from './tools/domains/ui.tools';
 import { EmbeddingModule } from './embeddings/embedding.module';
 import { EmbeddingService } from './embeddings/embedding.service';
+import { SmartSearchService } from './embeddings/smart-search.service';
 import { SubscriptionsModule } from '../domains/store/subscriptions/subscriptions.module';
 import { VexiConfirmationService } from '../domains/store/vexi/vexi-confirmation.service';
 import { VexiAttachmentsService } from '../domains/store/vexi/vexi-attachments.service';
@@ -96,6 +99,8 @@ import { RequestContextService } from '../common/context/request-context.service
     AIEngineService,
     AgentRuntimeConfigService,
     AILoggingService,
+    AiProviderSignalsService,
+    AiProviderHealthService,
     AgentTraceService,
     AIAgentService,
     AgentObjectiveRepository,
@@ -177,6 +182,7 @@ import { RequestContextService } from '../common/context/request-context.service
     AIEngineService,
     AgentRuntimeConfigService,
     AILoggingService,
+    AiProviderHealthService,
     AgentTraceService,
     AIAgentService,
     AIToolRegistry,
@@ -200,6 +206,7 @@ export class AIEngineModule implements OnModuleInit {
   constructor(
     private readonly toolRegistry: AIToolRegistry,
     private readonly embeddingService: EmbeddingService,
+    private readonly smartSearch: SmartSearchService,
     private readonly apiCatalog: ApiCatalogService,
     private readonly capabilities: CapabilityRegistryService,
     private readonly toolbox: AiToolboxService,
@@ -214,7 +221,10 @@ export class AIEngineModule implements OnModuleInit {
     this.toolRegistry.registerMany(createPlaybookTools());
     this.toolRegistry.registerMany(createDiscoveryTools());
     this.toolRegistry.registerMany(
-      createSearchTools({ embeddingService: this.embeddingService }),
+      createSearchTools({
+        embeddingService: this.embeddingService,
+        smartSearch: this.smartSearch,
+      }),
     );
     this.toolRegistry.registerMany(uiTools);
     this.toolRegistry.registerMany(

@@ -152,6 +152,8 @@ export interface TableSession {
    * meseros no se pisen: si cambió, el backend responde 409.
    */
   informal_notes_version?: number;
+  /** QUI-1484 — al agregar: si la tienda envía a cocina lo agregado, según el servidor. */
+  auto_fire_on_add?: boolean;
   guest_count: number | null;
   order?: TableSessionOrder;
   table?: {
@@ -184,6 +186,8 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
+  /** QUI-1488: la cuenta espera que Pagos verifique su transferencia. */
+  awaiting_transfer?: boolean;
   /** QUI-1440: lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
   delivered_cancel?: 'available' | 'charged' | 'invoiced' | 'locked';
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
@@ -720,6 +724,8 @@ export interface PayTableSessionResult {
     status?: string;
     payment_status?: string;
     total_amount?: number;
+    /** QUI-1488 — la cuenta queda pendiente hasta verificar la transferencia. */
+    awaiting_transfer?: boolean;
   };
   payment?: {
     id: number;

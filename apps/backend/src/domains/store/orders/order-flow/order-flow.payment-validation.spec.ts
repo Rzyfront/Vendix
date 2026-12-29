@@ -388,6 +388,21 @@ describe('OrderFlowService.rejectManualPayment (QUI-1197)', () => {
     expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
   });
 
+  it('QUI-1488: rechazar la transferencia que esperaba al banco la marca, para poder volver a cobrar', async () => {
+    const { service } = buildHarness(
+      pendingOrder([manualPayment({ gateway_response: { change: 0, metadata: { awaiting_bank: true, register_id: 3 } } })]),
+    );
+    await service.rejectManualPayment(ORDER_ID, 5001, 'No llegó');
+    expect(prismaMock.payments.update).toHaveBeenCalledWith({
+      where: { id: 5001 },
+      data: {
+        gateway_response: {
+          change: 0, metadata: { awaiting_bank: true, register_id: 3, bank_rejected_at: expect.any(String) },
+        },
+      },
+    });
+  });
+
   it('orden fuera de pending_payment -> PAYVAL_ORDER_NOT_PENDING_PAYMENT, sin historial ni evento', async () => {
     const { service, orderHistoryService } = buildHarness(
       pendingOrder([manualPayment()], { state: 'processing' }),

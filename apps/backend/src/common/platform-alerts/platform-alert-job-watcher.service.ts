@@ -10,6 +10,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { Job, Queue } from 'bullmq';
 import type Redis from 'ioredis';
 import { readJobOrigin } from '../queue/job-origin';
+import { PROVIDER_HOLD_KEY, PROVIDER_HOLD_QUEUE } from '../queue/provider-hold';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { describeJob } from './platform-alert-catalog';
 import { formatDateTime } from './platform-alert-format';
@@ -270,6 +271,14 @@ export class PlatformAlertJobWatcherService
     now: number,
   ): Promise<void> {
     const candidateKey = `${WAITING_CANDIDATE_PREFIX}${queue.name}`;
+    if (
+      queue.name === PROVIDER_HOLD_QUEUE &&
+      (await this.redis.get(PROVIDER_HOLD_KEY)) !== null
+    ) {
+      // En espera a propósito: el proveedor de IA ya tiene su propio aviso.
+      await this.redis.del(candidateKey);
+      return;
+    }
     const counts = await queue.getJobCounts('wait', 'prioritized', 'active');
     const waiting = (counts.wait ?? 0) + (counts.prioritized ?? 0);
     if (waiting === 0 || (counts.active ?? 0) > 0) {

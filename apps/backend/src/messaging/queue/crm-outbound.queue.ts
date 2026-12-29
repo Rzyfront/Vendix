@@ -21,10 +21,13 @@ export class CrmOutboundQueue {
   /**
    * `delayMs` spaces campaign messages so one store's campaign does not
    * monopolize the worker's global limiter (per-store pacing, PLAN-CRM §5.0).
+   * `attempt` names the job of a message a person asked to retry (QUI-1482):
+   * its first job may still be kept by Redis. The worker claims the row, so
+   * two jobs of one message still send it once.
    */
   async enqueue(
     messageId: number,
-    options: { delayMs?: number; source?: JobOriginSource } = {},
+    options: { delayMs?: number; source?: JobOriginSource; attempt?: string } = {},
   ): Promise<void> {
     await this.queue.add(
       'send',
@@ -33,7 +36,9 @@ export class CrmOutboundQueue {
         options.source ?? 'system:crm-mensajes',
       ),
       {
-        jobId: `crm-outbound-${messageId}`,
+        jobId: options.attempt
+          ? `crm-outbound-${messageId}-${options.attempt}`
+          : `crm-outbound-${messageId}`,
         ...(options.delayMs && options.delayMs > 0
           ? { delay: options.delayMs }
           : {}),

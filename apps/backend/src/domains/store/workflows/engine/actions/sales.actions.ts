@@ -1,9 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
   resolveStoreTimezone,
   zonedWallClockToUtc,
 } from '../../../../../common/utils/store-timezone.util';
+import { requestKitchenAutoFire } from '../../../kitchen-fire/kitchen-auto-fire.util';
 import { OrdersService } from '../../../orders/orders.service';
 import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
 import { ApplyOrderCouponDto } from '../../../orders/dto/apply-order-coupon.dto';
@@ -77,6 +79,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     private readonly receivables: AccountsReceivableService,
     private readonly quotations: QuotationsService,
     private readonly paymentLinks: PaymentLinksService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -151,7 +154,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       return this.orders.create(
         dto,
         { id: ctx.actingUserId },
-        { enforcePriceOverridePermission: true },
+        { enforcePriceOverridePermission: true, created_by_flow: true },
       );
     });
     return { record_id: returnedId(created, 'Order service') };
@@ -207,7 +210,14 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const quotationId = must(input.id('quotation_id'), 'quotation_id');
     const converted = await ctx.asPublisher(() => this.quotations.convertToOrder(quotationId));
     const orderId = (converted as { converted_order_id?: unknown } | null)?.converted_order_id;
-    return { record_id: returnedId({ id: orderId }, 'Quotation conversion') };
+    const record_id = returnedId({ id: orderId }, 'Quotation conversion');
+    // QUI-1484: like the sale a flow creates, it goes to the kitchen by itself.
+    requestKitchenAutoFire(this.eventEmitter, {
+      store_id: ctx.instance.store_id,
+      order_id: Number(record_id),
+      source: 'vex',
+    });
+    return { record_id };
   }
 
   /** The coupons service decides (unpaid order, valid code); an empty code is an input error. */
@@ -354,8 +364,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * its message; it never opens a session). `record_id` is the payment row.
    *
    * The catalog requires the method, so the editor asks for it before a flow
-   * is published. A version published before that, whose map has no method,
-   * still runs: nobody chose one, so none is made up; the payment is saved
+   * is published. A version published before that, whose map has no method
+   * (or a fixed text left blank: `resolveMap` drops it), still runs: nobody chose one, so none is made up; the payment is saved
    * without it and both the request history and the accounting tray say so.
    * A map that does name the method but resolves to nothing (an empty field)
    * or to something unclear («caja») stops before saving.

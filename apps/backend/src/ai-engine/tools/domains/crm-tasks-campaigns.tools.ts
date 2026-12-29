@@ -1,8 +1,15 @@
 import { AuditService } from '../../../common/audit/audit.service';
 import { CustomersService } from '../../../domains/store/customers/customers.service';
+import {
+  ADVERTISING_HOURS_TEXT,
+  advertisingDateText,
+  advertisingSendWindow,
+} from '../../../messaging/advertising-window';
 import { CrmCampaignsService } from '../../../domains/store/customers/crm/campaigns/crm-campaigns.service';
+import { assistantVia } from '../../../domains/store/customers/crm/campaigns/campaign-senders';
 import {
   CreateCrmCampaignDto,
+  CrmCampaignLaunchAudienceDto,
   CrmCampaignsQueryDto,
 } from '../../../domains/store/customers/crm/campaigns/dto/crm-campaigns.dto';
 import { CrmSegmentsService } from '../../../domains/store/customers/crm/segments/crm-segments.service';
@@ -114,12 +121,33 @@ interface CampaignView {
   status: string;
   segment_id?: number | null;
   segment?: { id: number; name: string } | null;
+  segments?: Array<{ id: number; name: string }>;
+  is_prepared?: boolean | null;
+  launched_from?: { id: number; name: string } | null;
+  recipients_pending?: number | null;
+  failure_reason?: string | null;
   scheduled_at?: Date | string | null;
+  /** Advertising waiting for the legal hours (QUI-1495). */
+  waiting_until?: Date | string | null;
   recipients_total?: number | null;
   recipients_sent?: number | null;
   recipients_failed?: number | null;
   estimated_cost?: number | null;
   metrics?: unknown;
+}
+
+/** Every segment of a campaign; the old single one when there is no list. */
+function segmentsOf(campaign: CampaignView): Array<{ id: number; name: string }> {
+  if (campaign.segments?.length) return campaign.segments;
+  return campaign.segment ? [campaign.segment] : [];
+}
+
+function segmentNames(campaign: CampaignView): string | null {
+  return (
+    segmentsOf(campaign)
+      .map((segment) => segment.name)
+      .join(', ') || null
+  );
 }
 
 function compactCampaign(campaign: CampaignView) {
@@ -128,15 +156,27 @@ function compactCampaign(campaign: CampaignView) {
     name: campaign.name,
     channel: campaign.channel,
     status: campaign.status,
-    segment: campaign.segment?.name ?? null,
+    // Prepared (QUI-1482): saved content that is sent as many times as wanted;
+    // its segments are the suggested ones.
+    is_prepared: campaign.is_prepared ?? false,
+    archived: !!campaign.is_prepared && campaign.status === 'cancelled',
+    launched_from: campaign.launched_from ?? null,
+    segment: segmentNames(campaign),
     segment_id: campaign.segment_id ?? null,
+    segments: segmentsOf(campaign),
     scheduled_at: isoOrNull(campaign.scheduled_at),
+    waiting_until: isoOrNull(campaign.waiting_until),
     recipients_total: campaign.recipients_total ?? 0,
     recipients_sent: campaign.recipients_sent ?? 0,
     recipients_failed: campaign.recipients_failed ?? 0,
+    recipients_pending: campaign.recipients_pending ?? 0,
+    failure_reason: campaign.failure_reason ?? null,
     estimated_cost: campaign.estimated_cost ?? null,
   };
 }
+
+/** The call does not fit the campaign: told to the model, nothing was sent. */
+class SendArgsError extends Error {}
 
 /** Readable refusal text for a preview card (keeps the domain error code). */
 function failureText(action: string, error: unknown): string {
@@ -183,7 +223,8 @@ export function createCrmTaskCampaignTools(
           nombre: saved.name,
           estado: saved.status,
           canal: saved.channel,
-          segmento: saved.segment?.name ?? null,
+          segmento: segmentNames(saved),
+          predisenada: saved.is_prepared ?? false,
           programada_para: isoOrNull(saved.scheduled_at),
           destinatarios: saved.recipients_total ?? null,
           costo_estimado:
@@ -538,18 +579,88 @@ export function createCrmTaskCampaignTools(
 
   // ─── Campaigns ──────────────────────────────────────────────────────
 
+  /** `segment_ids` of the call; `undefined` = the ones saved in the campaign. */
+  function segmentIdsArg(
+    args: Plain,
+  ): { ok: true; ids?: number[] } | { ok: false; message: string } {
+    if (args.segment_ids === undefined || args.segment_ids === null) {
+      return { ok: true };
+    }
+    const checked = toValidatedDto(
+      CrmCampaignLaunchAudienceDto,
+      pick(args, ['segment_ids']),
+    );
+    return checked.ok
+      ? { ok: true, ids: checked.dto.segment_ids }
+      : { ok: false, message: checked.message };
+  }
+
+  /** Decision 7C: they receive it, and whoever approves sees how many they are. */
+  function unknownConsentChange(estimate: { recipients_unknown_consent: number }) {
+    return {
+      field: 'recipients_unknown_consent',
+      label: 'Sin permiso registrado (también la reciben)',
+      from: null,
+      to: estimate.recipients_unknown_consent,
+    };
+  }
+
+  /** Estimate of sending `campaign` now: a prepared one needs its segments. */
+  function estimateToSend(campaign: CampaignView, segmentIds?: number[]) {
+    if (!campaign.is_prepared) return crmCampaignsService.estimateSaved(campaign.id);
+    const ids = segmentIds ?? segmentsOf(campaign).map((segment) => segment.id);
+    return crmCampaignsService.estimateLaunch(campaign.id, { segment_ids: ids });
+  }
+
+  /** What it costs today, or why it cannot be sent: reading never fails for it. */
+  async function currentCost(campaign: CampaignView, segmentIds?: number[]) {
+    if (campaign.is_prepared && !segmentIds?.length && !segmentsOf(campaign).length) {
+      return {
+        cannot_send:
+          'La campaña no tiene segmentos guardados: pregunta a cuáles enviarla y pásalos en segment_ids.',
+      };
+    }
+    try {
+      const estimate = await estimateToSend(campaign, segmentIds);
+      return {
+        segment_ids: estimate.segment_ids,
+        recipients: estimate.recipients,
+        recipients_unknown_consent: estimate.recipients_unknown_consent,
+        excluded_opted_out: estimate.excluded_opted_out,
+        excluded_unknown: estimate.excluded_unknown,
+        excluded_no_address: estimate.excluded_no_address,
+        estimated_cost: estimate.estimated_cost,
+        currency: estimate.currency,
+      };
+    } catch (error) {
+      return { cannot_send: describeError(error).message };
+    }
+  }
+
   const listCrmCampaigns: RegisteredTool = {
     name: 'list_crm_campaigns',
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Muestra las campañas de mensajes (WhatsApp, SMS, correo) y sus resultados. Úsala para «qué campañas tengo» o «cómo le fue a la campaña». No la uses para promociones o cupones (list_promotions, list_coupons) ni para enviar (send_crm_campaign). No tiene requisitos. Devuelve las más recientes con estado, canal y segmento; con campaign_id, el detalle y las métricas de entrega. Úsala antes de enviar para conocer el id del borrador.',
+      'Muestra las campañas de mensajes (WhatsApp, SMS, correo) y sus resultados. Úsala para «qué campañas tengo» o «cómo le fue a la campaña». No la uses para promociones o cupones (list_promotions, list_coupons) ni para enviar (send_crm_campaign). No tiene requisitos. Devuelve las más recientes con estado, canal y segmento; con campaign_id, el detalle, las métricas de entrega y, si aún no se envió, el costo vigente (en una prediseñada, para sus segmentos guardados o los de segment_ids). Úsala antes de enviar para conocer el id y el costo.',
     parameters: {
       type: 'object',
       properties: {
         campaign_id: {
           type: 'number',
           description: 'Id de una campaña para ver su detalle (por defecto lista todas).',
+        },
+        segment_ids: {
+          type: 'array',
+          items: { type: 'number' },
+          description:
+            'Solo con campaign_id de una prediseñada: segmentos para calcular el costo (por defecto, los guardados en la campaña).',
+        },
+        kind: {
+          type: 'string',
+          enum: ['all', 'prepared', 'sends'],
+          description:
+            'prepared: solo prediseñadas; sends: solo envíos y borradores (por defecto all).',
         },
         page: { type: 'number', description: 'Página (por defecto 1).' },
         limit: {
@@ -566,6 +677,7 @@ export function createCrmTaskCampaignTools(
         'envíos masivos',
         'mensajes masivos',
         'borradores de campaña',
+        'campañas prediseñadas',
         'campaña de whatsapp',
       ],
     },
@@ -580,7 +692,13 @@ export function createCrmTaskCampaignTools(
               'campaign_id debe ser un id de campaña válido.',
               'Lista las campañas sin campaign_id para ver los ids.',
             );
+          const audience = segmentIdsArg(args);
+          if (!audience.ok) return crmToolError(audience.message);
           const campaign = await crmCampaignsService.get(id);
+          const cost =
+            campaign.status === 'draft'
+              ? await currentCost(campaign, audience.ids)
+              : null;
           return crmToolSuccess(
             `Campaña «${campaign.name}»: ${campaign.status}.`,
             {
@@ -588,12 +706,13 @@ export function createCrmTaskCampaignTools(
                 ...compactCampaign(campaign),
                 metrics: campaign.metrics,
               },
+              ...(cost ? { current_estimate: cost } : {}),
             },
           );
         }
         const checked = toValidatedDto(
           CrmCampaignsQueryDto,
-          pick(args, ['page', 'limit']),
+          pick(args, ['kind', 'page', 'limit']),
         );
         if (!checked.ok) return crmToolError(checked.message);
         const result = await crmCampaignsService.list(checked.dto);
@@ -618,13 +737,15 @@ export function createCrmTaskCampaignTools(
   function validateDraftArgs(
     args: Plain,
   ):
-    | { ok: true; dto: CreateCrmCampaignDto & { segment_id: number } }
+    | { ok: true; dto: CreateCrmCampaignDto; segmentIds: number[] }
     | { ok: false; message: string } {
     const checked = toValidatedDto(
       CreateCrmCampaignDto,
       pick(args, [
         'name',
         'segment_id',
+        'segment_ids',
+        'prepared',
         'channel',
         'body',
         'subject',
@@ -633,16 +754,46 @@ export function createCrmTaskCampaignTools(
       ]),
     );
     if (!checked.ok) return checked;
-    // The DTO also takes `segment_ids` / prepared campaigns (QUI-1133); this
-    // tool drafts over exactly one segment.
-    const segmentId = checked.dto.segment_id;
-    if (!segmentId) {
-      return { ok: false, message: 'segment_id es obligatorio. Obtén el id con list_crm_segments.' };
+    const { dto } = checked;
+    const segmentIds = dto.segment_ids?.length
+      ? dto.segment_ids
+      : dto.segment_id
+        ? [dto.segment_id]
+        : [];
+    // A prepared campaign may be saved without segments: each send chooses them.
+    if (!segmentIds.length && !dto.prepared) {
+      return {
+        ok: false,
+        message:
+          'segment_id o segment_ids es obligatorio. Obtén los ids con list_crm_segments.',
+      };
     }
     // QUI-1132: asking Vex for a WhatsApp campaign is turning on «Enviar este
     // WhatsApp»; nothing goes out until the owner approves send_crm_campaign.
-    if (checked.dto.channel === 'whatsapp') checked.dto.whatsapp_template_enabled = true;
-    return { ok: true, dto: Object.assign(checked.dto, { segment_id: segmentId }) };
+    if (dto.channel === 'whatsapp') dto.whatsapp_template_enabled = true;
+    return { ok: true, dto, segmentIds };
+  }
+
+  function preparedPreview(
+    dto: CreateCrmCampaignDto,
+    segments: string[],
+  ): ToolPreview {
+    return {
+      status: 'ok',
+      target: dto.name,
+      changes: [
+        { field: 'channel', label: 'Canal', from: null, to: dto.channel },
+        {
+          field: 'segment',
+          label: 'Segmentos sugeridos',
+          from: null,
+          to: segments.join(', ') || 'Se eligen al enviarla',
+        },
+      ],
+      message:
+        'Se guarda PREDISEÑADA: no se envía nada. Cada envío se confirma con sus destinatarios y su costo.',
+      domain: CRM_TOOL_DOMAIN,
+    };
   }
 
   const createCrmCampaignDraft: RegisteredTool = {
@@ -650,7 +801,7 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Prepara una campaña masiva como borrador sobre un segmento; no envía nada. Úsala para «prepara una campaña de WhatsApp para los VIP». No la uses para enviarla (send_crm_campaign) ni para crear una promoción (create_promotion). Requiere segment_id (list_crm_segments) y, según el canal: WhatsApp solo con plantilla aprobada (template), SMS con body, correo con subject y body. Marcadores permitidos: {first_name}, {last_name}, {store_name}. Devuelve el id del borrador, destinatarios y costo estimado.',
+      'Prepara una campaña masiva como borrador sobre uno o varios segmentos, o la guarda prediseñada (prepared) para enviarla cuantas veces se quiera; no envía nada. Úsala para «prepara una campaña de WhatsApp para los VIP». No la uses para enviarla (send_crm_campaign) ni para crear una promoción (create_promotion). Requiere segment_id o segment_ids (list_crm_segments; opcionales si es prediseñada) y, según el canal: WhatsApp solo con plantilla aprobada (template), SMS con body, correo con subject y body. Marcadores permitidos: {first_name}, {last_name}, {store_name}. Devuelve el id del borrador, destinatarios y costo estimado.',
     parameters: {
       type: 'object',
       properties: {
@@ -661,6 +812,17 @@ export function createCrmTaskCampaignTools(
         segment_id: {
           type: 'number',
           description: 'Segmento destino (de list_crm_segments).',
+        },
+        segment_ids: {
+          type: 'array',
+          items: { type: 'number' },
+          description:
+            'Varios segmentos (máx. 10); quien esté en más de uno recibe un solo mensaje. Reemplaza a segment_id.',
+        },
+        prepared: {
+          type: 'boolean',
+          description:
+            'true para guardarla prediseñada: queda lista para enviarse varias veces y sus segmentos son solo sugeridos (por defecto false).',
         },
         channel: {
           type: 'string',
@@ -689,7 +851,7 @@ export function createCrmTaskCampaignTools(
             'Fecha futura ISO 8601 para programarla; omítela para enviar al aprobar el envío.',
         },
       },
-      required: ['name', 'segment_id', 'channel'],
+      required: ['name', 'channel'],
     },
     requiredPermissions: [CRM_PERMISSIONS.CAMPAIGNS_SEND],
     requiresConfirmation: true,
@@ -708,12 +870,21 @@ export function createCrmTaskCampaignTools(
       if (!store.ok) return crmPreviewError(target, store.message);
       const checked = validateDraftArgs(args);
       if (!checked.ok) return crmPreviewError(target, checked.message);
-      const { dto } = checked;
+      const { dto, segmentIds } = checked;
       try {
-        const segment = await crmSegmentsService.get(dto.segment_id);
+        const segments: string[] = [];
+        for (const id of segmentIds) {
+          segments.push((await crmSegmentsService.get(id)).name);
+        }
+        if (dto.prepared) return preparedPreview(dto, segments);
         const estimate = await crmCampaignsService.estimate(dto);
         const changes: ToolPreview['changes'] = [
-          { field: 'segment', label: 'Segmento', from: null, to: segment.name },
+          {
+            field: 'segment',
+            label: segments.length > 1 ? 'Segmentos' : 'Segmento',
+            from: null,
+            to: segments.join(', '),
+          },
           { field: 'channel', label: 'Canal', from: null, to: dto.channel },
           {
             field: 'recipients',
@@ -721,6 +892,7 @@ export function createCrmTaskCampaignTools(
             from: null,
             to: estimate.recipients,
           },
+          unknownConsentChange(estimate),
           {
             field: 'estimated_cost',
             label: 'Costo estimado',
@@ -738,11 +910,14 @@ export function createCrmTaskCampaignTools(
           });
         }
         if (dto.scheduled_at) {
+          const leaves = advertisingSendWindow(new Date(dto.scheduled_at));
           changes.push({
             field: 'scheduled_at',
             label: 'Programada para',
             from: null,
-            to: dto.scheduled_at,
+            to: leaves.allowed
+              ? dto.scheduled_at
+              : `${advertisingDateText(leaves.send_at)}, hora de Colombia (siguiente hora permitida para publicidad)`,
           });
         }
         const warnings: string[] = [];
@@ -779,6 +954,15 @@ export function createCrmTaskCampaignTools(
       const checked = validateDraftArgs(args);
       if (!checked.ok) return crmToolError(checked.message);
       try {
+        if (checked.dto.prepared) {
+          const saved = await crmCampaignsService.createPrepared(checked.dto);
+          return crmToolSuccess(
+            `Campaña prediseñada «${saved.name}» guardada. No se ha enviado nada.`,
+            { campaign: compactCampaign(saved) },
+            `Para enviarla, lee el costo con list_crm_campaigns (campaign_id=${saved.id}), pide aprobación y llama send_crm_campaign.`,
+            await readSavedCampaign(saved.id),
+          );
+        }
         const created = await crmCampaignsService.create(checked.dto);
         const { estimate } = created;
         return crmToolSuccess(
@@ -789,6 +973,7 @@ export function createCrmTaskCampaignTools(
             status: created.status,
             channel: created.channel,
             recipients: estimate.recipients,
+            recipients_unknown_consent: estimate.recipients_unknown_consent,
             estimated_cost: estimate.estimated_cost,
             currency: estimate.currency,
           },
@@ -807,7 +992,15 @@ export function createCrmTaskCampaignTools(
 
   function parseSendArgs(
     args: Plain,
-  ): { ok: true; id: number; cost: number } | { ok: false; message: string } {
+  ):
+    | {
+        ok: true;
+        id: number;
+        cost: number;
+        segmentIds?: number[];
+        scheduledAt?: string;
+      }
+    | { ok: false; message: string } {
     const id = toPositiveInt(args.campaign_id);
     if (!id)
       return {
@@ -830,7 +1023,52 @@ export function createCrmTaskCampaignTools(
           'confirm_estimated_cost es obligatorio: el costo estimado exacto (USD) que la persona vio en el borrador.',
       };
     }
-    return { ok: true, id, cost };
+    const audience = segmentIdsArg(args);
+    if (!audience.ok) return audience;
+    const scheduledAt = cleanString(args.scheduled_at);
+    if (scheduledAt && !(new Date(scheduledAt).getTime() > Date.now())) {
+      return { ok: false, message: 'scheduled_at debe ser una fecha futura ISO 8601.' };
+    }
+    return {
+      ok: true,
+      id,
+      cost,
+      segmentIds: audience.ids,
+      ...(scheduledAt ? { scheduledAt } : {}),
+    };
+  }
+
+  type SendArgs = Extract<ReturnType<typeof parseSendArgs>, { ok: true }>;
+
+  /** Segments and date belong to the send of a prepared campaign; a draft has its own. */
+  function sendArgsProblem(
+    campaign: CampaignView,
+    parsed: SendArgs,
+  ): string | null {
+    if (campaign.is_prepared) {
+      return parsed.segmentIds?.length || segmentsOf(campaign).length
+        ? null
+        : 'La campaña prediseñada no tiene segmentos guardados. Pregunta a cuáles enviarla y pásalos en segment_ids (list_crm_segments).';
+    }
+    return parsed.segmentIds || parsed.scheduledAt
+      ? 'segment_ids y scheduled_at solo aplican a una campaña prediseñada; este borrador ya tiene los suyos. Llama otra vez sin ellos.'
+      : null;
+  }
+
+  /** A prepared campaign goes out as a new send; a draft is sent itself. */
+  async function sendNow(parsed: SendArgs) {
+    const campaign: CampaignView = await crmCampaignsService.get(parsed.id);
+    const problem = sendArgsProblem(campaign, parsed);
+    if (problem) throw new SendArgsError(problem);
+    if (!campaign.is_prepared) {
+      return crmCampaignsService.send(parsed.id, parsed.cost, assistantVia());
+    }
+    return crmCampaignsService.launch(parsed.id, {
+      segment_ids:
+        parsed.segmentIds ?? segmentsOf(campaign).map((segment) => segment.id),
+      confirm_estimated_cost: parsed.cost,
+      ...(parsed.scheduledAt ? { scheduled_at: parsed.scheduledAt } : {}),
+    }, assistantVia());
   }
 
   const sendCrmCampaign: RegisteredTool = {
@@ -838,11 +1076,25 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Envía o programa un borrador de campaña a todo su segmento; lo entregado no se puede retirar. Úsala solo para «envía la campaña». No la uses para prepararla (create_crm_campaign_draft) ni para ver cómo va (list_crm_campaigns). Requiere un borrador no prediseñado, el canal conectado en la tienda y, en confirm_estimated_cost, el costo vigente que la persona aprobó; el campaign_id sale de create_crm_campaign_draft o list_crm_campaigns. Si el costo cambió, vuelve a leerlo antes de reintentar. Devuelve estado, destinatarios y métricas.',
+      'Envía o programa un borrador, o una campaña prediseñada a los segmentos elegidos; lo entregado no se puede retirar. Úsala solo para «envía la campaña». No la uses para prepararla (create_crm_campaign_draft) ni para ver cómo va (list_crm_campaigns). Requiere el canal conectado en la tienda y, en confirm_estimated_cost, el costo vigente que la persona aprobó; el campaign_id sale de create_crm_campaign_draft o list_crm_campaigns. Si el costo cambió, vuelve a leerlo antes de reintentar. Fuera del horario legal de publicidad queda programada para la siguiente hora permitida. Devuelve estado, destinatarios y métricas.',
     parameters: {
       type: 'object',
       properties: {
-        campaign_id: { type: 'number', description: 'Id del borrador.' },
+        campaign_id: {
+          type: 'number',
+          description: 'Id del borrador o de la campaña prediseñada.',
+        },
+        segment_ids: {
+          type: 'array',
+          items: { type: 'number' },
+          description:
+            'Solo prediseñada: segmentos de este envío (por defecto, los guardados en la campaña).',
+        },
+        scheduled_at: {
+          type: 'string',
+          description:
+            'Solo prediseñada: fecha futura ISO 8601 para programar este envío; omítela para enviar al aprobar.',
+        },
         confirm_estimated_cost: {
           type: 'number',
           description:
@@ -877,7 +1129,9 @@ export function createCrmTaskCampaignTools(
             `La campaña ya no es un borrador (estado: ${campaign.status}); no se puede enviar de nuevo.`,
           );
         }
-        const estimate = await crmCampaignsService.estimateSaved(parsed.id);
+        const problem = sendArgsProblem(campaign, parsed);
+        if (problem) return crmPreviewError(campaign.name, problem);
+        const estimate = await estimateToSend(campaign, parsed.segmentIds);
         if (Math.abs(estimate.estimated_cost - parsed.cost) > COST_TOLERANCE) {
           return crmPreviewError(
             campaign.name,
@@ -898,7 +1152,17 @@ export function createCrmTaskCampaignTools(
             'El costo supera el tope mensual de gasto en SMS de la tienda.',
           );
         }
-        const scheduledAt = isoOrNull(campaign.scheduled_at);
+        const scheduledAt = isoOrNull(
+          campaign.is_prepared ? parsed.scheduledAt : campaign.scheduled_at,
+        );
+        // QUI-1495: the approval says when it really goes out.
+        const leaves = advertisingSendWindow(scheduledAt ? new Date(scheduledAt) : null);
+        const chosen: string[] = [];
+        if (campaign.is_prepared && parsed.segmentIds) {
+          for (const id of parsed.segmentIds) {
+            chosen.push((await crmSegmentsService.get(id)).name);
+          }
+        }
         return {
           status: 'warning',
           target: campaign.name,
@@ -907,8 +1171,18 @@ export function createCrmTaskCampaignTools(
               field: 'status',
               label: 'Estado',
               from: 'draft',
-              to: scheduledAt ? 'scheduled' : 'sending',
+              to: scheduledAt || !leaves.allowed ? 'scheduled' : 'sending',
             },
+            ...(leaves.allowed
+              ? []
+              : [
+                  {
+                    field: 'scheduled_at',
+                    label: 'Sale',
+                    from: null,
+                    to: `${advertisingDateText(leaves.send_at)}, hora de Colombia`,
+                  },
+                ]),
             {
               field: 'channel',
               label: 'Canal',
@@ -919,7 +1193,7 @@ export function createCrmTaskCampaignTools(
               field: 'segment',
               label: 'Segmento',
               from: null,
-              to: campaign.segment?.name ?? 'Sin segmento',
+              to: chosen.join(', ') || segmentNames(campaign) || 'Sin segmento',
             },
             {
               field: 'recipients',
@@ -927,6 +1201,7 @@ export function createCrmTaskCampaignTools(
               from: null,
               to: estimate.recipients,
             },
+            unknownConsentChange(estimate),
             {
               field: 'estimated_cost',
               label: 'Costo estimado',
@@ -935,7 +1210,9 @@ export function createCrmTaskCampaignTools(
             },
           ],
           message: [
-            scheduledAt
+            !leaves.allowed
+              ? `Se PROGRAMARÁ para el ${advertisingDateText(leaves.send_at)}, hora de Colombia, la siguiente hora permitida. ${ADVERTISING_HOURS_TEXT}`
+              : scheduledAt
               ? `Se PROGRAMARÁ para ${scheduledAt}; no sale ahora.`
               : 'Se enviará AHORA a todos los destinatarios.',
             'Irreversible: los mensajes ya entregados no se pueden retirar.',
@@ -956,27 +1233,28 @@ export function createCrmTaskCampaignTools(
       if (!parsed.ok) return crmToolError(parsed.message);
       try {
         // The service re-checks cost, status, channel and limits, and audits.
-        const sent = await crmCampaignsService.send(parsed.id, parsed.cost);
+        const sent = await sendNow(parsed);
         const scheduled = sent.status === 'scheduled';
         return crmToolSuccess(
           scheduled
-            ? `Campaña «${sent.name}» programada para ${isoOrNull(sent.scheduled_at)}.`
+            ? `Campaña «${sent.name}» programada para el ${advertisingDateText(new Date(sent.scheduled_at as Date))}, hora de Colombia.`
             : `Campaña «${sent.name}» en envío a ${sent.recipients_total ?? 0} destinatario(s).`,
           { campaign: { ...compactCampaign(sent), metrics: sent.metrics } },
           scheduled
             ? undefined
             : 'Consulta el avance con list_crm_campaigns (campaign_id).',
-          await readSavedCampaign(parsed.id),
+          await readSavedCampaign(sent.id ?? parsed.id),
         );
       } catch (error) {
+        if (error instanceof SendArgsError) return crmToolError(error.message);
         const code = (error as { errorCode?: string })?.errorCode;
         return crmToolFailure(
           'enviar la campaña',
           error,
           code === 'CRM_CAMPAIGN_006'
             ? 'La persona conecta el canal en Configuración → Conectores y luego se envía.'
-            : code === 'CRM_CAMPAIGN_008'
-              ? 'Una campaña prediseñada se lanza desde la pantalla de campañas, con «Lanzar campaña».'
+            : code === 'CRM_CAMPAIGN_010'
+              ? 'Ese envío ya se confirmó. Revisa el historial con list_crm_campaigns; no lo repitas.'
               : 'Si el costo cambió, vuelve a leerlo con list_crm_campaigns y pide la aprobación otra vez.',
         );
       }

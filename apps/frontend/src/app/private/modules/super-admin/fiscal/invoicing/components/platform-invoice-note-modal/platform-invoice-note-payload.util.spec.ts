@@ -2,7 +2,9 @@ import {
   buildPlatformNotePayload,
   estimateLinesTotal,
   exceedsCreditBalance,
+  lineDiscount,
   validatePlatformNote,
+  type PlatformNoteFormLine,
   type PlatformNoteFormState,
 } from './platform-invoice-note-payload.util';
 
@@ -26,6 +28,11 @@ describe('platform invoice note payload', () => {
       reason: 'Factura emitida por error',
     });
     expect('items' in body).toBe(false);
+  });
+
+  it('sends the key of this opening, so a retry is recognized', () => {
+    const body = buildPlatformNotePayload({ ...baseState, requestKey: 'k-1' });
+    expect(body.request_key).toBe('k-1');
   });
 
   it('by-lines credit note sends numeric items and omits tax_rate', () => {
@@ -66,5 +73,53 @@ describe('platform invoice note payload', () => {
     expect(
       validatePlatformNote({ ...baseState, mode: 'lines', lines: [] }),
     ).toContain('Agrega al menos una línea.');
+  });
+
+  /** QUI-1496: la factura ya trae el IVA adentro; la pantalla no lo suma otra vez. */
+  describe('impuesto incluido', () => {
+    const taxes = [{ tax_type: 'IVA', rate: 0.19, is_inclusive: true }];
+    const hours: PlatformNoteFormLine = {
+      description: 'Horas',
+      quantity: 4,
+      unit_price: 40000,
+      tax_rate: 19,
+      inclusive_taxes: taxes,
+      source: {
+        source_position: 1,
+        quantity: 4,
+        unit_price: 40000,
+        discount_amount: 0,
+        taxes,
+        closing: null,
+      },
+    };
+
+    it('estima $160.000 por la línea completa y $40.000 por 1 de 4', () => {
+      expect(estimateLinesTotal([hours])).toBe(160000);
+      expect(estimateLinesTotal([{ ...hours, quantity: 1 }])).toBe(40000);
+    });
+
+    it('arrastra el descuento de la factura y lo suelta si cambia el precio', () => {
+      const discounted = {
+        ...hours,
+        quantity: 1,
+        source: { ...hours.source!, discount_amount: 10000 },
+      };
+      expect(lineDiscount(discounted)).toBe(2500);
+      expect(estimateLinesTotal([discounted])).toBe(37500);
+      const typed = { ...discounted, unit_price: 5000 };
+      expect(lineDiscount(typed)).toBe(0);
+      expect(estimateLinesTotal([typed])).toBe(5000);
+    });
+
+    it('envía la línea de la factura sólo cuando el impuesto va incluido', () => {
+      const body = buildPlatformNotePayload({
+        ...baseState,
+        mode: 'lines',
+        lines: [hours, ...baseState.lines],
+      });
+      expect(body.items?.[0].source_position).toBe(1);
+      expect('source_position' in body.items![1]).toBe(false);
+    });
   });
 });

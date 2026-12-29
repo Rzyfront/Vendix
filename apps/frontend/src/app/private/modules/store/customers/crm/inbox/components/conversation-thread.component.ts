@@ -20,7 +20,7 @@ import {
   ToastService,
 } from '../../../../../../../shared/components';
 import { CrmAdRef, CrmConversation, CrmMessage } from '../crm-inbox.interface';
-import { adLabel, safeAdUrl } from '../../shared/crm.utils';
+import { adLabel, formatColombiaDateTime, safeAdUrl } from '../../shared/crm.utils';
 import {
   CHANNEL_META,
   CONVERSATION_STATUS_META,
@@ -34,6 +34,7 @@ import {
 } from '../crm-inbox.utils';
 import { MessageComposerComponent } from './message-composer.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
+import { MessageCampaignComponent } from './message-campaign.component';
 import { AgentStatusChipComponent } from './agent-status-chip.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 import { ConversationCustomerComponent } from './conversation-customer.component';
@@ -65,6 +66,7 @@ export type ThreadAction =
     IconComponent,
     MessageComposerComponent,
     EmailMessageCardComponent,
+    MessageCampaignComponent,
     AgentStatusChipComponent,
     AgentPendingActionsComponent,
     ConversationCustomerComponent,
@@ -530,6 +532,9 @@ export type ThreadAction =
                         : 'border-[var(--color-border)] bg-surface'
                     "
                   >
+                    @if (message.campaign; as campaign) {
+                      <app-crm-message-campaign class="mb-1" [campaign]="campaign"></app-crm-message-campaign>
+                    }
                     @if (message.template_name) {
                       <p
                         class="mb-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-text-secondary)]"
@@ -586,7 +591,7 @@ export type ThreadAction =
                           IA
                         </span>
                       }
-                      @if (message.direction === 'outbound' && message.sent_by) {
+                      @if (message.direction === 'outbound' && message.sent_by && !message.campaign) {
                         <span class="truncate">{{ author(message) }} ·</span>
                       }
                       <span>{{ time(message.created_at) }}</span>
@@ -602,6 +607,11 @@ export type ThreadAction =
                         </span>
                       }
                     </div>
+                    @if (message.status === 'queued' && message.waits_until) {
+                      <p class="mt-1 text-xs text-text-secondary" data-testid="advertising-wait">
+                        Es publicidad: sale el {{ colombiaTime(message.waits_until) }}, el siguiente horario permitido.
+                      </p>
+                    }
                     @if (message.status === 'failed' && (message.status_reason || message.error_message); as reason) {
                       <p class="mt-1 text-xs text-error" data-testid="failure-reason">{{ reason }}</p>
                     }
@@ -1033,6 +1043,8 @@ export class ConversationThreadComponent {
       Boolean(message.subject || message.origin || message.from_address)
     );
   }
+
+  protected readonly colombiaTime = formatColombiaDateTime;
 
   protected statusIcon(message: CrmMessage): string {
     return MESSAGE_STATUS_META[message.status]?.icon ?? 'clock';

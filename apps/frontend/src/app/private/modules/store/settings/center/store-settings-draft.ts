@@ -36,6 +36,7 @@ const DEFAULTS: { readonly [S in DraftSection]: Partial<NonNullable<StoreSetting
     qr_auto_fire: false,
     kitchen_mode: 'virtual',
     hybrid_printing: { print_trigger: 'manual', screen_only_kds_ids: [] },
+    kitchen_auto_fire: { enabled: false },
     kds_delivery_mode: 'off',
     kds_voice_enabled: false,
   },

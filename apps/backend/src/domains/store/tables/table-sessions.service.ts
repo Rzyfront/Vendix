@@ -67,6 +67,7 @@ import {
 } from '../payments/utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
+  assertNoTransferAwaited,
   formatTableMoney,
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
@@ -103,6 +104,7 @@ import {
   resolveFullTaxRowsByProductId,
 } from '../orders/utils/catalog-line-pricing.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
+import { isAwaitingBank } from '../payment-validation/awaited-transfer.util';
 import {
   LINE_FIRED_OR_DELIVERED_TEXT,
   tableLineRemoveBlock,
@@ -203,6 +205,11 @@ export interface TableSessionView {
    * shortfall while reserving the appended items. Never an empty array.
    */
   stock_warnings?: InsufficientStockItem[];
+  /**
+   * QUI-1484 — solo al agregar desde el panel: si la tienda envía a cocina lo
+   * agregado. Lo dice el servidor porque la copia de ajustes del equipo puede ser vieja.
+   */
+  auto_fire_on_add?: boolean;
   order?: {
     id: number;
     state: string;
@@ -233,6 +240,8 @@ export interface TableSessionView {
     is_mixed_order: boolean;
     /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
     has_settled_payment: boolean;
+    /** QUI-1488 — la cuenta espera que Pagos verifique su transferencia (booleano, sin montos). */
+    awaiting_transfer: boolean;
     /** QUI-1440 — lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
     delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
@@ -1605,9 +1614,17 @@ export class TableSessionsService {
       `Items appended: session=${sessionId} order=${session.order_id} lines=${dto.items.length}`,
     );
     const view = await this.findOne(sessionId);
-    return stockWarnings.length > 0
-      ? { ...view, stock_warnings: stockWarnings }
-      : view;
+    const restaurant = (
+      storeSettings as { restaurant?: { tables_auto_fire_on_add?: unknown } } | null | undefined
+    )?.restaurant;
+    return {
+      ...view,
+      ...(stockWarnings.length > 0 && { stock_warnings: stockWarnings }),
+      ...(options.channel !== 'ecommerce' &&
+        storeSettings !== undefined && {
+          auto_fire_on_add: restaurant?.tables_auto_fire_on_add === true,
+        }),
+    };
   }
 
   /**
@@ -3158,7 +3175,8 @@ export class TableSessionsService {
    */
   async projectOrderPaymentToTableSession(
     orderId: number,
-    paymentId: number,
+    /** `null`: la saldó un abono de Cuentas por cobrar, que no está en `payments`. */
+    paymentId: number | null,
     tx?: Prisma.TransactionClient,
   ): Promise<{ sessionId: number; alreadyPaid: boolean; emitAfterCommit: () => void } | null> {
     const { storeId } = this.requireStoreContext();
@@ -3177,7 +3195,7 @@ export class TableSessionsService {
           // The table was already closed and THIS payment is the one that
           // settles the order: there is nothing left to mark paid, and
           // failing here would block the order promotion (B01).
-          if (await this.paymentSettlesOrder(client, orderId, paymentId)) {
+          if (paymentId == null || (await this.paymentSettlesOrder(client, orderId, paymentId))) {
             this.logger.warn(
               `[projectOrderPaymentToTableSession] order ${orderId} payment ${paymentId} settles the order but its table session is already closed; skipping projection`,
             );
@@ -3200,7 +3218,7 @@ export class TableSessionsService {
           // Con pagos anulados también se avisa: el celular del comensal los espera.
           if ((marked.newlyPaid || cancelledPending > 0) && !emitted) {
             emitted = true;
-            this.emitSessionPaid(storeId, openSession.id, orderId, paymentId);
+            this.emitSessionPaid(storeId, openSession.id, orderId, paymentId ?? undefined);
           }
         },
       };
@@ -3769,7 +3787,7 @@ export class TableSessionsService {
             payments: {
               select: {
                 id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
-                transaction_id: true,
+                transaction_id: true, receipt_uploaded_at: true,
               },
             },
             refunds: COMPLETED_REFUNDS_NET_SELECT,
@@ -4039,6 +4057,7 @@ export class TableSessionsService {
               order.order_items.some((it) => !it.is_takeaway),
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
+            awaiting_transfer: (order.payments ?? []).some(isAwaitingBank),
             ...(deliveredCancel ? { delivered_cancel: deliveredCancel } : {}),
             // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
             ...(!creditOrder
@@ -4710,15 +4729,19 @@ export class TableSessionsService {
       assertCreditSaleTakesPayments(payment.orders);
 
       // QUI-1343 — the check may have been charged after the diner asked to pay.
-      const settledPayments = await tx.payments.findMany({
+      const checkPayments = await tx.payments.findMany({
         where: {
           order_id: payment.orders.id,
-          state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
+          state: { in: ['pending', ...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
         },
         select: {
           id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+          receipt_uploaded_at: true,
         },
       });
+      const settledPayments = checkPayments.filter((row) => row.state !== 'pending');
+      // QUI-1488: la cuenta ya espera otra transferencia; con este pago se cobraría dos veces.
+      assertNoTransferAwaited(checkPayments.filter((row) => row.id !== payment.id));
       const balanceDue = tableOrderBalanceDue(
         await withCreditReceivable(tx, payment.orders),
         settledPayments,

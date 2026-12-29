@@ -15,8 +15,8 @@ import { PrintRoutesService } from './services/print-routes.service';
 import { VendixPrintController } from './vendix-print.controller';
 
 /**
- * Vendix Print: impresión directa por área y caja con la app de Windows
- * (`apps/print`). Sin equipos vinculados ni reglas no hace nada: todo se
+ * Vendix Print: qué imprime cada equipo de la tienda, con la app de Windows
+ * (`apps/print`) o con Vendix abierto en su navegador. Sin equipos vinculados ni reglas no hace nada: todo se
  * imprime como siempre. Contrato con la app: `apps/print/SERVIDOR.md`.
  */
 @Module({
@@ -34,6 +34,12 @@ import { VendixPrintController } from './vendix-print.controller';
     // Instancia propia: los fallos de la app no cuentan para las API keys.
     ApiKeyFailureLimiter,
   ],
-  exports: [PrintJobsService],
+  exports: [
+    PrintJobsService,
+    PrintDestinationsService,
+    PrintAgentHubService,
+    PrintAgentsService,
+    PrintRoutesService,
+  ],
 })
 export class VendixPrintModule {}

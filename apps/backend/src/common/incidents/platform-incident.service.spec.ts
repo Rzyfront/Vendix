@@ -193,6 +193,34 @@ describe('PlatformIncidentService', () => {
     expect(store.get('incidents:dedupe:bulk-upload-job:7')).toBe('no-ticket');
   });
 
+  it('an e-mail that failed is sent later, once, with the ticket already opened', async () => {
+    const owed = 'incidents:email-owed:bulk-upload-job:7';
+    sendEmail.mockResolvedValue({ success: false, error: 'down' });
+    const service = build();
+    const { ticketNumber } = await service.report(input());
+    expect(store.get(owed)).toBe(ticketNumber);
+
+    await service.resendOwedEmail(input()); // Still down: it stays owed.
+    expect(store.get(owed)).toBe(ticketNumber);
+
+    sendEmail.mockReset().mockResolvedValue({ success: true });
+    await service.resendOwedEmail(input());
+    await service.resendOwedEmail(input());
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail.mock.calls[0][3]).toContain(`Ticket: ${ticketNumber}`);
+    expect(tickets).toHaveLength(1);
+  });
+
+  it('with the AI provider down, an AI process opens no other ticket (QUI-1478)', async () => {
+    store.set('ai:provider-health:outage', 'ai_provider|openrouter.ai|rejected');
+    const result = await build().report({ ...input(), source: 'ai_job', tags: ['ai'] });
+    expect(result).toEqual({ ticketNumber: null, created: false, emailed: 0 });
+    expect(tickets).toHaveLength(0);
+    // Un proceso trabado sí: no es culpa del proveedor.
+    await build().report({ ...input(), source: 'ai_job', tags: ['ai', 'stalled'] });
+    expect(tickets).toHaveLength(1);
+  });
+
   it('never throws even when Redis is down', async () => {
     redis.set.mockRejectedValue(new Error('redis down'));
     await expect(build().report(input())).resolves.toEqual({

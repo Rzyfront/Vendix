@@ -73,7 +73,7 @@ const TEMPLATES: Record<string, FindingTemplate> = {
     field: 'items',
     line_field: 'unit_price',
     target: 'form',
-    fix: 'Ajusta el precio o el descuento de la línea para que base más impuestos igualen el total cobrado.',
+    fix: 'Revisa la tarifa de cada impuesto de la línea y vuelve a guardar; no hace falta cambiar el precio.',
   },
   INVOICING_CALC_006: {
     field: 'items',

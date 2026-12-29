@@ -1,3 +1,4 @@
+import { freezeDate } from '../../../../../testing/freeze-date';
 import { MessagingPricesService } from '../../../../../messaging/pricing/messaging-prices.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../../common/errors';
@@ -6,7 +7,12 @@ import type { SegmentRecipientRow } from '../segments/crm-segment-query.service'
 
 const STORE = 1;
 const USER = 9;
-const FUTURE = new Date(Date.now() + 86_400_000);
+// Tuesday and Wednesday, 10 a. m. in Colombia: inside the legal hours of advertising.
+const NOW = '2026-10-27T15:00:00Z';
+const FUTURE = new Date('2026-10-28T15:00:00Z');
+
+beforeEach(() => freezeDate(NOW));
+afterEach(() => jest.useRealTimers());
 
 const recipient = (id: number, overrides: Partial<SegmentRecipientRow> = {}): SegmentRecipientRow => ({
   id,
@@ -78,7 +84,8 @@ function setup(options: {
     crm_campaigns: {
       findFirst: jest.fn().mockResolvedValue(options.campaign === undefined ? draft() : options.campaign),
       findMany: jest.fn().mockResolvedValue([]),
-      count: jest.fn().mockResolvedValue(0),
+      // With `updated_at` it asks whether the prepared campaign is still the one read.
+      count: jest.fn(async (args?: { where?: { updated_at?: unknown; id?: number } }) => (args?.where?.id ? 1 : 0)),
       create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ ...draft(), ...data, segment: { id: 4, name: 'VIP' } })),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -117,8 +124,16 @@ function setup(options: {
           : options.smsChannel,
       ),
     },
-    withoutScope: () => ({ stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
+    audit_logs: { findMany: jest.fn().mockResolvedValue([]) },
+    $transaction: jest.fn(),
+    // Answers, opt-outs and recipients of a send: raw SQL, proven against Postgres.
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    withoutScope: () => ({
+      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) },
+      $queryRaw: prisma.$queryRaw,
+    }),
   };
+  prisma.$transaction.mockImplementation((work: (tx: unknown) => Promise<unknown>) => work(prisma));
   const segments = {
     resolve: jest.fn().mockResolvedValue({ store_id: STORE, filter: {}, from: {} }),
     resolveSaved: jest.fn().mockResolvedValue({ store_id: STORE, filter: {}, from: {} }),
@@ -153,6 +168,12 @@ function setup(options: {
       new Map(ids.map((id) => [id, { 'customer.document_number': `10${id}` }])),
     ),
   };
+  // Same answer as Redis `SET … NX`: only the first one takes the key.
+  const taken = new Set<string>();
+  const redis = {
+    set: jest.fn(async (key: string) => (taken.has(key) ? null : (taken.add(key), 'OK'))),
+    del: jest.fn(async (key: string) => (taken.delete(key) ? 1 : 0)),
+  };
   const service = new CrmCampaignsService(
     prisma as never,
     segments as never,
@@ -164,8 +185,9 @@ function setup(options: {
     prices,
     assignments as never,
     tokens as never,
+    redis as never,
   );
-  return { service, prisma, assignments, segments, audit, events, smsSpend, tokens };
+  return { service, redis, prisma, assignments, segments, audit, events, smsSpend, tokens };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -250,6 +272,7 @@ describe('CrmCampaignsService', () => {
       );
       expect(estimate).toMatchObject({
         recipients: 2,
+        recipients_unknown_consent: 1,
         excluded_no_consent: 1,
         excluded_opted_out: 1,
         excluded_unknown: 0,
@@ -710,7 +733,7 @@ describe('CrmCampaignsService', () => {
       const { service, prisma, events, audit } = setup();
       await asStore(() => service.send(30, 0.015));
       expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
-        where: { id: 30, status: 'draft' },
+        where: expect.objectContaining({ id: 30, status: 'draft' }),
         data: expect.objectContaining({ status: 'sending', estimated_cost: 0.015 }),
       });
       expect(audit.log).toHaveBeenCalledWith(
@@ -727,7 +750,7 @@ describe('CrmCampaignsService', () => {
       const { service, prisma, events } = setup({ campaign: draft({ scheduled_at: FUTURE }) });
       await asStore(() => service.send(30, 0.015));
       expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
-        where: { id: 30, status: 'draft' },
+        where: expect.objectContaining({ id: 30, status: 'draft' }),
         data: expect.objectContaining({ status: 'scheduled' }),
       });
       expect(events.emit).not.toHaveBeenCalled();
@@ -803,9 +826,53 @@ describe('CrmCampaignsService', () => {
     });
   });
 
-  it('reports the funnel with delivery, reads and opt-outs since the start', async () => {
-    const started = new Date('2026-10-30T10:00:00Z');
-    const { service, prisma } = setup({ campaign: draft({ status: 'sent', started_at: started }) });
+  it('cancelar un reintento conserva lo logrado: no queda «Cancelada»', async () => {
+    const { service, prisma } = setup({
+      campaign: draft({ status: 'sending', started_at: new Date(), finished_at: new Date() }),
+    });
+    prisma.crm_messages.count.mockResolvedValueOnce(0).mockResolvedValueOnce(480);
+    await asStore(() => service.cancel(30));
+    expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+      where: { campaign_id: 30, status: 'queued' },
+      data: expect.objectContaining({ status: 'failed', error_code: 'CAMPAIGN_CANCELLED' }),
+    });
+    expect(prisma.crm_campaigns.updateMany.mock.calls).toEqual([
+      [{ where: { id: 30, status: 'sending' }, data: { status: 'sent', finished_at: expect.any(Date) } }],
+    ]);
+  });
+
+  it('al cancelar un reintento con un mensaje saliendo, el envío se cierra cuando termine', async () => {
+    const { service, prisma } = setup({
+      campaign: draft({ status: 'sending', started_at: new Date(), finished_at: new Date() }),
+    });
+    prisma.crm_messages.count.mockResolvedValueOnce(1);
+    await asStore(() => service.cancel(30));
+    expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('un SMS sin confirmar y un rebote cuentan como cobro posible', async () => {
+    const { service, prisma } = setup();
+    prisma.crm_campaigns.findMany.mockResolvedValue([
+      draft({ id: 1, channel: 'sms', status: 'sent' }),
+      draft({ id: 2, channel: 'whatsapp', status: 'sent' }),
+      draft({ id: 3, channel: 'email', status: 'sent' }),
+    ]);
+    const failed = (campaign_id: number, error_code: string, error_message: string | null = null) => ({
+      campaign_id, status: 'failed', error_code, error_message, _count: { _all: 1 },
+    });
+    prisma.crm_messages.groupBy.mockResolvedValue([
+      failed(1, 'UNKNOWN'), failed(1, 'TIMEOUT'), failed(1, 'OPTED_OUT'),
+      // A worker that stopped leaves no code of Meta; with one, Meta did refuse it.
+      failed(2, 'UNKNOWN'), failed(2, 'TIMEOUT'), failed(2, 'UNKNOWN', '[131000] Something went wrong'),
+      failed(3, 'PROVIDER_ERROR', 'read ECONNRESET'), failed(3, 'PROVIDER_ERROR', 'Daily quota exceeded'),
+      { campaign_id: 2, status: 'bounced', error_code: null, _count: { _all: 1 } },
+    ]);
+    const { data } = await asStore(() => service.list({}));
+    expect(data.map((row) => row.recipients_maybe_charged)).toEqual([2, 3, 1]);
+  });
+
+  it('reports the funnel, and splits who got it into unread, read without answer and answered', async () => {
+    const { service, prisma } = setup({ campaign: draft({ status: 'sent', started_at: new Date() }) });
     prisma.crm_messages.groupBy
       .mockResolvedValueOnce([
         { status: 'sent', _count: { _all: 2 } },
@@ -813,13 +880,10 @@ describe('CrmCampaignsService', () => {
         { status: 'read', _count: { _all: 4 } },
         { status: 'failed', _count: { _all: 1 } },
       ])
-      .mockResolvedValueOnce([{ error_code: 'OPTED_OUT', _count: { _all: 1 } }]);
-    prisma.crm_messages.findMany.mockResolvedValue([
-      { conversation: { customer_id: 1 } },
-      { conversation: { customer_id: 2 } },
+      .mockResolvedValueOnce([{ status: 'failed', error_code: 'OPTED_OUT', _count: { _all: 1 } }]);
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { replied: 3, replied_read: 1, opted_out: 1, follow_unread: 3, follow_read_no_reply: 2, follow_no_reply: 5, follow_replied: 3 },
     ]);
-    prisma.store_users.count.mockResolvedValue(1);
-    prisma.crm_messages.count.mockResolvedValue(3);
 
     const result = await asStore(() => service.get(30));
 
@@ -828,18 +892,85 @@ describe('CrmCampaignsService', () => {
       sent: 9,
       delivered: 7,
       read: 4,
+      charged: null,
+      maybe_charged: 0,
       replied: 3,
+      unread: 3,
+      read_no_reply: 3,
+      follow_up: { unread: 3, read_no_reply: 2, no_reply: 5, replied: 3 },
       failed: 1,
       bounced: 0,
       opted_out: 1,
       failed_by_reason: { OPTED_OUT: 1 },
+      failures: [{ reason: expect.any(String), count: 1 }],
     });
-    expect(prisma.store_users.count).toHaveBeenCalledWith({
-      where: { user_id: { in: [1, 2] }, sms_consent: 'opted_out', consent_updated_at: { gte: started } },
+    const { unread, read_no_reply, replied, sent } = result.metrics;
+    expect(unread + read_no_reply + replied).toBe(sent);
+  });
+
+  describe('recipients of a send (QUI-1482)', () => {
+    const at = new Date('2026-12-20T15:00:00Z');
+    const message = (assigned_user_id: number | null) => ({
+      id: 7,
+      status: 'read',
+      template_variables: { variables: ['Ana', 5] },
+      conversation: {
+        id: 70,
+        contact_address: '+573001234501',
+        assigned_user_id,
+        customer: { id: 1, first_name: '', last_name: null, legal_name: 'Panadería Sol' },
+      },
     });
-    // QUI-1217 (9C): replied = messages with a recorded reply.
-    expect(prisma.crm_messages.count).toHaveBeenCalledWith({
-      where: { campaign_id: 30, replied_at: { not: null } },
+    const found = { id: 7, conversation_id: 70, customer_id: 1, reply_id: 71, replied_at: at, opted_out_at: null, total: 1 };
+    const read = (permissions: string[], assigned: number | null) => {
+      const t = setup({ campaign: draft({ status: 'sent' }) });
+      t.prisma.$queryRaw.mockResolvedValueOnce([found]);
+      t.prisma.crm_messages.findMany
+        .mockResolvedValueOnce([message(assigned)])
+        .mockResolvedValueOnce([{ id: 71, body: null, media: [{ type: 'audio' }] }]);
+      return RequestContextService.runIsolated(
+        { store_id: STORE, user_id: USER, is_super_admin: false, is_owner: false, permissions },
+        () => t.service.recipients(30, { result: 'replied' }),
+      );
+    };
+
+    it('shows the first answer and the chat to whoever may open it', async () => {
+      const page = await read(['store:crm_inbox:read'], USER);
+      expect(page).toMatchObject({ total: 1, page: 1 });
+      expect(page.data[0]).toMatchObject({
+        conversation_id: 70,
+        reply_text: 'Audio',
+        replied_at: at,
+        template_variables: ['Ana', '5'],
+        customer: { id: 1, first_name: 'Panadería Sol' },
+      });
+    });
+
+    it('un correo con plantilla ofrece el correo guardado solo a quien puede abrir el chat', async () => {
+      const open = async (permissions: string[]) => {
+        const t = setup({ campaign: draft({ channel: 'email', status: 'sent' }) });
+        t.prisma.$queryRaw.mockResolvedValueOnce([{ ...found, reply_id: null }]);
+        t.prisma.crm_messages.findMany.mockResolvedValueOnce([
+          { ...message(USER), template_key: 'Promo', storage_status: 'stored', html_s3_key: 'k', content_protected: false },
+        ]);
+        const { data } = await RequestContextService.runIsolated(
+          { store_id: STORE, user_id: USER, is_super_admin: false, is_owner: false, permissions },
+          () => t.service.recipients(30, {}),
+        );
+        return data[0];
+      };
+      const allowed = await open(['store:crm_inbox:read']);
+      expect(allowed).toMatchObject({ email_templated: true, email_preview: true });
+      expect(allowed).not.toHaveProperty('html_s3_key');
+      expect(await open([])).toMatchObject({ email_templated: true, email_preview: false });
+    });
+
+    it.each([
+      ['without permission to read chats', [], USER],
+      ['when the chat is of someone else', ['store:crm_inbox:read'], 88],
+    ])('%s it says there was an answer, but neither what it says nor the chat', async (_name, permissions, assigned) => {
+      const page = await read(permissions as string[], assigned as number);
+      expect(page.data[0]).toMatchObject({ conversation_id: null, reply_text: null, replied_at: at });
     });
   });
   it('QUI-1198 r5 H1 · bounced messages count as failed, show on their own and in the failure reasons', async () => {
@@ -851,8 +982,8 @@ describe('CrmCampaignsService', () => {
         { status: 'failed', _count: { _all: 1 } },
       ])
       .mockResolvedValueOnce([
-        { error_code: 'bounce_no_email', _count: { _all: 2 } },
-        { error_code: 'OPTED_OUT', _count: { _all: 1 } },
+        { status: 'bounced', error_code: 'bounce_no_email', _count: { _all: 2 } },
+        { status: 'failed', error_code: 'OPTED_OUT', _count: { _all: 1 } },
       ]);
 
     const result = await asStore(() => service.get(30));
@@ -861,7 +992,7 @@ describe('CrmCampaignsService', () => {
       expect.objectContaining({ sent: 5, delivered: 5, failed: 3, bounced: 2, failed_by_reason: { bounce_no_email: 2, OPTED_OUT: 1 } }),
     );
     expect(prisma.crm_messages.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ by: ['error_code'], where: { campaign_id: 30, status: { in: ['failed', 'bounced'] } } }),
+      expect.objectContaining({ by: ['status', 'error_code', 'error_message', 'status_reason_code'], where: { campaign_id: 30, status: { in: ['failed', 'bounced'] } } }),
     );
   });
 
@@ -954,8 +1085,21 @@ describe('CrmCampaignsService', () => {
       await expect(
         errorCode(asStore(() => service.createPrepared({ name: 'x', channel: 'sms', prepared: true }))),
       ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
+    it('QUI-1482 · a prepared campaign may keep its usual segments, still without a date or a cost', async () => {
+      const { service, prisma } = setup();
+      const created = await asStore(() =>
+        service.createPrepared({ name: 'x', channel: 'sms', body: 'x', prepared: true, segment_id: 4 }),
+      );
+      expect(prisma.crm_campaigns.create.mock.calls[0][0].data).toMatchObject({ is_prepared: true, segment_ids: [4] });
+      expect(created.estimate).toBeNull();
       await expect(
-        errorCode(asStore(() => service.createPrepared({ name: 'x', channel: 'sms', body: 'x', prepared: true, segment_id: 4 }))),
+        errorCode(
+          asStore(() =>
+            service.createPrepared({ name: 'x', channel: 'sms', body: 'x', prepared: true, scheduled_at: '2999-01-01T10:00:00Z' }),
+          ),
+        ),
       ).resolves.toBe('CRM_CAMPAIGN_004');
     });
 
@@ -997,7 +1141,7 @@ describe('CrmCampaignsService', () => {
         }),
       );
       expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
-        where: { id: 61, status: 'draft' },
+        where: expect.objectContaining({ id: 61, status: 'draft' }),
         data: expect.objectContaining({ status: 'sending' }),
       });
       expect(audit.log).toHaveBeenCalledWith(
@@ -1046,7 +1190,7 @@ describe('CrmCampaignsService', () => {
         expect.objectContaining({ data: expect.objectContaining({ scheduled_at: FUTURE }) }),
       );
       expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
-        where: { id: 62, status: 'draft' },
+        where: expect.objectContaining({ id: 62, status: 'draft' }),
         data: expect.objectContaining({ status: 'scheduled' }),
       });
       expect(events.emit).not.toHaveBeenCalled();
@@ -1142,6 +1286,351 @@ describe('CrmCampaignsService', () => {
       expect(prisma.crm_campaigns.count).toHaveBeenCalledWith({ where: { is_prepared: true } });
       await asStore(() => service.list({}));
       expect(prisma.crm_campaigns.count).toHaveBeenLastCalledWith({ where: {} });
+    });
+  });
+
+  describe('QUI-1482 · editar, programar y enviar prediseñadas', () => {
+    const UPDATED = new Date('2026-12-28T10:00:00.123Z');
+    const prepared = (overrides: Record<string, unknown> = {}) =>
+      draft({
+        id: 50,
+        is_prepared: true,
+        segment_id: 4,
+        segment_ids: [4],
+        updated_at: UPDATED,
+        ...overrides,
+      });
+    const scheduledRun = (overrides: Record<string, unknown> = {}) =>
+      draft({
+        id: 61,
+        status: 'scheduled',
+        scheduled_at: FUTURE,
+        launched_from_id: 50,
+        segment_ids: [5],
+        estimated_cost: 0.015,
+        updated_at: UPDATED,
+        ...overrides,
+      });
+    const EDIT = { name: 'Navidad 2', channel: 'sms' as const, body: 'Nuevo {first_name}', segment_ids: [4, 5] };
+
+    it('guarda los segmentos sugeridos y rechaza los que no son de la tienda', async () => {
+      const { service, prisma } = setup();
+      await asStore(() => service.createPrepared({ ...EDIT, prepared: true }));
+      expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ is_prepared: true, segment_ids: [4, 5] }) }),
+      );
+      prisma.crm_segments.findMany.mockResolvedValueOnce([{ id: 4 }] as never);
+      await expect(
+        errorCode(asStore(() => service.createPrepared({ ...EDIT, prepared: true }))),
+      ).resolves.toBe('CRM_SEGMENT_002');
+    });
+
+    it('editar la prediseñada no toca lo enviado ni lo programado si no se pide', async () => {
+      const { service, prisma } = setup({ campaign: prepared() });
+      await asStore(() => service.update(50, EDIT));
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          id: 50,
+          store_id: STORE,
+          status: 'draft',
+          updated_at: { gte: UPDATED, lt: new Date(UPDATED.getTime() + 1) },
+        }),
+        data: expect.objectContaining({ name: 'Navidad 2', body: 'Nuevo {first_name}', segment_ids: [4, 5], is_prepared: true }),
+      });
+    });
+
+    it('al cambiar de canal quita la plantilla que la campaña ya no usa', async () => {
+      const { service, assignments, prisma } = setup({ campaign: prepared({ channel: 'whatsapp' }) });
+      await asStore(() => service.update(50, EDIT));
+      for (const channel of ['whatsapp', 'email']) {
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ scope_ref: '50', channel, template_id: null }),
+          prisma,
+        );
+      }
+    });
+
+    it('actualiza los programados solo con su costo vigente confirmado', async () => {
+      const { service, prisma } = setup({ campaign: prepared() });
+      prisma.crm_campaigns.findMany.mockResolvedValue([scheduledRun()]);
+      const estimate = await asStore(() => service.estimateScheduled(50, EDIT));
+      expect(estimate).toMatchObject({ recipients: 2, estimated_cost: 0.015 });
+      expect(estimate.sends[0]).toMatchObject({ id: 61, segments: [{ id: 5, name: 'S5' }] });
+
+      await expect(
+        errorCode(asStore(() => service.update(50, { ...EDIT, update_scheduled: true }))),
+      ).resolves.toBe('CRM_CAMPAIGN_003');
+      expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+
+      await asStore(() =>
+        service.update(50, { ...EDIT, update_scheduled: true, confirm_scheduled_cost: 0.015 }),
+      );
+      const run = prisma.crm_campaigns.updateMany.mock.calls.find(([args]) => args.where.id === 61)![0];
+      expect(run.where).toMatchObject({ status: 'scheduled', store_id: STORE });
+      expect(run.data).toMatchObject({ body: 'Nuevo {first_name}', estimated_cost: 0.015 });
+      // Each send keeps its own segments.
+      expect(run.data).not.toHaveProperty('segment_ids');
+    });
+
+    it('si un programado empezó mientras se editaba, no guarda nada a medias', async () => {
+      const { service, prisma } = setup({ campaign: prepared() });
+      prisma.crm_campaigns.findMany.mockResolvedValue([scheduledRun()]);
+      prisma.crm_campaigns.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+      await expect(
+        errorCode(
+          asStore(() => service.update(50, { ...EDIT, update_scheduled: true, confirm_scheduled_cost: 0.015 })),
+        ),
+      ).resolves.toBe('CRM_CAMPAIGN_011');
+    });
+
+    it('un borrador se edita con sus segmentos y se convierte en prediseñada', async () => {
+      const { service, prisma } = setup({ campaign: draft({ scheduled_at: FUTURE }) });
+      const saved = await asStore(() => service.update(30, EDIT));
+      expect(saved.estimate).toMatchObject({ segment_ids: [4, 5], recipients: 2 });
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ is_prepared: false, estimated_cost: 0.015 }) }),
+      );
+      await asStore(() => service.update(30, { ...EDIT, prepared: true }));
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ is_prepared: true, scheduled_at: null, estimated_cost: null }),
+        }),
+      );
+    });
+
+    it('no edita lo que ya salió, está programado o se archivó', async () => {
+      for (const status of ['scheduled', 'sending', 'sent', 'cancelled', 'failed']) {
+        const { service, prisma } = setup({ campaign: draft({ status }) });
+        await expect(errorCode(asStore(() => service.update(30, EDIT)))).resolves.toBe('CRM_CAMPAIGN_002');
+        expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+      }
+    });
+
+    it('un doble toque lanza una sola vez; con otros segmentos es otro envío', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_campaigns.create.mockResolvedValue({ id: 61 });
+      prisma.crm_campaigns.findFirst.mockImplementation(({ where }: { where: { id: number } }) =>
+        Promise.resolve(where.id === 50 ? prepared() : draft({ id: 61, launched_from_id: 50 })),
+      );
+      const launch = (segment_ids: number[]) =>
+        asStore(() => service.launch(50, { segment_ids, confirm_estimated_cost: 0.015 }));
+      const [first, second] = await Promise.allSettled([launch([4, 5]), launch([5, 4])]);
+      expect(first.status).toBe('fulfilled');
+      expect(second.status).toBe('rejected');
+      expect((second as PromiseRejectedResult).reason.errorCode).toBe('CRM_CAMPAIGN_010');
+      expect(prisma.crm_campaigns.create).toHaveBeenCalledTimes(1);
+      await launch([4]);
+      expect(prisma.crm_campaigns.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('un envío rechazado se puede volver a confirmar enseguida', async () => {
+      const { service, prisma, redis } = setup();
+      prisma.crm_campaigns.create.mockResolvedValue({ id: 61 });
+      prisma.crm_campaigns.findFirst.mockImplementation(({ where }: { where: { id: number } }) =>
+        Promise.resolve(where.id === 50 ? prepared() : draft({ id: 61 })),
+      );
+      await expect(
+        errorCode(asStore(() => service.launch(50, { segment_ids: [4], confirm_estimated_cost: 1 }))),
+      ).resolves.toBe('CRM_CAMPAIGN_003');
+      expect(redis.del).toHaveBeenCalledTimes(1);
+      await asStore(() => service.launch(50, { segment_ids: [4], confirm_estimated_cost: 0.015 }));
+    });
+
+    it('si falla después de empezar a salir, el envío queda y no se puede repetir', async () => {
+      const { service, prisma, redis, audit } = setup();
+      prisma.crm_campaigns.create.mockResolvedValue({ id: 61 });
+      prisma.crm_campaigns.findFirst.mockImplementation(({ where }: { where: { id: number } }) =>
+        Promise.resolve(where.id === 50 ? prepared() : draft({ id: 61 })),
+      );
+      prisma.crm_campaigns.deleteMany.mockResolvedValue({ count: 0 });
+      audit.log.mockRejectedValueOnce(new Error('db'));
+      const launch = () =>
+        asStore(() => service.launch(50, { segment_ids: [4], confirm_estimated_cost: 0.015 }));
+      await expect(launch()).rejects.toThrow('db');
+      expect(redis.del).not.toHaveBeenCalled();
+      expect(prisma.template_assignments.deleteMany).not.toHaveBeenCalled();
+      await expect(errorCode(launch())).resolves.toBe('CRM_CAMPAIGN_010');
+    });
+
+    it('reprograma lo que no ha empezado, con el costo vigente confirmado', async () => {
+      const { service, prisma } = setup({ campaign: scheduledRun() });
+      const later = new Date(Date.now() + 3 * 86_400_000);
+      await expect(
+        errorCode(
+          asStore(() => service.reschedule(61, { scheduled_at: later.toISOString(), confirm_estimated_cost: 9 })),
+        ),
+      ).resolves.toBe('CRM_CAMPAIGN_003');
+      await asStore(() =>
+        service.reschedule(61, { scheduled_at: later.toISOString(), confirm_estimated_cost: 0.015 }),
+      );
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 61, status: 'scheduled' }),
+        data: { scheduled_at: later, estimated_cost: 0.015 },
+      });
+      const started = setup({ campaign: scheduledRun({ status: 'sending' }) });
+      await expect(
+        errorCode(
+          asStore(() =>
+            started.service.reschedule(61, { scheduled_at: later.toISOString(), confirm_estimated_cost: 0.015 }),
+          ),
+        ),
+      ).resolves.toBe('CRM_CAMPAIGN_002');
+    });
+
+    it('duplica como prediseñada, con sus segmentos y su plantilla', async () => {
+      const { service, prisma, assignments } = setup({
+        campaign: prepared({ channel: 'whatsapp', name: 'N'.repeat(120) }),
+        assignment: { template_id: 31, enabled: true },
+      });
+      prisma.crm_campaigns.create.mockResolvedValueOnce({ id: 70 });
+      await asStore(() => service.duplicate(50));
+      const { data } = prisma.crm_campaigns.create.mock.calls[0][0];
+      expect(data).toMatchObject({ is_prepared: true, status: 'draft', segment_ids: [4] });
+      expect(data.name).toHaveLength(120);
+      expect(data.name.endsWith(' (copia)')).toBe(true);
+      expect(assignments.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ scope_ref: '70', channel: 'whatsapp', template_id: 31, enabled: true }),
+      );
+    });
+
+    it('dice por qué una plantilla ya no se puede enviar, antes de confirmar', async () => {
+      const content = { channel: 'whatsapp', template_name: 'promo', template_language: 'es', template_variables: [] };
+      const { service } = setup({
+        campaign: prepared(content),
+        templates: [{ id: 31, status: 'PAUSED', category: 'MARKETING', components: [] }],
+      });
+      await expect(asStore(() => service.estimateLaunch(50, { segment_ids: [4] }))).rejects.toThrow(/pausó/);
+
+      const email = setup({
+        campaign: prepared({ channel: 'email', subject: 'Hola', body: 'x' }),
+        assignment: { template_id: 8, enabled: true },
+      });
+      email.assignments.resolve.mockResolvedValue(null);
+      await expect(
+        asStore(() => email.service.estimateLaunch(50, { segment_ids: [4] })),
+      ).rejects.toThrow(/plantilla de correo/);
+    });
+
+    it('los totales salen de los mensajes: siempre cuadran, también los cerrados en 0 y 0', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_campaigns.findMany.mockResolvedValue([
+        draft({ id: 1, status: 'sent', recipients_total: 1 }),
+        draft({ id: 2, status: 'sent', recipients_total: 3, recipients_sent: 3 }),
+      ]);
+      prisma.crm_messages.groupBy.mockResolvedValue([
+        { campaign_id: 1, status: 'failed', _count: { _all: 1 } },
+        { campaign_id: 2, status: 'read', _count: { _all: 1 } },
+        { campaign_id: 2, status: 'sending', _count: { _all: 1 } },
+        { campaign_id: 2, status: 'bounced', _count: { _all: 1 } },
+      ]);
+      const { data } = await asStore(() => service.list({}));
+      expect(data[0]).toMatchObject({ status: 'failed', recipients_total: 1, recipients_sent: 0, recipients_failed: 1 });
+      expect(data[1]).toMatchObject({ status: 'sent', recipients_sent: 1, recipients_failed: 1, recipients_pending: 1 });
+      for (const row of data) {
+        expect(row.recipients_sent + row.recipients_failed + row.recipients_pending).toBe(row.recipients_total);
+      }
+    });
+
+    it('un envío viejo cerrado sin nadie a quien enviarle se lee «Fallida», con su motivo', async () => {
+      const old = { status: 'sent', recipients_total: 0, estimated_cost: 5 };
+      const { service, prisma } = setup({ campaign: draft(old) });
+      prisma.crm_campaigns.findMany.mockResolvedValue([
+        draft({ ...old, id: 1 }),
+        // Its messages are gone, but it did go out.
+        draft({ id: 2, status: 'sent', recipients_total: 3, recipients_sent: 3 }),
+      ]);
+      const { data } = await asStore(() => service.list({}));
+      expect(data[0]).toMatchObject({ status: 'failed', failure_reason: expect.stringContaining('ya no quedaba nadie') });
+      expect(data[1]).toMatchObject({ status: 'sent', failure_reason: null });
+      const detail = await asStore(() => service.get(30));
+      expect(detail).toMatchObject({ status: 'failed', failure_reason: expect.stringContaining('ya no quedaba nadie') });
+    });
+
+    it('un envío que no llegó a salir dice su motivo', async () => {
+      const { service, prisma } = setup({ campaign: draft({ status: 'failed' }) });
+      prisma.audit_logs.findMany.mockResolvedValue([
+        { resource_id: 30, metadata: { reason: 'crm_campaign_template_unavailable' } },
+        { resource_id: 30, metadata: { reason: 'crm_campaign_scheduled' } },
+      ]);
+      const detail = await asStore(() => service.get(30));
+      expect(detail.failure_reason).toContain('dejó de estar aprobada');
+      expect(prisma.audit_logs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ store_id: STORE }) }),
+      );
+    });
+
+    it('cada destinatario fallido lleva su motivo en palabras', async () => {
+      const { service, prisma } = setup();
+      const conversation = { id: 7, contact_address: '+573001234501', customer: null };
+      prisma.crm_messages.findMany.mockResolvedValue([
+        { id: 1, status: 'failed', error_code: 'SPEND_LIMIT', error_message: 'cap', status_reason_code: null, conversation },
+        { id: 2, status: 'sent', error_code: null, error_message: null, status_reason_code: null, conversation },
+      ]);
+      const found = { replied_at: null, reply_id: null, opted_out_at: null, total: 2 };
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: 1, ...found }, { id: 2, ...found }]);
+      const { data, total } = await asStore(() => service.recipients(30, { status: 'queued' }));
+      expect(total).toBe(2);
+      expect(data.map((row) => row.failure_reason)).toEqual(['Se llegó al tope mensual de SMS de la tienda.', null]);
+      // The query itself runs against Postgres in `campaign-recipients.postgres.integration.spec`.
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('QUI-1495 · horario legal de la publicidad', () => {
+    const SUNDAY = '2026-10-25T15:00:00Z';
+    const MONDAY_OPENING = new Date('2026-10-26T12:00:00Z');
+
+    it('enviar un domingo la deja programada para el lunes a las 7, sin empezar', async () => {
+      freezeDate(SUNDAY);
+      const { service, prisma, events } = setup();
+      await asStore(() => service.send(30, 0.015));
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 30, status: 'draft' }),
+        data: { status: 'scheduled', scheduled_at: MONDAY_OPENING, estimated_cost: 0.015 },
+      });
+      expect(events.emit).not.toHaveBeenCalledWith(CRM_CAMPAIGN_DISPATCH_EVENT, expect.anything());
+    });
+
+    it('una fecha elegida fuera del horario se guarda en la siguiente hora permitida', async () => {
+      const { service, prisma } = setup();
+      await asStore(() =>
+        service.create({
+          name: 'Festivo',
+          channel: 'sms',
+          segment_id: 4,
+          body: 'Hola {first_name}',
+          // Monday 2 November, a holiday.
+          scheduled_at: '2026-11-02T15:00:00Z',
+        } as never),
+      );
+      expect(prisma.crm_campaigns.create.mock.calls[0][0].data.scheduled_at).toEqual(
+        new Date('2026-11-03T12:00:00Z'),
+      );
+    });
+
+    it('dice cuándo saldrá antes de confirmar', () => {
+      const { service } = setup();
+      expect(service.sendWindow()).toMatchObject({ allowed: true, send_at: new Date(NOW) });
+      expect(service.sendWindow('2026-11-01T15:00:00Z')).toEqual({
+        allowed: false,
+        reason: 'sunday',
+        send_at: new Date('2026-11-03T12:00:00Z'),
+      });
+    });
+
+    it('una campaña a medias dice hasta cuándo espera lo que falta', async () => {
+      freezeDate(SUNDAY);
+      const { service, prisma } = setup({
+        campaign: draft({ status: 'sending', started_at: new Date(), recipients_total: 3 }),
+      });
+      prisma.crm_messages.groupBy.mockResolvedValue([
+        { campaign_id: 30, status: 'sent', _count: { _all: 1 } },
+        { campaign_id: 30, status: 'queued', _count: { _all: 2 } },
+      ]);
+      expect(await asStore(() => service.get(30))).toMatchObject({ waiting_until: MONDAY_OPENING });
     });
   });
 });

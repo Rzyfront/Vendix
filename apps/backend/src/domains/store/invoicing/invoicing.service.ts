@@ -1,3 +1,4 @@
+import { describeInvalidLineInput } from './utils/dian-money.util';
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
 import {
   VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
@@ -83,6 +84,7 @@ import {
   InvoiceCalculatorResult,
   InvoiceCalculatorService,
   InvoiceCalculatorTaxInput,
+  RETENTION_TAX_TYPES,
 } from './services/invoice-calculator.service';
 import { TrmService } from './services/trm.service';
 import {
@@ -7188,6 +7190,31 @@ export class InvoicingService {
   }
 
   /**
+   * QUI-1490 — con impuesto incluido, la base sale del precio y la calcula el
+   * servidor. La pantalla manda la suya en `taxable_amount`; leída como base
+   * fija, la línea se salta el núcleo y se guarda con un centavo distinto del
+   * que la persona vio. Se conservan la base de una retención (su base es
+   * propia) y la línea AIU `'contrato'`, que grava una parte de su valor.
+   */
+  private dropClientInclusiveBase(
+    item: CreateInvoiceItemDto,
+    taxes: InvoiceCalculatorTaxInput[] | undefined,
+  ): InvoiceCalculatorTaxInput[] | undefined {
+    if (!taxes || item.aiu_component === 'contrato') return taxes;
+    const is_retention = (tax: InvoiceCalculatorTaxInput) =>
+      RETENTION_TAX_TYPES.has((tax.tax_type ?? '').trim().toLowerCase());
+    const has_inclusive = taxes.some(
+      (tax) =>
+        !is_retention(tax) &&
+        (tax.is_inclusive ?? item.is_inclusive) === true,
+    );
+    if (!has_inclusive) return taxes;
+    return taxes.map((tax) =>
+      is_retention(tax) ? tax : { ...tax, taxable_amount: undefined },
+    );
+  }
+
+  /**
    * Legacy read-only endpoint. It returns explicit document defaults only;
    * it never reads `store_settings.invoicing.aiu`.
    */
@@ -8420,12 +8447,15 @@ export class InvoicingService {
         price_unit_quantity: snapshots[index]?.price_unit_quantity,
         is_inclusive: item.is_inclusive,
         tax_amount: item.tax_amount,
-        taxes: this.applyTaxCatalogToLine(
-          item.taxes,
-          tax_catalog,
-          label,
-          index,
-          item.product_id,
+        taxes: this.dropClientInclusiveBase(
+          item,
+          this.applyTaxCatalogToLine(
+            item.taxes,
+            tax_catalog,
+            label,
+            index,
+            item.product_id,
+          ),
         ),
       })),
     });
@@ -8482,9 +8512,8 @@ export class InvoicingService {
         ErrorCodes.INVOICING_CALC_005,
         `La línea ${unclosed.line_index + 1}${
           unclosed.line_description ? ` («${unclosed.line_description}»)` : ''
-        } con precio impuesto-incluido no puede cerrar al total cobrado de ${unclosed.expected}: ` +
-          `base más cuotas truncadas llega a ${unclosed.received} (residuo ${unclosed.difference}, ${unclosed.detail ?? 'sin traza'}). ` +
-          `Ajusta el precio o el descuento para que base más cuotas truncadas igualen el total — emitir el corto descuadra TOTAL, letras, XML y CUFE, y sobrecobrar no es una opción.`,
+        }: el valor de ${unclosed.expected} con impuesto incluido ` +
+          `no se puede repartir entre base e impuesto con las tarifas elegidas. Revisa la tarifa de cada impuesto de esa línea y vuelve a intentarlo; no se gastó numeración.`,
         {
           line_index: unclosed.line_index,
           expected: unclosed.expected,
@@ -8511,8 +8540,7 @@ export class InvoicingService {
         ErrorCodes.INVOICING_CALC_006,
         `La línea ${invalid.line_index + 1}${
           invalid.line_description ? ` («${invalid.line_description}»)` : ''
-        } trae una entrada inválida (${invalid.detail ?? 'ver detail'}): ` +
-          `corrige la línea en vez de facturar un cero silencioso.`,
+        }: ${describeInvalidLineInput(invalid.detail)}. No se gastó numeración.`,
         {
           line_index: invalid.line_index,
           expected: invalid.expected,

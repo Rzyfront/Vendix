@@ -12,6 +12,12 @@ import {
 import { CommonModule } from '@angular/common';
 import { IconComponent } from '../icon/icon.component';
 import { IconName } from '../icon/icons.registry';
+import {
+  OrderProgress,
+  OrderProgressStage,
+  orderProgressFromState,
+  orderStageRank,
+} from '../../utils/order-progress.util';
 
 type TrackingStepStatus = 'done' | 'current' | 'todo';
 
@@ -22,49 +28,59 @@ interface TrackingStep {
 }
 
 /**
- * Paso 10 (roku-shop-checkout-tarifa-detalle-orden) — barra híbrida de
- * seguimiento del pedido guest, estilo Rappi.
+ * Barra de seguimiento del pedido, estilo Rappi.
  *
- * Máquina híbrida: hitos reales (15/45/75/100% según `orderState`) más un
- * micro-avance simulado con topes (30/65/92%) que jamás cruza al hito
- * siguiente; el avance simulado se reabsorbe cuando llega señal real (el
- * offset se resetea al cambiar el estado). `baseMinutes` (el guest pasa
- * `prep_minutes_max`, sin inventar un default) fija el ritmo de esa deriva;
- * cuando la tienda no configuró ninguna fuente de ETA (`null`), la barra
- * NO simula avance — se congela en el % real del hito y solo se mueve
- * cuando llega una señal real de `orderState`.
+ * QUI-1486: el paso actual sale del avance que calcula el servidor
+ * (`progress`), y los pasos dependen de lo que se vendió: la cocina solo se
+ * nombra en un restaurante con algo que cocinar. Sin `progress` (respuesta
+ * antigua) se usa el estado de la orden.
+ *
+ * Entre un paso real y el siguiente hay un micro-avance simulado que jamás
+ * cruza al siguiente y se reabsorbe cuando llega una señal real.
+ * `baseMinutes` fija su ritmo; con `null` (tienda sin fuente de ETA) la barra
+ * NO simula avance.
  *
  * - `cancelled`/`refunded` congelan la barra en gris, sin deriva ni sheen.
  * - `animateFromZero` (`?success=true`) crece 0→% en ~1s vía transición CSS.
  * - `reducedMotion` salta al % real: sin entrada, sin sheen, sin intervalo.
  * - Todo el estado es signals; el intervalo se limpia en `DestroyRef`.
  */
-const REAL_PERCENT: Record<string, number> = {
-  draft: 15,
-  created: 15,
-  pending_payment: 15,
-  processing: 45,
-  shipped: 75,
-  pending_delivery: 75,
-  delivered: 100,
-  finished: 100,
-};
-
 const FROZEN_STATES: ReadonlySet<string> = new Set(['cancelled', 'refunded']);
 
-const MILESTONE_OF_STATE: Record<string, number> = {
-  draft: 0,
-  created: 0,
-  pending_payment: 0,
-  processing: 1,
-  shipped: 2,
-  pending_delivery: 2,
-  delivered: 3,
-  finished: 3,
-};
+/** % del primer paso; el último es 100 y los demás se reparten en medio. */
+const FIRST_PERCENT = 15;
+/** Parte del tramo hasta el siguiente paso que puede recorrer la simulación. */
+const DRIFT_RATIO = 0.6;
 
-/** Topes del micro-avance por hito: siempre por debajo del hito siguiente. */
-const MILESTONE_CAPS = [30, 65, 92];
+interface StepDef {
+  stage: OrderProgressStage;
+  label: string;
+  icon: IconName;
+}
+
+function stepsFor({ kitchen, fulfillment }: OrderProgress): StepDef[] {
+  const delivery = fulfillment === 'delivery';
+  const steps: StepDef[] = [
+    { stage: 'confirmed', label: 'Confirmado', icon: 'shopping-bag' },
+    kitchen
+      ? { stage: 'preparing', label: 'En preparación', icon: 'flame' }
+      : { stage: 'preparing', label: 'Preparando tu pedido', icon: 'package' },
+  ];
+  if (!delivery) {
+    steps.push({ stage: 'ready', label: 'Listo para recoger', icon: 'store' });
+  } else {
+    if (kitchen) {
+      steps.push({ stage: 'ready', label: 'Listo', icon: 'concierge-bell' });
+    }
+    steps.push({ stage: 'on_the_way', label: 'En camino', icon: 'truck' });
+  }
+  steps.push({
+    stage: 'completed',
+    label: delivery ? 'Entregado' : 'Recogido',
+    icon: 'package-check',
+  });
+  return steps;
+}
 
 const TICK_MS = 10_000;
 const ENTER_DELAY_MS = 60;
@@ -77,9 +93,10 @@ const ENTER_DELAY_MS = 60;
   template: `
     <section
       class="tracking"
+      [class.has-five-steps]="steps().length > 4"
       [class.is-frozen]="isFrozen()"
       [class.is-reduced]="reducedMotion()"
-      [class.is-complete]="milestoneIndex() === 3 && !isFrozen()"
+      [class.is-complete]="isComplete()"
       aria-label="Seguimiento del pedido"
     >
       <p class="tracking-status">{{ statusText() }}</p>
@@ -315,14 +332,25 @@ const ENTER_DELAY_MS = 60;
         .tracking {
           padding: 0.85rem 0.9rem;
         }
+        .has-five-steps {
+          padding-inline: 0.4rem;
+        }
+        .has-five-steps .tracking-steps {
+          gap: 0.15rem;
+        }
+        .has-five-steps .tracking-label {
+          font-size: 0.65rem;
+        }
       }
     `,
   ],
 })
 export class OrderTrackingProgressComponent {
-  /** Estado de la orden (order_state_enum): gobierna hitos y %. */
+  /** Estado de la orden: solo decide cancelado/reembolsado y el respaldo. */
   readonly orderState = input.required<string>();
-  /** Domicilio vs recoger (el plan lo infiere por shipping_address). */
+  /** Avance calculado por el servidor (QUI-1486). */
+  readonly progress = input<OrderProgress | null>(null);
+  /** Domicilio vs recoger, solo cuando no llega `progress`. */
   readonly hasShippingAddress = input(false);
   /** `?success=true`: la barra crece 0→% en ~1s al montar. */
   readonly animateFromZero = input(false);
@@ -340,14 +368,40 @@ export class OrderTrackingProgressComponent {
 
   readonly isFrozen = computed(() => FROZEN_STATES.has(this.orderState()));
 
+  private readonly current = computed(
+    () =>
+      this.progress() ??
+      orderProgressFromState(this.orderState(), this.hasShippingAddress()),
+  );
+  private readonly stepDefs = computed(() => stepsFor(this.current()));
+
+  /** Último paso de este tipo de pedido que el avance ya alcanzó. */
   readonly milestoneIndex = computed(() => {
     if (this.isFrozen()) return 0;
-    return MILESTONE_OF_STATE[this.orderState()] ?? 0;
+    const { stage } = this.current();
+    if (stage === 'cancelled') return 0;
+    const rank = orderStageRank(stage);
+    const reached = this.stepDefs().filter(
+      (step) => orderStageRank(step.stage) <= rank,
+    );
+    return Math.max(reached.length - 1, 0);
   });
 
-  readonly realPercent = computed(() => {
-    if (this.isFrozen()) return 15;
-    return REAL_PERCENT[this.orderState()] ?? 15;
+  readonly isComplete = computed(
+    () => !this.isFrozen() && this.milestoneIndex() === this.stepDefs().length - 1,
+  );
+
+  private percentAt(index: number): number {
+    const last = this.stepDefs().length - 1;
+    return FIRST_PERCENT + ((100 - FIRST_PERCENT) * Math.min(index, last)) / last;
+  }
+
+  readonly realPercent = computed(() => this.percentAt(this.milestoneIndex()));
+
+  /** Tope de la simulación: siempre por debajo del paso siguiente. */
+  private readonly driftCap = computed(() => {
+    const real = this.realPercent();
+    return real + (this.percentAt(this.milestoneIndex() + 1) - real) * DRIFT_RATIO;
   });
 
   /** Offset simulado sobre el % real; se resetea con cada señal real. */
@@ -358,10 +412,8 @@ export class OrderTrackingProgressComponent {
   private readonly liveTarget = computed(() => {
     const real = this.realPercent();
     if (this.isFrozen() || this.reducedMotion()) return real;
-    const milestone = this.milestoneIndex();
-    if (milestone >= 3) return real;
-    const cap = MILESTONE_CAPS[milestone] ?? 100;
-    return Math.min(real + this.simOffset(), cap);
+    if (this.isComplete()) return real;
+    return Math.min(real + this.simOffset(), this.driftCap());
   });
 
   readonly displayed = computed(() => {
@@ -380,15 +432,18 @@ export class OrderTrackingProgressComponent {
     const state = this.orderState();
     if (state === 'cancelled') return 'Pedido cancelado';
     if (state === 'refunded') return 'Pedido reembolsado';
-    const delivery = this.hasShippingAddress();
-    switch (this.milestoneIndex()) {
-      case 1:
+    const { fulfillment } = this.current();
+    const delivery = fulfillment === 'delivery';
+    switch (this.stepDefs()[this.milestoneIndex()].stage) {
+      case 'preparing':
         return 'Tu pedido se está preparando';
-      case 2:
+      case 'ready':
         return delivery
-          ? 'Tu pedido va en camino'
+          ? 'Tu pedido está listo'
           : 'Tu pedido está listo para recoger';
-      case 3:
+      case 'on_the_way':
+        return 'Tu pedido va en camino';
+      case 'completed':
         return delivery ? '¡Pedido entregado!' : '¡Pedido recogido!';
       default:
         return 'Estamos siguiendo tu pedido';
@@ -396,21 +451,8 @@ export class OrderTrackingProgressComponent {
   });
 
   readonly steps = computed<TrackingStep[]>(() => {
-    const delivery = this.hasShippingAddress();
     const current = this.milestoneIndex();
-    const defs: Array<{ label: string; icon: IconName }> = [
-      { label: 'Confirmado', icon: 'shopping-bag' },
-      { label: 'En preparación', icon: 'flame' },
-      {
-        label: delivery ? 'En camino' : 'Listo para recoger',
-        icon: delivery ? 'truck' : 'store',
-      },
-      {
-        label: delivery ? 'Entregado' : 'Recogido',
-        icon: 'package-check',
-      },
-    ];
-    return defs.map((d, i) => ({
+    return this.stepDefs().map((d, i) => ({
       label: d.label,
       icon: i < current ? 'check' : d.icon,
       status: i < current ? 'done' : i === current ? 'current' : 'todo',
@@ -421,7 +463,7 @@ export class OrderTrackingProgressComponent {
     () =>
       !this.reducedMotion() &&
       !this.isFrozen() &&
-      this.milestoneIndex() < 3,
+      !this.isComplete(),
   );
 
   private activeIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -438,13 +480,13 @@ export class OrderTrackingProgressComponent {
     effect((onCleanup) => {
       const frozen = this.isFrozen();
       const reduced = this.reducedMotion();
-      const milestone = this.milestoneIndex();
+      const complete = this.isComplete();
       const real = this.realPercent();
+      const cap = this.driftCap();
       const base = this.baseMinutes();
       untracked(() => this.simOffset.set(0));
-      if (frozen || reduced || milestone >= 3) return;
+      if (frozen || reduced || complete) return;
       if (base === null || !Number.isFinite(base) || base <= 0) return;
-      const cap = MILESTONE_CAPS[milestone] ?? 100;
       const span = Math.max(cap - real, 0);
       if (span <= 0) return;
       const totalTicks = Math.max(

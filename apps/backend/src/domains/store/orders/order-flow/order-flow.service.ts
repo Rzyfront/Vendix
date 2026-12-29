@@ -221,6 +221,14 @@ import { requestAutoDelivery, type AutoDeliveryTrigger } from '../../kitchen-fir
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import {
+  autoFireSourceOf,
+  autoFiresSource,
+  queueCorrectionInTx,
+  requestKitchenAutoFire,
+  requestKitchenPrint,
+  unsentDishesWhere,
+} from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
@@ -371,6 +379,13 @@ import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outb
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
 import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '../../coupons/coupon-usage.util';
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
+import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
+import {
+  cancelRejectedAwaitedTransfers,
+  isAwaitingBank,
+  isRejectedAwaitedTransfer,
+  withBankRejection,
+} from '../../payment-validation/awaited-transfer.util';
 
 type OrderState = order_state_enum;
 
@@ -618,6 +633,8 @@ export interface OrderItemCancelEffects {
    * con el ítem afectado y las unidades canceladas ESTA vez.
    */
   correctionDocumentIds?: string[];
+  /** QUI-1484 — la corrección quedó en la cola de comandas del servidor. */
+  printsCentrally?: boolean;
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
   /**
@@ -1408,8 +1425,11 @@ export class OrderFlowService {
    * QUI-1458 — la misma respuesta para quien solo tiene el número de la orden. A crédito,
    * también la saldan los abonos de Cuentas por cobrar (QUI-1360).
    */
-  async isOrderSettled(orderId: number): Promise<boolean> {
-    const order = await this.prisma.orders.findFirst({
+  async isOrderSettled(
+    orderId: number,
+    client: Prisma.TransactionClient | StorePrismaService = this.prisma,
+  ): Promise<boolean> {
+    const order = await client.orders.findFirst({
       where: { id: orderId },
       select: {
         state: true,
@@ -1993,6 +2013,8 @@ export class OrderFlowService {
       afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
       /** QUI-1458: «Entregas automáticas» movió la orden, y con qué aviso. */
       autoDelivery?: AutoDeliveryTrigger;
+      /** Lo que el historial dice de este cambio de estado (QUI-1489). */
+      historyPayload?: Prisma.InputJsonObject;
     },
   ) {
     if (opts?.inTx && (newState === 'finished' || newState === 'delivered')) {
@@ -2163,6 +2185,24 @@ export class OrderFlowService {
     // no double deduction. Side-effect events are emitted only AFTER the
     // transaction commits (never on rollback).
     if (newState === 'finished' || newState === 'delivered') {
+      // QUI-1489: dos cierres a la vez (a mano, solo, o la tarea de entregadas) son
+      // uno: el segundo no encuentra la fila y no repite historial ni avisos. El
+      // cobro no entra aquí, porque en esta misma escritura guarda su saldo.
+      const finishesOnce =
+        newState === 'finished' &&
+        previous_order != null &&
+        previous_order.state !== 'finished' &&
+        metadata.paid_at === undefined &&
+        metadata.total_paid === undefined &&
+        metadata.remaining_balance === undefined;
+      // QUI-1489: la entrega automática solo avanza una orden que sigue en `processing`;
+      // si la finalizaron mientras tanto, «Entregada» no la pisa.
+      const advancesFromProcessing = newState === 'delivered' && opts?.source === 'kitchen_bridge';
+      const closingInclude = {
+        stores: { select: { id: true, name: true, store_code: true, organization_id: true } },
+        order_items: { include: { products: true, product_variants: true } },
+        payments: true,
+      } satisfies Prisma.ordersInclude;
       const stockEvents: Array<() => void> = [];
       // docs/plans/no-overselling-stock-guard-plan.md step 9 — additive to
       // the response, only when the store's "Permitir sobreventa" switch
@@ -2196,22 +2236,13 @@ export class OrderFlowService {
             );
 
             const updated_order = await tx.orders.update({
-              where: { id: orderId },
-              data: schemaFields,
-              include: {
-                stores: {
-                  select: {
-                    id: true,
-                    name: true,
-                    store_code: true,
-                    organization_id: true,
-                  },
-                },
-                order_items: {
-                  include: { products: true, product_variants: true },
-                },
-                payments: true,
+              where: {
+                id: orderId,
+                ...(finishesOnce ? { state: { not: 'finished' as const } } : {}),
+                ...(advancesFromProcessing ? { state: 'processing' as const } : {}),
               },
+              data: schemaFields,
+              include: closingInclude,
             });
 
             const history = await this.orderHistoryService?.record(tx, {
@@ -2223,6 +2254,7 @@ export class OrderFlowService {
               fromState: opts?.historyFromState ?? previous_order?.state,
               toState: newState,
               source: historySource,
+              ...(opts?.historyPayload ? { payload: opts.historyPayload } : {}),
             });
 
             // Flujos P1.1: order.status_changed in the same transaction
@@ -2283,6 +2315,15 @@ export class OrderFlowService {
         // fails loudly instead of silently completing without deducting
         // stock/serials. Genuine infra errors also propagate (the order was
         // NOT finished, so reporting success would be a lie).
+        if (finishesOnce && (error as { code?: string })?.code === 'P2025') {
+          const current = await this.prisma.orders.findFirst({
+            where: { id: orderId, state: 'finished' },
+            include: closingInclude,
+          });
+          if (current) return current;
+        }
+        // No es un fallo: `syncOrderDeliveryFromItems` lo resuelve como «sin cambios».
+        if (advancesFromProcessing && (error as { code?: string })?.code === 'P2025') throw error;
         if (error instanceof VendixHttpException) {
           throw error;
         }
@@ -2947,6 +2988,56 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1484 — con «Enviar a cocina al pedir», lo que se cobra o queda contra
+   * entrega desde Órdenes va solo a cocina. Se pide aquí y no por
+   * `order.status_changed`: ese aviso sale con el estado del reclamo
+   * (`processing`), no con el de antes de cobrar. «Procesar orden completa»
+   * (`strictKitchenPending`) entrega todo enseguida y no lo pide.
+   */
+  private requestKitchenAfterCharge(
+    order: { id: number; store_id: number; channel: string; service_session_id?: number | null },
+    options: { strictKitchenPending?: boolean } | undefined,
+  ): void {
+    const source = autoFireSourceOf(order.channel);
+    if (!source || options?.strictKitchenPending || order.service_session_id != null) return;
+    requestKitchenAutoFire(this.eventEmitter, {
+      store_id: order.store_id,
+      order_id: order.id,
+      source,
+    });
+  }
+
+  /**
+   * ¿Falta enviar platos que van a salir solos a cocina? Cobrada, la orden queda
+   * en `processing` hasta que la cocina los entregue, igual que con platos ya
+   * enviados: cerrada no se podrían enviar.
+   */
+  private async awaitsKitchenAutoFire(
+    order: {
+      id: number;
+      channel: string;
+      service_session_id?: number | null;
+      stores?: { industries?: unknown } | null;
+    },
+    options: { strictKitchenPending?: boolean } | undefined,
+    settings: unknown,
+  ): Promise<boolean> {
+    const source = autoFireSourceOf(order.channel);
+    if (!source || options?.strictKitchenPending || order.service_session_id != null) return false;
+    const restaurant = (settings as { restaurant?: unknown } | null | undefined)?.restaurant;
+    if (!autoFiresSource(restaurant, source)) return false;
+    if (!storeIsRestaurant((order as any).stores?.industries)) return false;
+    // Una mesa o un programado no salen por aquí: tienen su propio momento.
+    const unsent = await this.prisma.order_items.count({
+      where: {
+        ...unsentDishesWhere(order.id),
+        orders: { fulfillment_schedule: { is: null }, table_sessions: { none: {} } },
+      },
+    });
+    return unsent > 0;
+  }
+
+  /**
    * Pay an order from POS (created state)
    * - Direct payment: goes to finished
    * - Online payment: goes to pending_payment
@@ -3170,6 +3261,8 @@ export class OrderFlowService {
     let draftStoreId: number | null = null;
     let paymentPersisted = false;
     let paymentCompensated = false;
+    // QUI-1488 — total y propina de una orden que ya espera una transferencia.
+    let awaitedTotals: Prisma.ordersUncheckedUpdateManyInput | null = null;
     try {
     let order = await this.getOrder(orderId);
     draftStoreId = order.store_id;
@@ -3557,6 +3650,16 @@ export class OrderFlowService {
         incomingTip.amount !== previousTip ||
         newGrandTotal !== Number(order.grand_total || 0)
       ) {
+        // Si este cobro no entra, la transferencia en espera debe seguir cubriendo el total.
+        if ((order.payments ?? []).some(isAwaitingBank)) {
+          awaitedTotals = {
+            tip_amount: order.tip_amount,
+            tip_type: order.tip_type,
+            tip_value: order.tip_value,
+            tip_waiter_id: order.tip_waiter_id,
+            grand_total: order.grand_total,
+          };
+        }
         await this.prisma.orders.update({
           where: { id: orderId },
           data: {
@@ -3599,6 +3702,7 @@ export class OrderFlowService {
         fromState: preClaimState,
       });
       paymentPersisted = true;
+      this.requestKitchenAfterCharge(order, options);
       return promised;
     }
     const paidBalance = owedTotal.toNumber();
@@ -3905,6 +4009,90 @@ export class OrderFlowService {
         });
       }
       order = await this.getOrder(orderId);
+    }
+
+    // QUI-1488 — «Esperar la confirmación»: la transferencia queda pendiente, como un
+    // pago en línea, y la venta espera a que Pagos la verifique.
+    const awaitedLeg = this.transferToAwait({
+      dto, legs, legMethodTypes, order, preClaimState, manualPendingPayments,
+      settings: chargeSettings,
+      excluded: isPartialCharge || isCodSettlement || !!options?.strictKitchenPending || !!options?.deferFinish,
+    });
+    if (awaitedLeg) {
+      const paidLegs = legs.filter((leg) => leg !== awaitedLeg);
+      const accounts = await this.resolveLegBankAccounts([awaitedLeg], order.store_id);
+      const legPayments = paidLegs.length
+        ? await this.createLegPayments(orderId, order.currency, paidLegs, change, {
+            ...paymentHistoryCtx,
+            deferCashMovementUntilFinish: false,
+            deferCashSignalRequired: false,
+            deferredCashReadyState: null,
+          })
+        : [];
+      paymentPersisted = legPayments.length > 0;
+      const transactionId = await this.generateTransactionId();
+      const awaitedMetadata = {
+        total_paid: settledAmount
+          .plus(paidLegs.reduce((sum, leg) => sum + Number(leg.amount), 0))
+          .toNumber(),
+        remaining_balance: Number(awaitedLeg.amount),
+      };
+      let pendingPayment: { id: number };
+      try {
+        await cancelRejectedAwaitedTransfers(
+          this.prisma as unknown as Prisma.TransactionClient,
+          this.orderHistoryService,
+          { id: orderId, store_id: order.store_id, organization_id: order.stores?.organization_id },
+          manualPendingPayments,
+        );
+        pendingPayment = await this.prisma.payments.create({
+          data: {
+            order_id: orderId,
+            store_payment_method_id: awaitedLeg.store_payment_method_id,
+            bank_account_id: accounts.get(awaitedLeg) ?? null,
+            amount: awaitedLeg.amount,
+            currency: order.currency,
+            state: 'pending',
+            collected_by_user_id: currentCollectorUserId(),
+            transaction_id: transactionId,
+            gateway_reference: awaitedLeg.payment_reference ?? null,
+            gateway_response: { payment_type: 'direct', metadata: { awaiting_bank: true } },
+          },
+          select: { id: true },
+        });
+        if (preClaimState === 'pending_payment') {
+          await this.prisma.orders.update({
+            where: { id: orderId },
+            data: { ...awaitedMetadata, updated_at: new Date() },
+          });
+          await this.restorePreClaimState(orderId, preClaimState);
+        } else {
+          await this.updateOrderState(orderId, 'pending_payment', awaitedMetadata, {
+            historyFromState: preClaimState,
+          });
+        }
+      } catch (error) {
+        // Nada quedó esperando: se devuelve lo cobrado en los otros medios y se reabre la orden.
+        await this.prisma.payments.updateMany({
+          where: { order_id: orderId, transaction_id: transactionId, state: 'pending' },
+          data: { state: 'cancelled', updated_at: new Date() },
+        });
+        if (legPayments.length) {
+          await this.cancelLegPayments(legPayments, 'awaiting_transfer_blocked');
+          paymentCompensated = true;
+        }
+        throw error;
+      }
+      paymentPersisted = true;
+      paymentCompensated = false;
+      if (legPayments.length) await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
+      this.eventEmitter.emit('payment.awaiting_transfer', { store_id: order.store_id, payment_id: pendingPayment.id });
+      this.logger.log(`Order #${orderId} waits for the bank to confirm payment #${pendingPayment.id}`);
+      return {
+        order: await this.getOrder(orderId),
+        payment: { id: pendingPayment.id, transaction_id: transactionId, change },
+        awaiting_transfer: true,
+      };
     }
 
     if (isPartialCharge) {
@@ -4240,6 +4428,7 @@ export class OrderFlowService {
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
         this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
+        this.requestKitchenAfterCharge(order, options);
 
         return {
           order: updatedOrder,
@@ -4270,7 +4459,10 @@ export class OrderFlowService {
       // up). So `fastTrackOrder` opts into the OLD strict behavior via
       // `options.strictKitchenPending`, preserving its existing contract;
       // only the direct "pagar" call gets the new lenient one.
-      if (await this.hasPendingKitchenItems(orderId)) {
+      if (
+        (await this.hasPendingKitchenItems(orderId)) ||
+        (await this.awaitsKitchenAutoFire(order, options, chargeSettings))
+      ) {
         if (options?.strictKitchenPending) {
           // Los pagos `succeeded` ya están creados arriba. Los cancelamos TODOS
           // con el mismo motivo para mantener la regla "un payment por intento
@@ -4322,6 +4514,7 @@ export class OrderFlowService {
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
         this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
+        this.requestKitchenAfterCharge(order, options);
 
         return {
           order: updatedOrder,
@@ -4575,6 +4768,12 @@ export class OrderFlowService {
               draftReservations,
             );
           } else {
+            if (awaitedTotals) {
+              await this.prisma.orders.updateMany({
+                where: { id: orderId, state: 'processing' },
+                data: { ...awaitedTotals, updated_at: new Date() },
+              });
+            }
             await this.restorePreClaimState(orderId, preClaimState);
           }
         } catch (compensationError) {
@@ -4621,7 +4820,7 @@ export class OrderFlowService {
 
   /** A projection error is reported after the payment has committed; it must
    * never enter the charge/finish compensation path. */
-  private async projectPaidOrderToTable(orderId: number, paymentId: number): Promise<void> {
+  private async projectPaidOrderToTable(orderId: number, paymentId: number | null): Promise<void> {
     // Resolve lazily: TableSessionsService itself injects OrderFlowService, so
     // constructor injection here would create a provider (and CJS) cycle.
     // Legacy service-only specs construct this class without Nest's ModuleRef.
@@ -4633,7 +4832,7 @@ export class OrderFlowService {
       // set, so the projection stays silent, but the other devices must see it.
       const storeId = RequestContextService.getStoreId();
       if (projection?.alreadyPaid && storeId) {
-        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId);
+        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId ?? undefined);
       }
     } catch (error) {
       this.logger.error(
@@ -5255,6 +5454,9 @@ export class OrderFlowService {
     }
     // QUI-1458: después de descontar, para que la entrega encuentre la línea ya descontada.
     this.requestAutoDeliveryAfterCharge(order, undefined, undefined);
+    // QUI-1484: pagada por cuentas, igual que cobrada de una vez. Repetir la
+    // conciliación no duplica: solo se envía lo que falta.
+    this.requestKitchenAfterCharge(order, undefined);
   }
 
   /**
@@ -5279,6 +5481,8 @@ export class OrderFlowService {
       paymentId?: number;
       manualValidation?: boolean;
       automatic?: { guard: (tx: Prisma.TransactionClient) => Promise<void> };
+      /** QUI-1489 — lo que queda anotado en la misma transacción del cobro. No puede lanzar. */
+      onConfirmed?: (tx: Prisma.TransactionClient) => Promise<void>;
     },
   ) {
     const initial = await this.getOrder(orderId);
@@ -5430,6 +5634,7 @@ export class OrderFlowService {
           source: opts?.source,
         });
       }
+      if (pendingPayment) await opts?.onConfirmed?.(tx);
       await this.commitCouponUseForOrder(orderId, tx, afterCommit);
 
       // B8 (release-855): checkout now persists `remaining_balance =
@@ -5592,7 +5797,7 @@ export class OrderFlowService {
                 accounting_method,
               } as unknown as NormalizedLeg,
             },
-          ]);
+          ], opts?.manualValidation === true);
         }
       } catch (error) {
         // Mismo contrato que `emitLegPaymentReceivedEvents`: nunca convertir
@@ -5611,12 +5816,28 @@ export class OrderFlowService {
     if (result.applied) {
       await this.emitPosSaleCompletedIfFullyPaid(orderId, 'confirm_payment');
     }
+    // QUI-1488: la venta de la caja que esperaba al banco se entrega ahora, no al cobrarla.
+    if (
+      result.applied &&
+      result.order.payments.some(
+        (payment) =>
+          payment.id === result.confirmedPaymentId &&
+          (payment.gateway_response as { metadata?: { awaiting_bank?: boolean } } | null)?.metadata?.awaiting_bank === true,
+      )
+    ) {
+      this.requestAutoDeliveryAfterCharge(result.order, undefined, undefined);
+    }
     if (result.applied && result.previousState === 'pending_payment') {
       this.eventEmitter.emit('order.status_changed', {
         store_id: result.order.store_id, order_id: orderId,
         order_number: result.order.order_number,
         old_state: 'pending_payment', new_state: 'processing',
       });
+      // QUI-1484 — lo de caja se pide aquí: el oyente de ese aviso solo atiende
+      // la tienda en línea y el chat.
+      if (autoFireSourceOf(result.order.channel) === 'counter') {
+        this.requestKitchenAfterCharge(result.order, undefined);
+      }
     }
     // Pago en vivo guest (`/pedido/:token`): tras el commit, y sólo si se
     // aplicó — un no-op no cambió ningún pago y sería ruido. Va antes del
@@ -5764,6 +5985,13 @@ export class OrderFlowService {
         payload: { reason },
         source: 'http',
       });
+      // QUI-1488: la venta deja de esperar al banco y se puede volver a cobrar.
+      if (isAwaitingBank(payment)) {
+        await tx.payments.update({
+          where: { id: payment.id },
+          data: { gateway_response: withBankRejection(payment.gateway_response, new Date()) },
+        });
+      }
       afterCommit.push(() =>
         this.eventEmitter.emit('payment.rejected', {
           store_id: order.store_id,
@@ -7315,12 +7543,26 @@ export class OrderFlowService {
 
     if (target === 'delivered') {
       this.validateTransition(previousState as OrderState, 'delivered');
-      const updatedOrder = await this.updateOrderState(
-        orderId,
-        'delivered',
-        { delivered_at: new Date(), all_items_delivered: true, ...meta },
-        { source: 'kitchen_bridge', ...(autoDelivery ? { autoDelivery } : {}) },
-      );
+      let updatedOrder: Awaited<ReturnType<OrderFlowService['updateOrderState']>>;
+      try {
+        updatedOrder = await this.updateOrderState(
+          orderId,
+          'delivered',
+          { delivered_at: new Date(), all_items_delivered: true, ...meta },
+          { source: 'kitchen_bridge', ...(autoDelivery ? { autoDelivery } : {}) },
+        );
+      } catch (error) {
+        if ((error as { code?: string })?.code !== 'P2025') throw error;
+        // QUI-1489: la orden dejó de estar en `processing` (p. ej. se finalizó al
+        // validar su pago) entre la lectura de arriba y la escritura.
+        const current = await this.prisma.orders.findFirst({
+          where: { id: orderId },
+          select: { id: true, state: true, delivery_type: true, order_number: true },
+        });
+        if (!current || current.state === previousState) throw error;
+        this.logger.debug(`Order #${orderId} ya está en '${current.state}' — entrega sin cambios`);
+        return { order: current, transitioned: false, previousState: current.state as order_state_enum };
+      }
       this.logger.log(
         `Order #${orderId} moved to 'delivered' (all items delivered)`,
       );
@@ -9240,14 +9482,23 @@ export class OrderFlowService {
       // fijados al cancelar (no al imprimir): la hoja no se corre si entra
       // otra cancelación antes de imprimir.
       if (printed && kti && ticketUnitsCancelled > 0) {
-        effects.correctionDocumentIds = [
-          kitchenCorrectionDocumentId(
-            effects.updatedTicketId,
-            kti.id,
-            ticketUnitsCancelled,
-            ticketUnitsBefore,
-          ),
-        ];
+        const documentId = kitchenCorrectionDocumentId(
+          effects.updatedTicketId,
+          kti.id,
+          ticketUnitsCancelled,
+          ticketUnitsBefore,
+        );
+        // QUI-1484 — si la comanda la sacó el servidor, la corrección sale por
+        // la misma impresora; si no, la imprime el equipo que canceló.
+        const central = await queueCorrectionInTx(tx, {
+          store_id: order.store_id,
+          order_id: orderId,
+          ticket_id: effects.updatedTicketId,
+          document_id: documentId,
+          requested_by: RequestContextService.getUserId(),
+        });
+        if (central) effects.printsCentrally = true;
+        else effects.correctionDocumentIds = [documentId];
       }
     }
     return effects;
@@ -9598,6 +9849,9 @@ export class OrderFlowService {
     }
     if (effects.updatedTicketId != null) {
       await kds?.emitTicketUpdatedEvent(effects.updatedTicketId);
+    }
+    if (effects.printsCentrally) {
+      requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
     for (const ticketId of effects.supersededUpdatedTicketIds ?? []) {
       if (ticketId !== effects.updatedTicketId) await kds?.emitTicketUpdatedEvent(ticketId);
@@ -11248,7 +11502,15 @@ export class OrderFlowService {
    * `delivered` and `processing` are therefore accepted here; the underlying
    * `processing -> finished` transition is enabled in VALID_TRANSITIONS.
    */
-  async confirmDelivery(orderId: number) {
+  async confirmDelivery(
+    orderId: number,
+    /** QUI-1489 — la finaliza sola la validación de su pago: qué dice el historial y
+     * qué se comprueba y anota en la misma transacción (si lanza, nada cambia). */
+    automatic?: {
+      historyPayload: Prisma.InputJsonObject;
+      afterStateWrite: (tx: Prisma.TransactionClient) => Promise<void>;
+    },
+  ) {
     let order = await this.getOrder(orderId);
     // QUI-1311 — se rechaza antes de mover la orden.
     if (isEmptiedOnlyCancelable(order)) {
@@ -11261,9 +11523,15 @@ export class OrderFlowService {
     // pago y se finaliza con la transición de siempre (stock idempotente,
     // guarda de saldo). Una orden con saldo no entra aquí y conserva el 400.
     const zeroTotalFinish = isZeroTotalFinishCandidate(order);
+    // QUI-1489 — un crédito saldado desde Cuentas por cobrar sigue en `created` o
+    // `pending_payment`: se cierra desde ahí, como en `closeSettledCreditOrder`.
+    const settledCredit = automatic != null && this.isCreditSettled(order);
     if (zeroTotalFinish) {
       assertNoActiveFinancialSplit(order);
-    } else if (!FINISHABLE_STATES.includes(order.state as OrderState)) {
+    } else if (
+      !(settledCredit && ['created', 'pending_payment'].includes(order.state)) &&
+      !FINISHABLE_STATES.includes(order.state as OrderState)
+    ) {
       throw new BadRequestException(
         `Cannot confirm delivery for order in state '${order.state}'. ` +
           `Order must be in one of: [${FINISHABLE_STATES.join(', ')}].`,
@@ -11311,9 +11579,13 @@ export class OrderFlowService {
     }
 
     this.validateTransition(order.state as OrderState, 'finished');
-    const updatedOrder = await this.updateOrderState(orderId, 'finished', {
-      finished_at: new Date(),
-    }).catch(async (error: unknown) => {
+    // El abono de Cartera no pasó por la mesa: queda pagada antes de cerrar la orden.
+    if (settledCredit) await this.projectPaidOrderToTable(orderId, null);
+    const metadata = { finished_at: new Date() };
+    const updatedOrder = await (automatic
+      ? this.updateOrderState(orderId, 'finished', metadata, automatic)
+      : this.updateOrderState(orderId, 'finished', metadata)
+    ).catch(async (error: unknown) => {
       // QUI-1307 — la orden de $0 ya pasó a `processing` para cerrarse. Si el
       // cierre lo bloquea una regla (seriales, stock), vuelve a `created`, que
       // se puede editar, en vez de quedar varada en `processing`. El uso del
@@ -17554,6 +17826,93 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1488 — el tramo por transferencia que debe esperar al banco, o `null` si este
+   * cobro sigue como siempre. Lo que ya se entregó, el crédito, una estación y
+   * «Procesar orden completa» se cobran y se verifican después.
+   */
+  private transferToAwait(input: {
+    dto: PayOrderDto;
+    legs: NormalizedLeg[];
+    legMethodTypes: Record<number, string>;
+    order: { payment_form?: string | null; service_session_id?: number | null };
+    preClaimState: OrderState | null;
+    manualPendingPayments: Array<{ gateway_response?: unknown }>;
+    settings: unknown;
+    excluded: boolean;
+  }): NormalizedLeg | null {
+    const { dto, legs, legMethodTypes, order, preClaimState } = input;
+    const saved = (input.settings as { transfer_verification?: unknown } | null | undefined)?.transfer_verification;
+    if (
+      input.excluded ||
+      resolveTransferVerification(saved).on_charge !== 'wait' ||
+      dto.payment_type !== PaymentType.DIRECT ||
+      dto.installment_id != null ||
+      !['draft', 'created', 'pending_payment'].includes(preClaimState ?? '') ||
+      order.payment_form === '2' ||
+      order.service_session_id != null
+    ) {
+      return null;
+    }
+    const transfers = legs.filter(
+      (leg) => legMethodTypes[leg.store_payment_method_id] === 'bank_transfer' && Number(leg.amount) > 0,
+    );
+    if (!transfers.length) return null;
+    if (input.manualPendingPayments.some(isAwaitingBank) || transfers.length > 1) {
+      throw new VendixHttpException(ErrorCodes.PAY_AWAIT_ONE_TRANSFER_001);
+    }
+    // La transferencia que pidió el cliente la confirma quien la registra, como siempre.
+    // La que Pagos rechazó no cuenta: se anula al dejar esperando la nueva.
+    return input.manualPendingPayments.every(isRejectedAwaitedTransfer) ? transfers[0] : null;
+  }
+
+  /** Cuenta de destino de cada tramo, comprobada para esta tienda. */
+  private async resolveLegBankAccounts(
+    legs: NormalizedLeg[],
+    storeId: number | null | undefined,
+  ): Promise<Map<NormalizedLeg, number>> {
+    const resolvedBankAccountIds = new Map<NormalizedLeg, number>();
+    for (const leg of legs) {
+      if (leg.bank_account_id == null) continue;
+      if (!this.paymentGatewayService || storeId == null) {
+        throw this.wrapPaymentFailure(
+          'bank_account_invalid',
+          new VendixHttpException(
+            ErrorCodes.SYS_INTERNAL_001,
+            'No se pudo validar la cuenta bancaria del tramo: falta el contexto de tienda o el validador no está disponible.',
+            { store_payment_method_id: leg.store_payment_method_id },
+          ),
+        );
+      }
+      try {
+        const account =
+          await this.paymentGatewayService.resolveAndValidateBankAccount(
+            leg.bank_account_id,
+            storeId,
+            this.prisma,
+          );
+        resolvedBankAccountIds.set(leg, account.id);
+      } catch (err) {
+        // PLAN-pago-multimetodo-pendientes paso 3 — cuenta bancaria inválida
+        // (inexistente, inactiva o ajena a la tienda/organización) es un
+        // rechazo de VALIDACIÓN de payload, no un conflicto de estado del
+        // cobro. Se relanza SIN envolver, mismo criterio que el POS
+        // (`payments.service.ts` ~:239-241, :282-284, :336-338, :368-370):
+        // el gateway tipa `PaymentError`, se mapea con `LEGACY_TO_NEW` y sale
+        // como 400 `PAY_VALIDATE_001`. Un error no tipado (infra del
+        // gateway) sí cae al 409 genérico de `wrapPaymentFailure` — igual
+        // que la falta de contexto de tienda/validador arriba, que sigue
+        // envuelta como `SYS_INTERNAL_001` / 500.
+        if (err instanceof PaymentError) {
+          const mapped = LEGACY_TO_NEW[err.code];
+          throw new VendixHttpException(mapped, err.message, err.details);
+        }
+        throw this.wrapPaymentFailure('bank_account_invalid', err as Error);
+      }
+    }
+    return resolvedBankAccountIds;
+  }
+
+  /**
    * Cobro multimétodo de contado — crea una fila `payments` `succeeded` por
    * tramo, cada una con su propio `transaction_id` (unicidad), su monto, su
    * referencia, su cuenta bancaria y su vuelto (sólo el tramo en efectivo).
@@ -17644,45 +18003,7 @@ export class OrderFlowService {
     // por DI (specs históricas sin este dependiente) o falta `storeId` en el
     // contexto, un tramo con `bank_account_id` se rechaza en vez de confiar
     // en el id crudo que mandó el navegador.
-    const resolvedBankAccountIds = new Map<NormalizedLeg, number>();
-    for (const leg of legs) {
-      if (leg.bank_account_id == null) continue;
-      if (!this.paymentGatewayService || historyCtx?.storeId == null) {
-        throw this.wrapPaymentFailure(
-          'bank_account_invalid',
-          new VendixHttpException(
-            ErrorCodes.SYS_INTERNAL_001,
-            'No se pudo validar la cuenta bancaria del tramo: falta el contexto de tienda o el validador no está disponible.',
-            { store_payment_method_id: leg.store_payment_method_id },
-          ),
-        );
-      }
-      try {
-        const account =
-          await this.paymentGatewayService.resolveAndValidateBankAccount(
-            leg.bank_account_id,
-            historyCtx.storeId,
-            this.prisma,
-          );
-        resolvedBankAccountIds.set(leg, account.id);
-      } catch (err) {
-        // PLAN-pago-multimetodo-pendientes paso 3 — cuenta bancaria inválida
-        // (inexistente, inactiva o ajena a la tienda/organización) es un
-        // rechazo de VALIDACIÓN de payload, no un conflicto de estado del
-        // cobro. Se relanza SIN envolver, mismo criterio que el POS
-        // (`payments.service.ts` ~:239-241, :282-284, :336-338, :368-370):
-        // el gateway tipa `PaymentError`, se mapea con `LEGACY_TO_NEW` y sale
-        // como 400 `PAY_VALIDATE_001`. Un error no tipado (infra del
-        // gateway) sí cae al 409 genérico de `wrapPaymentFailure` — igual
-        // que la falta de contexto de tienda/validador arriba, que sigue
-        // envuelta como `SYS_INTERNAL_001` / 500.
-        if (err instanceof PaymentError) {
-          const mapped = LEGACY_TO_NEW[err.code];
-          throw new VendixHttpException(mapped, err.message, err.details);
-        }
-        throw this.wrapPaymentFailure('bank_account_invalid', err as Error);
-      }
-    }
+    const resolvedBankAccountIds = await this.resolveLegBankAccounts(legs, historyCtx?.storeId);
 
     // Plan PLAN-pago-multimetodo-fixes paso 1 — objetivo 1: todos los tramos
     // y su `payment_registered` corren en UNA sola `$transaction`. Si el
@@ -19008,6 +19329,7 @@ export class OrderFlowService {
     orderId: number,
     order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
     legPayments: Array<{ payment: any; leg: NormalizedLeg }>,
+    bankVerified = false,
   ): Promise<void> {
     try {
       if (!legPayments || legPayments.length === 0) return;
@@ -19182,7 +19504,10 @@ export class OrderFlowService {
       // dos tramos emitidos a la vez chocan en `entry_number` (P2002).
       for (const payload of payloads) {
         try {
-          await this.eventEmitter.emitAsync('payment.received', payload);
+          await this.eventEmitter.emitAsync(
+            'payment.received',
+            bankVerified ? { ...payload, bank_verified: true } : payload,
+          );
         } catch (error) {
           this.logger.error(
             `[payment.received listener failed] order=${orderId} payment=${payload.payment_id}: ${

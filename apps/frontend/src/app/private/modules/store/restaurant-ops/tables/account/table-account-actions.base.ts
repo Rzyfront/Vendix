@@ -50,6 +50,7 @@ import type { TablePaymentSubmit } from '../components/table-payment-modal/table
 import {
   ACCOUNT_CHARGED_ADD_REASON,
   ACCOUNT_PAID_REASON,
+  AWAITING_TRANSFER_REASON,
   buildTableAccountActions,
   TableAccountActionId,
   TableAccountState,
@@ -289,6 +290,18 @@ export abstract class TableAccountActions {
     return order.has_settled_payment === true && order.balance_due <= 0.01;
   });
 
+  /** QUI-1488 — «Esperar la confirmación»: ya se cobró y falta verificar la transferencia. */
+  readonly awaitsTransfer = computed(() => this.session()?.order?.awaiting_transfer === true);
+
+  /** Por qué no se puede cobrar ahora; `null` si se puede. */
+  readonly chargeBlockedReason = computed(() =>
+    this.isAccountSettled()
+      ? this.accountPaidReason
+      : this.awaitsTransfer()
+        ? AWAITING_TRANSFER_REASON
+        : null,
+  );
+
   /** Lo que falta cuando la cuenta ya tiene pagos; 0 si no aplica. */
   readonly pendingBalance = computed(() => {
     const order = this.session()?.order;
@@ -329,6 +342,7 @@ export abstract class TableAccountActions {
    */
   readonly addItemsBlockedReason = computed<string | null>(() => {
     if (this.hasFinancialSplit()) return this.splitLockedAddReason;
+    if (this.awaitsTransfer()) return AWAITING_TRANSFER_REASON;
     const state = this.session()?.order?.state;
     return this.isAccountSettled() && state != null && state !== 'draft'
       ? ACCOUNT_CHARGED_ADD_REASON
@@ -450,6 +464,7 @@ export abstract class TableAccountActions {
     split: this.hasFinancialSplit(),
     settled: this.isAccountSettled(),
     paidReason: this.accountPaidReason,
+    awaitingTransfer: this.awaitsTransfer(),
     pendingBalance: this.pendingBalance(),
     addItemsBlockedReason: this.addItemsBlockedReason(),
     hasCustomer: !!this.customer() || !!this.customerAlias()?.trim(),
@@ -829,7 +844,11 @@ export abstract class TableAccountActions {
           this.seedKitchenStateFromOrder(s);
           this.announceAdded(items.length, beforeIds);
           // QUI-1306: flag «Enviar a cocina al agregar productos» (Configuración → Mesas).
-          if (this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true) {
+          // QUI-1484: manda el servidor; los ajustes de este equipo pueden ser viejos.
+          if (
+            s.auto_fire_on_add ??
+            this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true
+          ) {
             const newIds = (this.items() ?? [])
               .filter((it) => !beforeIds.has(it.id) && this.isPrepared(it) && !this.isItemFired(it))
               .map((it) => it.id);
@@ -941,8 +960,9 @@ export abstract class TableAccountActions {
       this.toastService.error('Agrega al menos un ítem antes de dividir');
       return;
     }
-    if (this.isAccountSettled()) {
-      this.toastService.warning(this.accountPaidReason);
+    const blocked = this.chargeBlockedReason();
+    if (blocked) {
+      this.toastService.warning(blocked);
       return;
     }
     this.isSplitOpen.set(true);
@@ -1095,7 +1115,7 @@ export abstract class TableAccountActions {
           this.canChargeToRoom() &&
           this.items().length > 0 &&
           !this.hasFinancialSplit() &&
-          !this.isAccountSettled() &&
+          !this.chargeBlockedReason() &&
           this.pendingBalance() === 0
         ) {
           this.isRoomChargeOpen.set(true);
@@ -1232,8 +1252,9 @@ export abstract class TableAccountActions {
   }
 
   openPay(): void {
-    if (this.isAccountSettled()) {
-      this.toastService.warning(this.accountPaidReason);
+    const blocked = this.chargeBlockedReason();
+    if (blocked) {
+      this.toastService.warning(blocked);
       return;
     }
     if (this.hasFinancialSplit()) {
@@ -1255,9 +1276,10 @@ export abstract class TableAccountActions {
     if (this.hasFinancialSplit()) { this.isSplitOpen.set(true); return; }
     const sessionId = this.session()?.id;
     if (!sessionId || this.isClosed() || this.isPaying()) return;
-    if (this.isAccountSettled()) {
+    const blocked = this.chargeBlockedReason();
+    if (blocked) {
       this.isPayOpen.set(false);
-      this.toastService.warning(this.accountPaidReason);
+      this.toastService.warning(blocked);
       return;
     }
     this.isPaying.set(true);
@@ -1289,9 +1311,17 @@ export abstract class TableAccountActions {
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (result) => {
           this.isPaying.set(false);
           this.isPayOpen.set(false);
+          // QUI-1488: la plata aún no llega. No se ofrece cerrar ni cobrar otra vez.
+          if (result?.order?.awaiting_transfer) {
+            this.toastService.info(
+              'Transferencia por verificar en Pagos. La cuenta sigue pendiente y la mesa queda abierta.',
+            );
+            this.leaveToFloor();
+            return;
+          }
           // QUI-704: the POS sale confirmation does not close the table.
           // QUI-1303: after the charge the waiter decides (or, with nothing
           // left to deliver and the bill settled, it closes on its own).

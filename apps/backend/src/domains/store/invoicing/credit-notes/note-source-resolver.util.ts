@@ -8,7 +8,14 @@ import {
   type TrustedInvoiceReversalSnapshot,
   type TrustedInvoiceReversalTax,
 } from '../services/invoice-calculator.service';
-import { toDecimal } from '../utils/dian-money.util';
+import {
+  absorbInclusiveLine,
+  absorbRateToFraction,
+  DIAN_MONETARY_TOLERANCE,
+  dianAmount,
+  dianLineExtension,
+  toDecimal,
+} from '../utils/dian-money.util';
 import { normalizeInvoiceTaxRate } from '../utils/invoice-tax-rate.util';
 import type { InvoiceCalculatorAiuInput } from '../services/invoice-calculator.service';
 import { resolveFrozenNoteAiuInput } from './note-source-aiu.util';
@@ -111,6 +118,187 @@ export interface ResolveNoteSourceOptions {
   emitted_unit_codes?: ReadonlyMap<number, string>;
   /** Validated immutable AIU configuration for source snapshot reproduction. */
   frozen_aiu?: InvoiceCalculatorAiuInput;
+  /** Saldo por línea: la última nota toma el descuento y el impuesto adicional restantes. */
+  remaining_lines?: ReadonlyMap<number, CreditedLineBalance>;
+  /**
+   * La línea completa, sin cambiar precio ni descuento, copia la cuota de la
+   * factura. Lo pide la nota por líneas; la de un reembolso sigue sus importes.
+   */
+  copy_full_line_tax?: boolean;
+}
+
+/** Impuestos de una línea que ya tomaron otras notas, por `noteTaxKey`. */
+export type CreditedTaxes = ReadonlyMap<string, Prisma.Decimal>;
+
+export interface CreditedLineBalance {
+  remaining_quantity: Prisma.Decimal;
+  prior_notes?: number;
+  prior_discount?: Prisma.Decimal;
+  prior_taxes?: CreditedTaxes;
+  drafts?: {
+    notes: number;
+    quantity: Prisma.Decimal;
+    discount: Prisma.Decimal;
+    taxes?: CreditedTaxes;
+  };
+}
+
+/** Identifica un impuesto entre la factura y sus notas: tipo y tarifa. */
+export function noteTaxKey(
+  tax_type: string | null | undefined,
+  tax_rate: Prisma.Decimal.Value,
+): string {
+  const type = (tax_type ?? '').trim().toLowerCase();
+  return `${type}|${normalizeInvoiceTaxRate(tax_rate, type).toFixed(2)}`;
+}
+
+/**
+ * Cantidades con las que una nota cierra la línea: lo que dejaron las notas
+ * vigentes y, si hay borradores, lo que queda contando también esos. Las
+ * vigentes van primero: un borrador olvidado no cambia la nota que las cierra.
+ */
+export function lineClosings(
+  balance: CreditedLineBalance | undefined,
+): Array<{
+  quantity: Prisma.Decimal;
+  notes: number;
+  discount: Prisma.Decimal;
+  taxes: CreditedTaxes;
+}> {
+  if (!balance) return [];
+  const { remaining_quantity, drafts } = balance;
+  const notes = balance.prior_notes ?? 0;
+  const discount = balance.prior_discount ?? new Prisma.Decimal(0);
+  const taxes: CreditedTaxes = balance.prior_taxes ?? new Map();
+  return [
+    { quantity: remaining_quantity, notes, discount, taxes },
+    ...(drafts
+      ? [{
+          quantity: remaining_quantity.minus(drafts.quantity),
+          notes: notes + drafts.notes,
+          discount: discount.plus(drafts.discount),
+          taxes: addTaxes(taxes, drafts.taxes ?? new Map()),
+        }]
+      : []),
+  ].filter((closing) => closing.notes > 0 && closing.quantity.gt(0));
+}
+
+/** Suma por impuesto; no toca los mapas de entrada. */
+export function addTaxes(a: CreditedTaxes, b: CreditedTaxes): Map<string, Prisma.Decimal> {
+  const sum = new Map(a);
+  for (const [key, value] of b) sum.set(key, value.plus(sum.get(key) ?? 0));
+  return sum;
+}
+
+const CENT = new Prisma.Decimal('0.01');
+
+/**
+ * Cuánto puede separarse de `base × tarifa` una cuota copiada de la factura: la
+ * misma holgura con que se valida esa factura (FAX07, ±$2,00). La caja cobra el
+ * impuesto por unidad × cantidad, así que el desvío crece con las unidades; toda
+ * línea que pasó la validación de la factura cabe aquí, y una que no cabe es un
+ * dato incoherente que se recalcula (QUI-1490).
+ */
+const MAX_COPIED_TAX_CENTS = DIAN_MONETARY_TOLERANCE.dividedBy(CENT).toNumber();
+
+/**
+ * Descuento que le toca a una nota parcial cuando nadie lo escribió. Se
+ * prorratea truncado; la nota que acredita las últimas unidades toma lo que las
+ * anteriores dejaron, para que el total cierre exacto (QUI-1490). Sólo corrige
+ * los centavos del truncado: si una nota previa llevó otro descuento, prorratea.
+ */
+function defaultNoteDiscount(
+  original_discount: Prisma.Decimal,
+  original_quantity: Prisma.Decimal,
+  quantity: Prisma.Decimal,
+  same_price: boolean,
+  balance: CreditedLineBalance | undefined,
+): Prisma.Decimal {
+  const prorated = original_discount
+    .times(quantity)
+    .dividedBy(original_quantity)
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+  if (!same_price) return prorated;
+  for (const closing of lineClosings(balance)) {
+    if (!quantity.equals(closing.quantity)) continue;
+    const left = original_discount.minus(closing.discount);
+    const truncation = CENT.times(closing.notes);
+    if (left.minus(prorated).abs().lte(truncation) && !left.isNegative()) return left;
+  }
+  return prorated;
+}
+
+/**
+ * QUI-1490 — la factura de una venta guarda el impuesto aparte de la base, y
+ * esa cuota puede llevar un centavo que `base × tarifa` truncado no da
+ * (1 × $160.000: 25546.22 contra 25546.21). La nota que toma la línea completa
+ * copia sus cuotas para anularla exacta. `undefined` si no aplica.
+ */
+function frozenLineQuotas(
+  source: NoteSourceInvoiceSnapshot,
+  line: NoteSourceItemSnapshot,
+  taxes: readonly NoteSourceTaxSnapshot[],
+  original_base: Prisma.Decimal,
+  net: string,
+): Pick<InvoiceCalculatorLineInput, 'frozen_quotas' | 'frozen_quota_cents'> | undefined {
+  if (taxes.length === 0 || taxes.some((tax) => tax.is_inclusive === true)) return undefined;
+  if (!original_base.equals(net)) return undefined;
+  const line_tax = decimal(source, line.tax_amount, 'line_tax_amount', line.id);
+  // Con una sola tarifa la fila puede ser la de cabecera, que suma otras líneas.
+  if (taxes.length === 1) {
+    return { frozen_quotas: [line_tax], frozen_quota_cents: MAX_COPIED_TAX_CENTS };
+  }
+  const quotas = taxes.map((tax) => decimal(source, tax.tax_amount, 'tax_amount', line.id));
+  return quotas.reduce((sum, quota) => sum.plus(quota), new Prisma.Decimal(0)).equals(line_tax)
+    ? { frozen_quotas: quotas, frozen_quota_cents: MAX_COPIED_TAX_CENTS }
+    : undefined;
+}
+
+/**
+ * QUI-1490 — cada nota parcial trunca su impuesto adicional y deja hasta un
+ * centavo (venta de 2 unidades por $314.000, de a una: sobraba $0,01 y la venta
+ * seguía como facturada). La nota que acredita las últimas unidades toma, de
+ * cada impuesto adicional, lo que las otras dejaron. Los incluidos (`null`) ya
+ * cierran con el precio. El motor descarta el ajuste si no se explica por lo que
+ * la factura ya se separaba de `base × tarifa` más un centavo por nota: entonces
+ * una nota previa llevó otro precio o descuento.
+ */
+function closingLineQuotas(
+  source: NoteSourceInvoiceSnapshot,
+  line: NoteSourceItemSnapshot,
+  rows: readonly NoteSourceTaxSnapshot[],
+  taxes: NonNullable<InvoiceCalculatorLineInput['taxes']>,
+  is_inclusive: boolean | null,
+  original_base: Prisma.Decimal,
+  quantity: Prisma.Decimal,
+  balance: CreditedLineBalance | undefined,
+): Pick<InvoiceCalculatorLineInput, 'frozen_quotas' | 'frozen_quota_cents'> | undefined {
+  const closing = lineClosings(balance).find((row) => row.quantity.equals(quantity));
+  if (!closing) return undefined;
+  let invoice_drift = new Prisma.Decimal(0);
+  const frozen_quotas = rows.map((tax, index) => {
+    if (tax.is_inclusive ?? is_inclusive) return null;
+    // Con una sola tarifa la fila puede ser la de cabecera, que suma otras líneas.
+    const invoiced = rows.length === 1
+      ? decimal(source, line.tax_amount, 'line_tax_amount', line.id)
+      : decimal(source, tax.tax_amount, 'tax_amount', line.id);
+    const { fraction } = absorbRateToFraction(taxes[index].tax_rate, taxes[index].rate_basis);
+    invoice_drift = Prisma.Decimal.max(
+      invoice_drift,
+      invoiced.minus(dianAmount(original_base.times(fraction))).abs(),
+    );
+    const key = noteTaxKey(resolveNoteSourceTaxType(source, tax, line.id), tax.tax_rate);
+    return invoiced.minus(closing.taxes.get(key) ?? 0);
+  });
+  if (frozen_quotas.every((quota) => quota === null)) return undefined;
+  if (frozen_quotas.some((quota) => quota?.isNegative())) return undefined;
+  return {
+    frozen_quotas,
+    frozen_quota_cents: Math.min(
+      invoice_drift.dividedBy(CENT).toNumber() + closing.notes + 1,
+      MAX_COPIED_TAX_CENTS,
+    ),
+  };
 }
 
 const VALID_TAX_TYPES = new Set([
@@ -272,6 +460,49 @@ function includedTaxRateFraction(
   return fraction;
 }
 
+/**
+ * QUI-1490 — `base × (1 + tarifa)` no siempre redondea al precio: la cuota va
+ * truncada o lleva el centavo suelto (1 × $12.000 con IVA 19 %: 10084.04 +
+ * 1915.96, pero 10084.04 × 1.19 = 12000.01). Si el núcleo que guardó la línea
+ * da la misma base y la misma cuota, el impuesto incluido queda probado.
+ */
+function engineReproducesLine(
+  source: NoteSourceInvoiceSnapshot,
+  item: NoteSourceItemSnapshot,
+  candidate: boolean | null,
+  divisor: number,
+  taxes: readonly NoteSourceTaxSnapshot[],
+  base: Prisma.Decimal,
+  quota: Prisma.Decimal,
+): boolean {
+  const solved = absorbInclusiveLine({
+    gross: dianLineExtension({
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      discount_amount: item.discount_amount,
+      price_unit_quantity: divisor,
+    }),
+    rates: taxes.map((tax) => {
+      const tax_type = resolveNoteSourceTaxType(source, tax, item.id);
+      return {
+        rate: normalizeInvoiceTaxRate(
+          decimal(source, tax.tax_rate, 'tax_rate', item.id),
+          tax_type,
+        ),
+        rate_basis: tax_type === 'ica' || tax_type === 'reteica' ? 'per_mil' : 'percent',
+        tax_type,
+        is_inclusive: tax.is_inclusive ?? item.is_inclusive ?? candidate ?? true,
+      };
+    }),
+  });
+  return (
+    solved.closed_exactly &&
+    solved.invalid_inputs.length === 0 &&
+    solved.base.equals(base) &&
+    solved.closed_total.minus(solved.base).equals(quota)
+  );
+}
+
 /** Resolves inclusive/exclusive from frozen flags and captured line economics. */
 function resolveCapturedInclusive(
   source: NoteSourceInvoiceSnapshot,
@@ -288,7 +519,7 @@ function resolveCapturedInclusive(
   const captured = quantity.times(price).dividedBy(divisor).minus(discount);
   const round2 = (value: Prisma.Decimal) =>
     value.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const captured_equals_base = round2(captured).equals(round2(base));
+  const captured_equals_base = equalsStoredBase(captured, base);
   if (quota.isZero()) {
     if (!captured_equals_base) sourceError(source, 'source_line_amount_incoherent', item.id);
     return candidate;
@@ -303,6 +534,7 @@ function resolveCapturedInclusive(
   if (candidate !== false && included_fraction !== null) {
     const captured_gross = base.times(new Prisma.Decimal(1).plus(included_fraction));
     if (round2(captured).equals(round2(captured_gross))) return true;
+    if (engineReproducesLine(source, item, candidate, divisor, taxes, base, quota)) return true;
   }
   if (candidate === false) {
     sourceError(source, 'exclusive_snapshot_incoherent', item.id);
@@ -435,9 +667,18 @@ function capturedLineEqualsBase(
   const price = decimal(source, item.unit_price, 'line_unit_price', item.id);
   const discount = decimal(source, item.discount_amount, 'line_discount', item.id);
   const captured = quantity.times(price).dividedBy(divisor).minus(discount);
-  const base = sourceBase(source, item);
-  return captured.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).equals(
-    base.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+  return equalsStoredBase(captured, sourceBase(source, item));
+}
+
+/**
+ * El motor guarda la base truncada (2,1958 × $342.188,10 = 751.376,629… ⇒ …,62);
+ * las facturas antiguas pudieron guardarla redondeada. Valen las dos.
+ */
+function equalsStoredBase(captured: Prisma.Decimal, base: Prisma.Decimal): boolean {
+  const stored = base.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  return (
+    captured.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).equals(stored) ||
+    captured.toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN).equals(stored)
   );
 }
 
@@ -755,13 +996,43 @@ export function resolveNoteSourceLines(
     );
     const original_discount = decimal(source, line.discount_amount, 'line_discount', line.id)
       .plus(captured_allowance);
+    const same_price = unit_price.equals(
+      decimal(source, line.unit_price, 'line_unit_price', line.id),
+    );
+    const balance = options.remaining_lines?.get(line.id);
+    const default_discount = defaultNoteDiscount(
+      original_discount,
+      original_quantity,
+      quantity,
+      same_price,
+      balance,
+    );
     const discount_amount = request?.discount_amount !== undefined
       ? requestedDecimal(source, request.discount_amount, 'discount_amount', 2, line.id)
-      : original_discount
-          .times(quantity)
-          .dividedBy(original_quantity)
-          .toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+      : default_discount;
     const taxes = sourceTaxRows.map((tax) => invoiceTaxForCalculator(source, tax, line.id));
+    const takes_full_line =
+      options.copy_full_line_tax === true &&
+      !exact_total_copy &&
+      !frozenAiu &&
+      is_inclusive !== true &&
+      quantity.equals(original_quantity) &&
+      same_price &&
+      discount_amount.equals(original_discount);
+    const full_line_quotas = takes_full_line
+      ? frozenLineQuotas(
+          source,
+          line,
+          sourceTaxRows,
+          original_base,
+          dianLineExtension({ quantity, unit_price, discount_amount, price_unit_quantity: divisor }),
+        )
+      : undefined;
+    const quotas =
+      full_line_quotas ??
+      (!exact_total_copy && !frozenAiu && same_price && discount_amount.equals(default_discount)
+        ? closingLineQuotas(source, line, sourceTaxRows, taxes, is_inclusive, original_base, quantity, balance)
+        : undefined);
 
     const item: ResolvedNoteSourceItem = {
       source_invoice_item_id: line.id,
@@ -791,6 +1062,7 @@ export function resolveNoteSourceLines(
       price_unit_quantity: divisor,
       is_inclusive,
       taxes,
+      ...quotas,
     };
 
     return {

@@ -1,5 +1,6 @@
 import { AIEngineService } from './ai-engine.service';
 import { AILoggingService } from './ai-logging.service';
+import { failureCauseOf } from './providers/provider-failure';
 import { AgentTraceService } from './observability/agent-trace.service';
 import { ProviderAttemptObserver } from './provider-attempt-observer';
 import { VendixHttpException, ErrorCodes } from '../common/errors';
@@ -1008,9 +1009,12 @@ describe('AIEngineService phase A provider attempts and quota isolation', () => 
       for await (const chunk of service.runStream(app.key)) chunks.push(chunk);
       return { success: true };
     });
-    expect(chunks).toEqual([
+    // What a client receives: the safe cause for the log travels under a symbol
+    // that JSON skips (QUI-1478).
+    expect(JSON.parse(JSON.stringify(chunks))).toEqual([
       { type: 'error', error: 'private provider error' },
     ]);
+    expect(failureCauseOf(chunks[0])).toEqual({ code: 'provider_error' });
     expect(
       [...rows.values()].find((row) => row.kind === 'provider_call').status,
     ).toBe('error');

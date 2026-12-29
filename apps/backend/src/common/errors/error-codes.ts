@@ -794,7 +794,13 @@ export const ErrorCodes = {
     code: 'VENDIX_PRINT_PAPER_IN_USE_001',
     httpStatus: 409,
     devMessage:
-      'Esta impresora ya tiene documentos de otro papel. Pásalos a otra en «Qué imprime cada una» y vuelve a intentar.',
+      'Esta impresora ya tiene documentos de otro papel. Pásalos a otra en «Qué imprime aquí» y vuelve a intentar.',
+  },
+  // QUI-1494 — dos equipos eligen lo mismo.
+  VENDIX_PRINT_CONFLICT_001: {
+    code: 'VENDIX_PRINT_CONFLICT_001',
+    httpStatus: 409,
+    devMessage: 'Otro equipo ya imprime esto. Elige cuál manda o si sale en los dos.',
   },
   VENDIX_PRINT_SHEETS_UNSUPPORTED_001: {
     code: 'VENDIX_PRINT_SHEETS_UNSUPPORTED_001',
@@ -1103,6 +1109,18 @@ export const ErrorCodes = {
   // saldo completo; se rechaza en voz alta en vez de ignorar el monto y
   // cobrar de más. 400 como el resto de la familia PAY_ (regla del carril,
   // mismo criterio que PAY_MULTI_TENDER_METHOD_NOT_ALLOWED), sin envolver.
+  PAY_AWAIT_ONE_TRANSFER_001: {
+    code: 'PAY_AWAIT_ONE_TRANSFER_001',
+    httpStatus: 409,
+    devMessage:
+      'Tu tienda espera a que la transferencia llegue al banco: solo puede haber una por verificar en la venta. Verifícala en Pagos o cobra el resto con otro medio.',
+  },
+  POS_TABLE_AWAITING_TRANSFER_001: {
+    code: 'POS_TABLE_AWAITING_TRANSFER_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta ya espera una transferencia por verificar. Verifícala o recházala en Pagos antes de cobrarla otra vez.',
+  },
   PAY_PARTIAL_NOT_ALLOWED_001: {
     code: 'PAY_PARTIAL_NOT_ALLOWED_001',
     httpStatus: 400,
@@ -4591,7 +4609,7 @@ export const ErrorCodes = {
     code: 'INVOICING_CALC_005',
     httpStatus: 422,
     devMessage:
-      'Invoice line with tax-included price cannot close to the charged total (unreachable gross); adjust the price or discount so base plus truncated quotas equal it',
+      'Invoice line with tax-included price cannot close to the charged total (unreachable gross); check the tax rates of that line',
   },
   /**
    * La línea trae entradas numéricas INVÁLIDAS (A.2, fail-closed): no finitas,
@@ -7787,6 +7805,19 @@ export const ErrorCodes = {
     devMessage: 'No line items detected in the receipt document',
   },
 
+  // Tarjeta de fidelidad (QUI-1492)
+  LOYALTY_NOT_AVAILABLE: {
+    code: 'LOYALTY_NOT_AVAILABLE',
+    httpStatus: 403,
+    devMessage: 'La tarjeta de fidelidad no está disponible para esta tienda.',
+  },
+  LOYALTY_ENCRYPTION_KEY_MISSING: {
+    code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
+    httpStatus: 500,
+    devMessage:
+      'LOYALTY_ENCRYPTION_KEY is not set (at least 32 characters): refusing to protect or read loyalty data',
+  },
+
   // MCP (Model Context Protocol)
   // Conexión de una IA externa (QUI-1385)
   MCP_UNAUTHORIZED: {
@@ -8911,6 +8942,36 @@ export const ErrorCodes = {
     code: 'AI_TOPUP_004',
     httpStatus: 409,
     devMessage: 'Only a paid AI top-up can be reversed',
+  },
+  AI_TOPUP_005: {
+    code: 'AI_TOPUP_005',
+    httpStatus: 409,
+    devMessage: 'The chosen AI top-up size is not on sale',
+  },
+  AI_TOPUP_006: {
+    code: 'AI_TOPUP_006',
+    httpStatus: 409,
+    devMessage: 'The AI top-up size changed after the client loaded it',
+  },
+  AI_TOPUP_007: {
+    code: 'AI_TOPUP_007',
+    httpStatus: 409,
+    devMessage: 'The idempotency key belongs to a different AI top-up purchase',
+  },
+  AI_TOPUP_008: {
+    code: 'AI_TOPUP_008',
+    httpStatus: 503,
+    devMessage: 'The gateway could not be asked about the AI top-up payment',
+  },
+  AI_TOPUP_009: {
+    code: 'AI_TOPUP_009',
+    httpStatus: 404,
+    devMessage: 'AI top-up size not found',
+  },
+  AI_TOPUP_010: {
+    code: 'AI_TOPUP_010',
+    httpStatus: 409,
+    devMessage: 'The AI top-up size was changed by someone else',
   },
 
   // Partner / reseller
@@ -12420,6 +12481,40 @@ export const ErrorCodes = {
     code: 'CRM_CAMPAIGN_009',
     httpStatus: 422,
     devMessage: 'Elige al menos un segmento para la campaña.',
+  },
+  // QUI-1482: doble toque o reintento del mismo envío.
+  CRM_CAMPAIGN_010: {
+    code: 'CRM_CAMPAIGN_010',
+    httpStatus: 409,
+    devMessage:
+      'Este mismo envío ya se confirmó hace un momento. Míralo en el historial de la campaña antes de repetirlo.',
+  },
+  // QUI-1482: otra persona la cambió, o un envío programado ya empezó.
+  CRM_CAMPAIGN_011: {
+    code: 'CRM_CAMPAIGN_011',
+    httpStatus: 409,
+    devMessage:
+      'La campaña cambió o uno de sus envíos ya empezó. Vuelve a abrirla, revísala e inténtalo de nuevo.',
+  },
+  // QUI-1482: seguimiento de un envío; siguen llegando respuestas mientras se decide.
+  CRM_CAMPAIGN_012: {
+    code: 'CRM_CAMPAIGN_012',
+    httpStatus: 409,
+    devMessage:
+      'La cantidad de clientes de este grupo cambió mientras decidías. Revisa la cifra nueva y confirma otra vez.',
+  },
+  // QUI-1482: doble toque en el seguimiento.
+  CRM_CAMPAIGN_014: {
+    code: 'CRM_CAMPAIGN_014',
+    httpStatus: 409,
+    devMessage: 'Este seguimiento ya se creó hace un momento. Revísalo antes de repetirlo.',
+  },
+  // QUI-1482: una tarea u oportunidad por cliente, hasta el tope por vez.
+  CRM_CAMPAIGN_013: {
+    code: 'CRM_CAMPAIGN_013',
+    httpStatus: 422,
+    devMessage:
+      'Son demasiados clientes para crear uno por uno: el máximo es 100. Crea un segmento con ellos.',
   },
 
   // WhatsApp propio de Vendix (QUI-1380).

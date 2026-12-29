@@ -343,6 +343,12 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       else await expect(projection).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001' });
     });
 
+    it('QUI-1489: a closed table settled from Cuentas por cobrar has nothing left to mark', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 76 });
+
+      await expect(service.projectOrderPaymentToTableSession(orderId, null)).resolves.toBeNull();
+    });
+
     it('is idempotent on a second projection: no new paid_at or event', async () => {
       prismaMock.table_sessions.findFirst
         .mockResolvedValueOnce({ id: sessionId, paid_at: null })
@@ -1481,6 +1487,26 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(orderHistory.recordMany).toHaveBeenCalledWith(prismaMock, [
         expect.objectContaining({ type: 'item_added', orderId: 100, orderItemId: 709 }),
       ]);
+    });
+
+    it('QUI-1484: dice si la tienda envía a cocina lo agregado; al comensal no', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 710 });
+      prismaMock.orders.update.mockResolvedValue({});
+      const items = { items: [{ product_id: 51, quantity: 1 }] } as any;
+      const add = (restaurant: object, options?: { channel: 'ecommerce' }) => {
+        (service as any).kitchenFireService.sendDeliveryLinesInTx.mockResolvedValueOnce({
+          createdTicketIds: [], joinedTicketIds: [], orderItemIds: [], settings: { restaurant },
+        });
+        return service.addItems(1, items, options);
+      };
+
+      expect((await add({ tables_auto_fire_on_add: true })).auto_fire_on_add).toBe(true);
+      expect((await add({})).auto_fire_on_add).toBe(false);
+      expect(await add({ tables_auto_fire_on_add: true }, { channel: 'ecommerce' })).not.toHaveProperty(
+        'auto_fire_on_add',
+      );
     });
 
     it('notas siempre visibles (mesa y mesa QR): la nota de cada producto se guarda recortada en la línea que cocina copia al ticket', async () => {

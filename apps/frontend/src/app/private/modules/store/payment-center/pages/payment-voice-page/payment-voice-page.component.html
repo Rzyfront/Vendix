@@ -20,7 +20,7 @@
           datáfono no suenan. Usa la voz del equipo y no gasta tu saldo de IA.
         </p>
         <p class="mt-1 text-sm text-text-secondary">
-          Una transferencia que solo se registró en la caja dice «Pago registrado»: revisa que haya llegado al banco.
+          Una transferencia recién cobrada dice «Transferencia por verificar». Cuando llega al banco, «Pago confirmado».
         </p>
         <p class="mt-1 text-sm text-text-secondary">
           Cada persona ajusta o calla su equipo en Mi perfil → Apariencia.
@@ -58,10 +58,17 @@
       <h3 class="mt-4 text-sm font-semibold text-text-primary">Qué anuncia</h3>
       <app-setting-toggle
         label="Pagos confirmados"
-        description="Transferencias cobradas o confirmadas, y pagos en línea aprobados."
+        description="Transferencias verificadas y pagos en línea aprobados."
         [disabled]="!canEdit() || saving()"
         [ngModel]="store().announce_confirmed"
         (ngModelChange)="toggle('announce_confirmed', $event)"
+      />
+      <app-setting-toggle
+        label="Transferencias por verificar"
+        description="Al registrarlas, antes de verlas en el banco."
+        [disabled]="!canEdit() || saving()"
+        [ngModel]="store().announce_unverified"
+        (ngModelChange)="toggle('announce_unverified', $event)"
       />
       @if (reviewReady) {
         <app-setting-toggle

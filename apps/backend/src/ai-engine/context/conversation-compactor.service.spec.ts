@@ -155,6 +155,7 @@ describe('T22 ConversationCompactorService', () => {
     expect(vars.transcript).toContain('pregunta 29 ');
     expect(vars.transcript).not.toContain('pregunta 31 ');
     expect(options.signal).toBeInstanceOf(AbortSignal);
+    expect(options.thinking).toBe(false);
     expect(update).toHaveBeenCalledWith({
       where: { id: 7 },
       data: {

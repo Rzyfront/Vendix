@@ -27,6 +27,7 @@ import {
   PaginatedAIAgentResponse,
   AIAppHealthQuery,
   AIAppHealthReport,
+  AIProviderHealth,
   AICostReport,
 } from '../interfaces';
 import {
@@ -224,6 +225,25 @@ export class AIEngineService {
             : (response.data ?? { date_from: '', date_to: '', apps: [] }),
         ),
       );
+  }
+
+  // --- Conexión con los proveedores y búsqueda inteligente (QUI-1478) ---
+
+  getProviderHealth(): Observable<AIProviderHealth | null> {
+    return this.http
+      .get<{
+        data?: AIProviderHealth;
+      }>(`${this.apiUrl}/superadmin/ai-engine/provider-health`)
+      .pipe(map((response) => response.data ?? null));
+  }
+
+  /** `checkOnly` solo cuenta lo que falta; sin él, lo manda a completar. */
+  reconcileSearchIndex(checkOnly: boolean): Observable<void> {
+    return this.http
+      .post(`${this.apiUrl}/superadmin/ai-engine/search-index/reconcile`, {
+        check_only: checkOnly,
+      })
+      .pipe(map(() => undefined));
   }
 
   // --- Reporte de costos (T5, R21, R27): solo super admin, solo lectura ---

@@ -23,6 +23,7 @@ import {
   dianSum,
   clearInclusiveLine,
   toDecimal,
+  describeInvalidLineInput,
 } from '../../../store/invoicing/utils/dian-money.util';
 import { create as xmlCreate } from 'xmlbuilder2';
 import {
@@ -2415,6 +2416,21 @@ export class SubscriptionFiscalService {
     originalId: number,
     opts: { client?: any; excludeId?: number } = {},
   ): Promise<string[]> {
+    const snapshots = await this.creditedNoteSnapshots(originalId, opts);
+    return snapshots.map((m) => String(m?.totals?.total ?? 0));
+  }
+
+  /** Lines of those same notes: what each one already took from the invoice. */
+  async listCreditedNoteLines(originalId: number): Promise<NoteSnapshotLine[]> {
+    const snapshots = await this.creditedNoteSnapshots(originalId);
+    return snapshots.flatMap((m) => (Array.isArray(m?.items) ? m.items : []));
+  }
+
+  /** Snapshot of every credit note not rejected; null when it has none. */
+  private async creditedNoteSnapshots(
+    originalId: number,
+    opts: { client?: any; excludeId?: number } = {},
+  ): Promise<any[]> {
     const db = opts.client ?? this.prisma.withoutScope();
     const notes: Array<{ id: number }> = await db.fiscal_transmissions.findMany({
       where: {
@@ -2435,13 +2451,13 @@ export class SubscriptionFiscalService {
         orderBy: { id: 'asc' },
         select: { fiscal_transmission_id: true, metadata: true },
       });
-    const totals = new Map<number, string>();
+    const snapshots = new Map<number, any>();
     for (const r of rows) {
       if (r.metadata?.kind === 'platform_invoice_snapshot') {
-        totals.set(r.fiscal_transmission_id as number, String(r.metadata?.totals?.total ?? 0));
+        snapshots.set(r.fiscal_transmission_id as number, r.metadata);
       }
     }
-    return notes.map((n) => totals.get(n.id) ?? '0');
+    return notes.map((n) => snapshots.get(n.id) ?? null);
   }
 
   /** Notes linked to an invoice, newest first, in the shape the detail screen lists. */
@@ -2696,14 +2712,25 @@ export class SubscriptionFiscalService {
     return this.runInPlatformContext(settings, async () => {
       await this.assertPlatformSigningReady(settings);
       const issuedAt = new Date();
-      const idempotencyKey = this.hash({
+      // Lo que pidió la persona, no lo calculado: el centavo de cierre depende
+      // de las notas anteriores y un reintento dejaría de reconocerse.
+      const contentHash = this.hash({
         kind: PLATFORM_NOTE_SOURCE[type],
         original_id: original.id,
         concept: input.note_concept_code,
         reason: input.reason,
-        items: c.lineItems,
-        total: c.payable,
+        is_total: input.is_total,
+        items: input.request_items.map((i) => [
+          i.description,
+          i.quantity,
+          i.unit_price ?? null,
+          i.unit_code ?? null,
+          i.source_position ?? null,
+        ]),
       });
+      const idempotencyKey = input.request_key
+        ? this.hash({ content: contentHash, request_key: input.request_key })
+        : contentHash;
 
       let result;
       try {
@@ -2715,13 +2742,27 @@ export class SubscriptionFiscalService {
             'SELECT pg_advisory_xact_lock(hashtext($1))',
             `platform_note_balance:${original.id}`,
           );
-          const prior = await tx.fiscal_transmissions.findFirst({
-            where: {
-              accounting_entity_id: settings.accounting_entity_id!,
-              document_type: type,
-              idempotency_key: idempotencyKey,
-            },
-          });
+          const prior =
+            (await tx.fiscal_transmissions.findFirst({
+              where: {
+                accounting_entity_id: settings.accounting_entity_id!,
+                document_type: type,
+                idempotency_key: idempotencyKey,
+              },
+            })) ??
+            // Otra apertura del formulario sólo emite una nota igual si la
+            // anterior ya quedó aceptada; si no, se reintenta desde el listado.
+            (await tx.fiscal_transmissions.findFirst({
+              where: {
+                accounting_entity_id: settings.accounting_entity_id!,
+                document_type: type,
+                related_transmission_id: original.id,
+                dian_status: { not: 'accepted' },
+                evidences: {
+                  some: { evidence_type: 'manual_support', content_hash: contentHash },
+                },
+              },
+            }));
           if (prior) return { replay: true as const, transmission: prior };
 
           if (type === 'credit_note') {
@@ -2771,7 +2812,7 @@ export class SubscriptionFiscalService {
               fiscal_transmission_id: transmission.id,
               evidence_type: 'manual_support',
               storage_key: null,
-              content_hash: idempotencyKey,
+              content_hash: contentHash,
               metadata: {
                 kind: 'platform_invoice_snapshot',
                 customer: original.customer,
@@ -3283,9 +3324,9 @@ export class SubscriptionFiscalService {
       throw new VendixHttpException(
         ErrorCodes.INVOICING_VALIDATE_001,
         first.scope === 'unclosed_residual'
-          ? `Línea ${first.line_index + 1}: el valor con impuesto incluido no se puede despejar a centavos exactos; ` +
-              'ajusta el precio o captura el impuesto como adicional.'
-          : `Línea ${first.line_index + 1}: datos de cantidad, precio, descuento o tarifa inválidos (${first.detail ?? 'sin detalle'}).`,
+          ? `Línea ${first.line_index + 1}: el valor con impuesto incluido no se puede repartir con las tarifas elegidas. ` +
+              'Revisa la tarifa de cada impuesto de esa línea; no se consumió consecutivo.'
+          : `Línea ${first.line_index + 1}: ${describeInvalidLineInput(first.detail)}. No se consumió consecutivo.`,
         { divergences: blocking },
       );
     }

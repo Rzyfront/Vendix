@@ -42,7 +42,8 @@ export class PrintJobsMaintenanceJob {
         distinct: ['store_id'],
         select: { store_id: true },
       });
-      for (const { store_id } of stores) {
+      const waiting = await this.withBackup(now);
+      for (const store_id of new Set([...stores, ...waiting].map((s) => s.store_id))) {
         try {
           await this.storeRunner.runInStoreContext(store_id, () => this.jobs.settleOverdue(now));
         } catch (error) {
@@ -54,6 +55,24 @@ export class PrintJobsMaintenanceJob {
     } finally {
       this.isRunning = false;
     }
+  }
+
+  /** Tiendas con equipo de respaldo y algo sin salir que él podría tomar. */
+  private async withBackup(now: Date): Promise<Array<{ store_id: number }>> {
+    const backups: Array<{ store_id: number }> = await this.prisma.print_agents.findMany({
+      where: { is_backup: true, revoked_at: null },
+      select: { store_id: true },
+    });
+    if (backups.length === 0) return [];
+    return this.prisma.print_jobs.findMany({
+      where: {
+        store_id: { in: backups.map((b) => b.store_id) },
+        status: { in: ['pending', 'failed'] },
+        expires_at: { gt: now },
+      },
+      distinct: ['store_id'],
+      select: { store_id: true },
+    });
   }
 
   /**

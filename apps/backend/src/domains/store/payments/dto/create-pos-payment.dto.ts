@@ -28,6 +28,7 @@ import { table_status_enum } from '@prisma/client';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { PaymentLegDto } from './payment-leg.dto';
 import { ScheduleInputDto } from '../../scheduled-orders/dto/scheduled-orders.dto';
+import type { KitchenAutoFireOutcome } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { OrderLineBookingDto } from '../../orders/dto/order-line-booking.dto';
 
 /** Nota libre de una adición elegida (QUI-994). Mismo límite que la nota de línea. */
@@ -1062,6 +1063,8 @@ export class PosPaymentResponseDto {
     is_partial?: boolean;
     /** S7: amount paid now by the abono (`total_paid` after a single charge). */
     amount_paid?: number;
+    /** QUI-1488: the sale stays pending until its transfer is verified in Pagos. */
+    awaiting_transfer?: boolean;
   };
   payment?: {
     id: number;
@@ -1100,4 +1103,9 @@ export class PosPaymentResponseDto {
   warnings?: string[];
   // Flag to indicate the response came from a draft save (no payment flow).
   _isDraft?: boolean;
+  /**
+   * QUI-1484 — presente si el servidor se encargó de enviar a cocina lo guardado:
+   * la pantalla no lo envía otra vez.
+   */
+  kitchen_auto_fire?: KitchenAutoFireOutcome;
 }

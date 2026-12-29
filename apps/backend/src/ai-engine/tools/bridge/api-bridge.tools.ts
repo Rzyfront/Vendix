@@ -15,9 +15,14 @@ import {
   changeRiskWarning,
   IRREVERSIBLE_DOMAINS,
   missingMethodRefusal,
+  STOP_METHOD_NAMES,
+  stopMethods,
+  stopsOf,
   typedToolRefusal,
+  type CollectedStop,
 } from './capability-registry.service';
 import { AR_PAYMENT_METHOD_LABELS } from '../../../domains/store/accounts-receivable/dto/register-ar-payment.dto';
+import type { QuickCloseRow } from '../../../domains/store/dispatch-routes/utils/quick-close.util';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
 import {
@@ -77,6 +82,10 @@ function requestPath(rawPath: unknown): string {
     .replace(/^\/+/, '')
     .replace(/\/+$/, '');
 }
+
+const QUICK_CLOSE = 'POST store/dispatch-routes/:id/quick-close';
+const SCAN_CONFIRM = 'POST store/dispatch-routes/:id/scan/confirm';
+const DEPOSIT_PAYMENT = 'POST store/reservations/:id/deposit-payment';
 
 /** Campos con el número interno de un medio de pago de la tienda. */
 const METHOD_ID_FIELDS = ['store_payment_method_id', 'down_payment_method_id'];
@@ -476,6 +485,7 @@ export function createApiBridgeTools({
     if (field === 'payment_method') {
       return (
         AR_PAYMENT_METHOD_LABELS[value as keyof typeof AR_PAYMENT_METHOD_LABELS] ??
+        STOP_METHOD_NAMES.get(value) ??
         value
       );
     }
@@ -489,6 +499,58 @@ export function createApiBridgeTools({
       | undefined;
     const name = method?.['display_name'] || system?.display_name;
     return name ? String(name) : `n.º ${value} (no pude leer su nombre)`;
+  }
+
+  /**
+   * Paradas de una ruta que traen dinero, con el medio que dijo la persona.
+   * `undefined`: la ruta no es un cierre. `null`: no se pudo leer. En el cierre
+   * rápido cuentan también las paradas que no vienen en el cuerpo: el servidor
+   * las entrega completas, así que se leen de su propia vista previa.
+   */
+  async function collectedStops(
+    route: string,
+    path: string,
+    body: Record<string, unknown> | undefined,
+  ): Promise<CollectedStop[] | null | undefined> {
+    const said = stopsOf(body);
+    if (route === SCAN_CONFIRM) {
+      return said
+        .filter(
+          (stop) =>
+            Number(stop.collected_amount) > 0 &&
+            stop.result !== 'rejected' &&
+            stop.result !== 'released',
+        )
+        .map((stop) => ({
+          name: `la parada n.º ${stop.stop_id}`,
+          method: stop.payment_method,
+        }));
+    }
+    if (route !== QUICK_CLOSE) return undefined;
+    try {
+      const { response, body: text } = await internalApiText(
+        `${base}/${requestPath(path)}/preview`,
+        {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ stops: said }),
+        },
+      );
+      if (!response.ok) return null;
+      const rows = (JSON.parse(text) as { data?: { stops?: QuickCloseRow[] } })
+        .data?.stops;
+      if (!Array.isArray(rows)) return null;
+      return rows
+        .filter((row) => row.source === 'quick' && row.collected_amount > 0)
+        .map((row) => ({
+          name: `${row.customer_name} (${row.dispatch_number})`,
+          method: said.find((stop) => Number(stop.stop_id) === row.stop_id)
+            ?.payment_method,
+        }));
+    } catch (error) {
+      if (isAgentAbort(error)) throw error;
+      return null;
+    }
   }
 
   return [
@@ -921,6 +983,19 @@ export function createApiBridgeTools({
         const no_method = missingMethodRefusal(method, entry.path, body);
         if (no_method) return { status: 'error' as const, message: no_method };
 
+        const stops = await collectedStops(`${method} ${entry.path}`, path, body);
+        if (stops === null) {
+          return {
+            status: 'error' as const,
+            message:
+              'No pude leer los cobros de la ruta, así que no sé qué medio de pago falta. Pide de nuevo la vista previa del cierre y vuelve a proponerlo.',
+          };
+        }
+        const stop_methods = stops && stopMethods(stops);
+        if (stop_methods && 'refusal' in stop_methods) {
+          return { status: 'error' as const, message: stop_methods.refusal };
+        }
+
         if (entry.multipart && !args.attachment_id) {
           return {
             status: 'error' as const,
@@ -990,6 +1065,19 @@ export function createApiBridgeTools({
             change.field,
             change.to,
           )) as typeof change.to;
+          if (`${method} ${entry.path}` === DEPOSIT_PAYMENT && change.field === 'method') {
+            change.label = labelOf('payment_method');
+            change.to = (await methodName('payment_method', change.to)) as typeof change.to;
+          }
+        }
+
+        if (stop_methods?.shown) {
+          changes?.push({
+            field: 'payment_method',
+            label: 'Medio de pago de cada parada',
+            from: undefined,
+            to: stop_methods.shown,
+          });
         }
 
         // A DELETE has no body, so the card would be empty. Naming the record
@@ -1074,6 +1162,19 @@ export function createApiBridgeTools({
         );
         if (no_method) {
           return JSON.stringify({ applied: false, error: no_method, next_step: no_method });
+        }
+
+        // Si aquí no se puede leer la ruta, responde el propio cierre: la
+        // propuesta ya comprobó los medios y su preview_token frena un cambio.
+        const stops = await collectedStops(
+          `${method} ${entry.path}`,
+          String(args.path),
+          args.body as Record<string, unknown> | undefined,
+        );
+        const stop_methods = stops && stopMethods(stops);
+        if (stop_methods && 'refusal' in stop_methods) {
+          const { refusal } = stop_methods;
+          return JSON.stringify({ applied: false, error: refusal, next_step: refusal });
         }
 
         const attachmentId = args.attachment_id

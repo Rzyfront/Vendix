@@ -37,6 +37,7 @@ export const CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES: Record<
     'qué campañas están programadas',
     'revisa el estado de la campaña de SMS',
     'lista las campañas de correo',
+    'qué campañas prediseñadas tengo guardadas',
   ],
   create_crm_campaign_draft: [
     'prepara una campaña de WhatsApp para los VIP',
@@ -46,6 +47,7 @@ export const CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES: Record<
     'cuánto costaría enviar una campaña a ese segmento',
     'prepara un correo masivo para los inactivos',
     'programa una campaña para el viernes',
+    'guarda una campaña prediseñada para usarla después',
   ],
   send_crm_campaign: [
     'envía la campaña',
@@ -54,5 +56,6 @@ export const CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES: Record<
     'lanza la campaña de los VIP',
     'sí, envíala con ese costo',
     'programa el envío de la campaña',
+    'manda la campaña prediseñada de cumpleaños a los VIP',
   ],
 };

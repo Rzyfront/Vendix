@@ -430,9 +430,11 @@ export function clearInclusiveLine(
 // normalized rate fractions, keep the GREATEST base (in cents) with
 // f(base) <= G, where f(base) = base + Σ trunc(base × r) over the INCLUSIVE
 // rates. Exclusive rates never enter f: they stack ON TOP of the closed
-// subtotal. Never overshoots G; when G is unreachable (f jumps over it, e.g.
-// $17 @ 8%: 1699 → 1701¢) the closest-below persists and the residual is
-// reported for the caller to block on (ADR-04).
+// subtotal. Never overshoots G. When G is unreachable (f jumps over it, e.g.
+// $17 @ 8%: 1699 → 1701¢, $160.000 @ 19%: …99 → …01) the missing cent goes to
+// the quotas with `settleInclusiveCents`, the same rule the order invoice uses
+// (QUI-1490). Only what that rule cannot place is reported as a residual for
+// the caller to block on (ADR-04).
 //
 // Fail-closed (F-033/F-034/F-035/F-036/F-037): every precondition violation is
 // REPORTED in `invalid_inputs` while totals keep the legacy coercion values,
@@ -452,7 +454,7 @@ export function clearInclusiveLine(
  * the search semantics change so an audit can tell which arithmetic produced
  * a persisted base.
  */
-export const INCLUSIVE_ABSORB_KERNEL_VERSION = 'inclusive-absorb-v1' as const;
+export const INCLUSIVE_ABSORB_KERNEL_VERSION = 'inclusive-absorb-v2' as const;
 
 /**
  * Fixed small cap on absorb iterations (F-033).
@@ -521,7 +523,10 @@ export interface AbsorbKernelQuota {
   /** Legacy normalization (lowercase, absent ⇒ `iva`); see `invalid_inputs`. */
   tax_type: string;
   is_inclusive: boolean;
-  /** `trunc(base_final × fraction)` — the DIAN-valid quota by construction. */
+  /**
+   * `trunc(base_final × fraction)`, plus at most 1¢ on an inclusive rate when
+   * the captured gross is unreachable (`settled_cents`).
+   */
   quota: Decimal;
 }
 
@@ -537,6 +542,8 @@ export interface AbsorbKernelResult {
   closed_total: Decimal;
   /** `base_final − B0` in cents: what the absorb moved (0 when already exact). */
   residual_absorbed_cents: number;
+  /** Cents placed by {@link settleInclusiveCents} (0 when `f` reaches gross). */
+  settled_cents: number;
   /** `gross − (base + Σ inclusive quotas)` in cents: 0 ⇔ exact close. */
   unclosed_residual_cents: number;
   closed_exactly: boolean;
@@ -701,6 +708,88 @@ function searchAbsorbCents(
   return { base_cents: best, steps: INCLUSIVE_ABSORB_MAX_STEPS, capped: true, closed: false };
 }
 
+/** One tax row to settle: its rate as a fraction and its current quota. */
+export interface SettleCentsRow {
+  fraction: Decimal;
+  amount: Decimal;
+}
+
+const SETTLE_CENT = new Decimal('0.01');
+
+/**
+ * Is the quota still the tax of that base? Within 1¢ of `round2(base × rate)`,
+ * far inside the ±2.00 slack the DIAN allows on monetary values (Anexo Técnico
+ * 1.9 §5.2.1.1, rule FAX07).
+ */
+function quotaWithinCent(base: Decimal, fraction: Decimal, amount: Decimal): boolean {
+  if (!fraction.greaterThan(0)) return amount.isZero();
+  if (amount.isNegative()) return false;
+  return amount
+    .minus(base.times(fraction).toDecimalPlaces(DIAN_SCALE, Decimal.ROUND_HALF_UP))
+    .abs()
+    .lessThanOrEqualTo(SETTLE_CENT);
+}
+
+/**
+ * Closes a line EXACTLY to `target` (QUI-1490: single owner of the rule, shared
+ * by the order invoice, manual invoices, notes, and the platform rail).
+ *
+ * With 19 % about 1 of every 6 grosses is unreachable by `b + trunc(b × r)`,
+ * which jumps 2¢ at once. In this order:
+ *
+ * 1. ±1¢ per tax row, highest rate first, while the quota stays within 1¢ of
+ *    `round2(base × rate)`.
+ * 2. Whatever is left goes to the base (capped by `max_base`), only if every
+ *    quota stays within that same cent.
+ *
+ * What fits in neither is returned in `residual_cents` and the caller decides.
+ * A quota never moves more than 1¢: beyond that it would be inventing tax.
+ */
+export function settleInclusiveCents(input: {
+  base: Decimal;
+  rows: ReadonlyArray<SettleCentsRow>;
+  target: Decimal;
+  max_base?: Decimal;
+}): { base: Decimal; amounts: Decimal[]; residual_cents: number } {
+  const { rows, target, max_base } = input;
+  let base =
+    max_base && input.base.greaterThan(max_base) ? max_base : input.base;
+  const amounts = rows.map((row) => row.amount);
+  let cents = target
+    .minus(base)
+    .minus(amounts.reduce<Decimal>((a, b) => a.plus(b), new Decimal(0)))
+    .times(100)
+    .toNumber();
+  if (cents !== 0) {
+    const step = cents > 0 ? SETTLE_CENT : SETTLE_CENT.negated();
+    const by_rate = rows
+      .map((row, index) => ({ index, fraction: row.fraction }))
+      .filter((row) => row.fraction.greaterThan(0))
+      .sort((a, b) => b.fraction.comparedTo(a.fraction));
+    for (const { index, fraction } of by_rate) {
+      if (cents === 0) break;
+      const next = amounts[index].plus(step);
+      if (!quotaWithinCent(base, fraction, next)) continue;
+      amounts[index] = next;
+      cents -= Math.sign(cents);
+    }
+  }
+  if (cents !== 0) {
+    const candidate = base.plus(new Decimal(cents).dividedBy(100));
+    if (
+      !candidate.isNegative() &&
+      (!max_base || candidate.lessThanOrEqualTo(max_base)) &&
+      rows.every((row, index) =>
+        quotaWithinCent(candidate, row.fraction, amounts[index]),
+      )
+    ) {
+      base = candidate;
+      cents = 0;
+    }
+  }
+  return { base, amounts, residual_cents: cents };
+}
+
 /**
  * The bounded absorb kernel. See the section docblock for the contract.
  *
@@ -770,8 +859,13 @@ export function absorbInclusiveLine(input: AbsorbKernelLineInput): AbsorbKernelR
   const finish = (
     base: Decimal,
     extra: Partial<AbsorbKernelResult>,
+    /** Settled quotas by rate index; the rest stay truncated. */
+    settled_quotas?: ReadonlyMap<number, Decimal>,
   ): AbsorbKernelResult => {
-    const settled = quotas.map((q) => ({ ...q, quota: truncCents(base.times(q.fraction)) }));
+    const settled = quotas.map((q, index) => ({
+      ...q,
+      quota: settled_quotas?.get(index) ?? truncCents(base.times(q.fraction)),
+    }));
     const inclusive_sum = settled.reduce<Decimal>(
       (acc, q) => (q.is_inclusive ? acc.plus(q.quota) : acc),
       new Decimal(0),
@@ -786,6 +880,7 @@ export function absorbInclusiveLine(input: AbsorbKernelLineInput): AbsorbKernelR
       quotas: settled,
       closed_total,
       residual_absorbed_cents: 0,
+      settled_cents: 0,
       unclosed_residual_cents: Math.max(0, Math.round(unclosed.toNumber())),
       closed_exactly: false,
       steps: 0,
@@ -820,16 +915,38 @@ export function absorbInclusiveLine(input: AbsorbKernelLineInput): AbsorbKernelR
 
   const bruto_cents = gross.times(100);
   const found = searchAbsorbCents(bruto_cents, inclusive_fractions);
-  const base = found.base_cents.dividedBy(100);
+  let base = found.base_cents.dividedBy(100);
+  let settled_quotas: Map<number, Decimal> | undefined;
+  let settled_cents = 0;
+  if (!found.closed && !found.capped) {
+    const inclusive_rows = quotas
+      .map((q, index) => ({ index, fraction: q.fraction, is_inclusive: q.is_inclusive }))
+      .filter((q) => q.is_inclusive)
+      .map((q) => ({ ...q, amount: truncCents(base.times(q.fraction)) }));
+    const missing = gross
+      .minus(inclusive_rows.reduce<Decimal>((acc, q) => acc.plus(q.amount), base))
+      .times(100)
+      .toNumber();
+    const closing = settleInclusiveCents({ base, rows: inclusive_rows, target: gross });
+    // All or nothing: a partial settle would hide part of the residual.
+    if (closing.residual_cents === 0) {
+      base = closing.base;
+      settled_quotas = new Map(
+        inclusive_rows.map((q, position) => [q.index, closing.amounts[position]]),
+      );
+      settled_cents = missing;
+    }
+  }
   const b0_cents = bruto_cents
     .dividedBy(divisor)
     .toDecimalPlaces(0, TRUNCATE);
   const closed = finish(base, {
+    settled_cents,
     residual_absorbed_cents: Math.max(0, found.base_cents.minus(b0_cents).toNumber()),
     steps: found.steps,
     capped: found.capped,
     searched: true,
-  });
+  }, settled_quotas);
   return {
     ...closed,
     closed_exactly: closed.unclosed_residual_cents === 0 && !found.capped,

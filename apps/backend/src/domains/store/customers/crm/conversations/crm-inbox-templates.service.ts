@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { resolveCrmViewer } from '../shared/crm-access';
 import { ErrorCodes } from '../../../../../common/errors';
+import { advertisingWaitsUntil } from '../../../../../messaging/advertising-window';
 import {
   TemplateTokenResolver,
   readTemplateToken,
@@ -38,6 +39,8 @@ export class CrmInboxTemplatesService {
       connected,
       /** Approved ones that use something Vendix cannot send. */
       hidden_count: rows.length - sendable.length,
+      /** When a MARKETING one sent now goes out, by the legal hours; `null` = at once (QUI-1495). */
+      advertising_waits_until: advertisingWaitsUntil(),
       templates: sendable.map(({ template, components, variable_bindings }) => ({
         id: template.id,
         name: template.name,

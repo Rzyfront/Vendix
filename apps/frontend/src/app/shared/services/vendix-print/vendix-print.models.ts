@@ -35,6 +35,9 @@ export type CertificateFormat = (typeof CERTIFICATE_FORMATS)[number];
 export const isCertificate = (document: string): document is CertificateFormat =>
   (CERTIFICATE_FORMATS as readonly string[]).includes(document);
 
+/** Lo que se asigna aparte sin ser una plantilla: cuentas y precuentas; reservas y plan separé. */
+export type RouteFormat = DirectPrintFormat | 'bill' | 'reservation';
+
 /** Rollo de tickets u hoja (carta, media carta, A4). */
 export type PaperKind = 'roll' | 'sheet';
 /** Papel de una impresora de hojas. El tamaño exacto lo pone la plantilla. */
@@ -44,8 +47,8 @@ export const paperKindOf = (paperWidthMm: number): PaperKind =>
   paperWidthMm > 120 ? 'sheet' : 'roll';
 
 /**
- * Documentos que arma la pantalla. Los de rollo salen por la impresora de tickets de
- * la caja; un certificado, por la suya.
+ * Documentos que arma la pantalla. Un certificado va a su impresora de hojas; los demás, a
+ * la de rollo que les toque.
  */
 export type LocalPrintDocument =
   | 'pre_bill'
@@ -54,6 +57,13 @@ export type LocalPrintDocument =
   | 'reservation'
   | 'refund_ticket'
   | CertificateFormat;
+
+/** Con qué documento se asigna una hoja que arma la pantalla. Igual que en el servidor. */
+export const localRouteFormat = (document: LocalPrintDocument): RouteFormat => {
+  if (isCertificate(document)) return document;
+  if (document === 'pre_bill' || document === 'split_ticket') return 'bill';
+  return document === 'refund_ticket' ? 'pos_sale_ticket' : 'reservation';
+};
 
 export type PrintJobStatus =
   | 'pending'
@@ -68,7 +78,7 @@ export interface PrintPrinter {
   agent_id: number;
   name: string;
   printer_key: string;
-  connection: 'windows' | 'network';
+  connection: 'windows' | 'network' | 'bluetooth' | 'usb' | 'browser';
   paper_width_mm: number;
   /** Puntos por pulgada del cabezal. `null` = la app decide. */
   dpi: number | null;
@@ -77,7 +87,7 @@ export interface PrintPrinter {
   status_message: string | null;
 }
 
-/** Un PC de la tienda con la app vinculada. */
+/** Un equipo de la tienda que imprime: con la app (un PC o un Android), o con Vendix abierto en su navegador. */
 export interface PrintAgent {
   id: number;
   name: string;
@@ -86,25 +96,68 @@ export interface PrintAgent {
   last_seen_at: string | null;
   created_at: string;
   is_online: boolean;
+  kind: 'app' | 'browser';
+  /** Es este navegador. */
+  is_this: boolean;
+  /** «Todo»: lo que se imprima en la tienda y nadie más tenga elegido. */
+  prints_all: boolean;
+  /** Imprime lo que el principal no pueda. Uno por tienda. */
+  is_backup: boolean;
+  /** Con cuál imprime «Todo» en rollo y en hoja. `null` = la primera que sirva. */
+  roll_printer_id: number | null;
+  sheet_printer_id: number | null;
+  /** «Desde dónde». Vacías = de todas partes. */
+  only_cash_register_ids: number[];
+  only_kds_ids: number[];
+  only_user_ids: number[];
   printers: PrintPrinter[];
+}
+
+export type PrintAgentChanges = Partial<
+  Pick<
+    PrintAgent,
+    | 'name'
+    | 'is_backup'
+    | 'roll_printer_id'
+    | 'sheet_printer_id'
+    | 'only_cash_register_ids'
+    | 'only_kds_ids'
+    | 'only_user_ids'
+  >
+>;
+
+/** «Qué imprime aquí», y quién manda si otro equipo ya imprime lo mismo. */
+export interface PrintCoverage {
+  mode: 'all' | 'some' | 'none';
+  other_all?: 'replace' | 'copy';
+  other_rules?: 'replace' | 'keep';
 }
 
 export interface PrintRoute {
   id: number;
-  format_type: DirectPrintFormat;
+  format_type: RouteFormat;
   kds_id: number | null;
   cash_register_id: number | null;
   kds_name: string | null;
   cash_register_name: string | null;
   printer_id: number;
+  /** Las que además sacan una copia. */
+  copy_printer_ids: number[];
   copies: number | null;
 }
 
-export interface SavePrintRoute {
-  format_type: DirectPrintFormat;
+/** Un documento en una impresora: para todos, o solo en un área o caja. */
+export interface ReleasePrintRoute {
+  format_type: RouteFormat;
   kds_id?: number;
   cash_register_id?: number;
   printer_id: number;
+}
+
+export interface SavePrintRoute extends ReleasePrintRoute {
+  /** Se suma a las que ya lo imprimen, en vez de reemplazarlas. */
+  copy?: boolean;
+  replaces_printer_id?: number;
   /** Ausente = las copias de la plantilla. */
   copies?: number;
 }
@@ -120,7 +173,35 @@ export interface PrintRouteScopes {
   stations: PrintScope[];
   cash_registers: PrintScope[];
   /** Papel de cada documento, según su plantilla. */
-  papers?: Partial<Record<DirectPrintFormat, PaperKind>>;
+  papers?: Partial<Record<RouteFormat, PaperKind>>;
+}
+
+/** Una línea de «Qué sale y dónde». Sin área ni caja = todas. */
+export interface PrintOverviewRow {
+  format_type: RouteFormat;
+  kds_id: number | null;
+  cash_register_id: number | null;
+  scope_name: string | null;
+  source: 'rule' | 'choice' | 'all' | 'register' | 'backup' | 'browser';
+  places: {
+    printer_id: number;
+    printer_name: string;
+    agent_id: number;
+    agent_name: string;
+    is_ready: boolean;
+    only_some_people: boolean;
+  }[];
+  backup: { printer_name: string; agent_name: string } | null;
+  /** `auto_only`: sale la comanda automática; la que alguien imprime a mano, no. */
+  issue: 'nobody' | 'paper' | 'not_ready' | 'auto_only' | null;
+}
+
+/** Una hoja que este navegador, como equipo que imprime, tiene que sacar. */
+export interface ClaimedPrintJob {
+  id: number;
+  claim_id: string;
+  copies: number;
+  html: string | null;
 }
 
 export interface PrintJob {
@@ -181,7 +262,9 @@ export interface PrintSummaryPrinter {
 }
 
 export interface PrintSummary {
-  direct_formats: DirectPrintFormat[];
+  direct_formats: RouteFormat[];
+  /** Este navegador, si es un equipo que imprime. */
+  this_agent: { id: number; name: string } | null;
   /** Impresiones que fallaron o hay que verificar. */
   needs_attention: number;
   /** Impresiones que esperan a un equipo desconectado. */
@@ -190,6 +273,8 @@ export interface PrintSummary {
 }
 
 export type PrintPanelEvent =
-  | { type: 'print_job.updated'; data: { id: number } }
+  | { type: 'print_job.updated'; data: Pick<PrintJob, 'id' | 'status' | 'printer'> }
   | { type: 'print_agent.updated'; data: { id: number; linked?: boolean } }
+  /** QUI-1484 — cambió la cola de comandas que salen solas. */
+  | { type: 'kitchen_print.updated'; data: { order_id: number } }
   | { type: 'ping' };

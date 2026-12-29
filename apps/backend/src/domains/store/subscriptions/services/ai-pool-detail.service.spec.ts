@@ -84,6 +84,10 @@ describe('AiPoolDetailService (QUI-1477)', () => {
     ];
     const { month: m } = await service.getDetail(1, { people: true }, now);
     expect(sum(m.items)).toBe(1_100);
+    // The balance is charged with the whole prompt, cached part included.
+    expect(prisma.$queryRaw.mock.calls[0][0].sql).toContain(
+      'SUM(prompt_tokens + cache_read_tokens + cache_creation_tokens + completion_tokens)',
+    );
     expect(sum(m.days)).toBe(1_100);
     expect(m.items.find((i) => i.kind === 'chat')).toMatchObject({ tokens: 667, quantity: 5 });
     expect(m.items.find((i) => i.kind === 'document')).toMatchObject({ tokens: 33, quantity: 1 });

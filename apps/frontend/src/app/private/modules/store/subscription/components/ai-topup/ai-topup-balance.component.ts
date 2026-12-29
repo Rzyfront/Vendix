@@ -31,8 +31,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         <div class="flex items-start gap-2 flex-1 min-w-0">
           <app-icon name="sparkles" [size]="18" class="text-primary mt-0.5 shrink-0"></app-icon>
           <p class="text-sm text-text-primary">
-            ¿No quieres esperar? Recarga {{ offerTokens() }} tokens y sigue usando la IA.
-            <span class="text-text-secondary">Vence a los {{ validityDays() }} días.</span>
+            ¿No quieres esperar? Recarga tokens y sigue usando la IA.
           </p>
         </div>
         <app-button variant="ai" size="sm" (clicked)="open()">
@@ -88,6 +87,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             <app-icon name="clock" [size]="12"></app-icon>
             Tienes una recarga con el pago en confirmación.
           </p>
+        } @else if (hasUnfinished()) {
+          <p class="text-xs text-text-secondary">Tienes una recarga sin terminar de pagar.</p>
         }
       </div>
     }
@@ -108,15 +109,14 @@ export class AiTopupBalanceComponent {
   readonly balanceTokens = computed(() => this.summary()?.balance.tokens ?? 0);
   readonly balanceLabel = computed(() => formatAiTokens(this.balanceTokens()));
   readonly balanceMessages = computed(() => approxAiMessages(this.balanceTokens()));
-  readonly offerTokens = computed(() =>
-    formatAiTokens(this.summary()?.offer.tokens ?? 100_000_000),
-  );
-  readonly validityDays = computed(() => this.summary()?.offer.validity_days ?? 30);
   readonly liveTopups = computed(() =>
     (this.summary()?.topups ?? []).filter((t) => t.state === 'paid'),
   );
   readonly hasPending = computed(() =>
-    (this.summary()?.topups ?? []).some((t) => t.state === 'pending'),
+    (this.summary()?.topups ?? []).some((t) => t.state === 'pending' && !t.awaiting_payment),
+  );
+  readonly hasUnfinished = computed(() =>
+    (this.summary()?.topups ?? []).some((t) => t.awaiting_payment),
   );
 
   constructor() {

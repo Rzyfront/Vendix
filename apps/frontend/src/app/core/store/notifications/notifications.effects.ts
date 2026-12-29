@@ -228,6 +228,13 @@ export class NotificationsEffects {
                   );
                   return;
                 }
+                // QUI-1484: llega al conectar y cada vez que la tienda guarda ajustes.
+                if (data?.type === 'settings.updated') {
+                  if (data.kitchen) {
+                    observer.next(AuthActions.storeKitchenSettingsSynced({ kitchen: data.kitchen }));
+                  }
+                  return;
+                }
                 // QUI-1465: «entró un pago» va a la voz, no a la campana.
                 if (this.paymentVoice.receive(data)) return;
                 // El hub SSE por tienda es compartido: además de notificaciones

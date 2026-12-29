@@ -5,6 +5,8 @@ import {
   inject,
   signal,
   computed,
+  effect,
+  untracked,
   DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -12,6 +14,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule, ActivatedRoute, Router } from '@angular/router';
 
 import { AccountService, OrderDetail } from '../../../services/account.service';
+import { GuestOrderSseService } from '../../../services/guest-order-sse.service';
 import { EcommerceBookingService } from '../../../services/ecommerce-booking.service';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { BadgeComponent } from '../../../../../../shared/components/badge/badge.component';
@@ -21,6 +24,10 @@ import { ServiceSessionDetailsComponent } from '../../../components/service-sess
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { RescheduleModalComponent } from '../../../../store/reservations/components/reschedule-modal/reschedule-modal.component';
 import { parseVariantAttributes } from '../../../../../../shared/utils';
+import {
+  OrderProgress,
+  shownOrderProgress,
+} from '../../../../../../shared/utils/order-progress.util';
 import {
   GuestOrderSummaryComponent,
   GuestOrderSummary,
@@ -104,6 +111,7 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
       order: {
         order_number: o.order_number,
         state: o.state,
+        progress: o.progress ?? null,
         channel: o.channel ?? null,
         created_at: o.created_at,
         placed_at: o.placed_at,
@@ -240,6 +248,12 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
     return 'Te notificaremos cuando esté en camino.';
   });
 
+  /** El mismo avance que pinta la barra: no retrocede con la página abierta. */
+  private readonly shownProgress = shownOrderProgress(() => {
+    const o = this.order();
+    return o?.progress ? { order: o.id, next: o.progress } : null;
+  });
+
   readonly shippingBlock = computed(() => {
     const o = this.order();
     if (!o || !this.hasPhysicalItems()) return null;
@@ -252,7 +266,7 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
       return {
         type: 'pickup' as const,
         title:
-          o.state === 'shipped'
+          o.state === 'shipped' || this.shownProgress()?.stage === 'ready'
             ? '¡Tu pedido está listo para recoger!'
             : 'Retiro en tienda',
         method: method?.name || 'Retiro en tienda',
@@ -334,13 +348,47 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
 
   private wompiPollTimer: ReturnType<typeof setInterval> | null = null;
   private toast = inject(ToastService);
+  private readonly sse = inject(GuestOrderSseService);
 
   constructor(
     private account_service: AccountService,
     private booking_service: EcommerceBookingService,
     private route: ActivatedRoute,
     private router: Router,
-  ) {}
+  ) {
+    // QUI-1486: cada aviso en vivo pinta el avance al instante y recarga el
+    // resto de la orden (pagos, envío, factura) sin spinner.
+    effect(() => {
+      if (!this.sse.lastEventAt()) return;
+      const state = this.sse.orderState();
+      const progress = this.sse.progress();
+      untracked(() => this.applyLiveProgress(state, progress));
+    });
+  }
+
+  /** `true` hasta el primer aviso: ese llega con lo que ya se cargó. */
+  private firstLiveEvent = true;
+
+  private applyLiveProgress(
+    state: string | null,
+    progress: OrderProgress | null,
+  ): void {
+    const order = this.order();
+    if (!order) return;
+    const changed =
+      (state != null && state !== order.state) ||
+      (progress != null && progress.stage !== order.progress?.stage);
+    if (changed) {
+      this.order.set({
+        ...order,
+        state: state ?? order.state,
+        progress: progress ?? order.progress,
+      });
+    }
+    const first = this.firstLiveEvent;
+    this.firstLiveEvent = false;
+    if (changed || !first) this.refreshOrderSilently(order.id);
+  }
 
   ngOnInit(): void {
     const order_id = this.route.snapshot.params['id'];
@@ -360,6 +408,7 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.sse.disconnect();
     this.stopServiceLiveRefresh();
     if (this.wompiPollTimer) {
       clearInterval(this.wompiPollTimer);
@@ -458,6 +507,8 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
 
   private serviceRefreshTimer: ReturnType<typeof setInterval> | null = null;
   private serviceRefreshInFlight = false;
+  /** Llegó un aviso con la recarga en curso: esa respuesta puede venir vieja. */
+  private refreshQueued = false;
 
   /** Activa o apaga el refresco según el estado de la atención. */
   private syncServiceLiveRefresh(orderId: number): void {
@@ -482,19 +533,28 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
 
   /** Recarga sin spinner: productos agregados, estado y pago aparecen solos. */
   private refreshOrderSilently(orderId: number): void {
-    if (this.serviceRefreshInFlight) return;
+    if (this.serviceRefreshInFlight) {
+      this.refreshQueued = true;
+      return;
+    }
     this.serviceRefreshInFlight = true;
     this.account_service.getOrderDetail(orderId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
           this.serviceRefreshInFlight = false;
+          if (this.refreshQueued) {
+            this.refreshQueued = false;
+            this.refreshOrderSilently(orderId);
+            return;
+          }
           if (!response.success) return;
           this.order.set(response.data);
           this.syncServiceLiveRefresh(orderId);
         },
         error: (err) => {
           this.serviceRefreshInFlight = false;
+          this.refreshQueued = false;
           // Sesión vencida u orden inexistente/cerrada: reintentar no sirve.
           if (err?.status === 401 || err?.status === 404 || err?.status === 410) {
             this.stopServiceLiveRefresh();
@@ -513,6 +573,9 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
           if (response.success) {
             this.order.set(response.data);
             this.syncServiceLiveRefresh(order_id);
+            this.sse.connectAccount(order_id, () =>
+              this.refreshOrderSilently(order_id),
+            );
           }
           this.is_loading.set(false);
         },

@@ -8,7 +8,12 @@ import {
   CampaignEmailTemplate,
   CampaignTestEmailResult,
   CampaignEstimate,
+  CampaignFollowUpInput,
+  CampaignFollowUpResult,
+  CampaignHistoryQuery,
   CampaignRecipientStatus,
+  CampaignSendWindow,
+  CampaignResult,
   CampaignRecipientsPage,
   CampaignRecipient,
   CampaignsPage,
@@ -17,6 +22,8 @@ import {
   CrmCampaignDetail,
   CrmCampaignWithEstimate,
   CrmSegment,
+  CustomerCampaignMessage,
+  CustomerCampaignsPage,
   LaunchCrmCampaign,
   SaveCrmSegment,
   SaveManualCrmSegment,
@@ -27,6 +34,8 @@ import {
   SegmentMembersImportResult,
   SegmentMembersRemoveResult,
   SegmentPreview,
+  ScheduledSendsEstimate,
+  UpdateCrmCampaign,
 } from './crm-segments.interface';
 
 interface ApiResponse<T> {
@@ -213,7 +222,7 @@ export class CrmSegmentsService {
   campaigns(query: {
     page?: number;
     limit?: number;
-    kind?: 'all' | 'prepared' | 'sends';
+    kind?: 'all' | 'prepared' | 'sends' | 'saved';
   }): Observable<CampaignsPage> {
     return this.http
       .get<ApiResponse<CrmCampaign[]>>(this.campaignsUrl, { params: toParams(query) })
@@ -229,6 +238,44 @@ export class CrmSegmentsService {
   campaign(id: number): Observable<CrmCampaignDetail> {
     return this.http
       .get<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}`)
+      .pipe(map((r) => r.data));
+  }
+
+  /** Edits a draft or a prepared campaign. */
+  updateCampaign(id: number, body: UpdateCrmCampaign): Observable<CrmCampaignWithEstimate> {
+    return this.http
+      .patch<ApiResponse<CrmCampaignWithEstimate>>(`${this.campaignsUrl}/${id}`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** What the scheduled sends of a prepared campaign cost with new content. */
+  estimateScheduledSends(id: number, body: CampaignContentInput): Observable<ScheduledSendsEstimate> {
+    return this.http
+      .post<ApiResponse<ScheduledSendsEstimate>>(`${this.campaignsUrl}/${id}/scheduled/estimate`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** A new prepared campaign with the same content. */
+  duplicateCampaign(id: number): Observable<CrmCampaignDetail> {
+    return this.http
+      .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/duplicate`, {})
+      .pipe(map((r) => r.data));
+  }
+
+  /** Moves a scheduled send that has not started. */
+  rescheduleCampaign(
+    id: number,
+    body: { scheduled_at: string; confirm_estimated_cost: number },
+  ): Observable<CrmCampaignDetail> {
+    return this.http
+      .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/reschedule`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** When a send confirmed now, or for `at`, goes out (QUI-1495). */
+  campaignSendWindow(at: string | null): Observable<CampaignSendWindow> {
+    return this.http
+      .get<ApiResponse<CampaignSendWindow>>(`${this.campaignsUrl}/send-window`, { params: toParams({ at }) })
       .pipe(map((r) => r.data));
   }
 
@@ -270,12 +317,65 @@ export class CrmSegmentsService {
 
   campaignRecipients(
     id: number,
-    query: { page?: number; limit?: number; status?: CampaignRecipientStatus },
+    query: {
+      page?: number;
+      limit?: number;
+      status?: CampaignRecipientStatus;
+      result?: CampaignResult;
+      search?: string;
+    },
   ): Observable<CampaignRecipientsPage> {
     return this.http
       .get<ApiResponse<CampaignRecipient[]>>(`${this.campaignsUrl}/${id}/recipients`, {
         params: toParams(query),
       })
       .pipe(map(toPage));
+  }
+
+  /** Every send, newest first, with its results and who sent it (QUI-1482). */
+  campaignHistory(query: CampaignHistoryQuery): Observable<CampaignsPage> {
+    return this.http
+      .get<ApiResponse<CrmCampaign[]>>(`${this.campaignsUrl}/history`, { params: toParams(query) })
+      .pipe(map(toPage));
+  }
+
+  /** Campaigns one customer received. */
+  customerCampaigns(
+    customerId: number,
+    query: { page?: number; limit?: number },
+  ): Observable<CustomerCampaignsPage> {
+    return this.http
+      .get<ApiResponse<CustomerCampaignMessage[]>>(
+        `${this.campaignsUrl}/by-customer/${customerId}`,
+        { params: toParams(query) },
+      )
+      .pipe(map(toPage));
+  }
+
+  /** Excel of a send with every recipient. */
+  exportCampaign(id: number): Observable<Blob> {
+    return this.http.get(`${this.campaignsUrl}/${id}/export`, { responseType: 'blob' });
+  }
+
+  estimateCampaignRetry(id: number): Observable<CampaignEstimate> {
+    return this.http
+      .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/${id}/retry/estimate`, {})
+      .pipe(map((r) => r.data));
+  }
+
+  /** Sends again only the failed messages, in the same send. */
+  retryCampaign(id: number, confirmEstimatedCost: number): Observable<CrmCampaignDetail> {
+    return this.http
+      .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/retry`, {
+        confirm_estimated_cost: confirmEstimatedCost,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Segment, tasks or opportunities with one group of recipients. */
+  followUpCampaign(id: number, body: CampaignFollowUpInput): Observable<CampaignFollowUpResult> {
+    return this.http
+      .post<ApiResponse<CampaignFollowUpResult>>(`${this.campaignsUrl}/${id}/follow-up`, body)
+      .pipe(map((r) => r.data));
   }
 }

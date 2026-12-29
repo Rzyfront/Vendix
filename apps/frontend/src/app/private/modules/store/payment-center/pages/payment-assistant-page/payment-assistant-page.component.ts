@@ -128,6 +128,7 @@ export class PaymentAssistantPageComponent {
 
   readonly enabledCtrl = new FormControl(false, { nonNullable: true });
   readonly emailCtrl = new FormControl(false, { nonNullable: true });
+  readonly autoFinishCtrl = new FormControl(false, { nonNullable: true });
   readonly aiCtrl = new FormControl({ value: false, disabled: true }, { nonNullable: true });
 
   readonly form = new FormGroup({
@@ -200,6 +201,24 @@ export class PaymentAssistantPageComponent {
       this.toast.success(this.toggleMessage(field, value));
     } catch (error) {
       ctrl.setValue(!value, { emitEvent: false });
+      this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar el cambio.');
+    } finally {
+      this.savingToggle.set(false);
+    }
+  }
+
+  /** «Finalizar la orden cuando se valide el pago» (QUI-1489): works with the assistant on or off. */
+  async onAutoFinishToggle(value: boolean): Promise<void> {
+    if (!this.canEdit() || this.savingToggle()) {
+      this.autoFinishCtrl.setValue(!value, { emitEvent: false });
+      return;
+    }
+    this.savingToggle.set(true);
+    try {
+      this.apply(await firstValueFrom(this.api.update({ auto_finish_orders: value })), { keepForm: true });
+      this.toast.success(value ? 'Las órdenes se finalizan solas al validar su pago' : 'Las órdenes ya no se finalizan solas');
+    } catch (error) {
+      this.autoFinishCtrl.setValue(!value, { emitEvent: false });
       this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar el cambio.');
     } finally {
       this.savingToggle.set(false);
@@ -425,13 +444,16 @@ export class PaymentAssistantPageComponent {
     this.settings.set(settings);
     this.enabledCtrl.setValue(settings.enabled, { emitEvent: false });
     this.emailCtrl.setValue(settings.notices_email_enabled, { emitEvent: false });
+    this.autoFinishCtrl.setValue(!!settings.auto_finish_orders, { emitEvent: false });
     this.aiCtrl.setValue(settings.ai.enabled, { emitEvent: false });
     if (this.canEdit()) {
       this.enabledCtrl.enable({ emitEvent: false });
       this.emailCtrl.enable({ emitEvent: false });
+      this.autoFinishCtrl.enable({ emitEvent: false });
     } else {
       this.enabledCtrl.disable({ emitEvent: false });
       this.emailCtrl.disable({ emitEvent: false });
+      this.autoFinishCtrl.disable({ emitEvent: false });
     }
     if (this.aiEditable()) this.aiCtrl.enable({ emitEvent: false });
     else this.aiCtrl.disable({ emitEvent: false });

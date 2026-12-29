@@ -19,16 +19,26 @@ const UNIQUE: Record<string, (row: Row) => string> = {
   print_printers: (r) => `${r.agent_id}|${r.printer_key}`,
   print_routes: (r) =>
     `${r.store_id}|${r.format_type}|${r.kds_id ?? 0}|${r.cash_register_id ?? 0}`,
+  print_sheet_routes: (r) => `${r.store_id}|${r.format_type}|${r.cash_register_id ?? 0}`,
   print_jobs: (r) => `${r.store_id}|${r.dedupe_key}`,
+  kitchen_print_tasks: (r) => `${r.store_id}|${r.document_id}`,
 };
 
 const DEFAULTS: Record<string, () => Row> = {
-  print_agents: () => ({ token_hash: null, last_seen_at: null, revoked_at: null }),
+  print_agents: () => ({ 
+    token_hash: null, last_seen_at: null, revoked_at: null, kind: 'app', prints_all: false, is_backup: false,
+    roll_printer_id: null, sheet_printer_id: null, only_cash_register_ids: [], only_kds_ids: [], only_user_ids: [],
+  }),
   print_printers: () => ({ is_active: true, is_available: true, status_message: null }),
-  print_routes: () => ({ copies: null }),
+  print_routes: () => ({ copies: null, copy_printer_ids: [], kds_id: null, cash_register_id: null }),
+  print_sheet_routes: () => ({ copies: null, copy_printer_ids: [], cash_register_id: null }),
   print_jobs: () => ({
     format_type: null, status: 'pending', copies: 1, attempts: 0, claim_id: null, lease_expires_at: null,
     printing_started_at: null, printed_at: null, error_code: null, error_message: null,
+  }),
+  kitchen_print_tasks: () => ({
+    status: 'pending', item_ids: [], print_job_ids: [], attempts: 0, claim_id: null, lease_expires_at: null,
+    error_code: null, error_message: null, requested_by: null, queued_at: new Date(), alerted_at: null, printed_at: null,
   }),
 };
 
@@ -80,6 +90,7 @@ export class FakeStoreDb {
         return { ...row, agent };
       }
       case 'print_routes':
+      case 'print_sheet_routes':
       case 'print_jobs':
         return { ...row, printer: one('print_printers', row.printer_id) };
       default:
@@ -100,7 +111,10 @@ export class FakeStoreDb {
   client(scoped: boolean): any {
     const model = (name: string) => {
       const sorted = (args: Row = {}) => {
-        const found = this.find(name, scoped, args.where).map((r) => this.related(name, r));
+        const nested = args.select?.printers?.where;
+        const found = this.find(name, scoped, args.where)
+          .map((r) => this.related(name, r))
+          .map((r) => (nested ? { ...r, printers: r.printers.filter((p: Row) => matchesWhere(p, nested)) } : r));
         return args.orderBy?.id === 'desc' ? found.reverse() : found;
       };
       return {
@@ -153,7 +167,18 @@ export class FakeStoreDb {
         },
       };
     };
-    return new Proxy({}, { get: (_t, name: string) => model(name) });
+    const client: any = new Proxy(
+      {},
+      {
+        get: (_t, name: string) => {
+          if (name === '$transaction') return (run: (tx: unknown) => unknown) => run(client);
+          // `SELECT … FOR UPDATE`: en memoria no hay nada que bloquear.
+          if (name === '$executeRaw') return async () => 1;
+          return model(name);
+        },
+      },
+    );
+    return client;
   }
 }
 
@@ -217,7 +242,7 @@ export function buildVendixPrint(client?: any) {
   const routes = new PrintRoutesService(prisma, gateway);
   const destinations = new PrintDestinationsService(prisma, routes);
   const jobs = new PrintJobsService(
-    prisma, gateway, destinations, hub,
+    prisma, gateway, destinations, hub, routes,
   );
   const agentJobs = new PrintAgentJobsService(prisma, jobs);
   const redis = new FakeRedis();

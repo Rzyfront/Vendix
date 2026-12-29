@@ -449,10 +449,21 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   admin(
     'payment_auto_validated',
     'payments',
-    'Pago validado por el asistente',
+    'Pago verificado por el asistente',
     'Cuando la validación automática de pagos, que está en pruebas, confirma sola una transferencia, para que la revises.',
     {
       keywords: ['pago', 'transferencia', 'validado', 'automática', 'asistente', 'aviso del banco'],
+      user_preference: { group: 'payments', kind: 'broadcast' },
+    },
+  ),
+
+  admin(
+    'payment_not_seen',
+    'payments',
+    'Transferencia que no aparece en el banco',
+    'Cuando pasa el tiempo de tu tienda y el banco no avisa de una transferencia cobrada. Avisa una sola vez por pago.',
+    {
+      keywords: ['pago', 'transferencia', 'por verificar', 'banco', 'no llegó', 'caja'],
       user_preference: { group: 'payments', kind: 'broadcast' },
     },
   ),
@@ -467,6 +478,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     keywords: ['cocina', 'comanda', 'listo', 'mesa', 'kds'],
     user_preference: { group: 'restaurant', kind: 'broadcast' },
   }),
+  admin(
+    'kitchen_dispatch_failed',
+    'restaurant',
+    'Comanda sin imprimir o pedido sin enviar',
+    'Cuando una comanda no sale en la impresora, o un pedido no llega solo a cocina con «Enviar a cocina al pedir» encendido.',
+    { keywords: ['cocina', 'comanda', 'impresora', 'imprimir', 'sin papel', 'pedido'] },
+  ),
   admin(
     'kitchen_ticket_fired',
     'restaurant',
@@ -877,6 +895,11 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   ),
 
   // ── Flujos y tareas ───────────────────────────────────────────────────────
+  // QUI-1482: only to the person who confirmed the send, with its result.
+  admin('crm_campaign_finished', 'customers_crm', 'Campaña terminada', 'Cuando termina, no puede salir o cambia de hora un envío de campaña que tú confirmaste.', {
+    keywords: ['campaña', 'envío', 'segmento', 'whatsapp', 'sms', 'correo'],
+    delivery: 'targeted',
+  }),
   admin('crm_task_assigned', 'workflows', 'Tarea asignada', 'Cuando alguien te asigna una tarea del CRM o te suma como apoyo.', {
     keywords: ['tarea', 'crm', 'asignación', 'responsable'],
     delivery: 'targeted',
@@ -1281,7 +1304,12 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'vendix_account',
     'Saldo de IA bajo o agotado',
     'Cuando la tienda consume el 80 % o el 100 % del saldo de IA de su plan en el periodo. El saldo es uno solo para texto, imágenes y voz.',
-    { keywords: ['ia', 'inteligencia artificial', 'saldo', 'créditos', 'agotado', 'vexi'], new_notice: true },
+    {
+      keywords: ['ia', 'inteligencia artificial', 'saldo', 'créditos', 'agotado', 'vexi'],
+      // QUI-1485: starts on in every store; it goes to whoever can top up or change the plan.
+      delivery: 'targeted',
+      default_recipients: 'store_admins',
+    },
   ),
   admin(
     'crm_sms_spend_limit_reached',
@@ -2109,6 +2137,31 @@ export function customerFlowTemplateScope(
 ): NotificationFlowTemplateBinding | null {
   if (flow.audience !== 'customer' || !flow.templates) return null;
   return flow.template_binding ?? { scope: 'notification_flow', scope_ref: flow.key };
+}
+
+/** Modules whose customer notices are about an order, a booking or stay, or a turn. */
+const SERVICE_NOTICE_MODULES: ReadonlySet<NotificationFlowModule> = new Set<NotificationFlowModule>([
+  'customer_orders',
+  'bookings',
+  'lodging',
+  'customer_queue',
+]);
+/** Of those modules, the ones that invite to buy again or ask for an opinion. */
+const NOT_SERVICE_NOTICES: ReadonlySet<string> = new Set(['service_reminder', 'lodging_guest_post_stay']);
+
+/**
+ * QUI-1495: a notice the customer needs on time (order on its way, booking
+ * reminder, «Es tu turno»). It never waits for the hours of advertising, not
+ * even with a template Meta approved as MARKETING.
+ */
+export function isServiceNoticeFlow(
+  flow: Pick<NotificationFlowDefinition, 'audience' | 'module' | 'key'>,
+): boolean {
+  return (
+    flow.audience === 'customer' &&
+    SERVICE_NOTICE_MODULES.has(flow.module) &&
+    !NOT_SERVICE_NOTICES.has(flow.key)
+  );
 }
 
 /**

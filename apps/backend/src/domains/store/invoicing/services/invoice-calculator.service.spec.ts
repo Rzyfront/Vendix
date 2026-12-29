@@ -316,8 +316,9 @@ describe('InvoiceCalculatorService', () => {
       // «los casos del bug» (PLAN objetivo 5; ver nota en el bloque A.1).
       expect(line.total_amount).toBe('100.00');
       expect(line.absorb).toMatchObject({
-        kernel: 'inclusive-absorb-v1',
+        kernel: 'inclusive-absorb-v2',
         residual_absorbed_cents: 1,
+        settled_cents: 0,
         unclosed_residual_cents: 0,
       });
     });
@@ -2333,11 +2334,10 @@ describe('InvoiceCalculatorService', () => {
       expect(line.total_amount).toBe('100.00');
     });
 
-    it('$17 con INC 8% termina en closest-below + divergencia, sin sobrecobrar (F-039/ADR-04)', () => {
+    it('$17 con INC 8% cierra con el centavo en la cuota, sin divergencia (F-039, QUI-1490)', () => {
       // f(15.74) = 15.74+1.25 = 16.99; f(15.75) = 15.75+1.26 = 17.01 > 17:
-      // bruto INALCANZABLE (1699→1701 en centavos). Se persiste closest-below
-      // y se DIVERGE (bloquea pre-numeración en A.2, F-060); hoy el corto
-      // persiste en silencio. El timeout es la prueba de terminación.
+      // la tarifa no alcanza el bruto (1699→1701 en centavos) y el centavo va
+      // a la cuota. El timeout es la prueba de terminación.
       const result = service.calculate(
         oneLine({
           quantity: 1,
@@ -2349,18 +2349,15 @@ describe('InvoiceCalculatorService', () => {
 
       const [line] = result.lines;
       expect(line.line_extension_amount).toBe('15.74');
-      expect(line.tax_amount).toBe('1.25');
-      expect(line.total_amount).toBe('16.99');
-      expect(Number(line.total_amount)).toBeLessThanOrEqual(17);
-      // El silencio es el bug: sin cierre exacto hay divergencia tipada
-      // (A.2 fija el scope exacto; acá se exige el hecho, no el nombre).
-      expect(result.divergences.length).toBeGreaterThan(0);
+      expect(line.tax_amount).toBe('1.26');
+      expect(line.total_amount).toBe('17.00');
+      expect(result.divergences).toEqual([]);
     }, 10000);
 
-    it('$3.000 con IVA 19% + INC 8% dentro ⇒ closest-below 2999.99 + divergencia (F-007)', () => {
+    it('$3.000 con IVA 19% + INC 8% dentro ⇒ 3000.00, el centavo al IVA (F-007)', () => {
       // B0 = trunc(3000/1.27) = 2362.20 → 2999.98 (hoy).
       // +1¢: 2362.21 + trunc(448.8199)=448.81 + trunc(188.9768)=188.97
-      // = 2999.99 ✓. +2¢: la parte IVA salta a 448.82 → 3000.01 overshoot.
+      // = 2999.99 ✓. +2¢: saltaría a 3000.01: el centavo va a la tarifa mayor.
       const result = service.calculate(
         oneLine({
           quantity: 1,
@@ -2375,10 +2372,10 @@ describe('InvoiceCalculatorService', () => {
 
       const [line] = result.lines;
       expect(line.line_extension_amount).toBe('2362.21');
-      expect(line.taxes[0].tax_amount).toBe('448.81');
+      expect(line.taxes[0].tax_amount).toBe('448.82');
       expect(line.taxes[1].tax_amount).toBe('188.97');
-      expect(line.total_amount).toBe('2999.99');
-      expect(result.divergences.length).toBeGreaterThan(0);
+      expect(line.total_amount).toBe('3000.00');
+      expect(result.divergences).toEqual([]);
     });
 
     it('$1.000 con IVA 19% + IVA 5% dentro ⇒ base 806.46, total 1000.00', () => {
@@ -2469,11 +2466,11 @@ describe('InvoiceCalculatorService', () => {
       expect(result.divergences.length).toBeGreaterThan(0);
     });
 
-    it('descuento 9.89 sobre $3.000 INC 8%: G=2990.11 inalcanzable ⇒ 2990.10 + divergencia (F-006)', () => {
+    it('descuento 9.89 sobre $3.000 INC 8%: G=2990.11 cierra con el centavo en la cuota (F-006)', () => {
       // Neto capturado (con impuesto dentro): 3000 − 9.89 = 2990.11.
       // B0 = trunc(2990.11/1.08) = 2768.62;
       // f = 2768.62 + trunc(221.4896)=221.48 = 2990.10;
-      // +1¢ → 2990.12 overshoot: closest-below + divergencia.
+      // +1¢ → 2990.12: el centavo va a la cuota.
       const result = service.calculate(
         oneLine({
           quantity: 1,
@@ -2487,9 +2484,9 @@ describe('InvoiceCalculatorService', () => {
       const [line] = result.lines;
       expect(line.net_entered_amount).toBe('2990.11');
       expect(line.line_extension_amount).toBe('2768.62');
-      expect(line.tax_amount).toBe('221.48');
-      expect(line.total_amount).toBe('2990.10');
-      expect(result.divergences.length).toBeGreaterThan(0);
+      expect(line.tax_amount).toBe('221.49');
+      expect(line.total_amount).toBe('2990.11');
+      expect(result.divergences).toEqual([]);
     });
   });
 

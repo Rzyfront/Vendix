@@ -192,6 +192,30 @@ export interface LaunchCrmCampaign {
   confirm_estimated_cost: number;
 }
 
+/** New content of a draft or a prepared campaign (QUI-1482). */
+export interface UpdateCrmCampaign extends CreateCrmCampaign {
+  /** Prepared: also apply it to its scheduled sends, confirming their cost. */
+  update_scheduled?: boolean;
+  confirm_scheduled_cost?: number;
+}
+
+/** Scheduled sends of a prepared campaign with new content (QUI-1482). */
+export interface ScheduledSendsEstimate {
+  sends: Array<{
+    id: number;
+    scheduled_at: string;
+    segments: Array<{ id: number; name: string }>;
+    recipients: number;
+    recipients_unknown_consent?: number;
+    estimated_cost: number;
+    confirmed_cost: number;
+  }>;
+  recipients: number;
+  recipients_unknown_consent?: number;
+  estimated_cost: number;
+  currency: 'USD';
+}
+
 /** What the first eligible recipient would receive. */
 export interface CampaignSample {
   customer_name: string;
@@ -209,6 +233,8 @@ export interface CampaignEstimate {
   /** Customers in more than one segment, counted once. */
   segments_overlap: number;
   recipients: number;
+  /** Of `recipients`: without a recorded permission; they receive it too. */
+  recipients_unknown_consent?: number;
   excluded_no_consent: number;
   /** Of `excluded_no_consent`: customers who unsubscribed. */
   excluded_opted_out?: number;
@@ -216,6 +242,8 @@ export interface CampaignEstimate {
   excluded_unknown?: number;
   excluded_no_address: number;
   excluded_duplicate: number;
+  /** Retry only: failed messages that would fail again (QUI-1482). */
+  excluded_not_retryable?: number;
   /** USD, up to 4 decimals. */
   estimated_cost: number;
   currency: 'USD';
@@ -225,6 +253,22 @@ export interface CampaignEstimate {
   exceeds_max_recipients: boolean;
   template_verified: boolean | null;
   sample: CampaignSample | null;
+}
+
+/** When a send goes out by the legal hours of advertising (QUI-1495). */
+export interface CampaignSendWindow {
+  /** At the moment asked for; otherwise `send_at` is the next allowed one. */
+  allowed: boolean;
+  reason: 'sunday' | 'holiday' | 'before_hours' | 'after_hours' | null;
+  send_at: string;
+}
+
+/** Person who sent or scheduled a campaign; internal, the customer never sees it. */
+export interface CampaignSender {
+  id: number;
+  name: string;
+  /** Through Vex or an AI connected by the store; `null` = from the screen. */
+  via: 'vex' | 'external_ai' | null;
 }
 
 export interface CrmCampaign {
@@ -244,7 +288,21 @@ export interface CrmCampaign {
   recipients_total: number;
   recipients_sent: number;
   recipients_failed: number;
+  /** Counted from the messages: total = sent + failed + pending (QUI-1482). */
+  recipients_delivered?: number;
+  recipients_pending?: number;
+  /** Its messages wait for the legal hours of advertising (QUI-1495). */
+  waiting_until?: string | null;
+  /** Why a send that failed before starting did not go out. */
+  failure_reason?: string | null;
   estimated_cost: string | number | null;
+  recipients_read?: number;
+  /** Sum of the price Vendix kept for each SMS; no provider reports what it charged. */
+  charged_cost?: number | null;
+  /** Estimated cost: the confirmed one, and only of what left once it ended. */
+  cost?: number | null;
+  cost_is_estimated?: boolean;
+  sent_by?: CampaignSender | null;
   /** Prepared campaign: content only, launched to segments later. */
   is_prepared: boolean;
   launched_from_id: number | null;
@@ -269,18 +327,27 @@ export interface CampaignMetrics {
   sent: number;
   delivered: number;
   read: number;
-  /** Any customer message within 72 h, or the template button. */
+  /** First message of the customer in the same channel within 7 days. */
   replied?: number;
+  /** Follow-up groups: unread + read_no_reply + replied = sent. */
+  unread?: number;
+  read_no_reply?: number;
+  /** Customers of each group for the follow-up, without who opted out. */
+  follow_up?: Record<CampaignFollowUpGroup, number>;
   /** Failed plus bounced: every recipient whose email did not arrive. */
   failed: number;
   /** Of `failed`, the ones the mail server bounced (QUI-1198 r5 H1). */
   bounced?: number;
   opted_out: number;
   failed_by_reason: Record<string, number>;
+  /** The same failures in plain words (QUI-1482). */
+  failures?: Array<{ reason: string; count: number }>;
 }
 
 export interface CrmCampaignDetail extends CrmCampaign {
   metrics: CampaignMetrics;
+  /** Failed messages that «Reintentar fallidos» can send again. */
+  retryable?: number;
   /** Launches of a prepared campaign, newest first; empty for a send. */
   launches: CrmCampaign[];
 }
@@ -299,6 +366,8 @@ export interface CampaignsPage {
 
 export type CampaignRecipientStatus =
   | 'queued'
+  /** Being handed to the provider. */
+  | 'sending'
   | 'sent'
   | 'delivered'
   | 'read'
@@ -310,12 +379,27 @@ export interface CampaignRecipient {
   id: number;
   status: CampaignRecipientStatus;
   error_code: string | null;
+  /** Plain reason of a failed or bounced message (QUI-1482). */
+  failure_reason?: string | null;
   sent_at: string | null;
   delivered_at: string | null;
   read_at: string | null;
   failed_at: string | null;
   cost_amount: string | number | null;
-  conversation_id: number;
+  /** `null` when the viewer may not open that chat (QUI-1482). */
+  conversation_id: number | null;
+  /** The message as it left for this customer. */
+  subject?: string | null;
+  body?: string | null;
+  template_variables?: string[];
+  /** Email with a template: `body` only has its name. */
+  email_templated?: boolean;
+  /** The email as it left was kept and the viewer may open it. */
+  email_preview?: boolean;
+  replied_at?: string | null;
+  /** First answer; only for whoever may open the chat. */
+  reply_text?: string | null;
+  opted_out_at?: string | null;
   customer: { id: number; first_name: string | null; last_name: string | null } | null;
   /** Masked unless the viewer has `store:customers:contact:read`. */
   address: string;
@@ -323,6 +407,74 @@ export interface CampaignRecipient {
 
 export interface CampaignRecipientsPage {
   data: CampaignRecipient[];
+  total: number;
+  page: number;
+  totalPages: number;
+}
+
+/** One figure of a send: the list filtered by it has exactly that many rows. */
+export type CampaignResult =
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'replied'
+  | 'failed'
+  | 'pending'
+  | 'opted_out'
+  | 'unread'
+  | 'read_no_reply'
+  | 'no_reply';
+
+export type CampaignHistoryStatus = Exclude<CampaignStatus, 'draft'>;
+
+/** Filters of «Historial de envíos» (QUI-1482). */
+export interface CampaignHistoryQuery {
+  page?: number;
+  limit?: number;
+  search?: string;
+  channel?: CampaignChannel | '';
+  segment_id?: number | null;
+  status?: CampaignHistoryStatus | '';
+  date_from?: string;
+  date_to?: string;
+}
+
+export type CampaignFollowUpGroup = 'unread' | 'read_no_reply' | 'no_reply' | 'replied';
+export type CampaignFollowUpAction = 'segment' | 'task' | 'opportunity';
+
+export interface CampaignFollowUpInput {
+  group: CampaignFollowUpGroup;
+  action: CampaignFollowUpAction;
+  /** Name of the segment, or title of each task or opportunity. */
+  name: string;
+  confirm_customers: number;
+  assigned_user_id?: number;
+  due_at?: string;
+}
+
+export interface CampaignFollowUpResult {
+  created: number;
+  failed: number;
+  segment: { id: number; name: string } | null;
+}
+
+/** A campaign one customer received. */
+export interface CustomerCampaignMessage {
+  id: number;
+  status: CampaignRecipientStatus;
+  channel: CampaignChannel;
+  created_at: string;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  failed_at: string | null;
+  failure_reason: string | null;
+  conversation_id: number | null;
+  campaign: { id: number; name: string } | null;
+}
+
+export interface CustomerCampaignsPage {
+  data: CustomerCampaignMessage[];
   total: number;
   page: number;
   totalPages: number;

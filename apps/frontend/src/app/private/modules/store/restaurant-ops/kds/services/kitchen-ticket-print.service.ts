@@ -1,5 +1,5 @@
-import { Injectable, computed, inject } from '@angular/core';
-import { firstValueFrom, retry } from 'rxjs';
+import { Injectable, Injector, computed, inject } from '@angular/core';
+import { firstValueFrom, retry, timeout } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type {
   HybridPrintTrigger,
@@ -11,6 +11,7 @@ import {
   type PrintTrigger,
 } from '../../../../../../shared/services/print/document-print.service';
 import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
+import { KitchenPrintLiveService } from '../../../../../../shared/services/kitchen-print/kitchen-print-live.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /**
@@ -92,6 +93,7 @@ export class KitchenTicketPrintService {
   private readonly documentPrint = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
   private readonly ticketsApi = inject(KitchenTicketsService);
+  private readonly injector = inject(Injector);
 
   private static readonly AUTO_DEDUP_WINDOW_MS = 30_000;
   /** QUI-1333 r4 — reintentos de la marca `manual_printed_at` (híbrida). */
@@ -103,6 +105,8 @@ export class KitchenTicketPrintService {
    * repetida junto con el reintento.
    */
   static readonly PRINT_REQUEST_TIMEOUT_MS = 30_000;
+  /** QUI-1484 — tope de la pregunta «¿la imprimo yo?». */
+  static readonly CLAIM_TIMEOUT_MS = 10_000;
   private readonly recentAutoPrints = new Map<number, number>();
   private printChain: Promise<void> = Promise.resolve();
 
@@ -129,20 +133,44 @@ export class KitchenTicketPrintService {
   );
 
   /**
+   * QUI-1484 — «Enviar a cocina al pedir»: la comanda sale donde está la
+   * impresora. Este equipo solo imprime lo que el servidor no se quedó.
+   */
+  readonly autoFire = computed(
+    () => this.settingsFacade.settings()?.restaurant?.kitchen_auto_fire?.enabled === true,
+  );
+
+  /**
+   * Le dice a quien pidió si la comanda ya salió. Apagada la opción, nada.
+   * `ticketIds`: solo la de ese envío, no una ronda anterior sin resolver.
+   */
+  followOrder(orderId: number | null | undefined, ticketIds: number[] = []): void {
+    if (orderId && this.autoFire() && this.canPrintTickets()) {
+      void this.injector.get(KitchenPrintLiveService).follow(orderId, ticketIds);
+    }
+  }
+
+  /**
    * Impresion automatica tras el envio a cocina. Fisica: como siempre. Hibrida
    * con «Al enviar a cocina»: imprime solo lo que el backend le asigna a este
-   * equipo. En el resto de casos es un no-op.
+   * equipo. En el resto de casos es un no-op. `orderId`: además le dice a quien
+   * pidió si la comanda que imprime el servidor ya salió (QUI-1484).
    */
   printAfterFire(
     ticketIds: Array<number | null | undefined> | null | undefined,
     onFailure?: PrintFailureHandler,
+    orderId?: number | null,
   ): void {
     if (!ticketIds?.length) return;
+    const valid = [...new Set(ticketIds.filter((id): id is number => id != null))];
+    this.followOrder(orderId, valid);
     if (this.isPhysicalKitchen()) {
-      const fresh = this.collapseForMode(ticketIds).filter(
-        (id) => !this.isDuplicateAutoPrint(id),
-      );
-      for (const id of fresh) this.enqueue(id, 'automatic', { onFailure });
+      // QUI-1484: pregunta siempre. Un equipo con ajustes viejos no sabe que el
+      // servidor ya se quedó la comanda, y saldría dos veces.
+      if (this.autoFire()) void this.claimAndPrint(valid, onFailure);
+      else if (valid.length > 0 && !this.isDuplicateAutoPrint(valid[0])) {
+        void this.claimAndPrint(valid, onFailure, true);
+      }
       return;
     }
     if (this.isHybridKitchen() && this.hybridPrintTrigger() === 'on_fire') {
@@ -251,19 +279,28 @@ export class KitchenTicketPrintService {
 
   private async claimAndPrint(
     ticketIds: number[],
-    onFailure: PrintFailureHandler,
+    onFailure?: PrintFailureHandler,
+    /** Sin la opción encendida, una pregunta sin respuesta no deja a cocina sin comanda. */
+    printIfUnknown = false,
   ): Promise<void> {
     if (ticketIds.length === 0) return;
     let claimed: number[];
     try {
-      claimed = await firstValueFrom(this.ticketsApi.claimFirePrint(ticketIds));
+      claimed = await firstValueFrom(
+        this.ticketsApi
+          .claimFirePrint(ticketIds)
+          .pipe(timeout(KitchenTicketPrintService.CLAIM_TIMEOUT_MS)),
+      );
     } catch (err) {
-      // El envío a cocina ya ocurrió: solo se avisa.
       console.error('[KitchenTicketPrint] no se pudo reclamar la impresion', { ticketIds, err });
-      this.reportFailure(ticketIds[0], onFailure);
-      return;
+      if (!printIfUnknown) {
+        // El envío a cocina ya ocurrió: solo se avisa.
+        this.reportFailure(ticketIds[0], onFailure);
+        return;
+      }
+      claimed = ticketIds;
     }
-    for (const id of claimed) this.enqueue(id, 'automatic', { onFailure });
+    for (const id of this.collapseForMode(claimed)) this.enqueue(id, 'automatic', { onFailure });
   }
 
   /**
@@ -307,8 +344,9 @@ export class KitchenTicketPrintService {
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
       // Un resultado con documents 0 en 'automatic' = el comercio no
-      // auto-imprime (silencio); en 'explicit' es una hoja que no salió.
-      if (result === null || (trigger === 'explicit' && result.documents === 0)) {
+      // auto-imprime (silencio); en 'explicit' es una hoja que no salió, salvo que
+      // la persona haya cerrado la pregunta de dónde imprimir (`announced`).
+      if (result === null || (trigger === 'explicit' && result.documents === 0 && !result.announced)) {
         this.reportFailure(ticketId, onFailure);
       } else if (result.documents > 0) {
         onPrinted?.(ticketId);

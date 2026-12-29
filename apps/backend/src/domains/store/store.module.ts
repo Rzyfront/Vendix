@@ -64,6 +64,7 @@ import { VexModule } from './vex/vex.module';
 import { DispatchNotesModule } from './dispatch-notes/dispatch-notes.module';
 import { DispatchRoutesModule } from './dispatch-routes/dispatch-routes.module';
 import { CarrierModule } from './carrier/carrier.module';
+import { LoyaltyModule } from './loyalty/loyalty.module';
 import { McpModule } from './mcp/mcp.module';
 import { AccountsReceivableModule } from './accounts-receivable/accounts-receivable.module';
 import { WalletModule } from './wallet/wallet.module';
@@ -110,6 +111,7 @@ import { ImportsModule } from './imports/imports.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
 import { VendixPrintModule } from './vendix-print/vendix-print.module';
+import { KitchenPrintModule } from './kitchen-print/kitchen-print.module';
 import { PrintTemplateDesignModule } from './print-formats/vex-design/print-template-design.module';
 import { TemplatesModule } from './templates/templates.module';
 import { CrmModule } from './crm/crm.module';
@@ -190,6 +192,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     DispatchNotesModule,
     DispatchRoutesModule,
     CarrierModule,
+    LoyaltyModule,
     McpModule,
     AccountsReceivableModule,
     WalletModule,
@@ -237,6 +240,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     WeeklyReportModule,
     PrintFormatsModule,
     VendixPrintModule,
+    KitchenPrintModule,
     PrintTemplateDesignModule,
     TemplatesModule,
     CrmModule,

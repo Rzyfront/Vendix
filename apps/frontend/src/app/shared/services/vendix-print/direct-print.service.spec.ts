@@ -8,6 +8,8 @@ import {
   PrintUnansweredError,
   printFailureMessage,
 } from './direct-print.service';
+import { DialogService } from '../../components/dialog/dialog.service';
+import { savePrintDestinationPreference } from './print-device';
 import { VendixPrintApiService } from './vendix-print-api.service';
 import { VendixPrintLiveService } from './vendix-print-live.service';
 import { PrintJob } from './vendix-print.models';
@@ -30,6 +32,7 @@ describe('DirectPrintService', () => {
     jasmine.Spy
   >;
   let direct: DirectPrintService;
+  let confirmChoice: jasmine.Spy;
 
   const settle = async () => {
     for (let i = 0; i < 15; i++) await Promise.resolve();
@@ -51,15 +54,21 @@ describe('DirectPrintService', () => {
       announceMissingRegister: jasmine.createSpy('announceMissingRegister'),
       announceRejected: jasmine.createSpy('announceRejected'),
     };
+    confirmChoice = jasmine.createSpy('confirmChoice').and.resolveTo('confirm');
+    savePrintDestinationPreference('point');
     TestBed.configureTestingModule({
       providers: [
         { provide: VendixPrintApiService, useValue: api },
         { provide: VendixPrintLiveService, useValue: live },
+        { provide: DialogService, useValue: { confirmChoice } },
       ],
     });
     direct = TestBed.inject(DirectPrintService);
   });
-  afterEach(() => jasmine.clock().uninstall());
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    savePrintDestinationPreference('point');
+  });
 
   it('sin Vendix Print, o con otro documento, no hace ninguna petición', async () => {
     expect(await direct.send({ ...TICKET, formatType: 'credit_note' })).toBeNull();
@@ -79,7 +88,9 @@ describe('DirectPrintService', () => {
       request_id: jasmine.stringMatching(/^[0-9a-f-]{36}$/),
       notices: ['pre_bill'],
     });
-    expect(live.announceSent).toHaveBeenCalledOnceWith([job], 'Enviado a la impresora.');
+    expect(live.announceSent).toHaveBeenCalledOnceWith([job], undefined);
+    // Una cuenta sale directo aunque la tienda solo haya elegido las cuentas.
+    expect(live.printsDirect).toHaveBeenCalledOnceWith('pos_sale_ticket', 'bill');
   });
 
   it('la comanda automática va sin identificador (entra una vez) y sin aviso de más', async () => {
@@ -119,6 +130,56 @@ describe('DirectPrintService', () => {
     expect(await direct.send({ ...TICKET, formatType: 'credit_note' })).toBeNull();
   });
 
+  describe('qué eligió este dispositivo', () => {
+    it('«Imprimir aquí» abre el navegador; la comanda que sale sola va igual a cocina', async () => {
+      savePrintDestinationPreference('here');
+      expect(await direct.send(TICKET)).toBeNull();
+      expect(api.send).not.toHaveBeenCalled();
+      expect((await direct.send(COMANDA))?.jobs).toEqual([job]);
+      expect(confirmChoice).not.toHaveBeenCalled();
+    });
+
+    for (const preference of ['here', 'ask'] as const) {
+      it(`la corrección de cocina va a cocina aunque el dispositivo diga «${preference}»`, async () => {
+        savePrintDestinationPreference(preference);
+        const correction = { ...COMANDA, documentId: '10:correction:101:1:3', automatic: false };
+        expect((await direct.send(correction))?.jobs).toEqual([job]);
+        expect(confirmChoice).not.toHaveBeenCalled();
+      });
+    }
+
+    it('«Preguntar» respeta la respuesta, y cerrar la pregunta no imprime', async () => {
+      savePrintDestinationPreference('ask');
+      expect((await direct.send(TICKET))?.jobs).toEqual([job]);
+      confirmChoice.and.resolveTo('cancel');
+      expect(await direct.send({ ...TICKET, documentId: 82 })).toBeNull();
+      confirmChoice.and.resolveTo('dismiss');
+      expect(await direct.send({ ...TICKET, documentId: 83 })).toEqual({
+        jobs: [],
+        browserDocuments: [],
+        announced: true,
+      });
+      expect(api.send).toHaveBeenCalledTimes(1);
+      // Lo que sale solo no pregunta: nadie está mirando.
+      await direct.send({ ...TICKET, documentId: 84, automatic: true });
+      expect(confirmChoice).toHaveBeenCalledTimes(3);
+    });
+
+    it('en una masiva pregunta una sola vez', async () => {
+      savePrintDestinationPreference('ask');
+      for (const documentId of [1, 2, 3]) await direct.send({ ...TICKET, documentId, silent: true });
+      expect(confirmChoice).toHaveBeenCalledTimes(1);
+      expect(api.send).toHaveBeenCalledTimes(3);
+    });
+
+    it('sin punto de impresión no pregunta nada', async () => {
+      savePrintDestinationPreference('ask');
+      live.printsDirect.and.resolveTo(false);
+      expect(await direct.send(TICKET)).toBeNull();
+      expect(confirmChoice).not.toHaveBeenCalled();
+    });
+  });
+
   describe('hojas que arma la pantalla', () => {
     const SHEET: LocalPrintRequest = {
       document: 'pre_bill',
@@ -132,9 +193,9 @@ describe('DirectPrintService', () => {
     };
     const ids = () => api.sendLocal.calls.allArgs().map(([body]) => body.request_id);
 
-    it('va a la impresora de tickets con su papel y sus copias', async () => {
+    it('va a la impresora de las cuentas con su papel y sus copias', async () => {
       expect((await direct.sendLocal({ ...SHEET, orderId: 50 }))?.jobs).toEqual([job]);
-      expect(live.printsDirect).toHaveBeenCalledOnceWith('pos_sale_ticket');
+      expect(live.printsDirect).toHaveBeenCalledOnceWith('bill');
       expect(api.sendLocal).toHaveBeenCalledOnceWith(
         jasmine.objectContaining({
           document: 'pre_bill',

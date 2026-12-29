@@ -91,6 +91,18 @@ export function formatDateTime(iso: string | null | undefined): string {
 }
 
 /**
+ * «lunes, 4 de enero, 7:00 a. m.» in Colombian time, the one of the legal hours
+ * of advertising (QUI-1495), wherever the screen is open.
+ */
+export function formatColombiaDateTime(iso: string | null | undefined): string {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString('es-CO', {
+    ...panelHour({ weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }),
+    timeZone: 'America/Bogota',
+  });
+}
+
+/**
  * The look of `formatDateTime` (day, short month, time) for
  * `formatPanelDateTime`: same text, in the store time zone (QUI-1219 r5 H6).
  */

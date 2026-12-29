@@ -92,6 +92,7 @@ const EXPECTED: string[] = [
  * en su propio PR con decisión de Rafael y actualizar este snapshot.
  * Supervisor + `store:pos:shipping_price_override`: hotfix #1873 (Rafael,
  * 12-dic-2026 23:43), entró a develop en su propio PR.
+ * Supervisor + `store:loyalty:*` sin configurar: plan aprobado de QUI-1492.
  */
 const FISCAL_SUPERVISOR_SNAPSHOT: string[] = [
   'invoicing:read',
@@ -193,6 +194,10 @@ const SUPERVISOR_SNAPSHOT: string[] = [
   'store:kds_sessions:read',
   'store:kitchen_fire:read',
   'store:layaway:read',
+  'store:loyalty:adjust',
+  'store:loyalty:enroll',
+  'store:loyalty:read',
+  'store:loyalty:redeem',
   'store:menus:read',
   'store:metadata:read',
   'store:orders:bulk_print',

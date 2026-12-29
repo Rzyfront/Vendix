@@ -68,7 +68,15 @@ export interface PosFireItemNote {
  * aplana desde la relación `products` para que los llamadores filtren los
  * `prepared` sin conocer la forma del include.
  */
+/** QUI-1484 — cómo terminó el envío a cocina que hizo el servidor al guardar la orden. */
+type KitchenAutoFireOutcome =
+  | { status: 'sent'; result: FireOrderItemsResponse }
+  | { status: 'nothing' }
+  | { status: 'failed' };
+
 export interface CounterOrderResult {
+  /** Presente si el servidor se encargó de enviarla: la pantalla no la envía otra vez. */
+  kitchen_auto_fire?: KitchenAutoFireOutcome;
   id: number;
   order_number?: string;
   state?: string;
@@ -413,6 +421,23 @@ export class PosRestaurantIntegrationService {
   }
 
   /**
+   * Envía a cocina la orden de mostrador recién guardada. Si el servidor ya lo hizo
+   * al guardarla (QUI-1484), devuelve ese resultado sin pedirlo otra vez.
+   */
+  fireCounterOrder(
+    order: CounterOrderResult,
+    orderItemIds: number[],
+  ): Observable<FireOrderItemsResponse | null> {
+    const auto = order.kitchen_auto_fire;
+    if (!auto) return this.maybeFireKitchen(order.id, orderItemIds);
+    if (auto.status === 'failed') {
+      return throwError(() => new Error('El servidor no pudo enviar la orden a cocina'));
+    }
+    this._preparedFired.set(true);
+    return of(auto.status === 'sent' ? auto.result : null);
+  }
+
+  /**
    * Create a draft counter (table-less) order so its `prepared` items can be
    * fired to the kitchen without opening a table. Used for mostrador / para
    * llevar flows where there is no `table_session`.
@@ -452,7 +477,12 @@ export class PosRestaurantIntegrationService {
           }
           return this.http
             .get<ApiResponse<any>>(`${this.apiUrl}/store/orders/${orderId}`)
-            .pipe(map((r) => this.toCounterOrderResult(orderId, r?.data)));
+            .pipe(
+              map((r) => ({
+                ...this.toCounterOrderResult(orderId, r?.data),
+                ...(res.kitchen_auto_fire && { kitchen_auto_fire: res.kitchen_auto_fire }),
+              })),
+            );
         }),
         catchError((err) =>
           throwError(() =>

@@ -69,7 +69,7 @@ export interface AutoNotice {
 export interface AutoFacts {
   settings: Pick<ResolvedAssistantSettings, 'enabled' | 'mode' | 'auto_enabled_at' | 'auto_threshold' | 'auto_max_amount'>;
   payment: { source_type: string; amount: number; registered_at: Date };
-  /** Pendiente en una orden pendiente de pago, sin rechazo vigente ni aviso ya reservado. */
+  /** Por verificar: pendiente en una orden pendiente de pago, o ya cobrada (QUI-1488); sin rechazo vigente ni aviso ya reservado. */
   still_pending: boolean;
   covers_order: boolean;
   /** La transferencia es mayor que lo que hoy se debe de la orden. */
@@ -109,7 +109,7 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   const reasons: AutoReason[] = [];
   const add = (code: AutoReasonCode, text: string) => reasons.push({ code, text });
 
-  if (payment.source_type !== 'order_payment') {
+  if (payment.source_type === 'payment_request') {
     add('advance_payment', 'Los anticipos se validan a mano.');
   }
   if (!facts.still_pending) add('not_pending', 'El pago o su orden ya no están pendientes.');

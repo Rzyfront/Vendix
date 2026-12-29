@@ -86,6 +86,13 @@ export const SUBSCRIPTIONS_ROUTES: Routes = [
           ),
       },
       {
+        path: 'ai-topups',
+        loadComponent: () =>
+          import('./pages/ai-topups/ai-topup-offers.component').then(
+            (c) => c.AiTopupOffersComponent,
+          ),
+      },
+      {
         path: 'events',
         pathMatch: 'full',
         redirectTo: 'active',

@@ -36,6 +36,8 @@ export class PaymentReceiptSourceService {
       if (!row) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
       return this.toInfo(ref, row.receipt_s3_key, row.receipt_uploaded_at);
     }
+    // Los demás orígenes no guardan comprobante.
+    if (ref.source_type !== 'payment_request') return this.toInfo(ref, null, null);
     const row = await this.prisma.payment_requests.findFirst({
       where: { id: ref.source_id },
       select: { id: true, transfer_receipt_s3_key: true, transfer_submitted_at: true },

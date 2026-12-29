@@ -24,6 +24,7 @@ import {
   PaymentCenterQueryDto,
   PaymentNoticesQueryDto,
 } from '../dto/payment-center-query.dto';
+import { OrderAutoFinishService } from '../auto-finish/order-auto-finish.service';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
 import { NoticeSourceQueryDto } from '../dto/notice-sources.dto';
 
@@ -41,6 +42,7 @@ export class PaymentCenterController {
     private readonly notices: PaymentNoticesQueryService,
     private readonly settings: PaymentAssistantSettingsService,
     private readonly raw: PaymentNoticeRawService,
+    private readonly autoFinish: OrderAutoFinishService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -76,6 +78,20 @@ export class PaymentCenterController {
     );
   }
 
+  /** Marca «Por verificar» de las transferencias de una orden. */
+  @Get('orders/:orderId/verification')
+  @Permissions('store:payments:view')
+  async orderVerification(@Param('orderId', ParseIntPipe) orderId: number) {
+    return this.responseService.success(await this.payments.ofOrder(orderId), 'Verificación de pagos obtenida');
+  }
+
+  /** QUI-1489: por qué sigue abierta una orden con su pago validado; `null` si no aplica. */
+  @Get('orders/:orderId/auto-finish')
+  @Permissions('store:orders:read')
+  async orderAutoFinish(@Param('orderId', ParseIntPipe) orderId: number) {
+    return this.responseService.success(await this.autoFinish.statusOf(orderId), 'Finalización de la orden obtenida');
+  }
+
   @Get('queue')
   @Permissions('store:payments:view')
   async queue(@Query() query: PaymentCenterQueryDto) {
@@ -85,7 +101,7 @@ export class PaymentCenterController {
       result.total,
       result.page,
       result.limit,
-      'Pagos por validar obtenidos',
+      'Pagos por verificar obtenidos',
     );
   }
 

@@ -154,6 +154,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Elige la cuenta bancaria a la que el cliente transfirió el abono.',
   PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001:
     'El abono inicial debe ser menor que el total de la venta a crédito.',
+  // QUI-1488 — «Esperar la confirmación» admite una transferencia por venta.
+  POS_TABLE_AWAITING_TRANSFER_001:
+    'Esta cuenta ya espera una transferencia por verificar. Verifícala o recházala en Pagos antes de cobrarla otra vez.',
+  PAY_AWAIT_ONE_TRANSFER_001:
+    'La venta ya espera una transferencia. Verifícala en Pagos, o cobra el resto con otro medio.',
   PAY_MULTI_TENDER_WALLET_INSUFFICIENT:
     'El saldo Wallet no cubre los tramos asignados. No se cobró ningún método.',
   // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
@@ -866,6 +871,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   EXO_GENERATION_FAILED: 'Error al generar el reporte exógeno.',
   EXO_VALIDATION_ERRORS: 'Se encontraron errores de completitud en los datos.',
 
+  LOYALTY_NOT_AVAILABLE:
+    'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_ENCRYPTION_KEY_MISSING:
+    'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -1015,6 +1024,22 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // cuotas-ia-planes: the backend message names the window and when it is back.
   AI_POOL_001:
     'Tu tienda alcanzó el tope de IA de su plan. La IA se reactiva cuando se renueve esa ventana, o compra una recarga en Suscripción.',
+  AI_TOPUP_001:
+    'No tienes una tarjeta guardada. Agrega una o paga con PSE o Nequi.',
+  AI_TOPUP_002: 'No encontramos esa recarga de IA.',
+  AI_TOPUP_003:
+    'Tu suscripción no está activa. Reactívala para poder recargar IA.',
+  AI_TOPUP_004: 'Solo se puede devolver una recarga ya pagada.',
+  AI_TOPUP_005: 'Esa recarga ya no está disponible. Escoge otra.',
+  AI_TOPUP_006:
+    'Esta recarga cambió mientras la mirabas. No se cobró nada: revisa el nuevo valor y vuelve a confirmar.',
+  AI_TOPUP_007:
+    'Ese pago ya se había iniciado con otra recarga. No se cobró nada nuevo: cierra la ventana y vuelve a intentarlo.',
+  AI_TOPUP_008:
+    'No pudimos confirmar ese pago con el banco. Intenta de nuevo en un momento.',
+  AI_TOPUP_009: 'No encontramos esa recarga.',
+  AI_TOPUP_010:
+    'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',
@@ -1487,7 +1512,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
    * requisitos, nunca solo en un sitio.
    */
   INVOICING_CALC_005:
-    'Ese importe con esos impuestos no cierra al centavo: ni moviendo la base de a 1 centavo la base más los impuestos iguala el precio cobrado, así que el documento se detuvo antes de tomar consecutivo y no se gastó numeración. Ajusta el precio, la cantidad o el descuento en 1 centavo y vuelve a intentarlo; re-guardar el mismo importe repite el mismo rechazo.',
+    'Los impuestos de una línea no se pueden repartir dentro de su valor. El documento se detuvo antes de tomar consecutivo y no se gastó numeración. Abre la línea señalada, revisa la tarifa de cada impuesto y vuelve a guardar: no hace falta cambiar el precio.',
   /**
    * Entrada inválida en la línea (A.3, hermano de `CALC_005`). El servidor
    * detuvo el documento ANTES de numerar porque un número no es utilizable

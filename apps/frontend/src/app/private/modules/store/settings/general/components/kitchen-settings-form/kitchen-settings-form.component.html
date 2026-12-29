@@ -9,13 +9,91 @@
     />
   </app-setting-row>
 
+  <app-setting-row
+    settingId="enviar-al-pedir"
+    entry="envio-cocina"
+    name="Enviar a cocina al pedir"
+    [hint]="autoFireHint()"
+    data-testid="auto-fire"
+  >
+    <app-toggle
+      [checked]="autoFire()"
+      ariaLabel="Enviar a cocina al pedir"
+      (toggled)="setAutoFire($event)"
+    />
+  </app-setting-row>
+
+  @if (autoFire()) {
+    <app-setting-row
+      settingId="origenes-cocina"
+      entry="envio-cocina"
+      name="Ajustar por origen"
+      [hint]="originsOn() === origins.length ? 'Todos los pedidos' : originsOn() + ' de ' + origins.length + ' encendidos'"
+      data-testid="auto-fire-origins"
+    >
+      <app-button variant="outline" size="sm" (clicked)="adjusting.set(!adjusting())">{{
+        adjusting() ? 'Listo' : 'Ajustar'
+      }}</app-button>
+    </app-setting-row>
+    @if (adjusting()) {
+      @for (origin of origins; track origin.id) {
+        <app-setting-row
+          [settingId]="'origen-' + origin.id"
+          [name]="origin.label"
+          [hint]="origin.hint"
+          class="pl-4"
+          [attr.data-testid]="'origin-' + origin.id"
+        >
+          <app-toggle
+            [checked]="originOn(origin)"
+            [ariaLabel]="'Enviar solo a cocina: ' + origin.label"
+            (toggled)="setOrigin(origin, $event)"
+          />
+        </app-setting-row>
+      }
+      <p class="py-2 pl-4 text-xs text-text-secondary" data-testid="stations-by-hand">
+        Las estaciones de servicio no van solas: envíalas desde su cuenta.
+      </p>
+    }
+    @if (printsAlone()) {
+      <app-setting-row
+        settingId="quien-imprime"
+        entry="envio-cocina"
+        name="Quién imprime las comandas"
+        [hint]="whoPrintsHint()"
+        [warning]="whoPrintsWarning()"
+        data-testid="who-prints"
+      >
+        <app-setting-link [route]="printersRoute" name="Impresoras" />
+      </app-setting-row>
+      @if (printStatus(); as status) {
+        @if (!status.printer_ready || status.device) {
+          <app-setting-row
+            settingId="este-equipo-imprime"
+            entry="envio-cocina"
+            name="Este equipo imprime las comandas"
+            hint="Con Vendix abierto en él. Solo un equipo por tienda. Sin Vendix Print, Vendix no detecta si la impresora está apagada o sin papel"
+            data-testid="this-device-prints"
+          >
+            <app-toggle
+              [checked]="thisDevicePrints()"
+              [disabled]="markingDevice()"
+              ariaLabel="Este equipo imprime las comandas"
+              (toggled)="setThisDevice($event)"
+            />
+          </app-setting-row>
+        }
+      }
+    }
+  }
+
   @if (isHybrid()) {
     <div class="divide-y divide-border" data-testid="hybrid-printing">
       <app-setting-row
         settingId="cuando-comanda"
         entry="impresion-comandas"
         name="Cuándo se imprime la comanda"
-        [hint]="selectedTrigger().hint"
+        [hint]="triggerHint()"
         layout="stacked"
       >
         <app-setting-choice

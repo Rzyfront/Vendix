@@ -269,7 +269,7 @@ describe('issuePlatformNote', () => {
       note_type: 'credit_note',
       original,
       computation: computation(),
-      is_total: false,
+      is_total: false, request_items: [],
       note_concept_code: '3',
       reason: 'Descuento pactado',
       actor_user_id: 1,
@@ -310,7 +310,7 @@ describe('issuePlatformNote', () => {
       note_type: 'debit_note',
       original,
       computation: computation(),
-      is_total: false,
+      is_total: false, request_items: [],
       note_concept_code: '1',
       reason: 'Intereses',
       actor_user_id: 1,
@@ -323,7 +323,7 @@ describe('issuePlatformNote', () => {
   it('accepted credit note emits the accounting event as a credit note and the delivery event', async () => {
     const h = harness({ type: 'credit_note' });
     await h.svc.issuePlatformNote({
-      note_type: 'credit_note', original, computation: computation(), is_total: false,
+      note_type: 'credit_note', original, computation: computation(), is_total: false, request_items: [],
       note_concept_code: '3', reason: 'r', actor_user_id: 1,
     });
     const events = h.eventEmitter.emit.mock.calls.map((c: any[]) => c[0]);
@@ -343,7 +343,7 @@ describe('issuePlatformNote', () => {
   it('note on a subscription invoice emits without auto-entry (booked on payment)', async () => {
     const h = harness({ type: 'credit_note', originSourceType: 'subscription_invoice' });
     await h.svc.issuePlatformNote({
-      note_type: 'credit_note', original, computation: computation(), is_total: false,
+      note_type: 'credit_note', original, computation: computation(), is_total: false, request_items: [],
       note_concept_code: '3', reason: 'r', actor_user_id: 1,
     });
     expect(h.eventEmitter.emit.mock.calls[0][0]).toBe('invoice.accepted');
@@ -356,7 +356,7 @@ describe('issuePlatformNote', () => {
   it('a rejected note stays rejected and emits no accounting event', async () => {
     const h = harness({ type: 'credit_note', accepted: false });
     await h.svc.issuePlatformNote({
-      note_type: 'credit_note', original, computation: computation(), is_total: false,
+      note_type: 'credit_note', original, computation: computation(), is_total: false, request_items: [],
       note_concept_code: '3', reason: 'r', actor_user_id: 1,
     });
     expect(h.eventEmitter.emit).not.toHaveBeenCalled();
@@ -369,13 +369,82 @@ describe('issuePlatformNote', () => {
     const h = harness({ type: 'credit_note', credited: ['200.00'] });
     await expect(
       h.svc.issuePlatformNote({
-        note_type: 'credit_note', original, computation: computation('119.00'), is_total: false,
+        note_type: 'credit_note', original, computation: computation('119.00'), is_total: false, request_items: [],
         note_concept_code: '3', reason: 'r', actor_user_id: 1,
       }),
     ).rejects.toMatchObject({ errorCode: 'INVOICING_CREDIT_NOTE_001' });
     expect(h.tx.$executeRawUnsafe.mock.calls[0][1]).toBe('platform_note_balance:5');
     expect(h.tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
     expect(h.dianProvider.sendCreditNote).not.toHaveBeenCalled();
+  });
+
+  describe('retry or second equal note (QUI-1496)', () => {
+    const KEY_A = '11111111-1111-4111-8111-111111111111';
+    const KEY_B = '22222222-2222-4222-8222-222222222222';
+    const line = { description: 'Hora', quantity: 1, unit_price: 1000, source_position: 1 };
+
+    /** Issues notes one after another over the same stored rows. */
+    function issuer(statusOfFirst: 'accepted' | 'error' | 'pending' | 'rejected') {
+      const h = harness({ type: 'credit_note' });
+      h.tx.fiscal_transmissions.findFirst.mockImplementation(async ({ where }: any) => {
+        const index = h.created.findIndex((row, i) =>
+          where.idempotency_key
+            ? row.idempotency_key === where.idempotency_key
+            : row.related_transmission_id === where.related_transmission_id &&
+              row.document_type === where.document_type &&
+              statusOfFirst !== where.dian_status.not &&
+              h.evidences[i].content_hash === where.evidences.some.content_hash,
+        );
+        return index < 0 ? null : { id: 77 };
+      });
+      const issue = (total: string, over: any = {}) =>
+        h.svc.issuePlatformNote({
+          note_type: 'credit_note', original, computation: computation(total), is_total: false,
+          note_concept_code: '3', reason: 'r', actor_user_id: 1,
+          request_items: [line], request_key: KEY_A, ...over,
+        });
+      return { ...h, issue };
+    }
+
+    it('the same request is a replay even when the closing cent changed', async () => {
+      const h = issuer('error');
+      await h.issue('95.00');
+      expect(await h.issue('94.99')).toMatchObject({ idempotent_replay: true });
+      expect(h.created).toHaveLength(1);
+      expect(h.dianProvider.sendCreditNote).toHaveBeenCalledTimes(1);
+    });
+
+    it('an equal note from another opening is issued once the first was accepted', async () => {
+      const h = issuer('accepted');
+      await h.issue('95.00');
+      expect(await h.issue('95.00', { request_key: KEY_B })).not.toHaveProperty(
+        'idempotent_replay',
+      );
+      expect(h.created).toHaveLength(2);
+      expect(h.created[0].idempotency_key).not.toBe(h.created[1].idempotency_key);
+    });
+
+    it.each(['error', 'pending', 'rejected'] as const)(
+      'reopening the form over a note in «%s» does not issue a second one',
+      async (status) => {
+        const h = issuer(status);
+        await h.issue('95.00');
+        expect(await h.issue('95.00', { request_key: KEY_B })).toMatchObject({
+          idempotent_replay: true,
+        });
+        expect(h.created).toHaveLength(1);
+      },
+    );
+
+    it('changing a line is another note; without a key equal content is a replay', async () => {
+      const h = issuer('accepted');
+      await h.issue('95.00', { request_key: undefined });
+      expect(await h.issue('95.00', { request_key: undefined })).toMatchObject({
+        idempotent_replay: true,
+      });
+      await h.issue('95.00', { request_items: [{ ...line, quantity: 2 }] });
+      expect(h.created).toHaveLength(2);
+    });
   });
 
   it('resendPlatformNote re-checks the credit balance under the balance lock before re-sending', async () => {

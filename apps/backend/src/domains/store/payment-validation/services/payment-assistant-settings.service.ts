@@ -123,6 +123,7 @@ export class PaymentAssistantSettingsService {
       auto_threshold: row.auto_threshold,
       auto_max_amount: Number(row.auto_max_amount),
       auto_enabled_at: row.auto_enabled_at ?? null,
+      auto_finish_orders: !!row.auto_finish_orders,
       mailbox_local_part: row.mailbox_local_part ?? null,
       mailbox_domain: row.mailbox_domain ?? null,
       authorized_forwarder_email: row.authorized_forwarder_email ?? null,
@@ -150,6 +151,7 @@ export class PaymentAssistantSettingsService {
       amount_tolerance_pct: s.amount_tolerance_pct,
       auto_threshold: s.auto_threshold,
       auto_max_amount: s.auto_max_amount,
+      auto_finish_orders: !!s.auto_finish_orders,
       authorized_forwarder_email: s.authorized_forwarder_email,
       last_notice_at: toIso(s.last_notice_at),
       destination_bank_account_ids: s.destination_bank_account_ids,
@@ -307,6 +309,7 @@ export class PaymentAssistantSettingsService {
       auto_threshold: s.auto_threshold,
       auto_max_amount: s.auto_max_amount,
       auto_enabled_at: toIso(s.auto_enabled_at),
+      auto_finish_orders: !!s.auto_finish_orders,
       authorized_forwarder_email: s.authorized_forwarder_email,
       destination_bank_account_ids: s.destination_bank_account_ids,
       has_mailbox: !!s.mailbox_local_part,
@@ -323,7 +326,7 @@ export class PaymentAssistantSettingsService {
     for (const key of [
       'enabled', 'notices_email_enabled', 'window_before_minutes', 'window_after_minutes',
       'pos_window_minutes', 'amount_tolerance_abs', 'amount_tolerance_pct', 'auto_threshold',
-      'auto_max_amount', 'authorized_forwarder_email',
+      'auto_max_amount', 'auto_finish_orders', 'authorized_forwarder_email',
     ] as const) {
       if (dto[key] !== undefined) data[key] = dto[key];
     }
@@ -398,6 +401,13 @@ export class PaymentAssistantSettingsService {
         update: mirrored ? data : general,
       });
       if (data.auto_enabled_at) await this.disclaimer.record(tx, storeId);
+      // QUI-1489: apagada, lo que esperaba ya no se finaliza solo, tampoco si se vuelve a encender.
+      if (before.auto_finish_orders && data.auto_finish_orders === false) {
+        await tx.payment_order_finishes.updateMany({
+          where: { store_id: storeId, status: 'waiting' },
+          data: { status: 'cancelled' },
+        });
+      }
       const storedIds: number[] = (stored?.destination_accounts ?? []).map((d: any) => d.bank_account_id);
       if (source) {
         await this.updateSource(tx, source, mail, name);

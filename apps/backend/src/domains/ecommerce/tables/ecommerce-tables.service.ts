@@ -52,7 +52,14 @@ import {
 } from '../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { AddItemsToTableSessionDto } from '../../store/tables/dto';
-import { normalizeKitchenMode } from '../../store/kitchen-fire/kitchen-mode.util';
+import {
+  isKitchenAutoFireOn,
+  isNothingToSend,
+  kitchenSendFailedNotice,
+  loadRestaurantSettings,
+  qrAutoFires,
+  sendUnsentDishes,
+} from '../../store/kitchen-fire/kitchen-auto-fire.util';
 import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — mismo resolvedor que
@@ -477,12 +484,8 @@ export class EcommerceTablesService {
 
     return {
       behavior: (restaurant.qr_scan_behavior as QrScanBehavior) ?? 'menu_only',
-      // Modo cocina fisico: no hay KDS ni auto-fire desde QR. Efectivo, sin
-      // tocar el valor guardado.
-      auto_fire:
-        normalizeKitchenMode(restaurant.kitchen_mode) === 'physical'
-          ? false
-          : !!restaurant.qr_auto_fire,
+      // En cocina física solo con «Enviar a cocina al pedir» (QUI-1484).
+      auto_fire: qrAutoFires(restaurant),
       enable_table_checkout: !!restaurant.enable_table_checkout,
       allow_anonymous_sales: pos.allow_anonymous_sales === true,
       anonymous_sales_as_default: pos.anonymous_sales_as_default === true,
@@ -2216,6 +2219,7 @@ export class EcommerceTablesService {
     store_id: number,
     order_id: number,
   ): Promise<boolean> {
+    let fired = false;
     try {
       const store = await this.prisma.stores.findUnique({
         where: { id: store_id },
@@ -2225,45 +2229,44 @@ export class EcommerceTablesService {
         return false;
       }
 
-      // Resolve all order_item ids for the order (auto-fire targets all
-      // `prepared` items that haven't been consumed yet —
-      // `prepareFireContext` handles the partition).
-      const order = await this.prisma.orders.findFirst({
-        where: { id: order_id },
-        select: {
-          order_items: {
-            where: {
-              inventory_consumed_at_fire: false,
-              // [resid-fiscal] — Mismo criterio que
-              // payments.service.ts:1217: un ítem cancelado no se re-dispara
-              // a cocina. Sin esto, el domiciliario/cocinero recibe un
-              // plato fantasma en la comanda.
-              cancelled_at: null,
+      // Todos los platos sin enviar de la cuenta, no solo los recién pedidos.
+      // Si otro pedido de la mesa se envía a la vez, se reintenta con los que
+      // queden (QUI-1484).
+      const fireResult = await sendUnsentDishes(
+        async () => {
+          const order = await this.prisma.orders.findFirst({
+            where: { id: order_id },
+            select: {
+              order_items: {
+                where: {
+                  inventory_consumed_at_fire: false,
+                  // [resid-fiscal] — Mismo criterio que
+                  // payments.service.ts:1217: un ítem cancelado no se re-dispara
+                  // a cocina. Sin esto, el domiciliario/cocinero recibe un
+                  // plato fantasma en la comanda.
+                  cancelled_at: null,
+                  products: { product_type: 'prepared' },
+                },
+                select: { id: true },
+              },
             },
-            select: { id: true },
-          },
+          });
+          return (order?.order_items ?? []).map((i) => i.id);
         },
-      });
-      const candidateIds = (order?.order_items ?? []).map((i) => i.id);
-      if (candidateIds.length === 0) {
-        return false;
-      }
-
-      const ctx = await this.kitchenFireService.prepareFireContext(
-        order_id,
-        candidateIds,
+        async (candidateIds) => {
+          const ctx = await this.kitchenFireService.prepareFireContext(
+            order_id,
+            candidateIds,
+          );
+          // Otro envío los tomó todos entre la lectura y la preparación.
+          if (!ctx || ctx.firedItemIds.length === 0) return null;
+          return this.prisma.$transaction((tx) =>
+            this.kitchenFireService.fireOrderItemsInTx(tx, store_id, ctx),
+          );
+        },
       );
-      if (!ctx || ctx.firedItemIds.length === 0) {
-        return false;
-      }
-
-      const fireResult = await this.prisma.$transaction(async (tx) => {
-        return this.kitchenFireService.fireOrderItemsInTx(
-          tx,
-          store_id,
-          ctx,
-        );
-      });
+      if (!fireResult) return false;
+      fired = true;
 
       await this.kitchenFireService.emitKitchenFiredAfterCommit(
         store_id,
@@ -2281,7 +2284,42 @@ export class EcommerceTablesService {
         `Auto-fire failed for QR order ${order_id}: ${(err as Error).message}`,
         (err as Error).stack,
       );
-      return false;
+      if (!fired) await this.notifyAutoFireFailure(store_id, order_id, err);
+      return fired;
+    }
+  }
+
+  /**
+   * QUI-1484 — el comensal ya pidió y nadie más se entera: la tienda recibe el
+   * mismo aviso que los demás orígenes. Solo con «Enviar a cocina al pedir».
+   */
+  private async notifyAutoFireFailure(
+    store_id: number,
+    order_id: number,
+    error: unknown,
+  ): Promise<void> {
+    if (isNothingToSend(error)) return;
+    try {
+      if (!isKitchenAutoFireOn(await loadRestaurantSettings(this.prisma, store_id))) return;
+      const order = await this.prisma.orders.findFirst({
+        where: { id: order_id },
+        select: { order_number: true },
+      });
+      const notice = kitchenSendFailedNotice(
+        { id: order_id, order_number: order?.order_number ?? String(order_id) },
+        error,
+      );
+      await this.notificationsService.createAndBroadcast(
+        store_id,
+        notice.type,
+        notice.title,
+        notice.body,
+        notice.data,
+      );
+    } catch (noticeError) {
+      this.logger.error(
+        `Auto-fire notice failed for QR order ${order_id}: ${(noticeError as Error)?.message}`,
+      );
     }
   }
 

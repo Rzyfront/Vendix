@@ -4697,6 +4697,22 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     });
   });
 
+  it('QUI-1484: el cargo a habitación imprime la comanda de su envío', () => {
+    const print = spyOn((component as any).kitchenTicketPrint, 'printAfterFire');
+    fixture.componentRef.setInput('cartState', {
+      items: [{ itemType: 'product', product: { id: 1, name: 'P1' }, quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 }],
+      customer: null,
+    } as any);
+    (integrationMock as any).createCounterDraftOrder = () => of({ id: 40, order_items: [] });
+    (integrationMock as any).fireCounterOrder = () =>
+      of({ kitchen_ticket_id: 5, kitchen_ticket_ids: [5, 6], order_id: 40, fired_item_ids: [1] });
+    (component as any).lodgingReservations = { chargeToRoom: () => of({ message: 'Cargado' }) };
+    (component as any).toastService = { success: () => {}, warning: () => {}, error: () => {} };
+    (component as any).cartService = { clearCart: () => of({}) };
+    component.onRoomChargeConfirmed({ reservation_room_id: 3 } as any);
+    expect(print).toHaveBeenCalledOnceWith([5, 6], undefined, 40);
+  });
+
   it(`Al abrir con mesa vinculada, auto-selecciona entrega 'mesa' y no 'llevar'`, () => {
     restaurantMode.set(true);
     fixture.componentRef.setInput('isOpen', false);

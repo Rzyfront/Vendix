@@ -106,6 +106,11 @@ describe('automatic validation risk on the approval card', () => {
     ['store/layaway', 'store/layaway', { down_payment_amount: 1000 }, { down_payment_method_id: 4 }],
     ['store/wallets/:customerId/topup', 'store/wallets/3/topup', { amount: 1000 }, { payment_method: 'bank_transfer' }],
     ['store/reservations/:id/deposit-payment', 'store/reservations/3/deposit-payment', { amount: 1000 }, { method: 'bank_transfer' }],
+    ['store/wallets/:customerId/topup', 'store/wallets/3/topup', { amount: 1000, payment_method: 'efectivo' }, { payment_method: 'cash' }],
+    ['store/wallets/:customerId/topup', 'store/wallets/3/topup', { amount: 1000, payment_method: 'caja' }, { payment_method: 'cash' }],
+    ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', { result: 'delivered', collected_amount: 1000 }, { payment_method: 'transfer' }],
+    ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', { result: 'delivered', collected_amount: 1000, payment_method: 'efectivo' }, { payment_method: 'cash' }],
+    ['store/dispatch-routes/:id/scan/confirm', 'store/dispatch-routes/3/scan/confirm', { stops: [{ stop_id: 4, result: 'delivered', collected_amount: 1000 }] }, { stops: [{ stop_id: 4, result: 'delivered', collected_amount: 1000, payment_method: 'transfer' }] }],
     ['store/reservations', 'store/reservations', { deposit: { mode: 'desk', amount: 1 } }, { deposit: { mode: 'desk', amount: 1, method: 'cash' } }],
   ])('money in through %s is not proposed without its method', async (pattern, path, body, method) => {
     const { write, fetchSpy } = writeOver({ path: pattern, method: 'POST', bodySchema: [] });
@@ -116,6 +121,68 @@ describe('automatic validation risk on the approval card', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     const given: any = await write.preview!({ path, method: 'POST', body: { ...body, ...method } }, {} as never);
     expect(given.status).toBe('ok');
+  });
+
+  it('the top-up refusal names the only values that reach the drawer or the bank', async () => {
+    const { write } = writeOver({ path: 'store/wallets/:customerId/topup', method: 'POST', bodySchema: [] });
+    const card: any = await write.preview!({ path: 'store/wallets/3/topup', method: 'POST', body: { amount: 1000 } }, {} as never);
+    expect(card.message).toContain('cash (efectivo) o bank_transfer');
+  });
+
+  it('the card of a reservation deposit says how it was paid', async () => {
+    const { write } = writeOver({ path: 'store/reservations/:id/deposit-payment', method: 'POST', bodySchema: [] });
+    const card: any = await write.preview!(
+      { path: 'store/reservations/3/deposit-payment', method: 'POST', body: { amount: 1000, method: 'bank_transfer' } },
+      {} as never,
+    );
+    expect(card.changes).toContainEqual(expect.objectContaining({ label: 'Medio de pago', to: 'Transferencia bancaria' }));
+  });
+
+  describe('closing a whole route', () => {
+    const path = 'store/dispatch-routes/3/quick-close';
+    const row = (stop_id: number, customer_name: string, over = {}) => ({
+      stop_id, customer_name, dispatch_number: `REM-${stop_id}`, source: 'quick', collected_amount: 50000, payment_method: 'cash', ...over,
+    });
+    // Ana and Luis pay on the route; the others bring no money or were settled before.
+    const rows = [row(1, 'Ana'), row(2, 'Luis'), row(3, 'Eva', { collected_amount: 0 }), row(4, 'Leo', { source: 'registered' })];
+    const close = (stops?: unknown[]) => ({ path, method: 'POST', body: { preview_token: 't', received_total: 100000, stops } });
+    const over = (readable = true) => {
+      const kit = writeOver({ path: 'store/dispatch-routes/:id/quick-close', method: 'POST', bodySchema: [] });
+      if (readable) {
+        kit.fetchSpy.mockImplementation(async () => new Response(JSON.stringify({ data: { stops: rows } }), { status: 200 }));
+      }
+      return kit;
+    };
+    const closed = (spy: jest.SpyInstance) => spy.mock.calls.filter(([url]) => !String(url).endsWith('/preview'));
+
+    it('asks for the method of every stop that brings money, listed or not, and closes nothing', async () => {
+      const { write, fetchSpy } = over();
+      const args = close([{ stop_id: 1, action: 'deliver', payment_method: 'transfer' }]);
+      const card: any = await write.preview!(args, {} as never);
+      expect(card).toMatchObject({ status: 'error', message: expect.stringContaining('Falta el medio de pago de Luis (REM-2):') });
+      expect(card.message).toContain('envía su token nuevo en preview_token');
+      const out = JSON.parse(await write.handler!(args, {} as never));
+      expect(out).toMatchObject({ applied: false, error: expect.stringContaining('Luis (REM-2)') });
+      expect(closed(fetchSpy)).toHaveLength(0);
+    });
+
+    it('with every method said, the card shows them', async () => {
+      const { write } = over();
+      const card: any = await write.preview!(
+        close([{ stop_id: 1, action: 'deliver', payment_method: 'transfer' }, { stop_id: 2, action: 'deliver', payment_method: 'cash' }]),
+        {} as never,
+      );
+      expect(card.status).toBe('ok');
+      expect(card.changes).toContainEqual(
+        expect.objectContaining({ label: 'Medio de pago de cada parada', to: 'Ana (REM-1): Transferencia · Luis (REM-2): Efectivo' }),
+      );
+    });
+
+    it('is not proposed when the route cannot be read', async () => {
+      const { write } = over(false);
+      const card: any = await write.preview!(close(), {} as never);
+      expect(card).toMatchObject({ status: 'error', message: expect.stringContaining('No pude leer los cobros') });
+    });
   });
 
   it.each([

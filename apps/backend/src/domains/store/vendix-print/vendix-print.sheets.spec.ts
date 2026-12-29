@@ -298,7 +298,7 @@ describe('Vendix Print — hojas carta y media carta', () => {
 
       // En vivo, lo mismo.
       const controller = new VendixPrintController(
-        t.agents, t.routes, t.jobs, t.hub, { success: (d: unknown) => d } as any,
+        t.agents, t.routes, t.jobs, t.agentJobs, t.destinations, t.hub, { success: (d: unknown) => d } as any, {} as any,
       );
       const received: unknown[] = [];
       const stream = await store(async () => controller.stream());

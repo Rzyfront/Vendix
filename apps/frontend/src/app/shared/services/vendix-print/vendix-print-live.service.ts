@@ -5,7 +5,7 @@ import { firstValueFrom, timeout } from 'rxjs';
 import { StreamTicketService } from '../../../core/services/stream-ticket.service';
 import { ToastService } from '../../components/toast/toast.service';
 import { VendixPrintApiService } from './vendix-print-api.service';
-import { DirectPrintFormat, PrintJob, PrintPanelEvent, PrintSummary } from './vendix-print.models';
+import { PrintJob, PrintPanelEvent, PrintSummary, RouteFormat } from './vendix-print.models';
 
 const TICK_MS = 60_000;
 const DEBOUNCE_MS = 300;
@@ -16,6 +16,8 @@ const FIRST_SUMMARY_WAIT_MS = 3_000;
 const RECHECK_MS = 5 * 60_000;
 /** Una impresión de varias hojas rechazadas se explica una sola vez. */
 const REJECTED_AGAIN_MS = 10_000;
+/** Una hoja que tarda más ya no se confirma con un aviso: está en la lista. */
+const FOLLOW_MS = 2 * 60_000;
 
 /**
  * Estado vivo de Vendix Print en el panel: qué impresoras hay, qué no salió y qué
@@ -51,6 +53,10 @@ export class VendixPrintLiveService {
   private missingPrinterAt = 0;
   private missingRegisterAt = 0;
   private rejectedAt = 0;
+  /** Hojas enviadas desde aquí que falta confirmar, por envío. */
+  private following: { ids: Set<number>; until: number }[] = [];
+  /** Las que ya salieron: el aviso puede llegar antes que la respuesta del envío. */
+  private readonly printed = new Set<number>();
   private watchers = 0;
   /** Cambia al parar o reconectar: lo que llegue de antes se ignora. */
   private generation = 0;
@@ -73,6 +79,7 @@ export class VendixPrintLiveService {
     this.started = false;
     this.disconnect();
     this._summary.set(null);
+    this.following = [];
     this.issuesOpen.set(false);
   }
 
@@ -113,7 +120,7 @@ export class VendixPrintLiveService {
    * ¿Este documento sale directo? Una tienda sin Vendix Print contesta al instante
    * y sin consultar. Recién abierta la pantalla espera un momento la primera respuesta.
    */
-  async printsDirect(format: DirectPrintFormat): Promise<boolean> {
+  async printsDirect(...formats: RouteFormat[]): Promise<boolean> {
     if (!this.started) return false;
     if (!this._summary()) {
       // Si la primera consulta falló se repite aquí: no saber no es «sin impresora».
@@ -122,7 +129,7 @@ export class VendixPrintLiveService {
         new Promise((resolve) => setTimeout(resolve, FIRST_SUMMARY_WAIT_MS)),
       ]);
     }
-    if (this._summary()?.direct_formats.includes(format)) return true;
+    if (formats.some((format) => this._summary()?.direct_formats.includes(format))) return true;
     // Quien dejó la pantalla abierta desde antes de vincular el primer equipo se
     // entera aquí, sin demorar esta impresión.
     if (Date.now() - this.lastCheck > RECHECK_MS) void this.refresh();
@@ -134,15 +141,14 @@ export class VendixPrintLiveService {
   }
 
   /**
-   * Avisa que se envió o, si algún equipo está desconectado, que todavía no va a
-   * salir. Con `message: null` calla si todo va bien. Devuelve si mostró algo.
+   * Avisa a qué equipo se envió y, cuando sale, que ya se imprimió. Si algún equipo
+   * está desconectado, dice que todavía no va a salir. Con `message: null` calla si
+   * todo va bien. Devuelve si mostró algo.
    */
-  async announceSent(
-    sent: PrintJob | PrintJob[],
-    message: string | null = 'Enviado a la impresora.',
-  ): Promise<boolean> {
+  async announceSent(sent: PrintJob | PrintJob[], message?: string | null): Promise<boolean> {
     await this.refresh();
-    const ids = new Set([sent].flat().map((job) => job.printer.id));
+    const jobs = [sent].flat();
+    const ids = new Set(jobs.map((job) => job.printer.id));
     const offline = new Set(
       (this._summary()?.printers ?? [])
         .filter((p) => ids.has(p.id) && !p.is_online)
@@ -162,8 +168,39 @@ export class VendixPrintLiveService {
       );
       return true;
     }
-    if (message) this.toast.success(message);
-    return message !== null;
+    if (message === null) return false;
+    const places = this.agentNames([...ids]);
+    this.toast.success(message ?? (places ? `Enviado a ${places}.` : 'Enviado a la impresora.'));
+    this.follow(jobs);
+    return true;
+  }
+
+  /** «Caja principal», o «Caja» y «Cocina» si la hoja sale en dos. */
+  private agentNames(printerIds: number[]): string {
+    const names = (this._summary()?.printers ?? [])
+      .filter((p) => printerIds.includes(p.id) && p.agent_name)
+      .map((p) => `«${p.agent_name}»`);
+    return new Intl.ListFormat('es').format(new Set(names));
+  }
+
+  private follow(jobs: PrintJob[]): void {
+    const now = Date.now();
+    this.following = this.following.filter((group) => group.until > now);
+    this.following.push({ ids: new Set(jobs.map((job) => job.id)), until: now + FOLLOW_MS });
+    for (const { id, printer } of jobs) if (this.printed.has(id)) this.confirm(id, printer.id);
+  }
+
+  /** «Impreso», una vez por envío: cuando salió su última hoja. */
+  private confirm(jobId: number, printerId: number): void {
+    const group = this.following.find(({ ids }) => ids.has(jobId));
+    if (!group) return;
+    group.ids.delete(jobId);
+    if (group.ids.size > 0) return;
+    this.following = this.following.filter((other) => other !== group);
+    if (group.until < Date.now()) return;
+    // Pudo pasar al respaldo: se dice dónde salió de verdad.
+    const place = this.agentNames([printerId]);
+    this.toast.success(place ? `Impreso en ${place}.` : 'Impreso.');
   }
 
   /** Explica por qué se abrió el cuadro del navegador en una tienda que imprime directo. */
@@ -171,7 +208,7 @@ export class VendixPrintLiveService {
     if (Date.now() - this.missingPrinterAt < RECHECK_MS) return;
     this.missingPrinterAt = Date.now();
     this.toast.warning(
-      'Hay un área sin impresora: su comanda se imprime desde el navegador. Asígnale una en Configuración → Plantillas → Impresoras.',
+      'Hay un área sin impresora: su comanda se imprime desde el navegador. Elige qué equipo la imprime en Configuración → Plantillas → Impresoras.',
       'Área sin impresora',
       6000,
     );
@@ -182,7 +219,7 @@ export class VendixPrintLiveService {
     if (Date.now() - this.missingRegisterAt < RECHECK_MS) return;
     this.missingRegisterAt = Date.now();
     this.toast.warning(
-      'Esta hoja se imprime desde el navegador. Para que salga directo, asigna una impresora a «Todas las cajas» en Configuración → Plantillas → Impresoras.',
+      'Esta hoja se imprime desde el navegador. Para que salga directo, elige qué equipo la imprime en Configuración → Plantillas → Impresoras.',
       'Caja sin impresora',
       6000,
     );
@@ -285,6 +322,11 @@ export class VendixPrintLiveService {
     }
     if (event.type === 'print_agent.updated' && event.data.linked) {
       this.linkedAgent.set({ id: event.data.id });
+    }
+    if (event.type === 'print_job.updated' && event.data.status === 'printed') {
+      if (this.printed.size > 200) this.printed.clear();
+      this.printed.add(event.data.id);
+      this.confirm(event.data.id, event.data.printer.id);
     }
     if (event.type !== 'ping') this.refreshSoon();
   }

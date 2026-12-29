@@ -47,3 +47,18 @@ export function inboxVisibility(
 ): Prisma.crm_conversationsWhereInput {
   return viewer.can_see_all ? {} : { assigned_user_id: viewer.user_id };
 }
+
+/**
+ * Whether the user of the request may open a chat, for screens outside the
+ * inbox that link to it (QUI-1482): the same rule the inbox applies.
+ */
+export function chatAccess(): (conversation: { assigned_user_id: number | null }) => boolean {
+  const context = RequestContextService.getContext();
+  const viewer = resolveInboxViewer();
+  const reads =
+    !!context?.is_super_admin ||
+    !!context?.is_owner ||
+    !!context?.permissions?.includes(CRM_INBOX_READ_PERMISSION);
+  return (conversation) =>
+    reads && (viewer.can_see_all || conversation.assigned_user_id === viewer.user_id);
+}

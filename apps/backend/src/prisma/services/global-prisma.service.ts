@@ -53,6 +53,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.print_jobs;
   }
 
+  // QUI-1484: el repaso de comandas recorre todas las tiendas.
+  get kitchen_print_tasks() {
+    return this.baseClient.kitchen_print_tasks;
+  }
+
   /** Copias públicas de imágenes: se consultan por ruta de S3, sin tienda. */
   get public_image_sizes() {
     return this.baseClient.public_image_sizes;
@@ -1101,6 +1106,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.store_ai_topups;
   }
 
+  // QUI-1475 — platform catalog of AI top-up sizes.
+  get ai_topup_offers() {
+    return this.baseClient.ai_topup_offers;
+  }
+
   get partner_commissions() {
     return this.baseClient.partner_commissions;
   }
@@ -1305,5 +1315,74 @@ export class GlobalPrismaService extends BasePrismaService {
 
   get attendance_consents() {
     return this.baseClient.attendance_consents;
+  }
+
+  // Tarjeta de fidelidad (QUI-1492): rutas públicas y trabajos filtran a mano.
+  get store_loyalty_settings() {
+    return this.baseClient.store_loyalty_settings;
+  }
+
+  get loyalty_programs() {
+    return this.baseClient.loyalty_programs;
+  }
+
+  get loyalty_program_versions() {
+    return this.baseClient.loyalty_program_versions;
+  }
+
+  get loyalty_program_items() {
+    return this.baseClient.loyalty_program_items;
+  }
+
+  get loyalty_program_stores() {
+    return this.baseClient.loyalty_program_stores;
+  }
+
+  get loyalty_program_store_items() {
+    return this.baseClient.loyalty_program_store_items;
+  }
+
+  get loyalty_accounts() {
+    return this.baseClient.loyalty_accounts;
+  }
+
+  get loyalty_cards() {
+    return this.baseClient.loyalty_cards;
+  }
+
+  get loyalty_card_orders() {
+    return this.baseClient.loyalty_card_orders;
+  }
+
+  get loyalty_ledger() {
+    return this.baseClient.loyalty_ledger;
+  }
+
+  get loyalty_evaluations() {
+    return this.baseClient.loyalty_evaluations;
+  }
+
+  get loyalty_rewards() {
+    return this.baseClient.loyalty_rewards;
+  }
+
+  get loyalty_wallet_issuers() {
+    return this.baseClient.loyalty_wallet_issuers;
+  }
+
+  get loyalty_passes() {
+    return this.baseClient.loyalty_passes;
+  }
+
+  get loyalty_benefits() {
+    return this.baseClient.loyalty_benefits;
+  }
+
+  get loyalty_benefit_accounts() {
+    return this.baseClient.loyalty_benefit_accounts;
+  }
+
+  get loyalty_notices() {
+    return this.baseClient.loyalty_notices;
   }
 }

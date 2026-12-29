@@ -77,6 +77,7 @@ describe('PaymentAssistantSettingsService', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      payment_order_finishes: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       payment_disclaimer_acceptances: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
       payment_notice_source_stores: source_stores,
       payment_notice_sources: {
@@ -107,6 +108,19 @@ describe('PaymentAssistantSettingsService', () => {
     const configService = { get: jest.fn((key: string, def?: string) => config[key] ?? def) };
     service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any,
       new PaymentDisclaimerService(db as any, audit as any, {} as any));
+  });
+
+  it('QUI-1489: finalizar al validar nace apagada, se guarda sola y al apagarla suelta lo que esperaba', async () => {
+    expect(await run(() => service.get())).toMatchObject({ auto_finish_orders: false });
+    settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
+    await run(() => service.update({ auto_finish_orders: true } as any));
+    expect(settingsDb.upsert.mock.calls[0][0].update).toMatchObject({ auto_finish_orders: true });
+    expect(tx.payment_order_finishes.updateMany).not.toHaveBeenCalled();
+    settingsDb.findFirst.mockResolvedValue(row({ enabled: false, auto_finish_orders: true }));
+    await run(() => service.update({ auto_finish_orders: false } as any));
+    expect(tx.payment_order_finishes.updateMany).toHaveBeenCalledWith({
+      where: { store_id: STORE_ID, status: 'waiting' }, data: { status: 'cancelled' },
+    });
   });
 
   describe('get', () => {

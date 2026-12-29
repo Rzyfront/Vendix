@@ -10,6 +10,7 @@ import { isWhatsappUserId } from '../../../../../common/utils/whatsapp-username.
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { escapeLikePattern, literalSearchLength } from '../../../../../common/utils/email.util';
 import { MessagingService } from '../../../../../messaging/messaging.service';
+import { advertisingWaitsUntil, isAdvertisingMessage } from '../../../../../messaging/advertising-window';
 import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.queue';
 import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.service';
 import {
@@ -36,6 +37,7 @@ import {
   inboxVisibility,
   resolveInboxViewer,
 } from './crm-inbox-viewer';
+import { campaignSenders, type CampaignSender } from '../campaigns/campaign-senders';
 import {
   CrmAgentStateService,
   CrmAgentStateView,
@@ -93,7 +95,7 @@ type ConversationRow = Prisma.crm_conversationsGetPayload<{
  */
 const MESSAGE_INCLUDE = {
   sent_by: { select: PERSON_SELECT },
-  campaign: { select: { name: true } },
+  campaign: { select: { id: true, name: true, scheduled_at: true, created_by_user_id: true } },
   attachments: {
     select: {
       id: true,
@@ -262,7 +264,8 @@ export class CrmConversationsService {
       take: limit + 1,
     });
     const page = rows.slice(0, limit);
-    const data = await Promise.all(page.map((row) => this.toMessage(row)));
+    const senders = await this.sendersOf(page);
+    const data = await Promise.all(page.map((row) => this.toMessage(row, senders)));
     return {
       data,
       meta: {
@@ -1020,8 +1023,16 @@ export class CrmConversationsService {
     };
   }
 
+  /** Who ran each campaign of these messages (QUI-1482). */
+  private sendersOf(rows: MessageRow[]): Promise<Map<number, CampaignSender>> {
+    const campaigns = new Map(
+      rows.flatMap(({ campaign }) => (campaign ? [[campaign.id, campaign] as const] : [])),
+    );
+    return campaignSenders(this.prisma, this.viewer().store_id, [...campaigns.values()]);
+  }
+
   /** Media keeps the S3 key; the URL is signed on every read. */
-  private async toMessage(row: MessageRow) {
+  private async toMessage(row: MessageRow, senders: Map<number, CampaignSender> = new Map()) {
     const media = Array.isArray(row.media) ? row.media : [];
     const signed = await Promise.all(
       media.map(async (item) => {
@@ -1036,8 +1047,12 @@ export class CrmConversationsService {
         };
       }),
     );
+    const waitsUntil = row.status === 'queued' ? advertisingWaitsUntil() : null;
     return {
       id: row.id,
+      // QUI-1495: advertising still in the queue waits for the legal hours.
+      waits_until:
+        waitsUntil && (await isAdvertisingMessage(this.prisma, row)) ? waitsUntil : null,
       conversation_id: row.conversation_id,
       direction: row.direction,
       channel: row.channel,
@@ -1054,6 +1069,15 @@ export class CrmConversationsService {
       sender_verified: row.sender_verified,
       origin: row.origin,
       origin_name: row.origin_name ?? row.campaign?.name ?? null,
+      // QUI-1482: who ran the campaign. Only here: the customer never gets it.
+      campaign: row.campaign
+        ? {
+            id: row.campaign.id,
+            name: row.campaign.name,
+            scheduled: !!row.campaign.scheduled_at,
+            sent_by: senders.get(row.campaign.id) ?? null,
+          }
+        : null,
       template_key: row.template_key,
       notice_label: emailNoticeLabel(row.origin_key),
       is_automatic: row.is_automatic,

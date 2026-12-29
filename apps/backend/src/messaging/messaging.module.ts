@@ -10,6 +10,7 @@ import { SesEmailMessagingProvider } from './providers/ses-email.provider';
 import { SmsSpendService } from './spend/sms-spend.service';
 import { MessagingPricesService } from './pricing/messaging-prices.service';
 import { EmailModule } from '../email/email.module';
+import { S3Module } from '../common/services/s3.module';
 import { CRM_OUTBOUND_QUEUE } from './queue/crm-outbound.constants';
 import { CrmOutboundQueue } from './queue/crm-outbound.queue';
 import { CrmOutboundProcessor } from './queue/crm-outbound.processor';
@@ -23,6 +24,7 @@ import { SesEmailEventsSqsConsumer } from '../email/outbound-log/ses-email-event
   imports: [
     PrismaModule,
     EmailModule,
+    S3Module,
     BullModule.registerQueue({ name: CRM_OUTBOUND_QUEUE }),
   ],
   providers: [

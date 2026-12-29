@@ -359,8 +359,8 @@
   <!-- Mobile sticky-cta: open check actions or closed-check reassignment. -->
   @if (session() && !isClosed()) {
     <div class="session-cta" appVexFabClear>
-      @if (checkoutEnabled() && isAccountSettled()) {
-        <p class="session-cta__note">{{ accountPaidReason }}</p>
+      @if (checkoutEnabled() && chargeBlockedReason(); as reason) {
+        <p class="session-cta__note">{{ reason }}</p>
       }
       <app-button
         class="session-cta__more"
@@ -394,8 +394,8 @@
           size="md"
           customClasses="!h-11"
           [fullWidth]="true"
-          [disabled]="items().length === 0 || isAccountSettled()"
-          [attr.title]="isAccountSettled() ? accountPaidReason : null"
+          [disabled]="items().length === 0 || !!chargeBlockedReason()"
+          [attr.title]="chargeBlockedReason()"
           (clicked)="openPay()"
         >
           <app-icon slot="icon" name="credit-card" [size]="15"></app-icon>

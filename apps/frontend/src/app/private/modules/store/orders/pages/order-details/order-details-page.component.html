@@ -167,6 +167,9 @@
       ({{ uvtThreshold()?.limit_cop | currency }}).
     </app-alert-banner>
   }
+  @if (order(); as openOrder) {
+    <app-order-auto-finish-note [order]="openOrder" />
+  }
   <!-- Bug 7 — banner para órdenes en estado `pending_delivery`. Informa al
        operador que la orden requiere despacho manual + entrega + finalizado
        (el estado ya no se auto-finaliza al cobrar). Los 2 botones wirean a
@@ -4020,6 +4023,9 @@
                           bankAccount.account_number
                         }}</span>
                       </p>
+                    }
+                    @if (payment.store_payment_method?.system_payment_method?.type === 'bank_transfer') {
+                      <app-transfer-mark [order]="orderData" [paymentId]="+payment.id" />
                     }
                     <!-- Plan 1060 (paso 4) — motivo humanizado del pago
                          cancelado (`gateway_response.cancellation_reason`).

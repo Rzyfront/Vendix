@@ -33,6 +33,8 @@ import {
   isManualPaymentMethod,
 } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
+import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
+import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -1378,6 +1380,22 @@ export function cancelPaymentCopy(
   };
 }
 
+/** QUI-1489 — la finalizó sola la validación de su pago. Si lo validó una persona en
+ * pantalla, su nombre ya sale como autor del cambio. */
+function autoFinishedEventLabel(payload: OrderEvent['payload']): string | null {
+  if (payload?.['auto_finished_by'] !== 'payment_validated') return null;
+  const from = payload['validated_from'];
+  const who =
+    payload['validated_by'] === 'assistant'
+      ? ' — lo validó el asistente'
+      : from === 'vex'
+        ? ' — lo validó una persona desde Vex'
+        : from === 'whatsapp'
+          ? ' — lo validó una persona desde WhatsApp'
+          : '';
+  return `Finalizada automáticamente al validar el pago${who}`;
+}
+
 /**
  * order-truth-and-invoice-tz plan, Step 7 — deterministic label map by
  * `event_type` for the order_events-backed timeline (`legacy:false`). Pure:
@@ -1411,6 +1429,8 @@ export function orderEventLabel(
   );
   if (auditLabel) return auditLabel;
   if (evt.event_type === 'state_changed') {
+    const autoFinished = autoFinishedEventLabel(evt.payload);
+    if (autoFinished) return autoFinished;
     return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
   }
   if (evt.event_type === 'payment_registered') {
@@ -1610,7 +1630,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
+  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TransferMarkComponent, OrderAutoFinishNoteComponent, TablePaymentModalComponent,
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -5135,7 +5155,10 @@ export class OrderDetailsPageComponent {
           : '';
         // Un abono solo en línea aún no registra dinero: no se anuncia como pagado.
         const paymentRecorded = res.payment_recorded !== false;
-        if (paymentRecorded) {
+        const awaiting = res.awaiting_transfer === true;
+        if (awaiting) {
+          this.toastService.success(`Transferencia por verificar: la orden sigue pendiente de pago${changeMsg}`);
+        } else if (paymentRecorded) {
           this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
         } else if (!isCredit) {
           this.toastService.success('Queda por cobrar al entregar');
@@ -5145,7 +5168,7 @@ export class OrderDetailsPageComponent {
         this.loadData();
         // QUI-1303: si la orden es de mesa y la sesión sigue abierta,
         // ofrecer cerrarla (después del pago, sin tocar el cobro).
-        if (paymentRecorded) this.maybeOfferCloseTableAfterPayment();
+        if (paymentRecorded && !awaiting) this.maybeOfferCloseTableAfterPayment();
       },
       error: (err: unknown) => {
         this.isProcessingAction.set(false);
@@ -7967,6 +7990,8 @@ export class OrderDetailsPageComponent {
           // No-op en cocina virtual; en fisica imprime la comanda.
           this.kitchenTicketPrint.printAfterFire(
             res.kitchen_ticket_ids ?? [res.kitchen_ticket_id],
+            undefined,
+            order.id,
           );
           if (res?.stock_warnings?.length) {
             this.toastService.warning(

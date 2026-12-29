@@ -128,6 +128,19 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // QUI-1488 — «Esperar la confirmación»: la tienda ya cobró esta
+            // transferencia y falta verificarla en Pagos. Tampoco se cancela sola
+            // si Pagos la rechazó: una persona decide si cobra otra vez o anula.
+            {
+              NOT: {
+                payments: {
+                  some: {
+                    state: 'pending',
+                    gateway_response: { path: ['metadata', 'awaiting_bank'], equals: true },
+                  },
+                },
+              },
+            },
             // QUI-1311: una orden que quedó sin ítems activos no se cierra
             // sola; la tienda decide entre cancelarla y modificarla. Espejo de
             // `isEmptiedOrder`, en positivo: `refunded_qty` nulo haría que un

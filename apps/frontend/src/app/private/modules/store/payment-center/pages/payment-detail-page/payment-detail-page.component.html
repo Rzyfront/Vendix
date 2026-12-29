@@ -113,7 +113,18 @@
             </dl>
 
             @if (isPending() && !isValidatableSource()) {
-              <p class="mt-4 text-xs text-text-secondary">Este origen no se valida desde Pagos.</p>
+              <p class="mt-4 text-xs text-text-secondary">Este origen no se verifica desde Pagos.</p>
+            }
+            @if (notArrived()) {
+              <p class="mt-4 flex items-start gap-1.5 rounded-xl bg-error/10 p-3 text-sm text-text-primary" data-testid="not-arrived">
+                <app-icon name="alert-circle" [size]="16" class="mt-0.5 shrink-0 text-error" />
+                <span class="min-w-0">
+                  La venta sigue igual. Si no vas a recibir el dinero, anula el pago o haz la devolución.
+                  @if (originLink(); as link) {
+                    <a [routerLink]="link" class="font-semibold text-primary hover:underline">{{ d.source_type === 'order_payment' ? 'Ir a la orden' : 'Abrir' }}</a>
+                  }
+                </span>
+              </p>
             }
           </app-card>
 
@@ -147,7 +158,7 @@
           </app-card>
 
           <!-- QUI-1197 F4: lectura con IA (no muestra nada si el asistente tiene la IA apagada) -->
-          @if (isValidatableSource()) {
+          @if (hasReceiptFlow()) {
             <app-receipt-ai-reading [paymentRef]="d.ref" [canValidate]="canValidate()" />
           }
         </div>
@@ -255,7 +266,7 @@
                     @if (canValidate() && isPending()) {
                       <app-button size="sm" variant="outline" [fullWidth]="true" [disabled]="working()" (clicked)="validate(view.candidate.notice_id)">
                         <app-icon slot="icon" name="check-circle" [size]="14" />
-                        Validar con este aviso
+                        Verificar con este aviso
                       </app-button>
                     }
                   </li>
@@ -264,9 +275,14 @@
               <app-payment-disclaimer variant="short" class="mt-3" />
             } @else if (isPending() && assistantEnabled()) {
               <p class="text-sm text-text-secondary">Aún no llega un aviso del banco que coincida con este pago.</p>
+            } @else if (isPending() && d.bank_connected === false) {
+              <p class="text-sm text-text-secondary">
+                Tu tienda no recibe los avisos de tu banco: verifica a mano después de ver la transferencia en él.
+                <a routerLink="/admin/payments/connect-bank" class="font-semibold text-primary hover:underline" data-testid="connect-bank">Conectar mi banco</a>
+              </p>
             } @else if (isPending()) {
               <p class="text-sm text-text-secondary">
-                El asistente de validación está apagado: valida a mano después de ver la transferencia en tu banco.
+                El asistente está apagado: verifica a mano después de ver la transferencia en tu banco.
                 <a routerLink="/admin/payments/assistant" class="font-semibold text-primary hover:underline">Conocer el asistente</a>
               </p>
             } @else {
@@ -276,7 +292,7 @@
 
           <app-card [responsive]="true">
             <h3 class="flex items-center gap-2 text-sm font-bold text-text-primary mb-3">
-              <app-icon name="shield-check" [size]="16" class="text-primary" /> Validación
+              <app-icon name="shield-check" [size]="16" class="text-primary" /> Verificación
             </h3>
             <dl class="space-y-2 text-sm">
               <div class="flex justify-between gap-2">
@@ -285,13 +301,13 @@
               </div>
               @if (d.validation.validated_at) {
                 <div class="flex justify-between gap-2">
-                  <dt class="text-text-secondary">Validó</dt>
+                  <dt class="text-text-secondary">Verificó</dt>
                   <dd class="font-medium text-text-primary text-right">{{ d.validation.validated_by?.name || (d.validation.source === 'assistant' ? 'El asistente' : 'Sistema') }} · {{ date(d.validation.validated_at) }}</dd>
                 </div>
               }
               @if (d.validation.rejected_at) {
                 <div class="flex justify-between gap-2">
-                  <dt class="text-text-secondary">Rechazó</dt>
+                  <dt class="text-text-secondary">{{ notArrived() ? 'Marcó «No llegó»' : 'Rechazó' }}</dt>
                   <dd class="font-medium text-text-primary text-right">{{ d.validation.rejected_by?.name || 'Sistema' }} · {{ date(d.validation.rejected_at) }}</dd>
                 </div>
               }
@@ -314,14 +330,14 @@
             @if (d.validation_state === 'validated' && d.validation_source === 'assistant') {
               <p class="mt-3 flex items-start gap-1.5 text-xs text-warning">
                 <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0" />
-                <span>La validación automática está en pruebas: confirma este pago en tu banco. Si no llegó, un administrador puede revertir la validación.</span>
+                <span>La validación automática está en pruebas: confirma este pago en tu banco. Si no llegó, un administrador puede revertir la verificación.</span>
               </p>
             }
             @if (d.auto_validation; as auto) {
               @if (auto.reasons.length) {
                 <div class="mt-3 border-t border-border pt-3">
                   <p class="text-xs font-semibold text-text-primary">
-                    {{ auto.status === 'waiting' ? 'Aún no se valida solo' : 'Por qué no se validó solo' }}
+                    {{ auto.status === 'waiting' ? 'Aún no se verifica solo' : 'Por qué no se verificó solo' }}
                   </p>
                   <ul class="mt-1 space-y-1 text-xs text-text-secondary">
                     @for (reason of auto.reasons; track reason.code) {
@@ -333,7 +349,7 @@
                   </ul>
                 </div>
               } @else {
-                <p class="mt-3 text-xs text-text-secondary">Cumple todo: el asistente intentará validarlo en el próximo minuto.</p>
+                <p class="mt-3 text-xs text-text-secondary">Cumple todo: el asistente intentará verificarlo en el próximo minuto.</p>
               }
             }
           </app-card>

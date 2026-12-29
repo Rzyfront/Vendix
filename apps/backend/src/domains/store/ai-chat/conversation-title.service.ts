@@ -135,18 +135,24 @@ export class ConversationTitleService {
     firstMessage: string,
     timeoutMs: number,
   ): Promise<string | null> {
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error('title generation timed out')),
-        timeoutMs,
-      );
+      timer = setTimeout(() => {
+        // Cancela la llamada: un título que ya no se usa no gasta de la bolsa.
+        controller.abort();
+        reject(new Error('title generation timed out'));
+      }, timeoutMs);
     });
     try {
       const response = await Promise.race([
-        this.aiEngine.run(VEX_TITLE_APP_KEY, {
-          first_message: firstMessage.slice(0, 1000),
-        }),
+        // Sin razonamiento: en 4 s y pocos tokens, pensar deja el título vacío.
+        this.aiEngine.run(
+          VEX_TITLE_APP_KEY,
+          { first_message: firstMessage.slice(0, 1000) },
+          undefined,
+          { signal: controller.signal, thinking: false },
+        ),
         timeout,
       ]);
       if (!response.success) return null;

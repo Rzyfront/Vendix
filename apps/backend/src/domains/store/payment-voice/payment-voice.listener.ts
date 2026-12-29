@@ -40,15 +40,44 @@ export class PaymentVoiceListener {
    */
   @OnEvent('payment.received')
   onReceived(event: PaymentReceivedEvent): void {
-    const { payment_id, store_id, replayed, payment_method } = event;
-    if (!payment_id || replayed || SILENT_METHODS.has(payment_method?.trim().toLowerCase())) return;
+    const { payment_id, store_id, replayed, payment_method, bank_verified } = event;
+    // Lo verificado en Pagos lo anuncia `onConfirmed`.
+    if (!payment_id || replayed || bank_verified || SILENT_METHODS.has(payment_method?.trim().toLowerCase())) return;
     this.received(store_id, `order_payment:${payment_id}`);
+  }
+
+  /** QUI-1488: la venta espera a que su transferencia llegue al banco. */
+  @OnEvent('payment.awaiting_transfer')
+  onAwaitingTransfer(event: { store_id: number; payment_id: number }): void {
+    this.received(event.store_id, `order_payment:${event.payment_id}`);
   }
 
   /** Solicitudes de pago y anticipos, por transferencia confirmada o en línea. */
   @OnEvent('payment_request.paid')
   onRequestPaid(event: PaymentRequestPaidEvent): void {
+    if (event.bank_verified) return;
     this.received(event.store_id, `payment_request:${event.payment_request_id}`);
+  }
+
+  // Las demás transferencias que se cobran fuera de una orden (QUI-1488).
+  @OnEvent('layaway.payment_received')
+  onLayaway(event: { store_id: number; payment_id: number }): void {
+    this.received(event.store_id, `layaway_payment:${event.payment_id}`);
+  }
+
+  @OnEvent('ar.payment_registered')
+  onReceivable(event: { store_id: number | null; ar_payment_id: number }): void {
+    if (event.store_id) this.received(event.store_id, `ar_payment:${event.ar_payment_id}`);
+  }
+
+  @OnEvent('lodging.deposit.received')
+  onLodgingDeposit(event: { store_id: number; deposit_id: number }): void {
+    this.received(event.store_id, `lodging_deposit:${event.deposit_id}`);
+  }
+
+  @OnEvent('service_deposit.received')
+  onServiceDeposit(event: { store_id: number; deposit_id: number }): void {
+    this.received(event.store_id, `service_deposit:${event.deposit_id}`);
   }
 
   private received(store_id: number, payment_ref: string): void {

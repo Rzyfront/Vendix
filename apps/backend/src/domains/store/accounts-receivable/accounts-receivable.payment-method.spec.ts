@@ -4,6 +4,7 @@ import { createReceivablesPayablesTools } from '../../../ai-engine/tools/domains
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
 import { SettleStopDto } from '../dispatch-routes/dto/settle-stop.dto';
 import { WorkflowSalesActions } from '../workflows/engine/actions/sales.actions';
+import { applyActionList } from '../workflows/engine/workflow-rules';
 import {
   AR_PAYMENT_METHODS,
   RegisterArPaymentDto,
@@ -42,6 +43,7 @@ describe('abono de Cartera · el medio de pago en cada puerta', () => {
     it.each([
       ['bank_transfer', 'Transferencia bancaria', BANK],
       ['cash', 'Efectivo', CASH],
+      ['check', 'Cheque', BANK],
     ])('%s: la tarjeta lo muestra y el dinero queda donde entró', async (payment_method, label, account) => {
       const card = await tool.preview!({ ...args, payment_method }, context);
       expect(card.status).toBe('ok');
@@ -115,6 +117,25 @@ describe('abono de Cartera · el medio de pago en cada puerta', () => {
       expect(result.record_id).toBe(77);
       expect(result.warnings?.[0]).toContain('no dice el medio de pago');
       expect(registerPayment.mock.calls[0][1]).not.toHaveProperty('payment_method');
+    });
+
+    /** El mapa como lo deja el motor para un medio escrito en el flujo. */
+    const resolved = (payment_method: string) =>
+      applyActionList(
+        [{ action: 'vendix.receivable.register_payment', map: { payment_method } }],
+        { medio: '' },
+      ).vendix[0].map_resolved;
+
+    it.each(['', ' '])('un flujo viejo con el texto del medio borrado (%p) también sigue, con aviso', async (blank) => {
+      const result = await run(resolved(blank));
+      expect(result.record_id).toBe(77);
+      expect(result.warnings?.[0]).toContain('no dice el medio de pago');
+      expect(registerPayment.mock.calls[0][1]).not.toHaveProperty('payment_method');
+    });
+
+    it('un campo que llega sin llenar sí se detiene', async () => {
+      await expect(run(resolved('{{fields.medio}}'))).rejects.toThrow('llegó vacío');
+      expect(registerPayment).not.toHaveBeenCalled();
     });
   });
 

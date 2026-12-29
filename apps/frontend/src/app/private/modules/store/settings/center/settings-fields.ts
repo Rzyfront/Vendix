@@ -213,6 +213,23 @@ export const SETTINGS_FIELDS = {
     { kind: 'toggle', setting: 'canceladas-cierre', path: `${CASH}.reversals_detail_in_close`, fallback: true, disabled: cashOff },
     { kind: 'toggle', setting: 'caja-defecto', path: `${CASH}.auto_create_default_register`, fallback: true, disabled: cashOff },
   ],
+  transferencias: [
+    {
+      kind: 'choice', setting: 'cobro-transferencia', path: 'transfer_verification.on_charge', fallback: 'close',
+      options: [
+        { value: 'close', label: 'Cerrar la venta y verificar después' },
+        { value: 'wait', label: 'Esperar la confirmación' },
+      ],
+      warning: ({ value }) =>
+        value<string>('transfer_verification.on_charge', 'close') === 'wait'
+          ? 'La venta queda pendiente hasta verificar la transferencia; después finalizas la orden. No aplica a cuentas divididas, recepción del hotel ni estaciones.'
+          : '',
+    },
+    {
+      kind: 'number', setting: 'alerta-transferencia', path: 'transfer_verification.alert_minutes', fallback: 10,
+      min: 1, max: 720, unit: 'min',
+    },
+  ],
   emision: [
     {
       kind: 'toggle', setting: 'emision-automatica', path: 'invoicing.pos.auto_emit', fallback: false,

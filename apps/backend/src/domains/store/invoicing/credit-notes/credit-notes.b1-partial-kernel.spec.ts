@@ -395,27 +395,17 @@ describe('credit-notes · parcial por kernel (B.1/F-020)', () => {
     });
   });
 
-  it('bruto inalcanzable ($17/INC 8%) ⇒ CALC_005 antes de numerar', () => {
-    // Mismo caso que el gate del motor (A.2): f(15.74) = 16.99 y f(15.75)
-    // salta a 17.01 — el kernel persiste closest-below y la nota bloquea.
-    const thrown: any = (() => {
-      try {
-        derivePartialNoteLinesViaKernel(
-          [{ quantity: 1, unit_price: 17, tax_amount: 1.26 }],
-          [relatedLine()],
-          [scheme()],
-          905,
-          'credit_note',
-        );
-        return null;
-      } catch (error) {
-        return error;
-      }
-    })();
-
-    expect(thrown).not.toBeNull();
-    expect(thrown).toMatchObject({ errorCode: 'INVOICING_CALC_005' });
-    expect(thrown.getResponse?.().details).toMatchObject({ line_index: 0 });
+  it('$17/INC 8% ⇒ la nota cierra exacta con el centavo en la cuota (QUI-1490)', () => {
+    const result = derivePartialNoteLinesViaKernel(
+      [{ quantity: 1, unit_price: 17, tax_amount: 1.26 }],
+      [relatedLine()],
+      [scheme()],
+      905,
+      'credit_note',
+    );
+    expect(result.totals.subtotal.toString()).toBe('15.74');
+    expect(result.totals.tax.toString()).toBe('1.26');
+    expect(result.totals.total.toString()).toBe('17');
   });
 
   it('líneas exentas ⇒ sin filas de impuesto (Anexo 1.9)', () => {

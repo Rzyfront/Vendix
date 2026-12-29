@@ -321,6 +321,136 @@ describe('CreditNoteBalanceService', () => {
     });
   });
 
+  // QUI-1490 — 4 × $40.000 con IVA incluido, devuelta en dos notas (1 + 3): las
+  // bases suman 134453.79 y la factura declaró 134453.78.
+  describe('centavo de la base entre notas parciales', () => {
+    const parent = invoice({
+      subtotal_amount: decimal('134453.78'),
+      tax_amount: decimal('25546.22'),
+      total_amount: decimal(160000),
+      invoice_items: [
+        item({ quantity: decimal(4), unit_price: decimal(40000), tax_amount: decimal('25546.22'), total_amount: decimal(160000), is_inclusive: true }),
+      ],
+    });
+    const first = note({
+      status: 'accepted',
+      subtotal_amount: decimal('33613.45'),
+      tax_amount: decimal('6386.55'),
+      total_amount: decimal(40000),
+      invoice_items: [
+        item({ id: 171, invoice_id: 91, source_invoice_item_id: SOURCE_ITEM_ID, quantity: decimal(1), unit_price: decimal(40000), tax_amount: decimal('6386.55'), total_amount: decimal(40000), is_inclusive: true }),
+      ],
+    });
+    const last = (base: string, total: string): CreditNoteCandidate => ({
+      total_amount: decimal(total),
+      lines: [
+        { source_invoice_item_id: SOURCE_ITEM_ID, quantity: decimal(3), base_amount: decimal(base), total_amount: decimal(total) },
+      ],
+    });
+    const attempt = (c: CreditNoteCandidate) => {
+      const harness = createHarness({ parent, notes: [first] });
+      return runInStoreContext(() => harness.service.assertCanCreate(PARENT_ID, c));
+    };
+
+    it('la última nota anula lo que queda, exacto', async () => {
+      await expect(attempt(last('100840.34', '120000'))).resolves.toBeUndefined();
+    });
+
+    it('un borrador no gasta saldo, pero informa sus unidades y su descuento', async () => {
+      const draft = note({
+        status: 'draft',
+        invoice_items: [
+          item({ id: 171, invoice_id: 91, source_invoice_item_id: SOURCE_ITEM_ID, quantity: decimal(1), discount_amount: decimal('3333.33') }),
+        ],
+      });
+      const harness = createHarness({ parent, notes: [draft] });
+      const { remaining_total, lines } = await runInStoreContext(() => harness.service.remaining(PARENT_ID));
+      expect(remaining_total).toEqual(decimal(160000));
+      expect(lines.get(SOURCE_ITEM_ID)).toMatchObject({
+        remaining_quantity: decimal(4),
+        drafts: { notes: 1, quantity: decimal(1), discount: decimal('3333.33') },
+      });
+    });
+
+    it('informa el impuesto que ya tomaron las notas, con fila de cabecera o de línea', async () => {
+      const iva = { tax_rate_id: 1, tax_name: 'IVA', tax_type: 'iva', tax_rate: decimal(19), taxable_amount: decimal('33613.45'), is_inclusive: true };
+      const by_header = { ...first, invoice_taxes: [{ ...iva, invoice_item_id: null, tax_amount: decimal(99999) }] };
+      const by_line = {
+        ...first,
+        id: 92,
+        invoice_items: first.invoice_items.map((row) => ({ ...row, id: 172, invoice_id: 92 })),
+        invoice_taxes: [{ ...iva, invoice_item_id: 172, tax_amount: decimal('6386.55') }],
+      };
+      const harness = createHarness({ parent, notes: [by_header, by_line] as never });
+      const { lines } = await runInStoreContext(() => harness.service.remaining(PARENT_ID));
+      expect(lines.get(SOURCE_ITEM_ID)?.prior_taxes).toEqual(new Map([['iva|19.00', decimal('12773.10')]]));
+    });
+
+    it('un centavo de más en el total sigue bloqueado', async () => {
+      await expect(attempt(last('100840.34', '120000.01'))).rejects.toThrow(VendixHttpException);
+    });
+
+    it('la base sólo tiene la holgura del redondeo', async () => {
+      await expect(attempt(last('100840.36', '120000'))).rejects.toThrow(VendixHttpException);
+    });
+  });
+
+  // QUI-1490 — 4 × $4.000 con IVA 19 % + INC 8 % incluidos, anulada de a una
+  // unidad: cada nota declara base 3149.62 y la factura 12598.43 (5 centavos).
+  describe('centavo de la base con dos tarifas incluidas', () => {
+    const tax = (tax_type: 'iva' | 'inc', rate: number, amount: string) => ({
+      invoice_item_id: SOURCE_ITEM_ID,
+      tax_rate_id: rate,
+      tax_name: tax_type.toUpperCase(),
+      tax_type,
+      tax_rate: decimal(rate),
+      taxable_amount: decimal('12598.43'),
+      tax_amount: decimal(amount),
+      is_inclusive: true,
+    });
+    const unit = { quantity: decimal(1), unit_price: decimal(4000), tax_amount: decimal('850.38'), total_amount: decimal(4000), is_inclusive: true };
+    const parent = invoice({
+      subtotal_amount: decimal('12598.43'),
+      tax_amount: decimal('3401.57'),
+      total_amount: decimal(16000),
+      invoice_items: [
+        item({ quantity: decimal(4), unit_price: decimal(4000), tax_amount: decimal('3401.57'), total_amount: decimal(16000), is_inclusive: true }),
+      ],
+      invoice_taxes: [tax('iva', 19, '2393.70'), tax('inc', 8, '1007.87')],
+    });
+    const notes = [91, 92, 93].map((id) =>
+      note({
+        id,
+        status: 'accepted',
+        subtotal_amount: decimal('3149.62'),
+        tax_amount: decimal('850.38'),
+        total_amount: decimal(4000),
+        invoice_items: [item({ id: id + 80, invoice_id: id, source_invoice_item_id: SOURCE_ITEM_ID, ...unit })],
+      }),
+    );
+    const attempt = (base: string, total: string) => {
+      const harness = createHarness({ parent, notes });
+      return runInStoreContext(() =>
+        harness.service.assertCanCreate(PARENT_ID, {
+          total_amount: decimal(total),
+          lines: [{ source_invoice_item_id: SOURCE_ITEM_ID, quantity: decimal(1), base_amount: decimal(base), total_amount: decimal(total) }],
+        }),
+      );
+    };
+
+    it('la cuarta nota anula lo que queda', async () => {
+      await expect(attempt('3149.62', '4000')).resolves.toBeUndefined();
+    });
+
+    it('el total sigue siendo tope exacto', async () => {
+      await expect(attempt('3149.62', '4000.01')).rejects.toThrow(VendixHttpException);
+    });
+
+    it('la base sólo admite un centavo por nota y por tarifa', async () => {
+      await expect(attempt('3149.66', '4000')).rejects.toThrow(VendixHttpException);
+    });
+  });
+
   describe('credited (cobertura NC de la orden, nc-reembolso)', () => {
     const accepted = { status: 'accepted', transmission_status: 'accepted', dian_status: 'accepted', accepted_at: NOW };
 
@@ -465,6 +595,9 @@ describe('CreditNoteBalanceService', () => {
       remaining_quantity: decimal(1.5),
       remaining_base: decimal(35000),
       remaining_total: decimal(35000),
+      prior_notes: 1,
+      prior_discount: decimal(0),
+      prior_taxes: new Map(),
     });
   });
 

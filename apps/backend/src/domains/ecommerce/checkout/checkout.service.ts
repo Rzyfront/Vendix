@@ -40,6 +40,7 @@ import {
   payment_processing_mode_enum,
   shipping_rate_type_enum,
 } from '@prisma/client';
+import { requestKitchenAutoFire } from '../../store/kitchen-fire/kitchen-auto-fire.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SettingsService } from '../../store/settings/settings.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -103,6 +104,7 @@ import { PromotionEngineService } from '../../store/promotions/promotion-engine/
 import { CouponsService } from '../../store/coupons/coupons.service';
 import { CouponAppliesTo } from '../../store/coupons/dto';
 import { PromotionQuoteResult } from '../../store/promotions/dto/promotion-quote.interface';
+import { couponDiscountByLine } from '../../store/coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../../store/promotions/promotion-line-discount.util';
 import { applyCheckoutLineDiscounts } from './utils/checkout-line-discount.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
@@ -1830,11 +1832,13 @@ export class CheckoutService {
       quote: PromotionQuoteResult;
       promotion_discount: number;
       coupon_discount: number;
+      coupon_by_line?: number[] | null;
     },
   ) {
     return applyCheckoutLineDiscounts(items, {
       promotionTotal: discountResult.promotion_discount,
       couponTotal: discountResult.coupon_discount,
+      couponByLine: discountResult.coupon_by_line ?? null,
       promotionByLine: promotionDiscountByLine(
         discountResult.quote,
         items.length,
@@ -1911,6 +1915,8 @@ export class CheckoutService {
     } | null;
     promotion_discount: number;
     coupon_discount: number;
+    /** Cupón por línea de `items`; `null` = se reparte entre toda la compra. */
+    coupon_by_line: number[] | null;
     total_discount: number;
     /**
      * Lo que agrega el código de la casilla: el descuento del cupón, o lo que
@@ -1933,6 +1939,7 @@ export class CheckoutService {
         coupon: null,
         promotion_discount: 0,
         coupon_discount: 0,
+        coupon_by_line: null,
         total_discount: 0,
         code_discount: 0,
       };
@@ -1983,6 +1990,7 @@ export class CheckoutService {
     }
 
     let coupon: { coupon_id: number; discount_amount: number } | null = null;
+    let coupon_by_line: number[] | null = null;
 
     if (couponCode && codeTarget.kind !== 'promotion') {
       // Discount base for the coupon is the post-promotion subtotal so we
@@ -1993,6 +2001,8 @@ export class CheckoutService {
         product_id: it.product_id,
         category_ids: categoryMap.get(it.product_id) ?? [],
         line_total: this.roundMoney(it.final_line_total),
+        // `final_line_total` ya viene con la promoción restada.
+        promotion_discount: 0,
       }));
 
       const validation = await this.couponsService.validate({
@@ -2012,6 +2022,11 @@ export class CheckoutService {
         coupon_id: validation.coupon_id,
         discount_amount: this.roundMoney(validation.discount_amount),
       };
+      coupon_by_line = couponDiscountByLine(
+        validation.discount_by_line,
+        items.length,
+        (itemIndex) => Number(quote.items[itemIndex]?.line_id ?? itemIndex),
+      );
     }
 
     const promotion_discount = this.roundMoney(quote.total_discount);
@@ -2023,6 +2038,7 @@ export class CheckoutService {
       coupon,
       promotion_discount,
       coupon_discount,
+      coupon_by_line,
       total_discount,
       code_discount: coupon ? coupon_discount : codePromotionDiscount,
     };
@@ -3760,6 +3776,20 @@ export class CheckoutService {
       }
     }
 
+
+    // QUI-1484 — contra entrega queda confirmado al pedir: el pago llega con la
+    // entrega, así que la cocina lo recibe ya (si la tienda lo pidió así).
+    if (
+      created_payment &&
+      payment_method?.system_payment_method?.processing_mode ===
+        payment_processing_mode_enum.ON_DELIVERY
+    ) {
+      requestKitchenAutoFire(this.eventEmitter, {
+        store_id: order.store_id,
+        order_id: order.id,
+        source: order.channel === 'whatsapp' ? 'delivery_chat' : 'online',
+      });
+    }
 
     // pending_shipping_assignment: nunca facturar DIAN automáticamente — el
     // envío ($0 en este punto) todavía no está acordado con el comprador, y

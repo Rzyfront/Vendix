@@ -3,7 +3,7 @@
  * The whole message must be the keyword (case, accents, spaces and trailing
  * punctuation aside), so "no más rápido, por favor" never unsubscribes.
  */
-const OPT_OUT_KEYWORDS = new Set([
+export const OPT_OUT_KEYWORDS: ReadonlySet<string> = new Set([
   'STOP',
   'BAJA',
   'NO MAS',

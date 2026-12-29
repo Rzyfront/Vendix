@@ -2,6 +2,7 @@ import { LEGACY_AI_SOURCES } from '../ai-scan-jobs/ai-scan-sources';
 import { findErrorCodeEntry } from '../errors/error-codes';
 import { BULK_UPLOAD_JOBS_QUEUE } from '../../domains/store/bulk-uploads/bulk-upload-job.types';
 import type {
+  PlatformAlertEvent,
   PlatformAlertSeverity,
   PlatformAlertSource,
 } from './platform-alert.types';
@@ -80,6 +81,31 @@ export const QUEUES_WITH_OWN_INCIDENTS: ReadonlySet<string> = new Set([
   ...Object.values(LEGACY_AI_SOURCES).map((source) => source.queue),
   BULK_UPLOAD_JOBS_QUEUE,
 ]);
+
+/** Colas que solo hacen trabajo de IA y sí barre el bot. */
+const AI_QUEUE_PROCESS = /^cola ai-/;
+
+/**
+ * QUI-1478 — fallas que son consecuencia de que la IA no responde: trabajos de
+ * las colas de IA, procesos de IA de las tiendas y peticiones con código de IA.
+ * Una cola trabada no lo es: eso es del servidor de fondo.
+ */
+export function isAiFailure(event: PlatformAlertEvent): boolean {
+  if (event.context?.category === 'plan_limit') return false;
+  switch (event.source) {
+    case 'job':
+      return AI_QUEUE_PROCESS.test(event.process);
+    case 'incident':
+      return (
+        event.details?.['Origen'] === 'ai_job' &&
+        event.details?.['Categoría'] !== 'stalled'
+      );
+    case 'http':
+      return /^AI_/.test(event.errorType);
+    default:
+      return false;
+  }
+}
 
 /** Orígenes cuya falla leve puede subir a grave al repetirse. */
 const ESCALATING_SOURCES: ReadonlySet<PlatformAlertSource> = new Set([

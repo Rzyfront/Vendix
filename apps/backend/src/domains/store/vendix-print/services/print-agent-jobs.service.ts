@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -30,11 +31,12 @@ export class PrintAgentJobsService {
     private readonly jobs: PrintJobsService,
   ) {}
 
-  async claim(agentId: number, limit = 5) {
+  /** `where`: un equipo con navegador solo recibe lo que esa persona puede imprimir. */
+  async claim(agentId: number, limit = 5, where: Prisma.print_jobsWhereInput = {}) {
     await this.jobs.settleOverdue();
     const now = new Date();
     const candidates = await this.prisma.print_jobs.findMany({
-      where: { agent_id: agentId, status: 'pending', expires_at: { gt: now } },
+      where: { AND: [where], agent_id: agentId, status: 'pending', expires_at: { gt: now } },
       orderBy: { id: 'asc' },
       take: Math.min(limit, CLAIM_MAX_JOBS),
       select: {
@@ -144,8 +146,10 @@ export class PrintAgentJobsService {
               },
     });
     if (count === 1) {
-      const { status } = await this.jobs.publish(id);
-      return { accepted: true, status };
+      // Seguro que no salió: si hay respaldo, la toma antes de avisar que falló.
+      if (dto.result === 'failed') await this.jobs.settleOverdue();
+      await this.jobs.publish(id);
+      return { accepted: true, status: dto.result === 'unknown' ? 'needs_review' : dto.result };
     }
     const job = await this.prisma.print_jobs.findFirst({
       where: { id, agent_id: agentId },

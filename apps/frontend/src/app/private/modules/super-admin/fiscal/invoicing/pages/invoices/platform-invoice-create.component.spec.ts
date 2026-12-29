@@ -124,6 +124,30 @@ describe('PlatformInvoiceCreateComponent · resumen y FacturIA (render)', () => 
     expect(variantOf('Cancelar')).toBe('outline-danger');
   });
 
+  /** QUI-1490 — la pantalla enseña lo mismo que firma el servidor. */
+  for (const [quantity, unit_price] of [
+    [4, 40000],
+    [2, 80000],
+    [1, 160000],
+  ]) {
+    it(`${quantity} × $${unit_price} con IVA incluido suma $160.000 exactos`, () => {
+      const page = render().componentInstance;
+      if (page.itemsArray.length === 0) page.addBlankLine();
+      page.itemsArray.at(0).patchValue({
+        description: 'Horas de soporte',
+        quantity,
+        unit_price,
+        taxes: [
+          { tax_rate_id: 1, name: 'IVA 19%', rate: 19, tax_type: 'IVA', is_inclusive: true },
+        ],
+      });
+      expect(page.totals().taxableBase).toBe(134453.78);
+      expect(page.totals().totalIva).toBe(25546.22);
+      expect(page.totals().total).toBe(160000);
+      expect(page.taxBreakdown()[0].amount).toBe(25546.22);
+    });
+  }
+
   it('la entrada de FacturIA dice «FacturIA», resalta «IA» y no menciona «borrador»', () => {
     const fixture = render();
     const entry = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(

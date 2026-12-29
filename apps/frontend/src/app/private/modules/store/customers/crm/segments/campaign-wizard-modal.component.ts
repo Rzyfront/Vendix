@@ -30,9 +30,13 @@ import {
   CampaignEmailTemplate,
   CampaignEstimate,
   CrmCampaign,
+  CrmCampaignDetail,
   CrmSegment,
+  ScheduledSendsEstimate,
 } from '../shared/crm-segments.interface';
-import { fromLocalInput } from '../shared/crm.utils';
+import { formatColombiaDateTime, formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
+import { CampaignEstimateComponent } from './campaign-estimate.component';
+import { CampaignSegmentsFieldComponent } from './campaign-segments-field.component';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import {
   TemplateAssignmentValue,
@@ -42,11 +46,19 @@ import {
   CAMPAIGN_CHANNEL_ICONS,
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_PLACEHOLDERS,
+  estimateBlocker,
   formatUsd,
+  scheduleProblem,
+  sentText,
+  SCHEDULED_TEMPLATE_NOTE,
 } from './segments.utils';
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 
-type WizardStep = 'content' | 'review';
+/**
+ * `scheduled`: an edited prepared campaign has sends waiting their date;
+ * `saved`: a prepared campaign was saved, send it now or schedule it.
+ */
+type WizardStep = 'content' | 'review' | 'scheduled' | 'saved';
 
 const CHANNELS: CampaignChannel[] = ['whatsapp', 'sms', 'email'];
 const SMS_MAX = 1000;
@@ -65,8 +77,9 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
  * confirmation.
  *
  * Opened without a segment it creates a prepared campaign (QUI-1133): only
- * the content is saved, "ready to launch"; segments, schedule and cost are
- * chosen on each launch from its detail.
+ * the content is saved, "ready to launch", with its suggested segments;
+ * schedule and cost are chosen on each launch. With `campaign` it edits a
+ * draft or a prepared one (QUI-1482).
  */
 @Component({
   selector: 'app-crm-campaign-wizard-modal',
@@ -80,6 +93,8 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
     ModalComponent,
     SpinnerComponent,
     TextareaComponent,
+    CampaignEstimateComponent,
+    CampaignSegmentsFieldComponent,
     TemplateAssignmentComponent,
     WhatsappTemplatePreviewComponent,
   ],
@@ -87,17 +102,13 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
-      [title]="prepared() ? 'Nueva campaña prediseñada' : 'Nueva campaña'"
-      [subtitle]="
-        segment()
-          ? 'Segmento: ' + segment()!.name
-          : 'Se guarda lista para lanzar; los segmentos se eligen al lanzarla.'
-      "
+      [title]="title()"
+      [subtitle]="subtitle()"
       size="lg"
       [fullScreenOnMobile]="true"
     >
       @if (isOpen()) {
-        @if (!prepared()) {
+        @if (!prepared() && (step() === 'content' || step() === 'review')) {
           <ol class="mb-4 flex items-center gap-2 text-xs font-semibold" aria-label="Pasos">
             <li [class]="step() === 'content' ? 'text-primary' : 'text-[var(--color-text-muted)]'">1. Contenido</li>
             <li aria-hidden="true">›</li>
@@ -105,7 +116,9 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
           </ol>
         }
 
-        @if (step() === 'content') {
+        @if (loadingCampaign()) {
+          <div class="flex justify-center py-10"><app-spinner></app-spinner></div>
+        } @else if (step() === 'content') {
           <div class="flex flex-col gap-4">
             <app-input
               label="Nombre de la campaña"
@@ -114,6 +127,19 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               [ngModel]="name()"
               (ngModelChange)="name.set($event)"
             ></app-input>
+
+            <app-crm-campaign-segments-field
+              [segments]="segments()"
+              [known]="knownSegments()"
+              [label]="prepared() ? 'Segmentos sugeridos (opcional)' : 'Segmentos'"
+              [help]="
+                prepared()
+                  ? 'Quedan marcados al enviarla y se pueden cambiar en cada envío.'
+                  : 'Un cliente que esté en varios recibe un solo mensaje.'
+              "
+              [selected]="segmentIds()"
+              (selectedChange)="segmentIds.set($event)"
+            ></app-crm-campaign-segments-field>
 
             <div class="flex flex-col gap-1">
               <span class="text-sm font-medium text-[var(--color-text-primary)]">Canal</span>
@@ -142,8 +168,8 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               @case ('whatsapp') {
                 <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
                   <p class="text-xs text-[var(--color-text-secondary)]">
-                    WhatsApp solo permite plantillas de marketing aprobadas por Meta, y solo
-                    a clientes que aceptaron recibirlas. Meta cobra cada mensaje de plantilla que se envía.
+                    WhatsApp solo permite plantillas de marketing aprobadas por Meta. No le
+                    llega a quien se dio de baja; a quien no tiene permiso registrado, sí. Meta cobra cada mensaje de plantilla que se envía.
                   </p>
                   @if (waTemplatesLoading()) {
                     <div class="flex justify-center py-4"><app-spinner></app-spinner></div>
@@ -166,6 +192,11 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                       </a>
                     </div>
                   } @else {
+                    @if (missingTemplate(); as missing) {
+                      <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert">
+                        La plantilla «{{ missing }}» ya no se puede enviar: no está aprobada o está desactivada. Elige otra.
+                      </p>
+                    }
                     <!-- QUI-1132 · Shared template + «Enviar este WhatsApp» switch (contract), saved with the campaign. -->
                     @for (key of [assignmentKey()]; track key) {
                       <app-template-assignment
@@ -173,6 +204,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                         [channels]="whatsappChannels"
                         label="Plantilla de la campaña"
                         description="Elige una plantilla de marketing aprobada y enciende «Enviar este WhatsApp». Apagado, la campaña no envía nada."
+                        [initial]="whatsappChoice()"
                         (valueChange)="onWhatsappAssignment($event)"
                       />
                     }
@@ -252,6 +284,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                     scope="campaign"
                     label="Plantilla de correo"
                     description="Enciende «Enviar este correo» para mandar la plantilla diseñada. Apagado, la campaña envía el mensaje de texto."
+                    [initial]="emailChoice()"
                     (valueChange)="onTemplateAssignment($event)"
                   />
                 }
@@ -345,7 +378,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               <app-input
                 label="Programar envío (opcional)"
                 type="datetime-local"
-                helperText="Déjalo vacío para enviar apenas confirmes el costo."
+                helperText="Déjalo vacío para enviar apenas confirmes. Fuera del horario legal de publicidad sale en la siguiente hora permitida."
                 [ngModel]="scheduledAt()"
                 (ngModelChange)="scheduledAt.set($event)"
               ></app-input>
@@ -354,7 +387,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               }
             }
           </div>
-        } @else {
+        } @else if (step() === 'review') {
           <div class="flex flex-col gap-4">
             @if (estimate(); as est) {
               @if (templateSummary(); as template) {
@@ -363,78 +396,86 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                   <span>Plantilla: <strong class="text-[var(--color-text-primary)]">{{ template }}</strong></span>
                 </p>
               }
-              <div class="grid gap-3 sm:grid-cols-2">
-                <div class="rounded-2xl border border-[var(--color-border)] p-3">
-                  <p class="text-xs text-[var(--color-text-secondary)]">Destinatarios</p>
-                  <p class="text-2xl font-semibold text-[var(--color-text-primary)]">{{ est.recipients }}</p>
-                  <p class="text-xs text-[var(--color-text-muted)]">de {{ est.segment_total }} en el segmento</p>
-                </div>
-                <div class="rounded-2xl border border-[var(--color-border)] p-3">
-                  <p class="text-xs text-[var(--color-text-secondary)]">Costo estimado</p>
-                  <p class="text-2xl font-semibold text-[var(--color-text-primary)]">{{ usd(est.estimated_cost) }}</p>
-                  <p class="text-xs text-[var(--color-text-muted)]">
-                    @if (est.channel === 'sms' && est.spend_remaining !== null) {
-                      Saldo del tope de SMS: {{ usd(est.spend_remaining) }}
-                    } @else if (est.channel === 'sms') {
-                      Sin tope de SMS definido
-                    } @else {
-                      Valor en dólares (USD)
-                    }
-                  </p>
-                </div>
-              </div>
-
-              <ul class="flex flex-col gap-1 text-sm text-[var(--color-text-secondary)]" role="list">
-                <li>Se dieron de baja: <strong>{{ est.excluded_opted_out ?? 0 }}</strong></li>
-                @if (est.excluded_unknown) {
-                  <li>Sin permiso registrado: <strong>{{ est.excluded_unknown }}</strong></li>
+              <app-crm-campaign-estimate
+                [estimate]="est"
+                [templateName]="templateName()"
+                [emailTemplateName]="templateSummary()"
+                [scheduled]="!!scheduledAt() || moved()"
+                [sendAt]="sendAt()"
+                (movedChange)="moved.set($event)"
+                [costChanged]="costChanged()"
+                [confirmed]="confirmed()"
+                (confirmedChange)="confirmed.set($event)"
+              ></app-crm-campaign-estimate>
+            }
+          </div>
+        } @else if (step() === 'scheduled') {
+          <div class="flex flex-col gap-4" data-testid="campaign-scheduled-question">
+            <p class="text-sm text-[var(--color-text-primary)]">
+              Esta campaña tiene {{ scheduledCount() }}
+              {{ scheduledCount() === 1 ? 'envío programado' : 'envíos programados' }}. ¿También
+              {{ scheduledCount() === 1 ? 'lo actualizas' : 'los actualizas' }} con los cambios?
+            </p>
+            <fieldset class="flex flex-col gap-2">
+              <legend class="sr-only">Qué se actualiza</legend>
+              @for (option of scheduledOptions(); track option.update) {
+                <label class="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-[var(--color-border)] p-3 text-sm">
+                  <input
+                    type="radio"
+                    name="campaign-update-scheduled"
+                    class="mt-0.5 h-4 w-4 accent-[var(--color-primary)]"
+                    [checked]="updateScheduled() === option.update"
+                    (change)="chooseScheduled(option.update)"
+                  />
+                  <span class="flex flex-col">
+                    <span class="font-medium text-[var(--color-text-primary)]">{{ option.label }}</span>
+                    <span class="text-xs text-[var(--color-text-secondary)]">{{ option.hint }}</span>
+                  </span>
+                </label>
+              }
+            </fieldset>
+            @if (updateScheduled() && scheduledEstimate(); as sends) {
+              <ul class="flex flex-col divide-y divide-[var(--color-border)] rounded-xl border border-[var(--color-border)] px-3" role="list">
+                @for (send of sends.sends; track send.id) {
+                  <li class="flex flex-wrap items-center justify-between gap-x-3 py-2 text-sm">
+                    <span class="min-w-0 break-words text-[var(--color-text-primary)]">
+                      {{ dateTime(send.scheduled_at) }} · {{ segmentNames(send.segments) }}
+                    </span>
+                    <span class="text-xs text-[var(--color-text-secondary)]">
+                      {{ send.recipients }} destinatarios · {{ usd(send.estimated_cost) }} (antes {{ usd(send.confirmed_cost) }})
+                    </span>
+                  </li>
                 }
-                <li>Excluidos sin {{ est.channel === 'email' ? 'correo' : 'teléfono' }}: <strong>{{ est.excluded_no_address }}</strong></li>
-                <li>Excluidos por duplicado: <strong>{{ est.excluded_duplicate }}</strong></li>
               </ul>
-
-              @if (est.recipients === 0) {
-                <p class="rounded-xl bg-[var(--color-error)]/10 p-3 text-sm text-[var(--color-error)]" role="alert">
-                  Ningún cliente del segmento puede recibir esta campaña.
-                </p>
-              }
-              @if (est.exceeds_max_recipients) {
-                <p class="rounded-xl bg-[var(--color-error)]/10 p-3 text-sm text-[var(--color-error)]" role="alert">
-                  La campaña supera el máximo de {{ est.max_recipients }} destinatarios por envío. Acota el segmento.
-                </p>
-              }
-              @if (est.exceeds_spend_limit) {
-                <p class="rounded-xl bg-[var(--color-error)]/10 p-3 text-sm text-[var(--color-error)]" role="alert">
-                  El costo supera lo que queda del tope mensual de SMS. Sube el tope en Configuración → Conectores → Mensajes (SMS) o reduce el segmento.
-                </p>
-              }
-              @if (est.channel === 'whatsapp') {
-                <p class="rounded-xl bg-[var(--color-surface-muted)] p-3 text-sm text-[var(--color-text-secondary)]">
-                  Meta cobra por cada mensaje de plantilla enviado. Revisa el costo estimado antes de confirmar el envío.
-                </p>
-              }
-              @if (est.channel === 'whatsapp' && est.template_verified === null) {
-                <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]">
-                  No pudimos verificar la plantilla en tu cuenta; Meta la validará al enviar.
-                </p>
-              }
               @if (costChanged()) {
                 <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert">
-                  El costo cambió desde tu última revisión. Revisa la nueva estimación y vuelve a confirmarla.
+                  El costo cambió. Revisa los nuevos valores y vuelve a confirmar.
                 </p>
               }
-
-              <label class="flex items-start gap-2 text-sm text-[var(--color-text-primary)]">
+              <label class="flex min-h-11 items-center gap-3 text-sm text-[var(--color-text-primary)]">
                 <input
                   type="checkbox"
-                  class="mt-1 h-4 w-4 accent-[var(--color-primary)]"
-                  [disabled]="!canSend()"
+                  class="h-5 w-5 shrink-0 accent-[var(--color-primary)]"
                   [ngModel]="confirmed()"
                   (ngModelChange)="confirmed.set($event)"
                 />
-                <span>Confirmo el costo estimado de <strong>{{ usd(est.estimated_cost) }}</strong> para {{ est.recipients }} destinatarios.</span>
+                <span>
+                  Confirmo <strong>{{ sends.recipients }}</strong> destinatarios y un costo estimado de
+                  <strong>{{ usd(sends.estimated_cost) }}</strong> en total.
+                  @if (sends.recipients_unknown_consent) {
+                    Sin permiso registrado: <strong>{{ sends.recipients_unknown_consent }}</strong>, también la reciben.
+                  }
+                </span>
               </label>
             }
+          </div>
+        } @else {
+          <div class="flex flex-col items-center gap-2 py-6 text-center" role="status" data-testid="campaign-saved">
+            <app-icon name="check-circle" [size]="32" class="text-primary"></app-icon>
+            <p class="text-base font-semibold text-[var(--color-text-primary)]">«{{ savedCampaign()?.name }}» quedó guardada</p>
+            <p class="text-sm text-[var(--color-text-secondary)]">
+              Puedes enviarla ya, programarla o dejarla lista para después. Antes de salir verás los destinatarios y el costo.
+            </p>
           </div>
         }
 
@@ -444,48 +485,78 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
       }
 
       <div slot="footer" class="flex flex-wrap justify-end gap-3">
-        @if (prepared()) {
-          <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cancelar</app-button>
-          <app-button
-            variant="primary"
-            size="md"
-            [disabled]="!contentValid()"
-            [loading]="busy()"
-            (clicked)="savePrepared()"
-          >
-            Guardar lista para lanzar
-          </app-button>
-        } @else if (step() === 'content') {
-          <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cancelar</app-button>
-          <app-button
-            variant="primary"
-            size="md"
-            [disabled]="!contentValid()"
-            [loading]="busy()"
-            (clicked)="goToReview()"
-          >
-            Estimar costo
-          </app-button>
-        } @else {
-          @if (draftId()) {
-            <app-button variant="outline" size="md" [disabled]="busy()" (clicked)="discard()">Descartar campaña</app-button>
-          } @else {
-            <app-button variant="outline" size="md" [disabled]="busy()" (clicked)="step.set('content')">Volver</app-button>
-          }
-          @if (!draftId()) {
-            <app-button variant="outline" size="md" [disabled]="busy() || !canSend()" (clicked)="saveDraft()">
-              Guardar borrador
+        @switch (step()) {
+          @case ('saved') {
+            <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Listo</app-button>
+            <app-button variant="outline" size="md" (clicked)="sendSaved(true)">
+              <app-icon name="calendar-clock" [size]="16" slot="icon"></app-icon>
+              Programar
+            </app-button>
+            <app-button variant="primary" size="md" (clicked)="sendSaved(false)">
+              <app-icon name="send" [size]="16" slot="icon"></app-icon>
+              Enviar ahora
             </app-button>
           }
-          <app-button
-            variant="primary"
-            size="md"
-            [disabled]="!confirmed() || !canSend()"
-            [loading]="busy()"
-            (clicked)="confirmAndSend()"
-          >
-            {{ scheduledAt() ? 'Programar envío' : 'Enviar ahora' }}
-          </app-button>
+          @case ('scheduled') {
+            <app-button variant="outline" size="md" [disabled]="busy()" (clicked)="step.set('content')">Volver</app-button>
+            <app-button
+              variant="primary"
+              size="md"
+              [disabled]="updateScheduled() && (!scheduledEstimate() || !confirmed())"
+              [loading]="busy()"
+              (clicked)="saveWithScheduled()"
+            >
+              Guardar cambios
+            </app-button>
+          }
+          @case ('content') {
+            <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cancelar</app-button>
+            @if (prepared()) {
+              <app-button
+                variant="primary"
+                size="md"
+                [disabled]="!contentValid()"
+                [loading]="busy()"
+                (clicked)="savePrepared()"
+              >
+                {{ campaign() ? 'Guardar cambios' : 'Guardar campaña' }}
+              </app-button>
+            } @else {
+              <app-button variant="outline" size="md" [disabled]="busy() || !contentValid()" (clicked)="savePrepared()">
+                Guardar como prediseñada
+              </app-button>
+              <app-button
+                variant="primary"
+                size="md"
+                [disabled]="!contentValid()"
+                [loading]="busy()"
+                (clicked)="goToReview()"
+              >
+                Estimar costo
+              </app-button>
+            }
+          }
+          @default {
+            @if (draftId() && !campaign()) {
+              <app-button variant="outline" size="md" [disabled]="busy()" (clicked)="discard()">Descartar campaña</app-button>
+            } @else {
+              <app-button variant="outline" size="md" [disabled]="busy()" (clicked)="step.set('content')">Volver</app-button>
+            }
+            @if (!draftId()) {
+              <app-button variant="outline" size="md" [disabled]="busy()" (clicked)="saveDraft()">
+                Guardar borrador
+              </app-button>
+            }
+            <app-button
+              variant="primary"
+              size="md"
+              [disabled]="!confirmed() || !canSend()"
+              [loading]="busy()"
+              (clicked)="confirmAndSend()"
+            >
+              {{ scheduledAt() || moved() ? 'Programar envío' : 'Enviar ahora' }}
+            </app-button>
+          }
         }
       </div>
     </app-modal>
@@ -507,8 +578,14 @@ export class CampaignWizardModalComponent {
   readonly isOpen = model(false);
   /** Without a segment the wizard creates a prepared campaign (QUI-1133). */
   readonly segment = input<CrmSegment | null>(null);
-  /** Emits the campaign once created (as draft, scheduled or sending). */
+  /** Draft or prepared campaign to edit (QUI-1482). */
+  readonly campaign = input<CrmCampaign | null>(null);
+  /** Segments of the store, to choose from. */
+  readonly segments = input<CrmSegment[]>([]);
+  /** Emits the campaign once created (as draft, scheduled or sending) or edited. */
   readonly created = output<CrmCampaign>();
+  /** Send the prepared campaign just saved, now or on a date (QUI-1482). */
+  readonly sendRequested = output<{ campaign: CrmCampaign; schedule: boolean }>();
 
   protected readonly channels = CHANNELS;
   protected readonly labels = CAMPAIGN_CHANNEL_LABELS;
@@ -518,7 +595,59 @@ export class CampaignWizardModalComponent {
   protected readonly smsMax = SMS_MAX;
   protected readonly usd = formatUsd;
 
-  protected readonly prepared = computed(() => !this.segment());
+  protected readonly dateTime = formatDateTime;
+  protected readonly prepared = computed(() => {
+    const campaign = this.campaign();
+    return campaign ? campaign.is_prepared : !this.segment();
+  });
+  protected readonly title = computed(() => {
+    if (this.campaign()) return this.prepared() ? 'Editar campaña prediseñada' : 'Editar borrador';
+    return this.prepared() ? 'Nueva campaña prediseñada' : 'Nueva campaña';
+  });
+  protected readonly subtitle = computed(() => {
+    if (this.campaign()) {
+      return this.prepared() ? 'Lo que ya se envió no cambia.' : 'Cambia el mensaje y los segmentos antes de enviarlo.';
+    }
+    const segment = this.segment();
+    return segment ? 'Segmento: ' + segment.name : 'Queda guardada para enviarla cuando quieras.';
+  });
+  protected readonly segmentIds = signal<number[]>([]);
+  protected readonly knownSegments = computed(() => {
+    const segment = this.segment();
+    return this.editing()?.segments ?? (segment ? [{ id: segment.id, name: segment.name }] : []);
+  });
+  /** Fresh detail of the campaign being edited. */
+  private readonly editing = signal<CrmCampaignDetail | null>(null);
+  protected readonly loadingCampaign = signal(false);
+  protected readonly savedCampaign = signal<CrmCampaign | null>(null);
+  /** WhatsApp template of the edited campaign that can no longer be sent. */
+  protected readonly missingTemplate = signal<string | null>(null);
+
+  /** An edited prepared campaign with sends still waiting their date. */
+  protected readonly scheduledCount = computed(() => {
+    const campaign = this.editing();
+    return campaign?.is_prepared
+      ? campaign.launches.filter((run) => run.status === 'scheduled').length
+      : 0;
+  });
+  protected readonly scheduledOptions = computed(() => {
+    const email = this.editing()?.launches.some((run) => run.status === 'scheduled' && run.channel === 'email');
+    const kept = 'Lo programado conserva el mensaje que confirmaste.';
+    return [
+      { update: false, label: 'Solo la campaña', hint: email ? `${kept} ${SCHEDULED_TEMPLATE_NOTE}` : kept },
+      { update: true, label: 'También lo programado', hint: 'Sale con los cambios; confirmas otra vez destinatarios y costo.' },
+    ];
+  });
+  protected readonly updateScheduled = signal(false);
+  protected readonly scheduledEstimate = signal<ScheduledSendsEstimate | null>(null);
+
+  /** What the shared template component shows at first: the current choice. */
+  protected readonly whatsappChoice = computed<TemplateAssignmentValue[]>(() => [
+    { channel: 'whatsapp', template_id: this.selectedWaTemplateId(), enabled: this.whatsappEnabled() },
+  ]);
+  protected readonly emailChoice = computed<TemplateAssignmentValue[]>(() => [
+    { channel: 'email', template_id: this.templateId(), enabled: this.templateEnabled() },
+  ]);
   protected readonly step = signal<WizardStep>('content');
   protected readonly name = signal('');
   protected readonly channel = signal<CampaignChannel>('whatsapp');
@@ -542,9 +671,13 @@ export class CampaignWizardModalComponent {
   protected readonly whatsappChannels: TemplateChannel[] = ['whatsapp'];
   protected readonly whatsappEnabled = signal(false);
   private waTemplatesLoaded = false;
+  private waTemplatesRequest: Promise<void> = Promise.resolve();
   protected readonly body = signal('');
   protected readonly subject = signal('');
   protected readonly scheduledAt = signal('');
+  protected readonly sendAt = computed(() => fromLocalInput(this.scheduledAt()));
+  /** Outside the legal hours: it is scheduled for the next allowed time (QUI-1495). */
+  protected readonly moved = signal(false);
   /**
    * Email (QUI-1131): template chosen in the shared `<app-template-assignment>`
    * and its «Enviar este correo» switch. Only with the switch on does the
@@ -579,15 +712,12 @@ export class CampaignWizardModalComponent {
 
   protected readonly scheduleError = computed(() => {
     const value = this.scheduledAt();
-    if (!value) return null;
-    const iso = fromLocalInput(value);
-    return !iso || new Date(iso).getTime() <= Date.now()
-      ? 'La fecha de programación debe ser futura.'
-      : null;
+    return value ? scheduleProblem(value) : null;
   });
 
   protected readonly contentValid = computed(() => {
     if (!this.name().trim() || this.scheduleError()) return false;
+    if (!this.prepared() && !this.segmentIds().length) return false;
     switch (this.channel()) {
       case 'whatsapp':
         return (
@@ -608,14 +738,18 @@ export class CampaignWizardModalComponent {
   /** The send button needs at least one recipient and no blocking limit. */
   protected readonly canSend = computed(() => {
     const est = this.estimate();
-    return !!est && est.recipients > 0 && !est.exceeds_max_recipients && !est.exceeds_spend_limit;
+    return !!est && !estimateBlocker(est);
   });
 
   constructor() {
     effect(() => {
       if (!this.isOpen()) return;
       this.segment();
-      untracked(() => this.reset());
+      const campaign = this.campaign();
+      untracked(() => {
+        this.reset();
+        if (campaign) void this.loadCampaign(campaign.id);
+      });
     });
     // Approved WhatsApp templates are fetched once per open, when the channel is shown.
     effect(() => {
@@ -627,6 +761,54 @@ export class CampaignWizardModalComponent {
       this.channel();
       untracked(() => this.error.set(null));
     });
+  }
+
+  /** Fills the form with the campaign to edit, read again: the list may be old. */
+  private async loadCampaign(id: number): Promise<void> {
+    this.loadingCampaign.set(true);
+    try {
+      const campaign = await firstValueFrom(this.api.campaign(id));
+      if (this.campaign()?.id !== id) return;
+      this.editing.set(campaign);
+      this.name.set(campaign.name);
+      this.segmentIds.set(campaign.segments.map((segment) => segment.id));
+      const upcoming = toLocalInput(campaign.scheduled_at);
+      this.scheduledAt.set(upcoming && !scheduleProblem(upcoming) ? upcoming : '');
+      this.channel.set(campaign.channel);
+      this.subject.set(campaign.subject ?? '');
+      this.couponId.set(campaign.coupon_id ?? null);
+      if (campaign.coupon_id) void this.loadCoupons();
+      const templated = campaign.channel === 'email' && !!campaign.email_template_id;
+      if (templated) {
+        this.templateId.set(campaign.email_template_id ?? null);
+        this.templateEnabled.set(!!campaign.email_template_enabled);
+        void this.loadTemplates();
+      }
+      // With the template on, `body` only keeps its name.
+      this.body.set(templated && campaign.email_template_enabled ? '' : (campaign.body ?? ''));
+      if (campaign.channel === 'whatsapp') {
+        await this.loadWaTemplates();
+        this.restoreWaTemplate(campaign);
+      }
+    } catch (error) {
+      this.error.set(parseApiError(error).userMessage);
+    } finally {
+      this.loadingCampaign.set(false);
+    }
+  }
+
+  private restoreWaTemplate(campaign: CrmCampaign): void {
+    const row = this.waTemplates().find(
+      (item) => item.name === campaign.template_name && item.language === campaign.template_language,
+    );
+    if (!row) {
+      if (!this.waTemplatesError()) this.missingTemplate.set(campaign.template_name);
+      return;
+    }
+    this.selectWaTemplate(row.id);
+    const saved = campaign.template_variables ?? [];
+    this.variables.update((list) => list.map((value, index) => saved[index] ?? value));
+    this.whatsappEnabled.set(true);
   }
 
   /** Value of the shared template component (deferred: saved with the campaign). */
@@ -668,9 +850,16 @@ export class CampaignWizardModalComponent {
     }
   }
 
-  private async loadWaTemplates(): Promise<void> {
-    if (this.waTemplatesLoaded || this.waTemplatesLoading()) return;
-    this.waTemplatesLoaded = true;
+  /** One request per opening, shared by who asks while it runs. */
+  private loadWaTemplates(): Promise<void> {
+    if (!this.waTemplatesLoaded) {
+      this.waTemplatesLoaded = true;
+      this.waTemplatesRequest = this.fetchWaTemplates();
+    }
+    return this.waTemplatesRequest;
+  }
+
+  private async fetchWaTemplates(): Promise<void> {
     this.waTemplatesLoading.set(true);
     this.waTemplatesError.set(null);
     try {
@@ -725,6 +914,7 @@ export class CampaignWizardModalComponent {
     const whatsapp = values.find((value) => value.channel === 'whatsapp');
     const id = whatsapp?.template_id ?? null;
     if (id !== this.selectedWaTemplateId()) this.selectWaTemplate(id);
+    if (id) this.missingTemplate.set(null);
     this.whatsappEnabled.set(!!whatsapp?.enabled && !!id);
     this.error.set(null);
     // QUI-1132: the coupon fills the `promotion.*` variables of WhatsApp too.
@@ -768,6 +958,8 @@ export class CampaignWizardModalComponent {
     try {
       const estimate = await firstValueFrom(this.api.estimateCampaign(this.content()));
       this.estimate.set(estimate);
+      // Reviewed again: the draft is saved with what is on screen now.
+      this.lastCreated = null;
       this.confirmed.set(false);
       this.costChanged.set(false);
       this.step.set('review');
@@ -778,23 +970,98 @@ export class CampaignWizardModalComponent {
     }
   }
 
-  /** Saves the content ready to launch later, without recipients. */
+  /**
+   * Saves the content ready to launch later. A draft becomes a prepared
+   * campaign; one already prepared asks first about its scheduled sends.
+   */
   async savePrepared(): Promise<void> {
-    if (!this.prepared() || !this.contentValid() || this.busy()) return;
-    this.busy.set(true);
+    if (!this.contentValid() || this.busy()) return;
+    if (this.scheduledCount() > 0) {
+      this.updateScheduled.set(false);
+      this.scheduledEstimate.set(null);
+      this.confirmed.set(false);
+      this.error.set(null);
+      this.step.set('scheduled');
+      return;
+    }
+    await this.persistPrepared();
+  }
+
+  protected async chooseScheduled(update: boolean): Promise<void> {
+    this.updateScheduled.set(update);
+    this.confirmed.set(false);
+    this.costChanged.set(false);
     this.error.set(null);
+    if (update) await this.loadScheduledEstimate();
+  }
+
+  private async loadScheduledEstimate(): Promise<void> {
+    const id = this.campaign()?.id;
+    if (!id || this.busy()) return;
+    this.busy.set(true);
+    this.scheduledEstimate.set(null);
     try {
-      const created = await firstValueFrom(
-        this.api.createCampaign({ ...this.content(), name: this.name().trim(), prepared: true }),
-      );
-      this.toast.success('Campaña guardada lista para lanzar');
-      this.created.emit(created);
-      this.isOpen.set(false);
+      this.scheduledEstimate.set(await firstValueFrom(this.api.estimateScheduledSends(id, this.content())));
     } catch (error) {
       this.error.set(parseApiError(error).userMessage);
     } finally {
       this.busy.set(false);
     }
+  }
+
+  async saveWithScheduled(): Promise<void> {
+    const sends = this.scheduledEstimate();
+    if (!this.updateScheduled()) return this.persistPrepared();
+    if (!sends || !this.confirmed()) return;
+    await this.persistPrepared(sends.estimated_cost);
+  }
+
+  /** `scheduledCost`: also updates the scheduled sends, at that confirmed cost. */
+  private async persistPrepared(scheduledCost?: number): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.error.set(null);
+    let costMoved = false;
+    try {
+      const body = { ...this.content(), name: this.name().trim(), prepared: true };
+      const id = this.campaign()?.id ?? this.draftId();
+      const saved = await firstValueFrom(
+        id
+          ? this.api.updateCampaign(id, {
+              ...body,
+              ...(scheduledCost === undefined
+                ? {}
+                : { update_scheduled: true, confirm_scheduled_cost: scheduledCost }),
+            })
+          : this.api.createCampaign(body),
+      );
+      this.toast.success(id ? 'Cambios guardados' : 'Campaña guardada');
+      this.savedCampaign.set(saved);
+      this.created.emit(saved);
+      this.step.set('saved');
+    } catch (error) {
+      const parsed = parseApiError(error);
+      costMoved = parsed.errorCode === 'CRM_CAMPAIGN_003';
+      if (!costMoved) this.error.set(parsed.userMessage);
+    } finally {
+      this.busy.set(false);
+    }
+    if (costMoved) {
+      this.confirmed.set(false);
+      await this.loadScheduledEstimate();
+      this.costChanged.set(true);
+    }
+  }
+
+  protected sendSaved(schedule: boolean): void {
+    const campaign = this.savedCampaign();
+    if (!campaign) return;
+    this.isOpen.set(false);
+    this.sendRequested.emit({ campaign, schedule });
+  }
+
+  protected segmentNames(segments: Array<{ name: string }>): string {
+    return segments.map((segment) => segment.name).join(', ') || 'Segmentos eliminados';
   }
 
   async saveDraft(): Promise<void> {
@@ -804,7 +1071,12 @@ export class CampaignWizardModalComponent {
     try {
       const campaign = await this.createDraft();
       if (!campaign) return;
-      this.toast.success('Campaña guardada como borrador');
+      // Outside the legal hours the date moves: say which one was saved (QUI-1495).
+      this.toast.success(
+        this.moved() && campaign.scheduled_at
+          ? `Campaña guardada como borrador para el ${formatColombiaDateTime(campaign.scheduled_at)}, la siguiente hora permitida`
+          : 'Campaña guardada como borrador',
+      );
       this.created.emit(campaign);
       this.isOpen.set(false);
     } catch (error) {
@@ -825,21 +1097,30 @@ export class CampaignWizardModalComponent {
       // Creating re-estimated: if the cost moved, ask again before sending.
       if (this.draftCostChanged(confirmedCost)) return;
       const sent = await firstValueFrom(this.api.sendCampaign(campaign.id, confirmedCost));
-      this.toast.success(sent.status === 'scheduled' ? 'Campaña programada' : 'Envío iniciado');
+      this.toast.success(sentText(sent, 'Campaña programada'));
       this.created.emit(sent);
       this.isOpen.set(false);
     } catch (error) {
       const parsed = parseApiError(error);
-      const fresh = (parsed.details as { estimated_cost?: unknown } | null)?.estimated_cost;
-      if (parsed.errorCode === 'CRM_CAMPAIGN_003' && typeof fresh === 'number') {
-        this.estimate.update((est) => (est ? { ...est, estimated_cost: fresh } : est));
+      const id = this.draftId();
+      if (parsed.errorCode === 'CRM_CAMPAIGN_003' && id) {
         this.confirmed.set(false);
-        this.costChanged.set(true);
+        await this.readSummaryAgain(id);
       } else {
         this.error.set(parsed.userMessage);
       }
     } finally {
       this.busy.set(false);
+    }
+  }
+
+  /** The cost moved while sending: recipients may have too, so the whole summary is read again. */
+  private async readSummaryAgain(id: number): Promise<void> {
+    try {
+      this.estimate.set(await firstValueFrom(this.api.estimateSavedCampaign(id)));
+      this.costChanged.set(true);
+    } catch (error) {
+      this.error.set(parseApiError(error).userMessage);
     }
   }
 
@@ -862,18 +1143,20 @@ export class CampaignWizardModalComponent {
   private lastCreated: CrmCampaign | null = null;
   private lastCreatedEstimate: CampaignEstimate | null = null;
 
-  /** Creates the campaign once; later attempts reuse it. */
+  /** Saves the draft (new or edited) once; later attempts reuse it. */
   private async createDraft(): Promise<CrmCampaign | null> {
     if (this.lastCreated) return this.lastCreated;
-    const segment = this.segment();
-    if (!segment) return null;
+    if (!this.segmentIds().length) return null;
     const scheduled = fromLocalInput(this.scheduledAt());
+    const body = {
+      ...this.content(),
+      name: this.name().trim(),
+      ...(scheduled ? { scheduled_at: scheduled } : {}),
+    };
+    // Back from the review with a draft already saved: it is updated, not repeated.
+    const id = this.campaign()?.id ?? this.draftId();
     const created = await firstValueFrom(
-      this.api.createCampaign({
-        ...this.content(),
-        name: this.name().trim(),
-        ...(scheduled ? { scheduled_at: scheduled } : {}),
-      }),
+      id ? this.api.updateCampaign(id, body) : this.api.createCampaign(body),
     );
     this.lastCreated = created;
     this.lastCreatedEstimate = created.estimate;
@@ -893,8 +1176,9 @@ export class CampaignWizardModalComponent {
   }
 
   private content(): CampaignContentInput {
-    const segmentId = this.segment()?.id;
-    const audience = segmentId ? { segment_id: segmentId } : {};
+    const ids = this.segmentIds();
+    const audience =
+      ids.length === 1 ? { segment_id: ids[0] } : ids.length ? { segment_ids: ids } : {};
     const channel = this.channel();
     if (channel === 'whatsapp') {
       const variables = this.variables().map((v) => v.trim()).filter(Boolean);
@@ -944,6 +1228,7 @@ export class CampaignWizardModalComponent {
     this.body.set('');
     this.subject.set('');
     this.scheduledAt.set('');
+    this.moved.set(false);
     this.templateId.set(null);
     this.templateEnabled.set(false);
     this.couponId.set(null);
@@ -955,5 +1240,12 @@ export class CampaignWizardModalComponent {
     this.draftId.set(null);
     this.lastCreated = null;
     this.lastCreatedEstimate = null;
+    const segment = this.segment();
+    this.segmentIds.set(segment ? [segment.id] : []);
+    this.editing.set(null);
+    this.savedCampaign.set(null);
+    this.missingTemplate.set(null);
+    this.updateScheduled.set(false);
+    this.scheduledEstimate.set(null);
   }
 }

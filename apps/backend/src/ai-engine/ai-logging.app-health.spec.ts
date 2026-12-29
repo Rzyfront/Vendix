@@ -122,6 +122,8 @@ describe('AILoggingService F6 (finish_reason/attempt/validation_error + app heal
         app_key: 'customer_import_ocr',
         total_calls: 200,
         error_calls: 10,
+        plan_blocked_calls: 0,
+        main_failure: 'Sin detalle guardado',
         truncated_calls: 30,
         validation_failed_calls: 5,
         error_rate: 5,
@@ -138,6 +140,33 @@ describe('AILoggingService F6 (finish_reason/attempt/validation_error + app heal
         avg_completion_tokens: 0,
         avg_total_tokens: 100,
       });
+    });
+
+    it('separa las fallas reales de lo que el plan no incluye (QUI-1478)', async () => {
+      const { service, queryRaw } = build([
+        {
+          app_key: 'product_embeddings',
+          total_calls: BigInt(100),
+          error_calls: BigInt(90),
+          plan_blocked_calls: BigInt(80),
+          main_failure: 'credentials_rejected:401',
+          truncated_calls: BigInt(0),
+          validation_failed_calls: BigInt(0),
+          avg_prompt_tokens: 1,
+          avg_completion_tokens: 0,
+        },
+      ]);
+      const report = await service.getAppHealth({});
+      expect(report.apps[0]).toMatchObject({
+        total_calls: 100,
+        plan_blocked_calls: 80,
+        error_calls: 10,
+        error_rate: 50,
+        main_failure: 'El proveedor rechazó la clave (código 401)',
+      });
+      expect(sqlText(queryRaw.mock.calls[0][0])).toContain(
+        "error_message ~ '^(SUBSCRIPTION_[0-9]|AI_POOL_)'",
+      );
     });
 
     it('por defecto mira los últimos 7 días', async () => {

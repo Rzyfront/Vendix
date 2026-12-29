@@ -25,6 +25,7 @@ import {
   findNotificationFlowByEmission,
   getNotificationFlow,
   getNotificationFlowVariables,
+  isServiceNoticeFlow,
 } from './notification-flow-catalog';
 
 const BACKEND_ROOT = join(__dirname, '../../../../..');
@@ -290,7 +291,10 @@ describe('notification flow catalog', () => {
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
       // QUI-1452: + stock_transfer_shortage.
-      expect(enumTypes.length).toBe(121);
+      // QUI-1484: + kitchen_dispatch_failed.
+      // QUI-1482: + crm_campaign_finished.
+      // QUI-1488: + payment_not_seen.
+      expect(enumTypes.length).toBe(124);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -488,7 +492,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 131 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 134 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -507,7 +511,10 @@ describe('notification flow catalog', () => {
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
       // plus the rise of stopped payments in a store (QUI-1463).
-      expect(adminFlows).toHaveLength(131);
+      // plus the kitchen ticket that did not come out (QUI-1484).
+      // plus the end of a campaign send (QUI-1482).
+      // plus the transfer that the bank has not announced (QUI-1488).
+      expect(adminFlows).toHaveLength(134);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -700,7 +707,9 @@ describe('notification flow catalog', () => {
       // QUI-1197 F4 already sends it from develop: not a new notice, it starts on.
       'payment_receipt_suspicious',
       // QUI-1449: it only exists in stores that turned the automatic validation on.
-      'payment_auto_validated', 'kitchen_ticket_ready',
+      'payment_auto_validated',
+      // QUI-1488: it only exists in stores that connected the bank notices.
+      'payment_not_seen', 'kitchen_ticket_ready',
       'table_call_waiter', 'table_request_bill', 'table_request_split', 'qr_table_scan',
       'table_payment_pending', 'table_payment_confirmed', 'table_item_added', 'table_guest_count',
       'customer_queue_new', 'customer_queue_selected', 'customer_queue_consumed',
@@ -743,8 +752,18 @@ describe('notification flow catalog', () => {
      * email nor padlock.
      */
     const ON_BY_PLAN = ['import_needs_review', 'import_completed', 'import_undo_expiring'];
-    /** QUI-1463 asks for this notice to reach the owner without turning it on first. */
-    const ON_BY_TICKET = ['payment_attempts_rising'];
+    /**
+     * QUI-1463 and QUI-1485 ask for these notices to reach the owner without
+     * turning them on first; QUI-1482, for the end of a send to reach who
+     * confirmed it.
+     */
+    const ON_BY_TICKET = [
+      'payment_attempts_rising',
+      'ai_balance_low',
+      'crm_campaign_finished',
+      // QUI-1484: it only exists in stores that turned «Enviar a cocina al pedir» on.
+      'kitchen_dispatch_failed',
+    ];
     const isNew = (key: string) => ![...STAFF_SENT_TODAY, ...ON_BY_PLAN, ...ON_BY_TICKET].includes(key);
 
     it('the rise of stopped payments starts on in the bell, without email nor WhatsApp (QUI-1463)', () => {
@@ -753,6 +772,27 @@ describe('notification flow catalog', () => {
       expect(flow.lock).toBeNull();
       for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
         expect(computeEffectiveNotificationFlow(flow, undefined, settings).enabled).toBe(true);
+      }
+    });
+
+    it('the low AI balance starts on for the administrators, and a store that switched it off keeps it off (QUI-1485)', () => {
+      const flow = adminFlows.find((f) => f.key === 'ai_balance_low')!;
+      expect(flow.defaults).toEqual({ enabled: true, in_app: true, email: false, whatsapp: false });
+      expect([flow.lock, flow.delivery, flow.default_recipients]).toEqual([null, 'targeted', 'store_admins']);
+      const saved = (enabled: boolean | null) => ({
+        enabled,
+        in_app: null,
+        sound: null,
+        email_enabled: null,
+        whatsapp_enabled: null,
+        recipients: null,
+        needs_attention: false,
+      });
+      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
+        expect(computeEffectiveNotificationFlow(flow, undefined, settings).enabled).toBe(true);
+        // A row that only changed something else (its sound) never chose on or off.
+        expect(computeEffectiveNotificationFlow(flow, saved(null), settings).enabled).toBe(true);
+        expect(computeEffectiveNotificationFlow(flow, saved(false), settings).enabled).toBe(false);
       }
     });
 
@@ -932,6 +972,32 @@ describe('notification flow catalog', () => {
   });
 
   // A sound the bell never plays is not offered.
+  it('QUI-1495: los avisos de un pedido, una reserva o un turno no esperan el horario de publicidad', () => {
+    const isService = (key: string) => isServiceNoticeFlow(getNotificationFlow(key)!);
+    for (const key of [
+      'order_shipped',
+      'order_ready_for_pickup',
+      'customer_scheduled_order_reminder',
+      'booking_reminder_customer',
+      'lodging_guest_pre_arrival',
+      'queue_turn_assigned',
+      'queue_your_turn',
+    ]) {
+      expect([key, isService(key)]).toEqual([key, true]);
+    }
+    // Invite to buy again, ask for an opinion, or are about something else.
+    for (const key of [
+      'service_reminder',
+      'lodging_guest_post_stay',
+      'review_request',
+      'account_welcome',
+      'membership_expiring_customer',
+      'new_order',
+    ]) {
+      expect([key, isService(key)]).toEqual([key, false]);
+    }
+  });
+
   describe('S1.4: bell sound', () => {
     it('flows whose emitter writes the bell row itself offer no sound', () => {
       for (const key of ['pqr_new', 'pqr_update', 'accounting_entry_failures']) {

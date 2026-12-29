@@ -72,6 +72,8 @@ import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AILoggingService } from './ai-logging.service';
+import { failureCauseOf, withFailureCause } from './providers/provider-failure';
+import { fillTurnContext } from './context/turn-context-slot';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
 import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
@@ -115,6 +117,34 @@ export function extractCacheTokens(usage: object | undefined): {
     cache_creation_tokens: u?.cacheCreationTokens ?? 0,
   };
 }
+
+/**
+ * Token columns of the log row. `prompt_tokens` never includes the cached part
+ * (the cost report adds the four columns); a buffered call reports it inside
+ * the prompt, so here it moves to its own column. Cost and the AI pool keep
+ * reading the raw usage.
+ */
+export function logTokenColumns(usage: AIResponse['usage']): {
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+} {
+  const cache = extractCacheTokens(usage);
+  const prompt = usage?.promptTokens ?? 0;
+  const inside = cache.cache_read_tokens
+    ? 0
+    : Math.min(prompt, usage?.cachedPromptTokens ?? 0);
+  return {
+    prompt_tokens: prompt - inside,
+    completion_tokens: usage?.completionTokens ?? 0,
+    cache_read_tokens: cache.cache_read_tokens + inside,
+    cache_creation_tokens: cache.cache_creation_tokens,
+  };
+}
+
+/** Waits before asking what a voice call cost: the router settles it later. */
+const LATE_COST_WAITS_MS = [2_000, 10_000, 30_000];
 
 /**
  * Importador universal §8.2 (u1-02): the closed list of apps that may use
@@ -197,6 +227,8 @@ export class AIEngineService
   private configModelTypes: Map<number, AIModelType> = new Map();
   private defaultConfigId: number | null = null;
   private readonly configFingerprints = new Map<number, string>();
+  /** Hash of the rows in memory (keys included, never stored or logged). */
+  private loadedConfigsHash = '';
   private readonly providerObserver?: ProviderAttemptObserver;
   /** Runtime evidence overrides a configured capability until configurations reload. */
   private readonly degradedAgentStreamConfigs = new Set<number>();
@@ -228,6 +260,24 @@ export class AIEngineService
 
   async onModuleInit() {
     await this.loadConfigurations();
+  }
+
+  private readActiveConfigs() {
+    return this.prisma.ai_engine_configs.findMany({
+      where: { is_active: true },
+      include: AI_CONFIG_KEY_INCLUDE,
+    });
+  }
+
+  /** What a provider is built from; test stamps and row order do not count. */
+  private hashConfigs(
+    configs: Awaited<ReturnType<AIEngineService['readActiveConfigs']>>,
+  ): string {
+    return hashTraceValue(
+      configs
+        .map(({ last_tested_at, last_test_ok, updated_at, ...config }) => config)
+        .sort((a, b) => a.id - b.id),
+    );
   }
 
   /**
@@ -279,16 +329,14 @@ export class AIEngineService
     try {
       // Read first and swap after: calls in flight never find an empty engine,
       // and a failed read keeps the models that were working.
-      const configs = await this.prisma.ai_engine_configs.findMany({
-        where: { is_active: true },
-        include: AI_CONFIG_KEY_INCLUDE,
-      });
+      const configs = await this.readActiveConfigs();
       this.degradedAgentStreamConfigs.clear();
       this.providers.clear();
       this.configSettings.clear();
       this.configModelTypes.clear();
       this.configFingerprints.clear();
       this.defaultConfigId = null;
+      this.loadedConfigsHash = this.hashConfigs(configs);
 
       for (const config of configs) {
         this.initializeProvider(config);
@@ -458,6 +506,7 @@ export class AIEngineService
     configId: number | null,
     error: string | undefined,
     startTime: number,
+    failed?: unknown,
   ): void {
     this.logger.warn(
       `AI app "${appKey}" primary config ${configId ?? 'default'} failed; using fallback`,
@@ -476,6 +525,7 @@ export class AIEngineService
       latency_ms: Date.now() - startTime,
       status: 'error',
       error_message: error,
+      failure: failureCauseOf(failed),
     });
   }
 
@@ -872,6 +922,18 @@ export class AIEngineService
     this.eventEmitter?.emit(AI_CONFIGURATIONS_RELOADED);
   }
 
+  /**
+   * Safety net of `AI_CONFIGURATIONS_CHANNEL`, which announces the changes made
+   * in the panel: also picks up one whose announcement was lost or that was
+   * made straight in the database. `true` when something changed.
+   */
+  async refreshConfigurationsIfChanged(): Promise<boolean> {
+    const configs = await this.readActiveConfigs();
+    if (this.hashConfigs(configs) === this.loadedConfigsHash) return false;
+    await this.reloadLocalConfigurations();
+    return true;
+  }
+
   isConfigured(): boolean {
     return this.providers.size > 0;
   }
@@ -1075,6 +1137,9 @@ export class AIEngineService
                 ? importSafeErrorCode(lastResponse)
                 : lastResponse.error,
             startTime,
+            primaryMissing
+              ? { error_code: ErrorCodes.AI_CONFIG_001.code }
+              : lastResponse,
           );
           resolvedConfigId = target.configId;
         }
@@ -1093,7 +1158,10 @@ export class AIEngineService
           } catch (error: any) {
             // Without a fallback the failure surfaces exactly as before.
             if (isFallback || !fallbackTarget) throw error;
-            lastResponse = { success: false, error: error?.message };
+            lastResponse = withFailureCause(
+              { success: false, error: error?.message },
+              error,
+            );
           }
           // Cancellation is terminal even when the application's existing retry
           // policy allows another request. Never spend a closing/retry inference.
@@ -1178,7 +1246,10 @@ export class AIEngineService
       noteProviderOutcome(lastResponse, appKey);
       return lastResponse;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       if (error instanceof VendixHttpException) thrownCode = error.errorCode;
       throw error;
     } finally {
@@ -1225,13 +1296,13 @@ export class AIEngineService
         store_id: context?.store_id,
         user_id: context?.user_id,
         model: logResponse.model,
-        prompt_tokens: logResponse.usage?.promptTokens ?? 0,
-        completion_tokens: logResponse.usage?.completionTokens ?? 0,
-        ...cacheTokens,
+        provider: logResponse.served_by,
+        ...logTokenColumns(logResponse.usage),
         cost_usd: costUsd,
         latency_ms: latencyMs,
         status: logStatus,
         error_message: errorMessage,
+        failure: logStatus === 'error' ? failureCauseOf(logResponse) : undefined,
         input_preview: variables ? JSON.stringify(variables) : undefined,
         ...annotations,
       });
@@ -1348,6 +1419,9 @@ export class AIEngineService
     let accumulatedContent = '';
     let pendingTerminal: AIStreamChunk | undefined;
     let resultUsage: AIResponse['usage'];
+    // Only for the log row: neither reaches the consumer of the stream.
+    let servedBy: string | undefined;
+    let cachedPrompt: number | undefined;
     let contextBudget: AIStreamChunk['context_budget'];
     let tools: AIRequestOptions['tools'];
     let reservedOutputTokens = 0;
@@ -1380,10 +1454,13 @@ export class AIEngineService
       try {
         await this.runSubscriptionGate(appKey, app.ai_feature_category);
       } catch (err: any) {
-        lastChunk = {
-          type: 'error',
-          error: err?.message ?? 'Subscription gate denied',
-        };
+        lastChunk = withFailureCause(
+          {
+            type: 'error' as const,
+            error: err?.message ?? 'Subscription gate denied',
+          },
+          err,
+        );
         yield lastChunk;
         return;
       }
@@ -1529,7 +1606,14 @@ export class AIEngineService
                   () => activeProvider.chatStream!(messages, options),
                 )
               : activeProvider.chatStream!(messages, options);
-          for await (const chunk of agentDeadlineStream(stream, deadline)) {
+          for await (const frame of agentDeadlineStream(stream, deadline)) {
+            const { served_by, ...chunk } = frame;
+            if (served_by) servedBy = served_by;
+            if (chunk.usage?.cachedPromptTokens !== undefined) {
+              const { cachedPromptTokens, ...clean } = chunk.usage;
+              cachedPrompt = cachedPromptTokens;
+              chunk.usage = clean;
+            }
             if (agentic) {
               if (pendingTerminal)
                 throw new Error('Provider emitted data after a terminal frame');
@@ -1553,7 +1637,10 @@ export class AIEngineService
               fallbackTarget &&
               !isAbortCode(chunk.error_code)
             )
-              throw new Error(chunk.error ?? 'Provider stream failed');
+              throw withFailureCause(
+                new Error(chunk.error ?? 'Provider stream failed'),
+                chunk,
+              );
             lastChunk =
               chunk.type === 'done' && !agentic
                 ? this.withStreamCost(chunk, resolvedConfigId)
@@ -1573,8 +1660,9 @@ export class AIEngineService
                 fallbackTarget &&
                 !isAbortCode(pendingTerminal.error_code)
               )
-                throw new Error(
-                  pendingTerminal.error ?? 'Provider stream failed',
+                throw withFailureCause(
+                  new Error(pendingTerminal.error ?? 'Provider stream failed'),
+                  pendingTerminal,
                 );
               lastChunk = {
                 ...pendingTerminal,
@@ -1597,6 +1685,7 @@ export class AIEngineService
             const completedCalls = validateAgentToolCalls(
               pendingTerminal.tool_calls ?? [],
               tools,
+              options?.deferredTools,
             );
             if (
               (pendingTerminal.finish_reason === 'tool_calls' &&
@@ -1661,6 +1750,7 @@ export class AIEngineService
               resolvedConfigId,
               error?.message,
               startTime,
+              error,
             );
             activeProvider = fallbackTarget.provider;
             resolvedConfigId = fallbackTarget.configId;
@@ -1691,6 +1781,8 @@ export class AIEngineService
                 ? agentAbortFailure(error, deadline.signal).error
                 : error.message,
           };
+          if (!(deadline && isAgentAbort(error, deadline.signal)))
+            withFailureCause(lastChunk, error);
           yield lastChunk;
         }
         break;
@@ -1716,6 +1808,7 @@ export class AIEngineService
         error_code: error?.errorCode ?? error?.code ?? 'AI_STREAM_FAILED',
         usage_state: 'unknown',
       };
+      withFailureCause(lastChunk, error);
       yield lastChunk;
     } finally {
       deadline?.dispose();
@@ -1735,6 +1828,10 @@ export class AIEngineService
             ? lastChunk.usage
             : undefined;
         const cacheTokens = extractCacheTokens(usage);
+        const logUsage =
+          usage && cachedPrompt
+            ? { ...usage, cachedPromptTokens: cachedPrompt }
+            : usage;
         const legacyCostUsd = this.aiLoggingService.calculateCost(
           configSettings,
           usage?.promptTokens ?? 0,
@@ -1781,9 +1878,8 @@ export class AIEngineService
           store_id: context?.store_id,
           user_id: context?.user_id,
           model: agentic ? lastChunk?.model : undefined,
-          prompt_tokens: usage?.promptTokens ?? 0,
-          completion_tokens: usage?.completionTokens ?? 0,
-          ...cacheTokens,
+          provider: servedBy,
+          ...logTokenColumns(logUsage),
           cost_usd: costUsd ?? 0,
           latency_ms: latencyMs,
           status,
@@ -1793,6 +1889,11 @@ export class AIEngineService
               : agentic && !terminal
                 ? 'Agent stream cancelled'
                 : undefined,
+          failure:
+            status === 'error'
+              ? (failureCauseOf(lastChunk) ??
+                (agentic && !terminal ? { code: 'AGENT_CANCELLED' } : undefined))
+              : undefined,
           input_preview: variables ? JSON.stringify(variables) : undefined,
           ...(agentic && {
             cost_source: 'logical_summary' as const,
@@ -1891,10 +1992,13 @@ export class AIEngineService
       resolvedConfigId = configId;
 
       if (!provider.generateImage) {
-        logResponse = {
-          success: false,
-          error: 'Image generation not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Image generation not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -1923,8 +2027,12 @@ export class AIEngineService
     } catch (error: any) {
       // The provider answered: its usage stays in the log even if the image
       // could not be saved afterwards.
-      if (logStatus !== 'success')
-        logResponse = { success: false, error: error.message };
+      if (logStatus !== 'success') {
+        logResponse = withFailureCause(
+          { success: false, error: error.message },
+          error,
+        );
+      }
       throw error;
     } finally {
       const latencyMs = Date.now() - startTime;
@@ -1960,6 +2068,7 @@ export class AIEngineService
         latency_ms: latencyMs,
         status: logStatus,
         error_message: logStatus === 'error' ? logResponse.error : undefined,
+        failure: logStatus === 'error' ? failureCauseOf(logResponse) : undefined,
         input_preview: variables ? JSON.stringify(variables) : undefined,
       });
 
@@ -2010,10 +2119,13 @@ export class AIEngineService
           images: 1,
         });
       } catch (err: any) {
-        lastChunk = {
-          type: 'error',
-          error: err?.message ?? 'Subscription gate denied',
-        };
+        lastChunk = withFailureCause(
+          {
+            type: 'error' as const,
+            error: err?.message ?? 'Subscription gate denied',
+          },
+          err,
+        );
         yield lastChunk;
         return;
       }
@@ -2070,10 +2182,13 @@ export class AIEngineService
         };
         const response = await provider.generateImage(prompt, options);
         if (!response.success || !response.imageBase64) {
-          lastChunk = {
-            type: 'error',
-            error: response.error || 'Image model did not return data',
-          };
+          lastChunk = withFailureCause(
+            {
+              type: 'error' as const,
+              error: response.error || 'Image model did not return data',
+            },
+            response,
+          );
           yield lastChunk;
           return;
         }
@@ -2102,7 +2217,10 @@ export class AIEngineService
         return;
       }
     } catch (error: any) {
-      lastChunk = { type: 'error', error: error.message };
+      lastChunk = withFailureCause(
+        { type: 'error' as const, error: error.message },
+        error,
+      );
       yield lastChunk;
     } finally {
       const latencyMs = Date.now() - startTime;
@@ -2140,6 +2258,8 @@ export class AIEngineService
         status: lastChunk?.type === 'error' ? 'error' : 'success',
         error_message:
           lastChunk?.type === 'error' ? lastChunk.error : undefined,
+        failure:
+          lastChunk?.type === 'error' ? failureCauseOf(lastChunk) : undefined,
         input_preview: variables ? JSON.stringify(variables) : undefined,
       });
 
@@ -2282,10 +2402,13 @@ export class AIEngineService
       featureCategory = app.ai_feature_category;
 
       if (!provider.generateEmbedding) {
-        logResponse = {
-          success: false,
-          error: 'Embeddings not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Embeddings not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2309,7 +2432,10 @@ export class AIEngineService
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2346,10 +2472,13 @@ export class AIEngineService
       featureCategory = app.ai_feature_category;
 
       if (!provider.generateVideo) {
-        logResponse = {
-          success: false,
-          error: 'Video generation not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Video generation not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2369,7 +2498,10 @@ export class AIEngineService
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2416,6 +2548,8 @@ export class AIEngineService
     };
     let resolvedConfigId: number | null = null;
     let featureCategory: string | null = null;
+    let speaker: AIProvider | undefined;
+    let characters = 0;
 
     try {
       const resolved = await this.resolveApplicationExecution(appKey);
@@ -2439,15 +2573,20 @@ export class AIEngineService
       }
 
       if (!provider.generateSpeech) {
-        logResponse = {
-          success: false,
-          error: 'Speech generation not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Speech generation not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
       const spokenText = this.buildApplicationPrompt(app, variables);
       const speech = this.buildSpeechOptions(app, speechOptions);
+      speaker = provider;
+      characters = spokenText.length;
       const response = await provider.generateSpeech(spokenText, speech);
 
       logResponse = response;
@@ -2479,19 +2618,38 @@ export class AIEngineService
     } catch (error: any) {
       // The provider answered: its usage stays in the log even if the audio
       // could not be saved afterwards.
-      if (logStatus !== 'success')
-        logResponse = { success: false, error: error.message };
+      if (logStatus !== 'success') {
+        logResponse = withFailureCause(
+          { success: false, error: error.message },
+          error,
+        );
+      }
       throw error;
     } finally {
-      this.logApplicationRequest({
+      const spoke = logStatus === 'success';
+      const usage = spoke
+        ? this.speechUsage(resolvedConfigId, characters)
+        : undefined;
+      const logged = this.logApplicationRequest({
         appKey,
         configId: resolvedConfigId,
-        response: logResponse,
+        response: { ...logResponse, usage },
         status: logStatus,
         startTime,
         variables,
         featureCategory,
       });
+      if (
+        spoke &&
+        !usage &&
+        logResponse.generationId &&
+        speaker?.lookupGenerationCost
+      )
+        void this.completeSpeechCost(
+          speaker,
+          logResponse.generationId,
+          logged,
+        );
     }
   }
 
@@ -2519,10 +2677,13 @@ export class AIEngineService
       featureCategory = app.ai_feature_category;
 
       if (!provider.transcribeAudio) {
-        logResponse = {
-          success: false,
-          error: 'Audio transcription not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Audio transcription not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2551,7 +2712,10 @@ export class AIEngineService
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2588,10 +2752,13 @@ export class AIEngineService
       featureCategory = app.ai_feature_category;
 
       if (!provider.rerank) {
-        logResponse = {
-          success: false,
-          error: 'Rerank not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Rerank not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2610,7 +2777,10 @@ export class AIEngineService
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2647,12 +2817,17 @@ export class AIEngineService
     variables?: Record<string, string>,
     extraMessages?: AIMessage[],
   ): AIMessage[] {
+    const turn = fillTurnContext(
+      app.system_prompt,
+      variables,
+      extraMessages ?? [],
+    );
     return [
       ...(app.system_prompt
         ? [
             {
               role: 'system' as const,
-              content: this.interpolate(app.system_prompt, variables),
+              content: this.interpolate(app.system_prompt, turn.variables),
             },
           ]
         : []),
@@ -2664,7 +2839,7 @@ export class AIEngineService
             },
           ]
         : []),
-      ...(extraMessages ?? []),
+      ...turn.messages,
     ];
   }
 
@@ -3159,6 +3334,7 @@ export class AIEngineService
     configId: number | null;
     response: {
       model?: string;
+      served_by?: string;
       usage?: AIResponse['usage'];
       error?: string;
     };
@@ -3166,7 +3342,7 @@ export class AIEngineService
     startTime: number;
     variables?: Record<string, string>;
     featureCategory?: string | null;
-  }): void {
+  }): Promise<number | undefined> {
     const latencyMs = Date.now() - params.startTime;
     const context = RequestContextService.asyncLocalStorage.getStore();
     const configSettings = params.configId
@@ -3184,7 +3360,7 @@ export class AIEngineService
       usage?.cost,
     );
 
-    this.aiLoggingService.logRequest({
+    const logged = this.aiLoggingService.logRequest({
       request_id:
         RequestContextService.asyncLocalStorage.getStore()?.request_id,
       ...this.observedLogFields(usage),
@@ -3194,14 +3370,17 @@ export class AIEngineService
       store_id: context?.store_id,
       user_id: context?.user_id,
       model: params.response.model,
-      prompt_tokens: usage?.promptTokens ?? 0,
-      completion_tokens: usage?.completionTokens ?? 0,
-      ...cacheTokens,
+      provider: params.response.served_by,
+      ...logTokenColumns(usage),
       cost_usd: costUsd,
       latency_ms: latencyMs,
       status: params.status,
       error_message:
         params.status === 'error' ? params.response.error : undefined,
+      failure:
+        params.status === 'error'
+          ? failureCauseOf(params.response)
+          : undefined,
       input_preview: params.variables
         ? JSON.stringify(params.variables)
         : undefined,
@@ -3216,6 +3395,61 @@ export class AIEngineService
       store_id: context?.store_id,
       feature_category: params.featureCategory,
     });
+    return Promise.resolve(logged);
+  }
+
+  /**
+   * What a synthesis cost by the operator's price list
+   * (`settings.pricing.speech_per_1k_chars`, USD), when there is one. Voice
+   * providers bill per character and none returns the cost with the audio.
+   */
+  private speechUsage(
+    configId: number | null,
+    characters: number,
+  ): AIResponse['usage'] {
+    const rate = configId
+      ? this.configSettings.get(configId)?.pricing?.speech_per_1k_chars
+      : undefined;
+    return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0
+      ? {
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          cost: (characters / 1000) * rate,
+        }
+      : undefined;
+  }
+
+  /**
+   * QUI-1474: asks the router, after the audio is delivered, what the call
+   * cost. Never delays or breaks the voice; without an answer the row stays as
+   * it was (cost 0 = unpriced in the cost report).
+   */
+  private async completeSpeechCost(
+    provider: AIProvider,
+    generationId: string,
+    logged: Promise<number | undefined>,
+  ): Promise<void> {
+    try {
+      const id = await logged;
+      if (typeof id !== 'number') return;
+      for (const wait of LATE_COST_WAITS_MS) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, wait).unref?.();
+        });
+        const found = await provider
+          .lookupGenerationCost!(generationId)
+          .catch(() => null);
+        if (!found) continue;
+        await this.aiLoggingService.completeCost(id, {
+          cost_usd: found.cost,
+          provider: found.served_by,
+        });
+        return;
+      }
+    } catch {
+      this.logger.warn('Voice cost lookup failed');
+    }
   }
 
   /**

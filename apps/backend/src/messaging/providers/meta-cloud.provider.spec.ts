@@ -410,9 +410,10 @@ describe('MetaCloudMessagingProvider', () => {
 
     const result = await createProvider().send(message(), channel);
 
+    // Unconfirmed, like a timeout: a campaign retry must not repeat it (QUI-1482).
     expect(result).toMatchObject({
       status: 'failed',
-      error_code: 'PROVIDER_ERROR',
+      error_code: 'TIMEOUT',
       retryable: false,
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);

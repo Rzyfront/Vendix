@@ -159,6 +159,12 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
           action: 'indexar el catálogo de herramientas y procesos del agente',
         };
       }
+      if (jobName === 'reconcile-index') {
+        return {
+          module: 'Búsqueda con IA',
+          action: 'comparar y completar lo que falta en la búsqueda con IA',
+        };
+      }
       const target = EMBEDDING_ENTITIES[String(data.entity_type ?? '')];
       if (!target) return null;
       return {

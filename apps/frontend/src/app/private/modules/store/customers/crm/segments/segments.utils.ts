@@ -1,4 +1,4 @@
-import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS } from '../shared/crm.utils';
+import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS, formatColombiaDateTime, fromLocalInput } from '../shared/crm.utils';
 import {
   DEFAULT_STATUSES,
   MAX_LIST_VALUES,
@@ -7,7 +7,11 @@ import {
 } from './segment-conditions.utils';
 import {
   CampaignChannel,
+  CampaignEstimate,
+  CampaignRecipientStatus,
+  CampaignSender,
   CampaignStatus,
+  CrmCampaign,
   OpportunityStatus,
   SegmentGroup,
   SegmentOperator,
@@ -396,8 +400,62 @@ export const CAMPAIGN_STATUS_META: Record<
   failed: { label: 'Fallida', variant: 'error' },
 };
 
+/** State of the message of one customer. */
+export const CAMPAIGN_RECIPIENT_META: Record<
+  CampaignRecipientStatus,
+  { label: string; variant: 'neutral' | 'info' | 'success' | 'error' }
+> = {
+  queued: { label: 'En cola', variant: 'neutral' },
+  sending: { label: 'Saliendo', variant: 'neutral' },
+  sent: { label: 'Enviado', variant: 'info' },
+  delivered: { label: 'Entregado', variant: 'info' },
+  read: { label: 'Leído', variant: 'success' },
+  failed: { label: 'Fallido', variant: 'error' },
+  bounced: { label: 'Rebotado', variant: 'error' },
+};
+
+/** Who sent it, also when it was asked to an assistant; empty when it is not known. */
+export function campaignSenderLabel(sender: CampaignSender | null | undefined): string {
+  if (!sender) return '';
+  if (sender.via === 'vex') return `Vex, a nombre de ${sender.name}`;
+  if (sender.via === 'external_ai') return `IA conectada, a nombre de ${sender.name}`;
+  return sender.name;
+}
+
+/** A scheduled email keeps which template it uses, not a copy of its design. */
+export const SCHEDULED_TEMPLATE_NOTE =
+  'Si alguien cambia el diseño de la plantilla de correo antes de la fecha, sale el diseño nuevo.';
+
 export const CAMPAIGN_PLACEHOLDERS = ['{first_name}', '{last_name}', '{store_name}'];
 
 export function customerName(c: { first_name: string | null; last_name: string | null }): string {
   return `${c.first_name ?? ''} ${c.last_name ?? ''}`.trim() || 'Sin nombre';
+}
+
+/** Why a campaign with this estimate cannot go out, or null. */
+export function estimateBlocker(est: CampaignEstimate): string | null {
+  if (est.exceeds_spend_limit) {
+    return 'El costo supera lo que queda del tope mensual de SMS. Sube el tope en Configuración → Conectores → Mensajes (SMS) o elige menos clientes.';
+  }
+  if (est.exceeds_max_recipients) {
+    return `Supera el máximo de ${est.max_recipients} destinatarios por envío. Elige menos clientes.`;
+  }
+  return est.recipients === 0 ? 'Ningún cliente de estos segmentos puede recibir esta campaña.' : null;
+}
+
+/** What is wrong with a `datetime-local` date to schedule, or null. */
+export function scheduleProblem(value: string): string | null {
+  const iso = fromLocalInput(value);
+  if (!iso) return 'Elige la fecha y la hora.';
+  return new Date(iso).getTime() <= Date.now() ? 'La fecha de programación debe ser futura.' : null;
+}
+
+/** What the notice says after confirming: a scheduled send names its date (QUI-1495). */
+export function sentText(
+  sent: Pick<CrmCampaign, 'status' | 'scheduled_at'>,
+  scheduled: string,
+): string {
+  return sent.status === 'scheduled'
+    ? `${scheduled}: sale el ${formatColombiaDateTime(sent.scheduled_at)}`
+    : 'Envío iniciado';
 }

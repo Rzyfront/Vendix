@@ -1,20 +1,44 @@
 # «Backend Workflows Postgres», primer paso: pruebas que NO usan la base. Van en paralelo.
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/ai-engine/ai-agent.definition-tokens.spec.ts
+src/ai-engine/ai-agent.discovery-stubs.spec.ts
 src/ai-engine/ai-agent.long-tasks.spec.ts
 src/ai-engine/ai-agent.no-progress.spec.ts
 src/ai-engine/ai-agent.parallel-reads.spec.ts
+src/ai-engine/ai-agent.routing-budget.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
 src/ai-engine/ai-config-security.spec.ts
+src/ai-engine/ai-engine.fallback.spec.ts
 src/ai-engine/ai-engine.pool-dedup.spec.ts
 src/ai-engine/ai-engine.pool-uses.spec.ts
 src/ai-engine/ai-engine.reload.spec.ts
 src/ai-engine/ai-engine.run-log-annotations.spec.ts
 src/ai-engine/ai-engine.service.plan-gate.spec.ts
+src/ai-engine/ai-engine.service.spec.ts
+src/ai-engine/ai-engine.vex-cost-log.spec.ts
 src/ai-engine/ai-logging.app-health.spec.ts
+src/ai-engine/ai-logging.service.spec.ts
 src/ai-engine/classifier/classifier-client.service.spec.ts
+src/ai-engine/context/conversation-compactor.service.spec.ts
+src/ai-engine/context/tool-result-compaction.spec.ts
+src/ai-engine/context/turn-context-slot.spec.ts
+src/ai-engine/embeddings/embedding-events.listener.spec.ts
+src/ai-engine/embeddings/embedding-source.service.spec.ts
+src/ai-engine/embeddings/search-index-reconciler.service.spec.ts
+src/ai-engine/embeddings/smart-search.service.spec.ts
 src/ai-engine/guardrail/agent-guardrail.service.spec.ts
+src/ai-engine/provider-health/ai-provider-health.policy.spec.ts
+src/ai-engine/provider-health/ai-provider-probe.spec.ts
+src/ai-engine/provider-health/provider-outage.spec.ts
+src/ai-engine/providers/agent-stream-contract.spec.ts
+src/ai-engine/providers/anthropic-compatible.provider.spec.ts
+src/ai-engine/providers/openai-compatible.provider.provider-prefs.spec.ts
+src/ai-engine/providers/openai-compatible.provider.spec.ts
+src/ai-engine/providers/provider-failure.spec.ts
+src/ai-engine/queue/processors/ai-embedding.processor.spec.ts
 src/ai-engine/sandbox/codemode-allowlist.spec.ts
 src/ai-engine/sandbox/codemode-bridge.service.spec.ts
+src/ai-engine/system-app-keys.spec.ts
 src/ai-engine/tasks/agent-durable-session.service.spec.ts
 src/ai-engine/tasks/agent-recovery.service.spec.ts
 src/ai-engine/tasks/agent-task-memory.spec.ts
@@ -34,6 +58,7 @@ src/ai-engine/tools/domains/exogenous-vex.tools.spec.ts
 src/ai-engine/tools/domains/fiscal.tools.spec.ts
 src/ai-engine/tools/domains/inventory.tools.spec.ts
 src/ai-engine/tools/domains/invoicing.tools.spec.ts
+src/ai-engine/tools/domains/kitchen.tools.spec.ts
 src/ai-engine/tools/domains/marketing.tools.spec.ts
 src/ai-engine/tools/domains/memberships.tools.spec.ts
 src/ai-engine/tools/domains/orders.tools.spec.ts
@@ -45,6 +70,7 @@ src/ai-engine/tools/domains/planning.tools.spec.ts
 src/ai-engine/tools/domains/product-taxes.tools.spec.ts
 src/ai-engine/tools/domains/products.tools.spec.ts
 src/ai-engine/tools/domains/purchasing.tools.spec.ts
+src/ai-engine/tools/domains/quotations.tools.spec.ts
 src/ai-engine/tools/domains/receivables-payables.tools.spec.ts
 src/ai-engine/tools/domains/refund-interest.util.spec.ts
 src/ai-engine/tools/domains/reporting.tools.spec.ts
@@ -65,8 +91,11 @@ src/ai-engine/tools/read-many.spec.ts
 src/ai-engine/tools/tool-error-guide.spec.ts
 src/ai-engine/tools/tool-page.spec.ts
 src/ai-engine/tools/tool-router.agent-core.spec.ts
+src/ai-engine/tools/tool-router.lean.spec.ts
 src/ai-engine/tools/tool-router.service.spec.ts
+src/ai-engine/tools/tool-router.stubs.spec.ts
 src/ai-engine/tools/tool-sheets.spec.ts
+src/ai-engine/tools/tool-working-set.spec.ts
 src/ai-engine/vex-classifier.regression.spec.ts
 src/ai-engine/vex-classifier.service.spec.ts
 src/common/access/home-panels.parity.spec.ts
@@ -82,6 +111,8 @@ src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-job-failure.util.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/banks/colombian-banks.spec.ts
+src/common/incidents/platform-incident.service.spec.ts
+src/common/platform-alerts/platform-alert-job-watcher.service.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts
 src/common/platform-alerts/platform-alert.service.spec.ts
 src/common/services/data/colombia-puc.data.spec.ts
@@ -101,8 +132,10 @@ src/common/workflows/contract/workflow-validator.p3.spec.ts
 src/common/workflows/contract/workflow-validator.p6.spec.ts
 src/common/workflows/contract/workflow-validator.spec.ts
 src/domains/api-v1/api-v1-support-documents.controller.spec.ts
+src/domains/ecommerce/account/account-order-stream.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
 src/domains/ecommerce/payment-requests/payment-requests-public.service.spec.ts
+src/domains/ecommerce/shared/order-progress-stream.util.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
 src/domains/ecommerce/workflows-public/ecommerce-documents-signing.controller.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
@@ -176,6 +209,7 @@ src/domains/store/accounts-receivable/jobs/credit-installment-reminders.job.spec
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/addresses/addresses.customer-locations.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
+src/domains/store/ai-chat/ai-chat.conversation-title.spec.ts
 src/domains/store/ai-chat/ai-chat.voice-quota.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
@@ -201,6 +235,7 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/coupons/coupon-by-line.sites.spec.ts
 src/domains/store/coupons/coupon-usage.util.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
@@ -222,6 +257,7 @@ src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
 src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
 src/domains/store/dispatch-notes/return-replacement.service.spec.ts
+src/domains/store/dispatch-routes/dispatch-routes.service.spec.ts
 src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-flow.controller.quick-close.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-flow.partial-delivery.spec.ts
@@ -281,6 +317,7 @@ src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
 src/domains/store/inventory/suppliers/suppliers.service.summary.spec.ts
 src/domains/store/invoicing/credit-notes/credit-note-refund-options.util.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
+src/domains/store/invoicing/credit-notes/credit-notes.pos-sale.qui1490.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
@@ -340,6 +377,8 @@ src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
+src/domains/store/loyalty/loyalty-secrets.service.spec.ts
+src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
 src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
 src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
@@ -366,6 +405,7 @@ src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
 src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
 src/domains/store/orders/order-flow/order-flow.payment-validation.spec.ts
 src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
+src/domains/store/orders/order-flow/order-flow.service.financial-split-settle.spec.ts
 src/domains/store/orders/order-flow/order-flow.service.spec.ts
 src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
 src/domains/store/orders/order-flow/order-flow.undelivered-write-off.spec.ts
@@ -413,6 +453,7 @@ src/domains/store/orders/shared/credit-interest-return.util.spec.ts
 src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/shared/returned-parts.util.spec.ts
+src/domains/store/orders/utils/customer-order-progress.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/orders/utils/pos-order-number.util.spec.ts
@@ -425,6 +466,8 @@ src/domains/store/payment-validation/ai/payment-ai-query.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
 src/domains/store/payment-validation/ai/payment-receipt-reuse.service.spec.ts
+src/domains/store/payment-validation/auto-finish/order-auto-finish.listener.spec.ts
+src/domains/store/payment-validation/auto-finish/order-finish-blocker.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-rules.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.service.spec.ts
 src/domains/store/payment-validation/check/payment-check-follow-up.processor.spec.ts
@@ -447,6 +490,7 @@ src/domains/store/payment-validation/services/payment-receipt-upload.service.spe
 src/domains/store/payment-validation/services/payment-scoring.spec.ts
 src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
 src/domains/store/payment-validation/sources/payment-notice-sources.service.spec.ts
+src/domains/store/payment-validation/transfer-verification.settings.spec.ts
 src/domains/store/payment-voice/payment-voice-phrase.util.spec.ts
 src/domains/store/payment-voice/payment-voice.service.spec.ts
 src/domains/store/payments/connectors/payment-connectors.service.spec.ts
@@ -562,6 +606,10 @@ src/domains/store/subscriptions/services/agent-quota.service.spec.ts
 src/domains/store/subscriptions/services/ai-pool-detail.service.spec.ts
 src/domains/store/subscriptions/services/ai-pool.redis.spec.ts
 src/domains/store/subscriptions/services/ai-pool.service.spec.ts
+src/domains/store/subscriptions/services/ai-topup-offers.service.spec.ts
+src/domains/store/subscriptions/services/ai-topup-plan-advice.service.spec.ts
+src/domains/store/subscriptions/services/ai-topup.service.spec.ts
+src/domains/store/subscriptions/services/subscription-billing-profile.service.spec.ts
 src/domains/store/subscriptions/types/ai-pool-rates.spec.ts
 src/domains/store/subscriptions/types/ai-pool.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
@@ -579,10 +627,12 @@ src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
 src/domains/store/vex/services/plan-approval.service.spec.ts
+src/domains/store/vex/services/vex-block.service.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
+src/domains/store/vexi/vexi-artifact-reader.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/vexi/vexi-realtime.service.spec.ts
 src/domains/store/vexi/vexi-speech.pipeline.spec.ts

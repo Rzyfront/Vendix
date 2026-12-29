@@ -29,6 +29,23 @@ describe('AILoggingService cache tokens (vexR3-C)', () => {
     });
   });
 
+  it('logRequest returns the row id and stores who served the call', async () => {
+    const { service, create } = build();
+    create.mockResolvedValue({ id: 9 });
+    await expect(
+      service.logRequest({
+        app_key: 'x',
+        provider: 'Proveedor Inventado',
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        cost_usd: 0,
+        latency_ms: 1,
+        status: 'success',
+      }),
+    ).resolves.toBe(9);
+    expect(create.mock.calls[0][0].data.provider).toBe('Proveedor Inventado');
+  });
+
   it('logRequest defaults cache columns to 0 when absent', async () => {
     const { service, create } = build();
     await service.logRequest({
@@ -155,6 +172,19 @@ describe('AILoggingService phase A correlation/privacy', () => {
     expect(JSON.stringify(data)).not.toMatch(
       /secret-token|secret-confirmation|cliente@example|base64|private customer/,
     );
+  });
+
+  it('keeps the safe cause and the status, never the provider text (QUI-1478)', async () => {
+    const { service, create } = build();
+    await service.logRequest({
+      ...entry,
+      failure: { code: 'credentials_rejected', status: 401 },
+    });
+    expect(create.mock.calls[0][0].data.error_message).toBe(
+      'credentials_rejected:401',
+    );
+    await service.logRequest({ ...entry, failure: { code: 'text sk-secret' } });
+    expect(create.mock.calls[1][0].data.error_message).toBe('[redacted]');
   });
 
   it('swallows telemetry sink failure without returning or logging the payload', async () => {

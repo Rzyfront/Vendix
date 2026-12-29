@@ -30,6 +30,11 @@ export class UpdateAssistantSettingsDto {
   @IsBoolean()
   ai_enabled?: boolean;
 
+  /** Finalizar la orden sola cuando se valide su pago (QUI-1489). No depende del asistente. */
+  @IsOptional()
+  @IsBoolean()
+  auto_finish_orders?: boolean;
+
   /** Pasar a `auto` exige `acknowledge_auto_risk`, `disclaimer_version` y el asistente encendido (QUI-1449). */
   @IsOptional()
   @IsIn(['indicator', 'auto'])

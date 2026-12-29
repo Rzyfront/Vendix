@@ -10,6 +10,12 @@ import OpenAI from 'openai';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../common/errors';
 import { AIEngineService } from '../ai-engine.service';
+import {
+  classifyProviderFailure,
+  failureCauseOf,
+  formatFailureCause,
+  withFailureCause,
+} from '../providers/provider-failure';
 import { RequestContextService } from '../../common/context/request-context.service';
 import {
   BUSINESS_TYPES,
@@ -158,8 +164,7 @@ export class EmbeddingService {
 
       return response.data[0].embedding;
     } catch (error: any) {
-      this.logger.error(`Embedding generation failed: ${error.message}`);
-      throw new VendixHttpException(ErrorCodes.AI_EMBED_001, error.message);
+      throw this.embeddingError(error);
     }
   }
 
@@ -193,20 +198,32 @@ export class EmbeddingService {
       );
 
       if (!response.success || !response.embedding?.length) {
-        throw new VendixHttpException(
-          ErrorCodes.AI_EMBED_001,
-          response.error || 'Embedding app returned no data',
-        );
+        throw this.embeddingError(response);
       }
 
       return response.embedding;
     } catch (error: any) {
       if (error instanceof VendixHttpException) throw error;
-      this.logger.error(
-        `Embedding generation via app failed: ${error?.message}`,
-      );
-      throw new VendixHttpException(ErrorCodes.AI_EMBED_001, error?.message);
+      throw this.embeddingError(error);
     }
+  }
+
+  /**
+   * `AI_EMBED_001` with the safe cause: the provider's text may echo the key or
+   * the content, and this message ends in the queue and in the alerts.
+   */
+  private embeddingError(source: unknown): VendixHttpException {
+    const cause = formatFailureCause(
+      failureCauseOf(source) ?? classifyProviderFailure(source),
+    );
+    this.logger.error(`Embedding generation failed (${cause})`);
+    return withFailureCause(
+      new VendixHttpException(
+        ErrorCodes.AI_EMBED_001,
+        `Embedding generation failed (${cause})`,
+      ),
+      source,
+    );
   }
 
   async storeEmbedding(params: StoreEmbeddingParams): Promise<void> {
@@ -247,8 +264,13 @@ export class EmbeddingService {
       );
     } catch (error: any) {
       if (error instanceof VendixHttpException) throw error;
-      this.logger.error(`Store embedding failed: ${error.message}`);
-      throw new VendixHttpException(ErrorCodes.AI_EMBED_001, error.message);
+      // A database error may carry the rejected row: only its code is kept.
+      const code = typeof error?.code === 'string' ? error.code : 'unknown';
+      this.logger.error(`Store embedding failed (${code})`);
+      throw new VendixHttpException(
+        ErrorCodes.AI_EMBED_001,
+        `Embedding could not be stored (${code})`,
+      );
     }
   }
 
@@ -264,6 +286,7 @@ export class EmbeddingService {
       >(
         `SELECT content, metadata FROM ai_embeddings
           WHERE store_id = $1 AND entity_type = $2 AND entity_id = $3
+            AND embedding IS NOT NULL
           LIMIT 1`,
         params.store_id,
         params.entity_type,

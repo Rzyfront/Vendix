@@ -7,19 +7,47 @@ import {
   DEAD_KITCHEN_ITEM_STATES,
   kitchenItemStationId,
   kitchenStationDocumentId,
+  kitchenRoundDocumentId,
   parseKitchenStationDocumentId,
+  splitKitchenRound,
 } from '../../kitchen-fire/kitchen-station-document.util';
+import {
+  loadRestaurantSettings,
+  parseKitchenCancelledDocumentId,
+  printsAnyComandaCentrally,
+} from '../../kitchen-fire/kitchen-auto-fire.util';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
-  CertificateFormat,
+  ALL_ROUTE_FORMATS,
+  BROWSER_AGENT,
+  CASH_REGISTER_FORMATS,
   DirectPrintFormat,
   KITCHEN_FORMAT,
   LOCAL_DOCUMENT_FORMAT,
+  LocalPrintDocument,
   POS_FORMATS,
+  PrintNotice,
+  RouteFormat,
+  isCertificate,
+  isSheetRoute,
+  localRouteFormat,
 } from '../vendix-print.constants';
-import { pickPrintRoute } from '../utils/print-routing.util';
-import { ActivePrintRoute, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
+import { paperKindOf } from '../utils/print-paper.util';
+import {
+  ActivePrintRoute,
+  GeneralPrintAgent,
+  PrintDecision,
+  PrintPlace,
+  PrintSource,
+  SheetOrigin,
+  backupPlace,
+  decidePrint,
+  isPlaceReady,
+  pickPrintRoute,
+  routesFrom,
+} from '../utils/print-routing.util';
+import { PLACE_VIEW, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
 
 export interface PrintTarget {
   printer_id: number;
@@ -29,14 +57,14 @@ export interface PrintTarget {
   copies: number | null;
 }
 
-/** Una hoja y a dónde va. `target: null` = se imprime como hoy, en el navegador. */
+/** Una hoja y a dónde va: la impresora y las que sacan copia. Vacío = el navegador. */
 export interface PrintDestination {
   document_id: string;
   source_id: number;
   kds_id: number | null;
   cash_register_id: number | null;
   title: string;
-  target: PrintTarget | null;
+  targets: PrintTarget[];
 }
 
 export interface PrintRequest {
@@ -44,6 +72,49 @@ export interface PrintRequest {
   document_id: string;
   trigger: 'auto' | 'manual';
   cash_register_id?: number;
+  notices?: readonly PrintNotice[];
+}
+
+/** Una línea de «Qué sale y dónde». Sin área ni caja = todas. */
+export interface PrintOverviewRow {
+  format_type: RouteFormat;
+  kds_id: number | null;
+  cash_register_id: number | null;
+  /** Área o caja. `null` con caja sin decir: quien imprime no tiene caja abierta. */
+  scope_name: string | null;
+  source: PrintSource;
+  places: {
+    printer_id: number;
+    printer_name: string;
+    agent_id: number;
+    agent_name: string;
+    is_ready: boolean;
+    /** Solo si lo manda alguna de las personas elegidas en ese equipo. */
+    only_some_people: boolean;
+  }[];
+  /** Quién lo toma si el principal no puede. */
+  backup: { printer_name: string; agent_name: string } | null;
+  /**
+   * `nobody`: nadie lo imprime. `paper`: su impresora es de otro papel. `auto_only`: la
+   * comanda que sale sola tiene por dónde; la que alguien imprime a mano, no.
+   */
+  issue: 'nobody' | 'paper' | 'not_ready' | 'auto_only' | null;
+}
+
+export interface PrintResolveOptions {
+  /**
+   * QUI-1484 — la comanda sale sola, sin nadie frente a un navegador: el área sin
+   * impresora usa la de tickets de la caja.
+   */
+  kitchen_to_register?: boolean;
+  /** Quien hizo el pedido, si lo manda el servidor. Ausente = quien está imprimiendo. */
+  requested_by?: number | null;
+}
+
+/** Las reglas de un documento y, si es cuenta o reserva, las de tickets que heredaría. */
+interface DocumentRoutes {
+  own: ActivePrintRoute[];
+  inherited?: ActivePrintRoute[];
 }
 
 interface PrintStation {
@@ -53,13 +124,24 @@ interface PrintStation {
   is_default: boolean;
 }
 
-const targetOf = (route: ActivePrintRoute | null): PrintTarget | null =>
-  route && {
-    printer_id: route.printer.id,
-    agent_id: route.printer.agent_id,
-    paper_width_mm: route.printer.paper_width_mm,
-    copies: route.copies,
-  };
+/** Área o caja que se puede asignar. */
+interface PrintScopeView {
+  id: number;
+  name: string;
+  is_active?: boolean;
+}
+
+const targetsOf = ({ places, copies }: PrintDecision): PrintTarget[] =>
+  places.map((place) => ({
+    printer_id: place.id,
+    agent_id: place.agent.id,
+    paper_width_mm: place.paper_width_mm,
+    copies,
+  }));
+
+/** Marca de la clave de una copia: `<clave de la hoja>|c<impresora>`. */
+export const copyKey = (key: string, printerId: number) => `${key}|c${printerId}`;
+export const sheetKey = (key: string) => key.replace(/\|c\d+$/, '');
 
 const ITEMS = {
   select: { id: true, status: true, product: { select: { kds_id: true } } },
@@ -73,7 +155,10 @@ const isDbId = (id: number) => Number.isInteger(id) && id > 0 && id <= 2_147_483
 
 const notFound = () => new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
 
-/** Aplica las reglas de la tienda a un documento. No imprime ni escribe nada. */
+/**
+ * Aplica las reglas de la tienda a un documento; el orden entre ellas lo pone
+ * `decidePrint`. No imprime ni escribe nada.
+ */
 @Injectable()
 export class PrintDestinationsService {
   constructor(
@@ -81,40 +166,247 @@ export class PrintDestinationsService {
     private readonly routes: PrintRoutesService,
   ) {}
 
-  /** `[]` = la tienda no tiene ninguna regla activa para ese documento. */
-  async resolve(request: PrintRequest): Promise<PrintDestination[]> {
-    const routes = await this.routes.activeRoutes(request.format_type);
-    if (routes.length === 0) return [];
-    return request.format_type === KITCHEN_FORMAT
-      ? this.kitchen(request, routes)
-      : [await this.document(request, routes)];
-  }
-
-  /** Un certificado de retención: no depende de ninguna caja. */
-  async resolveCertificate(format: CertificateFormat): Promise<PrintTarget | null> {
-    return targetOf(pickPrintRoute(await this.routes.activeRoutes(format), {}));
+  /** `[]` = la tienda no tiene quién imprima ese documento. */
+  async resolve(
+    request: PrintRequest,
+    { kitchen_to_register, requested_by }: PrintResolveOptions = {},
+  ): Promise<PrintDestination[]> {
+    const kitchen = request.format_type === KITCHEN_FORMAT;
+    const bill = request.format_type === LOCAL_DOCUMENT_FORMAT && request.notices?.includes('pre_bill');
+    const [general, routes, registerRoutes] = await Promise.all([
+      this.routes.generalAgents(),
+      this.routes.activeRoutes(request.format_type),
+      kitchen && kitchen_to_register
+        ? this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT)
+        : bill
+          ? this.routes.activeRoutes('bill')
+          : [],
+    ]);
+    if (routes.length + registerRoutes.length + general.length === 0) return [];
+    const user_id = requested_by ?? RequestContextService.getUserId() ?? null;
+    return kitchen
+      ? this.kitchen(request, routes, registerRoutes, general, user_id)
+      : [
+          await this.document(
+            request,
+            bill ? { own: registerRoutes, inherited: routes } : { own: routes },
+            general,
+            user_id,
+          ),
+        ];
   }
 
   /**
-   * Impresora de una hoja que arma la pantalla: la de tickets de la caja que cobró
-   * esa orden o, si no hay, de la que tiene abierta quien imprime.
+   * ¿Las comandas tienen por dónde salir sin navegador? La general, la de la caja,
+   * «Todo» o el respaldo cubren todas las áreas; si no, cada área necesita la suya.
+   * `missing`: las que no tienen cuando otras sí. `screenOnly`: áreas que no
+   * imprimen. `device`: el navegador que eligió las comandas, que no cuenta en `ready`;
+   * va antes que «Todo» y que la caja, así que solo se le escapan las áreas con regla.
+   */
+  async comandaPrinters(screenOnly: ReadonlySet<number> = new Set()): Promise<{
+    ready: boolean;
+    missing: string[];
+    device: { id: number; name: string; last_seen_at: Date | null } | null;
+  }> {
+    const [general, saved, register] = await Promise.all([
+      this.routes.generalAgents(),
+      this.routes.activeRoutes(KITCHEN_FORMAT),
+      this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT),
+    ]);
+    const isDevice = (route: ActivePrintRoute) =>
+      route.kds_id === null && route.places[0].agent.kind === BROWSER_AGENT;
+    const device = saved.find(isDevice)?.places[0].agent ?? null;
+    const kitchen = saved.filter((route) => !isDevice(route));
+    const covered = (kds_id: number | null) => {
+      const route = pickPrintRoute(routesFrom(kitchen, { kds_id }), { kds_id });
+      if (device) return route !== null;
+      const origin = { kds_id };
+      return decidePrint({ route, general, paper: 'roll', origin, register: register[0] }).source !== 'browser';
+    };
+    if (covered(null)) return { ready: true, missing: [], device };
+    if (kitchen.length === 0 && (device || !general.some((agent) => agent.prints_all))) {
+      return { ready: false, missing: [], device };
+    }
+    const areas: Array<{ id: number; name: string }> = await this.prisma.kds.findMany({
+      where: { is_active: true },
+      orderBy: { id: 'asc' },
+      select: { id: true, name: true },
+    });
+    const missing = areas
+      .filter(({ id }) => !screenOnly.has(id) && !covered(id))
+      .map(({ name }) => name);
+    return { ready: missing.length === 0, missing, device };
+  }
+
+  /** ¿La cocina física separa una hoja por área? */
+  async separatesKitchenAreas(): Promise<boolean> {
+    const [general, routes] = await Promise.all([
+      this.routes.generalAgents(),
+      this.routes.activeRoutes(KITCHEN_FORMAT),
+    ]);
+    return this.separates(routes, general);
+  }
+
+  /** Con una regla por área, o con un equipo que solo recibe de algunas. */
+  private separates(routes: ActivePrintRoute[], general: GeneralPrintAgent[]): boolean {
+    return [...routes.flatMap((r) => r.places.map((p) => p.agent)), ...general.filter((a) => a.prints_all)]
+      .some((agent) => agent.only_kds_ids.length > 0) || routes.some((r) => r.kds_id !== null);
+  }
+
+  private async registerRoute(
+    routes: ActivePrintRoute[],
+    orderId: number,
+  ): Promise<ActivePrintRoute | null> {
+    if (routes.length === 0) return null;
+    const cash_register_id = await this.cashRegisterOf(undefined, orderId);
+    return pickPrintRoute(routes, { cash_register_id }) ?? routes[0];
+  }
+
+  /**
+   * Impresoras de una hoja que arma la pantalla. La caja es la que cobró esa orden o,
+   * si no hay, la que tiene abierta quien imprime. Un certificado no depende de caja;
+   * una cuenta o una reserva sin regla propia ni equipo en «Todo» sigue a los tickets.
    */
   async resolveLocal(
+    document: LocalPrintDocument,
     orderId: number | null,
-  ): Promise<{ cash_register_id: number | null; target: PrintTarget | null }> {
-    const routes = await this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT);
-    if (routes.length === 0) return { cash_register_id: null, target: null };
-    const cash_register_id = await this.cashRegisterOf(undefined, orderId);
-    return { cash_register_id, target: targetOf(pickPrintRoute(routes, { cash_register_id })) };
+  ): Promise<{ cash_register_id: number | null; targets: PrintTarget[] }> {
+    const format = localRouteFormat(document);
+    const [general, own, tickets] = await Promise.all([
+      this.routes.generalAgents(),
+      this.routes.activeRoutes(format),
+      isSheetRoute(format) ? this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT) : [],
+    ]);
+    if (own.length + tickets.length + general.length === 0) {
+      return { cash_register_id: null, targets: [] };
+    }
+    const certificate = isCertificate(document);
+    const cash_register_id = certificate ? null : await this.cashRegisterOf(undefined, orderId);
+    const origin: SheetOrigin = {
+      user_id: RequestContextService.getUserId() ?? null,
+      ...(!certificate && { cash_register_id }),
+    };
+    const decision = this.decide({ own, inherited: tickets }, general, certificate ? 'sheet' : 'roll', origin);
+    return { cash_register_id, targets: targetsOf(decision) };
+  }
+
+  /** Busca la regla propia y la que heredaría de los tickets, y decide. */
+  private decide(
+    { own, inherited = [] }: DocumentRoutes,
+    general: GeneralPrintAgent[],
+    paper: 'roll' | 'sheet',
+    origin: SheetOrigin,
+  ): PrintDecision {
+    const pick = (routes: ActivePrintRoute[]) =>
+      pickPrintRoute(routesFrom(routes, origin), {
+        cash_register_id: origin.cash_register_id ?? null,
+      });
+    return decidePrint({ route: pick(own), inherited: pick(inherited), general, paper, origin });
+  }
+
+  // ------------------------------------------------------------- qué sale y dónde
+
+  /** Lo que la pantalla cuenta antes de imprimir: el mismo `decidePrint`, sin adivinar. */
+  async overview(): Promise<PrintOverviewRow[]> {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const [general, routes, { stations, cash_registers, papers }, restaurant] = await Promise.all([
+      this.routes.generalAgents(),
+      this.routes.activeRoutesByFormat(),
+      this.routes.scopes(),
+      loadRestaurantSettings(this.prisma, store_id),
+    ]);
+    // Solo la comanda que sale sola usa la impresora de tickets.
+    const auto = printsAnyComandaCentrally(restaurant);
+    const tickets = routes.get(LOCAL_DOCUMENT_FORMAT) ?? [];
+    const comandas = routes.get(KITCHEN_FORMAT) ?? [];
+    const build = (
+      format: RouteFormat,
+      scope: PrintScopeView | null,
+      decision: PrintDecision,
+    ) => this.overviewRow(format, scope, decision, backupPlace(general, papers[format]), papers[format]);
+
+    // Sin `user_id`: la tabla muestra también lo que es solo de algunas personas.
+    const area = async (scope: PrintScopeView | null) => {
+      const origin = scope ? { kds_id: scope.id } : {};
+      const route = scope
+        ? await this.kitchenRoute(comandas, { kds_id: scope.id }, scope, stations.find((s) => s.is_default))
+        : pickPrintRoute(comandas, {});
+      const register = auto ? (pickPrintRoute(tickets, {}) ?? tickets[0]) : null;
+      return build(KITCHEN_FORMAT, scope, decidePrint({ route, general, paper: 'roll', origin, register }));
+    };
+    const document = (format: RouteFormat) => (scope: PrintScopeView | null) => {
+      const byRegister = CASH_REGISTER_FORMATS.includes(format) || format === 'reservation';
+      const saved = { own: routes.get(format) ?? [], inherited: isSheetRoute(format) ? tickets : [] };
+      const origin = byRegister ? { cash_register_id: scope?.id ?? null } : {};
+      return build(format, scope, this.decide(saved, general, papers[format], origin));
+    };
+
+    return [
+      ...merged(stations.length ? await Promise.all(stations.map(area)) : [await area(null)]),
+      ...ALL_ROUTE_FORMATS.filter((format) => format !== KITCHEN_FORMAT).flatMap((format) => {
+        const row = document(format);
+        // Una reserva sin regla propia sigue a los tickets, que pueden ir por caja.
+        return CASH_REGISTER_FORMATS.includes(format) || format === 'reservation'
+          ? merged([...cash_registers.map(row), row(null)])
+          : [row(null)];
+      }),
+    ];
+  }
+
+  private overviewRow(
+    format_type: RouteFormat,
+    scope: PrintScopeView | null,
+    { source, places }: PrintDecision,
+    backup: PrintPlace | null,
+    paper: 'roll' | 'sheet',
+  ): PrintOverviewRow {
+    const [main] = places;
+    const kitchen = format_type === KITCHEN_FORMAT;
+    const spare = backup && !places.some((p) => p.agent.id === backup.agent.id) ? backup : null;
+    return {
+      format_type,
+      kds_id: kitchen ? (scope?.id ?? null) : null,
+      cash_register_id: kitchen ? null : (scope?.id ?? null),
+      scope_name: scope?.name ?? null,
+      source,
+      places: places.map((place) => ({
+        printer_id: place.id,
+        printer_name: place.name,
+        agent_id: place.agent.id,
+        agent_name: place.agent.name,
+        is_ready: isPlaceReady(place),
+        only_some_people: place.agent.only_user_ids.length > 0,
+      })),
+      backup: spare && { printer_name: spare.name, agent_name: spare.agent.name },
+      issue: !main
+        ? 'nobody'
+        : paperKindOf(main.paper_width_mm) !== paper
+          ? 'paper'
+          : !isPlaceReady(main)
+            ? 'not_ready'
+            : // La que se imprime a mano no usa la de tickets: va al respaldo o al navegador.
+              source === 'register' && !backup
+              ? 'auto_only'
+              : null,
+    };
   }
 
   // ------------------------------------------------------------------ comandas
 
   private async kitchen(
-    { document_id, trigger }: PrintRequest,
+    request: PrintRequest,
     routes: ActivePrintRoute[],
+    registerRoutes: ActivePrintRoute[],
+    general: GeneralPrintAgent[],
+    user_id: number | null,
   ): Promise<PrintDestination[]> {
-    const correction = parseKitchenCorrectionDocumentId(document_id);
+    const { trigger } = request;
+    // QUI-1484 — la que sale sola lleva solo su ronda: cada hoja conserva la marca.
+    const { document_id, only_round } = splitKitchenRound(request.document_id);
+    // QUI-1484 — la hoja «Cancelado» va como una corrección: a la impresora de la original.
+    const cancelled = parseKitchenCancelledDocumentId(document_id);
+    const correction = cancelled ?? parseKitchenCorrectionDocumentId(document_id);
     const station = parseKitchenStationDocumentId(document_id);
     const ticketId = correction?.ticketId ?? station?.ticketId ?? Number(document_id);
     if (!isDbId(ticketId) || (station && !isDbId(station.kdsId))) throw notFound();
@@ -128,7 +420,7 @@ export class PrintDestinationsService {
     // Virtual e híbrida: el ticket ya es de una sola estación. Física: todo está
     // en la de por defecto y solo se separa si la tienda puso reglas por estación.
     const separates =
-      routes.some((r) => r.kds_id !== null) &&
+      this.separates(routes, general) &&
       (await resolveKitchenMode(this.prisma, ticket.store_id)) === 'physical';
 
     let sheets: { document_id: string; kds_id: number }[];
@@ -174,70 +466,96 @@ export class PrintDestinationsService {
     });
     const stations = new Map(known.map((k): [number, PrintStation] => [k.id, k]));
     const defaultStation = known.find((k) => k.is_default);
-    // La de su área o la general; sin ninguna, el navegador. Un área apagada que
-    // sigue recibiendo platos usa la del área principal, salvo que ya tuviera la
-    // suya: si esa se apagó o se desvinculó, sus comandas no pasan a otra.
-    const routeOf = async (kdsId: number) => {
-      const route = pickPrintRoute(routes, { kds_id: kdsId });
-      if (route || !defaultStation || stations.get(kdsId)?.is_active !== false) return route;
-      return (await this.routes.hasOwnKitchenRoute(kdsId))
-        ? null
-        : pickPrintRoute(routes, { kds_id: defaultStation.id });
-    };
+    const routeOf = (kds_id: number) =>
+      this.kitchenRoute(routes, { kds_id, user_id }, stations.get(kds_id), defaultStation);
     const number = `#${ticket.daily_number ?? ticket.id}`;
+    const register = await this.registerRoute(registerRoutes, ticket.order_id);
 
     return Promise.all(
       sheets.map(async (sheet) => ({
         ...sheet,
+        document_id: only_round ? kitchenRoundDocumentId(sheet.document_id) : sheet.document_id,
         source_id: ticket.id,
         cash_register_id: null,
         title: [
-          `${correction ? 'Corrección de comanda' : 'Comanda'} ${number}`,
+          `${cancelled ? 'Cancelado de comanda' : correction ? 'Corrección de comanda' : 'Comanda'} ${number}`,
           stations.get(sheet.kds_id)?.name,
         ]
           .filter(Boolean)
           .join(' · '),
-        target:
-          (correction && (await this.originalTarget(ticket.id, sheet.kds_id))) ||
-          targetOf(await routeOf(sheet.kds_id)),
+        targets: targetsOf(
+          decidePrint({
+            route:
+              (correction && (await this.originalRoute(ticket.id, sheet.kds_id))) ||
+              (await routeOf(sheet.kds_id)),
+            general,
+            paper: 'roll',
+            origin: { kds_id: sheet.kds_id, user_id },
+            register,
+          }),
+        ),
       })),
     );
   }
 
   /**
-   * La corrección va a la impresora donde quedó la comanda original, aunque
-   * alguien la haya movido con «Usar otra impresora» o la regla cambiara.
+   * La regla de su área o la general. Un área apagada que sigue recibiendo platos usa
+   * la del área principal, salvo que ya tuviera la suya: si esa se apagó o se
+   * desvinculó, sus comandas no pasan a la de otra área.
    */
-  private async originalTarget(
-    ticketId: number,
-    kdsId: number,
-  ): Promise<PrintTarget | null> {
-    const original = await this.prisma.print_jobs.findFirst({
-      where: {
-        format_type: KITCHEN_FORMAT,
-        source_id: ticketId,
-        kds_id: kdsId,
-        status: { not: 'cancelled' },
-        printer: USABLE_PRINTER,
-      },
+  private async kitchenRoute(
+    routes: ActivePrintRoute[],
+    origin: SheetOrigin & { kds_id: number },
+    station: { is_active?: boolean } | undefined,
+    defaultStation: { id: number } | undefined,
+  ): Promise<ActivePrintRoute | null> {
+    const accepted = routesFrom(routes, origin);
+    const route = pickPrintRoute(accepted, { kds_id: origin.kds_id });
+    if (route || !defaultStation || station?.is_active !== false) return route;
+    return (await this.routes.hasOwnKitchenRoute(origin.kds_id))
+      ? null
+      : pickPrintRoute(accepted, { kds_id: defaultStation.id });
+  }
+
+  /**
+   * La corrección va a la impresora donde quedó la comanda original, aunque alguien
+   * la haya movido con «Usar otra impresora» o la regla cambiara; si la original
+   * salió además con copia en otro equipo, también ahí.
+   */
+  private async originalRoute(ticketId: number, kdsId: number): Promise<ActivePrintRoute | null> {
+    const original = {
+      format_type: KITCHEN_FORMAT,
+      source_id: ticketId,
+      kds_id: kdsId,
+      status: { not: 'cancelled' },
+      printer: USABLE_PRINTER,
+    } as const;
+    const last = await this.prisma.print_jobs.findFirst({
+      where: original,
       orderBy: { id: 'desc' },
-      select: {
-        printer_id: true,
-        agent_id: true,
-        copies: true,
-        printer: { select: { paper_width_mm: true } },
-      },
+      select: { dedupe_key: true, copies: true, printer: { select: PLACE_VIEW } },
     });
-    if (!original) return null;
-    const { printer, ...target } = original;
-    return { ...target, paper_width_mm: printer.paper_width_mm };
+    if (!last) return null;
+    const key = sheetKey(last.dedupe_key);
+    const sent: Array<{ dedupe_key: string; printer: PrintPlace }> =
+      await this.prisma.print_jobs.findMany({
+        where: { ...original, dedupe_key: { startsWith: key } },
+        orderBy: { id: 'asc' },
+        select: { dedupe_key: true, printer: { select: PLACE_VIEW } },
+      });
+    const places = new Map(
+      sent.filter((job) => sheetKey(job.dedupe_key) === key).map((job) => [job.printer.id, job.printer]),
+    );
+    return { kds_id: null, cash_register_id: null, copies: last.copies, places: [...places.values()] };
   }
 
   // ---------------------------------------- tickets, facturas, despacho y caja
 
   private async document(
     request: PrintRequest,
-    routes: ActivePrintRoute[],
+    routes: DocumentRoutes,
+    general: GeneralPrintAgent[],
+    user_id: number | null,
   ): Promise<PrintDestination> {
     const id = Number(request.document_id);
     if (!isDbId(id)) throw notFound();
@@ -309,13 +627,21 @@ export class PrintDestinationsService {
     if ((POS_FORMATS as readonly string[]).includes(request.format_type)) {
       registerId = await this.cashRegisterOf(request.cash_register_id, orderId);
     }
+    // El papel solo cuenta para «Todo» y el respaldo: con una regla manda su impresora.
+    const paper = general.length > 0 ? await this.routes.paperOf(request.format_type) : 'roll';
+    const byRegister = CASH_REGISTER_FORMATS.includes(request.format_type);
     return {
       document_id: request.document_id,
       source_id: id,
       kds_id: null,
       cash_register_id: registerId,
       title: title.slice(0, 160),
-      target: targetOf(pickPrintRoute(routes, { cash_register_id: registerId })),
+      targets: targetsOf(
+        this.decide(routes, general, paper, {
+          user_id,
+          ...(byRegister && { cash_register_id: registerId }),
+        }),
+      ),
     };
   }
 
@@ -349,4 +675,16 @@ export class PrintDestinationsService {
     });
     return open?.cash_register_id ?? null;
   }
+}
+
+/** Una sola fila si todas las áreas o cajas salen igual. */
+function merged(rows: PrintOverviewRow[]): PrintOverviewRow[] {
+  const outcomes = new Set(
+    rows.map(({ places, issue, source }) =>
+      JSON.stringify([places, issue, source === 'rule' ? 'choice' : source]),
+    ),
+  );
+  return outcomes.size > 1
+    ? rows
+    : [{ ...rows[0], kds_id: null, cash_register_id: null, scope_name: null }];
 }

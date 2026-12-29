@@ -7,7 +7,7 @@ description: >
 license: MIT
 metadata:
   author: rzyfront
-  version: "2.3"
+  version: "2.4"
   scope: [root]
   auto_invoke:
     - "Changing tool routing, search_tools or the global tool knowledge catalog"
@@ -29,6 +29,8 @@ Source: `ai-engine/tools/tool-working-set.ts`, `tool-router.service.ts`, `tool-c
 - The model gets a small fixed core plus tools LOADED this turn, never the ~220-tool catalog. Byte-stable order for prompt caching: `[core sorted] + [plan] + [loaded in load order]`; loads only append; `canonicalAgentTools` dedups and never reorders; `toolCachePrefix = coreCount` puts `cache_control` on the last core tool.
 - Core = `CORE_DISCOVERY` (search_tools, list_capabilities, call_endpoint, write_endpoint) ∪ `AGENT_TOOL_CORE[agent]`, ∩ authority. Vex's core is 11 tools: only table, chart and KPI blocks; the other six (`BLOCKS_ON_DEMAND`) get their own prefetch slot when the message asks for one (`blockEvidence`). A new always-on tool needs a reason: the core is paid on every turn. The system prompt carries a compact «índice del taller».
 - Loading: D1 per-message prefetch top-8 (score ≥0.35 × best); D2 `search_tools` loads 5 (max 10); D3 hard rule; D4 alternatives + active plan step preload. Turn start rebuilds from history (tools used in the last 3 user turns), no DB state. Cap 30 loaded (hard rule ignores the cap).
+- **Lean set (QUI-1474, `createSession({ lean: true })`, only the Vex chat; Vexi and live voice have no index and keep the full core):** `LEAN_OFF_CORE` (`list_capabilities`, `write_endpoint`, `read_attachment`) leaves the core but stays authorized, named in the index, searchable and callable by name. Preload caps in `VEX_PREFETCH`; a message that only asks (`onlyAsks`) preloads no write. Offered order is append-only within the message (`keepOfferedOrder`) and `markUsed` adds no dependencies mid-message: a reordered list makes the provider charge the whole prefix again. `onlyAsks` decides loading, never permission.
+- Anything that changes per message (clock, attachments) goes in the late «Datos de este momento» slot (`context/turn-context-slot.ts`), never in the system prompt: it would break the cached prefix. Measure any change here with `evals/tool-tokens/measure-vex-turns.ts` before and after.
 - **Hard rule (D3):** an authorized tool called while not loaded is loaded and run in the SAME round. Wrong args on a never-seen definition return its signature (`describeToolSignature`) as a recoverable error. Voice: `loadUnofferedTool` updates the session catalog (revision CAS) and returns `tools` for `session.update`.
 - **Cascade** (`session.fullCatalog`): index coverage < 0.9, prefetch > 3 s or ranking error → `full_catalog_fallback` (whole authorized catalog). Never offer less than authority because retrieval failed.
 - **No evidence** is not a failure. A match of a core tool IS evidence. With none, `widen()` goes by steps: same words by likeness (`widened_search`), then the closest business area (`widened_area`), then only the core (`no_evidence` in `degraded`). The full catalog stays only for an empty message or an agent without `search_tools`.

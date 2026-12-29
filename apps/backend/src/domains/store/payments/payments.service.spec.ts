@@ -786,6 +786,66 @@ describe('PaymentsService', () => {
       });
     });
 
+    describe('QUI-1484: la venta de caja que queda pagada va a cocina', () => {
+      const dto = {
+        orderId: 9, customerId: 1, amount: 30000, currency: 'COP', storePaymentMethodId: 1, storeId: 1,
+      };
+      const newSale = { ...dto, customerEmail: 'a@b.co', customerName: 'A', items: [] } as any;
+      const sent = () =>
+        emitMock.mock.calls
+          .filter(([name]: any[]) => name === 'kitchen.auto_fire_requested')
+          .map(([, request]: any[]) => request);
+      const arrange = (order: Record<string, unknown> = {}) => {
+        jest.spyOn(prisma.store_users, 'findMany').mockResolvedValue([{ store_id: 1 }] as any);
+        (settingsService.getSettings as jest.Mock).mockResolvedValue({});
+        jest.spyOn(service, 'announceCounterPayment').mockResolvedValue(undefined);
+        (prisma.orders.findFirst as jest.Mock).mockResolvedValue({
+          state: 'processing', channel: 'pos', service_session_id: null, ...order,
+        });
+        const pay = async (_data: any, options?: any) => {
+          await options.onSucceeded({
+            tx: { orders: { findUnique: async () => null } }, paymentId: 321, methodType: 'cash',
+            processingMode: null, amount: 30000, orderId: 9, storeId: 1,
+          });
+          return mockPaymentResult;
+        };
+        jest.spyOn(paymentGateway, 'processPayment').mockImplementation(pay);
+        jest.spyOn(paymentGateway, 'processPaymentWithNewOrder').mockImplementation(pay);
+      };
+
+      it('la orden guardada, como «Caja»', async () => {
+        arrange();
+        await service.processPayment(dto as any, mockUser);
+        expect(sent()).toEqual([{ store_id: 1, order_id: 9, source: 'counter' }]);
+      });
+
+      it.each([
+        [{ createdByAgent: true }, ['vex']],
+        [undefined, ['counter']],
+        [{ announcedByCaller: true }, []],
+      ])('la venta nueva con opciones %j: %j', async (options, sources) => {
+        arrange();
+        await service.processPaymentWithOrder(newSale, mockUser, options);
+        expect(sent().map((request) => request.source)).toEqual(sources);
+      });
+
+      it.each([
+        ['con un abono', { state: 'pending_payment' }],
+        ['de otro canal: la pide la pasarela', { channel: 'ecommerce' }],
+        ['de una estación', { service_session_id: 3 }],
+      ])('%s no se pide', async (_name, order) => {
+        arrange(order);
+        await service.processPayment(dto as any, mockUser);
+        expect(sent()).toEqual([]);
+      });
+
+      it('si no se puede leer la orden, el cobro no falla', async () => {
+        arrange();
+        (prisma.orders.findFirst as jest.Mock).mockRejectedValue(new Error('db'));
+        await expect(service.processPayment(dto as any, mockUser)).resolves.toMatchObject({ success: true });
+      });
+    });
+
     it('rejects paying the order of a hotel folio (only Hotelería charges it)', async () => {
       jest
         .spyOn(prisma.store_users, 'findMany')
@@ -2487,7 +2547,7 @@ describe('PaymentsService', () => {
 
       // 4.º argumento = id de la orden existente: habilita conservar su cupón
       // aunque se haya desactivado después de aplicarse.
-      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41, expect.any(Array));
+      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41, expect.any(Array), expect.any(Array));
     });
 
     it('assigns a fresh POS order to the locked active session of its cashier', async () => {
@@ -4332,6 +4392,45 @@ describe('PaymentsService', () => {
       expect(orderArg.grand_total).toBe(PERSISTED_GRAND_TOTAL);
       expect(orderArg.grand_total).not.toBe(DTO_TOTAL_ESTIMATE);
       expect(result.payment).toMatchObject({ id: 7 });
+    });
+
+    // La app móvil guarda por aquí y no pide el envío a cocina aparte.
+    describe('QUI-1484: lo guardado en caja va a cocina y la respuesta lo dice', () => {
+      const outcome = { status: 'sent', result: { kitchen_ticket_id: 5, fired_item_ids: [1] } };
+      const save = async (dto: Record<string, unknown> = {}, answer: unknown = outcome) => {
+        arrange();
+        (prisma as any).$transaction = jest.fn(async () => ({
+          success: true, order: { id: 56, order_number: 'ORD Test 003', grand_total: 90, currency: 'COP' },
+        }));
+        const emitAsync = jest.fn().mockResolvedValue([answer]);
+        (service as any).eventEmitter.emitAsync = emitAsync;
+        const result = await service.processPosPayment(
+          { store_id: CONTEXT_STORE_ID, currency: 'COP', items: [], payments: [], is_draft: true, ...dto } as any,
+          posUser,
+        );
+        const asked = emitAsync.mock.calls.filter(([event]) => event === 'kitchen.auto_fire_requested');
+        return { result, asked: asked.map(([, request]) => request) };
+      };
+
+      it('un borrador de mostrador se envía una vez, sin otra petición', async () => {
+        const { result, asked } = await save();
+        expect(asked).toEqual([{ store_id: CONTEXT_STORE_ID, order_id: 56, source: 'counter' }]);
+        expect(result.kitchen_auto_fire).toEqual(outcome);
+      });
+
+      it('si el servidor no se encarga, la respuesta queda como siempre', async () => {
+        const { result } = await save({}, null);
+        expect(result).not.toHaveProperty('kitchen_auto_fire');
+      });
+
+      it.each([
+        ['un domicilio espera el cobro', { delivery_type: 'home_delivery', shipping_method_id: 4 }],
+        ['lo del chat lo pide quien crea la orden', { chat_origin: { conversation_id: 1 } }],
+      ])('%s', async (_name, dto) => {
+        const { result, asked } = await save(dto);
+        expect(asked).toEqual([]);
+        expect(result).not.toHaveProperty('kitchen_auto_fire');
+      });
     });
 
     it('draft audit site snapshots the persisted grand_total, not total_amount', async () => {

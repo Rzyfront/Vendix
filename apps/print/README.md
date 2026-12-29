@@ -5,6 +5,7 @@ Vive como un ícono junto al reloj.
 
 **Estado: conectada.** Se vincula a una tienda con un código e imprime sus comandas, tickets, facturas y documentos en hoja. Falta
 probarla con impresoras reales.
+Para Android hay otra app con este mismo núcleo: [`apps/print-android`](../print-android/README.md).
 Para probarla: [`PRUEBA.md`](PRUEBA.md). Lo que decide el servidor: [`SERVIDOR.md`](SERVIDOR.md).
 
 ## Las dos vías

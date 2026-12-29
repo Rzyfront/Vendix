@@ -955,7 +955,12 @@ describe('SubscriptionAccessService', () => {
           created_at: { gte: from, lte: to },
         },
         _count: { _all: true },
-        _sum: { prompt_tokens: true, completion_tokens: true },
+        _sum: {
+          prompt_tokens: true,
+          cache_read_tokens: true,
+          cache_creation_tokens: true,
+          completion_tokens: true,
+        },
       });
       expect(prismaMock.ai_engine_applications.findMany).toHaveBeenCalledWith({
         where: {

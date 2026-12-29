@@ -102,6 +102,7 @@ import { assertSaleNatureLines } from '../products/services/product-usage-nature
 import { serviceBudgetBlocks, serviceOrderTxOptions } from './utils/service-budget-cap.util';
 import { SettingsService } from '../settings/settings.service';
 import { ScheduleValidationService } from '../settings/schedule-validation.service';
+import { goesToKitchenOnSave, requestKitchenAutoFire } from '../kitchen-fire/kitchen-auto-fire.util';
 import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
@@ -210,10 +211,13 @@ import {
   applyGrossDiscountRetax,
   preDiscountTaxAmounts,
   distributeAmount,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
+  resolveGrossPromotionByLine,
   type GrossDiscountableLine,
   type GrossDiscountSplit,
 } from '../taxes/utils/order-discount-tax.util';
+import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import { AuditService, AuditAction, AuditResource } from '@common/audit/audit.service';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
@@ -906,6 +910,8 @@ export class OrdersService {
       enforcePriceOverridePermission?: boolean;
       /** La creó Vexi: elige su aviso. El canal guardado no cambia (de él dependen cobro, inventario y factura). */
       created_by_agent?: boolean;
+      /** La creó un flujo (QUI-1484: cuenta como «Vex y flujos» al enviar a cocina). */
+      created_by_flow?: boolean;
     } = {},
   ) {
     // Enforce store context
@@ -1482,6 +1488,13 @@ export class OrdersService {
           channel: order.channel,
           ...(options.created_by_agent && { created_by_agent: true }),
         });
+        if (options.created_by_agent || options.created_by_flow) {
+          requestKitchenAutoFire(this.eventEmitter, {
+            store_id: order.store_id,
+            order_id: order.id,
+            source: 'vex',
+          });
+        }
 
         // QUI-995: one production order per `production` product of the sale.
         await requestProductionSaleSync(
@@ -5066,7 +5079,33 @@ export class OrdersService {
     };
   }
 
-  async updateOrderItems(id: number, dto: UpdateOrderItemsDto) {
+  /**
+   * QUI-1484 — un plato agregado a una orden guardada va solo a cocina, como al
+   * guardarla. La edición ya quedó: esto nunca la hace fallar.
+   */
+  private async requestKitchenAfterEdit(
+    store_id: number,
+    order_id: number,
+    source: 'counter' | 'vex' = 'counter',
+  ): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: order_id, store_id },
+        select: { channel: true, delivery_type: true, service_session_id: true },
+      });
+      if (order && goesToKitchenOnSave(order)) {
+        requestKitchenAutoFire(this.eventEmitter, { store_id, order_id, source });
+      }
+    } catch (error) {
+      this.logger.error(`Order #${order_id} not sent to the kitchen: ${(error as Error).message}`);
+    }
+  }
+
+  async updateOrderItems(
+    id: number,
+    dto: UpdateOrderItemsDto,
+    options: { by_agent?: boolean } = {},
+  ) {
     this.assertNoNewDraftOptions(dto.items);
     // PR #1004: Insumo y Uso interno nunca se venden; mismo guard que el
     // create. Cubre también la herramienta de Vexi, que edita por aquí.
@@ -5790,6 +5829,7 @@ export class OrdersService {
       this.logger,
       { order_id: id },
     );
+    await this.requestKitchenAfterEdit(order.store_id, id, options.by_agent ? 'vex' : 'counter');
     return stockWarnings.length > 0
       ? { ...finalOrder, stock_warnings: stockWarnings }
       : finalOrder;
@@ -6660,6 +6700,8 @@ export class OrdersService {
     //     ajusta una vez si el código cambió.
     let couponId: number | null = existingOrder.coupon_id ?? null;
     let couponDiscount = 0;
+    // Cupón por línea (índice de `dto.items`); null = entre toda la venta.
+    let couponByLine: number[] | null = null;
     const requestedCode =
       codePromotionId != null ? '' : (dto.coupon_code || '').trim();
     const currentCode = (existingOrder.coupon_code || '').trim();
@@ -6674,17 +6716,24 @@ export class OrdersService {
           0,
           this.grossOfPlannedLines(plannedEditorLines) - promotionDiscount,
         );
-        const cartItems = dto.items
-          .map((item, index) => ({ item, line: plannedEditorLines[index] }))
-          .filter(({ item }) => item.product_id)
-          .map(({ item, line }) => ({
-            product_id: item.product_id as number,
-            category_id: null,
-            category_ids:
-              editorCategoryMap.get(Number(item.product_id)) ?? null,
-            // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
-            line_total: this.grossOfPlannedLines([line]),
-          }));
+        // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
+        const lineGross = plannedEditorLines.map((line) =>
+          this.grossOfPlannedLines([line]),
+        );
+        const linePromotion = resolveGrossPromotionByLine(lineGross, {
+          promotionTotal: promotionDiscount,
+          promotionByLine,
+        });
+        const couponLines = dto.items
+          .map((item, index) => ({ item, index }))
+          .filter(({ item }) => item.product_id);
+        const cartItems = couponLines.map(({ item, index }) => ({
+          product_id: item.product_id as number,
+          category_id: null,
+          category_ids: editorCategoryMap.get(Number(item.product_id)) ?? null,
+          line_total: lineGross[index],
+          promotion_discount: linePromotion[index],
+        }));
         const validation = await this.couponsService.validate(
           {
             code: requestedCode,
@@ -6703,6 +6752,11 @@ export class OrdersService {
         couponId = validation.coupon_id;
         couponDiscount = roundMoney(
           Math.min(validation.discount_amount || 0, remainingSubtotal),
+        );
+        couponByLine = couponDiscountByLine(
+          validation.discount_by_line,
+          plannedEditorLines.length,
+          (itemIndex) => couponLines[itemIndex]?.index,
         );
       } catch (err) {
         this.logger.warn(
@@ -6754,6 +6808,7 @@ export class OrdersService {
           promotionTotal: promotionDiscount,
           promotionByLine,
           couponTotal: couponDiscount,
+          couponByLine,
         },
       );
       plannedEditorLines = retaxed.lines;
@@ -8208,6 +8263,7 @@ export class OrdersService {
         is_draft: isDraft,
       },
     );
+    await this.requestKitchenAfterEdit(storeId, orderId);
 
     return result;
   }
@@ -10177,7 +10233,9 @@ export class OrdersService {
             );
     const retax =
       grossDiscount > 0
-        ? applyGrossDiscountRetax(discountable, grossByLine)
+        ? applyGrossDiscountRetax(discountable, grossByLine, {
+            keepUntouchedTax: hasCouponByLine(split, lines.length),
+          })
         : this.undiscountedPlannedLines(lines);
     const out = lines.map((line, i) => {
       const result = retax.lines[i];

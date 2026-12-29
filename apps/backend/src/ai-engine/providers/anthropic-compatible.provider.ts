@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Logger } from '@nestjs/common';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { providerFailureMetadata } from './provider-failure';
+import { providerFailureMetadata, withFailureCause } from './provider-failure';
 import {
   canonicalAgentTools,
   reportedAgentUsage,
@@ -763,7 +763,7 @@ export class AnthropicCompatibleProvider implements AIProvider {
             : 'stop';
 
       const completedCalls = options?.agenticStream
-        ? validateAgentToolCalls(toolCalls, tools)
+        ? validateAgentToolCalls(toolCalls, tools, options.deferredTools)
         : toolCalls;
       if (
         options?.agenticStream &&
@@ -824,11 +824,11 @@ export class AnthropicCompatibleProvider implements AIProvider {
     } catch (error: any) {
       if (deadline && isAgentAbort(error, deadline.signal))
         return agentAbortFailure(error, deadline.signal);
-      return {
+      return withFailureCause({
         success: false,
         error: error.message || 'Anthropic-compatible request failed',
         ...providerFailureMetadata(error),
-      };
+      }, error);
     } finally {
       deadline?.dispose();
     }
@@ -990,6 +990,7 @@ export class AnthropicCompatibleProvider implements AIProvider {
               },
             })),
           tools,
+          options.deferredTools,
         );
         if (
           !finalMessage.stop_reason ||
@@ -1048,7 +1049,7 @@ export class AnthropicCompatibleProvider implements AIProvider {
         },
       };
     } catch (error: any) {
-      yield {
+      const frame: AIStreamChunk = {
         type: 'error',
         ...(options?.agenticStream && {
           error_code:
@@ -1065,6 +1066,9 @@ export class AnthropicCompatibleProvider implements AIProvider {
             ? agentAbortFailure(error, deadline.signal).error
             : error.message || 'Anthropic-compatible streaming failed',
       };
+      yield deadline && isAgentAbort(error, deadline.signal)
+        ? frame
+        : withFailureCause(frame, error);
     } finally {
       controller?.abort();
       if (controller) options?.signal?.removeEventListener('abort', abort);

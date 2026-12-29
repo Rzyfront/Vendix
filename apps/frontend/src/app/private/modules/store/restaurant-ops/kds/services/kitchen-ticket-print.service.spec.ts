@@ -11,6 +11,7 @@ import {
   KitchenTicketPrintService,
   kitchenManualPrintMarkFailed,
 } from './kitchen-ticket-print.service';
+import { KitchenPrintLiveService } from '../../../../../../shared/services/kitchen-print/kitchen-print-live.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /** QUI-1301 — impresión de comandas por modo de cocina. */
@@ -19,6 +20,7 @@ describe('KitchenTicketPrintService', () => {
   let printViaGateway: jasmine.Spy;
   let claimFirePrint: jasmine.Spy;
   let markManualPrint: jasmine.Spy;
+  let follow: jasmine.Spy;
   let toast: { error: jasmine.Spy; warning: jasmine.Spy };
 
   const ok = { documents: 1, pages: 1, copies: 1, format: 'kitchen_ticket' };
@@ -38,8 +40,10 @@ describe('KitchenTicketPrintService', () => {
     claimFirePrint = jasmine.createSpy('claimFirePrint');
     markManualPrint = jasmine.createSpy('markManualPrint').and.returnValue(of([]));
     toast = { error: jasmine.createSpy('error'), warning: jasmine.createSpy('warning') };
+    follow = jasmine.createSpy('follow').and.resolveTo();
     TestBed.configureTestingModule({
       providers: [
+        { provide: KitchenPrintLiveService, useValue: { follow } },
         provideZonelessChangeDetection(),
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: DocumentPrintService, useValue: { printViaGateway } },
@@ -67,15 +71,70 @@ describe('KitchenTicketPrintService', () => {
     });
   });
 
-  describe('físico sin cambios', () => {
-    it('imprime una hoja por orden tras enviar, sin preguntar al backend', async () => {
-      restaurant({ kitchen_mode: 'physical' });
+  describe('QUI-1484 — «Enviar a cocina al pedir»', () => {
+    const on = { kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true } };
+
+    it('si el servidor se quedó la comanda, este equipo no abre impresión', async () => {
+      restaurant(on);
+      claimFirePrint.and.returnValue(of([]));
       service().printAfterFire([10, 11]);
       await flush();
-      expect(claimFirePrint).not.toHaveBeenCalled();
+      expect(claimFirePrint).toHaveBeenCalledOnceWith([10, 11]);
+      expect(printViaGateway).not.toHaveBeenCalled();
+    });
+
+    it('lo que el servidor no tomó sale aquí en una sola hoja', async () => {
+      restaurant(on);
+      claimFirePrint.and.returnValue(of([10, 11]));
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledTimes(1);
+    });
+
+    it('le sigue la pista a la comanda solo con la opción encendida', () => {
+      restaurant({ kitchen_mode: 'physical' });
+      service().followOrder(5);
+      expect(follow).not.toHaveBeenCalled();
+      restaurant(on);
+      service().followOrder(5);
+      expect(follow).toHaveBeenCalledOnceWith(5, []);
+      // Tras un envío, solo la comanda de ese envío.
+      claimFirePrint.and.returnValue(of([]));
+      service().printAfterFire([10, 11, 10], undefined, 5);
+      expect(follow).toHaveBeenCalledWith(5, [10, 11]);
+    });
+  });
+
+  describe('físico sin cambios', () => {
+    it('imprime una hoja por orden tras enviar', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(of([10, 11]));
+      service().printAfterFire([10, 11]);
+      // Doble toque: la misma orden no sale dos veces.
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(claimFirePrint).toHaveBeenCalledOnceWith([10, 11]);
       expect(printViaGateway).toHaveBeenCalledOnceWith(
         jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: 10, trigger: 'automatic' }),
       );
+    });
+
+    it('QUI-1484: con ajustes viejos no imprime la comanda que ya se quedó el servidor', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(of([]));
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(printViaGateway).not.toHaveBeenCalled();
+    });
+
+    it('si la pregunta falla, la comanda sale igual y sin aviso', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(throwError(() => new Error('403')));
+      spyOn(console, 'error');
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledTimes(1);
+      expect(toast.warning).not.toHaveBeenCalled();
     });
   });
 
@@ -130,7 +189,9 @@ describe('KitchenTicketPrintService', () => {
   describe('QUI-1333 — comanda de corrección tras cancelar unidades', () => {
     it('físico: imprime la hoja de corrección de la orden aunque se acabe de imprimir al enviar', async () => {
       restaurant({ kitchen_mode: 'physical' });
+      claimFirePrint.and.returnValue(of([10]));
       service().printAfterFire([10]);
+      await flush();
       service().printCorrection(['10:correction:101:1']);
       await flush();
       expect(printViaGateway).toHaveBeenCalledTimes(2);
@@ -224,6 +285,13 @@ describe('KitchenTicketPrintService', () => {
       [KITCHEN_PRINT_UNANSWERED],
       [KITCHEN_CORRECTION_UNANSWERED],
     ]);
+  });
+
+  it('cerrar la pregunta de dónde imprimir no es una falla', async () => {
+    restaurant({ kitchen_mode: 'physical' });
+    printViaGateway.and.resolveTo({ ...ok, documents: 0, announced: true });
+    await service().printTickets([10]);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('manual en híbrido: una comanda por estación, sin reclamo', async () => {

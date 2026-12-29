@@ -37,6 +37,7 @@ import {
 } from './workflow-trigger.outbox';
 import {
   WorkflowBusyError,
+  WorkflowDeferredError,
   WorkflowInstanceRow,
   WorkflowNonRetryableError,
   WorkflowNotifyPayload,
@@ -288,6 +289,19 @@ export class WorkflowOutboxDispatcher {
     now: Date,
   ): Promise<'retried' | 'dead'> {
     const message = ((error as Error)?.message ?? String(error)).slice(0, 1000);
+    if (error instanceof WorkflowDeferredError) {
+      await this.prisma.withoutScope().workflow_outbox.updateMany({
+        where: { id: row.id },
+        data: {
+          status: 'pending',
+          attempts: Math.max(0, row.attempts - 1),
+          last_error: null,
+          available_at: error.until,
+        },
+      });
+      this.logger.log(`Outbox ${row.id} (${row.kind}): ${message}`);
+      return 'retried';
+    }
     // Review r4 H10: a busy resource (a chat in another AI turn) is not a
     // failure: wait a minute and give the attempt back, a bounded number of
     // times, so four clashes never end the turn as a provider error.

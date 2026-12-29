@@ -666,6 +666,9 @@ export interface StoreSettings {
   // Anuncio de pagos en voz alta (QUI-1465): sin clave = apagado
   payment_voice?: PaymentVoiceSettings;
 
+  // Transferencias por verificar (QUI-1488): sin clave = cerrar la venta y verificar después
+  transfer_verification?: TransferVerificationSettings;
+
   // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
   // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
   purchases?: PurchasesSettings;
@@ -1418,6 +1421,23 @@ export interface HybridPrintingSettings {
   /** Estaciones (kds.id) que solo muestran en pantalla y nunca imprimen solas. */
   screen_only_kds_ids?: number[];
 }
+/** QUI-1484 — orígenes de «Enviar a cocina al pedir» que no tenían ajuste propio. */
+export type KitchenAutoFireSource =
+  | 'counter'
+  | 'online'
+  | 'delivery_chat'
+  | 'scheduled'
+  | 'vex';
+
+/** QUI-1484 — «Enviar a cocina al pedir». Leer con `kitchen-auto-fire.util.ts`. */
+export interface KitchenAutoFireSettings {
+  /** Ausente = apagado. */
+  enabled?: boolean;
+  /** Ausente = incluido. Mesas y QR: `tables_auto_fire_on_add` y `qr_auto_fire`. */
+  sources?: Partial<Record<KitchenAutoFireSource, boolean>>;
+  /** Mesas y QR como estaban antes de encender: apagar los devuelve. */
+  before?: { tables_auto_fire_on_add?: boolean; qr_auto_fire?: boolean };
+}
 export type QrScanBehavior = 'menu_only' | 'mark_occupied' | 'open_tab' | 'require_staff';
 
 export interface RestaurantSettings {
@@ -1456,6 +1476,11 @@ export interface RestaurantSettings {
   kitchen_mode?: KitchenMode;
   /** QUI-1301 — solo aplica con `kitchen_mode: 'hybrid'`. */
   hybrid_printing?: HybridPrintingSettings;
+  /**
+   * QUI-1484 — «Enviar a cocina al pedir» (absent/null => off): the order goes
+   * to the kitchen by itself and the ticket prints where the printer is.
+   */
+  kitchen_auto_fire?: KitchenAutoFireSettings;
   /**
    * QUI-1272 — spoken KDS announcements (absent/null => off). Spends the AI
    * quota of the plan; each screen still turns its own voice on.
@@ -1799,6 +1824,14 @@ export interface VoiceSettings {
   default_mode?: VoiceMode;
 }
 
+/** QUI-1488 — qué pasa con la venta mientras la transferencia no aparece en el banco. */
+export interface TransferVerificationSettings {
+  /** `close`: se cobra y se verifica después. `wait`: la venta sigue pendiente hasta verificar. Ausente = `close`. */
+  on_charge?: 'close' | 'wait';
+  /** Minutos sin aviso del banco para alertar. Ausente = 10. */
+  alert_minutes?: number;
+}
+
 /** QUI-1465 — la caja dice en voz alta cuando entra un pago. */
 export interface PaymentVoiceSettings {
   /** Ausente = apagado. Cada equipo se puede callar aparte. */
@@ -1806,6 +1839,8 @@ export interface PaymentVoiceSettings {
   /** Qué dice, cada opción suma a la anterior: valor, banco, mesa y cliente. Ausente = solo el valor. */
   detail?: 'amount' | 'bank' | 'table' | 'customer';
   announce_confirmed?: boolean;
+  /** «Transferencia por verificar», al registrarla. Ausente = igual que los confirmados. */
+  announce_unverified?: boolean;
   announce_repeated?: boolean;
   announce_review?: boolean;
 }

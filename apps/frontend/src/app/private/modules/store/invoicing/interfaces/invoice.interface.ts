@@ -1091,6 +1091,14 @@ export interface InvoiceNoteContextLine {
   remaining_quantity: number | string | null;
   remaining_base: number | string | null;
   remaining_total: number | string | null;
+  /** Discount and tax of the note that credits exactly that quantity, the last units of the line. */
+  closing_lines?: Array<{
+    quantity: number | string;
+    discount_amount: number | string;
+    tax_amount?: number | string | null;
+  }>;
+  /** Tax copied from the invoice when the note takes the whole line unchanged. */
+  full_line_tax?: number | string | null;
 }
 
 export interface InvoiceNoteContext {

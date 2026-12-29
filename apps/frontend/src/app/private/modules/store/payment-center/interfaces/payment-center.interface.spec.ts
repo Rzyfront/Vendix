@@ -52,6 +52,8 @@ describe('payment-center interface helpers (QUI-1197)', () => {
       originRoute(item({ source_type: 'layaway_payment', origin: { ...item().origin, layaway_plan_id: 3 } })),
     ).toEqual(['/admin/orders/layaway', '3']);
     expect(originRoute(item({ source_type: 'payment_request' }))).toEqual(['/admin/reservations/payment-requests']);
+    expect(originRoute(item({ source_type: 'ar_payment' }))).toEqual(['/admin/cartera/receivables']);
+    expect(originRoute(item({ source_type: 'route_stop', origin: { ...item().origin, id: 6 } }))).toEqual(['/admin/orders/rutas', '6']);
     expect(originRoute(item({ origin: { ...item().origin, order_id: null } }))).toBeNull();
   });
 

@@ -32,7 +32,36 @@ Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` 
 
 ## Reglas de destino
 
+Un solo lugar decide dónde sale cada hoja: `decidePrint` (`vendix-print/utils/print-routing.util.ts`). Lo usan el envío, la
+comanda automática y la tabla «Qué sale y dónde» (`GET /overview`). Precedencia (QUI-1494):
+
+1. la regla de su estación o caja;
+2. lo que eligió un equipo para ese documento (la regla general);
+3. los equipos en «Todo» (`print_agents.prints_all`), cada uno por su impresora de ese papel;
+4. la impresora de tickets de la caja, solo para la comanda que sale sola;
+5. el equipo de respaldo (`is_backup`, uno por tienda);
+6. el navegador de quien imprime.
+
+- «Desde dónde» (`only_cash_register_ids`, `only_kds_ids`, `only_user_ids`): un equipo no recibe lo que viene de otro lado, y
+  esa hoja sigue con el paso siguiente. El límite de una clase no frena lo que no la tiene: una comanda no tiene caja.
+- Copias a propósito: `copy_printer_ids` en la regla. Cada impresora es un trabajo aparte, con la clave de la hoja más
+  `|c<impresora>`: repetir el envío no saca otra.
+- Respaldo: reemplaza al principal que no está listo (equipo sin reportarse 2 minutos o impresora no disponible). Lo que ya
+  estaba en cola pasa solo si es **seguro que no salió**: `pending` sin reclamar o `failed`. Lo que quedó `needs_review` no se
+  mueve. Tampoco va al respaldo si él ya saca una copia de esa hoja.
+- Cuentas y precuentas (`bill`) y reservas y plan separé (`reservation`) se asignan en `print_sheet_routes`; sin regla propia
+  salen en el equipo en «Todo» y, si ninguno las recibe, siguen a los tickets.
+- Equipo con navegador (`kind = 'browser'`): un computador con Vendix abierto. Toma los trabajos con la sesión de la persona
+  (`POST browser-agents/claim`, `…/jobs/:id/start`, `…/jobs/:id/result`) y solo recibe los documentos que ella puede ver.
+
+Cómo se busca la regla de cada documento:
+
 - Comanda: la impresora de su estación; si no tiene, la regla general de comandas.
+- Comanda que sale sola («Enviar a cocina al pedir», QUI-1484): igual, y un área sin impresora usa la de tickets de la caja.
+  La manda el servidor (`kitchen_print_tasks`, `trigger: 'auto'`); la hoja «Cancelado» (`<comanda>:cancelled:<línea>`) va a
+  la impresora de la original. El contrato con la app no cambia.
+  Lleva solo los platos de su envío (`<comanda>:round`, `<comanda>:station:<estación>:round`): imprimirla tarde o
+  reintentarla no repite los de otra ronda. La manual de cocina física sigue juntando todo el pedido.
 - Ticket y factura POS: la impresora de la caja que cobra; si no tiene, la regla general.
 - Cocina física: solo con al menos una regla por estación, una hoja por área (`<comanda>:station:<estación>`). El área
   sale del producto. La automática va a las áreas con platos en esa ronda; la manual, a todas las de la orden.
@@ -96,7 +125,7 @@ vienen en `data`. Un `401` con el código
 | `GET /stream` | — | SSE con `{type}`: `jobs`, `config`, `ping` (25 s), `revoked` |
 | `POST /heartbeat` | `app_version?`, `os_version?` | `heartbeat_seconds` |
 | `GET /printers` | — | Impresoras como están en Vendix, con `dpi` |
-| `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
+| `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`; desde Android también `bluetooth` o `usb`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
 | `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `dpi`, `copies`, `title`, `html`, `layout`, `page` (`width_mm`, `height_mm`, `margins`; `null` en un rollo), `created_at` |
 | `POST /jobs/:id/start` | `claim_id` | `can_print` |
 | `POST /jobs/:id/result` | `claim_id`, `result` (`printed`, `failed`, `unknown`), `error_code?`, `error_message?` | `accepted`, `status` |

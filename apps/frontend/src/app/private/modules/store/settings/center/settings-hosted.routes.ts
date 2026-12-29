@@ -135,6 +135,7 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
     loadComponent: () =>
       import('../payments/payments-settings.component').then((c) => c.PaymentsSettingsComponent),
   }),
+  fields('transferencias'),
   page({
     path: 'validacion-pagos',
     loadComponent: () =>

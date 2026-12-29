@@ -253,6 +253,7 @@ export class SuperAdminLayoutComponent {
     '/super-admin/subscriptions/plans': 'Planes',
     '/super-admin/subscriptions/active': 'Suscripciones',
     '/super-admin/subscriptions/metrics': 'Métricas SaaS',
+    '/super-admin/subscriptions/ai-topups': 'Recargas de IA',
     '/super-admin/fiscal': 'Fiscal Vendix',
     '/super-admin/fiscal/dashboard': 'Centro Fiscal',
     '/super-admin/fiscal/identity': 'Identidad',
@@ -279,6 +280,7 @@ export class SuperAdminLayoutComponent {
       'Integraciones / Inteligencia artificial (MCP)',
     '/super-admin/system/integrations/messaging-prices':
       'Integraciones / Precios de mensajería',
+    '/super-admin/system/loyalty': 'Tarjeta de fidelidad',
     '/super-admin/system/templates': 'Plantillas',
     '/super-admin/system/backups': 'Copias de Seguridad',
     '/super-admin/system/payroll-defaults': 'Parámetros de Nómina',
@@ -467,6 +469,11 @@ export class SuperAdminLayoutComponent {
             label: 'Integraciones · Precios de mensajería',
             icon: 'circle',
             route: '/super-admin/system/integrations/messaging-prices',
+          },
+          {
+            label: 'Tarjeta de fidelidad',
+            icon: 'circle',
+            route: '/super-admin/system/loyalty',
           },
           {
             label: 'Plantillas',

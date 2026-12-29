@@ -135,7 +135,8 @@ describe('NotificationFlowPolicyService', () => {
         if ((await service.resolveFlow(STORE_ID, flow.key)).hub_email) hubEmailToday.push(flow.key);
       }
       const personalEmailFlows = NOTIFICATION_FLOWS.filter(
-        (f) => f.user_preference && f.user_preference.kind !== 'broadcast',
+        // Notices that start off email nobody until the store turns them on (D111, D129).
+        (f) => f.defaults.enabled && f.user_preference && f.user_preference.kind !== 'broadcast',
       ).map((f) => f.key);
       expect(hubEmailToday.sort()).toEqual(personalEmailFlows.sort());
     });
@@ -148,11 +149,12 @@ describe('NotificationFlowPolicyService', () => {
       }
     });
 
-    it('todo tipo con correo en las preferencias por persona conserva el correo permitido', async () => {
+    it('todo tipo con correo en las preferencias por persona conserva el correo permitido; el que nace apagado, no', async () => {
       const { service } = build();
       for (const entry of NOTIFICATION_CATALOG.filter((e) => e.channels.email)) {
         const effective = await service.resolveEmission(STORE_ID, entry.type);
-        expect([entry.type, effective.email_enabled]).toEqual([entry.type, true]);
+        const startsOn = getNotificationFlow(effective.flow_key!)!.defaults.enabled;
+        expect([entry.type, effective.email_enabled]).toEqual([entry.type, startsOn]);
       }
     });
 

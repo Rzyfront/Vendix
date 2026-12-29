@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { EmbeddingService, SimilarityResult } from './embedding.service';
+import {
+  SmartSearchService,
+  type SmartSearchAnswer,
+} from './smart-search.service';
 import { AIEngineService } from '../ai-engine.service';
 import { AIMessage, AIResponse } from '../interfaces/ai-provider.interface';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -17,7 +20,7 @@ export class RAGService {
   private readonly logger = new Logger(RAGService.name);
 
   constructor(
-    private readonly embeddingService: EmbeddingService,
+    private readonly smartSearch: SmartSearchService,
     private readonly aiEngine: AIEngineService,
   ) {}
 
@@ -30,12 +33,14 @@ export class RAGService {
     // categoría). chat() directo queda prohibido en rutas de tienda.
     // Search for relevant context
     const results = storeId
-      ? await this.embeddingService.searchByText(
-          storeId,
-          params.query,
-          params.entity_types,
-          params.max_context_items || 5,
-        )
+      ? (
+          await this.smartSearch.search(
+            storeId,
+            params.query,
+            params.entity_types,
+            params.max_context_items || 5,
+          )
+        ).results
       : [];
 
     // Build augmented prompt
@@ -54,7 +59,7 @@ export class RAGService {
 
   private buildRAGSystemPrompt(
     basePrompt: string,
-    contexts: SimilarityResult[],
+    contexts: SmartSearchAnswer['results'],
   ): string {
     if (contexts.length === 0) {
       return basePrompt;
@@ -63,7 +68,7 @@ export class RAGService {
     const contextBlock = contexts
       .map(
         (c, i) =>
-          `[${i + 1}] (${c.entity_type} #${c.entity_id}, relevance: ${(c.similarity * 100).toFixed(1)}%)\n${c.content}`,
+          `[${i + 1}] (${c.entity_type} #${c.entity_id}${c.similarity === undefined ? '' : `, relevance: ${(c.similarity * 100).toFixed(1)}%`})\n${c.content}`,
       )
       .join('\n\n');
 

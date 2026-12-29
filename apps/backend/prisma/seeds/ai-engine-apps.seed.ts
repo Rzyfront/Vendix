@@ -17,6 +17,7 @@ import {
   linkImportDocumentExtractVisionConfig,
 } from './import-ai.application';
 import { CRM_CHAT_ORDER_DRAFT_APPLICATION } from './crm-chat-order-ai.application';
+import { VEX_CONVERSATION_APPLICATIONS } from './vex-conversation.application';
 import { BANK_RECONCILIATION_CAUSES_APPLICATION } from './bank-reconciliation-ai.application';
 import { PAYMENT_VALIDATION_AI_APPLICATIONS } from './payment-validation-ai.application';
 
@@ -172,6 +173,8 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     ...PAYMENT_VALIDATION_AI_APPLICATIONS,
     // QUI-1312 — orden desde los mensajes seleccionados de la Bandeja.
     CRM_CHAT_ORDER_DRAFT_APPLICATION,
+    // QUI-1474 — título y resumen de las conversaciones de Vex.
+    ...VEX_CONVERSATION_APPLICATIONS,
     // QUI-1330 — causa de un movimiento del banco (apagada).
     BANK_RECONCILIATION_CAUSES_APPLICATION,
     {

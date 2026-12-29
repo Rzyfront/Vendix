@@ -40,7 +40,8 @@ function maybeTransfer(method: string | null): boolean {
 /**
  * Transferencias que se cobran fuera de una orden: abonos de separados y de
  * Cuentas por cobrar, remisiones sin orden cobradas en ruta, hospedaje,
- * anticipos de servicios y recargas de billetera. Ninguna puede enlazar su aviso, así que una sola basta para dudar.
+ * anticipos de servicios y recargas de billetera. Una sola sin su propio aviso
+ * basta para dudar; `self` es el pago que se está verificando (QUI-1488).
  * Sin método guardado también cuenta: pudo ser transferencia.
  */
 export async function hasTransferOutsideOrders(
@@ -49,74 +50,14 @@ export async function hasTransferOutsideOrders(
   accountIds: number[],
   amount: AmountRange,
   from: Date,
+  self?: { source_type: string; source_id: number },
 ): Promise<boolean> {
   const base = { amount, created_at: { gte: from } };
   const select = { id: true };
   const sameAccount = { OR: [{ bank_account_id: null }, { bank_account_id: { in: accountIds } }] };
 
-  const layaway = await db.layaway_payments.findFirst({
-    where: {
-      ...base,
-      state: { in: PAID_STATES as any },
-      layaway_plan: { store_id: storeId },
-      OR: [
-        { store_payment_method_id: null },
-        { store_payment_methods: { system_payment_method: { type: 'bank_transfer' } } },
-      ],
-    },
-    select,
-  });
-  if (layaway) return true;
-
-  // Con `payment_id` el dinero ya está en `payments`.
-  const receivables = await db.ar_payments.findMany({
-    where: {
-      ...base,
-      payment_id: null,
-      accounts_receivable: { store_id: storeId },
-    },
-    select: { payment_method: true },
-  });
-  if (receivables.some((row) => maybeTransfer(row.payment_method))) return true;
-
-  // Con orden, el recaudo de la ruta ya está en `payments`.
-  const routeStop = await db.dispatch_route_stops.findFirst({
-    where: {
-      settled_at: { gte: from },
-      dispatch_note: { store_id: storeId, order_id: null },
-      OR: [
-        {
-          collected_amount: amount,
-          OR: [{ payment_method: null }, { payment_method: { notIn: ['cash', 'card', 'mixed'] } }],
-        },
-        { payment_breakdown: { path: ['transfer'], ...amount } },
-      ],
-    },
-    select,
-  });
-  if (routeStop) return true;
-
-  // La reserva pagada desde su página de pago ya está en `payment_requests`.
-  const lodging = await db.lodging_reservation_payments.findFirst({
-    where: {
-      store_id: storeId,
-      amount,
-      status: 'completed',
-      method: 'bank_transfer',
-      paid_at: { gte: from },
-      OR: [{ transaction_id: null }, { NOT: { transaction_id: { startsWith: 'payment_request:' } } }],
-    },
-    select,
-  });
-  if (lodging) return true;
-
-  const received = { ...base, store_id: storeId, kind: 'received' as const, status: 'completed' as const, method: 'bank_transfer' };
-  if (await db.lodging_deposits.findFirst({ where: received, select })) return true;
-  if (await db.service_deposits.findFirst({ where: { ...received, payment_request_id: null, ...sameAccount }, select })) {
-    return true;
-  }
-
-  // La recarga solo deja el método en su descripción, y una escrita a mano lo reemplaza.
+  // La recarga solo deja el método en su descripción, y una escrita a mano lo
+  // reemplaza. No se verifica en Pagos, así que nunca tiene aviso propio.
   const topUp = await db.wallet_transactions.findFirst({
     where: {
       ...base,
@@ -132,7 +73,83 @@ export async function hasTransferOutsideOrders(
     },
     select,
   });
-  return !!topUp;
+  if (topUp) return true;
+
+  const layaways = await db.layaway_payments.findMany({
+    where: {
+      ...base,
+      state: { in: PAID_STATES as any },
+      layaway_plan: { store_id: storeId },
+      OR: [
+        { store_payment_method_id: null },
+        { store_payment_methods: { system_payment_method: { type: 'bank_transfer' } } },
+      ],
+    },
+    select,
+  });
+
+  // Con `payment_id` el dinero ya está en `payments`.
+  const receivables = await db.ar_payments.findMany({
+    where: {
+      ...base,
+      payment_id: null,
+      accounts_receivable: { store_id: storeId },
+    },
+    select: { id: true, payment_method: true },
+  });
+
+  // Con orden, el recaudo de la ruta ya está en `payments`.
+  const routeStops = await db.dispatch_route_stops.findMany({
+    where: {
+      settled_at: { gte: from },
+      dispatch_note: { store_id: storeId, order_id: null },
+      OR: [
+        {
+          collected_amount: amount,
+          OR: [{ payment_method: null }, { payment_method: { notIn: ['cash', 'card', 'mixed'] } }],
+        },
+        { payment_breakdown: { path: ['transfer'], ...amount } },
+      ],
+    },
+    select,
+  });
+
+  // La reserva pagada desde su página de pago ya está en `payment_requests`.
+  const lodgings = await db.lodging_reservation_payments.findMany({
+    where: {
+      store_id: storeId,
+      amount,
+      status: 'completed',
+      method: 'bank_transfer',
+      paid_at: { gte: from },
+      OR: [{ transaction_id: null }, { NOT: { transaction_id: { startsWith: 'payment_request:' } } }],
+    },
+    select,
+  });
+
+  const received = { ...base, store_id: storeId, kind: 'received' as const, status: 'completed' as const, method: 'bank_transfer' };
+  const lodgingDeposits = await db.lodging_deposits.findMany({ where: received, select });
+  const serviceDeposits = await db.service_deposits.findMany({
+    where: { ...received, payment_request_id: null, ...sameAccount },
+    select,
+  });
+
+  const found = [
+    ...layaways.map(({ id }) => ({ source_type: 'layaway_payment', source_id: id })),
+    ...receivables
+      .filter((row) => maybeTransfer(row.payment_method))
+      .map(({ id }) => ({ source_type: 'ar_payment', source_id: id })),
+    ...routeStops.map(({ id }) => ({ source_type: 'route_stop', source_id: id })),
+    ...lodgings.map(({ id }) => ({ source_type: 'lodging_payment', source_id: id })),
+    ...lodgingDeposits.map(({ id }) => ({ source_type: 'lodging_deposit', source_id: id })),
+    ...serviceDeposits.map(({ id }) => ({ source_type: 'service_deposit', source_id: id })),
+  ].filter((row) => row.source_type !== self?.source_type || row.source_id !== self?.source_id);
+  if (!found.length) return false;
+  const uses = await db.bank_payment_notice_uses.findMany({
+    where: { store_id: storeId, OR: found },
+    select,
+  });
+  return uses.length < found.length;
 }
 
 /**

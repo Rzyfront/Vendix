@@ -6,6 +6,14 @@
  * the balance arithmetic testable on their own.
  */
 import { dianSum } from '../../../../common/money-kernel/dian-money';
+import {
+  capturedInclusiveLine,
+  hasInclusiveTax,
+  inclusiveNoteClosing,
+  signedInclusiveAmount,
+  type InclusiveNoteSource,
+  type InclusiveNoteTax,
+} from '../../../../common/money-kernel/inclusive-note-line';
 
 export type PlatformNoteType = 'credit_note' | 'debit_note';
 
@@ -47,6 +55,8 @@ export interface NoteSnapshotLine {
     taxable_amount?: number;
   }>;
   account_code?: string | null;
+  /** Only in a note: `position` of the invoice line it credits. */
+  source_position?: number;
 }
 
 export type NoteTaxSignature =
@@ -81,6 +91,55 @@ export function noteTaxSignature(lines: NoteSnapshotLine[]): NoteTaxSignature {
   }
   if (sigs.size > 1) return { kind: 'mixed' };
   return first ?? { kind: 'none' };
+}
+
+/** An invoice line with tax inside its price, as the note form edits it. */
+export interface NoteInclusiveLine extends InclusiveNoteSource {
+  source_position: number;
+  taxes: InclusiveNoteTax[];
+}
+
+/** `position` of an invoice line (older snapshots may lack it). */
+const linePosition = (line: NoteSnapshotLine, index: number): number =>
+  line.position ?? index + 1;
+
+/**
+ * Invoice lines whose price carries the tax inside, back to the price that was
+ * charged. `credited` are the lines of the credit notes that still count. Lines
+ * without included tax are not in the map: their notes keep the signed price.
+ */
+export function noteInclusiveLines(
+  lines: NoteSnapshotLine[],
+  credited: NoteSnapshotLine[] = [],
+): Map<number, NoteInclusiveLine> {
+  const result = new Map<number, NoteInclusiveLine>();
+  lines.forEach((line, index) => {
+    if (!hasInclusiveTax(line.taxes)) return;
+    const captured = capturedInclusiveLine(line);
+    if (!captured) return;
+    const source_position = linePosition(line, index);
+    const quantity = Number(line.quantity);
+    result.set(source_position, {
+      source_position,
+      quantity,
+      ...captured,
+      taxes: (line.taxes ?? []).map((t) => ({
+        tax_type: String(t.tax_type),
+        rate: Number(t.rate),
+        is_inclusive: t.is_inclusive === true,
+      })),
+      closing: inclusiveNoteClosing(
+        { quantity, ...captured, amount: signedInclusiveAmount(line) },
+        credited
+          .filter((note) => note.source_position === source_position)
+          .map((note) => ({
+            quantity: note.quantity,
+            amount: signedInclusiveAmount(note),
+          })),
+      ),
+    });
+  });
+  return result;
 }
 
 /** Percent of the first tax of a line (0 when untaxed). */
@@ -147,6 +206,15 @@ export interface PlatformNoteComputation {
   taxBreakdown: Array<Record<string, any>>;
 }
 
+/** A note line as the person sent it, before any calculation. */
+export interface PlatformNoteRequestLine {
+  description: string;
+  quantity: number;
+  unit_price?: number;
+  unit_code?: string;
+  source_position?: number;
+}
+
 export interface PlatformNoteIssueInput {
   note_type: PlatformNoteType;
   original: PlatformNoteOriginal;
@@ -154,6 +222,13 @@ export interface PlatformNoteIssueInput {
   is_total: boolean;
   note_concept_code: string;
   reason: string;
+  /**
+   * What was asked for. The replay guard compares this and not `computation`,
+   * whose last cent depends on the earlier notes.
+   */
+  request_items: PlatformNoteRequestLine[];
+  /** One per opening of the form; tells a retry from a second equal note. */
+  request_key?: string;
   actor_user_id: number;
 }
 

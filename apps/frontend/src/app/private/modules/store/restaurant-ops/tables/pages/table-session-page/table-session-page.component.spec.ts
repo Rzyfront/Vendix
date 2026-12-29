@@ -1196,6 +1196,20 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(toast.warning).not.toHaveBeenCalled();
     });
 
+    for (const [local, server, sends] of [[false, true, true], [true, false, false], [true, undefined, true]] as const) {
+      it(`QUI-1484: al agregar manda el servidor (equipo ${local}, servidor ${server})`, () => {
+        settings.set({ restaurant: { tables_auto_fire_on_add: local } });
+        component.session.set(session([]));
+        api.addItems.and.returnValue(of({ ...session([pending(1)]), auto_fire_on_add: server }));
+        api.getSession.and.returnValue(new Subject<TableSession>());
+        kitchen.fireOrderItems.and.returnValue(of(fireResult));
+
+        component.onAddItems([{ product_id: 1, quantity: 1 } as TableSessionAddItem]);
+
+        expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(sends ? 1 : 0);
+      });
+    }
+
     it('avisa qué plato va sin receta y cuál tiene una receta sin ingredientes, y los envía igual', () => {
       component.session.set(session([pending(1), pending(2), pending(3)]));
       kitchen.previewFire.and.returnValue(of(preview([
@@ -1878,6 +1892,34 @@ describe('TableSessionPageComponent waiter delivery', () => {
       // «Atrás» no reabre la mesa cerrada (QUI-1374).
       expect(finish).toHaveBeenCalledBefore(router.navigate);
       expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/tables']);
+    });
+
+    it('QUI-1488: si la transferencia espera al banco, lo dice y no ofrece cerrar', async () => {
+      component.session.set(session([delivered(1)]));
+      api.payTableSession.and.returnValue(of({ order: { id: 30, awaiting_transfer: true } }));
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(toast.info).toHaveBeenCalledOnceWith(jasmine.stringContaining('Transferencia por verificar en Pagos'));
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.closeSession).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1488: mientras espera no se vuelve a cobrar', () => {
+      const open = session([item(1, false)]);
+      component.session.set({ ...open, order: { ...open.order!, awaiting_transfer: true } });
+
+      component.openPay();
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+
+      expect(component.isPayOpen()).toBeFalse();
+      expect(api.payTableSession).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledWith('Transferencia por verificar en Pagos');
+      component.openAddItems();
+      expect(component.isAddItemsOpen()).toBeFalse();
+      expect(component.addItemsBlockedReason()).toBe('Transferencia por verificar en Pagos');
     });
 
     it('«No cerrar mesa» deja la mesa abierta, sin cambios', async () => {

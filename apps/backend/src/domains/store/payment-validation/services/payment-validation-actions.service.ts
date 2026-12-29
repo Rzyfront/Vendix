@@ -29,8 +29,11 @@ import {
   PaymentMatchingService,
 } from './payment-matching.service';
 import { scoreCandidate } from './payment-scoring';
+import { lockVerification } from './verification-lock.util';
+import { storeScopedTx } from '../auto/store-scoped-tx';
 import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
 import type { PaymentCheckChannel } from '../contracts/payment-check.contract';
+import { OrderAutoFinishService } from '../auto-finish/order-auto-finish.service';
 
 export interface ValidatePaymentInput {
   notice_id?: number;
@@ -80,6 +83,15 @@ interface NoticeClaim {
   warnings: string[];
 }
 
+interface ClaimArgs {
+  ctx: { storeId: number; userId?: number };
+  noticeId: number;
+  parsed: { source_type: PaymentSourceType; source_id: number };
+  payment: LoadedPayment;
+  acknowledgeUntrusted: boolean;
+  acknowledgeWarnings: boolean;
+}
+
 /** Estado de un aviso reservado al liberarlo: su confianza original. */
 function unclaimedStatus(notice: Pick<LockedNotice, 'status_reason'>): string {
   return notice.status_reason ? 'untrusted' : 'unassigned';
@@ -124,11 +136,14 @@ export class PaymentValidationActionsService {
     private readonly audit: AuditService,
     @Optional() private readonly blocked?: BlockedAttemptRecorder,
     @Optional() private readonly events?: EventEmitter2,
+    @Optional() private readonly autoFinish?: OrderAutoFinishService,
   ) {}
 
   async validate(ref: string, input: ValidatePaymentInput = {}) {
     const parsed = parseValidatableRef(ref);
-    const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref);
+    // Una persona puede verificar también lo que antes marcó «No llegó».
+    const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref, true);
+    if (payment.collected) return this.verifyCollected(ref, parsed, payment, input);
     await this.assertCoversOrder(payment);
     const ctx = this.context();
 
@@ -151,9 +166,10 @@ export class PaymentValidationActionsService {
     }
     if (!input.notice_id) await this.releaseOrphanUseOfPayment(ctx.storeId, parsed);
 
+    const noteOrder = await this.orderNoter(ctx, parsed, 'manual', input.check?.channel);
     let postCommitWarning: string | null = null;
     try {
-      await this.confirm(payment);
+      await this.confirm(payment, undefined, noteOrder);
     } catch (error) {
       // Carrera perdida: el confirmador rechazó ANTES de su commit porque otro
       // actor ya cobró, validó o canceló. Esta llamada no confirmó nada: se
@@ -202,6 +218,75 @@ export class PaymentValidationActionsService {
   }
 
   /**
+   * QUI-1488 — verifica una transferencia que ya se cobró. Solo guarda la
+   * verificación y usa el aviso, en una transacción: el dinero, la caja, los
+   * asientos, la factura y las existencias quedan como estaban.
+   */
+  private async verifyCollected(
+    ref: string,
+    parsed: { source_type: PaymentSourceType; source_id: number },
+    payment: LoadedPayment,
+    input: ValidatePaymentInput,
+  ) {
+    const ctx = this.context();
+    const noticeId = input.notice_id ?? null;
+    let scored = noticeId ? await this.suggestedCandidate(ref, noticeId) : null;
+    const noteOrder = await this.orderNoter(ctx, parsed, 'manual', input.check?.channel);
+    try {
+      await this.prisma.$transaction(async (tx: any) => {
+        await this.lockCollected(tx, ctx.storeId, ref, true);
+        let linked: Record<string, unknown> | undefined;
+        if (noticeId) {
+          const claim = await this.claimNoticeIn(tx, {
+            ctx,
+            noticeId,
+            parsed,
+            payment,
+            acknowledgeUntrusted: input.acknowledge_untrusted === true,
+            acknowledgeWarnings: input.acknowledge_warnings === true,
+          });
+          scored ??= await this.scoreClaimed(payment, claim.notice);
+          linked = {
+            acknowledged_untrusted: input.acknowledge_untrusted === true,
+            acknowledged_warnings: claim.warnings,
+          };
+        }
+        await this.recordValidated(tx, ctx, ref, parsed, noticeId, scored, { source: 'manual', linked, collected: true });
+        await noteOrder?.(tx);
+      });
+    } catch (error) {
+      const failure = isUniqueViolation(error) && noticeId ? await this.lostNotice(noticeId) : error;
+      await this.recordAlreadyUsed(failure, ref, payment, input);
+      throw failure;
+    }
+    await this.auditValidated(ctx, ref, parsed, noticeId, scored, 'manual');
+    if (noticeId) await this.blocked?.resolveMissingNotice({ payment_ref: ref });
+    await this.emitConfirmed(ctx.storeId, payment, noticeId, 'manual');
+    return {
+      payment_ref: ref,
+      status: 'validated' as const,
+      validation_source: 'manual' as const,
+      notice_id: noticeId,
+      score: scored?.score ?? null,
+      explanation: scored?.explanation ?? null,
+      warning: null as string | null,
+    };
+  }
+
+  /**
+   * Serializa verificar, marcar «No llegó», revertir y avisar sobre el mismo pago,
+   * y comprueba con el candado puesto que siga cobrado y por verificar.
+   */
+  private async lockCollected(tx: any, storeId: number, ref: string, allowRejected: boolean): Promise<void> {
+    await lockVerification(tx, storeId, ref);
+    const current = await new PaymentMatchingService(storeScopedTx(tx, storeId)).loadMatchablePayment(ref);
+    const open = allowRejected ? ['pending', 'rejected'] : ['pending'];
+    if (!current.collected || !open.includes(String(current.collected_state))) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+    }
+  }
+
+  /**
    * QUI-1449 — validación hecha por el asistente. Mismo confirmador y mismos
    * efectos que `validate`, pero la reserva del aviso, el registro y el
    * historial van en la MISMA transacción del cobro: o queda todo, o nada.
@@ -216,15 +301,16 @@ export class PaymentValidationActionsService {
   ): Promise<NoticeCandidate> {
     const parsed = parseValidatableRef(ref);
     const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref);
-    if (payment.source_type !== 'order_payment') {
+    if (payment.source_type !== 'order_payment' && !payment.collected) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
     }
-    await this.assertCoversOrder(payment);
+    if (!payment.collected) await this.assertCoversOrder(payment);
     const ctx: ActionContext = { ...this.context(), userId: undefined };
 
+    const noteOrder = await this.orderNoter(ctx, parsed, 'assistant');
     let scored: NoticeCandidate | null = null;
     try {
-      await this.confirm(payment, async (tx) => {
+      const apply = async (tx: any) => {
         await this.lockNotice(tx, ctx.storeId, noticeId);
         const accepted = await accept(tx);
         // Los índices únicos (aviso y pago) son la última barrera entre servidores.
@@ -239,9 +325,22 @@ export class PaymentValidationActionsService {
           },
         });
         await tx.bank_payment_notices.update({ where: { id: noticeId }, data: { status: 'assigned' } });
-        await this.recordValidated(tx, ctx, ref, parsed, noticeId, accepted, { source: 'assistant' });
+        await this.recordValidated(tx, ctx, ref, parsed, noticeId, accepted, {
+          source: 'assistant',
+          collected: payment.collected === true,
+        });
+        await noteOrder?.(tx);
         scored = accepted;
-      });
+      };
+      if (payment.collected) {
+        // Ya cobrada: no hay nada que confirmar, solo se guarda la verificación.
+        await this.prisma.$transaction(async (tx: any) => {
+          await this.lockCollected(tx, ctx.storeId, ref, false);
+          await apply(tx);
+        });
+      } else {
+        await this.confirm(payment, apply);
+      }
     } catch (error) {
       // Tras el commit puede fallar un efecto secundario (proyección a mesa). El
       // registro propio, escrito en esa transacción, dice si el cobro quedó hecho.
@@ -262,6 +361,8 @@ export class PaymentValidationActionsService {
     payment: LoadedPayment,
     db: StorePrismaService = this.prisma,
   ): Promise<{ covers: boolean; exceeds: boolean }> {
+    // Lo ya cobrado no se confirma contra el saldo de la orden (QUI-1488).
+    if (payment.collected) return { covers: true, exceeds: false };
     try {
       const unpaid = await this.assertCoversOrder(payment, db);
       return { covers: true, exceeds: unpaid !== null && payment.amount > unpaid + 0.01 };
@@ -280,7 +381,7 @@ export class PaymentValidationActionsService {
     payment: LoadedPayment,
     db: StorePrismaService = this.prisma,
   ): Promise<'split' | 'on_delivery' | 'digital' | 'coupon' | null> {
-    if (payment.source_type !== 'order_payment' || payment.order_id == null) return null;
+    if (payment.collected || payment.source_type !== 'order_payment' || payment.order_id == null) return null;
     const order = await db.orders.findFirst({
       where: { id: payment.order_id, store_id: RequestContextService.getStoreId() },
       select: {
@@ -321,6 +422,7 @@ export class PaymentValidationActionsService {
     const parsed = parseValidatableRef(ref);
     const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref);
     const ctx = this.context();
+    if (payment.collected) return this.markNotArrived(ctx, ref, parsed, reason);
 
     if (payment.source_type === 'order_payment') {
       await this.orderFlowService.rejectManualPayment(
@@ -362,6 +464,46 @@ export class PaymentValidationActionsService {
       metadata: { payment_ref: ref, source_type: parsed.source_type },
     });
 
+    return { payment_ref: ref, status: 'rejected' as const, reason };
+  }
+
+  /**
+   * QUI-1488 — «No llegó»: la transferencia ya cobrada no apareció en el banco. Solo
+   * queda anotado; anular o devolver el cobro lo decide una persona en la orden.
+   */
+  private async markNotArrived(
+    ctx: ActionContext,
+    ref: string,
+    parsed: { source_type: PaymentSourceType; source_id: number },
+    reason: string,
+  ) {
+    await this.prisma.$transaction(async (tx: any) => {
+      await this.lockCollected(tx, ctx.storeId, ref, false);
+      const record = await this.saveRecord(
+        ctx.storeId,
+        parsed,
+        {
+          status: 'rejected',
+          collected: true,
+          rejected_by_user_id: ctx.userId ?? null,
+          rejected_at: new Date(),
+          rejection_reason: reason,
+        },
+        {},
+        tx,
+      );
+      if (record) await this.addEvent(ctx, record.id, 'not_arrived', reason, { payment_ref: ref }, tx);
+    });
+    await this.audit.log({
+      userId: ctx.userId,
+      storeId: ctx.storeId,
+      organizationId: ctx.organizationId,
+      action: 'payment.not_arrived',
+      resource: 'payments',
+      resourceId: parsed.source_id,
+      newValues: { status: 'rejected', reason },
+      metadata: { payment_ref: ref, source_type: parsed.source_type, money_unchanged: true },
+    });
     return { payment_ref: ref, status: 'rejected' as const, reason };
   }
 
@@ -413,6 +555,21 @@ export class PaymentValidationActionsService {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /**
+   * QUI-1489 — con la opción encendida, lo que anota la orden en la misma transacción
+   * que valida el pago. `undefined` = apagada: validar queda igual que siempre.
+   */
+  private async orderNoter(
+    ctx: ActionContext,
+    parsed: { source_type: PaymentSourceType; source_id: number },
+    source: 'manual' | 'assistant',
+    channel?: PaymentCheckChannel,
+  ): Promise<((tx: any) => Promise<void>) | undefined> {
+    const { autoFinish } = this;
+    if (!autoFinish || !(await autoFinish.isOn(ctx.storeId))) return undefined;
+    return (tx) => autoFinish.remember(tx, { store_id: ctx.storeId, ...parsed, source, channel, user_id: ctx.userId });
+  }
 
   /** QUI-1462: el aviso ya validó OTRA venta. Se anota aquí, fuera de la transacción que falló. */
   private async recordAlreadyUsed(error: unknown, ref: string, payment: LoadedPayment, input: ValidatePaymentInput): Promise<void> {
@@ -480,7 +637,7 @@ export class PaymentValidationActionsService {
     parsed: { source_type: PaymentSourceType; source_id: number },
     noticeId: number | null,
     scored: NoticeCandidate | null,
-    opts: { source: 'manual' | 'assistant'; linked?: Record<string, unknown> },
+    opts: { source: 'manual' | 'assistant'; linked?: Record<string, unknown>; collected?: boolean },
   ): Promise<void> {
     const automatic = opts.source === 'assistant';
     const record = await this.saveRecord(
@@ -489,6 +646,7 @@ export class PaymentValidationActionsService {
       {
         status: 'validated',
         validation_source: opts.source,
+        collected: opts.collected === true,
         notice_id: noticeId,
         score: scored?.score ?? null,
         explanation: scored?.explanation ?? null,
@@ -558,8 +716,9 @@ export class PaymentValidationActionsService {
     if (!this.events) return;
     try {
       const where = { id: payment.source_id };
-      const row =
-        payment.source_type === 'order_payment'
+      const row = payment.collected
+        ? { currency: payment.currency ?? null }
+        : payment.source_type === 'order_payment'
           ? await this.prisma.payments.findFirst({
               where: { ...where, orders: { store_id: storeId } },
               select: { currency: true },
@@ -633,8 +792,13 @@ export class PaymentValidationActionsService {
     sourceType: PaymentSourceType,
     sourceId: number,
     ref: string,
+    allowNotArrived = false,
   ): Promise<LoadedPayment> {
     const payment = await this.matching.loadMatchablePayment(ref);
+    if (payment.collected) {
+      if (payment.collected_state === 'pending' || (allowNotArrived && payment.collected_state === 'rejected')) return payment;
+      throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+    }
     const record = await this.prisma.payment_validation_records.findFirst({
       where: { source_type: sourceType, source_id: sourceId },
       select: { status: true, rejected_at: true },
@@ -699,20 +863,25 @@ export class PaymentValidationActionsService {
     return order.payment_form === '2' ? null : unpaid;
   }
 
-  private async confirm(payment: LoadedPayment, guard?: (tx: any) => Promise<void>): Promise<void> {
+  private async confirm(
+    payment: LoadedPayment,
+    guard?: (tx: any) => Promise<void>,
+    onConfirmed?: (tx: any) => Promise<void>,
+  ): Promise<void> {
     if (payment.source_type === 'order_payment') {
       const result: any = await this.orderFlowService.confirmPayment(payment.order_id as number, {
         source: guard ? 'job' : 'http',
         paymentId: payment.source_id,
         manualValidation: true,
         ...(guard ? { automatic: { guard } } : {}),
+        ...(onConfirmed ? { onConfirmed } : {}),
       });
       if (result?.payment_confirmation_applied === false) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
       return;
     }
-    await this.paymentRequestsService.confirm(payment.source_id);
+    await this.paymentRequestsService.confirm(payment.source_id, { bankVerified: true });
   }
 
   private async lockNotice(tx: any, storeId: number, noticeId: number): Promise<LockedNotice> {
@@ -741,102 +910,97 @@ export class PaymentValidationActionsService {
    * el pago sigue pendiente (lo comprobó `assertPendingValidation`), así que
    * esa validación anterior nunca confirmó.
    */
-  private async claimNotice(args: {
-    ctx: { storeId: number; userId?: number };
-    noticeId: number;
-    parsed: { source_type: PaymentSourceType; source_id: number };
-    payment: LoadedPayment;
-    acknowledgeUntrusted: boolean;
-    acknowledgeWarnings: boolean;
-  }): Promise<NoticeClaim> {
+  private async claimNotice(args: ClaimArgs): Promise<NoticeClaim> {
+    try {
+      return await this.prisma.$transaction((tx: any) => this.claimNoticeIn(tx, args));
+    } catch (error) {
+      // Carrera perdida contra otro uso: se resuelve fuera de la transacción abortada.
+      throw isUniqueViolation(error) ? await this.lostNotice(args.noticeId) : error;
+    }
+  }
+
+  private async lostNotice(noticeId: number): Promise<VendixHttpException> {
+    const used = await this.prisma.bank_payment_notice_uses.findFirst({
+      where: { notice_id: noticeId },
+    });
+    return used ? this.alreadyUsed(used) : new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_ALREADY_HAS_NOTICE);
+  }
+
+  private async claimNoticeIn(tx: any, args: ClaimArgs): Promise<NoticeClaim> {
     const { ctx, noticeId, parsed, payment, acknowledgeUntrusted, acknowledgeWarnings } = args;
     const isStaleForThisPayment = (use: NoticeUse) =>
       use.source_type === parsed.source_type &&
       use.source_id === parsed.source_id &&
       Date.now() - new Date(use.used_at).getTime() > CLAIM_STALE_MS;
-    try {
-      return await this.prisma.$transaction(async (tx: any) => {
-        let notice = await this.lockNotice(tx, ctx.storeId, noticeId);
-        const used: NoticeUse | null = await tx.bank_payment_notice_uses.findFirst({
-          where: { store_id: ctx.storeId, notice_id: noticeId },
-        });
-        if (used && !isStaleForThisPayment(used)) throw this.alreadyUsed(used);
-        if (used) {
-          await this.releaseStaleUse(tx, ctx.storeId, used);
-          notice = await this.lockNotice(tx, ctx.storeId, noticeId);
-        }
-        if (notice.status === 'discarded' || notice.status === 'assigned') {
-          throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_NOT_USABLE);
-        }
-        if (notice.amount == null) {
-          // Sin valor no se puede validar, ni siquiera confirmando a mano.
-          throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_NOT_USABLE);
-        }
-        if (!(await this.matching.noticeFitsPayment(payment, notice))) {
-          throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_MISMATCH);
-        }
-        // Cada riesgo se confirma con su propia bandera (revisión ronda 4,
-        // P2-1) y el 409 lista TODO lo pendiente de confirmar, para que la
-        // persona vea a la vez «no confiable» y «fuera de ventana».
-        // D18: a notice read with doubts (`unrecognized`, `partial`, or `ai` = read by
-        // the AI in QUI-1197 F4, only a suggestion) or not
-        // trusted only validates when a person checked the bank by hand.
-        const trustRisks: string[] = [];
-        if (notice.status === 'untrusted') trustRisks.push('untrusted');
-        if (notice.parse_status !== 'template') trustRisks.push('needs_review');
-        const warnings = await this.matching.manualLinkWarnings(payment, notice);
-        const pending = [
-          ...(acknowledgeUntrusted ? [] : trustRisks),
-          ...(acknowledgeWarnings ? [] : warnings),
-        ];
-        if (pending.length) {
-          const untrustedPending = !acknowledgeUntrusted && trustRisks.length > 0;
-          throw new VendixHttpException(
-            untrustedPending
-              ? ErrorCodes.PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED
-              : ErrorCodes.PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED,
-            undefined,
-            { pending_acknowledgements: pending },
-          );
-        }
-        const paymentUse: NoticeUse | null = await tx.bank_payment_notice_uses.findFirst({
-          where: {
-            store_id: ctx.storeId,
-            source_type: parsed.source_type,
-            source_id: parsed.source_id,
-          },
-        });
-        if (paymentUse && !isStaleForThisPayment(paymentUse)) {
-          throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_ALREADY_HAS_NOTICE);
-        }
-        if (paymentUse) await this.releaseStaleUse(tx, ctx.storeId, paymentUse);
-        const use = await tx.bank_payment_notice_uses.create({
-          data: {
-            store_id: ctx.storeId,
-            notice_id: noticeId,
-            source_type: parsed.source_type,
-            source_id: parsed.source_id,
-            used_by_user_id: ctx.userId ?? null,
-            method: 'manual',
-          },
-        });
-        await tx.bank_payment_notices.update({
-          where: { id: noticeId },
-          data: { status: 'assigned' },
-        });
-        return { use_id: use.id, previous_status: notice.status, notice, warnings };
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        // Carrera perdida contra otro uso: se resuelve fuera de la transacción abortada.
-        const used = await this.prisma.bank_payment_notice_uses.findFirst({
-          where: { notice_id: noticeId },
-        });
-        if (used) throw this.alreadyUsed(used);
-        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_ALREADY_HAS_NOTICE);
-      }
-      throw error;
+    let notice = await this.lockNotice(tx, ctx.storeId, noticeId);
+    const used: NoticeUse | null = await tx.bank_payment_notice_uses.findFirst({
+      where: { store_id: ctx.storeId, notice_id: noticeId },
+    });
+    if (used && !isStaleForThisPayment(used)) throw this.alreadyUsed(used);
+    if (used) {
+      await this.releaseStaleUse(tx, ctx.storeId, used);
+      notice = await this.lockNotice(tx, ctx.storeId, noticeId);
     }
+    if (notice.status === 'discarded' || notice.status === 'assigned') {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_NOT_USABLE);
+    }
+    if (notice.amount == null) {
+      // Sin valor no se puede validar, ni siquiera confirmando a mano.
+      throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_NOT_USABLE);
+    }
+    if (!(await this.matching.noticeFitsPayment(payment, notice))) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_MISMATCH);
+    }
+    // Cada riesgo se confirma con su propia bandera (revisión ronda 4,
+    // P2-1) y el 409 lista TODO lo pendiente de confirmar, para que la
+    // persona vea a la vez «no confiable» y «fuera de ventana».
+    // D18: a notice read with doubts (`unrecognized`, `partial`, or `ai` = read by
+    // the AI in QUI-1197 F4, only a suggestion) or not
+    // trusted only validates when a person checked the bank by hand.
+    const trustRisks: string[] = [];
+    if (notice.status === 'untrusted') trustRisks.push('untrusted');
+    if (notice.parse_status !== 'template') trustRisks.push('needs_review');
+    const warnings = await this.matching.manualLinkWarnings(payment, notice);
+    const pending = [
+      ...(acknowledgeUntrusted ? [] : trustRisks),
+      ...(acknowledgeWarnings ? [] : warnings),
+    ];
+    if (pending.length) {
+      const untrustedPending = !acknowledgeUntrusted && trustRisks.length > 0;
+      throw new VendixHttpException(
+        untrustedPending
+          ? ErrorCodes.PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED
+          : ErrorCodes.PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED,
+        undefined,
+        { pending_acknowledgements: pending },
+      );
+    }
+    const paymentUse: NoticeUse | null = await tx.bank_payment_notice_uses.findFirst({
+      where: {
+        store_id: ctx.storeId,
+        source_type: parsed.source_type,
+        source_id: parsed.source_id,
+      },
+    });
+    if (paymentUse && !isStaleForThisPayment(paymentUse)) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_ALREADY_HAS_NOTICE);
+    }
+    if (paymentUse) await this.releaseStaleUse(tx, ctx.storeId, paymentUse);
+    const use = await tx.bank_payment_notice_uses.create({
+      data: {
+        store_id: ctx.storeId,
+        notice_id: noticeId,
+        source_type: parsed.source_type,
+        source_id: parsed.source_id,
+        used_by_user_id: ctx.userId ?? null,
+        method: 'manual',
+      },
+    });
+    await tx.bank_payment_notices.update({
+      where: { id: noticeId },
+      data: { status: 'assigned' },
+    });
+    return { use_id: use.id, previous_status: notice.status, notice, warnings };
   }
 
   /**

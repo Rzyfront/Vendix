@@ -45,7 +45,7 @@
         <div class="min-w-0 flex-1">
           <h2 class="text-base font-semibold text-text-primary">Asistente de validación</h2>
           <p class="mt-1 text-sm text-text-secondary">
-            Cruza cada transferencia por validar con el aviso que te envía tu banco y te muestra un puntaje con su
+            Cruza cada transferencia por verificar con el aviso que te envía tu banco y te muestra un puntaje con su
             explicación. Una persona valida cada pago, salvo que actives la validación automática. Apagado, el módulo Pagos funciona igual, con
             validación manual.
           </p>
@@ -85,6 +85,17 @@
           <li>La validación automática está en pruebas y es responsabilidad de quien la activa.</li>
         </ul>
       </details>
+    </app-card>
+
+    <!-- QUI-1489 · What happens with the order once its payment is validated -->
+    <app-card [responsive]="true">
+      <h3 class="text-sm font-semibold text-text-primary">Después de validar el pago</h3>
+      <app-setting-toggle
+        label="Finalizar la orden cuando se valide el pago"
+        description="La orden se finaliza sola si está pagada completa y entregada. Si falta algo, espera y se finaliza cuando se complete. Aplica a los pagos que se validen desde que lo enciendas, con el asistente encendido o apagado."
+        [formControl]="autoFinishCtrl"
+        (changed)="onAutoFinishToggle($event)"
+      />
     </app-card>
 
     <!-- 2 · Mails that send notices, each with its accounts and its own guide (QUI-1467) -->
@@ -246,7 +257,7 @@
               />
             </div>
             <p class="mt-2 text-xs text-text-secondary">
-              El umbral y el tope solo se usan con la validación automática. Lo que no cumpla queda «Por validar».
+              El umbral y el tope solo se usan con la validación automática. Lo que no cumpla queda «Por verificar».
             </p>
           </div>
         }

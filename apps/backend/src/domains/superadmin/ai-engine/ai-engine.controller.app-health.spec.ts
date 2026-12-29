@@ -15,6 +15,8 @@ describe('AIEngineController app-health (ia-cargas F6)', () => {
       logging as any,
       responses as any,
       {} as any,
+      {} as any,
+      {} as any,
     );
     return { controller, logging, report };
   };

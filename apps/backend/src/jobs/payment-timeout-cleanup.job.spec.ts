@@ -138,6 +138,24 @@ describe('PaymentTimeoutCleanupJob', () => {
       });
     });
 
+    it('QUI-1488: una transferencia que cobró la tienda y espera al banco no se cancela a las 2 horas', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        NOT: {
+          payments: {
+            some: {
+              state: 'pending',
+              gateway_response: { path: ['metadata', 'awaiting_bank'], equals: true },
+            },
+          },
+        },
+      });
+    });
+
     it('contra entrega: un domicilio por cobrar al entregar no se cancela a las 2 horas, sin importar el canal', async () => {
       const { job, prisma } = buildJob();
 

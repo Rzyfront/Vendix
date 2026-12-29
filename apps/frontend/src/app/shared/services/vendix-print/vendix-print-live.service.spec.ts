@@ -10,6 +10,7 @@ import { PrintJob, PrintSummary } from './vendix-print.models';
 const PRINTER = { id: 7, name: 'Cocina', paper_width_mm: 80, agent_name: 'PC caja', is_available: true, is_online: true };
 const summary = (over: Partial<PrintSummary> = {}): PrintSummary => ({
   direct_formats: [],
+  this_agent: null,
   needs_attention: 0,
   waiting_offline: 0,
   printers: [],
@@ -141,7 +142,7 @@ describe('VendixPrintLiveService', () => {
     live.start();
     await settle();
     await live.announceSent(job);
-    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledOnceWith('Enviado a «PC caja».');
 
     api.summary.and.returnValue(
       of(summary({ printers: [{ ...PRINTER, is_online: false }], waiting_offline: 1 })),
@@ -157,6 +158,29 @@ describe('VendixPrintLiveService', () => {
     expect(toast.show).not.toHaveBeenCalled();
     expect(live.issueCount()).toBe(1);
     expect(toast.warning.calls.mostRecent().args[0]).toContain('PC caja');
+  });
+
+  it('dice «Impreso» una vez, cuando salió la última hoja, aunque el aviso llegue antes', async () => {
+    const jobs = [1, 2].map((id) => ({ id, printer: { id: 7 } }) as PrintJob);
+    api.summary.and.returnValue(of(summary({ printers: [PRINTER] })));
+    live.start();
+    await settle();
+    const printed = (id: number) =>
+      last().onmessage?.({
+        data: JSON.stringify({ type: 'print_job.updated', data: { id, status: 'printed', printer: { id: 7 } } }),
+      });
+    printed(1);
+    await live.announceSent(jobs);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    printed(2);
+    printed(2);
+    expect(toast.success.calls.allArgs().map(([message]) => message)).toEqual([
+      'Enviado a «PC caja».',
+      'Impreso en «PC caja».',
+    ]);
+    // Lo que imprimió otra persona no se avisa aquí.
+    printed(9);
+    expect(toast.success).toHaveBeenCalledTimes(2);
   });
 
   it('sin avisos de más: calla si salió, y nombra una vez cada equipo desconectado', async () => {
@@ -187,7 +211,7 @@ describe('VendixPrintLiveService', () => {
     live.announceMissingRegister();
     live.announceMissingRegister();
     expect(toast.warning).toHaveBeenCalledTimes(1);
-    expect(toast.warning.calls.mostRecent().args[0]).toContain('«Todas las cajas»');
+    expect(toast.warning.calls.mostRecent().args[0]).toContain('qué equipo la imprime');
   });
 
   describe('qué sale directo', () => {

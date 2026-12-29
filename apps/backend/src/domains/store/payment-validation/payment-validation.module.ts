@@ -62,6 +62,10 @@ import { PaymentCheckController } from './check/payment-check.controller';
 import { PaymentCheckFollowUpProcessor } from './check/payment-check-follow-up.processor';
 import { PAYMENT_CHECK_QUEUE, PaymentCheckFollowUpQueue } from './check/payment-check-follow-up.queue';
 import { PaymentCheckService } from './check/payment-check.service';
+import { UnseenTransfersJob } from './alerts/unseen-transfers.job';
+import { ValidatedOrderFinishJob } from './auto-finish/order-auto-finish.job';
+import { OrderAutoFinishListener } from './auto-finish/order-auto-finish.listener';
+import { OrderAutoFinishService } from './auto-finish/order-auto-finish.service';
 import { PaymentInsightsModule } from './insights/payment-insights.module';
 
 /**
@@ -142,6 +146,12 @@ import { PaymentInsightsModule } from './insights/payment-insights.module';
     PaymentAutoValidationService,
     PaymentAutoValidationJob,
     PaymentDisclaimerService,
+    // QUI-1488: transferencias que no aparecen en el banco.
+    UnseenTransfersJob,
+    // QUI-1489: finalizar la orden sola cuando se valide su pago.
+    OrderAutoFinishService,
+    OrderAutoFinishListener,
+    ValidatedOrderFinishJob,
     // QUI-1467: varios correos, cada uno con sus cuentas.
     PaymentNoticeSourcesService,
     PaymentNoticeHoldsService,

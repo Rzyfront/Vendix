@@ -2,7 +2,8 @@ import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection } from '@angular/core'
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { BehaviorSubject, of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
@@ -20,16 +21,21 @@ const SEGMENT = { id: 7, name: 'VIP', is_dynamic: true, last_count: 3 } as CrmSe
 describe('SegmentsComponent — row «⋯» menu (QUI-1289)', () => {
   let fixture: ComponentFixture<SegmentsComponent>;
   let api: jasmine.SpyObj<CrmSegmentsService>;
+  let params: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
   const host = () => fixture.nativeElement as HTMLElement;
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['segments', 'campaigns']);
+    params = new BehaviorSubject(convertToParamMap({}));
+    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['segments', 'campaigns', 'campaignHistory']);
     api.campaigns.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
+    api.campaignHistory.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
     api.segments.and.returnValue(of([SEGMENT]));
     await TestBed.configureTestingModule({
       imports: [SegmentsComponent],
       providers: [
         provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { queryParamMap: params, snapshot: { queryParamMap: params.value } } },
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: CrmSegmentsService, useValue: api },
@@ -94,5 +100,31 @@ describe('SegmentsComponent — row «⋯» menu (QUI-1289)', () => {
     expect(items[0]).toContain('Congelar');
     expect(items[1]).toContain('Duplicar');
     expect(items[2]).toContain('Eliminar');
+  });
+
+  it('QUI-1482 · «Campañas» lists only what can still be sent; the sends are in the history', async () => {
+    await fixture.componentInstance.loadCampaigns(true);
+    expect(api.campaigns.calls.mostRecent().args[0].kind).toBe('saved');
+  });
+
+  it('QUI-1482 · the notice of a finished send opens its result over the history', async () => {
+    params.next(convertToParamMap({ envio: '30' }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(host().querySelector('app-crm-campaign-history')).not.toBeNull();
+    const modal = host().querySelector('app-crm-campaign-detail-modal') as HTMLElement & {
+      isOpen: boolean;
+      campaignId: number;
+    };
+    expect(modal.isOpen).toBeTrue();
+    expect(modal.campaignId).toBe(30);
+  });
+
+  it('QUI-1482 · a segment opens the history filtered by it', async () => {
+    fixture.componentInstance.openHistory(SEGMENT);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(api.campaignHistory.calls.mostRecent().args[0].segment_id).toBe(7);
   });
 });

@@ -1,11 +1,19 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { Prisma } from '@prisma/client';
+import Redis from 'ioredis';
+import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import {
+  advertisingSendWindow,
+  advertisingWaitsUntil,
+  nextAdvertisingTime,
+  type AdvertisingSendWindow,
+} from '../../../../../messaging/advertising-window';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { MessagingPricesService } from '../../../../../messaging/pricing/messaging-prices.service';
 import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.service';
@@ -26,19 +34,35 @@ import {
   estimateCampaignCost,
   mergeSegmentRecipients,
   renderPlaceholders,
+  unknownConsentCount,
   unknownPlaceholders,
 } from './crm-campaign-audience';
 import {
+  type CampaignRecipientStatus,
   CreateCrmCampaignDto,
   CrmCampaignContentDto,
   CrmCampaignLaunchAudienceDto,
   CrmCampaignRecipientsQueryDto,
   CrmCampaignsQueryDto,
   LaunchCrmCampaignDto,
+  RescheduleCrmCampaignDto,
+  UpdateCrmCampaignDto,
 } from './dto/crm-campaigns.dto';
 import type { ResolvedSegment } from '../segments/crm-segment-query.service';
 import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
 import { campaignRecipientTokens } from './campaign-recipient-tokens';
+import { dispatchedCosts, sendCost, type DispatchedCost } from './campaign-cost';
+import { NO_RECIPIENTS_LEFT, campaignFailureText, campaignMessageFailureText, isUnconfirmedFailure } from './campaign-failure-text';
+import {
+  campaignAnswersSql,
+  campaignCustomersSql,
+  campaignRecipientsSql,
+  type CampaignAnswersRow,
+  type CampaignResult,
+  type RecipientResultRow,
+} from './campaign-recipients.sql';
+import type { CampaignSendVia } from './campaign-senders';
+import { chatAccess } from '../conversations/crm-inbox-viewer';
 import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
 
 /** Largest audience one campaign may have (`CRM_CAMPAIGN_MAX_RECIPIENTS`). */
@@ -50,6 +74,43 @@ const COST_TOLERANCE = 0.00005;
 
 /** Launches listed in the history of a prepared campaign. */
 const LAUNCH_HISTORY_LIMIT = 50;
+/** The same launch (campaign, segments, date) is taken once in this time (QUI-1482). */
+const LAUNCH_REPEAT_SECONDS = 120;
+const NAME_MAX = 120;
+
+/** Results of a send, counted from its messages: total = sent + failed + pending. */
+export interface CampaignResults {
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+  pending: number;
+  /** Sum of the price Vendix kept for each message, only when every one that left has it (SMS). */
+  charged: number | null;
+  /** Not delivered, but maybe charged: bounced, or never confirmed by the provider. */
+  maybe_charged: number;
+}
+
+/** What saving a campaign needs once its content was checked. */
+interface PreparedSave {
+  content: CampaignContent;
+  template: { id: number; name: string; subject: string } | null;
+  template_enabled: boolean;
+  whatsapp_enabled: boolean;
+  coupon_id: number | null;
+}
+
+/** A scheduled send with the cost it would have with other content (QUI-1482). */
+export interface ScheduledSendEstimate {
+  id: number;
+  scheduled_at: Date;
+  segments: Array<{ id: number; name: string }>;
+  recipients: number;
+  recipients_unknown_consent: number;
+  estimated_cost: number;
+  /** Cost confirmed when it was scheduled. */
+  confirmed_cost: number;
+}
 
 /** What a campaign sends; read from the DTO or from a saved campaign. */
 export interface CampaignContent {
@@ -83,6 +144,8 @@ export interface CampaignEstimate {
   /** Customers present in more than one segment, counted once (QUI-1133). */
   segments_overlap: number;
   recipients: number;
+  /** QUI-1482: part of `recipients` without a recorded permission. */
+  recipients_unknown_consent: number;
   excluded_no_consent: number;
   /** QUI-1217: who unsubscribed (part of `excluded_no_consent`). */
   excluded_opted_out: number;
@@ -99,6 +162,8 @@ export interface CampaignEstimate {
   exceeds_max_recipients: boolean;
   /** WhatsApp: the template was found APPROVED/MARKETING in the local cache. */
   template_verified: boolean | null;
+  /** Retry only (QUI-1482): failed messages that must not be sent again. */
+  excluded_not_retryable?: number;
   /** Preview with the data of the first eligible recipient; `null` without any. */
   sample: CampaignSample | null;
 }
@@ -109,7 +174,7 @@ export interface EvaluatedCampaign {
   store_name: string;
 }
 
-const CAMPAIGN_SELECT = {
+export const CAMPAIGN_SELECT = {
   id: true,
   name: true,
   channel: true,
@@ -139,7 +204,110 @@ const CAMPAIGN_SELECT = {
   _count: { select: { launches: true } },
 } as const;
 
-type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELECT }>;
+export type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELECT }>;
+
+/** What the history shows of each recipient (QUI-1482). */
+export const RECIPIENT_SELECT = {
+  id: true,
+  status: true,
+  error_code: true,
+  error_message: true,
+  status_reason_code: true,
+  sent_at: true,
+  delivered_at: true,
+  read_at: true,
+  failed_at: true,
+  cost_amount: true,
+  subject: true,
+  body: true,
+  template_variables: true,
+  template_key: true,
+  email_template_id: true,
+  storage_status: true,
+  html_s3_key: true,
+  content_protected: true,
+  conversation: {
+    select: {
+      id: true,
+      contact_address: true,
+      assigned_user_id: true,
+      customer: { select: { id: true, first_name: true, last_name: true, legal_name: true } },
+    },
+  },
+} as const;
+
+type RecipientRow = Prisma.crm_messagesGetPayload<{ select: typeof RECIPIENT_SELECT }>;
+
+/** First answer of a recipient, as it reads in the chat. */
+interface RecipientReply {
+  id: number;
+  body: string | null;
+  media: Prisma.JsonValue;
+}
+
+/** Filters of the first version of the list, before each figure was a filter. */
+const RESULT_OF_STATUS: Record<CampaignRecipientStatus, CampaignResult> = {
+  queued: 'pending',
+  sent: 'sent',
+  delivered: 'delivered',
+  read: 'read',
+  failed: 'failed',
+  bounced: 'failed',
+};
+
+/** Every word of `text` in the name of the person or the company. */
+export function nameSearch(text: string): Prisma.usersWhereInput {
+  return {
+    AND: text
+      .trim()
+      .split(/\s+/)
+      .map((word) => ({
+        OR: [
+          { first_name: { contains: word, mode: 'insensitive' as const } },
+          { last_name: { contains: word, mode: 'insensitive' as const } },
+          { legal_name: { contains: word, mode: 'insensitive' as const } },
+        ],
+      })),
+  };
+}
+
+/** A company only has `legal_name`: without it the list would say «Sin nombre». */
+function customerRef(
+  customer: { id: number; first_name: string | null; last_name: string | null; legal_name: string | null } | null,
+) {
+  if (!customer) return null;
+  const { legal_name, ...person } = customer;
+  return person.first_name?.trim() || person.last_name?.trim()
+    ? person
+    : { ...person, first_name: legal_name };
+}
+
+const MEDIA_LABELS: Record<string, string> = {
+  image: 'Imagen',
+  audio: 'Audio',
+  voice: 'Audio',
+  video: 'Video',
+  document: 'Documento',
+  sticker: 'Sticker',
+  location: 'Ubicación',
+};
+const REPLY_PREVIEW_MAX = 300;
+
+/** Text of an answer, or what was sent when it had no text. */
+function replyPreview(reply: RecipientReply): string {
+  const text = reply.body?.trim();
+  if (text) return text.length > REPLY_PREVIEW_MAX ? `${text.slice(0, REPLY_PREVIEW_MAX)}…` : text;
+  const first = Array.isArray(reply.media) ? (reply.media[0] as { type?: unknown } | null) : null;
+  return MEDIA_LABELS[String(first?.type)] ?? 'Archivo';
+}
+
+/** Body variables of a queued message: a plain list, or inside its template parts. */
+function sentVariables(stored: unknown): string[] {
+  const list = Array.isArray(stored)
+    ? stored
+    : (stored as { variables?: unknown } | null)?.variables;
+  return Array.isArray(list) ? list.map(String) : [];
+}
 
 /** A candidate with what the campaign validation reads from it. */
 interface CampaignTemplateRow extends CampaignTemplateCandidate {
@@ -161,6 +329,145 @@ const WHATSAPP_SWITCH_OFF =
 const WHATSAPP_TEMPLATE_UNSENDABLE =
   'La plantilla de WhatsApp de la campaña ya no se puede enviar (no está aprobada o le falta un archivo, por ejemplo el de una tarjeta del carrusel). Ábrela, corrígela y vuelve a intentarlo.';
 
+const EMAIL_TEMPLATE_UNSENDABLE =
+  'La plantilla de correo de la campaña ya no se puede enviar: se borró o está desactivada. Edita la campaña y elige otra.';
+
+/** Why Meta does not let a template out, by its status. */
+const TEMPLATE_STATE_TEXT: Record<string, string> = {
+  PENDING: 'Meta todavía la está revisando.',
+  IN_APPEAL: 'Meta todavía la está revisando.',
+  REJECTED: 'Meta la rechazó.',
+  PAUSED: 'Meta la pausó por baja calidad.',
+  DISABLED: 'Meta la deshabilitó.',
+  PENDING_DELETION: 'Se está eliminando en Meta.',
+  DELETED: 'Se eliminó en Meta.',
+};
+
+function templateStateText(rows: CampaignTemplateCandidate[]): string {
+  const state = rows.map((row) => TEMPLATE_STATE_TEXT[row.status]).find(Boolean);
+  return state ? `${state} Edita la campaña y elige otra.` : '';
+}
+
+/** Columns of a campaign that hold its content and segments. */
+function contentColumns(content: CampaignContent) {
+  return {
+    channel: content.channel,
+    segment_id: content.segment_ids[0] ?? null,
+    segment_ids: content.segment_ids,
+    template_name: content.template_name,
+    template_language: content.template_language,
+    template_variables: content.template_name
+      ? (content.template_variables as Prisma.InputJsonValue)
+      : Prisma.DbNull,
+    body: content.body,
+    subject: content.subject,
+  };
+}
+
+/** Matches the row only as it was read (a `Date` drops the microseconds of the column). */
+function unchangedSince(updatedAt: Date | null | undefined) {
+  return updatedAt
+    ? { updated_at: { gte: updatedAt, lt: new Date(updatedAt.getTime() + 1) } }
+    : {};
+}
+
+function totalCost(sends: Array<{ estimated_cost: number }>): number {
+  return Number(sends.reduce((sum, send) => sum + send.estimated_cost, 0).toFixed(4));
+}
+
+interface CampaignCounters {
+  id: number;
+  channel: string;
+  status: string;
+  recipients_total: number;
+  recipients_sent: number;
+  recipients_failed: number;
+}
+
+interface StatusGroup {
+  status: string;
+  error_code?: string | null;
+  error_message?: string | null;
+  status_reason_code?: string | null;
+  _count: { _all: number; cost_amount?: number };
+  _sum?: { cost_amount: Prisma.Decimal | number | null };
+}
+
+/** `null` when the send has no messages. `read` implies delivered and sent. */
+function resultsOf(channel: string, groups: StatusGroup[]): CampaignResults | null {
+  if (!groups.length) return null;
+  const count = (...statuses: string[]) =>
+    groups
+      .filter((group) => statuses.includes(group.status))
+      .reduce((sum, group) => sum + group._count._all, 0);
+  const left = groups.filter((group) => ['sent', 'delivered', 'read'].includes(group.status));
+  const priced =
+    left.length > 0 && left.every((group) => group._count.cost_amount === group._count._all);
+  return {
+    sent: count('sent', 'delivered', 'read'),
+    delivered: count('delivered', 'read'),
+    read: count('read'),
+    failed: count('failed', 'bounced'),
+    pending: count('queued', 'sending'),
+    charged: priced
+      ? Number(
+          left.reduce((sum, group) => sum + Number(group._sum?.cost_amount ?? 0), 0).toFixed(4),
+        )
+      : null,
+    maybe_charged: groups
+      .filter(
+        (group) =>
+          group.status === 'bounced' ||
+          (group.status === 'failed' && isUnconfirmedFailure(channel, group)),
+      )
+      .reduce((sum, group) => sum + group._count._all, 0),
+  };
+}
+
+/**
+ * The state follows the messages too: a closed send where nothing left reads
+ * as failed, and one closed as failed whose delivery was told later, as sent.
+ */
+function statusOf<S extends string>(status: S, results: CampaignResults): S | 'sent' | 'failed' {
+  if (status === 'sent' && !results.sent && !results.pending) return 'failed';
+  if (status === 'failed' && results.sent) return 'sent';
+  return status;
+}
+
+function applyResults<T extends CampaignCounters>(row: T, results: CampaignResults | null) {
+  const counted = results ? results.sent + results.failed + results.pending : 0;
+  if (!results || !counted) {
+    // Before QUI-1482 a send with nobody left to receive it closed as «sent».
+    const nobodyLeft = row.status === 'sent' && row.recipients_total === 0;
+    return {
+      ...row,
+      status: nobodyLeft ? ('failed' as const) : (row.status as T['status']),
+      failure_reason: nobodyLeft ? NO_RECIPIENTS_LEFT : null,
+      recipients_delivered: 0,
+      recipients_read: 0,
+      recipients_pending: 0,
+      recipients_maybe_charged: 0,
+      charged_cost: null,
+      waiting_until: null,
+    };
+  }
+  return {
+    ...row,
+    status: statusOf(row.status as T['status'], results),
+    failure_reason: null,
+    recipients_total: counted,
+    recipients_sent: results.sent,
+    recipients_delivered: results.delivered,
+    recipients_read: results.read,
+    recipients_failed: results.failed,
+    recipients_pending: results.pending,
+    recipients_maybe_charged: results.maybe_charged,
+    charged_cost: results.charged,
+    // QUI-1495: what has not gone out waits for the legal hours.
+    waiting_until: row.status === 'sending' && results.pending ? advertisingWaitsUntil() : null,
+  };
+}
+
 @Injectable()
 export class CrmCampaignsService {
   private readonly logger = new Logger(CrmCampaignsService.name);
@@ -176,6 +483,7 @@ export class CrmCampaignsService {
     private readonly prices: MessagingPricesService,
     private readonly assignments: TemplateAssignmentsService,
     private readonly tokens: TemplateTokenResolver,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   async estimate(dto: CrmCampaignContentDto): Promise<CampaignEstimate> {
@@ -185,13 +493,22 @@ export class CrmCampaignsService {
 
   async estimateSaved(id: number): Promise<CampaignEstimate> {
     const campaign = await this.findOrFail(id);
-    return (await this.evaluate(this.contentFromCampaign(campaign))).estimate;
+    const content = this.contentFromCampaign(campaign);
+    await this.assertTemplateSendable(campaign.id, content.channel);
+    return (await this.evaluate(content)).estimate;
+  }
+
+  /** When a send confirmed for `at` (now without a date) goes out (QUI-1495). */
+  sendWindow(at?: string): AdvertisingSendWindow {
+    return advertisingSendWindow(at ? new Date(at) : null);
   }
 
   /** Estimate of launching a prepared campaign to `segment_ids` (QUI-1133). */
   async estimateLaunch(id: number, dto: CrmCampaignLaunchAudienceDto): Promise<CampaignEstimate> {
-    const source = await this.preparedOrFail(id);
+    const source = await this.launchableOrFail(id);
     const content = this.contentFromCampaign(source, dto.segment_ids);
+    // QUI-1482: a template that can no longer be sent is told here, with its reason.
+    await this.assertTemplateSendable(source.id, content.channel);
     return (await this.evaluate(content)).estimate;
   }
 
@@ -200,55 +517,57 @@ export class CrmCampaignsService {
    * campaign over `segment_ids`, linked to the prepared one, and confirms it
    * through {@link send} (same cost check, limits, schedule and dispatcher).
    * A launch that is refused leaves nothing behind.
+   *
+   * QUI-1482: a send already made can be launched again to other segments: it
+   * keeps the content it was confirmed with. The same launch asked twice (double tap, retry, two tabs) is
+   * taken once; editing the campaign in between makes it a different one.
    */
-  async launch(id: number, dto: LaunchCrmCampaignDto) {
+  async launch(id: number, dto: LaunchCrmCampaignDto, via: CampaignSendVia = null) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
-    const source = await this.preparedOrFail(id);
+    const source = await this.launchableOrFail(id);
     const scheduledAt = this.parseSchedule(dto.scheduled_at);
     const content = this.contentFromCampaign(source, dto.segment_ids);
-    const created = await this.prisma.crm_campaigns.create({
-      data: {
-        store_id: viewer.store_id,
-        name: source.name,
-        channel: content.channel,
-        segment_id: content.segment_ids[0],
-        segment_ids: content.segment_ids,
-        template_name: content.template_name,
-        template_language: content.template_language,
-        template_variables: content.template_name
-          ? (content.template_variables as Prisma.InputJsonValue)
-          : Prisma.DbNull,
-        body: content.body,
-        subject: content.subject,
-        status: 'draft',
-        scheduled_at: scheduledAt,
-        launched_from_id: source.id,
-        coupon_id: source.coupon_id,
-        created_by_user_id: viewer.user_id,
-      },
-      select: { id: true },
-    });
-    // A launch sends the same email template (and switch) as its prepared campaign.
-    const sourceTemplate = (await this.emailTemplatesOf([source.id]))(source.id);
+    const key = [
+      'crm:campaign:launch',
+      viewer.store_id,
+      source.id,
+      source.updated_at?.getTime() ?? 0,
+      [...content.segment_ids].sort((a, b) => a - b).join('-'),
+      scheduledAt?.getTime() ?? 'now',
+    ].join(':');
+    if ((await this.redis.set(key, '1', 'EX', LAUNCH_REPEAT_SECONDS, 'NX')) !== 'OK') {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_010);
+    }
+    let createdId: number | null = null;
     try {
-      // QUI-1132: a launch sends the same WhatsApp template (and switch) as its prepared campaign.
-      await this.copyWhatsappAssignment(source.id, created.id);
-      if (sourceTemplate.email_template_id) {
-        await this.assignTemplate(
-          created.id,
-          sourceTemplate.email_template_id,
-          sourceTemplate.email_template_enabled,
-        );
-      }
-      return await this.send(created.id, dto.confirm_estimated_cost);
-    } catch (error) {
-      // Still a draft without messages: the refused launch is not history.
-      await this.prisma.crm_campaigns.deleteMany({
-        where: { id: created.id, status: 'draft' },
+      const created = await this.prisma.crm_campaigns.create({
+        data: {
+          store_id: viewer.store_id,
+          name: source.name,
+          ...contentColumns(content),
+          status: 'draft',
+          scheduled_at: scheduledAt,
+          launched_from_id: source.is_prepared ? source.id : source.launched_from_id,
+          coupon_id: source.coupon_id,
+          created_by_user_id: viewer.user_id,
+        },
+        select: { id: true },
       });
-      await this.prisma.template_assignments
-        .deleteMany({ where: { scope: 'campaign', scope_ref: String(created.id) } })
-        .catch(() => undefined);
+      createdId = created.id;
+      // QUI-1131/QUI-1132: a launch sends the same template (and switch) as its prepared campaign.
+      await this.copyAssignments(source.id, created.id);
+      // Edited while it was being copied: the copy could mix both versions.
+      const unchanged = await this.prisma.crm_campaigns.count({
+        where: { id: source.id, status: source.status, ...unchangedSince(source.updated_at) },
+      });
+      if (!unchanged) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
+      return await this.send(created.id, dto.confirm_estimated_cost, via);
+    } catch (error) {
+      // Refused: still a draft without messages, so it is not history and the
+      // person may confirm again at once. If it was already taken to send, the
+      // error came later: it stays, and repeating it stays blocked.
+      const refused = createdId === null || (await this.discardDraft(createdId));
+      if (refused) await this.redis.del(key).catch(() => undefined);
       throw error;
     }
   }
@@ -260,99 +579,268 @@ export class CrmCampaignsService {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004);
     }
     const scheduledAt = this.parseSchedule(dto.scheduled_at);
-    const template = await this.resolveEmailTemplate(dto);
-    const enabled = !!this.activeTemplate(dto, template);
-    const content = this.contentFromDto(dto, this.activeTemplate(dto, template));
-    this.assertWhatsappSwitch(content, dto);
-    const couponId = await this.resolveCoupon(dto, content);
-    const { estimate } = await this.evaluate(content);
+    const save = await this.checkContent(dto);
+    const { estimate } = await this.evaluate(save.content);
 
     const campaign = await this.prisma.crm_campaigns.create({
       data: {
         store_id: viewer.store_id,
         name: dto.name.trim(),
-        channel: content.channel,
-        segment_id: content.segment_ids[0],
-        segment_ids: content.segment_ids,
-        template_name: content.template_name,
-        template_language: content.template_language,
-        template_variables: content.template_name
-          ? (content.template_variables as Prisma.InputJsonValue)
-          : Prisma.DbNull,
-        body: content.body,
-        subject: content.subject,
+        ...contentColumns(save.content),
         status: 'draft',
         scheduled_at: scheduledAt,
         estimated_cost: estimate.estimated_cost,
-        coupon_id: couponId,
+        coupon_id: save.coupon_id,
         created_by_user_id: viewer.user_id,
       },
       select: CAMPAIGN_SELECT,
     });
-    await this.linkWhatsappTemplate(campaign.id, content, dto.whatsapp_template_enabled === true);
-    if (template) await this.assignTemplate(campaign.id, template.id, enabled);
-    const [presented] = await this.withSegments<CampaignRow>([campaign]);
-    return {
-      ...presented,
-      email_template_id: template?.id ?? null,
-      email_template_name: template?.name ?? null,
-      email_template_enabled: template ? enabled : false,
-      estimate,
-    };
+    await this.linkNewCampaign(campaign.id, save);
+    return { ...(await this.presentSaved(campaign, save)), estimate };
   }
 
   /**
    * Saves the content "ready to launch" (QUI-1133): validated for its channel
-   * now, without segments, schedule or cost; those belong to each launch.
+   * now, without schedule or cost; those belong to each launch. Its segments,
+   * if any, are the suggested ones and may change on each launch (QUI-1482).
    */
   async createPrepared(dto: CreateCrmCampaignDto) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
-    const invalid = (detail: string) =>
-      new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, detail);
-    if (dto.scheduled_at) {
-      throw invalid('Una campaña prediseñada se programa al lanzarla.');
-    }
-    if (dto.segment_id || dto.segment_ids?.length) {
-      throw invalid('Una campaña prediseñada se guarda sin segmentos; se eligen al lanzarla.');
-    }
-    const template = await this.resolveEmailTemplate(dto);
-    const enabled = !!this.activeTemplate(dto, template);
-    const content = this.contentFromDto(dto, this.activeTemplate(dto, template));
-    this.assertWhatsappSwitch(content, dto);
-    const couponId = await this.resolveCoupon(dto, content);
-    await this.validateContent(content);
+    this.assertNoSchedule(dto);
+    const save = await this.checkContent(dto);
+    await this.validateContent(save.content);
+    await this.assertSegmentsExist(save.content.segment_ids);
 
     const campaign = await this.prisma.crm_campaigns.create({
       data: {
         store_id: viewer.store_id,
         name: dto.name.trim(),
-        channel: content.channel,
-        segment_id: null,
-        segment_ids: [],
-        template_name: content.template_name,
-        template_language: content.template_language,
-        template_variables: content.template_name
-          ? (content.template_variables as Prisma.InputJsonValue)
-          : Prisma.DbNull,
-        body: content.body,
-        subject: content.subject,
+        ...contentColumns(save.content),
         status: 'draft',
         is_prepared: true,
-        coupon_id: couponId,
+        coupon_id: save.coupon_id,
         created_by_user_id: viewer.user_id,
       },
       select: CAMPAIGN_SELECT,
     });
-    await this.linkWhatsappTemplate(campaign.id, content, dto.whatsapp_template_enabled === true);
-    if (template) await this.assignTemplate(campaign.id, template.id, enabled);
-    const [presented] = await this.withSegments<CampaignRow>([campaign]);
+    await this.linkNewCampaign(campaign.id, save);
+    return { ...(await this.presentSaved(campaign, save)), estimate: null };
+  }
+
+  /**
+   * Edits a draft or a prepared campaign (QUI-1482); `prepared` turns a draft
+   * into a prepared one. Sends already made or scheduled are copies and keep
+   * what was confirmed. With `update_scheduled` the ones still scheduled take
+   * the new content too, only if the person confirmed what they cost now.
+   * Everything is saved together or not at all: a send that starts meanwhile
+   * either waits for the whole change or refuses it.
+   */
+  async update(id: number, dto: UpdateCrmCampaignDto) {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
+    const campaign = await this.findOrFail(id);
+    if (campaign.status !== 'draft') throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_002);
+    const prepared = campaign.is_prepared || dto.prepared === true;
+    if (prepared) this.assertNoSchedule(dto);
+    const scheduledAt = this.parseSchedule(dto.scheduled_at);
+    const save = await this.checkContent(dto);
+    let estimate: CampaignEstimate | null = null;
+    if (prepared) {
+      await this.validateContent(save.content);
+      await this.assertSegmentsExist(save.content.segment_ids);
+    } else {
+      estimate = (await this.evaluate(save.content)).estimate;
+    }
+
+    const sends =
+      campaign.is_prepared && dto.update_scheduled
+        ? await this.evaluateScheduled(id, save.content)
+        : [];
+    const total = totalCost(sends);
+    if (sends.length) {
+      const confirmed = dto.confirm_scheduled_cost;
+      if (confirmed === undefined || Math.abs(total - confirmed) > COST_TOLERANCE) {
+        throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_003, undefined, {
+          estimated_cost: total,
+          confirmed_cost: confirmed ?? null,
+        });
+      }
+      await this.assertChannelConnected(viewer.store_id, save.content.channel);
+    }
+
+    const name = dto.name.trim();
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const saved = await tx.crm_campaigns.updateMany({
+        where: {
+          id,
+          store_id: viewer.store_id,
+          status: 'draft',
+          ...unchangedSince(campaign.updated_at),
+        },
+        data: {
+          name,
+          ...contentColumns(save.content),
+          coupon_id: save.coupon_id,
+          is_prepared: prepared,
+          scheduled_at: scheduledAt,
+          estimated_cost: estimate?.estimated_cost ?? null,
+        },
+      });
+      if (saved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
+      await this.saveAssignments(id, save, tx);
+      for (const send of sends) {
+        // Its segments are its own; the content is the new one.
+        const { segment_id: _first, segment_ids: _all, ...columns } = contentColumns(save.content);
+        const moved = await tx.crm_campaigns.updateMany({
+          where: {
+            id: send.id,
+            store_id: viewer.store_id,
+            status: 'scheduled',
+            scheduled_at: { gt: new Date() },
+          },
+          data: {
+            name,
+            ...columns,
+            coupon_id: save.coupon_id,
+            estimated_cost: send.estimated_cost,
+          },
+        });
+        if (moved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
+        await this.saveAssignments(send.id, save, tx);
+      }
+    });
+
+    await this.audit.log({
+      userId: viewer.user_id,
+      storeId: viewer.store_id,
+      action: 'CUSTOM',
+      resource: 'crm_campaigns',
+      resourceId: id,
+      metadata: {
+        reason: 'crm_campaign_updated',
+        channel: save.content.channel,
+        converted_to_prepared: prepared && !campaign.is_prepared,
+        updated_sends: sends.map((send) => send.id),
+        ...(sends.length ? { updated_sends_cost: total } : {}),
+      },
+    });
+    return { ...(await this.get(id)), estimate };
+  }
+
+  /** What the scheduled sends of a prepared campaign would cost with `dto` (QUI-1482). */
+  async estimateScheduled(id: number, dto: CrmCampaignContentDto) {
+    await this.preparedOrFail(id);
+    const { content } = await this.checkContent(dto);
+    const sends = await this.evaluateScheduled(id, content);
     return {
-      ...presented,
-      email_template_id: template?.id ?? null,
-      email_template_name: template?.name ?? null,
-      email_template_enabled: template ? enabled : false,
-      estimate: null,
+      sends,
+      recipients: sends.reduce((sum, send) => sum + send.recipients, 0),
+      recipients_unknown_consent: sends.reduce((sum, send) => sum + send.recipients_unknown_consent, 0),
+      estimated_cost: totalCost(sends),
+      currency: 'USD' as const,
     };
+  }
+
+  private async evaluateScheduled(
+    id: number,
+    content: CampaignContent,
+  ): Promise<ScheduledSendEstimate[]> {
+    const rows = await this.withSegments<CampaignRow>(
+      await this.prisma.crm_campaigns.findMany({
+        where: { launched_from_id: id, status: 'scheduled', scheduled_at: { gt: new Date() } },
+        orderBy: { scheduled_at: 'asc' },
+        select: CAMPAIGN_SELECT,
+      }),
+    );
+    const sends: ScheduledSendEstimate[] = [];
+    for (const row of rows) {
+      const { segment_ids } = this.contentFromCampaign(row);
+      const { estimate } = await this.evaluate({ ...content, segment_ids });
+      this.assertWithinLimits(estimate);
+      sends.push({
+        id: row.id,
+        scheduled_at: row.scheduled_at as Date,
+        segments: row.segments,
+        recipients: estimate.recipients,
+        recipients_unknown_consent: estimate.recipients_unknown_consent,
+        estimated_cost: estimate.estimated_cost,
+        confirmed_cost: row.estimated_cost ?? 0,
+      });
+    }
+    return sends;
+  }
+
+  /** A new prepared campaign with the content and segments of another one (QUI-1482). */
+  async duplicate(id: number) {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
+    const source = await this.findOrFail(id);
+    const suffix = ' (copia)';
+    const created = await this.prisma.crm_campaigns.create({
+      data: {
+        store_id: viewer.store_id,
+        name: `${source.name.slice(0, NAME_MAX - suffix.length)}${suffix}`,
+        channel: source.channel,
+        segment_id: source.segment_id,
+        segment_ids: source.segment_ids,
+        template_name: source.template_name,
+        template_language: source.template_language,
+        template_variables:
+          source.template_variables === null
+            ? Prisma.DbNull
+            : (source.template_variables as Prisma.InputJsonValue),
+        body: source.body,
+        subject: source.subject,
+        status: 'draft',
+        is_prepared: true,
+        coupon_id: source.coupon_id,
+        created_by_user_id: viewer.user_id,
+      },
+      select: { id: true },
+    });
+    try {
+      await this.copyAssignments(source.id, created.id);
+    } catch (error) {
+      await this.discardDraft(created.id);
+      throw error;
+    }
+    return this.get(created.id);
+  }
+
+  /** Moves a scheduled send that has not started, confirming its cost again (QUI-1482). */
+  async reschedule(id: number, dto: RescheduleCrmCampaignDto) {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
+    const campaign = await this.findOrFail(id);
+    if (campaign.status !== 'scheduled') throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_002);
+    const scheduledAt = this.parseSchedule(dto.scheduled_at);
+    const content = this.contentFromCampaign(campaign);
+    await this.assertTemplateSendable(campaign.id, content.channel);
+    const { estimate } = await this.evaluate(content);
+    this.assertConfirmed(estimate, dto.confirm_estimated_cost);
+    await this.assertChannelConnected(viewer.store_id, content.channel);
+    const moved = await this.prisma.crm_campaigns.updateMany({
+      where: {
+        id,
+        status: 'scheduled',
+        scheduled_at: { gt: new Date() },
+        ...unchangedSince(campaign.updated_at),
+      },
+      data: { scheduled_at: scheduledAt, estimated_cost: estimate.estimated_cost },
+    });
+    if (moved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
+    await this.audit.log({
+      userId: viewer.user_id,
+      storeId: viewer.store_id,
+      action: 'CUSTOM',
+      resource: 'crm_campaigns',
+      resourceId: id,
+      metadata: {
+        reason: 'crm_campaign_rescheduled',
+        from: campaign.scheduled_at?.toISOString() ?? null,
+        scheduled_at: scheduledAt?.toISOString() ?? null,
+        recipients: estimate.recipients,
+        estimated_cost: estimate.estimated_cost,
+      },
+    });
+    return this.get(id);
   }
 
   /**
@@ -360,7 +848,7 @@ export class CrmCampaignsService {
    * confirmed cost must equal the estimate recomputed now: if the segment,
    * consents or content changed since the owner looked, the send is refused.
    */
-  async send(id: number, confirmedCost: number) {
+  async send(id: number, confirmedCost: number, via: CampaignSendVia = null) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
     const campaign = await this.findOrFail(id);
     if (campaign.is_prepared) {
@@ -374,34 +862,23 @@ export class CrmCampaignsService {
     }
 
     const content = this.contentFromCampaign(campaign);
-    if (content.channel === 'whatsapp') await this.assertWhatsappSwitchOn(campaign.id);
+    await this.assertTemplateSendable(campaign.id, content.channel);
     const { estimate } = await this.evaluate(content);
-    if (Math.abs(estimate.estimated_cost - confirmedCost) > COST_TOLERANCE) {
-      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_003, undefined, {
-        estimated_cost: estimate.estimated_cost,
-        confirmed_cost: confirmedCost,
-      });
-    }
-    if (estimate.recipients === 0 || estimate.exceeds_max_recipients) {
-      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_005, undefined, {
-        recipients: estimate.recipients,
-        max_recipients: estimate.max_recipients,
-      });
-    }
-    if (estimate.exceeds_spend_limit) {
-      throw new VendixHttpException(ErrorCodes.CRM_SMS_SPEND_LIMIT, undefined, {
-        estimated_cost: estimate.estimated_cost,
-        spend_remaining: estimate.spend_remaining,
-      });
-    }
+    this.assertConfirmed(estimate, confirmedCost);
     await this.assertChannelConnected(viewer.store_id, content.channel);
 
     const now = new Date();
-    const scheduled = !!campaign.scheduled_at;
+    // QUI-1495: outside the legal hours it is scheduled for the next opening,
+    // as the screen (or Vex) told before confirming.
+    const wanted = campaign.scheduled_at ?? now;
+    const sendAt = nextAdvertisingTime(wanted);
+    const movedToLegalHours = sendAt.getTime() !== wanted.getTime();
+    const scheduled = !!campaign.scheduled_at || movedToLegalHours;
     const claimed = await this.prisma.crm_campaigns.updateMany({
-      where: { id, status: 'draft' },
+      // Edited since it was read: the person confirmed other content (QUI-1482).
+      where: { id, status: 'draft', ...unchangedSince(campaign.updated_at) },
       data: scheduled
-        ? { status: 'scheduled', estimated_cost: estimate.estimated_cost }
+        ? { status: 'scheduled', scheduled_at: sendAt, estimated_cost: estimate.estimated_cost }
         : { status: 'sending', started_at: now, estimated_cost: estimate.estimated_cost },
     });
     if (claimed.count === 0) {
@@ -423,12 +900,40 @@ export class CrmCampaignsService {
         recipients: estimate.recipients,
         excluded_no_consent: estimate.excluded_no_consent,
         estimated_cost: estimate.estimated_cost,
-        scheduled_at: campaign.scheduled_at?.toISOString() ?? null,
+        scheduled_at: scheduled ? sendAt.toISOString() : null,
+        ...(movedToLegalHours ? { moved_to_legal_hours: true } : {}),
+        ...(via ? { via } : {}),
       },
     });
 
     if (!scheduled) this.events.emit(CRM_CAMPAIGN_DISPATCH_EVENT, { campaign_id: id });
     return this.get(id);
+  }
+
+  /** The confirmed cost is the current one and the send fits every limit. */
+  assertConfirmed(estimate: CampaignEstimate, confirmedCost: number): void {
+    if (Math.abs(estimate.estimated_cost - confirmedCost) > COST_TOLERANCE) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_003, undefined, {
+        estimated_cost: estimate.estimated_cost,
+        confirmed_cost: confirmedCost,
+      });
+    }
+    this.assertWithinLimits(estimate);
+  }
+
+  private assertWithinLimits(estimate: CampaignEstimate): void {
+    if (estimate.recipients === 0 || estimate.exceeds_max_recipients) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_005, undefined, {
+        recipients: estimate.recipients,
+        max_recipients: estimate.max_recipients,
+      });
+    }
+    if (estimate.exceeds_spend_limit) {
+      throw new VendixHttpException(ErrorCodes.CRM_SMS_SPEND_LIMIT, undefined, {
+        estimated_cost: estimate.estimated_cost,
+        spend_remaining: estimate.spend_remaining,
+      });
+    }
   }
 
   /**
@@ -437,10 +942,21 @@ export class CrmCampaignsService {
    */
   async cancel(id: number) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
-    await this.findOrFail(id);
+    const campaign = await this.findOrFail(id);
+    // Only a retry leaves a sending campaign with an end date.
+    if (campaign.status === 'sending' && campaign.finished_at) {
+      return this.cancelRetry(id, viewer);
+    }
+    // A discarded draft never was a send: without a date it stays out of the
+    // history of sends (QUI-1482).
+    const discarded = campaign.status === 'draft';
     const cancelled = await this.prisma.crm_campaigns.updateMany({
-      where: { id, status: { in: ['draft', 'scheduled', 'sending'] } },
-      data: { status: 'cancelled', finished_at: new Date() },
+      where: { id, status: discarded ? 'draft' : { in: ['scheduled', 'sending'] } },
+      data: {
+        status: 'cancelled',
+        finished_at: new Date(),
+        ...(discarded ? { scheduled_at: null } : {}),
+      },
     });
     if (cancelled.count === 0) {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_002);
@@ -465,6 +981,43 @@ export class CrmCampaignsService {
     return this.get(id);
   }
 
+  /**
+   * Stops «Reintentar fallidos»: what was still waiting goes back to failed and
+   * may be retried later, and the send keeps what it had achieved instead of
+   * reading «Cancelada». With a message in hands of the provider the dispatcher
+   * closes it, as always.
+   */
+  private async cancelRetry(id: number, viewer: { user_id: number; store_id: number }) {
+    const now = new Date();
+    const dropped = await this.prisma.crm_messages.updateMany({
+      where: { campaign_id: id, status: 'queued' },
+      data: {
+        status: 'failed',
+        error_code: 'CAMPAIGN_CANCELLED',
+        error_message: 'El reintento se canceló antes del envío',
+        failed_at: now,
+      },
+    });
+    const count = (statuses: Array<'sending' | 'sent' | 'delivered' | 'read'>) =>
+      this.prisma.crm_messages.count({ where: { campaign_id: id, status: { in: statuses } } });
+    if ((await count(['sending'])) === 0) {
+      const sent = await count(['sent', 'delivered', 'read']);
+      await this.prisma.crm_campaigns.updateMany({
+        where: { id, status: 'sending' },
+        data: { status: sent > 0 ? 'sent' : 'failed', finished_at: now },
+      });
+    }
+    await this.audit.log({
+      userId: viewer.user_id,
+      storeId: viewer.store_id,
+      action: 'CUSTOM',
+      resource: 'crm_campaigns',
+      resourceId: id,
+      metadata: { reason: 'crm_campaign_retry_cancelled', dropped_messages: dropped.count },
+    });
+    return this.get(id);
+  }
+
   async list(query: CrmCampaignsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 25;
@@ -473,7 +1026,9 @@ export class CrmCampaignsService {
         ? { is_prepared: true }
         : query.kind === 'sends'
           ? { is_prepared: false }
-          : {};
+          : query.kind === 'saved'
+            ? { OR: [{ is_prepared: true }, { status: 'draft' }] }
+            : {};
     const [rows, total] = await Promise.all([
       this.prisma.crm_campaigns.findMany({
         where,
@@ -485,7 +1040,7 @@ export class CrmCampaignsService {
       this.prisma.crm_campaigns.count({ where }),
     ]);
     const templates = await this.emailTemplatesOf(rows.map((row) => row.id));
-    const presented = await this.withSegments<CampaignRow>(rows);
+    const presented = await this.withResults(await this.withSegments<CampaignRow>(rows));
     return {
       data: presented.map((row) => ({ ...row, ...templates(row.id) })),
       total,
@@ -503,41 +1058,114 @@ export class CrmCampaignsService {
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
     const templates = await this.emailTemplatesOf([campaign.id]);
     const launches = campaign.is_prepared
-      ? await this.withSegments<CampaignRow>(
-          await this.prisma.crm_campaigns.findMany({
-            where: { launched_from_id: id },
-            orderBy: { created_at: 'desc' },
-            take: LAUNCH_HISTORY_LIMIT,
-            select: CAMPAIGN_SELECT,
-          }),
+      ? await this.withResults(
+          await this.withSegments<CampaignRow>(
+            await this.prisma.crm_campaigns.findMany({
+              where: { launched_from_id: id },
+              orderBy: { created_at: 'desc' },
+              take: LAUNCH_HISTORY_LIMIT,
+              select: CAMPAIGN_SELECT,
+            }),
+          ),
         )
       : [];
+    const metrics = await this.metrics(campaign);
+    const reasons = await this.failureReasons([presented, ...launches]);
+    const storeId = RequestContextService.getContext()?.store_id;
+    const dispatched = storeId
+      ? await dispatchedCosts(
+          this.prisma,
+          storeId,
+          launches.map((run) => run.id),
+        )
+      : new Map<number, DispatchedCost>();
+    const counted = applyResults(presented, {
+      sent: metrics.sent,
+      delivered: metrics.delivered,
+      read: metrics.read,
+      failed: metrics.failed,
+      pending: metrics.queued,
+      charged: metrics.charged,
+      maybe_charged: metrics.maybe_charged,
+    });
     return {
-      ...presented,
+      ...counted,
       ...templates(campaign.id),
-      launches,
-      metrics: await this.metrics(campaign),
+      failure_reason: reasons.get(campaign.id) ?? counted.failure_reason,
+      launches: launches.map((run) => ({
+        ...run,
+        cost: sendCost(run, dispatched.get(run.id)),
+        failure_reason: reasons.get(run.id) ?? run.failure_reason,
+      })),
+      metrics,
     };
+  }
+
+  /**
+   * Results read from the messages, not from the counters saved when the
+   * campaign closed (QUI-1482): a message that ended later (delivery events,
+   * a send that was in progress) still adds up.
+   */
+  async withResults<T extends CampaignCounters>(rows: T[]) {
+    const ids = rows
+      .filter((row) => row.status !== 'draft' && row.status !== 'scheduled')
+      .map((row) => row.id);
+    const grouped = ids.length
+      ? await this.prisma.crm_messages.groupBy({
+          by: ['campaign_id', 'status', 'error_code', 'error_message', 'status_reason_code'],
+          where: { campaign_id: { in: ids } },
+          _count: { _all: true, cost_amount: true },
+          _sum: { cost_amount: true },
+        })
+      : [];
+    return rows.map((row) =>
+      applyResults(
+        row,
+        resultsOf(
+          row.channel,
+          grouped.filter((group) => group.campaign_id === row.id),
+        ),
+      ),
+    );
+  }
+
+  /** Why a send that never started did not go out, from its audit row (QUI-1482). */
+  async failureReasons(
+    rows: Array<{ id: number; status: string; recipients_total: number }>,
+  ): Promise<Map<number, string>> {
+    const ids = rows
+      .filter((row) => row.status === 'failed' && row.recipients_total === 0)
+      .map((row) => row.id);
+    const reasons = new Map<number, string>();
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!ids.length || !storeId) return reasons;
+    const logs = await this.prisma.audit_logs.findMany({
+      where: { store_id: storeId, resource: 'crm_campaigns', resource_id: { in: ids } },
+      orderBy: { id: 'desc' },
+      select: { resource_id: true, metadata: true },
+    });
+    for (const log of logs) {
+      const text = campaignFailureText(log.metadata);
+      if (log.resource_id && text && !reasons.has(log.resource_id)) {
+        reasons.set(log.resource_id, text);
+      }
+    }
+    return reasons;
   }
 
   /**
    * Delivery funnel of the campaign. `read` implies delivered and sent, so
    * each figure counts the messages that reached at least that state.
-   * `opted_out` counts recipients who unsubscribed from the channel after
-   * the campaign started. `bounced` (delivery events, QUI-1198) left the
+   * `replied` and `opted_out` follow the rule of `campaign-recipients.sql.ts`. `bounced` (delivery events, QUI-1198) left the
    * provider but was rejected by the recipient server: it counts as failed
-   * and is also reported on its own. `replied` (QUI-1217) counts messages
-   * the customer answered within 72 h or through a template button.
+   * and is also reported on its own.
    */
-  async metrics(campaign: {
-    id: number;
-    channel: string;
-    started_at: Date | null;
-  }) {
+  async metrics(campaign: { id: number; channel: string }) {
     const grouped = await this.prisma.crm_messages.groupBy({
       by: ['status'],
       where: { campaign_id: campaign.id },
-      _count: { _all: true },
+      _count: { _all: true, cost_amount: true },
+      _sum: { cost_amount: true },
     });
     const by = (status: string) =>
       grouped.find((row) => row.status === status)?._count._all ?? 0;
@@ -545,104 +1173,157 @@ export class CrmCampaignsService {
     const delivered = by('delivered') + read;
     const sent = by('sent') + delivered;
 
-    // QUI-1217 (9C): any customer message within 72 h or a template button.
-    const replied = await this.prisma.crm_messages.count({
-      where: { campaign_id: campaign.id, replied_at: { not: null } },
-    });
-
     const failures = await this.prisma.crm_messages.groupBy({
-      by: ['error_code'],
+      by: ['status', 'error_code', 'error_message', 'status_reason_code'],
       where: { campaign_id: campaign.id, status: { in: ['failed', 'bounced'] } },
       _count: { _all: true },
     });
 
-    let optedOut = 0;
-    if (campaign.started_at) {
-      const recipients = await this.prisma.crm_messages.findMany({
-        where: { campaign_id: campaign.id },
-        select: { conversation: { select: { customer_id: true } } },
-      });
-      const ids = [
-        ...new Set(
-          recipients
-            .map((row) => row.conversation.customer_id)
-            .filter((value): value is number => value != null),
-        ),
-      ];
-      const consent: Prisma.store_usersWhereInput =
-        campaign.channel === 'whatsapp'
-          ? { whatsapp_consent: 'opted_out' }
-          : campaign.channel === 'sms'
-            ? { sms_consent: 'opted_out' }
-            : { email_consent: 'opted_out' };
-      if (ids.length) {
-        optedOut = await this.prisma.store_users.count({
-          where: {
-            user_id: { in: ids },
-            ...consent,
-            consent_updated_at: { gte: campaign.started_at },
-          },
-        });
-      }
+    const answers = sent
+      ? (
+          await this.prisma.withoutScope().$queryRaw<CampaignAnswersRow[]>(
+            campaignAnswersSql(this.storeId(), campaign.id, campaign.channel),
+          )
+        )[0]
+      : null;
+    const replied = answers?.replied ?? 0;
+    const repliedRead = answers?.replied_read ?? 0;
+
+    const byCode: Record<string, number> = {};
+    const byText = new Map<string, number>();
+    for (const row of failures) {
+      const code = row.error_code ?? 'UNKNOWN';
+      byCode[code] = (byCode[code] ?? 0) + row._count._all;
+      const text = campaignMessageFailureText(campaign.channel, row);
+      byText.set(text, (byText.get(text) ?? 0) + row._count._all);
     }
 
     return {
-      queued: by('queued'),
+      // Not finished yet: waiting its turn or being handed to the provider.
+      queued: by('queued') + by('sending'),
       sent,
       delivered,
       read,
+      charged: resultsOf(campaign.channel, grouped)?.charged ?? null,
+      maybe_charged: failures
+        .filter((row) => row.status === 'failed' && isUnconfirmedFailure(campaign.channel, row))
+        .reduce((sum, row) => sum + row._count._all, by('bounced')),
       replied,
+      // Who to follow up: unread + read_no_reply + replied = sent.
+      unread: sent - read - (replied - repliedRead),
+      read_no_reply: read - repliedRead,
+      /** Customers of each group for the follow-up: without who opted out. */
+      follow_up: {
+        unread: answers?.follow_unread ?? 0,
+        read_no_reply: answers?.follow_read_no_reply ?? 0,
+        no_reply: answers?.follow_no_reply ?? 0,
+        replied: answers?.follow_replied ?? 0,
+      },
       failed: by('failed') + by('bounced'),
       bounced: by('bounced'),
-      opted_out: optedOut,
-      failed_by_reason: Object.fromEntries(
-        failures.map((row) => [row.error_code ?? 'UNKNOWN', row._count._all]),
-      ),
+      opted_out: answers?.opted_out ?? 0,
+      failed_by_reason: byCode,
+      /** The same failures in plain words, most frequent first (QUI-1482). */
+      failures: [...byText.entries()]
+        .map(([reason, count]) => ({ reason, count }))
+        .sort((a, b) => b.count - a.count),
     };
   }
 
   async recipients(id: number, query: CrmCampaignRecipientsQueryDto) {
-    await this.findOrFail(id);
+    const campaign = await this.findOrFail(id);
     const page = query.page ?? 1;
     const limit = query.limit ?? 25;
-    const where: Prisma.crm_messagesWhereInput = {
-      campaign_id: id,
-      ...(query.status ? { status: query.status } : {}),
-    };
-    const [rows, total] = await Promise.all([
-      this.prisma.crm_messages.findMany({
-        where,
-        orderBy: { id: 'asc' },
-        skip: (page - 1) * limit,
-        take: limit,
-        select: {
-          id: true,
-          status: true,
-          error_code: true,
-          sent_at: true,
-          delivered_at: true,
-          read_at: true,
-          failed_at: true,
-          cost_amount: true,
-          conversation: {
-            select: {
-              id: true,
-              contact_address: true,
-              customer: { select: { id: true, first_name: true, last_name: true } },
-            },
-          },
-        },
-      }),
-      this.prisma.crm_messages.count({ where }),
-    ]);
-    const reveal = this.segments.canReadContact();
-    const data = rows.map(({ conversation, ...row }) => ({
-      ...row,
-      conversation_id: conversation.id,
-      customer: conversation.customer,
-      address: reveal ? conversation.contact_address : maskAddress(conversation.contact_address),
-    }));
+    const { data, total } = await this.recipientPage(campaign, {
+      result: query.result ?? (query.status ? RESULT_OF_STATUS[query.status] : undefined),
+      search: query.search,
+      offset: (page - 1) * limit,
+      limit,
+    });
     return { data, total, page, limit };
+  }
+
+  /**
+   * Recipients of a send: state, times, plain reason, the message as it left,
+   * and the first answer. The chat and what it says are only for whoever may
+   * open that chat in the inbox; that there was an answer is a figure of the send.
+   */
+  async recipientPage(
+    campaign: { id: number; channel: string },
+    query: { result?: CampaignResult; search?: string; offset: number; limit: number },
+  ) {
+    const found = await this.prisma.withoutScope().$queryRaw<Array<RecipientResultRow & { total: number }>>(
+      campaignRecipientsSql(this.storeId(), campaign.id, campaign.channel, query),
+    );
+    if (!found.length) return { data: [], total: 0 };
+    const canOpen = chatAccess();
+    const rows: RecipientRow[] = await this.prisma.crm_messages.findMany({
+      where: { id: { in: found.map((row) => row.id) } },
+      select: RECIPIENT_SELECT,
+    });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const replyIds = found.flatMap((row) => {
+      const message = byId.get(row.id);
+      return row.reply_id && message && canOpen(message.conversation) ? [row.reply_id] : [];
+    });
+    const replies: RecipientReply[] = replyIds.length
+      ? await this.prisma.crm_messages.findMany({
+          where: { id: { in: replyIds } },
+          select: { id: true, body: true, media: true },
+        })
+      : [];
+    const replyText = new Map(replies.map((reply) => [reply.id, replyPreview(reply)]));
+    const reveal = this.segments.canReadContact();
+    const data = found.flatMap((result) => {
+      const message = byId.get(result.id);
+      if (!message) return [];
+      const {
+        conversation,
+        error_message,
+        status_reason_code,
+        template_variables,
+        template_key,
+        email_template_id,
+        storage_status,
+        html_s3_key,
+        content_protected,
+        ...row
+      } = message;
+      const open = canOpen(conversation);
+      return [
+        {
+          ...row,
+          // With a template the row only keeps its name: the email the customer
+          // got is the stored one, for whoever may open that chat.
+          email_templated: campaign.channel === 'email' && !!(template_key || email_template_id),
+          email_preview: open && !content_protected && storage_status === 'stored' && !!html_s3_key,
+          template_variables: sentVariables(template_variables),
+          failure_reason:
+            row.status === 'failed' || row.status === 'bounced'
+              ? campaignMessageFailureText(campaign.channel, {
+                  error_code: row.error_code,
+                  error_message,
+                  status_reason_code,
+                })
+              : null,
+          replied_at: result.replied_at,
+          reply_text: result.reply_id ? (replyText.get(result.reply_id) ?? null) : null,
+          opted_out_at: result.opted_out_at,
+          conversation_id: open ? conversation.id : null,
+          customer: customerRef(conversation.customer),
+          address: reveal ? conversation.contact_address : maskAddress(conversation.contact_address),
+        },
+      ];
+    });
+    return { data, total: found[0].total };
+  }
+
+  /** Customers of a follow-up group of a send, without who opted out (QUI-1482). */
+  async customersWith(campaign: { id: number; channel: string }, result: CampaignResult) {
+    const rows = await this.prisma.withoutScope().$queryRaw<Array<{ customer_id: number }>>(
+      campaignCustomersSql(this.storeId(), campaign.id, campaign.channel, result),
+    );
+    return rows.map((row) => row.customer_id);
   }
 
   /**
@@ -687,20 +1368,7 @@ export class CrmCampaignsService {
       content.channel,
       this.config.get<string>('SNS_SMS_DEFAULT_COUNTRY_CODE') || '57',
     );
-    const prices = await this.prices.resolve();
-    const estimatedCost = estimateCampaignCost(
-      audience.eligible,
-      { channel: content.channel, body: content.body },
-      storeName,
-      {
-        sms_price_table: prices.sms_price_table.value,
-        whatsapp_price_table: prices.whatsapp_price_table.value,
-        email_price_usd: prices.email_price_usd.value,
-      },
-    );
-
-    const spendRemaining =
-      content.channel === 'sms' ? await this.smsRemaining(storeId, now) : null;
+    const cost = await this.costOf(storeId, content, audience, storeName, now);
 
     return {
       audience,
@@ -712,23 +1380,52 @@ export class CrmCampaignsService {
         segment_total: totals.total,
         segments_overlap: totals.overlap,
         recipients: audience.eligible.length,
+        recipients_unknown_consent: unknownConsentCount(audience.eligible),
         excluded_no_consent: audience.excluded_no_consent,
         excluded_opted_out: audience.excluded_opted_out,
         excluded_unknown: audience.excluded_unknown,
         excluded_no_address: audience.excluded_no_address,
         excluded_duplicate: audience.excluded_duplicate,
-        estimated_cost: estimatedCost,
-        currency: 'USD',
-        spend_remaining: spendRemaining,
-        exceeds_spend_limit:
-          content.channel === 'sms' &&
-          !this.messaging.isDryRun() &&
-          (spendRemaining === null || estimatedCost > spendRemaining + COST_TOLERANCE),
+        ...cost,
         max_recipients: max,
         exceeds_max_recipients: rows.length > max,
         template_verified: content.channel === 'whatsapp' ? templateVerified : null,
         sample: await this.sample(storeId, content, audience, storeName),
       },
+    };
+  }
+
+  /** Cost of reaching `audience` with `content`, against what is left of the SMS cap. */
+  async costOf(
+    storeId: number,
+    content: Pick<CampaignContent, 'channel' | 'body'>,
+    audience: CampaignAudience,
+    storeName: string,
+    now = new Date(),
+  ): Promise<
+    Pick<CampaignEstimate, 'estimated_cost' | 'currency' | 'spend_remaining' | 'exceeds_spend_limit'>
+  > {
+    const prices = await this.prices.resolve();
+    const estimatedCost = estimateCampaignCost(
+      audience.eligible,
+      { channel: content.channel, body: content.body },
+      storeName,
+      {
+        sms_price_table: prices.sms_price_table.value,
+        whatsapp_price_table: prices.whatsapp_price_table.value,
+        email_price_usd: prices.email_price_usd.value,
+      },
+    );
+    const spendRemaining =
+      content.channel === 'sms' ? await this.smsRemaining(storeId, now) : null;
+    return {
+      estimated_cost: estimatedCost,
+      currency: 'USD',
+      spend_remaining: spendRemaining,
+      exceeds_spend_limit:
+        content.channel === 'sms' &&
+        !this.messaging.isDryRun() &&
+        (spendRemaining === null || estimatedCost > spendRemaining + COST_TOLERANCE),
     };
   }
 
@@ -902,27 +1599,8 @@ export class CrmCampaignsService {
     return coupon.id;
   }
 
-  /**
-   * The campaign's library template and its «Enviar este correo» switch
-   * (scope `campaign`). Saved only here, with the campaign: the generic
-   * assignments endpoint refuses the `campaign` scope.
-   */
-  private async assignTemplate(
-    campaignId: number,
-    templateId: number,
-    enabled: boolean,
-  ): Promise<void> {
-    await this.assignments.upsert({
-      scope: 'campaign',
-      scope_ref: String(campaignId),
-      channel: 'email',
-      template_id: templateId,
-      enabled,
-    });
-  }
-
   /** `email_template_id`/`email_template_name` of each campaign, from its assignment. */
-  private async emailTemplatesOf(campaignIds: number[]) {
+  async emailTemplatesOf(campaignIds: number[]) {
     const none = {
       email_template_id: null as number | null,
       email_template_name: null as string | null,
@@ -1031,7 +1709,9 @@ export class CrmCampaignsService {
     if (!cached.length) return false;
     const usable = pickCampaignTemplate(cached);
     if (!usable) {
-      throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
+      throw invalid(
+        `La plantilla debe estar aprobada en Meta y ser de categoría MARKETING. ${templateStateText(cached)}`.trim(),
+      );
     }
     // QUI-1199 (D8): the dispatcher would not send a switched-off template.
     if (usable.is_active === false) {
@@ -1067,57 +1747,136 @@ export class CrmCampaignsService {
     });
   }
 
-  /**
-   * QUI-1132 · Contract of templates in flows: the template of a WhatsApp
-   * campaign is its `campaign:<id>` assignment, with the «Enviar este WhatsApp»
-   * switch the owner turned on in the wizard; the dispatcher reads it back with
-   * `resolve`. Saved with the campaign, never apart: if it cannot be saved the
-   * campaign is not created either.
-   */
-  private async linkWhatsappTemplate(
-    campaignId: number,
-    content: CampaignContent,
-    enabled: boolean,
-  ): Promise<void> {
-    if (content.channel !== 'whatsapp' || !content.template_name || !content.template_language) {
-      return;
-    }
-    try {
-      const template = pickCampaignTemplate(
-        await this.whatsappTemplateCandidates(content.template_name, content.template_language),
+  /** Content, template, switch and coupon of a save, checked (not yet its audience). */
+  private async checkContent(dto: CrmCampaignContentDto): Promise<PreparedSave> {
+    const template = await this.resolveEmailTemplate(dto);
+    const active = this.activeTemplate(dto, template);
+    const content = this.contentFromDto(dto, active);
+    this.assertWhatsappSwitch(content, dto);
+    return {
+      content,
+      template,
+      template_enabled: !!active,
+      whatsapp_enabled: dto.whatsapp_template_enabled === true,
+      coupon_id: await this.resolveCoupon(dto, content),
+    };
+  }
+
+  private assertNoSchedule(dto: CreateCrmCampaignDto): void {
+    if (dto.scheduled_at) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_CAMPAIGN_004,
+        'Una campaña prediseñada se programa al enviarla.',
       );
-      // A template Vendix does not keep yet (typed by name) is sent by name, as before.
-      if (!template) return;
-      await this.assignments.upsert({
-        scope: 'campaign',
-        scope_ref: String(campaignId),
-        channel: 'whatsapp',
-        template_id: template.id,
-        enabled,
-      });
+    }
+  }
+
+  private async assertSegmentsExist(ids: number[]): Promise<void> {
+    if (!ids.length) return;
+    const found = await this.prisma.crm_segments.findMany({
+      where: { id: { in: ids } },
+      select: { id: true },
+    });
+    if (found.length !== new Set(ids).size) {
+      throw new VendixHttpException(ErrorCodes.CRM_SEGMENT_002);
+    }
+  }
+
+  private async presentSaved(campaign: CampaignRow, save: PreparedSave) {
+    const [presented] = await this.withSegments<CampaignRow>([campaign]);
+    return {
+      ...presented,
+      email_template_id: save.template?.id ?? null,
+      email_template_name: save.template?.name ?? null,
+      email_template_enabled: save.template_enabled,
+    };
+  }
+
+  /** Assignments of a campaign just created: without them it is not kept either. */
+  private async linkNewCampaign(campaignId: number, save: PreparedSave): Promise<void> {
+    try {
+      const whatsapp = await this.whatsappTemplateId(save.content);
+      if (whatsapp) await this.assign(campaignId, 'whatsapp', whatsapp, save.whatsapp_enabled);
+      if (save.template) {
+        await this.assign(campaignId, 'email', save.template.id, save.template_enabled);
+      }
     } catch (error) {
       this.logger.warn(
-        `Campaign ${campaignId}: WhatsApp template link not saved (${(error as Error)?.message})`,
+        `Campaign ${campaignId}: template link not saved (${(error as Error)?.message})`,
       );
-      await this.prisma.crm_campaigns.deleteMany({ where: { id: campaignId, status: 'draft' } });
+      await this.discardDraft(campaignId);
       throw error;
     }
   }
 
-  /** A launch keeps the template and switch of its prepared campaign. */
-  private async copyWhatsappAssignment(sourceId: number, campaignId: number): Promise<void> {
-    const source = await this.prisma.template_assignments.findFirst({
+  /** Both channels of an edited campaign: the one it no longer uses is removed. */
+  private async saveAssignments(
+    campaignId: number,
+    save: PreparedSave,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const whatsapp = await this.whatsappTemplateId(save.content);
+    await this.assign(campaignId, 'whatsapp', whatsapp, save.whatsapp_enabled, tx);
+    await this.assign(campaignId, 'email', save.template?.id ?? null, save.template_enabled, tx);
+  }
+
+  /**
+   * QUI-1132 · Contract of templates in flows: the template of a campaign is
+   * its `campaign:<id>` assignment, with its switch; the dispatcher reads it
+   * back with `resolve`. Saved only here, with the campaign: the generic
+   * assignments endpoint refuses the `campaign` scope.
+   */
+  private async assign(
+    campaignId: number,
+    channel: 'whatsapp' | 'email',
+    templateId: number | null,
+    enabled: boolean,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const input = {
+      scope: 'campaign' as const,
+      scope_ref: String(campaignId),
+      channel,
+      template_id: templateId,
+      enabled,
+    };
+    await (tx ? this.assignments.upsert(input, tx) : this.assignments.upsert(input));
+  }
+
+  /** `null` for a template Vendix does not keep yet (typed by name): sent by name. */
+  private async whatsappTemplateId(content: CampaignContent): Promise<number | null> {
+    if (content.channel !== 'whatsapp' || !content.template_name || !content.template_language) {
+      return null;
+    }
+    const template = pickCampaignTemplate(
+      await this.whatsappTemplateCandidates(content.template_name, content.template_language),
+    );
+    return template?.id ?? null;
+  }
+
+  /** A launch or a copy keeps the template and switch of the campaign it comes from. */
+  private async copyAssignments(sourceId: number, campaignId: number): Promise<void> {
+    const whatsapp = await this.prisma.template_assignments.findFirst({
       where: { scope: 'campaign', scope_ref: String(sourceId), channel: 'whatsapp' },
       select: { template_id: true, enabled: true },
     });
-    if (!source) return;
-    await this.assignments.upsert({
-      scope: 'campaign',
-      scope_ref: String(campaignId),
-      channel: 'whatsapp',
-      template_id: source.template_id,
-      enabled: source.enabled,
+    if (whatsapp) await this.assign(campaignId, 'whatsapp', whatsapp.template_id, whatsapp.enabled);
+    const email = (await this.emailTemplatesOf([sourceId]))(sourceId);
+    if (email.email_template_id) {
+      await this.assign(campaignId, 'email', email.email_template_id, email.email_template_enabled);
+    }
+  }
+
+  /** Removes a campaign still in draft; `false` (nothing touched) once it was taken to send. */
+  private async discardDraft(campaignId: number): Promise<boolean> {
+    const removed = await this.prisma.crm_campaigns.deleteMany({
+      where: { id: campaignId, status: 'draft' },
     });
+    if (removed.count === 0) return false;
+    await this.prisma.template_assignments
+      .deleteMany({ where: { scope: 'campaign', scope_ref: String(campaignId) } })
+      .catch(() => undefined);
+    return true;
   }
 
   /**
@@ -1127,6 +1886,25 @@ export class CrmCampaignsService {
   private assertWhatsappSwitch(content: CampaignContent, dto: CrmCampaignContentDto): void {
     if (content.channel === 'whatsapp' && dto.whatsapp_template_enabled !== true) {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, WHATSAPP_SWITCH_OFF);
+    }
+  }
+
+  /**
+   * The template of the campaign can still be sent now. An email one that was
+   * deleted or switched off used to fail only after the confirmation (QUI-1482).
+   */
+  async assertTemplateSendable(id: number, channel: CampaignChannel): Promise<void> {
+    if (channel === 'whatsapp') return this.assertWhatsappSwitchOn(id);
+    if (channel !== 'email') return;
+    const assigned = await this.prisma.template_assignments.findFirst({
+      where: { scope: 'campaign', scope_ref: String(id), channel: 'email' },
+      select: { enabled: true },
+    });
+    if (!assigned?.enabled) return;
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_001);
+    if (!(await this.assignments.resolve(storeId, 'campaign', id, 'email'))) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, EMAIL_TEMPLATE_UNSENDABLE);
     }
   }
 
@@ -1151,7 +1929,7 @@ export class CrmCampaignsService {
   }
 
   /** In dry-run nothing is sent, so no real channel is needed (same as `MessagingService`). */
-  private async assertChannelConnected(storeId: number, channel: CampaignChannel) {
+  async assertChannelConnected(storeId: number, channel: CampaignChannel) {
     if (this.messaging.isDryRun()) return;
     const row = await this.prisma.social_channels.findFirst({
       where: {
@@ -1173,13 +1951,14 @@ export class CrmCampaignsService {
     return row ? this.smsSpend.snapshot(row, now).remaining : null;
   }
 
+  /** A valid future date, moved to the next legal hours when it falls outside them. */
   private parseSchedule(value: string | undefined): Date | null {
     if (!value) return null;
     const date = new Date(value);
     if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_007);
     }
-    return date;
+    return nextAdvertisingTime(date);
   }
 
   /** A prepared campaign that can still be launched (not archived). */
@@ -1191,7 +1970,21 @@ export class CrmCampaignsService {
     return campaign;
   }
 
-  private async findOrFail(id: number) {
+  private storeId(): number {
+    return resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001).store_id;
+  }
+
+  /** What can be sent to new segments: a prepared campaign, or a send that already ended. */
+  private async launchableOrFail(id: number) {
+    const campaign = await this.findOrFail(id);
+    const ready = campaign.is_prepared
+      ? campaign.status === 'draft'
+      : ['sent', 'failed', 'cancelled'].includes(campaign.status);
+    if (!ready) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_002);
+    return campaign;
+  }
+
+  async findOrFail(id: number): Promise<CampaignRow> {
     const campaign = await this.prisma.crm_campaigns.findFirst({
       where: { id },
       select: CAMPAIGN_SELECT,
@@ -1204,7 +1997,7 @@ export class CrmCampaignsService {
    * Presents campaigns with `segments` (id and name of every segment of the
    * send, in order; deleted ones are left out), read in a single query.
    */
-  private async withSegments<
+  async withSegments<
     T extends {
       estimated_cost: Prisma.Decimal | null;
       segment_ids?: number[] | null;

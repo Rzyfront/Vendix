@@ -33,7 +33,7 @@ describe('absorbInclusiveLine — kernel único (A.2)', () => {
   const inc8 = { rate: 8, rate_basis: 'percent', tax_type: 'inc', is_inclusive: true };
 
   it('expone versión y cota fija', () => {
-    expect(INCLUSIVE_ABSORB_KERNEL_VERSION).toBe('inclusive-absorb-v1');
+    expect(INCLUSIVE_ABSORB_KERNEL_VERSION).toBe('inclusive-absorb-v2');
     expect(INCLUSIVE_ABSORB_MAX_STEPS).toBe(16);
   });
 
@@ -75,51 +75,49 @@ describe('absorbInclusiveLine — kernel único (A.2)', () => {
     expect(dianAmount(r.closed_total)).toBe('100.00');
   });
 
-  it('$17 con INC 8% termina en closest-below sin sobrecobrar (F-039, prueba de terminación)', () => {
+  it('$17 con INC 8% cierra con el centavo en la cuota (F-039, QUI-1490)', () => {
     // f(15.74) = 15.74+1.25 = 16.99; f(15.75) = 15.75+1.26 = 17.01 > 17:
-    // el bruto es INALCANZABLE (1699→1701¢). Closest-below + residuo 1¢,
-    // jamás overshoot. El timeout es la prueba de terminación: un loop de
+    // la tarifa no alcanza el bruto (1699→1701¢). El centavo va a la cuota:
+    // 1.26 = round2(15.74 × 0.08 = 1.2592). El timeout es la prueba de terminación: un loop de
     // igualdad abierto colgaría acá.
     const r = absorbInclusiveLine(line(17, [inc8]));
-    expect(r.closed_exactly).toBe(false);
+    expect(r.closed_exactly).toBe(true);
     expect(r.capped).toBe(false);
     expect(dianAmount(r.base)).toBe('15.74');
-    expect(dianAmount(r.quotas[0].quota)).toBe('1.25');
-    expect(dianAmount(r.closed_total)).toBe('16.99');
-    expect(Number(dianAmount(r.closed_total))).toBeLessThanOrEqual(17);
-    expect(r.unclosed_residual_cents).toBe(1);
+    expect(dianAmount(r.quotas[0].quota)).toBe('1.26');
+    expect(dianAmount(r.closed_total)).toBe('17.00');
+    expect(r.settled_cents).toBe(1);
+    expect(r.unclosed_residual_cents).toBe(0);
   }, 10000);
 
-  it('barrido $1–$200 @ 8%: siempre termina, nunca sobrecobra, pasos bajo la cota', () => {
+  it('barrido $1–$200 @ 8%: siempre termina y cierra exacto, pasos bajo la cota', () => {
     // Prueba de terminación por exhaustividad en el rango crítico: cada bruto
-    // o cierra exacto o declara su residuo, con pasos ≤ cota fija.
+    // cierra exacto, con pasos ≤ cota fija.
     for (let gross = 1; gross <= 200; gross++) {
       const r = absorbInclusiveLine(line(gross, [inc8]));
       expect(r.steps).toBeLessThanOrEqual(INCLUSIVE_ABSORB_MAX_STEPS);
       expect(r.capped).toBe(false);
-      expect(Number(dianAmount(r.closed_total))).toBeLessThanOrEqual(gross);
-      const residual = Math.round((gross - Number(dianAmount(r.closed_total))) * 100);
-      expect(residual).toBe(r.unclosed_residual_cents);
-      if (r.closed_exactly) expect(residual).toBe(0);
+      expect(r.closed_exactly).toBe(true);
+      expect(Number(dianAmount(r.closed_total))).toBe(gross);
     }
   });
 
-  it('$3.000 con IVA 19% + INC 8% ⇒ closest-below 2999.99, residuo 1 (F-007)', () => {
+  it('$3.000 con IVA 19% + INC 8% ⇒ el centavo va al IVA, 3000.00 (F-007)', () => {
     // B0 = trunc(3000/1.27) = 2362.20; f = 2999.98.
     // +1¢: 2362.21 + 448.81 + 188.97 = 2999.99 ✓.
-    // +2¢: el IVA salta a 448.82 ⇒ 3000.01 overshoot: multi-tasa avanza 1+k.
+    // +2¢ saltaría a 3000.01: el centavo va a la tarifa mayor, 448.82.
     const r = absorbInclusiveLine(
       line(3000, [
         { rate: 19, rate_basis: 'percent', tax_type: 'iva', is_inclusive: true },
         inc8,
       ]),
     );
-    expect(r.closed_exactly).toBe(false);
+    expect(r.closed_exactly).toBe(true);
     expect(dianAmount(r.base)).toBe('2362.21');
-    expect(dianAmount(r.quotas[0].quota)).toBe('448.81');
+    expect(dianAmount(r.quotas[0].quota)).toBe('448.82');
     expect(dianAmount(r.quotas[1].quota)).toBe('188.97');
-    expect(dianAmount(r.closed_total)).toBe('2999.99');
-    expect(r.unclosed_residual_cents).toBe(1);
+    expect(dianAmount(r.closed_total)).toBe('3000.00');
+    expect(r.unclosed_residual_cents).toBe(0);
   });
 
   it('$1.000 con IVA 19% + IVA 5% ⇒ base 806.46, total 1000.00', () => {
@@ -168,15 +166,15 @@ describe('absorbInclusiveLine — kernel único (A.2)', () => {
     expect(c.quotas[0].rate_basis).toBe('fraction');
   });
 
-  it('G=2990.11 ($3.000 − 9.89 dto.) con INC 8% ⇒ closest-below 2990.10 (F-006)', () => {
+  it('G=2990.11 ($3.000 − 9.89 dto.) con INC 8% ⇒ cierra en 2990.11 (F-006)', () => {
     // B0 = trunc(2990.11/1.08) = 2768.62; f = 2990.10.
-    // +1¢ ⇒ 2990.12 overshoot: closest-below + residuo.
+    // +1¢ ⇒ 2990.12: el centavo va a la cuota.
     const r = absorbInclusiveLine(line(2990.11, [inc8]));
-    expect(r.closed_exactly).toBe(false);
+    expect(r.closed_exactly).toBe(true);
     expect(dianAmount(r.base)).toBe('2768.62');
-    expect(dianAmount(r.quotas[0].quota)).toBe('221.48');
-    expect(dianAmount(r.closed_total)).toBe('2990.10');
-    expect(r.unclosed_residual_cents).toBe(1);
+    expect(dianAmount(r.quotas[0].quota)).toBe('221.49');
+    expect(dianAmount(r.closed_total)).toBe('2990.11');
+    expect(r.unclosed_residual_cents).toBe(0);
   });
 
   it('caso exacto histórico: 127000 @ 19%+8% cierra en B0, byte-idéntico', () => {

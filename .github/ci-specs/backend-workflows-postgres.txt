@@ -1,6 +1,7 @@
 # «Backend Workflows Postgres», segundo paso: pruebas contra la base real, una por una y cada una con la base limpia.
 # Solo *postgres.integration.spec.ts: usan la misma base y no pueden ir en paralelo.
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/ai-engine/vex-tokens-migrations.postgres.integration.spec.ts
 src/common/public-images/unsaved-images.postgres.integration.spec.ts
 src/common/services/fiscal-scope-transfer.postgres.integration.spec.ts
 src/common/services/operating-scope-migration.postgres.integration.spec.ts
@@ -15,6 +16,7 @@ src/domains/store/analytics/services/matching-reports.postgres.integration.spec.
 src/domains/store/attendance/attendance.postgres.integration.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
 src/domains/store/cash-registers/sessions/voided-payment-reversals.postgres.integration.spec.ts
+src/domains/store/customers/crm/campaigns/campaign-recipients.postgres.integration.spec.ts
 src/domains/store/customers/crm/segments/segment-customer-search.postgres.integration.spec.ts
 src/domains/store/customers/crm/segments/segment-pipeline.postgres.integration.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/purchase-receipt-serials.postgres.integration.spec.ts
@@ -25,6 +27,7 @@ src/domains/store/dispatch-routes/undelivered-returns/undelivered-returns.postgr
 src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
 src/domains/store/inventory/shared/services/stock-batch.postgres.integration.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
+src/domains/store/loyalty/loyalty.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
 src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
 src/domains/store/orders/order-flow/services/credit-interest-return.postgres.integration.spec.ts
@@ -32,12 +35,15 @@ src/domains/store/orders/order-flow/services/refund-restock-cost.postgres.integr
 src/domains/store/orders/order-flow/services/return-decision.postgres.integration.spec.ts
 src/domains/store/orders/order-flow/services/undo-added-items.postgres.integration.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.partial-receipt.postgres.integration.spec.ts
+src/domains/store/payment-validation/auto-finish/order-auto-finish.postgres.integration.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.postgres.integration.spec.ts
 src/domains/store/payment-validation/check/payment-check.postgres.integration.spec.ts
 src/domains/store/payment-validation/insights/payment-insights.postgres.integration.spec.ts
+src/domains/store/payment-validation/services/transfer-verification.postgres.integration.spec.ts
 src/domains/store/payment-validation/sources/payment-notice-sources.postgres.integration.spec.ts
 src/domains/store/payroll/payroll-runs/payroll-reapproval.postgres.integration.spec.ts
 src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
+src/domains/store/subscriptions/services/ai-topup-offers.postgres.integration.spec.ts
 src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
 src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
 src/domains/store/tables/table-reprice-lock.postgres.integration.spec.ts

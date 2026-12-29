@@ -179,6 +179,15 @@ export interface CrmEmailAttachment {
   available: boolean;
 }
 
+/** Campaign of a message and who sent or scheduled it; internal (QUI-1482). */
+export interface CrmMessageCampaign {
+  id: number;
+  name: string;
+  scheduled: boolean;
+  /** `null` when it is not known (old sends). */
+  sent_by: { id: number; name: string; via: 'vex' | 'external_ai' | null } | null;
+}
+
 export interface CrmMessage {
   id: number;
   conversation_id: number;
@@ -199,6 +208,8 @@ export interface CrmMessage {
   failed_at: string | null;
   /** Set when the API returned the first send of a repeated `client_request_id`. */
   duplicate?: boolean;
+  /** QUI-1495 · Advertising still in the queue: when the law lets it out. */
+  waits_until?: string | null;
   // QUI-1198 · Email data (null or absent for other channels).
   subject?: string | null;
   from_address?: string | null;
@@ -216,6 +227,7 @@ export interface CrmMessage {
   bounced_at?: string | null;
   /** QUI-1215 · Sent by the AI of a flow. */
   is_ai?: boolean;
+  campaign?: CrmMessageCampaign | null;
   /** QUI-1312 · Order created from the chat that this automatic note announces. */
   order_id?: number | null;
 }
@@ -443,6 +455,8 @@ export interface CrmInboxTemplates {
   connected: boolean;
   /** Approved templates left out because Vendix cannot send them. */
   hidden_count: number;
+  /** When an advertising one sent now goes out; `null` = at once (QUI-1495). */
+  advertising_waits_until?: string | null;
   templates: CrmInboxTemplate[];
 }
 

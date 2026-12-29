@@ -41,6 +41,8 @@ import { CrmCampaignsController } from './campaigns/crm-campaigns.controller';
 import { CrmAdsController } from './ads/crm-ads.controller';
 import { CrmAdsService } from './ads/crm-ads.service';
 import { CrmCampaignsService } from './campaigns/crm-campaigns.service';
+import { CrmCampaignHistoryService } from './campaigns/crm-campaign-history.service';
+import { CrmCampaignFollowUpService } from './campaigns/crm-campaign-follow-up.service';
 import { CrmCampaignDispatcher } from './campaigns/crm-campaign.dispatcher';
 import { CrmUnsubscribeController } from './campaigns/crm-unsubscribe.controller';
 import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
@@ -130,6 +132,8 @@ function loadAIChatModule(): typeof AIChatModule {
     CrmSegmentsService,
     CrmSegmentMembersService,
     CrmCampaignsService,
+    CrmCampaignHistoryService,
+    CrmCampaignFollowUpService,
     CrmCampaignDispatcher,
     CrmUnsubscribeService,
     WhatsappTemplatesService,
