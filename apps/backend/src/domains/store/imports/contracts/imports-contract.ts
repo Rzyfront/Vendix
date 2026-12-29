@@ -583,6 +583,8 @@ export const IMPORT_PERMISSIONS = {
   archive_read: 'store:imports:archive:read',
   /** Delete the kept original file (D21, §18.2): owner only. */
   archive_delete: 'store:imports:archive:delete',
+  /** Download the rows of the historical archive in Excel (§18.2, u6-04): owner and admin. */
+  archive_export: 'store:imports:archive:export',
 } as const;
 
 export type ImportPermission =

@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { isProductTarget } from '../classify/cascade/rule-level';
-import { isSupplierDataHeader } from '../classify/cascade/signatures';
+import { isPastStock, isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
 import { dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from '../analysis/import-half-read';
@@ -18,6 +18,7 @@ import {
   importAiBatchDedupId,
   isImportMovementKind,
   isImportTargetKey,
+  isImportUnsupportedKind,
   type FieldSpec,
   type ImportDecisionKind,
   type ImportDecisionOption,
@@ -1607,9 +1608,11 @@ export class ImportStagingService {
     if (targetKey === null) return { target: null, movement: null };
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
     assertImportTargetOn(targetKey);
-    // Set aside because it is of no module: it has no rows nor a mark that says
-    // history, so the direct request is refused here too.
-    if (table.status === 'unsupported' && table.unsupported_kind === 'other') {
+    // A voucher that does not say what it was. A sheet nobody knew carries the
+    // mark that it is not history, and the person may say what it is (§18.3).
+    // An old import may have a kind this version does not know: it reads as «other».
+    const unnamed = table.unsupported_kind === 'other' || !isImportUnsupportedKind(table.unsupported_kind);
+    if (table.status === 'unsupported' && unnamed && record(table.decided_by)[STOCK_HISTORY_KEY] !== false) {
       throw invalid('Esta tabla no es de ningún módulo que se pueda importar. Queda guardada con tu archivo.');
     }
     // Neither has rows to load: the next analysis would set them aside again.
@@ -1624,11 +1627,13 @@ export class ImportStagingService {
       throw invalid('Lo que se leyó de esta página quedó por fuera: no hay filas para cargar. Queda guardado con tu archivo.');
     }
     // §18.3: history tells what already happened; it goes to no module, not even by hand.
-    if (await this.view.isStockHistory(run, table)) {
+    // Only the purchases already made, to «Compras», if the person says so (D18).
+    const history = isPastStock(table.unsupported_kind) || (await this.view.isStockHistory(run, table));
+    if (history && !(await this.view.historyMayGoTo(run, table, targetKey))) {
       throw invalid(await this.view.stockHistoryMessage(run, table));
     }
     const kind = movement ? this.assertMovement(targetKey, movement) : this.defaultMovement(targetKey);
-    return { target: targetKey, movement: kind, explicitMovement: !!movement };
+    return { target: targetKey, movement: kind, explicitMovement: !!movement, history };
   }
 
   /** `follows`: the table goes with another page, the one that asks what is still to be decided. */
@@ -1691,7 +1696,8 @@ export class ImportStagingService {
         decided_by: json({
           ...rest,
           // `planMove` let it through: what the person picked is respected (§18.3).
-          [STOCK_HISTORY_KEY]: false,
+          // Purchases already made are still that: from «Compras» they go nowhere else.
+          [STOCK_HISTORY_KEY]: plan.history ?? false,
           notices,
           target: { key: plan.target, decided_by: 'user' },
           movement: { kind: plan.movement, decided_by: 'user' },
@@ -1799,4 +1805,6 @@ interface MovePlan {
   target: ImportTargetKey | null;
   movement: MovementKind | null;
   explicitMovement?: boolean;
+  /** Purchases already made that the person sends to «Compras» (D18): they stay marked as history. */
+  history?: boolean;
 }

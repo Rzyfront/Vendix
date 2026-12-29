@@ -54,7 +54,7 @@ describe('ImportPanorama (u5-53)', () => {
     const kept = el().querySelector('[data-kept="20"]')!;
     expect(flat(kept)).toContain('Ventas');
     expect(flat(kept)).toContain('24.905 registros');
-    expect(flat(kept)).toContain('Tu archivo queda guardado');
+    expect(flat(kept)).toContain('Ventas históricas: Se guarda para consulta');
     expect(kept.querySelector('button')).toBeNull();
     expect(flat(el().querySelector('#import-panorama-kept'))).toBe('Queda guardado o aún no se carga');
   });

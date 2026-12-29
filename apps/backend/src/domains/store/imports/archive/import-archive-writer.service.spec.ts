@@ -35,10 +35,10 @@ import {
   type HandlerOptions,
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportStagingService } from '../staging/import-staging.service';
-import { importDocumentHmac, importArchiveSecret } from './import-archive-index';
+import { importArchiveSecret, importDocumentHmac, importNameHmacs } from './import-archive-index';
 import { ImportArchiveWriterService, importArchiveChunkKey } from './import-archive-writer.service';
-import { IMPORT_ARCHIVE_MAX_UNREADABLE, ImportArchiveRepository } from './import-archive.repository';
-import { sha, versionedS3 } from './import-archive.world-spec';
+import { IMPORT_ARCHIVE_MAX_UNREADABLE, IMPORT_ARCHIVE_NOT_FULLY_READ, ImportArchiveRepository } from './import-archive.repository';
+import { ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
 import { importRowsArchiveKey } from './import-rows-archive';
 
 /**
@@ -73,7 +73,7 @@ function bookOf(sheets: Record<string, unknown[][]>, hidden: string[] = []): Buf
 async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
   const env = await makeEnv(h, [widgetHandler('products', options)]);
   const client: any = new Proxy(h.tx as any, {
-    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
+    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => Promise<unknown>) => ownTransaction(h.tx, fn) : target[prop]),
   });
   const prisma: any = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
   const { s3, bucket, hooks } = versionedS3();
@@ -967,6 +967,140 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
         await w.keep(run, source, 'productos.csv', body, 'text/csv');
         expect(await w.write(run)).toBe('complete');
         expect((await w.archives(run)).filter((a) => a.source_id === source).map((a) => [a.table_key, a.status, a.row_count])).toEqual([['s1', 'complete', 3]]);
+      });
+    });
+
+    it('S3 caído después de un original ilegible: la marca queda en duda, sin perder la cuenta, y vuelve con el intento que llega al final (u6-37)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const body = Buffer.from('sku\nA-1\nA-2\n');
+        const { run, source } = await w.loaded(h.a, 'productos.csv', body, undefined, 'text/csv');
+        await w.keep(run, source, 'productos.csv', Buffer.from('sku\nA-1\n'), 'text/csv');
+        const mark = async () => (await w.archives(run)).filter((a) => a.table_key === 'original').map((a) => [a.status, a.row_count]);
+        for (let time = 0; time < 2; time += 1) await w.write(run);
+        expect(await mark()).toEqual([['failed', 2]]);
+        w.hooks.before = () => {
+          throw new Error('S3 down');
+        };
+        expect(await w.write(run)).toBe('failed');
+        expect(await mark()).toEqual([['pending', 2]]);
+        w.hooks.before = undefined;
+        expect(await w.write(run)).toBe('failed');
+        expect(await mark()).toEqual([['failed', 3]]);
+        // In doubt too, it goes away once the original is read.
+        w.hooks.before = () => {
+          throw new Error('S3 down');
+        };
+        await w.write(run);
+        w.hooks.before = undefined;
+        await w.keep(run, source, 'productos.csv', body, 'text/csv');
+        expect(await w.write(run)).toBe('complete');
+        expect(await mark()).toEqual([]);
+      });
+    });
+
+    it('la base falla con un documento a medio registrar: no queda como uno que nadie puede leer (u6-37)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const { run } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA-1\n'), undefined, 'text/csv');
+        const other = await h.tx.import_sources.create({
+          data: { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, file_name: 'x', sha256: sha(Buffer.from('x')), size_bytes: 1 },
+        });
+        await w.keep(run, other.id, 'nota.txt', Buffer.from('Buenas tardes, por favor enviar dos cajas de cafe para el lunes'), 'text/plain');
+        const half = async () => (await w.archives(run)).filter((a) => a.table_key === 'original').map((a) => [a.status, a.row_count]);
+        const insert = w.repo.insertEntries.bind(w.repo);
+        const broken = jest.spyOn(w.repo, 'insertEntries').mockImplementation(async (...args) => {
+          if (args[2][0]?.reason === IMPORT_ARCHIVE_NOT_FULLY_READ) throw new Error('database down');
+          return insert(...args);
+        });
+        expect(await w.write(run)).toBe('failed');
+        expect(await half()).toEqual([['pending', 0]]);
+        broken.mockRestore();
+        // The worker died there, and S3 cuts the next one.
+        await h.tx.import_archives.updateMany({ where: { run_id: run.id, store_id: run.store_id, table_key: 'original' }, data: { status: 'writing' } });
+        await h.tx.import_archives.updateMany({ where: { run_id: run.id, store_id: run.store_id, table_key: 's1' }, data: { status: 'writing' } });
+        w.hooks.before = () => {
+          throw new Error('S3 down');
+        };
+        expect(await w.write(run)).toBe('failed');
+        expect(await half()).toEqual([['pending', 0]]);
+        w.hooks.before = undefined;
+        expect(await w.write(run)).toBe('complete');
+        expect(await half()).toEqual([['complete', 1]]);
+      });
+    });
+
+    // Each one leaves its own tables as they are: what an earlier test left does not count.
+    it.each<[string, (load: (rows: number) => Promise<unknown>, tx: any) => Promise<unknown>]>([
+      ['nada', async () => undefined],
+      // The pages of the load stay, with rows nobody sees: the statistics say 0 of a table that is not empty.
+      ['los restos de una carga que se deshizo', async (load, tx) => {
+        await tx.$executeRawUnsafe('SAVEPOINT leftovers');
+        await load(50_000);
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT leftovers');
+      }],
+      ['otras 20 importaciones', async (load) => {
+        for (let i = 0; i < 20; i++) await load(5_000);
+      }],
+    ])('50.000 filas cargadas después de las últimas estadísticas, que solo conocen %s: cada tramo escribe sus estados en menos de 15 segundos (u6-37)', async (before, prepare) => {
+      await withTwoStores(async (h) => {
+        const ROWS = 50_000;
+        const w = await world(h);
+        const load = async (rows: number) => {
+          const { run, source } = await w.loaded(
+            h.a, 'productos.csv', Buffer.from(`sku\n${Array.from({ length: rows }, (_, i) => `A-${i}`).join('\n')}\n`),
+            (_k, n) => (n % 10 === 0 ? { outcome: 'error', failure_code: 'price_invalid' } : { outcome: 'created', entity: 'products', entity_id: n }), 'text/csv',
+          );
+          const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+          await h.tx.$executeRawUnsafe(
+            `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, updated_at)
+             SELECT run_id, store_id, organization_id, $2::bigint, $3::int || ':s1:' || row_number, row_number, 'create', 'valid', now() FROM import_row_outcomes WHERE run_id = $1`,
+            run.id, table_id, source,
+          );
+          await h.tx.$executeRawUnsafe(
+            `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, revert_status)
+             SELECT run_id, store_id, organization_id, $2::bigint, $3::int || ':s1:' || row_number, entity, entity_id, 'created', CASE WHEN row_number % 7 = 0 THEN 'reverted' ELSE 'pending' END
+             FROM import_row_outcomes WHERE run_id = $1 AND outcome = 'created'`,
+            run.id, table_id, source,
+          );
+          return run;
+        };
+        await prepare(load, h.tx);
+        // The statistics know nothing of what is loaded next; in this transaction no autovacuum brings them up to date.
+        for (const table of ['import_archives', 'import_archive_entries', 'import_row_outcomes', 'import_staging_rows', 'import_run_items']) await h.tx.$executeRawUnsafe(`ANALYZE ${table}`);
+        const run = await load(ROWS);
+        const took: number[] = [];
+        const stretch = (w.repo as any).syncStretch.bind(w.repo);
+        jest.spyOn(w.repo as any, 'syncStretch').mockImplementation(async (...args: unknown[]) => {
+          const start = performance.now();
+          await stretch(...args);
+          took.push(Math.round(performance.now() - start));
+        });
+        // A plan that compares every row with every row is cut, not waited for.
+        await h.tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '15s'`);
+        expect(await w.write(run)).toBe('complete');
+        process.stdout.write(`[u6-37] 50.000 filas sin estadísticas (${before}), ms por tramo: ${JSON.stringify(took)}\n`);
+        expect(took).toHaveLength(10);
+        expect(Math.max(...took)).toBeLessThan(15_000);
+
+        const [archive] = await w.archives(run);
+        const wrong = (await w.entries(archive.id)).filter(({ row_number: n, state, reason }) =>
+          n % 10 === 0 ? state !== 'archive_only' || reason !== 'price_invalid' : state !== (n % 7 === 0 ? 'reverted' : 'loaded') || reason !== null,
+        );
+        expect(wrong).toEqual([]);
+      });
+    }, 600_000);
+
+    it('el nombre del tercero queda como una huella por palabra, y el vendedor no (u6-37)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const { run } = await w.loaded(h.a, 'ventas.csv', Buffer.from('Factura;Cliente;Vendedor\nFV-1;Laura Gómez;Ana Ruiz\nFV-2;;Ana Ruiz\n'), undefined, 'text/csv');
+        expect(await w.write(run)).toBe('complete');
+        const [archive] = await w.archives(run);
+        const entries = await w.entries(archive.id);
+        expect(entries[0].name_hmacs).toEqual(importNameHmacs(importArchiveSecret()!, h.a.store_id, ['laura', 'gomez']));
+        expect(entries[1].name_hmacs).toEqual([]);
+        expect(JSON.stringify(entries, (_, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(/laura|g[oó]mez|ruiz/i);
       });
     });
 

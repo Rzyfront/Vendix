@@ -41,7 +41,7 @@ export interface CascadeTableInput {
    * photos and free text without delimiters: mandatory L work (§3.3).
    * A hidden sheet only brings rows (the first ones) when it has no header.
    */
-  table: Pick<NormalizedTable, 'columns' | 'rows'> | null;
+  table: (Pick<NormalizedTable, 'columns' | 'rows'> & Partial<Pick<NormalizedTable, 'header_source'>>) | null;
   /** Sheet name, used by source profiles only (never sent to K). */
   sheet_name?: string;
   /**
@@ -55,6 +55,12 @@ export interface CascadeTableInput {
    * answer here too.
    */
   corrects?: bigint;
+  /**
+   * `table.rows` are not all of its rows. `ended`: the others were read and
+   * all are plans or bookings that are over; `current`: some is not, or
+   * nobody read them.
+   */
+  beyond_sample?: 'ended' | 'current';
   /** Rows it brought and which ones are not records (§18.1), stored as it comes. */
   row_ledger?: ImportRowLedger;
   /**
@@ -82,6 +88,8 @@ export interface CascadeRunInput {
    * ties in R and travels to K as data, it never filters targets (D11).
    */
   context_hint?: ImportTargetKey | null;
+  /** Today in the store (`YYYY-MM-DD`); by default, today in Colombia. */
+  today?: string;
   /** «Seguir sin IA» (D20): no K call at all, the rest goes to U. */
   ai_disabled?: boolean;
   /**
