@@ -46,10 +46,17 @@ export interface CrmSegment {
 }
 
 /** Customer of a segment; contact data arrives already masked. */
+/** How a customer got into a segment. */
+export type SegmentMembershipVia = 'rule' | 'manual' | 'both';
+
 export interface SegmentCustomer {
   id: number;
   first_name: string;
   last_name: string;
+  legal_name?: string | null;
+  person_type?: string | null;
+  /** Only in the customers of a saved segment. */
+  via?: SegmentMembershipVia;
   email: string | null;
   phone: string | null;
   orders_count: number;
@@ -65,7 +72,12 @@ export interface SegmentPreview {
 
 export interface SegmentCustomersPage {
   data: SegmentCustomer[];
+  /** Customers listed: the whole segment, or the matches of a search. */
   total: number;
+  /** Size of the segment, the same with and without a search. */
+  segmentTotal: number;
+  /** A search nobody of the segment matches: store customers that do. */
+  outside: { total: number; customers: SegmentCustomer[] } | null;
   page: number;
   totalPages: number;
 }
