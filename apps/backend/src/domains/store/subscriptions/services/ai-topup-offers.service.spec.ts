@@ -109,7 +109,7 @@ describe('AiTopupOffersService', () => {
     const sql = readFileSync(
       resolve(
         __dirname,
-        '../../../../../prisma/migrations/20270621100000_ai_topup_offers/migration.sql',
+        '../../../../../prisma/migrations/20270622110000_ai_topup_offers/migration.sql',
       ),
       'utf8',
     );

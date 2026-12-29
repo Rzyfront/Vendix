@@ -15,10 +15,11 @@ import {
 import { findStoreCustomerIdByEmail } from '../../../../../email/outbound-log/outbound-email-conversation';
 import { staffRecipientExcluder } from '../../../../../email/outbound-log/outbound-email-staff';
 import { safeFilename } from '../../../../../email/outbound-log/outbound-email-recorder.service';
-import type {
-  CrmEmailReplyDelivery,
-  CrmEmailReplyOutcome,
-  CrmEmailReplyReceiver,
+import {
+  EMAIL_AUTO_REPLY_ORIGIN_KEY,
+  type CrmEmailReplyDelivery,
+  type CrmEmailReplyOutcome,
+  type CrmEmailReplyReceiver,
 } from './crm-email-reply.types';
 
 /** `crm_messages.provider` of a received reply; its id is `<SES message id>:<mailbox id>`. */
@@ -206,6 +207,8 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
           provider_message_id: providerMessageId,
           from_address: sender.slice(0, FROM_ADDRESS_MAX_LENGTH),
           sender_verified: senderVerified,
+          // QUI-1482: an automatic reply is shown, but nobody answered.
+          ...(mail.auto_reply ? { origin_key: EMAIL_AUTO_REPLY_ORIGIN_KEY } : {}),
           sent_at: receivedAt,
           created_at: receivedAt,
         },

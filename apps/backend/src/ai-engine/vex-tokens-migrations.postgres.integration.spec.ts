@@ -41,7 +41,7 @@ describeDestructiveE2E('Vex tokens migrations (Postgres)', () => {
   });
 
   it('adds the provider column and can run again', async () => {
-    const migration = sqlOf('20270622090000_ai_engine_logs_provider');
+    const migration = sqlOf('20270622090500_ai_engine_logs_provider');
     await db.query(migration);
     await db.query(migration);
     const column = await db.query(`

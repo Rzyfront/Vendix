@@ -39,3 +39,6 @@ export interface CrmEmailReplyReceiver {
   /** Never throws for a bad mail; a throw means a transient failure (retry). */
   receive(delivery: CrmEmailReplyDelivery): Promise<CrmEmailReplyOutcome>;
 }
+
+/** `crm_messages.origin_key` of an automatic reply («fuera de la oficina»): it is not an answer. */
+export const EMAIL_AUTO_REPLY_ORIGIN_KEY = 'email_auto_reply';

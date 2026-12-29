@@ -5,6 +5,9 @@
 const RETRY_TEMPLATE = 'Vuelve a enviarla eligiéndola de la lista de plantillas.';
 const RECONNECT = 'Pide a quien administra la tienda que vuelva a conectar WhatsApp.';
 const TOO_MANY = 'WhatsApp recibió demasiados mensajes seguidos. Espera unos minutos y vuelve a enviarlo.';
+/** The message may have arrived: Meta never answered. */
+export const WHATSAPP_UNCONFIRMED =
+  'WhatsApp no confirmó si lo recibió. Pregúntale al cliente si le llegó antes de volver a enviarlo.';
 const TEMPORARY = 'WhatsApp tuvo una falla temporal. Vuelve a enviarlo en unos minutos.';
 
 /** https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes */
@@ -41,8 +44,7 @@ const BY_ERROR_CODE: Record<string, string> = {
   CHANNEL_NOT_CONFIGURED: `WhatsApp no está conectado en la tienda. ${RECONNECT}`,
   TEMPLATE_INVALID: `WhatsApp no aceptó la plantilla. ${RETRY_TEMPLATE}`,
   INVALID_REQUEST: 'WhatsApp no aceptó el contenido del mensaje. Revísalo y vuelve a enviarlo.',
-  TIMEOUT:
-    'WhatsApp no confirmó si lo recibió. Pregúntale al cliente si le llegó antes de volver a enviarlo.',
+  TIMEOUT: WHATSAPP_UNCONFIRMED,
   ENQUEUE_FAILED: 'El mensaje no alcanzó a salir. Vuelve a enviarlo.',
 };
 

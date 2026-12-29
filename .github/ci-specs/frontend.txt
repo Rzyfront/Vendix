@@ -123,6 +123,7 @@
 **/customers/crm/inbox/components/email-message-card.component.spec.ts
 **/customers/crm/inbox/components/email-preview-frame.component.spec.ts
 **/customers/crm/inbox/components/inbox-header.component.spec.ts
+**/customers/crm/inbox/components/message-campaign.component.spec.ts
 **/customers/crm/inbox/components/message-composer.component.spec.ts
 **/customers/crm/inbox/components/template-picker-modal.component.spec.ts
 **/customers/crm/inbox/crm-inbox.service.spec.ts
@@ -133,6 +134,8 @@
 **/customers/crm/pipeline/pipeline-manager.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts
 **/customers/crm/segments/campaign-detail-modal.component.spec.ts
+**/customers/crm/segments/campaign-history.component.spec.ts
+**/customers/crm/segments/campaign-wizard-modal.component.spec.ts
 **/customers/crm/segments/segment-conditions.utils.spec.ts
 **/customers/crm/segments/segment-form-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
@@ -145,6 +148,7 @@
 **/customers/crm/tasks/tasks.component.spec.ts
 **/customers/customers.component.spec.ts
 **/customers/details/customer-details.component.spec.ts
+**/customers/details/profile/center/profile-campaigns.component.spec.ts
 **/customers/details/profile/center/profile-summary.component.spec.ts
 **/customers/details/profile/customer-profile.store.spec.ts
 **/customers/details/profile/header/profile-actions-bar.component.spec.ts
