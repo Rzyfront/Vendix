@@ -4,11 +4,16 @@ jest.mock('../../email/email.service', () => ({ EmailService: class {} }));
 jest.mock('@aws-sdk/client-sns', () => ({}), { virtual: true });
 
 import { Logger } from '@nestjs/common';
-import { Job } from 'bullmq';
+import { DelayedError, Job } from 'bullmq';
+import { freezeDate } from '../../testing/freeze-date';
 import { CrmOutboundProcessor } from './crm-outbound.processor';
 import { CrmOutboundJob } from './crm-outbound.constants';
 import { MessagingService } from '../messaging.service';
 import { RequestContextService } from '../../common/context/request-context.service';
+
+// Wednesday, 10 a. m. in Colombia: inside the legal hours of advertising.
+beforeEach(() => freezeDate('2026-10-28T15:00:00Z'));
+afterEach(() => jest.useRealTimers());
 
 const LAST_INBOUND = new Date('2026-10-31T10:00:00Z');
 
@@ -42,18 +47,22 @@ function job(attemptsMade = 0, attempts = 5): Job<CrmOutboundJob> {
     data: { message_id: 77 },
     attemptsMade,
     opts: { attempts },
+    moveToDelayed: jest.fn().mockResolvedValue(undefined),
   } as unknown as Job<CrmOutboundJob>;
 }
 
 function setup(
   message: ReturnType<typeof row> | null = row(),
   renderer?: { render: jest.Mock },
+  s3?: { getPresignedUrl: jest.Mock },
 ) {
   const prisma = {
     crm_messages: {
       findUnique: jest.fn().mockResolvedValue(message),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      count: jest.fn().mockResolvedValue(0),
     },
+    crm_message_templates: { count: jest.fn().mockResolvedValue(0) },
   };
   const messaging = {
     send: jest.fn().mockResolvedValue({
@@ -69,6 +78,7 @@ function setup(
     messaging,
     events as never,
     { get: () => renderer ?? null } as never,
+    s3 as never,
   );
   return { processor, prisma, messaging, events };
 }
@@ -603,6 +613,78 @@ describe('CrmOutboundProcessor', () => {
       expect(sent.html).toBeUndefined();
       expect(sent.body).toBe('Plantilla Octubre');
       expect(sent.subject).toBe('Hola');
+    });
+  });
+
+  describe('QUI-1495 · legal hours of advertising', () => {
+    const SUNDAY = '2026-10-25T15:00:00Z';
+    const MONDAY_OPENING = Date.parse('2026-10-26T12:00:00Z');
+    const campaignRow = (overrides: Record<string, unknown> = {}) =>
+      row({ campaign_id: 5, campaign: { status: 'sending', name: 'Promo' }, ...overrides });
+    const promo = { template_name: 'promo', template_language: 'es', template_variables: ['Ana'] };
+
+    it.each([
+      ['Sunday', SUNDAY, MONDAY_OPENING],
+      ['a holiday', '2026-11-02T15:00:00Z', Date.parse('2026-11-03T12:00:00Z')],
+      ['Friday at 7 p. m.', '2026-10-31T00:00:00Z', Date.parse('2026-10-31T13:00:00Z')],
+    ])('on %s a campaign message goes back to the queue, without a claim or a send', async (_name, now, opens) => {
+      freezeDate(now);
+      const { processor, prisma, messaging } = setup(campaignRow() as never);
+      const waiting = job(4, 5);
+      await expect(processor.process(waiting, 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(waiting.moveToDelayed).toHaveBeenCalledWith(opens, 'tok');
+      expect(messaging.send).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('what waits keeps its order and pace, and goes out once at the opening', async () => {
+      freezeDate(SUNDAY);
+      const { processor, prisma, messaging } = setup(campaignRow() as never);
+      prisma.crm_messages.count.mockResolvedValue(25);
+      const waiting = job();
+      await expect(processor.process(waiting, 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(waiting.moveToDelayed).toHaveBeenCalledWith(MONDAY_OPENING + 2000, 'tok');
+
+      freezeDate(new Date(MONDAY_OPENING + 2000).toISOString());
+      await processor.process(waiting, 'tok');
+      expect(messaging.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('a WhatsApp with a MARKETING template waits, whoever sends it', async () => {
+      freezeDate(SUNDAY);
+      const { processor, prisma, messaging } = setup(row(promo) as never);
+      prisma.crm_message_templates.count.mockResolvedValue(1);
+      await expect(processor.process(job(), 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(messaging.send).not.toHaveBeenCalled();
+    });
+
+    it('service messages go out at any time', async () => {
+      freezeDate(SUNDAY);
+      for (const message of [row(), row(promo), row({ channel: 'email', body: 'Tu pedido' })]) {
+        const { processor, messaging } = setup(message as never);
+        await processor.process(job(), 'tok');
+        expect(messaging.send).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('signs again the file links of a message that waited', async () => {
+      const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://b.s3.amazonaws.com/p.png?new') };
+      const url = 'https://b.s3.us-east-1.amazonaws.com/stores/x/p.png?X-Amz-Signature=old';
+      const message = (created_at: string) =>
+        campaignRow({
+          template_name: 'promo',
+          template_language: 'es',
+          template_variables: { variables: [], header_media: { type: 'image', url } },
+          created_at: new Date(created_at),
+        });
+      const waited = setup(message('2026-10-24T18:00:00Z') as never, undefined, s3);
+      await waited.processor.process(job(), 'tok');
+      expect(s3.getPresignedUrl).toHaveBeenCalledTimes(1);
+      expect((waited.messaging.send as jest.Mock).mock.calls[0][0].template.header_media.url).toContain('?new');
+
+      const recent = setup(message('2026-10-28T14:55:00Z') as never, undefined, s3);
+      await recent.processor.process(job(), 'tok');
+      expect(s3.getPresignedUrl).toHaveBeenCalledTimes(1);
     });
   });
 });

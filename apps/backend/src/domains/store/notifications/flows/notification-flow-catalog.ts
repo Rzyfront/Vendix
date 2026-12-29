@@ -896,7 +896,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
 
   // ── Flujos y tareas ───────────────────────────────────────────────────────
   // QUI-1482: only to the person who confirmed the send, with its result.
-  admin('crm_campaign_finished', 'customers_crm', 'Campaña terminada', 'Cuando termina, o no puede salir, un envío de campaña que tú confirmaste.', {
+  admin('crm_campaign_finished', 'customers_crm', 'Campaña terminada', 'Cuando termina, no puede salir o cambia de hora un envío de campaña que tú confirmaste.', {
     keywords: ['campaña', 'envío', 'segmento', 'whatsapp', 'sms', 'correo'],
     delivery: 'targeted',
   }),
