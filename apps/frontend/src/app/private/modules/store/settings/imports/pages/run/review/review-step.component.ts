@@ -217,7 +217,6 @@ interface PageProblem {
   pages: number[];
 }
 
-/** Reading again with AI, waiting for the person to accept it. */
 /** Leaving pages out takes corrections with it: how many, and what goes on if the person accepts. */
 interface EditsLostAsk {
   by: ImportEditsLostBy;
@@ -225,6 +224,7 @@ interface EditsLostAsk {
   go: () => void;
 }
 
+/** Reading again with AI, waiting for the person to accept it. */
 interface RereadAsk {
   kind: ImportRereadKind;
   scope: ImportRereadScope;
