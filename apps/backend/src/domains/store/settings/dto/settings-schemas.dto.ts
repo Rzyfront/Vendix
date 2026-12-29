@@ -1801,6 +1801,19 @@ export class KitchenAutoFireSourcesDto {
   vex?: boolean;
 }
 
+/** QUI-1484 — mesas y QR antes de encender la opción general. */
+export class KitchenAutoFireBeforeDto {
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  tables_auto_fire_on_add?: boolean;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  qr_auto_fire?: boolean;
+}
+
 /** QUI-1484 — «Enviar a cocina al pedir». */
 export class KitchenAutoFireSettingsDto {
   @ApiProperty({ required: false, example: false })
@@ -1813,6 +1826,16 @@ export class KitchenAutoFireSettingsDto {
   @ValidateNested()
   @Type(() => KitchenAutoFireSourcesDto)
   sources?: KitchenAutoFireSourcesDto;
+
+  @ApiProperty({
+    type: () => KitchenAutoFireBeforeDto,
+    required: false,
+    description: 'Mesas y QR como estaban antes de encender: apagar los devuelve.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => KitchenAutoFireBeforeDto)
+  before?: KitchenAutoFireBeforeDto;
 }
 
 export class RestaurantSettingsDto {

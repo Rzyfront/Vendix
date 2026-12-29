@@ -222,8 +222,12 @@ import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
+  autoFireSourceOf,
+  autoFiresSource,
   queueCorrectionInTx,
+  requestKitchenAutoFire,
   requestKitchenPrint,
+  unsentDishesWhere,
 } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
@@ -2953,6 +2957,56 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1484 — con «Enviar a cocina al pedir», lo que se cobra o queda contra
+   * entrega desde Órdenes va solo a cocina. Se pide aquí y no por
+   * `order.status_changed`: ese aviso sale con el estado del reclamo
+   * (`processing`), no con el de antes de cobrar. «Procesar orden completa»
+   * (`strictKitchenPending`) entrega todo enseguida y no lo pide.
+   */
+  private requestKitchenAfterCharge(
+    order: { id: number; store_id: number; channel: string; service_session_id?: number | null },
+    options: { strictKitchenPending?: boolean } | undefined,
+  ): void {
+    const source = autoFireSourceOf(order.channel);
+    if (!source || options?.strictKitchenPending || order.service_session_id != null) return;
+    requestKitchenAutoFire(this.eventEmitter, {
+      store_id: order.store_id,
+      order_id: order.id,
+      source,
+    });
+  }
+
+  /**
+   * ¿Falta enviar platos que van a salir solos a cocina? Cobrada, la orden queda
+   * en `processing` hasta que la cocina los entregue, igual que con platos ya
+   * enviados: cerrada no se podrían enviar.
+   */
+  private async awaitsKitchenAutoFire(
+    order: {
+      id: number;
+      channel: string;
+      service_session_id?: number | null;
+      stores?: { industries?: unknown } | null;
+    },
+    options: { strictKitchenPending?: boolean } | undefined,
+    settings: unknown,
+  ): Promise<boolean> {
+    const source = autoFireSourceOf(order.channel);
+    if (!source || options?.strictKitchenPending || order.service_session_id != null) return false;
+    const restaurant = (settings as { restaurant?: unknown } | null | undefined)?.restaurant;
+    if (!autoFiresSource(restaurant, source)) return false;
+    if (!storeIsRestaurant((order as any).stores?.industries)) return false;
+    // Una mesa o un programado no salen por aquí: tienen su propio momento.
+    const unsent = await this.prisma.order_items.count({
+      where: {
+        ...unsentDishesWhere(order.id),
+        orders: { fulfillment_schedule: { is: null }, table_sessions: { none: {} } },
+      },
+    });
+    return unsent > 0;
+  }
+
+  /**
    * Pay an order from POS (created state)
    * - Direct payment: goes to finished
    * - Online payment: goes to pending_payment
@@ -3605,6 +3659,7 @@ export class OrderFlowService {
         fromState: preClaimState,
       });
       paymentPersisted = true;
+      this.requestKitchenAfterCharge(order, options);
       return promised;
     }
     const paidBalance = owedTotal.toNumber();
@@ -4246,6 +4301,7 @@ export class OrderFlowService {
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
         this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
+        this.requestKitchenAfterCharge(order, options);
 
         return {
           order: updatedOrder,
@@ -4276,7 +4332,10 @@ export class OrderFlowService {
       // up). So `fastTrackOrder` opts into the OLD strict behavior via
       // `options.strictKitchenPending`, preserving its existing contract;
       // only the direct "pagar" call gets the new lenient one.
-      if (await this.hasPendingKitchenItems(orderId)) {
+      if (
+        (await this.hasPendingKitchenItems(orderId)) ||
+        (await this.awaitsKitchenAutoFire(order, options, chargeSettings))
+      ) {
         if (options?.strictKitchenPending) {
           // Los pagos `succeeded` ya están creados arriba. Los cancelamos TODOS
           // con el mismo motivo para mantener la regla "un payment por intento
@@ -4328,6 +4387,7 @@ export class OrderFlowService {
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
         this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
+        this.requestKitchenAfterCharge(order, options);
 
         return {
           order: updatedOrder,

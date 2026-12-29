@@ -7,7 +7,9 @@ import {
   DEAD_KITCHEN_ITEM_STATES,
   kitchenItemStationId,
   kitchenStationDocumentId,
+  kitchenRoundDocumentId,
   parseKitchenStationDocumentId,
+  splitKitchenRound,
 } from '../../kitchen-fire/kitchen-station-document.util';
 import { parseKitchenCancelledDocumentId } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
@@ -150,10 +152,13 @@ export class PrintDestinationsService {
   // ------------------------------------------------------------------ comandas
 
   private async kitchen(
-    { document_id, trigger }: PrintRequest,
+    request: PrintRequest,
     routes: ActivePrintRoute[],
     registerRoutes: ActivePrintRoute[],
   ): Promise<PrintDestination[]> {
+    const { trigger } = request;
+    // QUI-1484 — la que sale sola lleva solo su ronda: cada hoja conserva la marca.
+    const { document_id, only_round } = splitKitchenRound(request.document_id);
     // QUI-1484 — la hoja «Cancelado» va como una corrección: a la impresora de la original.
     const cancelled = parseKitchenCancelledDocumentId(document_id);
     const correction = cancelled ?? parseKitchenCorrectionDocumentId(document_id);
@@ -232,6 +237,7 @@ export class PrintDestinationsService {
     return Promise.all(
       sheets.map(async (sheet) => ({
         ...sheet,
+        document_id: only_round ? kitchenRoundDocumentId(sheet.document_id) : sheet.document_id,
         source_id: ticket.id,
         cash_register_id: null,
         title: [

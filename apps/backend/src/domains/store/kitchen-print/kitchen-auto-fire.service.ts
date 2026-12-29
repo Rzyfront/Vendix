@@ -1,9 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { VendixHttpException } from '@common/errors';
+import type { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   autoFiresSource,
+  isNothingToSend,
+  kitchenSendFailedNotice,
   loadRestaurantSettings,
+  unsentDishesWhere,
   type KitchenAutoFireRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
@@ -15,17 +18,24 @@ const CLOSED_STATES = new Set(['cancelled', 'refunded', 'shipped', 'delivered', 
 const UNPAID_STATES = new Set(['draft', 'created', 'pending_payment']);
 const ONLINE_CHANNELS = new Set(['ecommerce', 'whatsapp', 'marketplace']);
 
-/** Ya no había nada que enviar: otro lo envió primero. No es una falla. */
-const NOTHING_TO_SEND = new Set([
-  'KITCHEN_FIRE_ALL_ALREADY_CONSUMED',
-  'KITCHEN_FIRE_ITEM_NOT_FOUND',
-  'RESTAURANT_NOT_ENABLED',
-  'SCHED_NOTHING_TO_SEND',
-  'SCHED_KITCHEN_NOT_ALLOWED',
-]);
+/**
+ * Un pago contra entrega por cobrar: el cliente ya confirmó el pedido y la plata
+ * llega con la entrega, así que la cocina no puede esperar el pago.
+ */
+const COD_PROMISE = {
+  where: {
+    state: 'pending',
+    store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY' } },
+  },
+  take: 1,
+  select: { id: true },
+} as const satisfies Prisma.orders$paymentsArgs;
 
-const codeOf = (error: unknown): string =>
-  error instanceof VendixHttpException ? String(error.errorCode) : '';
+/** En línea solo al quedar pagado o confirmado; contra entrega, al pedir. */
+const awaitsPayment = (order: { state: string; channel: string; payments: unknown[] }): boolean =>
+  ONLINE_CHANNELS.has(order.channel) &&
+  UNPAID_STATES.has(order.state) &&
+  !(order.state === 'pending_payment' && order.payments.length > 0);
 
 /**
  * QUI-1484 — envía a cocina un pedido ya guardado, sin que nadie toque «Enviar».
@@ -56,26 +66,18 @@ export class KitchenAutoFireService {
         order_number: true,
         fulfillment_schedule: { select: { id: true } },
         table_sessions: { take: 1, select: { id: true } },
+        payments: COD_PROMISE,
       },
     });
     // Un programado espera su hora: lo envía `sendDueScheduled`.
     if (!order || CLOSED_STATES.has(order.state) || order.fulfillment_schedule) return;
     // El QR de una mesa tiene su propio ajuste (`qr_auto_fire`).
     if (source !== 'vex' && order.table_sessions.length > 0) return;
-    // En línea solo al quedar pagado o confirmado.
-    if (ONLINE_CHANNELS.has(order.channel) && UNPAID_STATES.has(order.state)) return;
+    if (awaitsPayment(order)) return;
 
     try {
       const dishes = await this.prisma.order_items.findMany({
-        where: {
-          order_id,
-          cancelled_at: null,
-          skip_kds: false,
-          product_id: { not: null },
-          inventory_consumed_at_fire: false,
-          products: { product_type: 'prepared' },
-          OR: [{ fulfillment_destination: null }, { fulfillment_destination: 'kds' }],
-        },
+        where: unsentDishesWhere(order_id),
         select: { id: true },
       });
       if (dishes.length > 0) {
@@ -87,7 +89,7 @@ export class KitchenAutoFireService {
         await this.kitchenFire.sendPendingDeliveryLines(order_id);
       }
     } catch (error) {
-      if (NOTHING_TO_SEND.has(codeOf(error))) return;
+      if (isNothingToSend(error)) return;
       await this.notifyFailure(store_id, order_id, order.order_number, error);
     }
   }
@@ -106,16 +108,16 @@ export class KitchenAutoFireService {
       select: {
         id: true,
         order_id: true,
-        order: { select: { state: true, channel: true, order_number: true } },
+        order: { select: { state: true, channel: true, order_number: true, payments: COD_PROMISE } },
       },
     });
     for (const { id, order_id, order } of due) {
       if (CLOSED_STATES.has(order.state) || order.state === 'draft') continue;
-      if (ONLINE_CHANNELS.has(order.channel) && UNPAID_STATES.has(order.state)) continue;
+      if (awaitsPayment(order)) continue;
       try {
         await this.scheduledProduction.sendToKitchen(id);
       } catch (error) {
-        if (NOTHING_TO_SEND.has(codeOf(error)) || this.told.has(id)) continue;
+        if (isNothingToSend(error) || this.told.has(id)) continue;
         this.told.add(id);
         await this.notifyFailure(store_id, order_id, order.order_number, error);
       }
@@ -129,16 +131,13 @@ export class KitchenAutoFireService {
     error: unknown,
   ): Promise<void> {
     this.logger.warn(`Pedido #${order_id} sin enviar a cocina: ${(error as Error)?.message}`);
-    const body = error instanceof VendixHttpException ? error.getResponse() : null;
-    const reason = (body as { message?: unknown } | null)?.message;
+    const notice = kitchenSendFailedNotice({ id: order_id, order_number }, error);
     await this.notifications.createAndBroadcast(
       store_id,
-      'kitchen_dispatch_failed',
-      'Un pedido no llegó a cocina',
-      `El pedido #${order_number} no se envió solo${
-        typeof reason === 'string' ? `: ${reason.replace(/\.+$/, '')}` : ''
-      }. Ábrelo y tócale «Enviar a cocina».`,
-      { order_id, order_number, kind: 'send' },
+      notice.type,
+      notice.title,
+      notice.body,
+      notice.data,
     );
   }
 }

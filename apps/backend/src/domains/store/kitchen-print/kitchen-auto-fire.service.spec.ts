@@ -7,7 +7,7 @@ import { KitchenPrintListener } from './kitchen-print.listener';
 const setup = (opts: { order?: Record<string, unknown>; fire?: unknown; on?: Record<string, unknown> } = {}) => {
   const order = {
     state: 'processing', channel: 'ecommerce', order_number: 'ORD9', fulfillment_schedule: null,
-    table_sessions: [], ...opts.order,
+    table_sessions: [], payments: [], ...opts.order,
   };
   const prisma = {
     store_settings: {
@@ -72,6 +72,22 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
     ['cancelado', { state: 'cancelled' }],
   ])('un pedido en línea %s no entra', async (_name, order) => {
     const t = setup({ order });
+    await t.service.send(request);
+    expect(t.fire.fireOrderItems).not.toHaveBeenCalled();
+  });
+
+  it('contra entrega entra al pedir: la plata llega con la entrega', async () => {
+    const cod = { state: 'pending_payment', payments: [{ id: 1 }] };
+    const t = setup({ order: cod });
+    await t.service.send(request);
+    expect(t.fire.fireOrderItems).toHaveBeenCalledTimes(1);
+    // Programado contra entrega: también a su hora.
+    await t.service.sendDueScheduled(7);
+    expect(t.scheduled.sendToKitchen).toHaveBeenCalledWith(4);
+  });
+
+  it('un pedido apenas creado no entra aunque tenga un pago pendiente', async () => {
+    const t = setup({ order: { state: 'created', payments: [{ id: 1 }] } });
     await t.service.send(request);
     expect(t.fire.fireOrderItems).not.toHaveBeenCalled();
   });

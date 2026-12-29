@@ -42,3 +42,24 @@ export function kitchenItemStationId(
 ): number {
   return item.product?.kds_id ?? ticketKdsId;
 }
+
+const ROUND_SUFFIX = ':round';
+
+/**
+ * QUI-1484 — hoja que sale sola: lleva SOLO los platos de su envío. La hoja
+ * manual de cocina física junta todas las rondas; una automática que se imprime
+ * tarde, o un reintento, repetiría los platos de los envíos siguientes.
+ * Va al final de cualquier comanda: `"90:round"`, `"90:station:3:round"`.
+ */
+export const kitchenRoundDocumentId = (documentId: number | string): string =>
+  `${documentId}${ROUND_SUFFIX}`;
+
+export function splitKitchenRound(documentId: number | string): {
+  document_id: string;
+  only_round: boolean;
+} {
+  const id = String(documentId);
+  return id.endsWith(ROUND_SUFFIX)
+    ? { document_id: id.slice(0, -ROUND_SUFFIX.length), only_round: true }
+    : { document_id: id, only_round: false };
+}

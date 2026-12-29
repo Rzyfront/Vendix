@@ -1432,6 +1432,8 @@ export interface KitchenAutoFireSettings {
   enabled?: boolean;
   /** Ausente = incluido. Mesas y QR: `tables_auto_fire_on_add` y `qr_auto_fire`. */
   sources?: Partial<Record<KitchenAutoFireSource, boolean>>;
+  /** Mesas y QR como estaban antes de encender: apagar los devuelve. */
+  before?: { tables_auto_fire_on_add?: boolean; qr_auto_fire?: boolean };
 }
 export type QrScanBehavior = 'menu_only' | 'mark_occupied' | 'open_tab' | 'require_staff';
 

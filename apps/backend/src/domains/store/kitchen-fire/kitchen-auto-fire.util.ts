@@ -1,9 +1,11 @@
 import type { Prisma } from '@prisma/client';
+import { VendixHttpException } from '../../../common/errors';
 import {
   type KitchenAutoFireSource,
   type KitchenAutoFireSettings,
 } from '../settings/interfaces/store-settings.interface';
 import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from './kitchen-mode.util';
+import { kitchenRoundDocumentId } from './kitchen-station-document.util';
 
 /**
  * QUI-1484 — «Enviar a cocina al pedir» (`restaurant.kitchen_auto_fire`). Regla
@@ -64,6 +66,54 @@ export function requestKitchenPrint(
   } catch {
     // La fila ya está en la cola: el repaso del worker la saca.
   }
+}
+
+/** Origen que decide si un pedido ya guardado va solo a cocina, según su canal. */
+export function autoFireSourceOf(channel: string | null | undefined): KitchenAutoFireSource | null {
+  if (channel === 'pos') return 'counter';
+  if (channel === 'whatsapp') return 'delivery_chat';
+  return channel === 'ecommerce' || channel === 'marketplace' ? 'online' : null;
+}
+
+/** Platos que faltan por enviar a cocina. Lo entregado sin pasar por ella no se envía. */
+export const unsentDishesWhere = (order_id: number) =>
+  ({
+    order_id,
+    cancelled_at: null,
+    skip_kds: false,
+    product_id: { not: null },
+    inventory_consumed_at_fire: false,
+    inventory_committed: false,
+    products: { product_type: 'prepared' },
+    OR: [{ fulfillment_destination: null }, { fulfillment_destination: 'kds' }],
+  }) satisfies Prisma.order_itemsWhereInput;
+
+/** Ya no había nada que enviar: otro lo envió primero. No es una falla. */
+const NOTHING_TO_SEND = new Set([
+  'KITCHEN_FIRE_ALL_ALREADY_CONSUMED',
+  'KITCHEN_FIRE_ITEM_NOT_FOUND',
+  'RESTAURANT_NOT_ENABLED',
+  'SCHED_NOTHING_TO_SEND',
+  'SCHED_KITCHEN_NOT_ALLOWED',
+]);
+
+export const isNothingToSend = (error: unknown): boolean =>
+  error instanceof VendixHttpException && NOTHING_TO_SEND.has(String(error.errorCode));
+
+/** Aviso «Un pedido no llegó a cocina»: el mismo venga de donde venga el pedido. */
+export function kitchenSendFailedNotice(
+  order: { id: number; order_number: string },
+  error: unknown,
+) {
+  const body = error instanceof VendixHttpException ? error.getResponse() : null;
+  const reason = (body as { message?: unknown } | null)?.message;
+  const why = typeof reason === 'string' ? `: ${reason.replace(/\.+$/, '')}` : '';
+  return {
+    type: 'kitchen_dispatch_failed',
+    title: 'Un pedido no llegó a cocina',
+    body: `El pedido #${order.order_number} no se envió solo${why}. Ábrelo y tócale «Enviar a cocina».`,
+    data: { order_id: order.id, order_number: order.order_number, kind: 'send' },
+  } as const;
 }
 
 const autoFireOf = (restaurant: unknown): KitchenAutoFireSettings | undefined =>
@@ -177,7 +227,7 @@ export async function queueComandasInTx(
       order_id: args.order_id,
       kitchen_ticket_id: t.id,
       kind: 'comanda',
-      document_id: String(t.id),
+      document_id: kitchenRoundDocumentId(t.id),
       requested_by: args.requested_by ?? null,
       queued_at: now,
     })),

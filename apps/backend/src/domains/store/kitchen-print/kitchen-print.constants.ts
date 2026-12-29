@@ -15,7 +15,8 @@ export const DISPATCH_RECHECK_MS = 10 * SECOND;
 export const ALERT_AFTER_MS = 45 * SECOND;
 export const DEVICE_OFFLINE_AFTER_MS = 60 * SECOND;
 export const DEVICE_SEEN_THROTTLE_MS = 20 * SECOND;
-export const DEVICE_MAX_TASKS = 5;
+/** De a una: el plazo de una hoja no corre mientras se imprimen las anteriores. */
+export const DEVICE_MAX_TASKS = 1;
 /** Un programado se envía solo hasta 2 h después de empezar su franja. */
 export const SCHEDULED_SEND_WINDOW_MS = 2 * 60 * MINUTE;
 export const FINISHED_TASK_RETENTION_DAYS = 30;
@@ -29,7 +30,6 @@ export const TASK_REASONS = {
   NOT_NEEDED: 'not_needed',
   DISCARDED: 'discarded',
 } as const;
-
 
 export const TASK_VIEW = {
   id: true,

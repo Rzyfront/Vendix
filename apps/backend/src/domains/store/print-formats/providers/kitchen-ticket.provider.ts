@@ -20,6 +20,7 @@ import {
   DEAD_KITCHEN_ITEM_STATES as DEAD_ITEM_STATES,
   kitchenItemStationId,
   parseKitchenStationDocumentId,
+  splitKitchenRound,
 } from '../../kitchen-fire/kitchen-station-document.util';
 
 const ITEM_INCLUDE = {
@@ -90,8 +91,10 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
    */
   async fetchDocumentData(
     storeId: number,
-    documentId: number | string,
+    requestedId: number | string,
   ): Promise<StandardPrintDataModel> {
+    // QUI-1484 — la comanda que sale sola lleva solo los platos de su envío.
+    const { document_id: documentId, only_round } = splitKitchenRound(requestedId);
     // QUI-1333 — comanda de corrección (`"<ticketId>:correction:<ktiId>:<n>"`):
     // la hoja lleva SOLO el plato de esta cancelación, con «−n (antes ×Q,
     // quedan ×K)» y una cabecera que la distingue de la comanda original. Sin
@@ -231,11 +234,15 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       isPhysical && (await loadAutoDeliveryStore(this.prisma, storeId)) != null;
     if (cancelledSheet) {
       const task = await this.prisma.kitchen_print_tasks.findFirst({
-        where: { document_id: String(documentId), kind: 'cancelled' },
+        where: { document_id: documentId, kind: 'cancelled' },
         select: { item_ids: true },
       });
       const cancelledIds = new Set<number>(task?.item_ids ?? []);
       sheetItems = sheetItems.filter((it: any) => cancelledIds.has(it.id));
+    } else if (isPhysical && only_round) {
+      sheetItems = sheetItems.filter(
+        (it: any) => isLiveItem(it) || (printsDelivered && it.status === 'delivered'),
+      );
     } else if (isPhysical && order?.id) {
       const siblings: any[] = await this.prisma.kitchen_tickets.findMany({
         where: { order_id: order.id, store_id: storeId },

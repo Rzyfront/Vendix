@@ -52,7 +52,13 @@ import {
 } from '../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { AddItemsToTableSessionDto } from '../../store/tables/dto';
-import { qrAutoFires } from '../../store/kitchen-fire/kitchen-auto-fire.util';
+import {
+  isKitchenAutoFireOn,
+  isNothingToSend,
+  kitchenSendFailedNotice,
+  loadRestaurantSettings,
+  qrAutoFires,
+} from '../../store/kitchen-fire/kitchen-auto-fire.util';
 import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — mismo resolvedor que
@@ -2212,6 +2218,7 @@ export class EcommerceTablesService {
     store_id: number,
     order_id: number,
   ): Promise<boolean> {
+    let fired = false;
     try {
       const store = await this.prisma.stores.findUnique({
         where: { id: store_id },
@@ -2260,6 +2267,7 @@ export class EcommerceTablesService {
           ctx,
         );
       });
+      fired = true;
 
       await this.kitchenFireService.emitKitchenFiredAfterCommit(
         store_id,
@@ -2277,7 +2285,42 @@ export class EcommerceTablesService {
         `Auto-fire failed for QR order ${order_id}: ${(err as Error).message}`,
         (err as Error).stack,
       );
-      return false;
+      if (!fired) await this.notifyAutoFireFailure(store_id, order_id, err);
+      return fired;
+    }
+  }
+
+  /**
+   * QUI-1484 — el comensal ya pidió y nadie más se entera: la tienda recibe el
+   * mismo aviso que los demás orígenes. Solo con «Enviar a cocina al pedir».
+   */
+  private async notifyAutoFireFailure(
+    store_id: number,
+    order_id: number,
+    error: unknown,
+  ): Promise<void> {
+    if (isNothingToSend(error)) return;
+    try {
+      if (!isKitchenAutoFireOn(await loadRestaurantSettings(this.prisma, store_id))) return;
+      const order = await this.prisma.orders.findFirst({
+        where: { id: order_id },
+        select: { order_number: true },
+      });
+      const notice = kitchenSendFailedNotice(
+        { id: order_id, order_number: order?.order_number ?? String(order_id) },
+        error,
+      );
+      await this.notificationsService.createAndBroadcast(
+        store_id,
+        notice.type,
+        notice.title,
+        notice.body,
+        notice.data,
+      );
+    } catch (noticeError) {
+      this.logger.error(
+        `Auto-fire notice failed for QR order ${order_id}: ${(noticeError as Error)?.message}`,
+      );
     }
   }
 

@@ -857,6 +857,39 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
   });
 
+  describe('QUI-1484: el pedido del QR no se pudo enviar a cocina', () => {
+    const fail = (kitchen_auto_fire?: { enabled: boolean }) => {
+      prismaMock.stores = {
+        ...prismaMock.stores,
+        findUnique: jest.fn().mockResolvedValue({ industries: ['restaurant'] }),
+      };
+      prismaMock.store_settings.findFirst.mockResolvedValue({
+        settings: { restaurant: { kitchen_auto_fire } },
+      });
+      prismaMock.orders.findFirst.mockResolvedValue({ order_number: 'ORD5', order_items: [{ id: 1 }] });
+      kitchenFireService.prepareFireContext = jest.fn().mockRejectedValue(new Error('sin insumo'));
+      notificationsService.createAndBroadcast = jest.fn().mockResolvedValue(null);
+      return (service as any).tryAutoFire(STORE_ID, ORDER_ID);
+    };
+
+    it('avisa a la tienda y no rompe el pedido', async () => {
+      await expect(fail({ enabled: true })).resolves.toBe(false);
+      expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(1);
+      expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+        STORE_ID,
+        'kitchen_dispatch_failed',
+        'Un pedido no llegó a cocina',
+        expect.stringContaining('ORD5'),
+        expect.objectContaining({ order_id: ORDER_ID }),
+      );
+    });
+
+    it('sin «Enviar a cocina al pedir», como antes: sin aviso', async () => {
+      await expect(fail()).resolves.toBe(false);
+      expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getBill — bruto por línea (tax_amount_item es por unidad, ADR-10)', () => {
     const runBill = async (line: Record<string, unknown>) => {
       jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({

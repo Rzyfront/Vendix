@@ -6,6 +6,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import {
   KITCHEN_AUTO_FIRE_EVENT,
   KITCHEN_PRINT_EVENT,
+  autoFireSourceOf,
   type KitchenAutoFireRequest,
   type KitchenPrintRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
@@ -14,8 +15,9 @@ import { KitchenPrintService } from './kitchen-print.service';
 
 /**
  * QUI-1484 — corre después de guardar y en segundo plano: el pedido y el cobro no
- * esperan por aquí ni se dañan si algo falla. Lo que se pierda lo recoge el repaso
- * del worker (`KitchenPrintJob`).
+ * esperan por aquí ni se dañan si algo falla. El repaso del worker (`KitchenPrintJob`)
+ * recoge las comandas ya en cola y los programados; un envío a cocina que se
+ * pierda porque el servidor se reinició justo ahí se hace a mano.
  */
 @Injectable()
 export class KitchenPrintListener {
@@ -42,7 +44,10 @@ export class KitchenPrintListener {
     await this.inStore(request.store_id, () => this.autoFire.send(request));
   }
 
-  /** Tienda en línea: entra a cocina al quedar pagada o confirmada. */
+  /**
+   * Tienda en línea: entra a cocina al quedar pagada o confirmada. «Registrar
+   * pago» no llega por aquí (sale de `processing`): lo pide `payOrder`.
+   */
   @OnEvent('order.status_changed')
   async handleStatusChanged(event: {
     store_id?: number;
@@ -59,12 +64,8 @@ export class KitchenPrintListener {
         where: { id: order_id },
         select: { channel: true },
       });
-      if (!order) return;
-      if (order.channel === 'whatsapp') {
-        await this.autoFire.send({ store_id, order_id, source: 'delivery_chat' });
-      } else if (order.channel === 'ecommerce' || order.channel === 'marketplace') {
-        await this.autoFire.send({ store_id, order_id, source: 'online' });
-      }
+      const source = autoFireSourceOf(order?.channel);
+      if (source && source !== 'counter') await this.autoFire.send({ store_id, order_id, source });
     });
   }
 

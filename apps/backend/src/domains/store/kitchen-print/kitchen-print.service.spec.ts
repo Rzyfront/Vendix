@@ -62,7 +62,7 @@ describe('KitchenPrintService (QUI-1484)', () => {
     await t.send();
     await t.at(() => t.service.dispatchPending(500));
     expect(t.db.rows('print_jobs')).toHaveLength(1);
-    expect(t.db.rows('print_jobs')[0]).toMatchObject({ document_id: '90', printer_id: printers[0].id });
+    expect(t.db.rows('print_jobs')[0]).toMatchObject({ document_id: '90:round', printer_id: printers[0].id });
     expect(t.tasks()).toMatchObject([{ status: 'queued', requested_by: 33 }]);
     expect(t.db.rows('kitchen_tickets')[0].auto_printed_at).toBeInstanceOf(Date);
   });
@@ -102,7 +102,7 @@ describe('KitchenPrintService (QUI-1484)', () => {
       expect([...first.tasks, ...second.tasks]).toHaveLength(1);
       expect(other).toEqual({ is_device: false, tasks: [] });
       const [claim] = [...first.tasks, ...second.tasks];
-      expect(claim.document_id).toBe('90');
+      expect(claim.document_id).toBe('90:round');
       await t.service.finish(claim.id, claim.claim_id, true);
       expect(await t.service.orderStatus(500)).toEqual({ order_id: 500, state: 'printed' });
     });
@@ -146,6 +146,35 @@ describe('KitchenPrintService (QUI-1484)', () => {
       await t.service.finish(tasks[0].id, tasks[0].claim_id, true);
     });
     expect(t.tasks()[0].status).toBe('printed');
+  });
+
+  it('al ponerse al día saca una hoja por envío, de a una, cada una solo con su ronda', async () => {
+    const t = setup();
+    t.ticket(90);
+    t.ticket(91);
+    await t.send(90);
+    await t.send(91);
+    await t.at(async () => {
+      await t.service.markDevice(CAJA, 'Caja');
+      await t.service.dispatchPending(500);
+      const first = (await t.service.claimForDevice(CAJA)).tasks;
+      expect(first.map((x) => x.document_id)).toEqual(['90:round']);
+      // La segunda sigue esperando: su plazo no corre mientras sale la primera.
+      expect(t.tasks()[1]).toMatchObject({ status: 'waiting', lease_expires_at: null });
+      await t.service.finish(first[0].id, first[0].claim_id, true);
+      const second = (await t.service.claimForDevice(CAJA)).tasks;
+      expect(second.map((x) => x.document_id)).toEqual(['91:round']);
+    });
+  });
+
+  it('con reglas por área, cada hoja que sale sola conserva la marca de su ronda', async () => {
+    const t = setup();
+    const { printers } = t.linkAgent(STORE, 'Cocina');
+    t.route(STORE, 'kitchen_ticket', printers[0], { kds_id: 1 });
+    t.ticket();
+    await t.send();
+    await t.at(() => t.service.dispatchPending(500));
+    expect(t.db.rows('print_jobs')).toMatchObject([{ document_id: '90:station:1:round' }]);
   });
 
   it('«Imprimir en este equipo» deja sin nada al equipo marcado', async () => {

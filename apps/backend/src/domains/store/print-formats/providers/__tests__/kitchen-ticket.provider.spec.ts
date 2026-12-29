@@ -131,6 +131,32 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items.map((i) => i.product_name)).toEqual(['Plato 1', 'Plato 3']);
   });
 
+  it('QUI-1484 físico: la que sale sola lleva solo los platos vivos de su envío', async () => {
+    const { provider, findMany } = build({
+      mode: 'physical',
+      ticket: ticketRow({ items: [item(1, 'pending'), item(2, 'cancelled')] }),
+    });
+    const data = await provider.fetchDocumentData(3, '1:round');
+    expect(findMany).not.toHaveBeenCalled();
+    expect(data.items.map((i) => i.product_name)).toEqual(['Plato 1']);
+  });
+
+  it('QUI-1484 físico: por área y solo su envío', async () => {
+    const { provider, prisma } = build({
+      mode: 'physical',
+      ticket: ticketRow({
+        kds_id: 11,
+        items: [
+          item(1, 'pending', { product: { id: 10, name: 'Arroz', kds_id: null } }),
+          item(2, 'pending', { product: { id: 20, name: 'Limonada', kds_id: 12 } }),
+        ],
+      }),
+    });
+    prisma.kds = { findFirst: jest.fn().mockResolvedValue({ name: 'Barra', code: 'bar' }) };
+    const data = await provider.fetchDocumentData(3, '1:station:12:round');
+    expect(data.items.map((i) => i.product_name)).toEqual(['Limonada']);
+  });
+
   it('virtual: solo los ítems del ticket pedido, sin consultar hermanos', async () => {
     const { provider, findMany } = build({ mode: 'virtual' });
     const data = await provider.fetchDocumentData(3, 1);
