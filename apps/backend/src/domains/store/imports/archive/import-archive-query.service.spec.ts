@@ -209,10 +209,11 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       const { sets } = await w.keep(h.a, [FOUR]);
       const { sets: other } = await w.keep(h.a, [FOUR]);
       const cursor = (await search(w, `/${other[0]}/entries`, { limit: 1 }).expect(200)).body.meta.next_cursor;
+      const own = (await search(w, `/${sets[0]}/entries`, { limit: 1 }).expect(200)).body.meta.next_cursor;
       for (const query of [
         { date_from: '2025-02-31' }, { date_from: '15/04/2025' }, { date_from: '2025-05-01', date_to: '2025-04-01' }, { document: 'Laura' },
         { total_min: 'mil' }, { total_min: 10, total_max: 5 }, { state: 'otra' }, { reason: "x'; --" }, { limit: 101 },
-        { cursor: 'no-es' }, { cursor }, { cursor: Buffer.from(`${sets[0]}:0`).toString('base64url') }, { name: 'a' }, { name: '52123456' }, { name: 'x'.repeat(121) }, { store_id: h.b.store_id },
+        { cursor: 'no-es' }, { cursor }, { cursor: Buffer.from(`${sets[0]}:1`).toString('base64url') }, { cursor: own, number: 'FV-1031' }, { name: 'a' }, { name: '52123456' }, { name: 'x'.repeat(121) }, { store_id: h.b.store_id },
       ]) {
         const res = await search(w, `/${sets[0]}/entries`, query);
         // 400 what is malformed, 422 what cannot be.
@@ -434,7 +435,14 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       // That somebody searched, and by what; never the value. Its first page, also without filters, and none of the next ones.
       const { next_cursor: cursor } = (await search(w, `/${sets[0]}/entries`, { limit: 2 }).expect(200)).body.meta;
       await search(w, `/${sets[0]}/entries`, { limit: 2, cursor }).expect(200);
-      await search(w, `/${sets[0]}/entries`, { cursor: Buffer.from(`${sets[0]}:0`).toString('base64url') }).expect(422);
+      // Written by hand, with other filters or of another person: a search without its trace.
+      const handmade = (text: string) => Buffer.from(text).toString('base64url');
+      const signature = Buffer.from(cursor, 'base64url').toString().split(':')[2];
+      for (const by of [handmade(`${sets[0]}:0`), handmade(`${sets[0]}:1`), handmade(`${sets[0]}:1:${signature}`)]) await search(w, `/${sets[0]}/entries`, { cursor: by }).expect(422);
+      await search(w, `/${sets[0]}/entries`, { cursor, document: '52123456' }).expect(422);
+      w.as(h.a, OWNER, h.b.user_id);
+      await search(w, `/${sets[0]}/entries`, { limit: 2, cursor }).expect(422);
+      w.as(h.a);
       const [searched, whole, ...others] = await w.audits('import.archive_searched');
       expect(others).toEqual([]);
       expect(whole).toMatchObject({ user_id: h.a.user_id, metadata: { archive_id: sets[0], filters: [] } });
@@ -553,6 +561,13 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
           const none = (await search(w, path, { name: 'lau gom' }).expect(200)).body;
           expect(none.data).toEqual([]);
           expect(none.meta).toMatchObject({ total: 0, notice: expect.stringMatching(/palabras completas.*número, documento, fecha o total/) });
+          // What was typed and is not looked at is said; with a whole name, nothing.
+          for (const name of ['Laura G', 'Laura 52123456']) {
+            const some = (await search(w, path, { name }).expect(200)).body;
+            expect(some.data.length).toBeGreaterThan(0);
+            expect(some.meta.notice).toMatch(/solo se buscan palabras completas/);
+          }
+          expect((await search(w, path, { name: 'laura' }).expect(200)).body.meta.notice).toBeUndefined();
           // Not of a search without a name.
           expect((await search(w, path, { number: 'NO-1' }).expect(200)).body.meta.notice).toBeUndefined();
         }
@@ -585,9 +600,13 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    /** The name in the place of the number. */
+    const NUMBERS = ['FV-1 Laurencia Gomezplata', 'FV-120 - LAURENCIA GOMEZPLATA', 'Recibo Laurencia Gomezplata 12', 'Laurencia Gomezplata', 'FV-2 Gomezplata'];
     it('ningún pedazo del nombre queda en ninguna tabla, en la cola, en la auditoría ni en los avisos; en S3 sí está la fila', async () => {
       await within(async (w, h) => {
-        const { sets, run, sources } = await w.keep(h.a, [sales(['FV-1', '2025-04-15', '52123456', 'Laurencia Gomezplata', '74500', 'Pagada'])]);
+        const { sets, run, sources } = await w.keep(h.a, [sales(['FV-1', '2025-04-15', '52123456', 'Laurencia Gomezplata', '74500', 'Pagada'], ...NUMBERS.map((number) => [number, '2025-04-15', '52123456', 'Laurencia Gomezplata', '74500', 'Pagada']))]);
+        const numbers = await h.tx.import_archive_entries.findMany({ where: { archive_id: sets[0], store_id: h.a.store_id }, orderBy: { row_number: 'asc' }, select: { document_number: true } });
+        expect(numbers.map((e) => e.document_number)).toEqual(['FV-1', ...NUMBERS.map(() => null)]);
         const name = 'gomezplata laurencia';
         await search(w, KIND, { name }).expect(200);
         await search(w, `/${sets[0]}/entries`, { name }).expect(200);
@@ -651,15 +670,18 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
         await w.keep(h.a, [sheet('FC')]);
         const rest = await search(w, KIND, { limit: 50, cursor: first.body.meta.next_cursor }).expect(200);
         expect([...listed(first), ...listed(rest)].filter((n) => !n.startsWith('FC'))).toEqual(wanted);
-        // One by hand, of another list or of another store is refused.
+        // Another search, one by hand, of another list or of another store is refused.
+        await search(w, KIND, { limit: 50, cursor: first.body.meta.next_cursor, name: 'laura' }).expect(422);
+        const ofSet = await search(w, `/${sets[0]}/entries`, { limit: 4 }).expect(200);
+        await search(w, KIND, { cursor: ofSet.body.meta.next_cursor }).expect(422);
         const other = await w.keep(h.b, [sheet('FD')]);
-        for (const text of [`t:${sets[0]}:0`, `t:${sets[0]}:999`, `${sets[0]}:3`, `t:${other.sets[0]}:3`, 'x']) {
+        for (const text of [`t:${sets[0]}:0`, `t:${sets[0]}:3`, `t:${sets[0]}:999`, `${sets[0]}:3`, `t:${other.sets[0]}:3`, 'x']) {
           await search(w, KIND, { cursor: Buffer.from(text).toString('base64url') }).expect(422);
         }
         const searches = await w.audits('import.archive_searched');
-        // Only first pages: 4 filters by 5 sizes, and the last one.
-        expect(searches).toHaveLength(21);
-        expect(searches.at(-1)).toMatchObject({ store_id: h.a.store_id, user_id: h.a.user_id, metadata: { kind: 'historical_sales', archive_ids: sets, filters: [] } });
+        // Only first pages: 4 filters by 5 sizes, the last one, and the one of a set.
+        expect(searches).toHaveLength(22);
+        expect(searches.at(-2)).toMatchObject({ store_id: h.a.store_id, user_id: h.a.user_id, metadata: { kind: 'historical_sales', archive_ids: sets, filters: [] } });
       });
     });
 
@@ -809,7 +831,7 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
           const all = await timed(`${stats}: todas`, {});
           expect(all.meta.total).toBe(300_000);
           await timed(`${stats}: página siguiente`, { cursor: all.meta.next_cursor });
-          const middle = Buffer.from(`t:${sets[1]}:1000`).toString('base64url');
+          const middle = (w.query as any).cursorTo('historical_sales', sets[1], 1000, {});
           await timed(`${stats}: a la mitad`, { cursor: middle });
           await timed(`${stats}: documento`, { document: '52123456' });
           await timed(`${stats}: un mes`, { date_from: '2024-01-01', date_to: '2024-01-31' });
@@ -883,6 +905,12 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       }
       await move('failed');
       expect(await texts(sets[0])).toEqual(settled);
+      // A document half-read when the database failed is not the mark of one nobody can read.
+      await h.tx.import_archives.updateMany({ where: { id: mark.id, store_id: h.a.store_id }, data: { row_count: 0 } });
+      expect(await texts(sets[0])).toEqual(late);
+      expect((await texts(mark.id)).every(([provisional]: [boolean]) => provisional)).toBe(true);
+      await excel(sets[0]).expect(409);
+      await h.tx.import_archives.updateMany({ where: { id: mark.id, store_id: h.a.store_id }, data: { row_count: 3 } });
       const child = await h.createRun(h.a, { archive_status: 'failed', parent_run_id: run.id });
       expect(await texts(sets[0])).toEqual(late);
       await h.tx.import_runs.updateMany({ where: { id: child.id, store_id: child.store_id }, data: { archive_status: 'writing' } });

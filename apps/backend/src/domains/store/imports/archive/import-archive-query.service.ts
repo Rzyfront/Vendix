@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -12,7 +13,7 @@ import { IMPORT_ROW_OUTCOMES, type ImportRowOutcome } from '../contracts/imports
 import { importOutcomeReasonText, importRowIssueText } from '../outcomes/import-row-outcomes.labels';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { ImportArchiveFilterDto, ImportArchiveState, QueryImportArchivesDto, SearchImportArchiveEntriesDto } from './dto/import-archive.dto';
-import { ImportArchiveParty, importArchiveSecret, importDocumentHmac, importNameHmacs, importNameWords } from './import-archive-index';
+import { ImportArchiveParty, importArchiveSecret, importDocumentHmac, importNameHmacs, importNameWords, readImportName } from './import-archive-index';
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
 import { importArchiveChunkKey } from './import-archive-writer.service';
 import { IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_KEY } from './import-archive.repository';
@@ -33,6 +34,7 @@ const ROWS_UNREADABLE_TEXT = 'No pudimos leer estas filas. Intenta de nuevo en u
 const PAYROLL_TEXT = 'Estos datos son de empleados o de nómina. Para verlos necesitas permiso para ver Nómina.';
 const SEARCH_OFF_TEXT = 'La búsqueda por documento o por nombre no está disponible en este momento. Ya avisamos a soporte.';
 const NAME_NOT_FOUND_TEXT = 'No encontramos ese nombre. Se busca por palabras completas: revisa cómo está escrito, o busca por número, documento, fecha o total.';
+const NAME_PART_IGNORED_TEXT = 'Del nombre solo se buscan palabras completas: las letras y cifras sueltas y los números de documento no cuentan.';
 const NAME_INVALID_TEXT = 'Escribe al menos una palabra completa del nombre. Un documento se busca en su propio filtro.';
 const PARTY_UNREAD_TEXT = 'No pudimos leer el cliente ni el estado de esta fila. Intenta de nuevo en un momento.';
 const PARTY_LOST_TEXT = 'No encontramos el cliente ni el estado de esta fila. Ya avisamos a soporte.';
@@ -391,7 +393,7 @@ export class ImportArchiveQueryService {
     const set = await this.open(archiveId);
     const limit = query.limit ?? 50;
     const filter = this.filterOf(set, query);
-    const after = query.cursor == null ? null : this.cursorOf(set, query.cursor);
+    const after = query.cursor == null ? null : this.cursorOf(set, filter, query.cursor);
     // Before the rows: what changes after this look only makes them newer.
     const standing = await this.standing(set);
     const [rows, total] = await Promise.all([
@@ -406,9 +408,9 @@ export class ImportArchiveQueryService {
     return {
       data: views.map((view, i) => ({ ...view, ...parties[i] })),
       // By row of the file, which never changes: a page never repeats nor skips one, whatever is archived meanwhile.
-      next_cursor: rows.length > limit ? Buffer.from(`${set.id}:${shown[shown.length - 1].row_number}`).toString('base64url') : null,
+      next_cursor: rows.length > limit ? this.cursorTo('', set.id, shown[shown.length - 1].row_number, filter) : null,
       ...(total === undefined ? {} : { total }),
-      ...noticeOf(filter, total, standing),
+      ...noticeOf(filter, total, standing, query.name),
     };
   }
 
@@ -440,7 +442,7 @@ export class ImportArchiveQueryService {
     const { open, ...locked } = unlocked(all, await this.missingPermissions(all));
     const limit = query.limit ?? 50;
     const filter = this.filterOf(open[0] ?? null, query);
-    const after = query.cursor == null ? null : await this.listedCursor(open, query.cursor);
+    const after = query.cursor == null ? null : await this.listedCursor(kind, open, filter, query.cursor);
     // Before the rows: what changes after this look only makes them newer.
     const standings = await this.standings(open);
     const [rows, total] = await Promise.all([this.listed(open, filter, after, limit + 1), after === null ? this.countListed(open, filter) : undefined]);
@@ -461,9 +463,9 @@ export class ImportArchiveQueryService {
       label: importArchiveLabel(kind),
       data: shown.map((row, i) => ({ archive_id: row.archive_id, ...views.get(row)!, ...parties[i] })),
       // By a row of the file, whose set, number and date never change: a page never repeats nor skips one.
-      next_cursor: rows.length > limit ? Buffer.from(`t:${last.archive_id}:${last.row_number}`).toString('base64url') : null,
+      next_cursor: rows.length > limit ? this.cursorTo(kind, last.archive_id, last.row_number, filter) : null,
       ...(total === undefined ? {} : { total }),
-      ...noticeOf(filter, total, worst),
+      ...noticeOf(filter, total, worst, query.name),
       ...locked,
     };
   }
@@ -493,12 +495,12 @@ export class ImportArchiveQueryService {
   }
 
   /** The cursor only names a row: its date is in the index, also for whoever cannot see it any more. */
-  private async listedCursor(sets: readonly ImportArchiveSet[], cursor: string): Promise<ListedCursor> {
-    const [, archive, row] = /^t:(\d{1,10}):(\d{1,10})$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
-    const set = sets.find((s) => s.id === idOf(archive ?? ''));
+  private async listedCursor(kind: string, sets: readonly ImportArchiveSet[], filter: ImportArchiveFilter, cursor: string): Promise<ListedCursor> {
+    const { archive_id, row_number } = this.cursorFrom(kind, filter, cursor);
+    const set = sets.find((s) => s.id === archive_id);
     const found = set
       ? ((await this.prisma.import_archive_entries.findFirst({
-          where: { archive_id: set.id, store_id: set.run.store_id, row_number: idOf(row) },
+          where: { archive_id: set.id, store_id: set.run.store_id, row_number },
           select: { archive_id: true, row_number: true, entry_date: true },
         })) as Pick<ListedRow, 'archive_id' | 'row_number' | 'entry_date'> | null)
       : null;
@@ -794,11 +796,30 @@ export class ImportArchiveQueryService {
     };
   }
 
-  private cursorOf(set: ImportArchiveSet, cursor: string): number {
-    const [, archive, row] = /^(\d{1,10}):(\d{1,10})$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
-    // Row 0 is none: it would be the first page without its trace.
-    if (idOf(archive ?? '') !== set.id || idOf(row) === 0) throw invalid(CURSOR_TEXT);
-    return idOf(row);
+  private cursorOf(set: ImportArchiveSet, filter: ImportArchiveFilter, cursor: string): number {
+    const { archive_id, row_number } = this.cursorFrom('', filter, cursor);
+    if (archive_id !== set.id) throw invalid(CURSOR_TEXT);
+    return row_number;
+  }
+
+  /**
+   * Signed for that person, list and filters: only the first page leaves its
+   * trace, so nobody gets to the next ones without having gone through it.
+   * `list`: the type, or empty in the rows of one set.
+   */
+  private cursorTo(list: string, archiveId: number, row: number, filter: ImportArchiveFilter): string {
+    const { store_id, user_id } = this.access.context();
+    const signature = createHmac('sha256', importArchiveSecret() ?? '')
+      .update(`cursor:${JSON.stringify([store_id, user_id, list, archiveId, row, filter])}`)
+      .digest('hex')
+      .slice(0, 32);
+    return Buffer.from(`${archiveId}:${row}:${signature}`).toString('base64url');
+  }
+
+  private cursorFrom(list: string, filter: ImportArchiveFilter, cursor: string): { archive_id: number; row_number: number } {
+    const [, archive, row] = /^(\d{1,10}):(\d{1,10}):[a-f0-9]{32}$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
+    if (!archive || this.cursorTo(list, Number(archive), Number(row), filter) !== cursor) throw invalid(CURSOR_TEXT);
+    return { archive_id: Number(archive), row_number: Number(row) };
   }
 
   // ─── What happened to each row ──────────────────────────────────────────
@@ -814,7 +835,8 @@ export class ImportArchiveQueryService {
    *
    * `failed` is two things. With the mark of an original nobody can read
    * (`ImportArchiveRepository.noteUnreadable`), the attempt got to the end: the
-   * mark goes after every state is written, so a set that is whole has its last
+   * mark (its `row_count` says how many times; a document half-read has none)
+   * goes after every state is written, so a set that is whole has its last
    * word, however many times the other file fails. Without it (S3, the
    * database or the key; `doubtUnreadable` takes the mark away when a later
    * attempt ends so) nobody knows where it stopped.
@@ -832,7 +854,7 @@ export class ImportArchiveQueryService {
         ), told AS (
           SELECT runs.root, runs."archive_status", runs."archive_status" = 'failed' AND EXISTS (
             SELECT 1 FROM "import_archives" a
-            WHERE a."run_id" = runs."id" AND a."table_key" = ${IMPORT_ARCHIVE_ORIGINAL_KEY} AND a."status" = 'failed' AND ${tenantSql(store, 'a')}
+            WHERE a."run_id" = runs."id" AND a."table_key" = ${IMPORT_ARCHIVE_ORIGINAL_KEY} AND a."status" = 'failed' AND a."row_count" > 0 AND ${tenantSql(store, 'a')}
           ) AS marked FROM runs
         )
         SELECT root AS id,
@@ -846,7 +868,7 @@ export class ImportArchiveQueryService {
       sets.map((set) => {
         const run = byRun.get(set.run.id);
         // Whole, or the mark itself, which says why there is nothing else.
-        const said = set.status === 'complete' || (set.table_key === IMPORT_ARCHIVE_ORIGINAL_KEY && set.status === 'failed');
+        const said = set.status === 'complete' || (set.table_key === IMPORT_ARCHIVE_ORIGINAL_KEY && set.status === 'failed' && set.row_count > 0);
         return [set.id, !run || run.cut ? 'late' : run.open ? 'updating' : run.unreadable && !said ? 'late' : 'settled'] as const;
       }),
     );
@@ -1099,10 +1121,11 @@ function unlocked(
 }
 
 /** What the person has to know of the whole list. */
-function noticeOf(filter: ImportArchiveFilter, total: number | undefined, standing: ImportArchiveStanding): { notice?: string } {
+function noticeOf(filter: ImportArchiveFilter, total: number | undefined, standing: ImportArchiveStanding, name?: string): { notice?: string } {
   const notices = [
     ...(standing !== 'settled' && (filter.state || filter.reason) ? [UNSETTLED_FILTER_TEXTS[standing]] : []),
     ...(filter.name_hmacs && total === 0 ? [NAME_NOT_FOUND_TEXT] : []),
+    ...(filter.name_hmacs && name && readImportName(name).ignored ? [NAME_PART_IGNORED_TEXT] : []),
   ];
   return notices.length ? { notice: notices.join(' ') } : {};
 }

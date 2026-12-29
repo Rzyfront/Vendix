@@ -12,7 +12,7 @@ import { ImportExtractError } from '../extract/tabular/tabular-limits';
 import { buildHeaderNames } from '../normalize/layout-detection';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { readColumnMap } from '../staging/staging-layout';
-import { ImportArchiveIndexer, importArchiveSecret, maskArchiveLabel } from './import-archive-index';
+import { ImportArchiveIndexer, importArchiveSecret, maskArchiveColumns, maskArchiveLabel } from './import-archive-index';
 import { ImportArchiveReader, archiveCells, hasArchiveContent, type ArchiveFilePart, type ArchiveRow } from './import-archive-reader';
 import type { ImportReadRow } from './import-rows-archive';
 import {
@@ -193,9 +193,10 @@ export class ImportArchiveWriterService {
     const message = String((error as Error)?.message ?? error);
     this.logger.error(`[ImportArchive] run=${run.public_id}: ${message}`);
     // Before it says `failed`: with the mark of an earlier attempt it would read as finished.
+    // And after the half-written tables: a document half-read is not such a mark.
+    await this.repo.failOpen(run);
     await this.repo.doubtUnreadable(run);
     await this.repo.move(run, ['writing', 'pending'], 'failed');
-    await this.repo.failOpen(run);
     const secret = error instanceof ArchiveSecretMissingError;
     if (secret) {
       this.tell(run, 'IMPORT_ARCHIVE_SECRET_MISSING', 'Falta IMPORT_ARCHIVE_SECRET: el importador no puede guardar el archivo histórico', message);
@@ -711,7 +712,7 @@ class TableSink {
   }
 
   private columns(): { name: string }[] {
-    return this.names().map((name) => ({ name: maskArchiveLabel(name) }));
+    return maskArchiveColumns(this.names()).map((name) => ({ name }));
   }
 
   private async flush(): Promise<void> {

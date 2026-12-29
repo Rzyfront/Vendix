@@ -14,7 +14,7 @@ import { ImportArchiveExportService, type ImportArchiveExportJobData } from './i
 import { ImportArchiveQueryService } from './import-archive-query.service';
 import { ImportArchiveWriterService } from './import-archive-writer.service';
 import { ImportArchiveRepository } from './import-archive.repository';
-import { sha, versionedS3 } from './import-archive.world-spec';
+import { ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
 
 /**
  * World of the u6-04 specs: the real routes with their guard, services, writer
@@ -73,7 +73,7 @@ export class MemoryQueue {
 /** `sheet_rows`: rows that fit in a sheet of Excel, to cut one without a million of them. */
 export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number) {
   const client: any = new Proxy(h.tx as any, {
-    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
+    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => Promise<unknown>) => ownTransaction(h.tx, fn) : target[prop]),
   });
   const prisma: any = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
   const { s3, bucket, hooks } = versionedS3();
@@ -108,7 +108,8 @@ export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number)
     void RequestContextService.runIsolated({ ...who, roles: [], is_super_admin: false, is_owner: false, request_id: 'u604' } as any, async () => next());
   });
   app.useGlobalFilters(new UnexpectedErrors(app.getHttpAdapter()));
-  await app.init();
+  // One server for the whole case: one per request ends now and then in a «socket hang up».
+  await app.listen(0, '127.0.0.1');
 
   /** An import that loaded `sheets` (one CSV each) and whose archive is written by the real writer. */
   async function keep(store: HarnessStore, sheets: KeptSheet[], run_values: Record<string, any> = {}) {
