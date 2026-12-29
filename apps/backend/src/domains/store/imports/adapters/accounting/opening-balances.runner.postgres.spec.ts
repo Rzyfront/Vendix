@@ -3645,7 +3645,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       await execute(store, job);
       expect([await entriesOf(store), await loaded()]).toEqual([[], 0]);
       expect(await errorsOf(job)).toContainEqual(
-        expect.objectContaining({ code: 'decision_required', message: expect.stringMatching(/esos asientos no quedaron en tu contabilidad.*«Reintentar filas con error»/) }),
+        expect.objectContaining({ code: 'decision_required', message: expect.stringMatching(/esos asientos no quedaron en tu contabilidad.*«Corregir ahora»/) }),
       );
       jest.restoreAllMocks();
       // On its own, it asks nothing about entries that are not there, and loads with its entry.

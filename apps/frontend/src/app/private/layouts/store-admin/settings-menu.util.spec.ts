@@ -69,6 +69,12 @@ describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', (
       for (const [url, active] of [
         ['/admin/configuracion/ventas', true],
         ['/admin/settings/roles', true],
+        // Una importación abierta no es ninguna de sus opciones, pero está dentro de Configuración (u5-55).
+        ['/admin/settings/imports/imp_abc123', true],
+        ['/admin/settings/imports/imp_abc123?return=%2Fadmin%2Fproducts', true],
+        ['/admin/settings/imports/new', true],
+        ['/admin/settings/imports/history', true],
+        ['/admin/settings/imports/archive', false],
         ['/admin/pos', false],
       ] as const) {
         await router.navigateByUrl(url);

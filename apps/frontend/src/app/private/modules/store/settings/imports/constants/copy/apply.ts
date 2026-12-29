@@ -185,6 +185,7 @@ export const IMPORT_APPLY_COPY = {
 
   // Listo
   done: 'Importación completada',
+  doneWritten: '¡Listo! Ya están en tu tienda',
   partial: 'Se cargó una parte',
   partialUntil: (date: string): string => `Se cargó una parte. Puedes continuar hasta el ${date}`,
   partialForeignUntil: (date: string): string => `Se cargó una parte. Quien la empezó puede continuar hasta el ${date}`,
@@ -289,6 +290,10 @@ export const IMPORT_APPLY_COPY = {
       ? '1 asiento quedó en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»'
       : `${importThousands(n)} asientos quedaron en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»`,
 
+  // The first row to correct, in the main card
+  toFix: (n: number): string => plural(n, 'fila no se cargó', 'filas no se cargaron'),
+  toFixMore: (n: number): string => plural(n, 'fila más por corregir', 'filas más por corregir'),
+
   // Rows
   rowsTitle: 'Filas que no se cargaron',
   rowsFilterLabel: 'Resultado de las filas',
@@ -303,7 +308,8 @@ export const IMPORT_APPLY_COPY = {
   downloadErrorsError: 'No pudimos descargar los errores; intenta de nuevo',
   downloadImported: 'Descargar lo importado',
   downloadImportedError: 'No pudimos descargar lo importado; intenta de nuevo',
-  retryErrors: 'Reintentar filas con error',
+  /** It opens Revisar with those rows, to be corrected and loaded. */
+  retryErrors: 'Corregir ahora',
   retryErrorsError: 'No pudimos preparar el reintento; intenta de nuevo',
   errorsFile: (n: number): string => `importacion-${n}-errores.xlsx`,
   importedFile: (n: number): string => `importacion-${n}.xlsx`,

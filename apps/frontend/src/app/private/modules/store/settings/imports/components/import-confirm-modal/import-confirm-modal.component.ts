@@ -227,7 +227,7 @@ export class ImportConfirmModalComponent {
 
   readonly lines = computed<ConfirmLine[]>(() => {
     const sum = this.summary();
-    const leftOut = sum.excluded + sum.skipped + sum.left_out + sum.out_of_scope;
+    const leftOut = sum.excluded + sum.skipped + sum.left_out + sum.kept + sum.out_of_scope;
     const muted = 'text-text-secondary';
     const lines: (ConfirmLine | false)[] = [
       ...this.modules(),

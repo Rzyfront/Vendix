@@ -216,8 +216,10 @@ export class ReviewStore {
   }
 
   openTable(tableId: string): void {
-    if (this.table()?.table_id === tableId) return;
+    const same = this.table()?.table_id === tableId;
+    // Also when it is already on screen: another sheet must not take its place.
     this.wantedTable.set(tableId);
+    if (same) return;
     this.setFilter('all');
   }
 

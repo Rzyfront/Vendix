@@ -116,7 +116,7 @@ import {
   type VariantReference,
 } from '../revert/variant-references';
 import { newProductTracks } from './import-run-stock.preview';
-import { IMPORT_NEW_REFERENCE } from '../staging/staging.types';
+import { IMPORT_NEW_REFERENCE, type ImportNewReferenceIssue } from '../staging/staging.types';
 import { ProductsExistingWriter, type ProductExistingUnit, type ProductsChoiceServices } from './products-existing.writer';
 import {
   BulkImportTargetAdapter,
@@ -1370,7 +1370,11 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         for (const name of ref.names) {
           const found = await lookup(ref.kind, name);
           if (!found) {
-            add(row.id, issue(ref.field, IMPORT_NEW_REFERENCE, `Se creará la ${ref.noun} «${name}».`, 'warning'));
+            const created: ImportNewReferenceIssue = {
+              ...issue(ref.field, IMPORT_NEW_REFERENCE, `Se creará la ${ref.noun} «${name}».`, 'warning'),
+              reference: name,
+            };
+            add(row.id, created);
           } else if (found.state !== 'active') {
             add(
               row.id,
@@ -1843,10 +1847,6 @@ export class ProductsImportTargetAdapter
     return this.validator.validateRows(rows, scope);
   }
 
-  // ── Repeated rows (§18.4.1) ────────────────────────────────────────────────
-
-  /** A product or variant without a SKU takes its barcode. */
-  deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
   /** What the table is asked about its quantities with decimals (u5-55); `null` = nothing. `rows`: the new ones that bring them. */
   async measureCard(rows: readonly ImportStagingRow[], scope: ImportValidateScope): Promise<MeasureCard | null> {
     if (scope.movement === 'price_update') return null;
@@ -1864,6 +1864,10 @@ export class ProductsImportTargetAdapter
     );
   }
 
+  // ── Repeated rows (§18.4.1) ────────────────────────────────────────────────
+
+  /** A product or variant without a SKU takes its barcode. */
+  deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
     const barcode = text(data.barcode);
     if (filled(data, 'sku') || !barcode) return { data };
     return {
@@ -2552,12 +2556,12 @@ export class ProductsImportTargetAdapter
     const costs = await readCosts(ctx.tx, storeId, owned.map((o) => o.productId));
     for (const { group, productId } of owned) {
       const added = group.node.store_parent_id !== undefined;
+      // The interrupted page took its unit of sale with it.
+      if (!added) await this.saveSaleUnit(ctx.tx, productId, group, rowById);
       const stored = new Map([...variants].filter(([, v]) => v.product_id === productId).map(([id, v]) => [keyValue(v.sku), id]));
       const idsOf = (list: readonly { sku?: unknown }[]) => list.flatMap((v) => (keyValue(v.sku) ? [stored.get(keyValue(v.sku))] : []));
       const variantWhole = (sent: ParsedVariantItem): boolean => {
         const id = stored.get(keyValue(sent.sku));
-      // The interrupted page took its unit of sale with it.
-      if (!added) await this.saveSaleUnit(ctx.tx, productId, group, rowById);
         return savedVariant(id === undefined ? undefined : variants.get(id), sent, id === undefined ? null : costs.variants.get(id));
       };
       const results = await this.groupResults(
@@ -3560,10 +3564,6 @@ export class ProductsImportTargetAdapter
       if (!filled(head.data, 'base_price')) payload.base_price = Number(existing.base_price);
       if (!filled(head.data, 'name')) payload.name = existing.name;
     }
-    return { payload, ...(tax_kept ? { tax_kept } : {}) };
-  }
-
-  /** Writes the groups with the writer and builds the row results. */
     const measure = group.node.variants.length === 0 ? measureOf(head.data) : null;
     if (measure) {
       // The same columns the product editor saves; its unit of sale goes apart (`saveSaleUnit`).
@@ -3572,6 +3572,10 @@ export class ProductsImportTargetAdapter
       payload.purchase_uom_code = measure.unit;
       payload.price_unit_quantity = measure.scale;
     }
+    return { payload, ...(tax_kept ? { tax_kept } : {}) };
+  }
+
+  /** Writes the groups with the writer and builds the row results. */
   private async writeGroups(
     groups: ProductsPreviewGroup[],
     rowById: Map<number, ImportStagingRow>,
@@ -3686,11 +3690,11 @@ export class ProductsImportTargetAdapter
           continue;
         }
         const productId = Number(written.product.id);
+        await this.saveSaleUnit(ctx.tx, productId, group, rowById);
         const rowResults = await this.groupResults(group, productId, existingId, rowById, beforeProducts, beforeVariants, movement, ctx, runItems.get(productId));
         const head = rowById.get(group.head_row_id) as ImportStagingRow;
         for (const [rowId, result] of rowResults) {
           const own = taxStays.has(rowId) ? onlyTaxStayed(result, head) : result;
-        await this.saveSaleUnit(ctx.tx, productId, group, rowById);
           out.set(rowId, taxKept.has(rowId) ? { ...own, notices: [TAX_NOT_APPROVED] } : own);
         }
       }
@@ -3703,10 +3707,6 @@ export class ProductsImportTargetAdapter
     return out;
   }
 
-  /**
-   * The writer asks its context whether the person may change taxes, and the
-   * one of a job is an older copy: it gets what the person may do now.
-   */
   /** «Se vende por kg»: the main unit of sale, which the bulk writer does not take (u5-55). */
   private async saveSaleUnit(db: Db, productId: number, group: ProductsPreviewGroup, rowById: ReadonlyMap<number, ImportStagingRow>): Promise<void> {
     const measure = group.node.variants.length === 0 ? measureOf(rowById.get(group.head_row_id)?.data ?? {}) : null;
@@ -3716,6 +3716,10 @@ export class ProductsImportTargetAdapter
     await syncProductSaleUoms(db, productId, [{ uom_id: unit.id, is_principal: true }]);
   }
 
+  /**
+   * The writer asks its context whether the person may change taxes, and the
+   * one of a job is an older copy: it gets what the person may do now.
+   */
   private asWhoLoads<T>(ctx: ApplyCtx, fn: () => Promise<T>): Promise<T> {
     const current = RequestContextService.asyncLocalStorage.getStore();
     if (!current) return fn();

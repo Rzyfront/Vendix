@@ -1659,7 +1659,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect([(await tablesOf(job)).map((t) => t.status), await inventory(store)]).toEqual([['applied', 'failed', 'failed'], 500]);
       const third = (await tableOf(job, 2)).id;
       const [row] = await db().import_staging_rows.findMany({ where: { table_id: third, status: 'error' } });
-      expect(row.errors.map((e: any) => e.message).join(' ')).toMatch(/antes falló otra hoja.*«Febrero».*Reintentar filas con error/);
+      expect(row.errors.map((e: any) => e.message).join(' ')).toMatch(/antes falló otra hoja.*«Febrero».*Corregir ahora/);
     });
 
     it('Q2 · lo que ya estaba deshecho cuando salió la carga no cuenta como traído: sin «Sobran $700»', async () => {

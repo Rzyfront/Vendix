@@ -69,6 +69,8 @@ export const IMPORT_REVIEW_COPY = {
     return `Encontré ${plural(rows, one, many)}`;
   },
   foundIn: (modules: number): string => `Encontré ${plural(modules, 'módulo', 'módulos')}`,
+  /** While somebody has to say what one of them is. */
+  foundTables: (tables: number): string => `Encontré ${plural(tables, 'tabla', 'tablas')}`,
   foundInHint: (files: number, rows: number): string =>
     `${plural(files, 'archivo', 'archivos')} · ${plural(rows, 'registro', 'registros')}. Toca cualquiera para revisarlo`,
   /** Before any table, with several modules. */
@@ -124,21 +126,23 @@ export const IMPORT_REVIEW_COPY = {
   /** Under the repeated ones once the person chooses what to do with them. */
   keptHint: 'se dejan como están',
   otherStoreSummary: (n: number): string => `${plural(n, 'ya existe', 'ya existen')} en otra tienda`,
-  leftOutParts: (parts: { errors: number; excluded: number; skipped: number; leftOut: number; outOfScope: number }): string =>
+  leftOutParts: (parts: { errors: number; excluded: number; skipped: number; leftOut: number; kept: number; outOfScope: number }): string =>
     [
       parts.errors && `${importThousands(parts.errors)} con error`,
       parts.excluded && plural(parts.excluded, 'excluida', 'excluidas'),
       parts.skipped && plural(parts.skipped, 'omitida', 'omitidas'),
       parts.leftOut && `${importThousands(parts.leftOut)} en hojas que dejaste por fuera`,
+      parts.kept && plural(parts.kept, 'se guarda para consulta', 'se guardan para consulta'),
       parts.outOfScope && `${importThousands(parts.outOfScope)} fuera de alcance`,
     ]
       .filter(Boolean)
       .join(' · '),
   nothingToLoad: (reasons: string): string =>
     `No hay registros nuevos por cargar${reasons ? `: ${reasons}` : ''}. Guarda el archivo para conservarlo completo`,
-  nothingReasons: (n: { existing: number; outOfScope: number; errors: number; leftOut: number }): string =>
+  nothingReasons: (n: { existing: number; kept: number; outOfScope: number; errors: number; leftOut: number }): string =>
     [
       n.existing && plural(n.existing, 'ya existe', 'ya existen'),
+      n.kept && plural(n.kept, 'se guarda para consulta', 'se guardan para consulta'),
       n.outOfScope && `${importThousands(n.outOfScope)} fuera de alcance`,
       n.errors && `${importThousands(n.errors)} con error`,
       n.leftOut && plural(n.leftOut, 'dejado por fuera', 'dejados por fuera'),
@@ -290,10 +294,6 @@ export const IMPORT_REVIEW_COPY = {
     total: 'Suma de la importación',
     difference: 'Diferencia',
   },
-  /** Which initial loads the history replaces (§6.5.1, `auto_entries_overlap`). */
-  stockLoads: {
-    title: 'O elige qué cargas de inventario inicial reemplaza tu archivo',
-    hint: 'Primero verás cómo queda tu inventario; nada se carga todavía',
   /** How the products sold by weight or measure are loaded (`format` of the whole table). */
   measure: {
     caption: 'Así quedan los productos',
@@ -304,6 +304,10 @@ export const IMPORT_REVIEW_COPY = {
     value: 'Valor del inventario',
     inexact: 'El costo no da exacto en la unidad pequeña: se guarda redondeado a dos decimales',
   },
+  /** Which initial loads the history replaces (§6.5.1, `auto_entries_overlap`). */
+  stockLoads: {
+    title: 'O elige qué cargas de inventario inicial reemplaza tu archivo',
+    hint: 'Primero verás cómo queda tu inventario; nada se carga todavía',
     detail: (from: string, to: string, count: number): string =>
       `${from === to ? from : `${from} a ${to}`} · ${plural(count, 'asiento', 'asientos')}`,
     otherStore: (store: string): string => `Es de otra tienda: ${store}`,
@@ -363,6 +367,8 @@ export const IMPORT_REVIEW_COPY = {
   rowActions: 'Acciones',
   noRows: 'No hay filas con este filtro',
   noRowsAtAll: 'Esta tabla no tiene filas',
+  /** By the data of the notice (`will_create_reference`). */
+  createdNouns: { category_names: 'categoría', brand_name: 'marca' } as Readonly<Record<string, string | undefined>>,
   /** Categories and brands the load creates, once for all the rows on screen. */
   creates: (groups: readonly { noun: string; names: readonly string[] }[], everything: boolean): string => {
     const parts = groups.map(({ noun, names }) =>
@@ -896,16 +902,16 @@ const repeatsDocuments = (decision: Pick<ImportDecisionView, 'kind' | 'details'>
 const repeatsBalances = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
   decision.kind === 'opening_double_count' && Number(decision.details?.['wallets'] ?? 0) > 0;
 
+/** «¿Se vende por peso?»: a `format` of the whole table, which no column answers. */
+export const importIsMeasureDecision = (decision: { kind: ImportDecisionView['kind']; column?: string | null }): boolean =>
+  decision.kind === 'format' && decision.column === 'measure';
+
 /** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'> & { column?: string | null },
   where: { sheet: string; column: string; target?: ImportTargetKey | null },
 ): ImportDecisionText {
   const keys = Number(decision.details?.['keys'] ?? 0);
-/** «¿Se vende por peso?»: a `format` of the whole table, which no column answers. */
-export const importIsMeasureDecision = (decision: { kind: ImportDecisionView['kind']; column?: string | null }): boolean =>
-  decision.kind === 'format' && decision.column === 'measure';
-
   const offers = (value: string): boolean => decision.options.some((option) => option.value === value);
   const card = MESSAGE_CARDS[decision.kind];
   if (decision.kind === 'opening_double_count' && card) {
@@ -968,13 +974,13 @@ export const importIsMeasureDecision = (decision: { kind: ImportDecisionView['ki
     case 'column':
       return { title: `¿Qué es la columna «${where.column}»?`, name: `Columna «${where.column}»` };
     case 'format':
+      if (importIsMeasureDecision(decision)) return { title: detail(decision, 'message') || '¿Se venden por peso o medida?', name: 'Cómo se venden' };
       if (offers('dmy')) return { title: `¿Cómo vienen las fechas de «${where.column}»?`, name: `Fechas de «${where.column}»` };
       if (offers('comma')) return { title: `¿Cómo vienen los decimales de «${where.column}»?`, name: `Decimales de «${where.column}»` };
       if (offers('split')) return { title: `¿Partimos la columna «${where.column}»?`, name: `Partir «${where.column}»` };
       return { title: `¿Quitamos la unidad de «${where.column}»?`, name: `Unidad de «${where.column}»` };
     case 'row_limit': {
       const reason = detail(decision, 'reason');
-      if (importIsMeasureDecision(decision)) return { title: detail(decision, 'message') || '¿Se venden por peso o medida?', name: 'Cómo se venden' };
       return { title: `No pudimos dividir tu archivo${reason ? `: ${reason}` : ''}`, name: 'Máximo de filas' };
     }
     case 'staging_capacity':

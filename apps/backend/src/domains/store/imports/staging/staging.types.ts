@@ -93,6 +93,10 @@ export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.h
 
 /** Warning of a row of Productos whose category or brand does not exist: the load creates it. */
 export const IMPORT_NEW_REFERENCE = 'will_create_reference';
+/** That notice with the name apart from its words: the screen does not read them. */
+export interface ImportNewReferenceIssue extends ImportRowIssue {
+  reference: string;
+}
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 

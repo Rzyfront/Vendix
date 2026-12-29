@@ -204,7 +204,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
     });
 
     it.each([
-      ['it failed', { in_time: true, waiting: false }, /«Reintentar filas con error»/, /Continuar|7 días/],
+      ['it failed', { in_time: true, waiting: false }, /«Corregir ahora»/, /Continuar|7 días/],
       ['the load was cut before it', { in_time: true, waiting: true }, /«Continuar»/, /Reintentar|7 días/],
       ['the 7 days are over', { in_time: false, waiting: false }, /7 días.*anula la reversión de la carga inicial/, /«/],
     ])('a sheet of the import did not load (%s) -> says which import, how much inventory is missing and what can still be done (importer, PERLA-U311 Q2)', async (_why, ways, said, never) => {

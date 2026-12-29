@@ -226,7 +226,7 @@ export interface ImportColumnChoice {
             {{ copy.viewer.improve }}
           </app-button>
         }
-        <app-button variant="outline" size="sm" (clicked)="isOpen.set(false)">{{ copy.close }}</app-button>
+        <app-button variant="primary" size="sm" (clicked)="isOpen.set(false)">{{ copy.close }}</app-button>
       </div>
     </app-modal>
   `,

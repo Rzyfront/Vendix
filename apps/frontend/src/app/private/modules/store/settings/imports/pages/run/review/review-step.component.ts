@@ -564,6 +564,8 @@ interface RereadAsk {
                     </app-button>
                   </div>
                 </div>
+              } @else if (asked.module) {
+                <p class="min-w-0 truncate text-xs font-semibold text-text-secondary" data-testid="question-of">{{ asked.module }}</p>
               }
               @for (item of [asked]; track item.key) {
                 @if (item.action; as card) {
@@ -722,27 +724,35 @@ interface RereadAsk {
                 />
                 <div class="flex flex-wrap items-center gap-2" data-testid="table-bar">
                   @for (key of [table.table_id + ':' + review.refused()]; track key) {
-                    <app-selector
-                      class="w-full sm:w-44"
-                      size="sm"
-                      [ariaLabel]="copy.module"
-                      [placeholder]="copy.modulePlaceholder"
-                      [options]="moduleChoices"
-                      [value]="table.target"
-                      [disabled]="review.readOnly() || review.saving()"
-                      (valueChange)="onModule($event)"
-                    />
-                    @if (movements().length > 1) {
+                    <div class="flex w-full flex-col gap-1 sm:w-44">
+                      <span class="text-xs font-semibold text-text-secondary sm:hidden" aria-hidden="true" data-testid="bar-label">{{
+                        copy.module
+                      }}</span>
                       <app-selector
-                        class="w-full sm:w-52"
                         size="sm"
-                        [ariaLabel]="copy.movement"
-                        [placeholder]="copy.movementPlaceholder"
-                        [options]="movements()"
-                        [value]="movement()"
+                        [ariaLabel]="copy.module"
+                        [placeholder]="copy.modulePlaceholder"
+                        [options]="moduleChoices"
+                        [value]="table.target"
                         [disabled]="review.readOnly() || review.saving()"
-                        (valueChange)="onMovement($event)"
+                        (valueChange)="onModule($event)"
                       />
+                    </div>
+                    @if (movements().length > 1) {
+                      <div class="flex w-full flex-col gap-1 sm:w-52">
+                        <span class="text-xs font-semibold text-text-secondary sm:hidden" aria-hidden="true" data-testid="bar-label">{{
+                          copy.movement
+                        }}</span>
+                        <app-selector
+                          size="sm"
+                          [ariaLabel]="copy.movement"
+                          [placeholder]="copy.movementPlaceholder"
+                          [options]="movements()"
+                          [value]="movement()"
+                          [disabled]="review.readOnly() || review.saving()"
+                          (valueChange)="onMovement($event)"
+                        />
+                      </div>
                     }
                   }
                   @if (table.target) {
@@ -1370,7 +1380,12 @@ export class ReviewStepComponent {
   /** «Encontré 8 productos». */
   readonly title = computed(() => {
     const table = this.review.table();
-    if (this.panorama()) return this.copy.foundIn(this.review.tables().length);
+    if (this.panorama()) {
+      const tables = this.review.tables();
+      // Three sheets of products are one module; one nobody knows is none yet.
+      if (tables.some(({ target }) => !target)) return this.copy.foundTables(tables.length);
+      return this.copy.foundIn(new Set(tables.map(({ target }) => target)).size);
+    }
     if (!table?.target || table.counts.total === 0) return this.copy.title;
     if (this.many()) return IMPORT_TARGET_LABELS[table.target];
     return this.copy.found(table.counts.total, table.target);
@@ -1384,7 +1399,7 @@ export class ReviewStepComponent {
   readonly summaryItems = computed<SummaryItem[]>(() => {
     const sum = this.summary();
     const labels = this.copy.summary;
-    const leftOut = sum.errors + sum.excluded + sum.skipped + sum.left_out + sum.out_of_scope;
+    const leftOut = sum.errors + sum.excluded + sum.skipped + sum.left_out + sum.kept + sum.out_of_scope;
     const kept = importChoicesOn() ? this.copy.keptHint : '';
     const items: SummaryItem[] = [
       { key: 'create', label: labels.create, count: sum.create, hint: '' },
@@ -1407,6 +1422,7 @@ export class ReviewStepComponent {
           excluded: sum.excluded,
           skipped: sum.skipped,
           leftOut: sum.left_out,
+          kept: sum.kept,
           outOfScope: sum.out_of_scope,
         }),
       },
@@ -1432,6 +1448,7 @@ export class ReviewStepComponent {
     return this.copy.nothingToLoad(
       this.copy.nothingReasons({
         existing: sum.existing + sum.possible + sum.other_store,
+        kept: sum.kept,
         outOfScope: sum.out_of_scope,
         errors: sum.errors,
         leftOut: sum.excluded + sum.skipped + sum.left_out,
@@ -1813,8 +1830,8 @@ export class ReviewStepComponent {
     for (const row of page?.rows ?? []) {
       if (row.excluded) continue;
       for (const issue of row.issues) {
-        const [, noun, name] = (issue.code === IMPORT_CREATES_REFERENCE && /^Se creará la (\S+) «(.+)»/.exec(issue.message)) || [];
-        if (noun) byNoun.set(noun, (byNoun.get(noun) ?? new Set()).add(name));
+        const noun = issue.code === IMPORT_CREATES_REFERENCE && issue.field ? this.copy.createdNouns[issue.field] : undefined;
+        if (noun && issue.reference) byNoun.set(noun, (byNoun.get(noun) ?? new Set()).add(issue.reference));
       }
     }
     if (!page || byNoun.size === 0) return '';
@@ -1888,6 +1905,19 @@ export class ReviewStepComponent {
   private readonly wantsError = signal(false);
 
   constructor() {
+    // Another file or sheet was analyzed meanwhile: the person goes on in the table they were in.
+    const before = this.run.tableOnScreen();
+    if (before && this.review.tables().some((table) => table.table_id === before)) this.openRows(before);
+    effect(() => {
+      const table = this.tableId();
+      if (!table) return;
+      const only = !this.many();
+      const open = only || this.inTable();
+      untracked(() => {
+        if (only) this.openRows(table);
+        this.run.tableOnScreen.set(open ? table : null);
+      });
+    });
     effect(() => {
       if (!this.wantsError() || !this.review.rowsCurrent()) return;
       untracked(() => this.wantsError.set(false));
