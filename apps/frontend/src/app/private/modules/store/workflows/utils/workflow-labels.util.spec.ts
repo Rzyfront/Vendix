@@ -41,6 +41,15 @@ describe('workflow-labels.util — motor avanzado (P2)', () => {
     expect(eventDescription('started', { via: 'schedule' })).toContain('Programación');
   });
 
+  it('QUI-1495: dice hasta cuándo espera la publicidad y por qué al final no salió', () => {
+    const action = 'vendix.email.send';
+    expect(
+      eventDescription('action_deferred', { action, waits_until: '2026-10-26T12:00:00Z' }),
+    ).toMatch(/^Espera el horario de publicidad: .+ sale el lunes.*26 de octubre.*7:00.*hora de Colombia$/);
+    expect(eventDescription('action_skipped', { action, reason: 'cancelled' })).toContain('se canceló');
+    expect(eventDescription('action_skipped', { action, reason: 'opted_out' })).toContain('no recibir publicidad');
+  });
+
   it('la cuenta regresiva dice días y horas, y "Ya venció" al llegar a cero', () => {
     const now = Date.parse('2026-01-01T00:00:00Z');
     expect(countdownText('2026-01-03T23:30:00Z', now)).toBe('2 d 23 h');

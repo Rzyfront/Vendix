@@ -114,6 +114,11 @@ export interface TemplateDispatchRequest {
    */
   strict_links?: boolean;
   /**
+   * WhatsApp (QUI-1495): flow key of a notice about an order, a booking or a
+   * turn. It goes out at any time, whatever the category of its template.
+   */
+  service_notice?: string;
+  /**
    * QUI-1198: overrides of the inbox record of an email send (a flow node
    * sets `origin: 'flow'` and the flow name). The store is always `storeId`.
    * `false`: internal email (store staff), not recorded.

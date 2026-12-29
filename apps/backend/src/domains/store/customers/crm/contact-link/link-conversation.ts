@@ -189,6 +189,49 @@ export async function applyConversationOptOut(
   return true;
 }
 
+/**
+ * QUI-1495: whether whoever a WhatsApp marketing message was for opted out
+ * by now, read again because the message waited (hours or days) for the legal
+ * hours. Without a customer of the store, a «BAJA» in this chat since `since`
+ * counts; nobody has to be linked for the message to go out.
+ */
+export async function optedOutWhileWaiting(
+  db: PendingOptOutDb,
+  input: {
+    store_id: number;
+    conversation_id: number;
+    address: string;
+    customer_ids: Array<number | null | undefined>;
+    since: Date;
+  },
+): Promise<boolean> {
+  const { store_id, conversation_id, address } = input;
+  const customers = [...new Set(input.customer_ids.filter((id): id is number => !!id))];
+  let answered = false;
+  for (const customer_id of customers) {
+    const row = await db.store_users.findFirst({
+      where: { store_id, user_id: customer_id },
+      select: { whatsapp_consent: true, consent_updated_at: true },
+    });
+    if (row?.whatsapp_consent === 'opted_out') return true;
+    if ((await applyPendingOptOuts(db, store_id, [{ customer_id, address }])).size > 0) return true;
+    answered ||= !!row;
+  }
+  // Their answer is on file, with any «sí» given after a «BAJA».
+  if (answered) return false;
+  const inbound = await db.crm_messages.findMany({
+    where: {
+      store_id,
+      conversation_id,
+      channel: 'whatsapp',
+      direction: 'inbound',
+      created_at: { gte: input.since },
+    },
+    select: { body: true, origin_key: true, sent_at: true, created_at: true },
+  });
+  return inbound.some((row) => !!optOutOrigin(row) || isOptOutKeyword(row.body));
+}
+
 function optOutOrigin(row: Pick<InboundText, 'origin_key'>): OptOutOrigin | undefined {
   return OPT_OUT_ORIGIN_KEYS.find((key) => key === row.origin_key);
 }

@@ -18,7 +18,12 @@ import {
   CrmOutboundJob,
   storeOutboundRate,
 } from './crm-outbound.constants';
-import { advertisingWaitsUntil, isAdvertisingMessage } from '../advertising-window';
+import {
+  advertisingWaitsUntil,
+  isAdvertisingMessage,
+  waitedForAdvertisingHours,
+} from '../advertising-window';
+import { optedOutWhileWaiting } from '../../domains/store/customers/crm/contact-link/link-conversation';
 import { CrmInboxEventsService } from '../events/crm-inbox-events.service';
 import { CampaignEmailRendererRegistry } from './campaign-email-renderer.registry';
 
@@ -48,6 +53,8 @@ const MEDIA_URL_TTL_SECONDS = 60 * 60;
  * legal hours, checked here on every attempt. Outside them the SAME job goes
  * back to the queue until the next opening, without spending an attempt, so
  * the message waits once and goes out once. Service messages never wait.
+ * What waited reads the opt-out again before it goes out: campaigns do it in
+ * `MessagingService`, the other WhatsApp marketing here.
  */
 @Processor(CRM_OUTBOUND_QUEUE, {
   concurrency: 5,
@@ -122,6 +129,20 @@ export class CrmOutboundProcessor extends WorkerHost {
 
     await this.waitForAdvertisingHours(job, message, token);
 
+    if (await this.optedOutMeanwhile(message)) {
+      const stopped = await this.prisma.crm_messages.updateMany({
+        where: { id: messageId, status: 'queued' },
+        data: {
+          status: 'failed',
+          error_code: 'OPTED_OUT',
+          error_message: 'The customer opted out while the message waited for the legal hours',
+          failed_at: new Date(),
+        },
+      });
+      if (stopped.count > 0) await this.notify(message, 'failed');
+      return;
+    }
+
     // QUI-1131: a campaign email with a library template is rendered with
     // THIS recipient's data right before sending. Done before the claim, so a
     // transient error just retries the job; a template that is gone fails the
@@ -154,6 +175,7 @@ export class CrmOutboundProcessor extends WorkerHost {
 
     const outbound = this.toOutbound(message);
     await this.renewLinks(outbound, message.created_at);
+    this.renewOffer(outbound, message.created_at);
     if (rendered?.ok) {
       outbound.html = rendered.html;
       outbound.body = rendered.text;
@@ -260,6 +282,37 @@ export class CrmOutboundProcessor extends WorkerHost {
       `crm-outbound message ${message.id} is advertising outside the legal hours; it waits until ${opensAt.toISOString()}`,
     );
     throw new DelayedError();
+  }
+
+  /** WhatsApp marketing outside a campaign, created before the hours opened: is it still allowed? */
+  private async optedOutMeanwhile(
+    message: Parameters<typeof isAdvertisingMessage>[1] & {
+      conversation_id: number;
+      created_at?: Date | null;
+      template_variables: unknown;
+      conversation: { contact_address: string; customer_id: number | null };
+    },
+  ): Promise<boolean> {
+    if (message.campaign_id || message.channel !== 'whatsapp') return false;
+    if (!message.created_at || !waitedForAdvertisingHours(message.created_at)) return false;
+    if (!(await isAdvertisingMessage(this.prisma, message))) return false;
+    const recipient = Number(
+      (message.template_variables as { customer_id?: unknown } | null)?.customer_id,
+    );
+    return optedOutWhileWaiting(this.prisma, {
+      store_id: message.store_id,
+      conversation_id: message.conversation_id,
+      address: message.conversation.contact_address,
+      customer_ids: [recipient || null, message.conversation.customer_id],
+      since: message.created_at,
+    });
+  }
+
+  /** The countdown of an offer runs from the send, not from the wait before it. */
+  private renewOffer(outbound: OutboundMessage, createdAt?: Date | null): void {
+    const offer = outbound.template?.limited_time_offer;
+    if (!offer || !createdAt || !waitedForAdvertisingHours(createdAt)) return;
+    offer.expiration_time_ms += Date.now() - new Date(createdAt).getTime();
   }
 
   /** A message that waited for the legal hours carries file links that may have expired. */
@@ -387,7 +440,8 @@ export class CrmOutboundProcessor extends WorkerHost {
 
   /**
    * `template_variables` is either `string[]` or
-   * `{ variables, header_media, header_text, buttons, carousel, limited_time_offer }`.
+   * `{ variables, header_media, header_text, buttons, carousel, limited_time_offer }`,
+   * plus the `customer_id` it is for, which only `optedOutMeanwhile` reads.
    */
   private toTemplate(
     name: string,

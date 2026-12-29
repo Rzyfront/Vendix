@@ -34,7 +34,7 @@ import {
   CrmSegment,
   ScheduledSendsEstimate,
 } from '../shared/crm-segments.interface';
-import { formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
+import { formatColombiaDateTime, formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
 import { CampaignSegmentsFieldComponent } from './campaign-segments-field.component';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
@@ -1071,7 +1071,12 @@ export class CampaignWizardModalComponent {
     try {
       const campaign = await this.createDraft();
       if (!campaign) return;
-      this.toast.success('Campaña guardada como borrador');
+      // Outside the legal hours the date moves: say which one was saved (QUI-1495).
+      this.toast.success(
+        this.moved() && campaign.scheduled_at
+          ? `Campaña guardada como borrador para el ${formatColombiaDateTime(campaign.scheduled_at)}, la siguiente hora permitida`
+          : 'Campaña guardada como borrador',
+      );
       this.created.emit(campaign);
       this.isOpen.set(false);
     } catch (error) {

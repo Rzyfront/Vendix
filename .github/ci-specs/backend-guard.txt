@@ -93,6 +93,7 @@ src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice.spec.ts
 src/domains/store/customers/crm/campaigns/crm-campaign.dispatcher.spec.ts
+src/domains/store/customers/crm/conversations/crm-inbox-templates.service.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
@@ -184,6 +185,8 @@ src/domains/store/taxes/ica.service.spec.ts
 src/domains/store/taxes/taxes.service.sales-tax-type.spec.ts
 src/domains/store/taxes/utils/sales-tax-type.util.spec.ts
 src/domains/store/taxes/utils/tax-inclusive-mirror.parity.spec.ts
+src/domains/store/template-flows/customer-flow-sender.service.spec.ts
+src/domains/store/template-flows/whatsapp-template.sender.spec.ts
 src/domains/store/vendix-print/vendix-print.choices.spec.ts
 src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts

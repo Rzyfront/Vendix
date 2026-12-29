@@ -168,6 +168,13 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
     expect(shown).toContain('26 de octubre');
     expect(shown).toContain('Programar envío');
     expect(shown).not.toContain('Enviar ahora');
+
+    // The draft keeps the moved date, and the notice says it.
+    api.createCampaign.and.returnValue(
+      of({ id: 30, estimate: ESTIMATE, scheduled_at: '2026-10-26T12:00:00Z' } as CrmCampaignWithEstimate),
+    );
+    await (fixture.componentInstance as CampaignWizardModalComponent).saveDraft();
+    expect(toast.success.calls.mostRecent().args[0]).toMatch(/borrador para el .*26 de octubre.*7:00/);
   });
 
   it('uses the shared <app-template-assignment> with its switch for the campaign template', async () => {

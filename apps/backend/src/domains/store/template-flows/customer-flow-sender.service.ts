@@ -4,6 +4,7 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import {
   customerFlowTemplateScope,
   getNotificationFlow,
+  isServiceNoticeFlow,
 } from '../notifications/flows/notification-flow-catalog';
 import {
   NotificationFlowPolicyService,
@@ -332,6 +333,7 @@ export class CustomerFlowSenderService {
         // Only templates assigned from the flows screen; order and product
         // assignments keep sending as before (§7.1).
         strict_links: binding.scope === 'notification_flow',
+        ...(isServiceNoticeFlow(flow) && { service_notice: flow.key }),
       });
     } catch (error) {
       const reason = (error as Error)?.message ?? String(error);

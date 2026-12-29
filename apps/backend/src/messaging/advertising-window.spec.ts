@@ -5,6 +5,7 @@ import {
   advertisingWaitsUntil,
   isAdvertisingMessage,
   nextAdvertisingTime,
+  waitedForAdvertisingHours,
 } from './advertising-window';
 
 /** A Colombian wall-clock time (UTC-5 all year). */
@@ -49,6 +50,15 @@ describe('legal hours of advertising (QUI-1495)', () => {
     expect(advertisingOpenedAt(co('2026-10-26T20:00'))).toBeNull();
   });
 
+  it('knows which messages waited for the hours in course', () => {
+    const monday = co('2026-10-26T07:00');
+    expect(waitedForAdvertisingHours(co('2026-10-24T16:00'), monday)).toBe(true);
+    // Created inside the hours of Saturday, but it did not make it.
+    expect(waitedForAdvertisingHours(co('2026-10-24T14:59'), monday)).toBe(true);
+    expect(waitedForAdvertisingHours(co('2026-10-26T07:00'), co('2026-10-26T18:00'))).toBe(false);
+    expect(waitedForAdvertisingHours(null, monday)).toBe(false);
+  });
+
   describe('what is advertising', () => {
     const count = jest.fn();
     const prisma = { crm_message_templates: { count } };
@@ -84,6 +94,12 @@ describe('legal hours of advertising (QUI-1495)', () => {
       expect(await isAdvertisingMessage(prisma, { ...message, channel: 'email' })).toBe(false);
       expect(
         await isAdvertisingMessage(prisma, { ...message, origin_key: 'notification_flow_test' }),
+      ).toBe(false);
+    });
+
+    it('is not a notice about an order, a booking or a turn, even with a MARKETING template', async () => {
+      expect(
+        await isAdvertisingMessage(prisma, { ...message, origin_key: 'service_notice:queue_your_turn' }),
       ).toBe(false);
     });
   });

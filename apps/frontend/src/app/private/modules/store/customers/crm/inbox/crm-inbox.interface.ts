@@ -455,6 +455,8 @@ export interface CrmInboxTemplates {
   connected: boolean;
   /** Approved templates left out because Vendix cannot send them. */
   hidden_count: number;
+  /** When an advertising one sent now goes out; `null` = at once (QUI-1495). */
+  advertising_waits_until?: string | null;
   templates: CrmInboxTemplate[];
 }
 

@@ -17,6 +17,12 @@ export const ADVERTISING_HOURS_TEXT =
 
 /** `crm_messages.origin_key` of an «Enviar prueba», which goes to the person asking. */
 const TEST_ORIGIN_KEY = 'notification_flow_test';
+/**
+ * Start of the `crm_messages.origin_key` of an automatic notice about an
+ * order, a booking or a turn (`service_notice:<flow>`). It is service even
+ * when the store assigned a MARKETING template to it.
+ */
+export const SERVICE_NOTICE_ORIGIN_PREFIX = 'service_notice:';
 
 const clock = () => new Date(Date.now());
 
@@ -38,6 +44,12 @@ export function advertisingOpenedAt(now: Date): Date | null {
   return nextAdvertisingTime(
     zonedWallClockToUtc(year, month, day, 0, 0, 0, 0, ADVERTISING_TIMEZONE),
   );
+}
+
+/** An advertising message created before the hours in course opened: it waited for them. */
+export function waitedForAdvertisingHours(createdAt?: Date | null, now: Date = clock()): boolean {
+  const openedAt = advertisingOpenedAt(now);
+  return !!createdAt && !!openedAt && new Date(createdAt) < openedAt;
 }
 
 export interface AdvertisingSendWindow {
@@ -92,7 +104,8 @@ export async function isAdvertisingTemplate(
 
 /**
  * A campaign message, or a WhatsApp with a MARKETING template whoever sends
- * it (a flow, a notice, a person from the inbox). Everything else is service.
+ * it (a flow, a notice, a person from the inbox), except the notices about an
+ * order, a booking or a turn. Everything else is service.
  */
 export async function isAdvertisingMessage(
   prisma: unknown,
@@ -108,6 +121,7 @@ export async function isAdvertisingMessage(
   if (message.campaign_id) return true;
   if (message.channel !== 'whatsapp' || !message.template_name) return false;
   if (message.origin_key === TEST_ORIGIN_KEY) return false;
+  if (message.origin_key?.startsWith(SERVICE_NOTICE_ORIGIN_PREFIX)) return false;
   return isAdvertisingTemplate(prisma, {
     store_id: message.store_id,
     name: message.template_name,

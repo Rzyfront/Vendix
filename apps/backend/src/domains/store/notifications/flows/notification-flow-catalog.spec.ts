@@ -25,6 +25,7 @@ import {
   findNotificationFlowByEmission,
   getNotificationFlow,
   getNotificationFlowVariables,
+  isServiceNoticeFlow,
 } from './notification-flow-catalog';
 
 const BACKEND_ROOT = join(__dirname, '../../../../..');
@@ -971,6 +972,32 @@ describe('notification flow catalog', () => {
   });
 
   // A sound the bell never plays is not offered.
+  it('QUI-1495: los avisos de un pedido, una reserva o un turno no esperan el horario de publicidad', () => {
+    const isService = (key: string) => isServiceNoticeFlow(getNotificationFlow(key)!);
+    for (const key of [
+      'order_shipped',
+      'order_ready_for_pickup',
+      'customer_scheduled_order_reminder',
+      'booking_reminder_customer',
+      'lodging_guest_pre_arrival',
+      'queue_turn_assigned',
+      'queue_your_turn',
+    ]) {
+      expect([key, isService(key)]).toEqual([key, true]);
+    }
+    // Invite to buy again, ask for an opinion, or are about something else.
+    for (const key of [
+      'service_reminder',
+      'lodging_guest_post_stay',
+      'review_request',
+      'account_welcome',
+      'membership_expiring_customer',
+      'new_order',
+    ]) {
+      expect([key, isService(key)]).toEqual([key, false]);
+    }
+  });
+
   describe('S1.4: bell sound', () => {
     it('flows whose emitter writes the bell row itself offer no sound', () => {
       for (const key of ['pqr_new', 'pqr_update', 'accounting_entry_failures']) {

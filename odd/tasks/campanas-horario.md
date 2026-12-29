@@ -8,10 +8,12 @@
 
 - **S1** La hora se revisa al enviar cada mensaje. Lo que no alcanza espera a la siguiente apertura y sale una sola vez, en su orden y a su ritmo.
 - **S2** Es publicidad: todo mensaje de una campaña (al momento, programada o reintento), un WhatsApp con plantilla de marketing (flujos, avisos o una persona) y un correo de un flujo marcado «¿Es publicidad? Sí».
-- **S3** Los mensajes del servicio salen a cualquier hora, como hoy.
+- **S3** Los mensajes del servicio salen a cualquier hora, como hoy. También los avisos automáticos de un pedido, una reserva o un turno, aunque la tienda les asigne una plantilla de marketing. «Recordatorio de servicio» y «Mensaje después de la estadía» sí esperan: invitan a volver o piden una opinión.
 - **S4** Antes de confirmar, la pantalla y Vex dicen cuándo saldrá. Confirmar fuera del horario la deja programada para la siguiente apertura.
 - **S5** Una campaña ya programada fuera del horario se corre y se avisa una vez a quien la confirmó.
 - **S6** Una campaña que espera no se cierra por «perdida».
+- **S7** Lo que esperó se revisa otra vez al salir: si el cliente pidió la baja de WhatsApp o si la solicitud del flujo se canceló, no sale. La cuenta regresiva de una oferta corre desde el envío.
+- **S8** El historial del flujo dice hasta cuándo espera la publicidad, y el selector de plantillas del chat lo dice antes de enviar.
 
 **Archivos críticos.** `messaging/advertising-window.ts` (regla), `crm-outbound.processor.ts` (espera), `crm-campaign.dispatcher.ts` (correr y avisar), `crm-campaigns.service.ts`, `workflow-actions.executor.ts` y `workflow-outbox.dispatcher.ts` (flujos), `campaign-send-window.component.ts` (pantalla).
 
@@ -24,6 +26,7 @@
 - [x] T3 Flujos y Vex (S2, S4)
 - [x] T4 Pantallas (S4)
 - [x] T5 Pruebas
+- [x] T6 Correcciones de la revisión r1 (S3, S7, S8)
 
 ## Log
 
