@@ -450,6 +450,7 @@ src/domains/store/orders/shared/credit-interest-return.util.spec.ts
 src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/shared/returned-parts.util.spec.ts
+src/domains/store/orders/stock-transfers/transfer-cost.spec.ts
 src/domains/store/orders/utils/customer-order-progress.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts

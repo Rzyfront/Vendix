@@ -105,15 +105,16 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
     stockLevels,
     events,
   );
+  const storeTransfers = new StockTransfersService(
+    prisma,
+    stockLevels,
+    events,
+    operatingScope,
+    {} as any,
+  );
   const fromStore = new StoreTransferShortageService(
     prisma,
-    new StockTransfersService(
-      prisma,
-      stockLevels,
-      events,
-      operatingScope,
-      {} as any,
-    ),
+    storeTransfers,
     transfers,
   );
 
@@ -1535,5 +1536,191 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
       where: { product_id: product.id, location_id: south.locationId },
     });
     expect(arrived.product_variant_id).toBe(variant);
+  });
+
+  // QUI-1497 — Como dueño, quiero que el costo del inventario quede bien al
+  // recibir un traslado, para saber cuánto vale mi mercancía.
+  describe('el costo del destino se promedia (QUI-1497)', () => {
+    const onHand = (
+      product_id: number,
+      location_id: number,
+      quantity: number,
+      cost_per_unit: number,
+    ) =>
+      db.stock_levels.create({
+        data: {
+          product_id,
+          location_id,
+          quantity_on_hand: quantity,
+          quantity_available: quantity,
+          cost_per_unit,
+        },
+      });
+
+    async function level(product_id: number, location_id: number) {
+      const row = await db.stock_levels.findFirstOrThrow({
+        where: { product_id, location_id },
+      });
+      return {
+        units: row.quantity_on_hand,
+        value: Math.round(row.quantity_on_hand * Number(row.cost_per_unit)),
+      };
+    }
+
+    type Mode = 'recepción' | 'movimiento masivo' | 'movimiento rápido';
+    const dtoOf = (from: number, to: number, product_id: number, quantity: number) =>
+      ({
+        from_location_id: from,
+        to_location_id: to,
+        items: [{ product_id, quantity }],
+      }) as any;
+
+    /** Desde organización, entre dos tiendas, o desde el panel de una tienda. */
+    async function move(
+      surface: 'organización' | 'tienda',
+      mode: Mode,
+      shop: Shop,
+      to: number,
+      product_id: number,
+      quantity: number,
+      parts = [quantity],
+    ): Promise<number> {
+      const store = surface === 'tienda';
+      const run = <T>(fn: () => Promise<T>) =>
+        inContext(store ? shop.storeId : undefined, fn);
+      const service: any = store ? storeTransfers : transfers;
+      const dto = dtoOf(shop.locationId, to, product_id, quantity);
+      if (mode === 'movimiento rápido') {
+        return ((await run(() => service.createAndComplete(dto))) as any).id;
+      }
+      if (mode === 'movimiento masivo') dto.movement_mode = 'mass_only';
+      const { id } = (await run(() => service.create(dto))) as any;
+      await run(() => service.approve(id));
+      await run(() => service.dispatch(id));
+      if (mode === 'recepción') {
+        const line = await db.stock_transfer_items.findFirstOrThrow({
+          where: { stock_transfer_id: id },
+        });
+        for (const part of parts) {
+          await run(() =>
+            store
+              ? service.receive(id, [{ id: line.id, quantity_received: part }])
+              : service.receive(id, receive(line.id, part)),
+          );
+        }
+      }
+      return id;
+    }
+
+    const modes: Mode[] = ['recepción', 'movimiento masivo', 'movimiento rápido'];
+
+    it.each(modes)(
+      'entre tiendas, %s: 100 a $1.000 más 1 a $2.000 valen $102.000, igual que los asientos',
+      async (mode) => {
+        const north = await openShop();
+        const south = await openShop();
+        const product_id = await stock(north, { quantity: 5, cost: 2_000 });
+        await onHand(product_id, south.locationId, 100, 1_000);
+
+        const id = await move('organización', mode, north, south.locationId, product_id, 1);
+
+        expect(await level(product_id, south.locationId)).toEqual({
+          units: 101,
+          value: 102_000,
+        });
+        expect(await level(product_id, north.locationId)).toEqual({
+          units: 4,
+          value: 8_000,
+        });
+        expect(await book(id)).toEqual(
+          (await transferBook(north, south, 2_000)).sort(),
+        );
+      },
+    );
+
+    it.each(modes)(
+      'entre dos bodegas de la tienda, %s: el inventario vale lo mismo antes y después',
+      async (mode) => {
+        const shop = await openShop();
+        const second = await addLocation(shop.storeId);
+        const product_id = await stock(shop, { quantity: 5, cost: 2_000 });
+        await onHand(product_id, second, 100, 1_000);
+
+        await move('tienda', mode, shop, second, product_id, 1);
+
+        expect(await level(product_id, second)).toEqual({
+          units: 101,
+          value: 102_000,
+        });
+        expect(await level(product_id, shop.locationId)).toEqual({
+          units: 4,
+          value: 8_000,
+        });
+      },
+    );
+
+    it.each(['organización', 'tienda'] as const)(
+      'recibido en dos partes desde %s: cada parte se promedia una vez',
+      async (surface) => {
+        const shop = await openShop();
+        const second = await addLocation(shop.storeId);
+        const product_id = await stock(shop, { quantity: 10, cost: 2_000 });
+        await onHand(product_id, second, 100, 1_000);
+
+        await move(surface, 'recepción', shop, second, product_id, 10, [4, 6]);
+
+        expect(await level(product_id, second)).toEqual({
+          units: 110,
+          value: 120_000,
+        });
+      },
+    );
+
+    it.each(modes)(
+      'bodega vacía, %s: conserva el costo de origen, no el de la ficha',
+      async (mode) => {
+        const north = await openShop();
+        const south = await openShop();
+        const product_id = await stock(north, { quantity: 5, cost: 2_000 });
+        await db.products.update({
+          where: { id: product_id },
+          data: { cost_price: 500 },
+        });
+
+        await move('organización', mode, north, south.locationId, product_id, 3);
+
+        expect(await level(product_id, south.locationId)).toEqual({
+          units: 3,
+          value: 6_000,
+        });
+      },
+    );
+
+    it.each(['organización', 'tienda'] as const)(
+      'cancelado desde %s: vuelve al origen al costo con el que salió',
+      async (surface) => {
+        const shop = await openShop();
+        const second = await addLocation(shop.storeId);
+        const { id, product_id } = await send(shop, second, 10);
+        // Salieron las 10 a $50.000 y el origen compra otras 10 a $80.000.
+        await db.stock_levels.updateMany({
+          where: { product_id, location_id: shop.locationId },
+          data: {
+            quantity_on_hand: 10,
+            quantity_available: 10,
+            cost_per_unit: 80_000,
+          },
+        });
+
+        await (surface === 'tienda'
+          ? inContext(shop.storeId, () => storeTransfers.cancel(id))
+          : org(() => transfers.cancel(id, {})));
+
+        expect(await level(product_id, shop.locationId)).toEqual({
+          units: 20,
+          value: 1_300_000,
+        });
+      },
+    );
   });
 });
