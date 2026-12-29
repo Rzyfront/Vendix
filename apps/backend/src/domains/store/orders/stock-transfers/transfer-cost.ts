@@ -186,11 +186,11 @@ async function transferEntries(
 }
 
 /**
- * Costos con los que entra a una bodega algo que puede valer distinto de lo que
- * ya hay (unidades repuestas, perdidas que aparecieron, o que vuelven al origen
- * porque nunca salieron). El movimiento lleva su
- * costo real y las existencias quedan al promedio: su valor sube exactamente lo
- * que dice el asiento.
+ * Costos con los que un traslado entra a una bodega: lo que llega al destino
+ * (QUI-1497) y lo que vuelve al origen. El movimiento lleva su costo real y las
+ * existencias quedan al promedio, igual que en una compra: su valor sube
+ * exactamente lo que dice el asiento. `updateStock` guarda `unit_cost` tal cual
+ * como costo de TODO el saldo, por eso nunca se le pasa el costo de lo que llega.
  */
 export async function transferArrivalCosts(
   tx: any,
@@ -209,10 +209,20 @@ export async function transferArrivalCosts(
   await lockStockLevel(tx, identity);
   const level = await tx.stock_levels.findFirst({
     where: identity,
-    select: { quantity_on_hand: true, cost_per_unit: true },
+    select: {
+      quantity_on_hand: true,
+      cost_per_unit: true,
+      products: { select: { cost_price: true } },
+      product_variants: { select: { cost_price: true } },
+    },
   });
   const onHand = Math.max(0, Number(level?.quantity_on_hand ?? 0));
-  const current = Number(level?.cost_per_unit ?? 0) || movement_unit_cost;
+  // Existencias sin costo: el de la ficha, como al recibir una compra.
+  const current =
+    Number(level?.cost_per_unit) ||
+    Number(level?.product_variants?.cost_price) ||
+    Number(level?.products?.cost_price) ||
+    0;
   return {
     unit_cost:
       (onHand * current + quantity * movement_unit_cost) / (onHand + quantity),
