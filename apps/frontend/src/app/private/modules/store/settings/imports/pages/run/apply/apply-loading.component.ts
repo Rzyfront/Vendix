@@ -284,7 +284,7 @@ export class ApplyLoadingComponent {
   readonly checking = signal(false);
   readonly excluding = signal(false);
 
-  private readonly view = this.store.view;
+  protected readonly view = this.store.view;
   private readonly loadKey = computed(() => {
     const view = this.view();
     return view ? `${view.public_id}:${view.revision}:${view.status === 'reverting'}` : '';
