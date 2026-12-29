@@ -93,7 +93,7 @@ describeDestructiveE2E('Voces e imágenes de las rutas contra Postgres real (QUI
       roles: [],
       slides,
       exam: { enabled: false, questions: [] },
-    } as SaveLearningRouteDto);
+    } as unknown as SaveLearningRouteDto);
   const newRoute = async (slides: LearningSlideInput[]) => {
     const { id, revision } = await admin.create(author, { title: `Ruta ${run}` });
     return save(id, revision, slides);
