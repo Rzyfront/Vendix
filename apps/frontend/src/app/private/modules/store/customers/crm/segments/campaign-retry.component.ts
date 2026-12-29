@@ -4,6 +4,7 @@ import { ButtonComponent, IconComponent, SpinnerComponent, ToastService } from '
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignEstimate, CrmCampaignDetail } from '../shared/crm-segments.interface';
+import { formatColombiaDateTime } from '../shared/crm.utils';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
 import { estimateBlocker } from './segments.utils';
 
@@ -89,7 +90,11 @@ export class CampaignRetryComponent {
     this.error.set(null);
     try {
       const sent = await firstValueFrom(this.api.retryCampaign(this.campaign().id, cost));
-      this.toast.success('Reintento iniciado');
+      this.toast.success(
+        sent.waiting_until
+          ? `El reintento sale el ${formatColombiaDateTime(sent.waiting_until)}`
+          : 'Reintento iniciado',
+      );
       this.retried.emit(sent);
     } catch (error) {
       const parsed = parseApiError(error);

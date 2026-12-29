@@ -22,7 +22,7 @@ import {
   CrmCampaign,
   CrmSegment,
 } from '../shared/crm-segments.interface';
-import { formatDateTime } from '../shared/crm.utils';
+import { formatColombiaDateTime, formatDateTime } from '../shared/crm.utils';
 import {
   CAMPAIGN_CHANNEL_ICONS,
   CAMPAIGN_CHANNEL_LABELS,
@@ -166,6 +166,11 @@ const LIVE_MS = 15_000;
                   </span>
                 }
               </span>
+              @if (row.waiting_until) {
+                <span class="text-xs text-[var(--color-text-secondary)]">
+                  Lo que falta sale el {{ colombiaTime(row.waiting_until) }}, por el horario legal de publicidad.
+                </span>
+              }
               @if (row.failure_reason) {
                 <span class="text-xs text-[var(--color-error)]">No salió: {{ row.failure_reason }}</span>
               }
@@ -215,6 +220,7 @@ export class CampaignHistoryComponent {
     () => !!(this.search() || this.channel() || this.status() || this.range() || this.segmentId()),
   );
 
+  protected readonly colombiaTime = formatColombiaDateTime;
   protected readonly channelIcons = CAMPAIGN_CHANNEL_ICONS;
   protected readonly channelLabels = CAMPAIGN_CHANNEL_LABELS;
   protected readonly statusMeta = CAMPAIGN_STATUS_META;

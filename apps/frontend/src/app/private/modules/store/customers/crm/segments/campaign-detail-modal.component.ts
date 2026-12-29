@@ -22,7 +22,7 @@ import {
   CrmCampaignDetail,
   CrmSegment,
 } from '../shared/crm-segments.interface';
-import { formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
+import { formatColombiaDateTime, formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
 import { CampaignContentComponent } from './campaign-content.component';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
 import { CampaignFollowUpComponent } from './campaign-follow-up.component';
@@ -38,6 +38,7 @@ import {
   formatUsd,
   scheduleProblem,
   SCHEDULED_TEMPLATE_NOTE,
+  sentText,
 } from './segments.utils';
 
 /** How often an open send is read again: its messages are going out, or answers may still arrive. */
@@ -194,6 +195,12 @@ type SendPanel = 'again' | 'retry' | 'follow';
               No salió: {{ c.failure_reason }}
             </p>
           }
+          @if (c.waiting_until) {
+            <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="campaign-waiting">
+              Por el horario legal de publicidad, {{ c.recipients_pending === 1 ? 'el mensaje que falta sale' : 'los ' + c.recipients_pending + ' mensajes que faltan salen' }}
+              el <strong>{{ colombiaTime(c.waiting_until) }}</strong>, hora de Colombia.
+            </p>
+          }
           @if (c.status !== 'draft') {
             <div class="grid items-start gap-3 md:grid-cols-2">
               <dl class="flex flex-col gap-2 rounded-2xl border border-[var(--color-border)] p-3 text-sm" data-testid="campaign-summary">
@@ -292,14 +299,16 @@ type SendPanel = 'again' | 'retry' | 'follow';
                   [estimate]="estimate()!"
                   [templateName]="c.template_name"
                   [emailTemplateName]="c.email_template_enabled ? (c.email_template_name ?? null) : null"
-                  [scheduled]="!!c.scheduled_at"
+                  [scheduled]="!!c.scheduled_at || moved()"
+                  [sendAt]="c.scheduled_at"
+                  (movedChange)="moved.set($event)"
                   [costChanged]="costChanged()"
                   [confirmed]="confirmed()"
                   (confirmedChange)="confirmed.set($event)"
                 ></app-crm-campaign-estimate>
                 <div>
                   <app-button variant="primary" size="md" [disabled]="!canConfirm()" [loading]="busy()" (clicked)="send()">
-                    {{ c.scheduled_at ? 'Programar envío' : 'Enviar ahora' }}
+                    {{ c.scheduled_at || moved() ? 'Programar envío' : 'Enviar ahora' }}
                   </app-button>
                 </div>
               }
@@ -337,6 +346,7 @@ type SendPanel = 'again' | 'retry' | 'follow';
                     [estimate]="est"
                     [templateName]="c.template_name"
                     [emailTemplateName]="c.email_template_enabled ? (c.email_template_name ?? null) : null"
+                    [sendAt]="newSendAt()"
                     [costChanged]="costChanged()"
                     [confirmed]="confirmed()"
                     (confirmedChange)="confirmed.set($event)"
@@ -481,6 +491,9 @@ export class CampaignDetailModalComponent {
   /** New date of a scheduled send (QUI-1482). */
   protected readonly moving = signal(false);
   protected readonly newDate = signal('');
+  protected readonly newSendAt = computed(() => fromLocalInput(this.newDate()));
+  /** Outside the legal hours: it is scheduled for the next allowed time (QUI-1495). */
+  protected readonly moved = signal(false);
   protected readonly newDateProblem = computed(() => scheduleProblem(this.newDate()));
   protected readonly canConfirm = computed(() => {
     const est = this.estimate();
@@ -526,6 +539,7 @@ export class CampaignDetailModalComponent {
 
   protected readonly usd = formatUsd;
   protected readonly dateTime = formatDateTime;
+  protected readonly colombiaTime = formatColombiaDateTime;
 
   protected readonly subtitle = computed(() => {
     const c = this.campaign();
@@ -578,6 +592,7 @@ export class CampaignDetailModalComponent {
         this.estimate.set(null);
         this.confirmed.set(false);
         this.costChanged.set(false);
+        this.moved.set(false);
         this.error.set(null);
         this.panel.set(null);
         this.sample.set(null);
@@ -668,6 +683,7 @@ export class CampaignDetailModalComponent {
     this.estimate.set(null);
     this.confirmed.set(false);
     this.costChanged.set(false);
+    this.moved.set(false);
     this.error.set(null);
   }
 
@@ -685,7 +701,7 @@ export class CampaignDetailModalComponent {
         ),
       );
       this.stopMoving();
-      this.toast.success('Fecha cambiada');
+      this.toast.success(sentText(this.campaign()!, 'Fecha cambiada'));
       this.changed.emit();
     } catch (error) {
       await this.onSendError(id, error);
@@ -757,7 +773,7 @@ export class CampaignDetailModalComponent {
     this.error.set(null);
     try {
       const sent = await firstValueFrom(this.api.sendCampaign(id, cost));
-      this.toast.success(sent.status === 'scheduled' ? 'Campaña programada' : 'Envío iniciado');
+      this.toast.success(sentText(sent, 'Campaña programada'));
       this.campaign.set(sent);
       this.estimate.set(null);
       this.changed.emit();

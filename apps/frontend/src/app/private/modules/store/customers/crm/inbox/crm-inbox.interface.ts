@@ -208,6 +208,8 @@ export interface CrmMessage {
   failed_at: string | null;
   /** Set when the API returned the first send of a repeated `client_request_id`. */
   duplicate?: boolean;
+  /** QUI-1495 · Advertising still in the queue: when the law lets it out. */
+  waits_until?: string | null;
   // QUI-1198 · Email data (null or absent for other channels).
   subject?: string | null;
   from_address?: string | null;
