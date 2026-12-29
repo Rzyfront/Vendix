@@ -101,6 +101,8 @@ src/domains/store/integrations/api-keys/organization-store-api-keys.controller.s
 src/domains/store/integrations/api-keys/store-api-keys.controller.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
 src/domains/store/invoicing/contracts-invoice.spec.ts
+src/domains/store/invoicing/credit-notes/credit-note-balance.service.spec.ts
+src/domains/store/invoicing/credit-notes/note-source-resolver.util.spec.ts
 src/domains/store/invoicing/credit-notes/recalculate-note.util.spec.ts
 src/domains/store/invoicing/credit-notes/refund-note-source.util.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.production-readiness.spec.ts

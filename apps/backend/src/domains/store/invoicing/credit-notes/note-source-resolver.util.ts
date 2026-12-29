@@ -8,7 +8,7 @@ import {
   type TrustedInvoiceReversalSnapshot,
   type TrustedInvoiceReversalTax,
 } from '../services/invoice-calculator.service';
-import { toDecimal } from '../utils/dian-money.util';
+import { absorbInclusiveLine, dianLineExtension, toDecimal } from '../utils/dian-money.util';
 import { normalizeInvoiceTaxRate } from '../utils/invoice-tax-rate.util';
 import type { InvoiceCalculatorAiuInput } from '../services/invoice-calculator.service';
 import { resolveFrozenNoteAiuInput } from './note-source-aiu.util';
@@ -272,6 +272,49 @@ function includedTaxRateFraction(
   return fraction;
 }
 
+/**
+ * QUI-1490 — `base × (1 + tarifa)` no siempre redondea al precio: la cuota va
+ * truncada o lleva el centavo suelto (1 × $12.000 con IVA 19 %: 10084.04 +
+ * 1915.96, pero 10084.04 × 1.19 = 12000.01). Si el núcleo que guardó la línea
+ * da la misma base y la misma cuota, el impuesto incluido queda probado.
+ */
+function engineReproducesLine(
+  source: NoteSourceInvoiceSnapshot,
+  item: NoteSourceItemSnapshot,
+  candidate: boolean | null,
+  divisor: number,
+  taxes: readonly NoteSourceTaxSnapshot[],
+  base: Prisma.Decimal,
+  quota: Prisma.Decimal,
+): boolean {
+  const solved = absorbInclusiveLine({
+    gross: dianLineExtension({
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      discount_amount: item.discount_amount,
+      price_unit_quantity: divisor,
+    }),
+    rates: taxes.map((tax) => {
+      const tax_type = resolveNoteSourceTaxType(source, tax, item.id);
+      return {
+        rate: normalizeInvoiceTaxRate(
+          decimal(source, tax.tax_rate, 'tax_rate', item.id),
+          tax_type,
+        ),
+        rate_basis: tax_type === 'ica' || tax_type === 'reteica' ? 'per_mil' : 'percent',
+        tax_type,
+        is_inclusive: tax.is_inclusive ?? item.is_inclusive ?? candidate ?? true,
+      };
+    }),
+  });
+  return (
+    solved.closed_exactly &&
+    solved.invalid_inputs.length === 0 &&
+    solved.base.equals(base) &&
+    solved.closed_total.minus(solved.base).equals(quota)
+  );
+}
+
 /** Resolves inclusive/exclusive from frozen flags and captured line economics. */
 function resolveCapturedInclusive(
   source: NoteSourceInvoiceSnapshot,
@@ -303,6 +346,7 @@ function resolveCapturedInclusive(
   if (candidate !== false && included_fraction !== null) {
     const captured_gross = base.times(new Prisma.Decimal(1).plus(included_fraction));
     if (round2(captured).equals(round2(captured_gross))) return true;
+    if (engineReproducesLine(source, item, candidate, divisor, taxes, base, quota)) return true;
   }
   if (candidate === false) {
     sourceError(source, 'exclusive_snapshot_incoherent', item.id);

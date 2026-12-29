@@ -1,4 +1,9 @@
+import { create } from 'xmlbuilder2';
 import { Prisma } from '@prisma/client';
+import { InvoiceFlowService } from '../invoice-flow/invoice-flow.service';
+import { UblCommonBuilder, type UblDocumentLine } from '../providers/dian-direct/xml/ubl-common.builder';
+import { DianTotalsValidator } from '../providers/dian-direct/xml/dian-totals.validator';
+import { UBL_NAMESPACES } from '../providers/dian-direct/xml/xml-namespaces';
 import { InvoiceCalculatorService } from '../services/invoice-calculator.service';
 import type { NoteSourceInvoiceSnapshot } from '../credit-notes/note-source-resolver.util';
 import { recalculateNote } from '../credit-notes/recalculate-note.util';
@@ -168,6 +173,145 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
     it('dos notas parciales (1 + 3) suman el total exacto', () => {
       expect(figures(1)[2]).toBe('40000.00');
       expect(figures(3)[2]).toBe('120000.00');
+    });
+
+    // `base × (1 + tarifa)` no siempre redondea al precio (1 × $12.000 con IVA
+    // 19 % da 12000.01): la nota por líneas se rechazaba como improbable.
+    it('la nota por líneas acepta cualquier valor que el motor guardó', () => {
+      const calculator = new InvoiceCalculatorService();
+      const failures: string[] = [];
+      const check = (quantity: number, unit_price: number, rates: typeof RATES) => {
+        const saved = calculator.calculate({
+          items: [
+            {
+              quantity,
+              unit_price,
+              is_inclusive: true,
+              taxes: rates.map((r) => ({ tax_name: r.name, tax_rate: r.rate, tax_type: r.tax_type })),
+            },
+          ],
+        });
+        const [saved_line] = saved.lines;
+        const invoice = {
+          ...source,
+          invoice_items: [
+            {
+              ...source.invoice_items[0],
+              quantity: D(quantity),
+              unit_price: D(unit_price),
+              tax_amount: D(saved_line.tax_amount),
+              total_amount: D(saved_line.total_amount),
+            },
+          ],
+          invoice_taxes: saved_line.taxes.map((tax) => ({
+            ...source.invoice_taxes[0],
+            tax_name: tax.tax_name,
+            tax_type: tax.tax_type,
+            tax_rate: D(tax.tax_rate),
+            taxable_amount: D(tax.taxable_amount),
+            tax_amount: D(tax.tax_amount),
+          })),
+          subtotal_amount: D(saved.totals.total_before_tax),
+          tax_amount: D(saved.totals.tax_amount),
+          total_amount: D(saved.totals.total_amount),
+        } as NoteSourceInvoiceSnapshot;
+        const id = `${quantity} x ${unit_price} (${rates.map((r) => r.name).join(' + ')})`;
+        try {
+          const note = recalculateNote(calculator, invoice, [
+            { source_invoice_item_id: 501, quantity, unit_price },
+          ]);
+          if (!note.total_amount.equals(saved.totals.total_amount)) failures.push(id);
+        } catch {
+          failures.push(id);
+        }
+      };
+      for (let gross = 10_000; gross <= 300_000; gross += 1_000) {
+        for (const rates of [...RATES.map((r) => [r]), [RATES[0], RATES[2]]]) {
+          check(1, gross, rates);
+          check((gross / 1_000) * 0.0137, gross + 990, rates);
+        }
+      }
+      expect(failures).toEqual([]);
+    });
+
+    it('un precio que no corresponde a la base guardada sigue rechazado', () => {
+      const tampered = {
+        ...source,
+        invoice_items: [{ ...source.invoice_items[0], unit_price: D(40001) }],
+      } as NoteSourceInvoiceSnapshot;
+      expect(() =>
+        recalculateNote(new InvoiceCalculatorService(), tampered, [
+          { source_invoice_item_id: 501, quantity: 1, unit_price: 40001 },
+        ]),
+      ).toThrow();
+    });
+  });
+
+  // Factura guardada por el motor → líneas como las emite la tienda → XML → las
+  // reglas de totales de la DIAN. Nada se envía.
+  describe('el XML pasa el validador de totales', () => {
+    const violationsOf = (items: Array<{ quantity: number; unit_price: number }>, rate: (typeof RATES)[number]) => {
+      const saved = new InvoiceCalculatorService().calculate({
+        items: items.map((item) => ({
+          ...item,
+          is_inclusive: true,
+          taxes: [{ tax_name: rate.name, tax_rate: rate.rate, tax_type: rate.tax_type }],
+        })),
+      });
+      const cleared = (InvoiceFlowService.prototype as any).resolveInclusiveLineOverrides.call(
+        {
+          resolveEmittedPriceUnitQuantity: () => undefined,
+          logger: { warn: (message: string) => { throw new Error(message); } },
+        },
+        {
+          invoice_items: items.map((item, index) => ({
+            ...item,
+            id: index + 1,
+            discount_amount: 0,
+            is_inclusive: true,
+            tax_amount: saved.lines[index].tax_amount,
+          })),
+          invoice_taxes: saved.lines.flatMap((line, index) =>
+            line.taxes.map((tax) => ({ ...tax, invoice_item_id: index + 1 })),
+          ),
+        },
+      ) as Map<number, { unit_price: string; discount_amount: string }>;
+      const lines: UblDocumentLine[] = saved.lines.map((line, index) => ({
+        description: `Línea ${index + 1}`,
+        quantity: String(items[index].quantity),
+        ...cleared.get(index + 1)!,
+        tax_amount: line.tax_amount,
+        total_amount: line.total_amount,
+        taxes: line.taxes,
+      }));
+      const doc = create({ version: '1.0', encoding: 'UTF-8' }).ele(UBL_NAMESPACES.INVOICE, 'Invoice', {
+        'xmlns:cac': UBL_NAMESPACES.CAC,
+        'xmlns:cbc': UBL_NAMESPACES.CBC,
+        'xmlns:ext': UBL_NAMESPACES.EXT,
+      });
+      UblCommonBuilder.buildTaxTotals(doc, saved.header_taxes, 'COP');
+      UblCommonBuilder.buildLegalMonetaryTotal(
+        doc,
+        { tax_amount: saved.totals.tax_amount, items: lines, taxes: saved.header_taxes, discount_amount: '0.00' },
+        'COP',
+      );
+      UblCommonBuilder.buildInvoiceLines(doc, lines, saved.header_taxes, 'COP');
+      const xml = doc.end({ prettyPrint: false });
+      expect(xml).toContain(`<cbc:PayableAmount currencyID="COP">${saved.totals.total_amount}</cbc:PayableAmount>`);
+      return DianTotalsValidator.validate(xml).violations.map((v) => `${v.rule}: ${v.message}`);
+    };
+
+    it.each([
+      [4, 40000],
+      [2, 80000],
+      [1, 160000],
+      [1.3333, 45990],
+    ])('%s × $%s con IVA 19 %% incluido', (quantity, unit_price) => {
+      expect(violationsOf([{ quantity, unit_price }], RATES[0])).toEqual([]);
+    });
+
+    it.each(RATES)('30 líneas de $160.000 con $name', (rate) => {
+      expect(violationsOf(Array.from({ length: 30 }, () => ({ quantity: 4, unit_price: 40000 })), rate)).toEqual([]);
     });
   });
 });

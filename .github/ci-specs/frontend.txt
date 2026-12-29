@@ -846,6 +846,7 @@
 **/store/invoicing/components/invoice-create/invoice-withholding-catalog.service.spec.ts
 **/store/invoicing/components/invoice-list/invoice-list.component.spec.ts
 **/store/invoicing/components/invoice-note-create/invoice-note-create.component.spec.ts
+**/store/invoicing/components/invoice-note-create/invoice-note-payload.util.spec.ts
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
 **/store/invoicing/utils/invoice-line-math.spec.ts
