@@ -831,7 +831,9 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
           const all = await timed(`${stats}: todas`, {});
           expect(all.meta.total).toBe(300_000);
           await timed(`${stats}: página siguiente`, { cursor: all.meta.next_cursor });
-          const middle = (w.query as any).cursorTo('historical_sales', sets[1], 1000, {});
+          const middle = RequestContextService.runIsolated({ store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id } as any, () =>
+            (w.query as any).cursorTo('historical_sales', sets[1], 1000, {}),
+          );
           await timed(`${stats}: a la mitad`, { cursor: middle });
           await timed(`${stats}: documento`, { document: '52123456' });
           await timed(`${stats}: un mes`, { date_from: '2024-01-01', date_to: '2024-01-31' });

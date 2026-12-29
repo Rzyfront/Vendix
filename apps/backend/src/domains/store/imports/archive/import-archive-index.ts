@@ -259,7 +259,7 @@ function readsAsAName(text: string): boolean {
 }
 /** The words of these names that are in the number: «FV-1 Gómez», «LAURA12». */
 function sharesAWord(text: string, names: readonly string[]): boolean {
-  const runs = text.match(/[a-z]+/g) ?? [];
+  const runs: string[] = text.match(/[a-z]+/g) ?? [];
   return names
     .flatMap(importNameWords)
     .filter((word) => /^[a-z]{2,}$/.test(word) && !VOUCHER_WORD.test(word) && !PREFIX.test(word))

@@ -449,6 +449,17 @@ export class ImportArchiveRepository {
 
   private async writeStates(tx: Prisma.TransactionClient, storeId: number, archiveId: number, from: number, to: number): Promise<void> {
     const store = { store_id: storeId };
+    // Known beforehand, the rows of these imports come by their index, whatever others left in the same tables.
+    const known = await importScopedQueryRaw<{ id: number }[]>(
+      tx,
+      importScopedSql`WITH RECURSIVE runs AS (
+          SELECT a."run_id" AS id FROM "import_archives" a WHERE a."id" = ${archiveId} AND ${tenantSql(store, 'a')}
+          UNION
+          SELECT c."id" FROM "import_runs" c JOIN runs ON c."parent_run_id" = runs.id WHERE ${tenantSql(store, 'c')}
+        )
+        SELECT id FROM runs`,
+    );
+    const runs = known.map((run) => run.id);
     await importScopedExecuteRaw(
       tx,
       importScopedSql`WITH RECURSIVE target AS (
@@ -480,29 +491,40 @@ export class ImportArchiveRepository {
             BOOL_OR(m."revert_status" NOT IN ('reverted', 'not_applicable')) AS live
           FROM tries y
           JOIN "import_run_items" m ON m."run_id" = y."run_id" AND m."table_id" = y.table_id AND ${tenantSql(store, 'm')}
-          WHERE m."row_ref" IS NOT NULL
+          WHERE m."run_id" = ANY(${runs}::int[]) AND m."row_ref" IS NOT NULL
             AND (m."entity" <> ALL(${[...SHARED_ENTITIES]}::text[]) OR m."entity" = y."target_key")
           GROUP BY 1, 2
+        ), said AS MATERIALIZED (
+          SELECT o."run_id", o."row_number", o."table_key", o."failure_code", o."outcome", o."entity", o."entity_id", y.table_id
+          FROM tries y
+          JOIN "import_row_outcomes" o ON o."run_id" = y."run_id" AND o."source_id" = y."source_id" AND o."table_key" = y."table_key"
+            AND o."row_number" BETWEEN ${from}::int AND y.last_row AND o."run_id" = ANY(${runs}::int[]) AND ${tenantSql(store, 'o')}
+        ), records AS MATERIALIZED (
+          -- All at once: record by record it went through the whole load for each row.
+          SELECT m."run_id", m."entity", m."entity_id",
+            BOOL_OR(m."revert_status" = 'reverted') AS reverted,
+            BOOL_OR(m."revert_status" = 'not_applicable') AS gone,
+            BOOL_OR(m."revert_status" = 'not_applicable' AND m."action" = 'created') AS made_and_gone,
+            BOOL_OR(m."revert_status" NOT IN ('reverted', 'not_applicable')) AS live
+          FROM (SELECT DISTINCT "run_id", "entity", "entity_id" FROM said) k
+          JOIN "import_run_items" m ON m."run_id" = k."run_id" AND m."entity" = k."entity" AND m."entity_id" = k."entity_id"
+            AND m."run_id" = ANY(${runs}::int[]) AND ${tenantSql(store, 'm')}
+          GROUP BY 1, 2, 3
         ), results AS MATERIALIZED (
           SELECT DISTINCT ON (q."row_number") q.*
           FROM (
             SELECT o."run_id", o."row_number", o."failure_code", o."outcome", o."entity", o."entity_id",
               CASE WHEN o."outcome" NOT IN ('created', 'updated', 'unchanged') THEN 'archive_only'
-                WHEN (i.reverted OR ri.reverted OR (ri.gone AND o."outcome" <> 'unchanged')) AND NOT i.live AND NOT COALESCE(ri.live, false)
+                WHEN (i.reverted OR i.made_and_gone OR ri.reverted OR ((i.gone OR ri.gone) AND o."outcome" <> 'unchanged'))
+                  AND NOT COALESCE(i.live, false) AND NOT COALESCE(ri.live, false)
                   THEN 'reverted' ELSE 'loaded' END AS state,
               s."id" IS NULL AS purged
-            FROM tries y
-            JOIN "import_row_outcomes" o ON o."run_id" = y."run_id" AND o."source_id" = y."source_id" AND o."table_key" = y."table_key"
-              AND o."row_number" BETWEEN ${from}::int AND y.last_row AND ${tenantSql(store, 'o')}
-            LEFT JOIN "import_staging_rows" s ON s."table_id" = y.table_id AND s."row_number" = o."row_number" AND ${tenantSql(store, 's')}
-            LEFT JOIN row_items ri ON ri."table_id" = y.table_id
+            FROM said o
+            LEFT JOIN "import_staging_rows" s ON s."table_id" = o.table_id AND s."row_number" = o."row_number"
+              AND s."run_id" = ANY(${runs}::int[]) AND ${tenantSql(store, 's')}
+            LEFT JOIN row_items ri ON ri."table_id" = o.table_id
               AND ri.ref = COALESCE(SUBSTR(s."row_ref", STRPOS(s."row_ref", ':') + 1), o."table_key" || ':' || o."row_number")
-            LEFT JOIN LATERAL (
-              SELECT COALESCE(BOOL_OR(m."revert_status" = 'reverted' OR (m."revert_status" = 'not_applicable' AND (o."outcome" <> 'unchanged' OR m."action" = 'created'))), false) AS reverted,
-                COALESCE(BOOL_OR(m."revert_status" NOT IN ('reverted', 'not_applicable')), false) AS live
-              FROM "import_run_items" m
-              WHERE m."run_id" = o."run_id" AND m."entity" = o."entity" AND m."entity_id" = o."entity_id" AND ${tenantSql(store, 'm')}
-            ) i ON true
+            LEFT JOIN records i ON i."run_id" = o."run_id" AND i."entity" = o."entity" AND i."entity_id" = o."entity_id"
           ) q
           ORDER BY q."row_number", CASE q.state WHEN 'loaded' THEN 0 WHEN 'reverted' THEN 1 ELSE 2 END, q."run_id" DESC
         ), next AS (
