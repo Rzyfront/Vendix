@@ -986,9 +986,9 @@ export class DocumentPrintService {
     const copies = (job: PrintJob) => this.normalizeGatewayCopies(job.copies);
     return {
       result: {
-        documents: 1,
+        documents: sent.jobs.length ? 1 : 0,
         pages: sent.jobs.reduce((sum, job) => sum + copies(job), 0),
-        copies: copies(sent.jobs[0]),
+        copies: sent.jobs.length ? copies(sent.jobs[0]) : 0,
         format: request.formatType as PrintFormat,
         announced: sent.announced,
         direct: true,
@@ -1014,6 +1014,8 @@ export class DocumentPrintService {
     const sent = await this.directPrint.sendLocal({ ...request, copies });
     if (!sent) return null;
     const [job] = sent.jobs;
+    // Cerró la pregunta de dónde imprimir: no sale en ninguna parte.
+    if (!job) return { documents: 0, pages: 0, copies: 0, announced: true };
     return { documents: 1, pages: job.copies, copies: job.copies, announced: sent.announced };
   }
 

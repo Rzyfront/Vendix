@@ -1,6 +1,8 @@
 import { Injectable, inject } from '@angular/core';
 import { MonoTypeOperatorFunction, firstValueFrom, pipe, retry, throwError, timeout, timer } from 'rxjs';
 
+import { DialogService } from '../../components/dialog/dialog.service';
+import { printDestinationPreference } from './print-device';
 import { VendixPrintApiService } from './vendix-print-api.service';
 import { VendixPrintLiveService } from './vendix-print-live.service';
 import {
@@ -9,6 +11,7 @@ import {
   PrintJob,
   PrintNotice,
   isCertificate,
+  localRouteFormat,
 } from './vendix-print.models';
 
 const SEND_TIMEOUT_MS = 12_000;
@@ -19,6 +22,8 @@ const UNRESOLVED_MS = 2 * 60_000;
 export const MAX_UNANSWERED_IN_A_ROW = 2;
 /** Dos toques seguidos al mismo botón son la misma impresión. */
 const DOUBLE_TAP_MS = 3_000;
+/** En una masiva se pregunta dónde imprimir una sola vez. */
+const SAME_BATCH_MS = 60_000;
 
 const DIRECT_FORMATS: readonly string[] = [
   'kitchen_ticket',
@@ -62,7 +67,7 @@ export interface LocalPrintRequest {
 
 export interface DirectPrintResult {
   jobs: PrintJob[];
-  /** Hojas de áreas sin impresora: las imprime el navegador. */
+  /** Hojas de áreas sin impresora: las imprime el navegador. Sin ninguna hoja, la persona cerró la pregunta. */
   browserDocuments: string[];
   /** Ya se le dijo a la persona cómo quedó el envío. */
   announced: boolean;
@@ -115,6 +120,8 @@ const patientSend = <T>(): MonoTypeOperatorFunction<T> =>
 export class DirectPrintService {
   private readonly api = inject(VendixPrintApiService);
   private readonly live = inject(VendixPrintLiveService);
+  private readonly dialog = inject(DialogService);
+  private batchAnswer: { here: boolean; until: number } | null = null;
   /** Impresiones recientes: `until` = hasta cuándo volver a tocar repite la misma. */
   private readonly recent = new Map<string, { id: string; until: number }>();
 
@@ -128,7 +135,18 @@ export class DirectPrintService {
    */
   async send(request: DirectPrintRequest): Promise<DirectPrintResult | null> {
     const format = request.formatType as DirectPrintFormat;
-    if (!DIRECT_FORMATS.includes(format) || !(await this.live.printsDirect(format))) return null;
+    const isBill = format === 'pos_sale_ticket' && request.notices?.includes('pre_bill');
+    if (
+      !DIRECT_FORMATS.includes(format) ||
+      !(await this.live.printsDirect(format, ...(isBill ? (['bill'] as const) : [])))
+    ) {
+      return null;
+    }
+    // La comanda automática sale donde está la cocina, no donde está quien la envía.
+    if (!(request.automatic && format === 'kitchen_ticket')) {
+      const where = await this.whereToPrint(request);
+      if (where !== 'point') return this.notSent(where);
+    }
 
     const trigger = request.automatic ? 'auto' : 'manual';
     const document_id = String(request.documentId);
@@ -166,7 +184,7 @@ export class DirectPrintService {
     }
     const announced =
       !request.silent &&
-      (await this.announce(jobs, request.quiet ? null : 'Enviado a la impresora.'));
+      (await this.announce(jobs, request.quiet ? null : undefined));
     return { jobs, browserDocuments: browser_documents, announced };
   }
 
@@ -177,7 +195,9 @@ export class DirectPrintService {
    */
   async sendLocal(request: LocalPrintRequest): Promise<DirectPrintResult | null> {
     const certificate = isCertificate(request.document) ? request.document : null;
-    if (!(await this.live.printsDirect(certificate ?? 'pos_sale_ticket'))) return null;
+    if (!(await this.live.printsDirect(localRouteFormat(request.document)))) return null;
+    const where = await this.whereToPrint({ automatic: false });
+    if (where !== 'point') return this.notSent(where);
     // La hora impresa cambia entre dos toques; lo demás del papel, no.
     const paper = request.html.replace(/\d{1,2}:\d{2}(:\d{2})?/g, '');
     const key = [request.document, request.documentId, paper].join('|');
@@ -209,8 +229,41 @@ export class DirectPrintService {
     return { jobs: [job], browserDocuments: [], announced: await this.announce([job]) };
   }
 
+  /**
+   * Lo que este dispositivo eligió en «Mi perfil»: el equipo de la tienda (de fábrica),
+   * aquí o preguntar. Lo que sale solo nunca pregunta: nadie está mirando.
+   */
+  private async whereToPrint({
+    automatic,
+    silent,
+  }: Pick<DirectPrintRequest, 'automatic' | 'silent'>): Promise<'point' | 'here' | 'nowhere'> {
+    const preference = printDestinationPreference();
+    if (preference === 'here') return 'here';
+    if (preference === 'point' || automatic) return 'point';
+    const now = Date.now();
+    if (!silent || !this.batchAnswer || this.batchAnswer.until < now) {
+      const answer = await this.dialog.confirmChoice({
+        title: '¿Dónde lo imprimimos?',
+        message: 'En el equipo que eligió la tienda, o aquí con la ventana de impresión.',
+        confirmText: 'En la tienda',
+        cancelText: 'Aquí',
+      });
+      // De varias no se puede anular una sola: cerrar abre la ventana, que sí se cancela.
+      if (answer === 'dismiss' && !silent) return 'nowhere';
+      if (!silent) return answer === 'confirm' ? 'point' : 'here';
+      this.batchAnswer = { here: answer !== 'confirm', until: 0 };
+    }
+    this.batchAnswer!.until = Date.now() + SAME_BATCH_MS;
+    return this.batchAnswer!.here ? 'here' : 'point';
+  }
+
+  /** `null` la imprime el navegador; cerrar la pregunta no imprime en ninguna parte. */
+  private notSent(where: 'here' | 'nowhere'): DirectPrintResult | null {
+    return where === 'here' ? null : { jobs: [], browserDocuments: [], announced: true };
+  }
+
   /** Dice cómo quedaron los envíos. Con `null` calla si todo va bien. */
-  announce(jobs: PrintJob[], message: string | null = 'Enviado a la impresora.'): Promise<boolean> {
+  announce(jobs: PrintJob[], message?: string | null): Promise<boolean> {
     return this.live.announceSent(jobs, message);
   }
 

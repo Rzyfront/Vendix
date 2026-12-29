@@ -153,7 +153,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     const host = await open('/admin/mi-perfil', { attendance: true });
     expect(host.querySelector('nav')?.textContent).toContain('Ana Gómez');
     expect(host.querySelector('nav')?.textContent).toContain('Gerente de Café Central');
-    expect(links(host)).toEqual(['datos', 'seguridad', 'notificaciones', 'panel', 'apariencia', 'asistencia']);
+    expect(links(host)).toEqual(['datos', 'seguridad', 'notificaciones', 'panel', 'apariencia', 'impresion', 'asistencia']);
     expect(body(host)?.textContent).toContain('DATOS');
     expect(body(host)?.textContent).toContain('Solo para ti');
     expect(host.querySelector('[aria-current="page"]')?.textContent).toContain('Mis datos');

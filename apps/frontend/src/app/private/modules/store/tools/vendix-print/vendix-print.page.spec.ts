@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -6,12 +7,14 @@ import { of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { DialogService, SelectorComponent, ToastService } from '../../../../../shared/components/index';
+import { StoreUserLookupService } from '../../../../../shared/services/store-user-lookup.service';
 import { STORE_TIMEZONE } from '../../../../../shared/services/store-timezone.token';
 import { VendixPrintApiService } from '../../../../../shared/services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../../../../shared/services/vendix-print/vendix-print-live.service';
 import {
   PrintAgent,
   PrintJob,
+  PrintOverviewRow,
   PrintRoute,
   PrintRouteScopes,
 } from '../../../../../shared/services/vendix-print/vendix-print.models';
@@ -25,6 +28,15 @@ const agent = (over: Partial<PrintAgent> = {}): PrintAgent => ({
   last_seen_at: '2026-12-01T15:00:00.000Z',
   created_at: '2026-12-01T15:00:00.000Z',
   is_online: true,
+  kind: 'app',
+  is_this: false,
+  prints_all: false,
+  is_backup: false,
+  roll_printer_id: null,
+  sheet_printer_id: null,
+  only_cash_register_ids: [],
+  only_kds_ids: [],
+  only_user_ids: [],
   printers: [
     {
       id: 7,
@@ -49,26 +61,43 @@ const route = (over: Partial<PrintRoute>): PrintRoute => ({
   kds_name: null,
   cash_register_name: null,
   printer_id: 7,
+  copy_printer_ids: [],
   copies: null,
   ...over,
 });
 
+const PLACE = {
+  printer_id: 7,
+  printer_name: 'Cocina',
+  agent_id: 1,
+  agent_name: 'PC caja',
+  is_ready: true,
+  only_some_people: false,
+};
+const outcome = (over: Partial<PrintOverviewRow>): PrintOverviewRow => ({
+  format_type: 'quotation',
+  kds_id: null,
+  cash_register_id: null,
+  scope_name: null,
+  source: 'all',
+  places: [PLACE],
+  backup: null,
+  issue: null,
+  ...over,
+});
+/** El otro equipo de la tienda, con su impresora. */
+const BODEGA = agent({
+  id: 2,
+  name: 'PC bodega',
+  printers: [{ ...agent().printers[0], id: 20, agent_id: 2, name: 'Bodega' }],
+});
 
-/** Las filas de toda la tienda, que no dependen de áreas ni de cajas. */
-const DOCUMENTOS = [
-  'Tiquetes de despacho',
-  'Remisiones',
-  'Guías de ruta',
-  'Cotizaciones',
-  'Órdenes de compra',
-  'Facturas electrónicas en carta',
-  'Certificados de retención',
-];
 describe('VendixPrintPage', () => {
   let fixture: ComponentFixture<VendixPrintPage>;
   let api: jasmine.SpyObj<VendixPrintApiService>;
   let permissions: string[];
   let toast: jasmine.SpyObj<ToastService>;
+  let dialog: jasmine.SpyObj<DialogService>;
   const linkedAgent = signal<{ id: number } | null>(null);
   const announceSent = jasmine.createSpy('announceSent').and.resolveTo();
   const release = jasmine.createSpy('release');
@@ -90,28 +119,38 @@ describe('VendixPrintPage', () => {
     fixture = TestBed.createComponent(VendixPrintPage);
     await settle();
   };
-  const openRules = async (
+  const openChoices = async (
     scopes: PrintRouteScopes,
     routes: PrintRoute[] = [],
-    printers = agent().printers,
+    agents = [agent()],
   ) => {
-    api.agents.and.returnValue(of([agent({ printers })]));
+    api.agents.and.returnValue(of(agents));
     api.routeScopes.and.returnValue(of(scopes));
     api.routes.and.returnValue(of(routes));
     await open();
-    button('Elegir impresoras')!.click();
+    pick('some');
     await settle();
   };
-  const rows = () =>
-    fixture.debugElement
-      .queryAll(By.css('[data-testid^="rule-"]'))
-      .map((row) => ({
-        label: row.query(By.css('span')).nativeElement.textContent.trim() as string,
-        selectors: row
-          .queryAll(By.directive(SelectorComponent))
-          .map((s) => s.componentInstance as SelectorComponent),
-      }));
-  const row = (label: string) => rows().find((r) => r.label === label)!;
+  const one = (testId: string) => document.body.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  const pick = (mode: string, id = 1) => one(`mode-${id}-${mode}`)!.click();
+  const chosen = (id = 1) =>
+    ['all', 'some', 'none'].find((m) => one(`mode-${id}-${m}`)?.getAttribute('aria-checked') === 'true');
+  const lines = () => fixture.debugElement.queryAll(By.css('[data-testid^="choice-"]'));
+  const line = (key: string) => {
+    const el = lines().find((l) => l.attributes['data-testid']?.startsWith(`choice-${key}-`))!;
+    return {
+      text: (el.nativeElement as HTMLElement).textContent ?? '',
+      toggle: el.nativeElement.querySelector('button[aria-pressed]') as HTMLButtonElement,
+      selectors: el
+        .queryAll(By.directive(SelectorComponent))
+        .map((s) => s.componentInstance as SelectorComponent),
+    };
+  };
+  const NONE: PrintRouteScopes = { stations: [], cash_registers: [] };
+  const conflict = (details: { other_all: boolean; other_rules: boolean }) =>
+    throwError(
+      () => new HttpErrorResponse({ status: 409, error: { error_code: 'VENDIX_PRINT_CONFLICT_001', details } }),
+    );
 
   beforeEach(() => {
     linkedAgent.set(null);
@@ -126,7 +165,11 @@ describe('VendixPrintPage', () => {
       'createPairingCode',
       'printTest',
       'saveRoute',
-      'removeRoute',
+      'releaseRoute',
+      'overview',
+      'setCoverage',
+      'updateAgent',
+      'registerBrowser',
       'updatePrinter',
       'revokeAgent',
     ]);
@@ -135,12 +178,18 @@ describe('VendixPrintPage', () => {
     api.routeScopes.and.returnValue(of({ stations: [], cash_registers: [] }));
     api.jobs.and.returnValue(of([]));
     api.saveRoute.and.returnValue(of(route({})));
-    api.removeRoute.and.returnValue(of({}));
+    api.releaseRoute.and.returnValue(of({}));
+    api.overview.and.returnValue(of([]));
+    api.setCoverage.and.returnValue(of({}));
+    api.updateAgent.and.returnValue(of({}));
+    api.registerBrowser.and.returnValue(of({ id: 3 }));
     api.revokeAgent.and.returnValue(of({}));
     api.createPairingCode.and.callFake(() =>
       of({ code: 'ABCD-2345', expires_in_seconds: 600 }),
     );
     toast = jasmine.createSpyObj<ToastService>('toast', ['success', 'error']);
+    dialog = jasmine.createSpyObj<DialogService>('dialog', ['confirm', 'confirmChoice', 'prompt']);
+    dialog.confirm.and.resolveTo(true);
     TestBed.configureTestingModule({
       imports: [VendixPrintPage],
       providers: [
@@ -163,7 +212,8 @@ describe('VendixPrintPage', () => {
           },
         },
         { provide: ToastService, useValue: toast },
-        { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
+        { provide: DialogService, useValue: dialog },
+        { provide: StoreUserLookupService, useValue: {} },
         { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
       ],
     });
@@ -295,186 +345,281 @@ describe('VendixPrintPage', () => {
     for (const label of ['Vincular equipo', 'Desvincular', 'Imprimir prueba', 'Impresiones']) {
       expect(button(label)).withContext(label).toBeUndefined();
     }
+    expect(one('mode-1-all')!.hasAttribute('disabled')).toBeTrue();
     expect(api.jobs).not.toHaveBeenCalled();
   });
 
-  it('una tienda de una caja y sin cocina ve una regla por documento', async () => {
-    await openRules({ stations: [], cash_registers: [{ id: 3, name: 'Caja 1' }] });
-    expect(rows().map((r) => r.label)).toEqual(['Todas las cajas', 'Todas las cajas', ...DOCUMENTOS]);
-    expect(row('Todas las cajas').selectors.length).toBe(1);
-  });
-
-  it('asignar una caja guarda el ticket y la factura en la misma impresora', async () => {
-    await openRules({
-      stations: [],
-      cash_registers: [
-        { id: 3, name: 'Caja 1' },
-        { id: 4, name: 'Caja 2' },
-      ],
-    });
-    row('Caja 2').selectors[0].valueChange.emit(7);
-    await settle();
-    expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
-      { format_type: 'pos_sale_ticket', printer_id: 7, cash_register_id: 4 },
-      { format_type: 'pos_electronic_invoice', printer_id: 7, cash_register_id: 4 },
-    ]);
-    expect(api.routes).toHaveBeenCalledTimes(2);
-  });
-
-  it('un área se asigna con su comanda y sus copias', async () => {
-    await openRules(
-      {
-        stations: [
-          { id: 1, name: 'Parrilla' },
-          { id: 2, name: 'Barra' },
-        ],
-        cash_registers: [],
-      },
-      [route({ id: 9, format_type: 'kitchen_ticket', kds_id: 2, kds_name: 'Barra' })],
-    );
-    expect(rows().map((r) => r.label)).toEqual([
-      'Todas las áreas',
-      'Parrilla',
-      'Barra',
-      'Todas las cajas',
-      'Todas las cajas',
-      ...DOCUMENTOS,
-    ]);
-    row('Barra').selectors[1].valueChange.emit(2);
-    await settle();
-    expect(api.saveRoute).toHaveBeenCalledOnceWith({
-      format_type: 'kitchen_ticket',
-      printer_id: 7,
-      kds_id: 2,
-      copies: 2,
-    });
-  });
-
-  describe('documentos en hoja', () => {
-    const papers = { dispatch_ticket: 'roll', dispatch_note: 'sheet', quotation: 'sheet', withholding_practiced: 'sheet' } as const;
-    const laser = { ...agent().printers[0], id: 8, name: 'Láser', paper_width_mm: 216 };
-    const offered = (label: string) =>
-      row(label).selectors[0].options().map((o) => o.value);
-
-    it('cada documento ofrece solo las impresoras de su papel', async () => {
-      await openRules({ stations: [], cash_registers: [], papers }, [], [...agent().printers, laser]);
-      expect(offered('Cotizaciones')).toEqual([0, 8]);
-      expect(offered('Remisiones')).toEqual([0, 8]);
-      expect(offered('Tiquetes de despacho')).toEqual([0, 7]);
-
-      row('Remisiones').selectors[0].valueChange.emit(8);
+  describe('qué imprime cada equipo (QUI-1494)', () => {
+    it('sin nada elegido solo administra; «Todo» se guarda con un toque', async () => {
+      api.agents.and.returnValue(of([agent()]));
+      await open();
+      expect(chosen()).toBe('none');
+      pick('all');
       await settle();
-      row('Certificados de retención').selectors[0].valueChange.emit(8);
+      expect(api.setCoverage).toHaveBeenCalledOnceWith(1, { mode: 'all' });
+    });
+
+    it('con reglas de antes aparece en «Solo lo que elija», con lo suyo encendido', async () => {
+      api.agents.and.returnValue(of([agent()]));
+      api.routes.and.returnValue(
+        of([route({ id: 1 }), route({ id: 2, format_type: 'pos_electronic_invoice' })]),
+      );
+      await open();
+      expect(chosen()).toBe('some');
+      expect(line('pos_sale_ticket-all').toggle.getAttribute('aria-pressed')).toBe('true');
+      expect(line('cash_session_close-all').toggle.getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('«Solo lo que elija» no guarda nada hasta elegir', async () => {
+      await openChoices(NONE);
+      expect(chosen()).toBe('some');
+      expect(api.setCoverage).not.toHaveBeenCalled();
+      line('pos_sale_ticket-all').toggle.click();
       await settle();
       expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
-        { format_type: 'dispatch_note', printer_id: 8 },
+        { format_type: 'pos_sale_ticket', printer_id: 7 },
+        { format_type: 'pos_electronic_invoice', printer_id: 7 },
+      ]);
+      expect(dialog.confirmChoice).not.toHaveBeenCalled();
+    });
+
+    it('una caja o un área se eligen por aparte', async () => {
+      await openChoices({
+        stations: [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }],
+        cash_registers: [{ id: 3, name: 'Caja 1' }],
+      });
+      // Con una sola caja, «todas» ya lo dice.
+      expect(one('scopes-pos_sale_ticket')).toBeNull();
+      one('scopes-kitchen_ticket')!.click();
+      await settle();
+      line('kitchen_ticket-2').toggle.click();
+      await settle();
+      expect(api.saveRoute).toHaveBeenCalledOnceWith({
+        format_type: 'kitchen_ticket',
+        printer_id: 7,
+        kds_id: 2,
+      });
+    });
+
+    it('las copias se guardan en su regla', async () => {
+      await openChoices(NONE, [route({ format_type: 'cash_session_close' })]);
+      line('cash_session_close-all').selectors[0].valueChange.emit(2);
+      await settle();
+      expect(api.saveRoute).toHaveBeenCalledOnceWith({
+        format_type: 'cash_session_close',
+        printer_id: 7,
+        copies: 2,
+      });
+    });
+
+    it('apagar un documento suelta solo lo de este equipo', async () => {
+      await openChoices(NONE, [
+        route({ id: 1 }),
+        route({ id: 2, format_type: 'pos_electronic_invoice' }),
+      ]);
+      line('pos_sale_ticket-all').toggle.click();
+      await settle();
+      expect(api.releaseRoute.calls.allArgs().map(([r]) => r)).toEqual([
+        { format_type: 'pos_sale_ticket', printer_id: 7 },
+        { format_type: 'pos_electronic_invoice', printer_id: 7 },
+      ]);
+      expect(api.saveRoute).not.toHaveBeenCalled();
+    });
+
+    it('si otro equipo ya lo imprime pregunta: solo aquí, en los dos o nada', async () => {
+      const routes = [route({ format_type: 'cash_session_close', printer_id: 20 })];
+      await openChoices(NONE, routes, [agent(), BODEGA]);
+      const key = 'cash_session_close-all';
+      expect(line(key).text).toContain('Hoy sale en «PC bodega».');
+
+      dialog.confirmChoice.and.resolveTo('dismiss');
+      line(key).toggle.click();
+      await settle();
+      expect(api.saveRoute).not.toHaveBeenCalled();
+      expect(line(key).toggle.getAttribute('aria-pressed')).toBe('false');
+
+      dialog.confirmChoice.and.resolveTo('confirm');
+      line(key).toggle.click();
+      await settle();
+      dialog.confirmChoice.and.resolveTo('cancel');
+      line(key).toggle.click();
+      await settle();
+      expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
+        { format_type: 'cash_session_close', printer_id: 7 },
+        { format_type: 'cash_session_close', printer_id: 7, copy: true },
+      ]);
+    });
+
+    it('«en los dos» con el que imprime todo le deja a él su copia', async () => {
+      await openChoices(NONE, [], [agent(), { ...BODEGA, prints_all: true }]);
+      dialog.confirmChoice.and.resolveTo('cancel');
+      line('cash_session_close-all').toggle.click();
+      await settle();
+      expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
+        { format_type: 'cash_session_close', printer_id: 7, copy: true },
+        { format_type: 'cash_session_close', printer_id: 20, copy: true },
+      ]);
+    });
+
+    it('si dos quieren «Todo», pregunta quién manda y no cambia nada si cierra', async () => {
+      api.agents.and.returnValue(of([agent(), { ...BODEGA, prints_all: true }]));
+      api.setCoverage.and.returnValue(conflict({ other_all: true, other_rules: false }));
+      dialog.confirmChoice.and.resolveTo('dismiss');
+      await open();
+      pick('all');
+      await settle();
+      expect(dialog.confirmChoice.calls.mostRecent().args[0].message).toContain('«PC bodega»');
+      expect(api.setCoverage).toHaveBeenCalledTimes(1);
+      expect(toast.error).not.toHaveBeenCalled();
+
+      api.setCoverage.and.returnValues(conflict({ other_all: true, other_rules: false }), of({}));
+      dialog.confirmChoice.and.resolveTo('confirm');
+      pick('all');
+      await settle();
+      expect(api.setCoverage.calls.mostRecent().args).toEqual([1, { mode: 'all', other_all: 'replace' }]);
+    });
+
+    it('«Nada» con documentos elegidos pide confirmación', async () => {
+      await openChoices(NONE, [route({})]);
+      dialog.confirm.and.resolveTo(false);
+      pick('none');
+      await settle();
+      expect(api.setCoverage).not.toHaveBeenCalled();
+      dialog.confirm.and.resolveTo(true);
+      pick('none');
+      await settle();
+      expect(api.setCoverage).toHaveBeenCalledOnceWith(1, { mode: 'none' });
+    });
+
+    it('cada documento ofrece solo las impresoras de su papel', async () => {
+      const laser = { ...agent().printers[0], id: 8, name: 'Láser', paper_width_mm: 216 };
+      const papers = { quotation: 'sheet', withholding_practiced: 'sheet' } as const;
+      await openChoices({ ...NONE, papers }, [], [agent({ printers: [...agent().printers, laser] })]);
+      line('quotation-all').toggle.click();
+      await settle();
+      line('withholding_practiced-all').toggle.click();
+      await settle();
+      expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
+        { format_type: 'quotation', printer_id: 8 },
         { format_type: 'withholding_practiced', printer_id: 8 },
         { format_type: 'withholding_suffered', printer_id: 8 },
         { format_type: 'withholding_employee_certificate', printer_id: 8 },
       ]);
     });
 
-    it('una regla que quedó en otro papel se ve y dice que sale desde el navegador', async () => {
-      await openRules({ stations: [], cash_registers: [], papers }, [
-        route({ format_type: 'dispatch_note', printer_id: 7 }),
+    it('sin impresora de ese papel no se puede encender, y dice por qué', async () => {
+      await openChoices({ ...NONE, papers: { quotation: 'sheet' } });
+      expect(line('quotation-all').toggle.disabled).toBeTrue();
+      expect(line('quotation-all').text).toContain('Este equipo no tiene impresora de hojas.');
+    });
+
+    it('una regla que quedó en otro papel dice que sale desde el navegador', async () => {
+      await openChoices({ ...NONE, papers: { dispatch_note: 'sheet' } }, [
+        route({ format_type: 'dispatch_note' }),
       ]);
-      expect(offered('Remisiones')).toEqual([0, 7]);
-      expect(text()).toContain('Su plantilla es de hoja y esta impresora no: sale desde el navegador.');
+      expect(line('dispatch_note-all').text).toContain('sale desde el navegador');
     });
 
-    it('«Hojas» se elige en una impresora de Windows, no en una de red, y no pide resolución', async () => {
-      const network = { ...laser, id: 9, name: 'Red', connection: 'network' as const, paper_width_mm: 80 };
-      api.agents.and.returnValue(of([agent({ printers: [...agent().printers, laser, network] })]));
-      api.updatePrinter.and.returnValue(of({}));
-      await open();
-      const selectors = (id: number) =>
-        fixture.debugElement
-          .query(By.css(`[data-testid="printer-${id}"]`))
-          .queryAll(By.directive(SelectorComponent))
-          .map((s) => s.componentInstance as SelectorComponent);
-      const papersOf = (id: number) => selectors(id)[0].options().map((o) => o.label);
-      expect(papersOf(7)).toEqual(['80 mm', '58 mm', 'Hojas']);
-      expect(papersOf(9)).toEqual(['80 mm', '58 mm']);
-      expect(selectors(7).length).toBe(2);
-      expect(selectors(8).length).toBe(1);
-      selectors(7)[0].valueChange.emit(216);
+    it('un guardado a medias se nota y no queda como bueno', async () => {
+      await openChoices(NONE);
+      api.saveRoute.and.returnValues(of(route({})), throwError(() => new Error('x')));
+      api.routes.and.returnValue(of([route({})]));
+      line('pos_sale_ticket-all').toggle.click();
       await settle();
-      expect(api.updatePrinter).toHaveBeenCalledOnceWith(7, { paper_width_mm: 216 });
+      expect(toast.error).toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(line('pos_sale_ticket-all').text).toContain('Quedó a medias');
+    });
+
+    it('una caja apagada con regla sigue a la vista para poder quitarla', async () => {
+      await openChoices(NONE, [route({ cash_register_id: 8, cash_register_name: 'Caja vieja' })]);
+      expect(line('pos_sale_ticket-8').text).toContain('Caja vieja (inactiva)');
+    });
+
+    it('el respaldo se marca en el equipo; si falla, el interruptor vuelve', async () => {
+      api.agents.and.returnValue(of([agent()]));
+      api.updateAgent.and.returnValue(throwError(() => new Error('sin internet')));
+      await open();
+      const backup = () => one('backup-1')!.querySelector<HTMLButtonElement>('button')!;
+      backup().click();
+      await settle();
+      expect(api.updateAgent).toHaveBeenCalledOnceWith(1, { is_backup: true });
+      expect(backup().getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('este navegador también puede ser un equipo', async () => {
+      dialog.prompt.and.resolveTo(' Tableta ');
+      await open();
+      button('Usar este equipo')!.click();
+      await settle();
+      expect(api.registerBrowser).toHaveBeenCalledOnceWith(jasmine.any(String), 'Tableta');
     });
   });
 
-  it('un área sin asignar dice «Sin impresora», aunque otra sí tenga', async () => {
-    const stations = [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }];
-    const none = (label: string) => row(label).selectors[0].options()[0].label;
-    const barra = route({ id: 9, format_type: 'kitchen_ticket', kds_id: 2, kds_name: 'Barra' });
-    await openRules({ stations, cash_registers: [] }, [barra]);
-    for (const label of ['Todas las áreas', 'Parrilla', 'Barra']) {
-      expect(none(label)).toBe('Sin impresora (cuadro del navegador)');
-    }
-  });
+  describe('qué sale y dónde', () => {
+    const openOverview = async (rows: PrintOverviewRow[]) => {
+      api.agents.and.returnValue(of([agent()]));
+      api.overview.and.returnValue(of(rows));
+      await open();
+      button('Ver qué sale y dónde')!.click();
+      await settle();
+    };
 
-  it('con «Todas las áreas» asignada, el área sin la suya dice que usa esa', async () => {
-    await openRules(
-      { stations: [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }], cash_registers: [] },
-      [route({ id: 9, format_type: 'kitchen_ticket' })],
-    );
-    expect(row('Parrilla').selectors[0].options()[0].label).toBe('La misma de todas las áreas');
-  });
+    it('avisa en una línea lo que nadie imprime, antes de que falle', async () => {
+      api.agents.and.returnValue(of([agent()]));
+      api.overview.and.returnValue(
+        of([outcome({}), outcome({ format_type: 'purchase_order', source: 'browser', places: [], issue: 'nobody' })]),
+      );
+      await open();
+      const banner = one('nobody-prints')!;
+      expect(banner.textContent).toContain('Nadie imprime: Órdenes de compra');
+      banner.click();
+      await settle();
+      expect(one('overview-purchase_order-all')!.textContent).toContain('Nadie lo imprime');
+      expect(one('overview-quotation-all')!.textContent).toContain('PC caja · Cocina');
+    });
 
-  it('un área apagada que aún recibe platos se puede asignar; sin impresora, usa la principal', async () => {
-    await openRules(
-      {
-        stations: [
-          { id: 1, name: 'Parrilla', is_active: true },
-          { id: 2, name: 'Barra', is_active: false },
-        ],
-        cash_registers: [],
-      },
-    );
-    const [printer] = row('Barra (inactiva)').selectors;
-    expect(printer.options()[0].label).toBe('La del área principal, si tiene');
-    printer.valueChange.emit(7);
-    await settle();
-    expect(api.saveRoute).toHaveBeenCalledOnceWith({
-      format_type: 'kitchen_ticket',
-      printer_id: 7,
-      kds_id: 2,
+    it('dice cuándo sale en dos partes, cuándo entra el respaldo y cuándo toca esperar', async () => {
+      const off = { ...PLACE, is_ready: false };
+      await openOverview([
+        outcome({ places: [PLACE, { ...PLACE, printer_id: 20, agent_id: 2, agent_name: 'PC bodega' }] }),
+        outcome({ format_type: 'dispatch_note', source: 'backup' }),
+        outcome({ format_type: 'purchase_order', places: [off], issue: 'not_ready' }),
+      ]);
+      expect(one('overview-quotation-all')!.textContent).toContain('Sale en 2');
+      expect(one('overview-dispatch_note-all')!.textContent).toContain('Respaldo');
+      expect(one('overview-purchase_order-all')!.textContent).toContain('Sin respaldo');
+    });
+
+    it('la prueba sale con el nombre del documento en cada impresora', async () => {
+      api.printTest.and.returnValue(of({ id: 5 } as PrintJob));
+      await openOverview([outcome({})]);
+      button('Probar')!.click();
+      await settle();
+      expect(api.printTest).toHaveBeenCalledOnceWith(7, 'Cotizaciones');
+      expect(announceSent).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('quitar la impresora borra las dos reglas y vuelve a como hoy', async () => {
-    await openRules({ stations: [], cash_registers: [] }, [
-      route({ id: 1 }),
-      route({ id: 2, format_type: 'pos_electronic_invoice' }),
-    ]);
-    row('Todas las cajas').selectors[0].valueChange.emit(0);
+  it('«Hojas» se elige en una impresora de Windows, no en una de red, y no pide resolución', async () => {
+    const laser = { ...agent().printers[0], id: 8, name: 'Láser', paper_width_mm: 216 };
+    const network = { ...laser, id: 9, name: 'Red', connection: 'network' as const, paper_width_mm: 80 };
+    api.agents.and.returnValue(of([agent({ printers: [...agent().printers, laser, network] })]));
+    api.updatePrinter.and.returnValue(of({}));
+    await open();
+    const selectors = (id: number) =>
+      fixture.debugElement
+        .query(By.css(`[data-testid="printer-${id}"]`))
+        .queryAll(By.directive(SelectorComponent))
+        .map((s) => s.componentInstance as SelectorComponent);
+    const papersOf = (id: number) => selectors(id)[0].options().map((o) => o.label);
+    expect(papersOf(7)).toEqual(['80 mm', '58 mm', 'Hojas']);
+    expect(papersOf(9)).toEqual(['80 mm', '58 mm']);
+    expect(selectors(7).length).toBe(2);
+    expect(selectors(8).length).toBe(1);
+    selectors(7)[0].valueChange.emit(216);
     await settle();
-    expect(api.removeRoute.calls.allArgs()).toEqual([[1], [2]]);
-    expect(api.saveRoute).not.toHaveBeenCalled();
-  });
-
-  it('un guardado a medias se nota y no queda como bueno', async () => {
-    await openRules({ stations: [], cash_registers: [] });
-    api.saveRoute.and.returnValues(of(route({})), throwError(() => new Error('x')));
-    api.routes.and.returnValue(of([route({})]));
-    row('Todas las cajas').selectors[0].valueChange.emit(7);
-    await settle();
-    expect(toast.error).toHaveBeenCalled();
-    expect(toast.success).not.toHaveBeenCalled();
-    expect(text()).toContain('Quedó a medias');
-  });
-
-  it('una caja apagada con regla sigue a la vista para poder quitarla', async () => {
-    await openRules({ stations: [], cash_registers: [] }, [
-      route({ cash_register_id: 8, cash_register_name: 'Caja vieja' }),
-      route({
-        id: 2,
-        format_type: 'pos_electronic_invoice',
-        cash_register_id: 8,
-        cash_register_name: 'Caja vieja',
-      }),
-    ]);
-    expect(row('Caja vieja (inactiva)')).toBeDefined();
+    expect(api.updatePrinter).toHaveBeenCalledOnceWith(7, { paper_width_mm: 216 });
   });
 
   it('si no carga lo dice y permite reintentar', async () => {

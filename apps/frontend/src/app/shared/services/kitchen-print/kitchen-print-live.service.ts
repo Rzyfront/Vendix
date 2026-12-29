@@ -4,6 +4,7 @@ import { Observable, firstValueFrom, map, retry, timeout } from 'rxjs';
 
 import { environment } from '../../../../environments/environment';
 import { ToastService } from '../../components/toast/toast.service';
+import { printDeviceKey, savedPrintDeviceKey } from '../vendix-print/print-device';
 import { VendixPrintLiveService } from '../vendix-print/vendix-print-live.service';
 
 /** Una comanda que debía salir sola y sigue sin imprimir. */
@@ -39,30 +40,14 @@ interface KitchenPrintClaim {
 
 type OrderPrintState = 'printed' | 'pending' | 'failed' | null;
 
-const DEVICE_KEY = 'vendix.kitchen-print-device';
-const CLAIM_MS = 10_000;
 const STATUS_MS = 60_000;
 const REQUEST_MS = 15_000;
 /** Cuándo se le pregunta a cocina si la comanda de quien pidió ya salió. */
 const FOLLOW_MS = [3_000, 6_000, 12_000, 30_000];
 
-/** Clave de este navegador. Sin almacenamiento, el equipo no se puede marcar. */
-export function kitchenPrintDeviceKey(): string | null {
-  try {
-    const saved = localStorage.getItem(DEVICE_KEY);
-    if (saved) return saved;
-    const key = crypto.randomUUID();
-    localStorage.setItem(DEVICE_KEY, key);
-    return key;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * QUI-1484 — comandas que salen solas donde está la impresora. Con «Enviar a
- * cocina al pedir» encendido: el equipo marcado imprime lo que espera, cualquier
- * pantalla ve lo que no salió, y quien pidió se entera si ya salió. Apagado no
+ * cocina al pedir» encendido: cualquier pantalla ve lo que no salió, y quien pidió se entera si ya salió. Apagado no
  * consulta nada.
  */
 @Injectable({ providedIn: 'root' })
@@ -76,14 +61,11 @@ export class KitchenPrintLiveService {
   private readonly _status = signal<KitchenPrintStatus | null>(null);
   readonly status = this._status.asReadonly();
   readonly issues = computed(() => this._status()?.issues ?? []);
-  readonly isPrintingDevice = computed(() => this._status()?.device?.is_this === true);
 
   private readonly started = signal(false);
   private generation = 0;
   private releaseLive?: () => void;
   private timer?: ReturnType<typeof setInterval>;
-  private lastStatus = 0;
-  private printing = false;
 
   constructor() {
     // Cada aviso en vivo de impresión llega aquí ya agrupado.
@@ -98,7 +80,7 @@ export class KitchenPrintLiveService {
     if (this.started()) return;
     this.generation++;
     this.releaseLive = this.live.watch();
-    this.timer = setInterval(() => this.tick(), CLAIM_MS);
+    this.timer = setInterval(() => void this.refresh(), STATUS_MS);
     this.started.set(true);
   }
 
@@ -113,20 +95,17 @@ export class KitchenPrintLiveService {
 
   async refresh(): Promise<void> {
     const generation = this.generation;
-    this.lastStatus = Date.now();
     try {
       const status = await this.fetchStatus();
       if (generation === this.generation) this._status.set(status);
     } catch {
       // Sin respuesta se queda lo último que se supo.
-      return;
     }
-    if (generation === this.generation) await this.printWaiting();
   }
 
   /** Para Configuración: quién imprime, aunque el panel aún no vigile. */
   async fetchStatus(): Promise<KitchenPrintStatus> {
-    const key = kitchenPrintDeviceKey();
+    const key = savedPrintDeviceKey();
     return this.call(
       this.http.get<{ data: KitchenPrintStatus }>(`${this.baseUrl}/status`, {
         params: key ? { device_key: key } : {},
@@ -136,7 +115,7 @@ export class KitchenPrintLiveService {
 
   /** «Este equipo imprime las comandas». */
   async setThisDevice(on: boolean, name: string): Promise<KitchenPrintStatus> {
-    const device_key = kitchenPrintDeviceKey();
+    const device_key = printDeviceKey();
     if (!device_key) throw new Error('Este navegador no guarda datos: no se puede marcar.');
     const status = await this.call(
       on
@@ -145,44 +124,13 @@ export class KitchenPrintLiveService {
             params: { device_key },
           }),
     );
-    if (this.started()) {
-      this._status.set(status);
-      void this.printWaiting();
-    }
+    if (this.started()) this._status.set(status);
+    // El equipo empieza a imprimir, o deja de hacerlo, de una vez.
+    void this.live.refresh();
     return status;
   }
 
   // ----------------------------------------------------------------- imprimir
-
-  private tick(): void {
-    if (Date.now() - this.lastStatus >= STATUS_MS) void this.refresh();
-    else void this.printWaiting();
-  }
-
-  /** El equipo marcado saca lo que espera, de a una: reclama la siguiente al terminar. */
-  private async printWaiting(): Promise<void> {
-    const key = kitchenPrintDeviceKey();
-    if (!this.started() || !this.isPrintingDevice() || this.printing || !key) return;
-    this.printing = true;
-    try {
-      let tasks: KitchenPrintClaim[];
-      do {
-        const claimed = await this.call(
-          this.http.post<{ data: { is_device: boolean; tasks: KitchenPrintClaim[] } }>(
-            `${this.baseUrl}/device/claim`,
-            { device_key: key },
-          ),
-        );
-        if (!claimed.is_device) this.lastStatus = 0;
-        tasks = claimed.tasks;
-        for (const task of tasks) await this.print(task);
-      } while (tasks.length > 0 && this.started());
-    } catch {
-      // Lo que no se alcanzó a reclamar sigue esperando.
-    } finally {
-      this.printing = false;
-    }
-  }
 
   /** «Imprimir en este equipo». Devuelve si salió. */
   async printHere(id: number): Promise<boolean> {

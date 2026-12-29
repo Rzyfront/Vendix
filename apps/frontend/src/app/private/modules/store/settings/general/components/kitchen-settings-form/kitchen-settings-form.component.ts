@@ -17,6 +17,7 @@ import type {
   KitchenAutoFireSource,
   KitchenMode,
 } from '../../../../../../../core/models/store-settings.interface';
+import { printDeviceName } from '../../../../../../../shared/services/vendix-print/print-device';
 import { KitchenPrintLiveService, type KitchenPrintStatus } from '../../../../../../../shared/services/kitchen-print/kitchen-print-live.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
@@ -85,14 +86,6 @@ const PRINT_TRIGGERS: ReadonlyArray<PrintTriggerOption> = [
   { value: 'on_fire', label: 'Al enviar', hint: 'En el equipo que envía el pedido' },
   { value: 'manual', label: 'Solo si la pides', hint: 'Con «Imprimir comanda»' },
 ];
-
-/** Nombre legible del equipo para la lista: «Chrome en Windows». */
-function deviceName(): string {
-  const agent = navigator.userAgent;
-  const browser = /Edg\//.test(agent) ? 'Edge' : /Firefox\//.test(agent) ? 'Firefox' : /Chrome\//.test(agent) ? 'Chrome' : 'Safari';
-  const system = /Windows/.test(agent) ? 'Windows' : /Android/.test(agent) ? 'Android' : /iPhone|iPad/.test(agent) ? 'iPhone o iPad' : /Mac/.test(agent) ? 'Mac' : 'este equipo';
-  return `${browser} en ${system}`;
-}
 
 /**
  * QUI-1301 — Configuración › Mesas › Cocina: modo de cocina (Físico · Virtual ·
@@ -267,7 +260,7 @@ export class KitchenSettingsForm {
     if (this.markingDevice()) return;
     this.markingDevice.set(true);
     try {
-      this.printStatus.set(await this.kitchenPrint.setThisDevice(on, deviceName()));
+      this.printStatus.set(await this.kitchenPrint.setThisDevice(on, printDeviceName()));
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error));
     } finally {

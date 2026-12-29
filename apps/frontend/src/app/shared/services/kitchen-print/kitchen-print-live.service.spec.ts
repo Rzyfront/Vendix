@@ -8,12 +8,13 @@ import { DocumentPrintService } from '../print/document-print.service';
 import { VendixPrintLiveService } from '../vendix-print/vendix-print-live.service';
 import { KitchenPrintLiveService } from './kitchen-print-live.service';
 
-/** QUI-1484 — el equipo marcado imprime lo que espera; los demás, nada. */
+/** QUI-1484 — quién imprime las comandas, qué no salió y qué se le dice a quien pidió. */
 describe('KitchenPrintLiveService', () => {
   let http: HttpTestingController;
   let printGatewayBatch: jasmine.Spy;
   let service: KitchenPrintLiveService;
   const release = jasmine.createSpy('release');
+  const refresh = jasmine.createSpy('refresh').and.resolveTo();
 
   const settle = async () => {
     for (let i = 0; i < 5; i++) {
@@ -33,6 +34,7 @@ describe('KitchenPrintLiveService', () => {
   };
 
   beforeEach(() => {
+    refresh.calls.reset();
     printGatewayBatch = jasmine
       .createSpy('printGatewayBatch')
       .and.resolveTo({ printedIds: ['90'], failedIds: [] });
@@ -43,7 +45,7 @@ describe('KitchenPrintLiveService', () => {
         provideHttpClientTesting(),
         {
           provide: VendixPrintLiveService,
-          useValue: { changes: signal(0), issuesOpen: signal(false), watch: () => release },
+          useValue: { changes: signal(0), issuesOpen: signal(false), watch: () => release, refresh },
         },
         { provide: DocumentPrintService, useValue: { printGatewayBatch } },
         { provide: ToastService, useValue: jasmine.createSpyObj('toast', ['show', 'success']) },
@@ -63,35 +65,13 @@ describe('KitchenPrintLiveService', () => {
     http.expectNone(() => true);
   });
 
-  it('el equipo marcado reclama, imprime y confirma', async () => {
-    service.start();
-    await settle();
-    await answerStatus(true);
-    http
-      .expectOne((r) => r.url.endsWith('/device/claim'))
-      .flush({ data: { is_device: true, tasks: [{ id: 3, claim_id: 'c1', document_id: '90' }] } });
-    await settle();
-    expect(printGatewayBatch).toHaveBeenCalledOnceWith(
-      jasmine.objectContaining({ documentIds: ['90'], browserOnly: true }),
-    );
-    const finish = http.expectOne((r) => r.url.endsWith('/tasks/3/finish'));
-    expect(finish.request.body).toEqual({ claim_id: 'c1', ok: true });
-    // La siguiente se reclama solo cuando esta terminó: su plazo no corre antes.
-    http.expectNone((r) => r.url.endsWith('/device/claim'));
-    finish.flush({ data: null });
-    await settle();
-    http
-      .expectOne((r) => r.url.endsWith('/device/claim'))
-      .flush({ data: { is_device: true, tasks: [] } });
-    await settle();
-  });
-
-  it('el celular del mesero nunca reclama ni imprime', async () => {
-    service.start();
-    await settle();
-    await answerStatus(false);
-    http.expectNone((r) => r.url.endsWith('/device/claim'));
-    expect(printGatewayBatch).not.toHaveBeenCalled();
+  it('marcar este equipo lo dice de una vez a lo que imprime', async () => {
+    const marked = service.setThisDevice(true, 'Caja');
+    const request = http.expectOne((r) => r.url.endsWith('/store/kitchen-print/device'));
+    expect(request.request.body).toEqual({ device_key: jasmine.any(String), name: 'Caja' });
+    request.flush(status(true));
+    expect((await marked).device?.is_this).toBeTrue();
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it('a quien pidió le responde por la comanda de su envío', async () => {

@@ -4,14 +4,20 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 
 import { environment } from '../../../../environments/environment';
+import { savedPrintDeviceKey } from './print-device';
 import {
+  ClaimedPrintJob,
   PrintAgent,
+  PrintAgentChanges,
+  PrintCoverage,
   PrintJob,
   PrintJobStatus,
+  PrintOverviewRow,
   PrintPrinter,
   PrintRoute,
   PrintRouteScopes,
   PrintSummary,
+  ReleasePrintRoute,
   SavePrintRoute,
   SendLocalPrint,
   SendPrint,
@@ -27,7 +33,15 @@ export class VendixPrintApiService {
   readonly baseUrl = `${environment.apiUrl}/store/vendix-print`;
 
   summary(): Observable<PrintSummary> {
-    return this.http.get<{ data: PrintSummary }>(`${this.baseUrl}/summary`).pipe(data());
+    return this.http
+      .get<{ data: PrintSummary }>(`${this.baseUrl}/summary`, { params: this.device() })
+      .pipe(data());
+  }
+
+  /** Para reconocer a este navegador si es un equipo que imprime. */
+  private device(): Record<string, string> {
+    const device_key = savedPrintDeviceKey();
+    return device_key ? { device_key } : {};
   }
 
   createPairingCode(): Observable<{ code: string; expires_in_seconds: number }> {
@@ -40,11 +54,56 @@ export class VendixPrintApiService {
   }
 
   agents(): Observable<PrintAgent[]> {
-    return this.http.get<{ data: PrintAgent[] }>(`${this.baseUrl}/agents`).pipe(data());
+    return this.http
+      .get<{ data: PrintAgent[] }>(`${this.baseUrl}/agents`, { params: this.device() })
+      .pipe(data());
   }
 
-  renameAgent(id: number, name: string): Observable<unknown> {
-    return this.http.patch(`${this.baseUrl}/agents/${id}`, { name });
+  updateAgent(id: number, changes: PrintAgentChanges): Observable<unknown> {
+    return this.http.patch(`${this.baseUrl}/agents/${id}`, changes);
+  }
+
+  /** Responde 409 (`VENDIX_PRINT_CONFLICT_001`) si falta decir quién manda. */
+  setCoverage(id: number, coverage: PrintCoverage): Observable<unknown> {
+    return this.http.put(`${this.baseUrl}/agents/${id}/coverage`, coverage);
+  }
+
+  /** «Usar este equipo»: este navegador pasa a ser un equipo que imprime. */
+  registerBrowser(device_key: string, name: string): Observable<unknown> {
+    return this.http.post(`${this.baseUrl}/browser-agents`, { device_key, name });
+  }
+
+  claimInBrowser(device_key: string): Observable<{ is_agent: boolean; jobs: ClaimedPrintJob[] }> {
+    return this.http
+      .post<{ data: { is_agent: boolean; jobs: ClaimedPrintJob[] } }>(
+        `${this.baseUrl}/browser-agents/claim`,
+        { device_key },
+      )
+      .pipe(data());
+  }
+
+  startInBrowser(
+    { id, claim_id }: ClaimedPrintJob,
+    device_key: string,
+  ): Observable<{ can_print: boolean }> {
+    return this.http
+      .post<{ data: { can_print: boolean } }>(`${this.baseUrl}/browser-agents/jobs/${id}/start`, {
+        device_key,
+        claim_id,
+      })
+      .pipe(data());
+  }
+
+  finishInBrowser(
+    { id, claim_id }: ClaimedPrintJob,
+    device_key: string,
+    outcome: { result: 'printed' | 'failed' | 'unknown'; error_message?: string },
+  ): Observable<unknown> {
+    return this.http.post(`${this.baseUrl}/browser-agents/jobs/${id}/result`, {
+      device_key,
+      claim_id,
+      ...outcome,
+    });
   }
 
   revokeAgent(id: number): Observable<unknown> {
@@ -59,12 +118,18 @@ export class VendixPrintApiService {
   }
 
   /** `request_id`: uno por pulsación, para que un reenvío no imprima dos veces. */
-  printTest(printerId: number): Observable<PrintJob> {
+  printTest(printerId: number, label?: string): Observable<PrintJob> {
     return this.http
       .post<{ data: PrintJob }>(`${this.baseUrl}/printers/${printerId}/test`, {
         request_id: crypto.randomUUID(),
+        ...(label && { label }),
       })
       .pipe(data());
+  }
+
+  /** «Qué sale y dónde». */
+  overview(): Observable<PrintOverviewRow[]> {
+    return this.http.get<{ data: PrintOverviewRow[] }>(`${this.baseUrl}/overview`).pipe(data());
   }
 
   routes(): Observable<PrintRoute[]> {
@@ -79,8 +144,9 @@ export class VendixPrintApiService {
     return this.http.put(`${this.baseUrl}/routes`, route);
   }
 
-  removeRoute(id: number): Observable<unknown> {
-    return this.http.delete(`${this.baseUrl}/routes/${id}`);
+  /** Esa impresora deja de imprimirlo; las demás de la regla siguen. */
+  releaseRoute(route: ReleasePrintRoute): Observable<unknown> {
+    return this.http.post(`${this.baseUrl}/routes/release`, route);
   }
 
   jobs(limit: number, status: PrintJobStatus[] = []): Observable<PrintJob[]> {

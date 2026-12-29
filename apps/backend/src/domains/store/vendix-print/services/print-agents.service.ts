@@ -171,7 +171,7 @@ export class PrintAgentsService {
     // La clave del navegador identifica al equipo: no sale de aquí.
     return agents.map(({ installation_id, ...agent }) => ({
       ...agent,
-      is_online: isAgentOnline(agent),
+      is_online: isAgentOnline({ last_seen_at: agent.last_seen_at }),
       is_this: agent.kind === BROWSER_AGENT && installation_id === deviceKey,
     }));
   }
