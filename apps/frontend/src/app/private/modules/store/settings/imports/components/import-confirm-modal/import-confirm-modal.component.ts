@@ -373,6 +373,9 @@ export class ImportConfirmModalComponent {
     if (periods.length > 0) lines.push({ key: 'periods', icon: 'calendar', css: muted, text: this.copy.periods(...periods) });
     const accesses = this.loading().reduce((sum, table) => sum + (table.new_accesses ?? 0), 0);
     if (accesses > 0) lines.push({ key: 'accesses', icon: 'mail', css: muted, text: this.copy.accesses(accesses) });
+    // Who hears of the future bookings, and what they bring paid: the server writes it (u6-11).
+    const bookings = this.loading().flatMap((table) => table.notices ?? []).flatMap(({ key, params }) => (key === 'imports.notice.bookings' && params?.['message'] ? [params['message']] : []));
+    [...new Set(bookings)].forEach((text, i) => lines.push({ key: `bookings:${i}`, icon: 'info', css: muted, text }));
     return lines;
   }
 
