@@ -73,8 +73,11 @@ describe('Avisos de falla de Vendix Print', () => {
     });
     issuesOpen.set(true);
     await settle();
-    // La lista se baja al abrir.
-    for (let i = 0; i < 50 && jobs.length && !page().querySelector('app-print-jobs-list li'); i++) {
+    // Las listas se bajan al abrir.
+    const missing = () =>
+      (jobs.length && !page().querySelector('app-print-jobs-list li')) ||
+      (issues().length && !page().querySelector('app-kitchen-print-issues li'));
+    for (let i = 0; i < 50 && missing(); i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await settle();
