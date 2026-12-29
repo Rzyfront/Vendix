@@ -443,8 +443,11 @@ describe('LearningPlayerStore (QUI-1503)', () => {
     store.start();
     expect(saver.refused()).toBeTrue();
     store.next();
-    jasmine.clock().tick(20_000);
-    FakeAudio.playing(voice('b')).at(9);
+    // La voz avanza: si no, a los 10 s contaría como colgada.
+    for (const second of [3, 6, 9]) {
+      jasmine.clock().tick(7_000);
+      FakeAudio.playing(voice('b')).at(second);
+    }
     store.leave();
     expect(saveRoute).toHaveBeenCalledTimes(1);
   });
