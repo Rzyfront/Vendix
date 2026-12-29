@@ -46,6 +46,8 @@ const KNOWN = [
   { path: '/', index: true },
   { path: '/pricing', index: true },
   { path: '/ayuda', index: false },
+  // Piloto de talleres sin indexar (SEO-OPS-33).
+  { path: '/sectores/talleres-mecanicos', index: false },
   { path: '/legal/terminos', index: true },
   { path: '/legal/privacidad', index: true },
   { path: '/legal/cookies', index: true },

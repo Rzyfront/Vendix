@@ -95,14 +95,10 @@ var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 var GUIDE_RE = /^\/guias\/[a-z0-9-]+$/;
 var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1, '/comparativas/software-pos-colombia': 1 };
 
-// SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
-// <meta name="robots" content="noindex, follow"> en el HTML servido (la sube
-// deploy-s3.yml como /noindex/index.html). Así el noindex no depende de que el
-// buscador ejecute JavaScript. Es la misma app: solo cambia esa etiqueta.
-// En vendix.online: ayuda, PQR, autenticación y paneles privados. En las tiendas
-// (subdominios y dominios propios): carrito, checkout, cuenta, enlaces con token,
-// PQR y paneles. Portada, catálogo, productos, novedades, ofertas y cartas no
-// están aquí: siguen indexables. Solo GET/HEAD.
+// SEO-TECH-04: las rutas que no deben indexarse reciben la shell con robots noindex en el
+// HTML servido (/noindex/index.html), sin depender de JavaScript. En vendix.online: ayuda,
+// PQR, auth, paneles y el piloto de talleres. En las tiendas: carrito, checkout, cuenta,
+// enlaces con token, PQR y paneles; portada, catálogo y productos siguen indexables. GET/HEAD.
 var NOINDEX_OBJECT = '/noindex/index.html';
 // Las mismas shells con la marca Vendix en la vista previa (título, descripción, OG): lo que
 // vendix.online sirve sin HTML propio (legales, ayuda, PQR, auth, paneles). Nunca a una tienda.
@@ -120,7 +116,9 @@ var MARKETING_NOINDEX_PREFIXES = [
   '/reset-password',
   '/authenticate',
   // Puente del signup de WhatsApp: Meta solo responde en vendix.online.
-  '/integraciones'
+  '/integraciones',
+  // SEO-OPS-33: piloto de talleres, sin indexar.
+  '/sectores/talleres-mecanicos'
 ];
 // Todos los prefijos de la app en vendix.online: los noindex y las guías.
 var MARKETING_PREFIXES = MARKETING_NOINDEX_PREFIXES.concat('/guias');
