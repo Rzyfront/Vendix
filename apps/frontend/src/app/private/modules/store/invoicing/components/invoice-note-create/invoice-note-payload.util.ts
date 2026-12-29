@@ -86,13 +86,10 @@ export function defaultLineDiscount(
   unit_price?: number,
 ): number {
   const source_price = num(context?.unit_price ?? item.unit_price);
-  if (
-    context?.remaining_discount != null &&
-    quantity === num(context.remaining_quantity) &&
-    (unit_price ?? source_price) === source_price
-  ) {
-    return num(context.remaining_discount);
-  }
+  const closing = (unit_price ?? source_price) === source_price
+    ? context?.closing_discounts?.find((row) => num(row.quantity) === quantity)
+    : undefined;
+  if (closing) return num(closing.discount_amount);
   const original = num(context?.quantity ?? item.quantity);
   if (original <= 0) return 0;
   return Number(dianAmount(
@@ -140,9 +137,17 @@ export function estimateLine(selection: NoteLineSelection): {
         is_inclusive: tax.is_inclusive,
       })),
     });
+    const copies_invoice_tax =
+      context.full_line_tax != null &&
+      qty === num(context.quantity) &&
+      unit_price === num(context.unit_price) &&
+      discount_amount === num(context.discount_amount);
+    const tax = copies_invoice_tax
+      ? toDecimal(num(context.full_line_tax))
+      : solved.closed_total.minus(solved.base);
     base = solved.base.toNumber();
-    total = solved.closed_total.toNumber();
-    tax_amount = solved.closed_total.minus(solved.base).toNumber();
+    total = solved.base.plus(tax).toNumber();
+    tax_amount = tax.toNumber();
   } else {
     // Legacy invoices without note context can only use their captured tax amount.
     tax_amount = round2(num(item.tax_amount) * factor);

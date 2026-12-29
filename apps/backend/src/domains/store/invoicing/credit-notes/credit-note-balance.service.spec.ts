@@ -356,6 +356,22 @@ describe('CreditNoteBalanceService', () => {
       await expect(attempt(last('100840.34', '120000'))).resolves.toBeUndefined();
     });
 
+    it('un borrador no gasta saldo, pero informa sus unidades y su descuento', async () => {
+      const draft = note({
+        status: 'draft',
+        invoice_items: [
+          item({ id: 171, invoice_id: 91, source_invoice_item_id: SOURCE_ITEM_ID, quantity: decimal(1), discount_amount: decimal('3333.33') }),
+        ],
+      });
+      const harness = createHarness({ parent, notes: [draft] });
+      const { remaining_total, lines } = await runInStoreContext(() => harness.service.remaining(PARENT_ID));
+      expect(remaining_total).toEqual(decimal(160000));
+      expect(lines.get(SOURCE_ITEM_ID)).toMatchObject({
+        remaining_quantity: decimal(4),
+        drafts: { notes: 1, quantity: decimal(1), discount: decimal('3333.33') },
+      });
+    });
+
     it('un centavo de más en el total sigue bloqueado', async () => {
       await expect(attempt(last('100840.34', '120000.01'))).rejects.toThrow(VendixHttpException);
     });

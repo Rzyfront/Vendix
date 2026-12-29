@@ -20,6 +20,7 @@ import {
 } from './credit-note-balance.service';
 import { recalculateNote, type RecalculatedNote } from './recalculate-note.util';
 import {
+  lineClosings,
   resolveNoteSourceLines,
   type NoteSourceInvoiceSnapshot,
   type ResolveNoteSourceOptions,
@@ -508,6 +509,7 @@ export class CreditNotesService {
     const { source, options } = await this.readNoteSource(invoice);
     const note = recalculateNote(this.calculator, source, items, {
       ...options,
+      copy_full_line_tax: true,
       remaining_lines: await this.discountBalance(source),
     });
     return {
@@ -771,25 +773,26 @@ export class CreditNotesService {
       unit_price: Number(item.unit_price),
       ...(item.unit_code && isDianUnitCode(item.unit_code.trim()) ? { unit_code: item.unit_code.trim() } : {}),
     }));
-    const recalculated = recalculateNote(this.calculator, source, selection, options);
+    const recalculated = recalculateNote(this.calculator, source, selection, {
+      ...options,
+      copy_full_line_tax: note_type === 'credit_note',
+    });
     const remaining = note_type === 'credit_note'
       ? await this.credit_note_balance.remaining(source.id)
       : null;
     // Descuento de la nota que cierra cada línea, con la misma regla que la crea.
-    const closing_selection = selection.flatMap((item) => {
-      const line = remaining?.lines.get(item.source_invoice_item_id);
-      return line?.prior_notes && line.remaining_quantity.gt(0)
-        ? [{ ...item, quantity: Number(line.remaining_quantity) }]
-        : [];
-    });
-    const closing_discounts = new Map(
-      closing_selection.length > 0
-        ? resolveNoteSourceLines(source, closing_selection, {
-            ...options,
-            remaining_lines: remaining?.lines,
-          }).map((line) => [line.item.source_invoice_item_id, line.item.discount_amount] as const)
-        : [],
-    );
+    const closingDiscounts = (item: CreateInvoiceNoteItemDto) =>
+      lineClosings(remaining?.lines.get(item.source_invoice_item_id)).map(({ quantity }) => {
+        const [line] = resolveNoteSourceLines(
+          source,
+          [{ ...item, quantity: Number(quantity) }],
+          { ...options, remaining_lines: remaining?.lines },
+        );
+        return {
+          quantity: quantity.toString(),
+          discount_amount: line.item.discount_amount.toString(),
+        };
+      });
     return {
       invoice_id: source.id,
       note_type,
@@ -815,8 +818,11 @@ export class CreditNotesService {
           remaining_quantity: remainingLine?.remaining_quantity.toString() ?? null,
           remaining_base: remainingLine?.remaining_base.toString() ?? null,
           remaining_total: remainingLine?.remaining_total.toString() ?? null,
-          remaining_discount:
-            closing_discounts.get(line.item.source_invoice_item_id)?.toString() ?? null,
+          closing_discounts: closingDiscounts(selection[index]),
+          // Cuota copiada de la factura: la pantalla muestra lo que se guardará.
+          full_line_tax: line.calculator_input.frozen_quotas
+            ? (calculatedLine?.tax_amount ?? null)
+            : null,
         };
       }),
       warnings: source.operation_type === '09'
@@ -1045,7 +1051,11 @@ export class CreditNotesService {
       source,
       refund_selection?.items ?? (dto.items as readonly CreateInvoiceNoteItemDto[] | undefined),
       type === 'credit_note' && dto.items !== undefined
-        ? { ...options, remaining_lines: await this.discountBalance(source) }
+        ? {
+            ...options,
+            copy_full_line_tax: true,
+            remaining_lines: await this.discountBalance(source),
+          }
         : options,
     );
     let foreignTotalAmount = related_invoice.foreign_total_amount;

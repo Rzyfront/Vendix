@@ -254,13 +254,71 @@ describe('CreditNotesService calculator-backed writer and note context', () => {
     } as never);
 
     const context = await h.service.getNoteContext(7100, 'credit_note');
-    expect(context.items[0]).toMatchObject({ discount_amount: '10000', remaining_discount: '3333.34' });
+    expect(context.items[0]).toMatchObject({ discount_amount: '10000', closing_discounts: [{ quantity: '1', discount_amount: '3333.34' }] });
 
     const note = await h.service.createCreditNote({
       related_invoice_id: 7100,
       items: [{ source_invoice_item_id: 501, quantity: 1, unit_price: 50000 }],
     });
     expect(note.total_amount).toEqual(decimal('46666.66'));
+
+    // Las dos primeras siguen en borrador: no gastan saldo, pero cuentan.
+    h.balance.remaining.mockResolvedValue({
+      remaining_total: decimal(140000),
+      lines: new Map([[501, {
+        remaining_quantity: decimal(3),
+        remaining_base: decimal('117647.06'),
+        remaining_total: decimal(140000),
+        drafts: { notes: 2, quantity: decimal(2), discount: decimal('6666.66') },
+      }]]),
+    } as never);
+    const with_drafts = await h.service.getNoteContext(7100, 'credit_note');
+    expect(with_drafts.items[0]).toMatchObject({
+      remaining_quantity: '3',
+      closing_discounts: [{ quantity: '1', discount_amount: '3333.34' }],
+    });
+    const third = await h.service.createCreditNote({
+      related_invoice_id: 7100,
+      items: [{ source_invoice_item_id: 501, quantity: 1, unit_price: 50000 }],
+    });
+    expect(third.total_amount).toEqual(decimal('46666.66'));
+  });
+
+  // QUI-1490 — 1 × $160.000 facturada desde una venta: base e impuesto aparte.
+  it('la nota por líneas de una venta copia el impuesto de la línea completa', async () => {
+    const base = sourceInvoice();
+    const h = setup({
+      ...base,
+      subtotal_amount: decimal('134453.78'),
+      tax_amount: decimal('25546.22'),
+      total_amount: decimal(160000),
+      invoice_items: [{
+        ...base.invoice_items[0],
+        quantity: decimal(1),
+        unit_price: decimal('134453.78'),
+        tax_amount: decimal('25546.22'),
+        total_amount: decimal(160000),
+        is_inclusive: null,
+      }],
+      invoice_taxes: [{
+        ...base.invoice_taxes[0],
+        taxable_amount: decimal('134453.78'),
+        tax_amount: decimal('25546.22'),
+      }],
+    });
+    const items = [{ source_invoice_item_id: 501, quantity: 1, unit_price: 134453.78 }];
+
+    const context = await h.service.getNoteContext(7100, 'credit_note');
+    expect(context.items[0]).toMatchObject({ full_line_tax: '25546.22' });
+    const note = await h.service.createCreditNote({ related_invoice_id: 7100, items });
+    expect(note.total_amount).toEqual(decimal(160000));
+    expect(h.persistedTaxes[0]).toMatchObject({ tax_amount: decimal('25546.22') });
+    // Con otro precio se recalcula.
+    const cheaper = await h.service.createCreditNote({
+      related_invoice_id: 7100,
+      items: [{ ...items[0], unit_price: 100 }],
+    });
+    expect(cheaper.total_amount).toEqual(decimal(119));
   });
 
   it('rejects client fiscal fields, foreign lines, and currency changes before numbering', async () => {

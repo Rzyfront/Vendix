@@ -29,6 +29,11 @@ export interface CreditNoteRemainingLine {
   prior_notes?: number;
   /** Descuento de la línea que esas notas ya tomaron. */
   prior_discount?: Prisma.Decimal;
+  /**
+   * Lo que toman los borradores, que todavía no gastan saldo: sólo sirve para
+   * repartir los centavos del descuento entre notas creadas antes de validar.
+   */
+  drafts?: { notes: number; quantity: Prisma.Decimal; discount: Prisma.Decimal };
   /** Tarifas incluidas en el precio de la línea, cuando son más de una. */
   inclusive_rates?: number;
 }
@@ -874,6 +879,7 @@ export class CreditNoteBalanceService {
     }
 
     let consumedTotal = ZERO;
+    const draftsBySource = new Map<number, NonNullable<CreditNoteRemainingLine['drafts']>>();
     const consumedBySource = new Map<number, {
       quantity: Prisma.Decimal;
       base: Prisma.Decimal;
@@ -884,7 +890,23 @@ export class CreditNoteBalanceService {
     for (const note of notes) {
       if (note.id === excludeNoteId) continue;
       const rows = ledgerByNote.get(note.id) ?? [];
-      if (!this.noteConsumesCredit(note, rows)) continue;
+      if (!this.noteConsumesCredit(note, rows)) {
+        if (note.status !== 'draft') continue;
+        for (const item of note.invoice_items) {
+          if (item.source_invoice_item_id === null) continue;
+          const draft = draftsBySource.get(item.source_invoice_item_id) ?? {
+            notes: 0,
+            quantity: ZERO,
+            discount: ZERO,
+          };
+          draftsBySource.set(item.source_invoice_item_id, {
+            notes: draft.notes + 1,
+            quantity: draft.quantity.plus(item.quantity),
+            discount: draft.discount.plus(item.discount_amount ?? ZERO),
+          });
+        }
+        continue;
+      }
       consumedTotal = consumedTotal.plus(this.money(note.total_amount, source.id));
       const seenSources = new Set<number>();
       const noteSourceIds = new Map<number, number>();
@@ -938,6 +960,7 @@ export class CreditNoteBalanceService {
         notes: 0,
       };
       const inclusiveRates = this.countInclusiveRates(source, sourceLine.item);
+      const drafts = draftsBySource.get(sourceItemId);
       remainingLines.set(sourceItemId, {
         remaining_quantity: this.clampZero(
           this.money(sourceLine.item.quantity, source.id, sourceItemId).minus(consumed.quantity),
@@ -947,6 +970,7 @@ export class CreditNoteBalanceService {
         ...(consumed.notes > 0
           ? { prior_notes: consumed.notes, prior_discount: consumed.discount }
           : {}),
+        ...(drafts ? { drafts } : {}),
         ...(inclusiveRates > 1 ? { inclusive_rates: inclusiveRates } : {}),
       });
     }

@@ -226,6 +226,25 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
         expect(note(1, { notes: 2, quantity: 2, discount: '6666.66' })).toEqual(['3333.34', '46666.66']);
       });
 
+      it('un borrador olvidado no cambia la nota que cierra lo ya emitido', () => {
+        const r = recalculateNote(
+          new InvoiceCalculatorService(),
+          discounted,
+          [{ source_invoice_item_id: 501, quantity: 1, unit_price: 50000 }],
+          {
+            remaining_lines: new Map([
+              [501, {
+                remaining_quantity: D(1),
+                prior_notes: 2,
+                prior_discount: D('6666.66'),
+                drafts: { notes: 1, quantity: D(1), discount: D('3333.34') },
+              }],
+            ]),
+          },
+        );
+        expect(r.total_amount.toFixed(2)).toBe('46666.66');
+      });
+
       it('si una nota previa llevó otro descuento, prorratea como antes', () => {
         expect(note(2, { notes: 1, quantity: 1, discount: '0' })[0]).toBe('6666.66');
       });
@@ -291,6 +310,48 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
         for (const rates of [...RATES.map((r) => [r]), [RATES[0], RATES[2]]]) {
           check(1, gross, rates);
           check(((gross / 1_000) * 137) / 10_000, gross + 990, rates);
+        }
+      }
+      expect(failures).toEqual([]);
+    });
+
+    // Venta: base e impuesto aparte, con el centavo en la cuota.
+    it('la nota por líneas de una venta anula la línea completa', () => {
+      const calculator = new InvoiceCalculatorService();
+      const failures: string[] = [];
+      for (const rates of [...RATES.map((r) => [r]), [RATES[0], RATES[2]]]) {
+        for (let gross = 10_000; gross <= 300_000; gross += 1_000) {
+          const settled = settleLineGross(
+            D(gross),
+            rates.map((r) => ({ tax_name: r.name, tax_rate: r.rate / 100, tax_type: r.tax_type })),
+            D(gross),
+          )!;
+          const tax_amount = D(gross).minus(settled.base);
+          const invoice = {
+            ...source,
+            invoice_items: [
+              { ...source.invoice_items[0], quantity: D(1), unit_price: settled.base, tax_amount, total_amount: D(gross), is_inclusive: null },
+            ],
+            invoice_taxes: rates.map((r, index) => ({
+              ...source.invoice_taxes[0],
+              tax_name: r.name,
+              tax_type: r.tax_type,
+              tax_rate: D(r.rate),
+              taxable_amount: settled.base,
+              tax_amount: settled.amounts[index],
+              is_inclusive: false,
+            })),
+            subtotal_amount: settled.base,
+            tax_amount,
+            total_amount: D(gross),
+          } as NoteSourceInvoiceSnapshot;
+          const note = recalculateNote(
+            calculator,
+            invoice,
+            [{ source_invoice_item_id: 501, quantity: 1, unit_price: settled.base.toNumber() }],
+            { copy_full_line_tax: true },
+          );
+          if (!note.total_amount.equals(gross) || !note.tax_amount.equals(tax_amount)) failures.push(`${gross} ${rates.length}`);
         }
       }
       expect(failures).toEqual([]);
