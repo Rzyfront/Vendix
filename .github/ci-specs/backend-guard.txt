@@ -214,6 +214,7 @@ src/domains/superadmin/subscriptions/fiscal/platform-invoice-kernel.spec.ts
 src/domains/superadmin/subscriptions/fiscal/platform-invoice-preview.spec.ts
 src/domains/superadmin/subscriptions/fiscal/platform-invoicing.service.spec.ts
 src/domains/superadmin/subscriptions/fiscal/platform-partial-note.qui1496.spec.ts
+src/domains/superadmin/subscriptions/fiscal/subscription-fiscal-notes.spec.ts
 src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
 src/domains/superadmin/users/users.remove.spec.ts

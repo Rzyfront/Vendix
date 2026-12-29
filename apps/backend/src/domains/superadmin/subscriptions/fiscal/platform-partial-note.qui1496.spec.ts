@@ -34,6 +34,7 @@ const cents = (v: unknown) => Math.round(Number(v) * 100);
 function invoice(items: Item[]) {
   const issued = engine.computePlatformInvoiceTotals({ items });
   const notes: any[] = [];
+  const requests: any[] = [];
   const original = {
     id: 5,
     document_number: 'FV5',
@@ -59,8 +60,9 @@ function invoice(items: Item[]) {
     listCreditedNoteLines: async () => notes.flatMap((n) => n.snapshotItems),
     listPlatformNotes: async () => [],
     computePlatformInvoiceTotals: (dto: unknown) => engine.computePlatformInvoiceTotals(dto),
-    issuePlatformNote: async ({ computation }: any) => {
+    issuePlatformNote: async ({ computation, request_items, request_key }: any) => {
       notes.push(computation);
+      requests.push({ request_items, request_key });
       return { transmission_id: notes.length };
     },
   };
@@ -87,6 +89,7 @@ function invoice(items: Item[]) {
       note_concept_code: '1',
       reason: 'Corrección',
       items: note_items,
+      request_key: 'clave-1',
     };
     await (type === 'credit' ? svc.createCreditNote(dto, 1) : svc.createDebitNote(dto, 1));
     return notes[notes.length - 1];
@@ -117,7 +120,7 @@ function invoice(items: Item[]) {
     );
     return { note, estimated };
   };
-  return { svc, notes, issued, send, credit };
+  return { svc, notes, requests, issued, send, credit };
 }
 
 /** Una sola cifra en XML, PDF y contabilidad. */
@@ -250,6 +253,31 @@ describe('Nota crédito parcial con impuesto incluido (QUI-1496)', () => {
     const { send, credit } = invoice([HOURS]);
     await send([{ description: 'Ajuste', quantity: 3, unit_price: 100, source_position: 1 }]);
     expectSameFigure((await credit({ 1: 1 })).note, '40000.00');
+  });
+
+  it('repetir el pedido ajusta el centavo, pero lo pedido sigue siendo lo mismo', async () => {
+    const { credit, notes, requests } = invoice([
+      { ...HOURS, quantity: 2, unit_price: 1000, discount_amount: 100.01 },
+    ]);
+    await credit({ 1: 1 });
+    await credit({ 1: 1 });
+    expect(notes.map((n) => n.payable)).toEqual(['950.00', '949.99']);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(requests[0].request_key).toBe('clave-1');
+  });
+
+  it('no ofrece la línea de regalo y las demás conservan su posición', async () => {
+    const gift = { ...HOURS, description: 'Regalo', quantity: 1, unit_price: 50000 };
+    const { svc, send, issued } = invoice([{ ...gift, discount_amount: 50000 }, HOURS]);
+    expect(issued.payable).toBe('160000.00');
+    const { lines } = await svc.getNotesOverview(5);
+    expect(lines).toHaveLength(1);
+    // La pantalla toma de aquí los impuestos de una línea agregada a mano.
+    expect(lines[0].inclusive).toMatchObject({ source_position: 2, taxes: [IVA_IN] });
+    const note = await send([
+      { description: 'Horas', quantity: 4, unit_price: 40000, source_position: 2 },
+    ]);
+    expectSameFigure(note, '160000.00');
   });
 
   it('rechaza una línea que no es de la factura o que viene repetida', async () => {

@@ -26,6 +26,7 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../../../shared/components';
+import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 import { CurrencyPipe as VendixCurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import {
   DIAN_CREDIT_NOTE_CONCEPTS,
@@ -306,6 +307,9 @@ export class PlatformInvoiceNoteModalComponent {
   readonly mode = signal<'total' | 'lines'>('total');
   readonly lines = signal<PlatformNoteFormLine[]>([]);
 
+  /** Same key for every retry while the modal stays open. */
+  private readonly requestKey = signal('');
+
   readonly isCredit = computed(() => this.noteType() === 'credit_note');
   readonly title = computed(() =>
     this.isCredit() ? 'Nueva nota crédito' : 'Nueva nota débito',
@@ -378,6 +382,7 @@ export class PlatformInvoiceNoteModalComponent {
     this.loading.set(true);
     this.loadError.set(null);
     this.submitError.set(null);
+    this.requestKey.set(randomUuid());
     this.conceptCode.set('');
     this.reason.set('');
     this.mode.set('total');
@@ -450,6 +455,7 @@ export class PlatformInvoiceNoteModalComponent {
       reason: this.reason(),
       mode: this.mode(),
       lines: this.lines(),
+      requestKey: this.requestKey(),
     });
     this.submitting.set(true);
     this.submitError.set(null);
@@ -475,7 +481,14 @@ export class PlatformInvoiceNoteModalComponent {
     const label = result.document_type === 'credit_note' ? 'Nota crédito' : 'Nota débito';
     const status = transmissionStatusLabel(result.dian_status);
     const text = `${label} ${result.document_number ?? ''} · DIAN: ${status}`.trim();
-    if (result.error_message || result.dian_status === 'rejected') {
+    if (result.idempotent_replay) {
+      const detail = result.error_message ? ` ${result.error_message}` : '';
+      this.toast.warning(
+        `${text}.${detail} No se creó otra; revísala en el listado.`,
+        'Esta nota ya existía',
+        6000,
+      );
+    } else if (result.error_message || result.dian_status === 'rejected') {
       this.toast.warning(
         `${text}. ${result.error_message ?? 'La DIAN rechazó la nota; puedes reintentar desde el listado.'}`,
         'Nota emitida con observaciones',

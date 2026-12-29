@@ -918,6 +918,8 @@ export interface CreatePlatformNoteDto {
   reason: string;
   /** Omitted on a credit note = total note (copies every original line). */
   items?: CreatePlatformNoteItemDto[];
+  /** One per opening of the form, so a retry never issues a second note. */
+  request_key?: string;
 }
 
 export interface PlatformNoteResult {
@@ -932,6 +934,8 @@ export interface PlatformNoteResult {
   total: string | number;
   error_code: string | null;
   error_message: string | null;
+  /** The note already existed: nothing new was issued. */
+  idempotent_replay?: boolean;
 }
 
 /** A line whose `unit_price` already carries the tax. */

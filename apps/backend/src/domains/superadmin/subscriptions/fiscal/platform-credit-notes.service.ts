@@ -278,6 +278,8 @@ export class PlatformCreditNotesService {
       is_total: isTotal,
       note_concept_code: dto.note_concept_code,
       reason: dto.reason,
+      request_items: items,
+      request_key: dto.request_key,
       actor_user_id: actorUserId,
     });
 
@@ -426,16 +428,20 @@ export class PlatformCreditNotesService {
       credit_balance: creditBalance(original.total, credited),
       can_create_notes: true,
       blocked_reason: null,
-      lines: original.lines.map((l, i) => {
+      lines: original.lines.flatMap((l, i) => {
         const charged = inclusive.get(l.position ?? i + 1) ?? null;
-        return {
-          description: l.description,
-          quantity: Number(l.quantity),
-          unit_price: charged?.unit_price ?? Number(l.unit_price),
-          unit_code: l.unit_code,
-          tax_rate: linePercent(l),
-          inclusive: charged,
-        };
+        // Given away (100 % discount): nothing was charged, nothing to credit.
+        if (!charged && hasInclusiveTax(l.taxes)) return [];
+        return [
+          {
+            description: l.description,
+            quantity: Number(l.quantity),
+            unit_price: charged?.unit_price ?? Number(l.unit_price),
+            unit_code: l.unit_code,
+            tax_rate: linePercent(l),
+            inclusive: charged,
+          },
+        ];
       }),
       notes,
     };

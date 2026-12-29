@@ -30,6 +30,11 @@ describe('platform invoice note payload', () => {
     expect('items' in body).toBe(false);
   });
 
+  it('sends the key of this opening, so a retry is recognized', () => {
+    const body = buildPlatformNotePayload({ ...baseState, requestKey: 'k-1' });
+    expect(body.request_key).toBe('k-1');
+  });
+
   it('by-lines credit note sends numeric items and omits tax_rate', () => {
     const body = buildPlatformNotePayload({
       ...baseState,

@@ -206,6 +206,15 @@ export interface PlatformNoteComputation {
   taxBreakdown: Array<Record<string, any>>;
 }
 
+/** A note line as the person sent it, before any calculation. */
+export interface PlatformNoteRequestLine {
+  description: string;
+  quantity: number;
+  unit_price?: number;
+  unit_code?: string;
+  source_position?: number;
+}
+
 export interface PlatformNoteIssueInput {
   note_type: PlatformNoteType;
   original: PlatformNoteOriginal;
@@ -213,6 +222,13 @@ export interface PlatformNoteIssueInput {
   is_total: boolean;
   note_concept_code: string;
   reason: string;
+  /**
+   * What was asked for. The replay guard compares this and not `computation`,
+   * whose last cent depends on the earlier notes.
+   */
+  request_items: PlatformNoteRequestLine[];
+  /** One per opening of the form; tells a retry from a second equal note. */
+  request_key?: string;
   actor_user_id: number;
 }
 

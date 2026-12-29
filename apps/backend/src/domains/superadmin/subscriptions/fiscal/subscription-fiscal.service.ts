@@ -2712,14 +2712,25 @@ export class SubscriptionFiscalService {
     return this.runInPlatformContext(settings, async () => {
       await this.assertPlatformSigningReady(settings);
       const issuedAt = new Date();
-      const idempotencyKey = this.hash({
+      // Lo que pidió la persona, no lo calculado: el centavo de cierre depende
+      // de las notas anteriores y un reintento dejaría de reconocerse.
+      const contentHash = this.hash({
         kind: PLATFORM_NOTE_SOURCE[type],
         original_id: original.id,
         concept: input.note_concept_code,
         reason: input.reason,
-        items: c.lineItems,
-        total: c.payable,
+        is_total: input.is_total,
+        items: input.request_items.map((i) => [
+          i.description,
+          i.quantity,
+          i.unit_price ?? null,
+          i.unit_code ?? null,
+          i.source_position ?? null,
+        ]),
       });
+      const idempotencyKey = input.request_key
+        ? this.hash({ content: contentHash, request_key: input.request_key })
+        : contentHash;
 
       let result;
       try {
@@ -2731,13 +2742,27 @@ export class SubscriptionFiscalService {
             'SELECT pg_advisory_xact_lock(hashtext($1))',
             `platform_note_balance:${original.id}`,
           );
-          const prior = await tx.fiscal_transmissions.findFirst({
-            where: {
-              accounting_entity_id: settings.accounting_entity_id!,
-              document_type: type,
-              idempotency_key: idempotencyKey,
-            },
-          });
+          const prior =
+            (await tx.fiscal_transmissions.findFirst({
+              where: {
+                accounting_entity_id: settings.accounting_entity_id!,
+                document_type: type,
+                idempotency_key: idempotencyKey,
+              },
+            })) ??
+            // Otra apertura del formulario sólo emite una nota igual si la
+            // anterior ya quedó aceptada; si no, se reintenta desde el listado.
+            (await tx.fiscal_transmissions.findFirst({
+              where: {
+                accounting_entity_id: settings.accounting_entity_id!,
+                document_type: type,
+                related_transmission_id: original.id,
+                dian_status: { not: 'accepted' },
+                evidences: {
+                  some: { evidence_type: 'manual_support', content_hash: contentHash },
+                },
+              },
+            }));
           if (prior) return { replay: true as const, transmission: prior };
 
           if (type === 'credit_note') {
@@ -2787,7 +2812,7 @@ export class SubscriptionFiscalService {
               fiscal_transmission_id: transmission.id,
               evidence_type: 'manual_support',
               storage_key: null,
-              content_hash: idempotencyKey,
+              content_hash: contentHash,
               metadata: {
                 kind: 'platform_invoice_snapshot',
                 customer: original.customer,

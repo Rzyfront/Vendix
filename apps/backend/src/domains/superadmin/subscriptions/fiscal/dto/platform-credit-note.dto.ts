@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsPositive,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
   MinLength,
@@ -145,6 +146,10 @@ export class PlatformCreateCreditNoteDto {
   @Type(() => PlatformNoteLineDto)
   items?: PlatformNoteLineDto[];
 
+  /** Una por apertura del formulario: reintentar devuelve la misma nota. */
+  @IsOptional()
+  @IsUUID(undefined, { message: 'request_key debe ser un UUID.' })
+  request_key?: string;
 }
 
 export class PlatformCreateDebitNoteDto {
@@ -174,4 +179,8 @@ export class PlatformCreateDebitNoteDto {
   @Type(() => PlatformNoteLineDto)
   items?: PlatformNoteLineDto[];
 
+  /** Una por apertura del formulario: reintentar devuelve la misma nota. */
+  @IsOptional()
+  @IsUUID(undefined, { message: 'request_key debe ser un UUID.' })
+  request_key?: string;
 }

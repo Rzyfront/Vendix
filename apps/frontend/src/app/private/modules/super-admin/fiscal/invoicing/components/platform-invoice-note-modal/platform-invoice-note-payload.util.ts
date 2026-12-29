@@ -33,6 +33,8 @@ export interface PlatformNoteFormState {
   reason: string;
   mode: 'total' | 'lines';
   lines: PlatformNoteFormLine[];
+  /** Generated each time the modal opens. */
+  requestKey?: string;
 }
 
 /** Money to two decimals, as a number. */
@@ -90,6 +92,7 @@ export function buildPlatformNotePayload(
     related_invoice_id: state.relatedInvoiceId,
     note_concept_code: state.conceptCode,
     reason: state.reason.trim(),
+    ...(state.requestKey ? { request_key: state.requestKey } : {}),
   };
   if (state.noteType === 'credit_note' && state.mode === 'total') {
     return base;
