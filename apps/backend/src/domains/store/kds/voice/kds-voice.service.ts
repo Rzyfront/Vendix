@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { storeVoiceMode, type VoiceMode } from '../../settings/interfaces/store-settings.interface';
 import { normalizeKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
@@ -51,15 +52,19 @@ export class KdsVoiceService {
     private readonly gateConfig: SubscriptionGateConfig,
   ) {}
 
-  /** Solo el interruptor de la tienda del contexto; ningún otro ajuste. */
-  async status(): Promise<{ enabled: boolean }> {
-    return { enabled: await this.isEnabled(this.requireStoreId()) };
+  /**
+   * El interruptor y la voz de la tienda del contexto; ningún otro ajuste. La
+   * voz va aquí porque el tablero abierto no relee la configuración (QUI-1466).
+   */
+  async status(): Promise<{ enabled: boolean; mode: VoiceMode }> {
+    const settings = await this.readSettings(this.requireStoreId());
+    return { enabled: this.isOn(settings), mode: storeVoiceMode(settings) };
   }
 
   async speak(text: string): Promise<KdsVoiceAudio> {
     const storeId = this.requireStoreId();
 
-    if (!(await this.isEnabled(storeId))) {
+    if (!this.isOn(await this.readSettings(storeId))) {
       throw new VendixHttpException(ErrorCodes.KDS_VOICE_DISABLED);
     }
     await this.assertPlan(storeId);
@@ -81,14 +86,18 @@ export class KdsVoiceService {
     return storeId;
   }
 
-  /** Interruptor de la tienda. La cocina física no usa tablero: nunca habla. */
-  private async isEnabled(storeId: number): Promise<boolean> {
+  private async readSettings(storeId: number): Promise<unknown> {
     const row = await this.prisma.store_settings.findFirst({
       where: { store_id: storeId },
       select: { settings: true },
     });
+    return row?.settings;
+  }
+
+  /** Interruptor de la tienda. La cocina física no usa tablero: nunca habla. */
+  private isOn(settings: unknown): boolean {
     const restaurant = (
-      row?.settings as {
+      settings as {
         restaurant?: { kds_voice_enabled?: unknown; kitchen_mode?: unknown };
       } | null
     )?.restaurant;
@@ -100,8 +109,8 @@ export class KdsVoiceService {
 
   /**
    * Las dos compuertas de cualquier lectura en voz: suscripción + función
-   * `realtime_voice` (lo que hace `AiAccessGuard`) y el cupo mensual de
-   * segundos. Se evalúan aquí y no con el guard para responder con códigos del
+   * `realtime_voice` (lo que hace `AiAccessGuard`) y el saldo de IA
+   * de la tienda. Se evalúan aquí y no con el guard para responder con códigos del
    * KDS, que no abren el modal de planes sobre el tablero.
    */
   private async assertPlan(storeId: number): Promise<void> {

@@ -92,7 +92,8 @@ export class FinishPendingSweepJob {
           () => this.orderFlow.resumeFinishPendingAfterPayment(order.id),
         );
         if (outcome === 'resolved') resumed++;
-        else await this.releaseOrphanStamp(order.id);
+        // `waiting`: someone is charging or closing it; the leased stamp brings it back.
+        else if (outcome === 'skipped') await this.releaseOrphanStamp(order.id);
       } catch (error) {
         this.logger.error(
           `Finish pending retry failed order=${order.id} store=${order.store_id}: ${(error as Error)?.message ?? error}`,

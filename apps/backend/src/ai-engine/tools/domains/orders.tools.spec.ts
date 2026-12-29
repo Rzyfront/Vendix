@@ -1813,6 +1813,17 @@ describe('orders.tools · contrato T4', () => {
       expect(answer.error).toContain("'cancelled'");
       expect(deps.orderFlowService.cancelOrder).not.toHaveBeenCalled();
     });
+
+    it('QUI-1440: con un producto ya entregado y sin el permiso, dice que lo cancela un encargado', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue({ ...ORDER_ROW, state: 'processing' });
+      deps.orderFlowService.cancelOrder.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_DELIVERED_PERM_001),
+      );
+      const answer = await run(tools, 'cancel_order', { order_id: 301, reason: 'Ya no lo quiere' });
+      expect(answer.error).toContain('lo cancela un encargado');
+      expect(answer.next_step).toContain('No lo intentes por otro camino');
+    });
   });
 
   // ─── O-25 preview_refund ────────────────────────────────────────────────
@@ -2083,6 +2094,26 @@ describe('orders.tools · contrato T4', () => {
         301,
         expect.objectContaining({ refund_method: 'cash' }),
       );
+    });
+
+    it('QUI-1398: con intereses devueltos relee el mismo total que aprobó la persona', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, state: 'completed' });
+      deps.refundFlowService.getOrderRefunds.mockResolvedValue([
+        { id: 9, state: 'completed', amount: '1000000', interest_refund: '40000', refund_method: 'cash' },
+      ]);
+
+      const answer = await run(tools, 'refund_order', ARGS);
+
+      expect(answer.quedo).toEqual({
+        estado: 'completed',
+        monto: 1000000,
+        intereses_devueltos: 40000,
+        total_al_cliente: 1040000,
+        metodo: 'cash',
+      });
     });
 
     it('QUI-1402: el reembolso deja registrado lo que eligió la persona', async () => {

@@ -17,7 +17,10 @@ export const PAYMENT_RECEIPT_VISION_APPLICATION = {
   output_format: 'json',
   model_type: 'text' as ai_model_type_enum,
   temperature: 0.1,
-  max_tokens: 1200,
+  // Los modelos de visión gastan salida razonando: con 1.200 el JSON quedaba
+  // cortado (`extraction_truncated`). Solo aplica a instalaciones nuevas: el
+  // seed no pisa `max_tokens` de una fila que ya existe.
+  max_tokens: 4000,
   is_active: true,
   metadata: {"feature": "payment_validation", "role": "receipt_vision"},
   system_prompt: `You read ONE customer bank-transfer receipt (image or PDF page) for a Colombian store and return structured JSON. You never decide whether the payment is valid.

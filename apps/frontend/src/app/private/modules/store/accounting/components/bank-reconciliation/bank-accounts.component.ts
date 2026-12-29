@@ -17,7 +17,11 @@ import {
   ToastService,
   CardComponent,
 } from '../../../../../../shared/components';
+import { needsBankChoice } from '@colombian-banks';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
@@ -38,6 +42,8 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
     CardComponent,
     BankAccountFormModalComponent,
     StatementImportModalComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
     CurrencyPipe,
   ],
   template: `
@@ -146,14 +152,18 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
           (searchChange)="onSearch($event)"
           [showOptions]="false"
         >
+          @if (importEntry.visible()) {
+            <app-import-button (launch)="importEntry.open()" />
+          }
           @if (canImportStatements()) {
             <app-button
               variant="outline"
               size="sm"
+              ariaLabel="Carga con plantilla"
               (clicked)="openImportModal()"
             >
-              <app-icon name="upload" [size]="16" slot="icon"></app-icon>
-              <span class="hidden sm:inline">Importar</span>
+              <app-icon name="file-spreadsheet" [size]="16" slot="icon"></app-icon>
+              <span class="hidden sm:inline">Carga con plantilla</span>
             </app-button>
           }
           <app-button
@@ -185,6 +195,12 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
           }
         </app-list-search-bar>
 
+        <app-import-module-notice
+          target="bank_statement"
+          [canImport]="importEntry.visible()"
+          (launch)="importEntry.open()"
+        />
+
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">
           @if (loading()) {
@@ -202,7 +218,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
             class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-3 bg-[var(--color-surface-secondary)] rounded-lg
                       text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1"
           >
-            <div class="col-span-3">Nombre</div>
+            <div class="col-span-3">Titular</div>
             <div class="col-span-2">Banco</div>
             <div class="col-span-2">No. Cuenta</div>
             <div class="col-span-2 text-right">Balance Actual</div>
@@ -252,9 +268,19 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                         </span>
                       </div>
                       <div class="flex items-center gap-2 mt-1 flex-wrap">
-                        <span class="text-xs text-text-secondary">{{
-                          account.bank_name
-                        }}</span>
+                        @if (needsBank(account)) {
+                          <button
+                            type="button"
+                            class="inline-flex min-h-11 items-center text-xs font-semibold text-warning underline"
+                            (click)="editAccount(account)"
+                          >
+                            Elige el banco
+                          </button>
+                        } @else {
+                          <span class="text-xs text-text-secondary">{{
+                            account.bank_name
+                          }}</span>
+                        }
                         <span class="text-xs font-mono text-text-secondary">{{
                           account.account_number
                         }}</span>
@@ -324,7 +350,18 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                     }
                   </div>
                   <div class="col-span-2 text-sm text-gray-600 truncate">
-                    {{ account.bank_name }}
+                    @if (needsBank(account)) {
+                      <button
+                        type="button"
+                        class="font-semibold text-warning underline"
+                        [title]="'Hoy dice «' + account.bank_name + '»'"
+                        (click)="editAccount(account)"
+                      >
+                        Elige el banco
+                      </button>
+                    } @else {
+                      {{ account.bank_name }}
+                    }
                   </div>
                   <div class="col-span-2 text-sm font-mono text-text-secondary">
                     {{ account.account_number }}
@@ -412,6 +449,9 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
   `,
 })
 export class BankAccountsComponent {
+  /** «Importar» (importador); la carga del extracto de siempre es «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('bank_statement');
+
   private destroyRef = inject(DestroyRef);
   private reconciliationService = inject(BankReconciliationService);
   private dialogService = inject(DialogService);
@@ -429,6 +469,8 @@ export class BankAccountsComponent {
 
   /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
   newFlow = signal(false);
+  /** QUI-1438: no se pudo saber cuál usa la tienda; se avisa y no se adivina. */
+  flowFailed = signal(false);
 
   isOrgScope = computed(
     () => this.scopeContext()?.fiscal_scope === 'ORGANIZATION',
@@ -478,14 +520,24 @@ export class BankAccountsComponent {
   });
 
   constructor() {
+    this.loadFlow();
+    this.loadAccounts();
+  }
+
+  private loadFlow(): void {
     this.reconciliationService
       .getCapabilities()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => this.newFlow.set(res.data?.enabled === true),
-        error: () => this.newFlow.set(false),
+        next: (res) => {
+          this.flowFailed.set(false);
+          this.newFlow.set(res.data?.enabled === true);
+        },
+        error: (err) => {
+          this.flowFailed.set(true);
+          this.toastService.error(parseApiError(err).userMessage);
+        },
       });
-    this.loadAccounts();
   }
 
   loadAccounts(): void {
@@ -571,19 +623,28 @@ export class BankAccountsComponent {
 
   openImportModal(): void {
     if (!this.canImportStatements()) return;
+    if (this.flowFailed()) {
+      this.loadFlow();
+      return;
+    }
     this.isImportModalOpen.set(true);
   }
 
   navigateToReconciliations(): void {
     this.router.navigate([
-      `${bankReconciliationPath(this.newFlow())}/reconciliations`,
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/reconciliations`,
     ]);
   }
 
   navigateToUnassignedPayments(): void {
     this.router.navigate([
-      `${bankReconciliationPath(this.newFlow())}/unassigned-payments`,
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/unassigned-payments`,
     ]);
+  }
+
+  /** Solo a quien puede corregirla; los demás ven lo que está escrito. */
+  needsBank(account: BankAccount): boolean {
+    return account.can_edit !== false && needsBankChoice(account);
   }
 
   getStatusLabel(status: string): string {

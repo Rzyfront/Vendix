@@ -47,12 +47,14 @@ import { getSettledOrderAmount } from '../payments/services/payment-validator.se
 import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid, paymentsKept } from '../reservations/booking-order-paid.util';
 import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
 import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
+import { termsBelongTo, termsOfManualService, termsPricingMode, termsRateWindows, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
 import { STATION_CHARGE_SELECT, depositCoveredValueCents, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
 import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { loadAutoDeliveryStore, recordAddedLines, requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
@@ -75,8 +77,11 @@ import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-coll
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
+import { readDeliveredCancelGate } from '../orders/order-flow/utils/delivered-cancel-gate.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { LINE_CHARGED_TEXT } from '../tables/utils/table-line-remove-block.util';
+import { ROUTE_WRITE_OFF_WHERE } from '../orders/order-flow/order-action-policy.util';
+import { LOCKING_INVOICE_WHERE } from '../orders/utils/invoice-lock.util';
+import { LINE_CHARGED_TEXT, LINE_INVOICED_TEXT, LINE_PARTLY_PAID_TEXT } from '../tables/utils/table-line-remove-block.util';
 import { isServedLine, PRODUCED_VOID_REASON, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
@@ -183,6 +188,8 @@ const ITEM_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
 const SESSION_ITEM_SERVICE_STATE_INCLUDE = {
   products: { select: { product_type: true } },
   delivered_by_user: { select: { id: true, first_name: true, last_name: true } },
+  // QUI-1440: a line with a per-line add-on is only cancelled whole.
+  order_item_options: { select: { scope: true } },
   kitchen_ticket_items: {
     orderBy: { id: 'desc' },
     select: {
@@ -353,11 +360,17 @@ export class ServiceSessionsService {
     const autoPicked = !bookingAllocation && !dto.station_id;
     // Without a station, the early guard above guarantees a service to pick one with.
     const stationId = bookingAllocation?.station_id ?? dto.station_id ?? await this.pickWalkInStation(storeId, productId!, providerId, dto.planned_end_at, now, excludedStationIds, dto.product_variant_id);
-    const station = await this.prisma.service_stations.findFirst({
-      where: { id: stationId, store_id: storeId, status: 'active', capacity: 1 },
+    // QUI-1413: a booking of the station's own service is attended with the conditions it was made with,
+    // even if the station stopped taking bookings since then.
+    const bookingTerms = termsBelongTo(bookingAllocation?.station_terms, booking?.product_id) ? bookingAllocation!.station_terms : null;
+    // A service linked by hand keeps its catalog price and tax: only the station rules were frozen for it.
+    const ownServiceTerms = termsOfManualService(bookingTerms) ? null : bookingTerms;
+    const liveStation = await this.prisma.service_stations.findFirst({
+      where: { id: stationId, store_id: storeId, ...(bookingTerms ? {} : { status: 'active' as const }), capacity: 1 },
       select: {
         id: true,
         name: true,
+        booking_product_id: true,
         // deposit_policy / deposit_amount come with STATION_CHARGE_SELECT below.
         deposit_exhausted_policy: true,
         leftover_policy: true,
@@ -376,6 +389,7 @@ export class ServiceSessionsService {
         rental_at_start_same_account: true,
       },
     });
+    const station = liveStation && withStationTerms(liveStation, bookingTerms);
     // Paquete estaciones: a booking-only station is never opened as a walk-in.
     if (station && !booking && station.booking_only) {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'Esta estación solo se usa con reserva. Agéndala desde Reservas.');
@@ -385,7 +399,15 @@ export class ServiceSessionsService {
       // A station with no linked service at all is used for its space only (cava / mesa VIP): it can never
       // demand a service it does not offer, so the walk-in opens without one instead of a dead-end 400.
       const linkedService = station && !station.service_optional
-        ? await this.prisma.service_station_services.findFirst({ where: { store_id: storeId, station_id: stationId }, select: { id: true } })
+        ? await this.prisma.service_station_services.findFirst({
+            where: {
+              store_id: storeId,
+              station_id: stationId,
+              // Its own booking service is the station itself, not one the walk-in must choose.
+              ...(station.booking_product_id ? { product_id: { not: station.booking_product_id } } : {}),
+            },
+            select: { id: true },
+          })
         : null;
       if (!station || resolveStationUsageRules(station, { hasActiveProviders: false, hasServices: Boolean(linkedService) }).service_required) {
         throw new VendixHttpException(ErrorCodes.STATION_001, 'El walk-in requiere un servicio.');
@@ -423,7 +445,7 @@ export class ServiceSessionsService {
     }
     // El servicio tiene que estar asignado a la estación (reserva o walk-in) y,
     // para un walk-in, activo en el catálogo.
-    if (product && (!stationService || (!bookingAllocation && product.state !== 'active'))) {
+    if (product && ((!stationService && !bookingTerms) || (!bookingAllocation && product.state !== 'active'))) {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'El servicio no está activo para esta estación.');
     }
     const customerId = booking?.customer_id ?? dto.customer_id ?? null;
@@ -502,7 +524,7 @@ export class ServiceSessionsService {
     // station never reprices an open session. A station without the new columns = legacy session.
     const hasTimeRate = (station.rental_block_minutes ?? 0) > 0 && Number(station.rental_block_price ?? 0) > 0;
     const windowRows = station.rental_billing_mode && hasTimeRate
-      ? await this.prisma.service_station_rate_windows.findMany({
+      ? termsRateWindows(bookingTerms) ?? await this.prisma.service_station_rate_windows.findMany({
           where: { store_id: storeId, station_id: stationId, is_active: true },
           orderBy: [{ weekday: 'asc' }, { block_order: 'asc' }],
           select: { weekday: true, start_time: true, end_time: true, block_price: true },
@@ -528,10 +550,13 @@ export class ServiceSessionsService {
     const rentalSnapshot = readSessionRentalSnapshot(snapshotColumns);
     const tz = windowsSnapshot.length ? await resolveStoreTimezone(this.prisma, storeId) : null;
     const plannedMinutes = Math.max(1, Math.round((plannedEnd.getTime() - startAt.getTime()) / 60_000));
-    const isRentalProduct = !!product?.rental_pricing_mode;
+    // QUI-1413: the booking is charged the way it was accepted, even if the station started or stopped charging since.
+    const rentalPricingMode = bookingTerms ? termsPricingMode(bookingTerms) : product?.rental_pricing_mode;
+    const isRentalProduct = !!rentalPricingMode;
     // Product line price: the variant/catalog price, or for `station_rate` the window-aware quote (qty 1).
-    let productUnitPrice = product ? catalogUnitPrice(product, variant) : 0;
-    const isStationRate = isRentalProduct && product?.rental_pricing_mode === 'station_rate';
+    // A booking with frozen terms never reads the published price: it is the one of today.
+    let productUnitPrice = ownServiceTerms ? centsToAmount(toCents(booking!.quoted_amount)) : product ? catalogUnitPrice(product, variant) : 0;
+    const isStationRate = rentalPricingMode === 'station_rate';
     // A frozen booking quote is a gross (station tax already inside), not a published price.
     let productPriceIsGross = false;
     if (isStationRate) {
@@ -569,6 +594,8 @@ export class ServiceSessionsService {
         });
         return productPriceIsGross ? buildSessionGrossTaxedLine(productUnitPrice, 1, rows) : buildSessionTaxedLine(productUnitPrice, 1, rows);
       }
+      // It was free when it was booked: the tax its service has today does not reach it.
+      if (ownServiceTerms) return buildSessionTaxedLine(productUnitPrice, 1, []);
       const taxRows = await resolveFullTaxRowsByProductId(tx, [product!.id]);
       return buildSessionTaxedLine(productUnitPrice, 1, taxRows.get(product!.id) ?? []);
     };
@@ -1648,6 +1675,7 @@ export class ServiceSessionsService {
     const rentalOrderId = (existing as { rental_order_id?: number | null }).rental_order_id ?? null;
     let returnedBookingOrderId: number | null = null;
     let voidedOrderId: number | null = null;
+    let closesSale = false;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // D9 (reviews r7-r8): voiding re-checks «nothing served» under the order lock whatever the order state
@@ -1709,6 +1737,11 @@ export class ServiceSessionsService {
         await tx.service_session_tokens.updateMany({ where: { store_id: storeId, session_id: id, revoked_at: null }, data: { revoked_at: new Date() } });
         if (dto.action === 'close' && existing.order_id) {
           await this.ensureChargeBudget(tx, storeId, id, existing.order_id);
+          // QUI-1440: a product cancelled during the attention may have left the account fully paid without a charge
+          // closing it (the attention was still open to add more): the sale closes with the attention.
+          closesSale = await this.orderFlow.markSaleReadyToCloseInTx(
+            tx, { id: existing.order_id, store_id: storeId }, { from: 'account_close' },
+          );
         }
         // Cancelar o no-show: la cuenta no se cobrará, así que el stock reservado vuelve
         // a estar disponible y la orden en borrador se cancela (una ya cobrada no se toca).
@@ -1753,6 +1786,7 @@ export class ServiceSessionsService {
       await this.writeProgress(tx, storeId, id, eventType, userId ?? null, dto.public_text ?? null);
       return { id, status: nextStatus, closed_at: terminal ? new Date() : null };
     });
+    if (closesSale && existing.order_id) await this.orderFlow.closeMarkedSale(existing.order_id);
     // QUI-1192: production orders not started for the voided account are cancelled with it (same event as
     // `cancelOrder`); the guard above already refused an account whose production finished. Best-effort.
     if (voidedOrderId) {
@@ -2099,6 +2133,7 @@ export class ServiceSessionsService {
       else if (snapshot.billing_mode === 'planned') plannedMinutes = await this.plannedBaseMinutes(tx, storeId, session.id);
       if (snapshot.windows.length) tz = await resolveStoreTimezone(this.prisma, storeId);
     }
+    const terms = await this.sessionTerms(tx, storeId, session.id);
     const changed = await ensureSessionRentalLine(tx, {
       storeId,
       sessionId: session.id,
@@ -2109,6 +2144,7 @@ export class ServiceSessionsService {
       snapshot,
       plannedMinutes,
       tz,
+      terms,
     }, this.shippingTax);
     if (changed) await this.recalcOrderTotals(tx, orderId, now);
   }
@@ -2472,6 +2508,7 @@ export class ServiceSessionsService {
           newEnd: plannedEndAt,
           tz,
           now,
+          terms: allocation.station_terms,
         }, this.shippingTax);
         if (charged) await this.recalcOrderTotals(tx, session.order_id!, now);
       }
@@ -2514,6 +2551,13 @@ export class ServiceSessionsService {
               },
               // QUI-1397: only for the charge summary (not projected).
               refunds: BOOKING_ORDER_MONEY.refunds,
+              // QUI-1440: only for `readDeliveredCancelGate` (not projected).
+              _count: {
+                select: {
+                  invoices: { where: LOCKING_INVOICE_WHERE },
+                  order_events: { where: ROUTE_WRITE_OFF_WHERE },
+                },
+              },
               users: {
                 select: { id: true, first_name: true, last_name: true, email: true, phone: true, document_number: true },
               },
@@ -2545,13 +2589,23 @@ export class ServiceSessionsService {
           (order.payments ?? []).some(
             (payment) => SETTLED_PAYMENT_STATES.has(payment.state) && !isDepositAdvancePayment(payment.transaction_id),
           )));
+    // QUI-1458: only a drink at the bar depends on «Entregas automáticas»; without one, nothing is read.
+    const autoDelivery = order?.order_items.some((line) => line.kitchen_ticket_items?.some((row) => row.is_delivery_only === true))
+      ? (await loadAutoDeliveryStore(this.prisma, storeId)) != null
+      : false;
+    // QUI-1440: a delivered line is cancelled while the account still has a balance.
+    const deliveredCancel = order ? await readDeliveredCancelGate(this.prisma, order) : null;
+    const partlyPaid = accountCharged && deliveredCancel === 'available';
     const normalizedOrder = order
-      ? (({ users, payments, refunds: _refunds, ...orderData }) => ({
+      ? (({ users, payments, refunds: _refunds, _count: _counted, ...orderData }) => ({
           ...orderData,
+          delivered_cancel: deliveredCancel,
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
             // The trash shows the API's own reason (same function `removeItem` throws).
-            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced, accountCharged), is_main_service: line.id === mainServiceLineId };
+            const invoiced = deliveredCancel === 'invoiced' && !!line.delivered_at && !line.cancelled_at;
+            const blocked = invoiced ? LINE_INVOICED_TEXT : removeBlockedReason(line, produced, accountCharged, autoDelivery);
+            return { ...line, produced, remove_blocked_reason: partlyPaid && blocked === LINE_CHARGED_TEXT ? LINE_PARTLY_PAID_TEXT : blocked, is_main_service: line.id === mainServiceLineId };
           }),
           payments: payments?.map((payment) => ({
             id: payment.id,
@@ -2863,7 +2917,7 @@ export class ServiceSessionsService {
     const session = { id: found.id, order_id: found.order_id, rental_order_id: found.rental_order_id, booking_id: found.booking_id };
     const now = new Date();
 
-    const result = await this.prisma.$transaction(async (tx) => {
+    const added = await this.prisma.$transaction(async (tx) => {
       if (session.order_id) {
         const order = await lockOrderLifecycle(tx, session.order_id, storeId);
         if (order.state !== 'draft') {
@@ -2925,14 +2979,47 @@ export class ServiceSessionsService {
           );
         }
       }
-      return { order_id: orderId, grand_total: totals.grand_total, items };
+      // QUI-1458: with «Entregas automáticas» a drink controlled by the bar reaches its screen when it is added,
+      // like the table; its «Listo» is what delivers it. Turned off, the station works as before.
+      let barTicketIds: number[] = [];
+      let barItemIds: number[] = [];
+      const autoDelivery = await loadAutoDeliveryStore(tx, storeId);
+      if (autoDelivery) {
+        const sent = await this.kitchenFire?.sendDeliveryLinesInTx(tx, storeId, orderId, {
+          orderItemIds: items.map((item) => item.id),
+        });
+        barTicketIds = sent?.createdTicketIds ?? [];
+        barItemIds = sent?.orderItemIds ?? [];
+        // Who added it: «Deshacer» only works for that person.
+        await recordAddedLines(this.orderHistory, tx, { storeId, orderId, origin: 'service_station' }, items);
+      }
+      return {
+        order_id: orderId,
+        grand_total: totals.grand_total,
+        // The screen offers «Deshacer» only for what did not go to the bar.
+        items: items.map((item) => (barItemIds.includes(item.id) ? { ...item, sent_to_bar: true } : item)),
+        barTicketIds,
+        settings: autoDelivery?.settings ?? null,
+      };
     });
+    const { barTicketIds, settings: storeSettings, ...result } = added;
 
     // QUI-1192: like the table (QUI-995), appended production lines need their production order. Best-effort.
     if (result.items.some((item) => item.fulfillment_destination === 'production')) {
       await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: result.order_id });
     }
     this.emit(storeId, sessionId, 'item_added', { order_id: result.order_id, grand_total: result.grand_total, items_count: result.items.length });
+    await this.kitchenFire?.emitDeliveryTicketsAfterCommit(storeId, barTicketIds);
+    // QUI-1458: in the background; what is not prepared is delivered once added.
+    if (result.order_id) {
+      requestAutoDelivery(this.eventEmitter, {
+        store_id: storeId,
+        order_id: result.order_id,
+        order_item_ids: result.items.map((item) => item.id),
+        trigger: 'added',
+        settings: storeSettings,
+      });
+    }
     return result;
   }
 
@@ -3157,7 +3244,7 @@ export class ServiceSessionsService {
         include: {
           products: { select: { product_type: true, track_inventory: true } },
           product_variants: { select: { track_inventory_override: true } },
-          kitchen_ticket_items: { select: { id: true }, take: 1 },
+          kitchen_ticket_items: { select: { id: true, status: true, is_delivery_only: true } },
         },
       });
       if (!item) {
@@ -3179,8 +3266,33 @@ export class ServiceSessionsService {
               select: { id: true },
             }))
           : false;
-      const blocked = removeBlockedReason(item, produced, false);
+      // QUI-1458: same rule as `findOne`; the setting is read only for a drink at the bar.
+      const autoDelivery = item.kitchen_ticket_items.some((row) => row.is_delivery_only === true)
+        && (await loadAutoDeliveryStore(tx, storeId)) != null;
+      const blocked = removeBlockedReason(item, produced, false, autoDelivery);
       if (blocked) throw new VendixHttpException(ErrorCodes.STATION_006, blocked);
+      const done = async () => {
+        const totals = await this.recalcOrderTotals(tx, session.order_id!, now);
+        await this.writeProgress(tx, storeId, session.id, 'item_removed', userId ?? null, `Se eliminó ${item.product_name} de la cuenta`);
+        return { deleted: true, itemId, grand_total: totals.grand_total, production: item.fulfillment_destination === 'production' };
+      };
+      // QUI-1458: a drink waiting at the bar leaves like on the table: its row is cancelled, its reservation is
+      // released and the line stays as cancelled (the bar ticket points to it).
+      if (item.kitchen_ticket_items.length > 0) {
+        const account = await tx.orders.findFirst({
+          where: { id: session.order_id!, store_id: storeId },
+          select: { id: true, store_id: true, stores: { select: { organization_id: true } } },
+        });
+        // Same rule as the order, the table and the item changes (QUI-1440).
+        await this.orderFlow.assertMayCancelReopenedDelivery(tx, session.order_id!, [itemId]);
+        const cancelEffects = await this.orderFlow.cancelOrderItemInTx(tx, {
+          order: account,
+          orderItemId: itemId,
+          reason: 'Quitado de la cuenta de la estación',
+          skipTotalsRecalc: true,
+        });
+        return { ...(await done()), cancelEffects };
+      }
       const tracked = item.products?.product_type === 'physical'
         && (item.product_variants?.track_inventory_override ?? item.products?.track_inventory);
       // Review r6: a production line reserved nothing (made to order, like the table): releasing here would free a
@@ -3194,14 +3306,14 @@ export class ServiceSessionsService {
 
       // order_item_taxes cae en cascada con la línea.
       await tx.order_items.delete({ where: { id: itemId } });
-      const totals = await this.recalcOrderTotals(tx, session.order_id!, now);
-
-      await this.writeProgress(tx, storeId, session.id, 'item_removed', userId ?? null, `Se eliminó ${item.product_name} de la cuenta`);
-      return { deleted: true, itemId, grand_total: totals.grand_total, production: item.fulfillment_destination === 'production' };
+      return { ...(await done()), cancelEffects: null };
     });
 
     // QUI-1192: like every write point (QUI-995), the sync heals the production order of a removed line. Best-effort.
-    const { production, ...removed } = result;
+    const { production, cancelEffects, ...removed } = result;
+    if (cancelEffects) {
+      await this.orderFlow.runOrderItemCancelEffectsAfterCommit(session.order_id, itemId, storeId, cancelEffects);
+    }
     if (production) {
       await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: session.order_id });
     }
@@ -3243,25 +3355,51 @@ export class ServiceSessionsService {
       throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} fue cancelado; no se puede entregar.`);
     }
     await this.orderFlow.deliverOrderItem(session.order_id!, itemId);
+    await this.logItemDelivered(storeId, userId ?? null, sessionId, session.order_id!, item);
+    return this.findOne(sessionId);
+  }
+
+  /** QUI-1458: a line delivered by «Entregas automáticas» shows on the attention like one delivered by hand. */
+  async announceItemAutoDelivered(orderId: number, orderItemId: number): Promise<void> {
+    const { storeId, userId } = this.requireContext();
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { store_id: storeId, order_id: orderId, status: { in: ACTIVE_SESSION_STATUSES } },
+      select: { id: true },
+    });
+    if (!session) return;
+    const item = await this.prisma.order_items.findFirst({
+      where: { id: orderItemId, order_id: orderId, delivered_at: { not: null } },
+      select: { id: true, product_name: true, quantity: true },
+    });
+    if (item) await this.logItemDelivered(storeId, userId ?? null, session.id, orderId, item);
+  }
+
+  private async logItemDelivered(
+    storeId: number,
+    userId: number | null,
+    sessionId: number,
+    orderId: number,
+    item: { id: number; product_name: string; quantity: unknown },
+  ): Promise<void> {
+    const itemId = item.id;
     // One timeline entry per delivered line: decided under the order lock from the events already written, so two
     // simultaneous «Entregar» never log twice and a retry after a failed entry still logs it. Best-effort: the
     // delivery already happened, a failed log never turns it into an error for the operator.
     try {
       const logged = await this.prisma.$transaction(async (tx) => {
-        await lockOrderLifecycle(tx, session.order_id!, storeId);
+        await lockOrderLifecycle(tx, orderId, storeId);
         const existingEvent = await tx.service_progress_events.findFirst({
           where: { store_id: storeId, session_id: sessionId, event_type: 'item_delivered', metadata: { path: ['order_item_id'], equals: itemId } },
           select: { id: true },
         });
         if (existingEvent) return false;
-        await this.writeProgress(tx, storeId, sessionId, 'item_delivered', userId ?? null, `Se entregó ${Number(item.quantity)}x ${item.product_name}`, { order_item_id: itemId });
+        await this.writeProgress(tx, storeId, sessionId, 'item_delivered', userId, `Se entregó ${Number(item.quantity)}x ${item.product_name}`, { order_item_id: itemId });
         return true;
       });
-      if (logged) this.emit(storeId, sessionId, 'item_delivered', { order_id: session.order_id, item_id: itemId });
+      if (logged) this.emit(storeId, sessionId, 'item_delivered', { order_id: orderId, item_id: itemId });
     } catch (error) {
       this.logger.error(`Item ${itemId} of session ${sessionId} was delivered but its timeline entry failed: ${(error as Error).message}`);
     }
-    return this.findOne(sessionId);
   }
 
   async publicProgress(id: number) {
@@ -3746,6 +3884,22 @@ export class ServiceSessionsService {
     return row?.customer_id ?? null;
   }
 
+  /** QUI-1413: the station as the booking behind this session accepted it; a walk-in has no frozen terms. */
+  private async withSessionTerms<T extends object>(tx: Prisma.TransactionClient, storeId: number, sessionId: number, station: T | null | undefined): Promise<T | null> {
+    if (!station) return null;
+    return withStationTerms(station, await this.sessionTerms(tx, storeId, sessionId));
+  }
+
+  /** Conditions frozen by the booking behind this session; undefined or null when there are none. */
+  private async sessionTerms(tx: Prisma.TransactionClient, storeId: number, sessionId: number): Promise<unknown> {
+    const allocation = await tx.service_allocations.findFirst({
+      where: { store_id: storeId, session_id: sessionId },
+      orderBy: { id: 'desc' },
+      select: { station_terms: true },
+    });
+    return allocation?.station_terms;
+  }
+
   /**
    * Retained part of the deposit of a cancelled attention: a finished order `SVC-<id>-G` with one
    * "Gastos de reserva" line (tax of the station fee, always inclusive), paid by the deposit and invoiced like the
@@ -3765,10 +3919,11 @@ export class ServiceSessionsService {
     const orderNumber = `SVC-${sessionId}-G`;
     const existing = await tx.orders.findFirst({ where: { store_id: storeId, order_number: orderNumber }, select: { id: true } });
     if (existing) return null; // a retry: the retention already happened
-    const station = await tx.service_sessions.findFirst({
+    const live = await tx.service_sessions.findFirst({
       where: { id: sessionId, store_id: storeId },
       select: { station: { select: { reservation_fee_tax_category_id: true } } },
     });
+    const station = await this.withSessionTerms(tx, storeId, sessionId, live?.station);
     const order = await tx.orders.create({
       data: {
         store_id: storeId,
@@ -3791,7 +3946,7 @@ export class ServiceSessionsService {
       select: { id: true },
     });
     const rows = await this.shippingTax.taxRowsForCategory(tx, {
-      tax_category_id: station?.station?.reservation_fee_tax_category_id ?? null,
+      tax_category_id: station?.reservation_fee_tax_category_id ?? null,
       tax_is_inclusive: true,
       store_id: storeId,
     });
@@ -3966,10 +4121,11 @@ export class ServiceSessionsService {
       leftover_policy: leftoverPolicy,
     });
     if (draft) {
-      const station = await tx.service_stations.findFirst({
+      const live = await tx.service_stations.findFirst({
         where: { id: session.station_id, store_id: storeId },
         select: { reservation_fee_tax_category_id: true },
       });
+      const station = await this.withSessionTerms(tx, storeId, session.id, live);
       const changed = await syncReservationFeeLine(
         tx,
         {

@@ -219,6 +219,22 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
     module: 'Compras',
     action: 'escanear con IA el comprobante de pago de la orden de compra',
   },
+  'payment-ai-analysis': {
+    module: 'Pagos',
+    action: 'revisar con IA el comprobante de un pago',
+  },
+  'payment-check-follow-up': {
+    module: 'Pagos',
+    action: 'revisar si ya llegó el aviso del banco de un comprobante',
+  },
+  'vendix-whatsapp-inbound': {
+    module: 'WhatsApp de Vendix',
+    action: 'procesar un mensaje entrante',
+  },
+  'vendix-whatsapp-assistant': {
+    module: 'WhatsApp de Vendix',
+    action: 'responder un mensaje con el asistente',
+  },
   'purchase-order-receive': {
     module: 'Compras',
     action: 'recibir la mercancía de la orden de compra',
@@ -268,9 +284,22 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
     module: 'Importador',
     action: 'analizar los archivos de la importación',
   },
+  'import-analyze-ai': {
+    module: 'Importador',
+    action: 'leer con IA las páginas aceptadas de la importación',
+  },
+  'import-apply': {
+    module: 'Importador',
+    action: 'cargar los datos revisados de la importación',
+  },
   'dian-test-set': {
     module: 'Facturación electrónica DIAN',
     action: 'ejecutar el set de pruebas de habilitación DIAN',
+    entity: entityFrom('dian_config', 'config_id'),
+  },
+  'dian-payroll-test-set': {
+    module: 'Nómina electrónica DIAN',
+    action: 'ejecutar el set de pruebas de nómina electrónica',
     entity: entityFrom('dian_config', 'config_id'),
   },
   'accounting-entry-retry': {

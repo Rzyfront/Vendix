@@ -1,3 +1,5 @@
+import type { CashSessionTransfers } from '../session-transfers.util';
+
 /**
  * Consolidado por método de pago: lo que el cajero debe tener por cada método.
  * `entered` = sales + cash_in; `exited` = refunds + cancellations + withdrawals.
@@ -187,6 +189,8 @@ export interface CashSessionCloseReport {
     difference: number | null;
   };
   payment_methods: { method: string; count: number; total: number }[];
+  /** QUI-1463 — transferencias confirmadas en Pagos y por confirmar; `null` si no hubo. */
+  transfers: CashSessionTransfers | null;
   consolidated: CashConsolidated;
   cash_breakdown: CashBreakdown;
   outflows: CashOutflow[];

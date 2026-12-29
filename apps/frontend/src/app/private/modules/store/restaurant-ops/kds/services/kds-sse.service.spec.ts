@@ -5,7 +5,7 @@ import type { KitchenTicket } from '../interfaces';
 import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { KDS_CLOSED_RECENT, toClosedRef } from '../utils/kds-closed-tickets.util';
 import { KitchenTicketsService } from './kitchen-tickets.service';
-import { KdsSseService } from './kds-sse.service';
+import { KDS_AUTO_DELIVERED_MS, KdsSseService } from './kds-sse.service';
 
 const ticket = (status: KitchenTicket['status'], updatedAt: string): KitchenTicket => ({
   id: 142,
@@ -71,6 +71,15 @@ describe('KdsSseService confirmed ticket reconciliation', () => {
     expect(service.tickets().map((row) => row.status)).toEqual(['cancelled']);
   });
 
+  it('QUI-1457: el ajuste de confirmar llega con la foto y con el aviso en vivo', () => {
+    service.applySnapshot([]);
+    expect(service.confirmStatusChange()).toBeNull();
+    service.applySnapshot([], { confirm_status_change: false });
+    expect(service.confirmStatusChange()).toBeFalse();
+    service['applyEvent']({ type: 'settings.updated', confirm_status_change: true, ts: 1 });
+    expect(service.confirmStatusChange()).toBeTrue();
+  });
+
   // ─── QUI-1329 — memoria acotada ────────────────────────────────────────
 
   it('guarda solo los cerrados recientes, con el índice completo del día', () => {
@@ -123,5 +132,28 @@ describe('KdsSseService confirmed ticket reconciliation', () => {
     // Una foto posterior que ya no los trae (cambio de día) sí los retira.
     service.applySnapshot([], { closed: [], server_ts: Date.parse(at(60)) });
     expect(service.tickets()).toEqual([]);
+  });
+
+  // ─── QUI-1458 — «Entregas automáticas» ────────────────────────────────
+
+  it('lo entregado solo queda señalado unos segundos y luego sale', () => {
+    jasmine.clock().install();
+    try {
+      const push = (event: object) =>
+        (service as unknown as { applyEvent(e: object): void }).applyEvent(event);
+      const updated = (id: number, status: KitchenTicket['status'], auto_delivered = true) =>
+        push({ type: 'ticket.updated', ticket: row(id, status, 10 + id), ts: 1, meta: { auto_delivered } });
+
+      updated(1, 'delivered');
+      updated(2, 'in_preparation'); // aún le faltan platos
+      updated(3, 'delivered', false); // lo entregó una persona
+      expect([...service.autoDelivered()]).toEqual([1]);
+
+      jasmine.clock().tick(KDS_AUTO_DELIVERED_MS);
+      expect(service.autoDelivered().size).toBe(0);
+      expect(service.tickets().find((t) => t.id === 1)?.status).toBe('delivered');
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 });

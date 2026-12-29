@@ -10,6 +10,10 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '@common/context/request-context.service';
 import { CreateProviderDto } from './dto/create-provider.dto';
 import { UpdateProviderDto } from './dto/update-provider.dto';
+import {
+  BulkProviderServiceResultItem,
+  BulkProviderServicesAction,
+} from './dto/bulk-provider-services.dto';
 import { BusinessHoursService } from '../business-hours/business-hours.service';
 import { providersAtServingStationWhere } from '../station-coverage.util';
 
@@ -314,9 +318,7 @@ export class ProvidersService {
     });
   }
 
-  async assignService(providerId: number, productId: number) {
-    const provider = await this.findOne(providerId);
-
+  private assertCanTakeServices(provider: { is_active: boolean }): void {
     // Inactive providers cannot take bookings, so assigning them would only
     // hide them from the service list (getProvidersForService filters them out).
     if (provider.is_active === false) {
@@ -325,6 +327,12 @@ export class ProvidersService {
         'Ese profesional está inactivo. Actívalo en Profesionales para asignarlo.',
       );
     }
+  }
+
+  async assignService(providerId: number, productId: number) {
+    const provider = await this.findOne(providerId);
+
+    this.assertCanTakeServices(provider);
 
     // Verify product exists in the store.
     // Intentionally do NOT require `requires_booking = true`: provider assignment is
@@ -368,6 +376,70 @@ export class ProvidersService {
     await this.prisma.provider_services.delete({
       where: { id: assignment.id },
     });
+  }
+
+  /**
+   * QUI-1425: assigns or removes several services at once, with the same rules
+   * as `assignService` / `removeService`. Services already in the requested
+   * state count as ok. Unknown products are reported per row and the rest is
+   * applied. Returns the resulting assignments so the panel needs no reload.
+   */
+  async bulkUpdateServices(
+    providerId: number,
+    action: BulkProviderServicesAction,
+    productIds: number[],
+  ) {
+    const provider = await this.findOne(providerId);
+    let results: BulkProviderServiceResultItem[];
+
+    if (action === 'assign') {
+      this.assertCanTakeServices(provider);
+
+      const found = await this.prisma.products.findMany({
+        where: { id: { in: productIds }, store_id: this.storeId },
+        select: { id: true },
+      });
+      const validIds = new Set(found.map((product) => product.id));
+
+      if (validIds.size > 0) {
+        await this.prisma.provider_services.createMany({
+          data: [...validIds].map((productId) => ({
+            provider_id: providerId,
+            product_id: productId,
+          })),
+          skipDuplicates: true,
+        });
+      }
+      results = productIds.map((productId) =>
+        validIds.has(productId)
+          ? { product_id: productId, status: 'ok' }
+          : {
+              product_id: productId,
+              status: 'error',
+              code: 'not_found',
+              message: 'El servicio ya no existe en la tienda',
+            },
+      );
+    } else {
+      await this.prisma.provider_services.deleteMany({
+        where: { provider_id: providerId, product_id: { in: productIds } },
+      });
+      results = productIds.map((productId) => ({ product_id: productId, status: 'ok' }));
+    }
+
+    const services = await this.prisma.provider_services.findMany({
+      where: { provider_id: providerId },
+      ...this.PROVIDER_INCLUDE.services,
+    });
+    const failed = results.filter((row) => row.status === 'error').length;
+
+    return {
+      total: results.length,
+      successful: results.length - failed,
+      failed,
+      results,
+      services,
+    };
   }
 
   /**

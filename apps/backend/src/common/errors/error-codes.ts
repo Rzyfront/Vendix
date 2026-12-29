@@ -2,8 +2,8 @@ export interface ErrorCodeEntry {
   code: string;
   httpStatus: number;
   devMessage: string;
-  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. */
-  suggested_action?: { label: string; route: string };
+  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. `environment` va solo si la ruta es de OTRO panel: hay que cambiar de ambiente antes de abrirla. */
+  suggested_action?: { label: string; route: string; environment?: 'ORG_ADMIN' };
   /** Campo del formulario al que apunta el error; viaja en `details.field`. */
   field?: string;
 }
@@ -778,6 +778,30 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
   },
+  VENDIX_PRINT_SHEET_INVALID_001: {
+    code: 'VENDIX_PRINT_SHEET_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
+  },
+  // QUI-1455 — hojas carta y media carta.
+  VENDIX_PRINT_PAPER_MISMATCH_001: {
+    code: 'VENDIX_PRINT_PAPER_MISMATCH_001',
+    httpStatus: 409,
+    devMessage:
+      'El papel no coincide: un documento de hoja va a una impresora de hojas, y uno de rollo, a una de rollo.',
+  },
+  VENDIX_PRINT_PAPER_IN_USE_001: {
+    code: 'VENDIX_PRINT_PAPER_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta impresora ya tiene documentos de otro papel. Pásalos a otra en «Qué imprime cada una» y vuelve a intentar.',
+  },
+  VENDIX_PRINT_SHEETS_UNSUPPORTED_001: {
+    code: 'VENDIX_PRINT_SHEETS_UNSUPPORTED_001',
+    httpStatus: 409,
+    devMessage:
+      'Para imprimir en hojas, la impresora debe estar instalada en Windows y su equipo tener Vendix Print 1.1 o más reciente.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
@@ -815,6 +839,98 @@ export const ErrorCodes = {
     code: 'PAY_METHOD_DISABLED_001',
     httpStatus: 400,
     devMessage: 'Payment method disabled',
+  },
+  // QUI-1405: gateways of Conectores › Pagos.
+  PAY_GATEWAY_NOT_FOUND_001: {
+    code: 'PAY_GATEWAY_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'Esta pasarela de pago no está disponible.',
+  },
+  PAY_GATEWAY_NOT_CONNECTED_001: {
+    code: 'PAY_GATEWAY_NOT_CONNECTED_001',
+    httpStatus: 400,
+    devMessage: 'Conecta la pasarela en Conectores antes de activarla.',
+  },
+  PAY_GATEWAY_KEYS_001: {
+    code: 'PAY_GATEWAY_KEYS_001',
+    httpStatus: 400,
+    devMessage: 'Revisa las llaves de la pasarela.',
+  },
+  PAY_GATEWAY_UNREACHABLE_001: {
+    code: 'PAY_GATEWAY_UNREACHABLE_001',
+    httpStatus: 503,
+    devMessage: 'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
+  },
+  PAY_GATEWAY_CHARGE_IN_PROGRESS_001: {
+    code: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+  },
+  // QUI-1406 — pagos con Addi.
+  PAY_ADDI_UNAVAILABLE_001: {
+    code: 'PAY_ADDI_UNAVAILABLE_001',
+    httpStatus: 409,
+    devMessage: 'Addi no está disponible en esta tienda. Elige otro medio de pago.',
+  },
+  PAY_ADDI_REFUSED_001: {
+    code: 'PAY_ADDI_REFUSED_001',
+    httpStatus: 409,
+    devMessage: 'Addi no pudo recibir la solicitud. Elige otro medio de pago.',
+  },
+  PAY_ADDI_UNREACHABLE_001: {
+    code: 'PAY_ADDI_UNREACHABLE_001',
+    httpStatus: 503,
+    devMessage: 'No pudimos comunicarnos con Addi. Intenta de nuevo en un momento: no se hará un segundo cobro.',
+  },
+  PAY_ADDI_STARTING_001: {
+    code: 'PAY_ADDI_STARTING_001',
+    httpStatus: 409,
+    devMessage: 'Ya estamos abriendo tu solicitud en Addi. Espera un momento.',
+  },
+  PAY_ADDI_EXPIRED_001: {
+    code: 'PAY_ADDI_EXPIRED_001',
+    httpStatus: 409,
+    devMessage: 'Esta solicitud de Addi venció. Vuelve al carrito para pagar de nuevo.',
+  },
+  PAY_ADDI_CLOSED_001: {
+    code: 'PAY_ADDI_CLOSED_001',
+    httpStatus: 409,
+    devMessage: 'Este pago con Addi ya se cerró. Actualiza la página para ver cómo quedó.',
+  },
+  PAY_ADDI_ONLINE_ONLY_001: {
+    code: 'PAY_ADDI_ONLINE_ONLY_001',
+    httpStatus: 409,
+    devMessage: 'Addi solo recibe pagos en la tienda en línea y en los enlaces de pago. Elige otro medio.',
+  },
+  PAY_ADDI_APPROVED_001: {
+    code: 'PAY_ADDI_APPROVED_001',
+    httpStatus: 409,
+    devMessage: 'Addi acaba de aprobar tu compra anterior. Revisa tus pedidos antes de comprar de nuevo.',
+  },
+  PAY_ADDI_REVIEW_001: {
+    code: 'PAY_ADDI_REVIEW_001',
+    httpStatus: 409,
+    devMessage: 'Addi aprobó un valor distinto al de la compra y la tienda lo está revisando. No pagues de nuevo.',
+  },
+  PAY_ADDI_RETURNING_001: {
+    code: 'PAY_ADDI_RETURNING_001',
+    httpStatus: 409,
+    devMessage: 'Se le está pidiendo a Addi que cancele la compra de este pedido. Espera su respuesta e intenta de nuevo en unos minutos.',
+  },
+  PAY_ADDI_LATE_RESOLVED_001: {
+    code: 'PAY_ADDI_LATE_RESOLVED_001',
+    httpStatus: 409,
+    devMessage: 'Esta compra de Addi ya se resolvió. Actualiza la página para ver cómo quedó.',
+  },
+  PAY_ADDI_LATE_CHARGE_001: {
+    code: 'PAY_ADDI_LATE_CHARGE_001',
+    httpStatus: 409,
+    devMessage: 'Este pedido tiene otro cobro en curso. Confírmalo o anúlalo antes de registrar el pago de Addi.',
+  },
+  PAY_ADDI_WAITING_001: {
+    code: 'PAY_ADDI_WAITING_001',
+    httpStatus: 409,
+    devMessage: 'Hay una solicitud con Addi en curso. Termínala o elige «Pagar de otra forma».',
   },
   PAY_PROCESSOR_001: {
     code: 'PAY_PROCESSOR_001',
@@ -3234,6 +3350,25 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'No hay existencias para reponer. Elige otra opción o repónlo cuando llegue.',
   },
+  // QUI-1398 — intereses de una venta a crédito devuelta: siempre decide una persona.
+  REFUND_INTEREST_DECISION_001: {
+    code: 'REFUND_INTEREST_DECISION_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses. Elige qué hacemos con ellos antes de devolver los productos.',
+  },
+  REFUND_INTEREST_CHANGED_001: {
+    code: 'REFUND_INTEREST_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Los intereses de esta venta cambiaron mientras la revisabas. Mira los valores nuevos y confirma otra vez.',
+  },
+  REFUND_INTEREST_USE_RETURNS_001: {
+    code: 'REFUND_INTEREST_USE_RETURNS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses y así no se puede elegir qué hacer con ellos. En el detalle de la orden usa «Devolver», elige los productos y devuelve todo su dinero, no una parte.',
+  },
   RET_DECISION_CHANGED_001: {
     code: 'RET_DECISION_CHANGED_001',
     httpStatus: 409,
@@ -3293,6 +3428,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_ADDI_ONCE_001: {
+    code: 'REFUND_ADDI_ONCE_001',
+    httpStatus: 409,
+    devMessage:
+      'Este pago ya tuvo una devolución y Addi solo recibe una por compra. La siguiente se gestiona directamente con Addi (soporte_aliados@addi.com), o elige efectivo, transferencia o billetera del cliente.',
   },
   REFUND_GATEWAY_CARD_ONLY_001: {
     code: 'REFUND_GATEWAY_CARD_ONLY_001',
@@ -6171,6 +6312,67 @@ export const ErrorCodes = {
       route: '/admin/invoicing/activation',
     },
   },
+  /** Otra configuración con el mismo NIT, software y tipo ya lo aprobó: se hereda. */
+  DIAN_TEST_SET_ALREADY_APPROVED: {
+    code: 'DIAN_TEST_SET_ALREADY_APPROVED',
+    httpStatus: 409,
+    devMessage:
+      'DIAN already approved this test set for the same NIT, software and document type; inherit the enablement instead of sending it',
+  },
+  /** The DIAN configuration type has no test set in Vendix yet (QUI-1426). */
+  DIAN_TEST_SET_011: {
+    code: 'DIAN_TEST_SET_011',
+    httpStatus: 422,
+    devMessage:
+      'There is no test set for this DIAN configuration type; nothing was sent to DIAN',
+  },
+  /**
+   * The numbering is not a TEST range of the document the set sends. Rejected
+   * even when unused: a real consecutive spent on a test is not recoverable.
+   */
+  DIAN_TEST_SET_012: {
+    code: 'DIAN_TEST_SET_012',
+    httpStatus: 422,
+    devMessage:
+      'The numbering resolution is not a test range of the document type this test set sends',
+  },
+  /** Set de pruebas del documento soporte (QUI-1426). */
+  DIAN_SUPPORT_SET_001: {
+    code: 'DIAN_SUPPORT_SET_001',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test set quantities',
+  },
+  DIAN_SUPPORT_SET_002: {
+    code: 'DIAN_SUPPORT_SET_002',
+    httpStatus: 422,
+    devMessage:
+      'The support-document test set has no single-document diagnostic lane',
+  },
+  DIAN_SUPPORT_SET_003: {
+    code: 'DIAN_SUPPORT_SET_003',
+    httpStatus: 409,
+    devMessage:
+      'Held adjustment notes cannot be sent until DIAN accepts their support documents',
+  },
+  DIAN_SUPPORT_SET_004: {
+    code: 'DIAN_SUPPORT_SET_004',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test numbering',
+  },
+  DIAN_SUPPORT_SET_005: {
+    code: 'DIAN_SUPPORT_SET_005',
+    httpStatus: 422,
+    devMessage:
+      'The test set id belongs to another electronic document of the company',
+  },
+  DIAN_SUPPORT_SET_006: {
+    code: 'DIAN_SUPPORT_SET_006',
+    httpStatus: 409,
+    devMessage:
+      'Test numbering can never be activated or used for real documents',
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,
@@ -6431,6 +6633,36 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid advance status transition',
   },
+  ADV_CHANGED_001: {
+    code: 'ADV_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  },
+  ADV_CANCEL_OTHER_STORE_001: {
+    code: 'ADV_CANCEL_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  },
+  ADV_PAYMENT_OTHER_STORE_001: {
+    code: 'ADV_PAYMENT_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto se entregó en otra tienda con su propia contabilidad. Recibe este efectivo desde esa tienda para que entre a su caja.',
+  },
+  PAYROLL_ADVANCE_CHANGED_001: {
+    code: 'PAYROLL_ADVANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
+  },
+  ADV_ALREADY_CANCELLED_001: {
+    code: 'ADV_ALREADY_CANCELLED_001',
+    httpStatus: 409,
+    devMessage:
+      'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
+  },
   ADV_VALIDATE_001: {
     code: 'ADV_VALIDATE_001',
     httpStatus: 400,
@@ -6450,6 +6682,12 @@ export const ErrorCodes = {
     code: 'ADV_INSTALLMENT_002',
     httpStatus: 400,
     devMessage: 'Installment already paid',
+  },
+  ADV_INSTALLMENT_003: {
+    code: 'ADV_INSTALLMENT_003',
+    httpStatus: 400,
+    devMessage:
+      'Esta cuota está cancelada. Registra el dinero como un pago del adelanto.',
   },
 
   // ===== BANK RECONCILIATION =====
@@ -6512,6 +6750,13 @@ export const ErrorCodes = {
     code: 'BANK_RECONCILIATION_PERIOD_CLOSED',
     httpStatus: 409,
     devMessage: 'Esas fechas ya están conciliadas en esta cuenta.',
+  },
+  // QUI-1438: sin saber si la tienda la apagó, no se elige un flujo.
+  BANK_RECONCILIATION_SETTINGS_UNREADABLE: {
+    code: 'BANK_RECONCILIATION_SETTINGS_UNREADABLE',
+    httpStatus: 503,
+    devMessage:
+      'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo.',
   },
   BANK_STATEMENT_PASSWORD_REQUIRED: {
     code: 'BANK_STATEMENT_PASSWORD_REQUIRED',
@@ -6835,6 +7080,25 @@ export const ErrorCodes = {
     code: 'SETTLEMENT_VALIDATE_003',
     httpStatus: 400,
     devMessage: 'Los días de salario pendiente no pueden ser negativos.',
+  },
+  /** QUI-1454: la fecha del gasto se elige entre el retiro y hoy. */
+  SETTLEMENT_VALIDATE_004: {
+    code: 'SETTLEMENT_VALIDATE_004',
+    httpStatus: 400,
+    devMessage:
+      'La fecha del gasto debe estar entre el día del retiro y hoy. Elige otra fecha.',
+  },
+  SETTLEMENT_VALIDATE_005: {
+    code: 'SETTLEMENT_VALIDATE_005',
+    httpStatus: 409,
+    devMessage:
+      'La fecha del gasto cambió o no se eligió. Cierra esta ventana, ábrela de nuevo y revisa la fecha antes de aprobar.',
+  },
+  SETTLEMENT_VALIDATE_006: {
+    code: 'SETTLEMENT_VALIDATE_006',
+    httpStatus: 409,
+    devMessage:
+      'Ese mes está cerrado en Contabilidad. Elige otro mes para el gasto, o pide al dueño o a un administrador que lo reabra.',
   },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {
@@ -7261,6 +7525,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'Order is not in a state that allows generating a dispatch note',
+  },
+  DSP_ORDER_CONCURRENT_001: {
+    code: 'DSP_ORDER_CONCURRENT_001',
+    httpStatus: 409,
+    devMessage:
+      'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
   },
   DSP_ORDER_DELIVERY_001: {
     code: 'DSP_ORDER_DELIVERY_001',
@@ -8301,6 +8571,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'The service duration must be a multiple of the station booking block',
   },
+  // QUI-1413 — the service a station keeps for its bookings is edited only from the station.
+  STATION_PRODUCT_LOCKED_001: {
+    code: 'STATION_PRODUCT_LOCKED_001',
+    httpStatus: 409,
+    devMessage: 'The service belongs to a station and is managed from it',
+  },
   STATION_018: {
     code: 'STATION_018',
     httpStatus: 409,
@@ -8762,6 +9038,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Fiscal scope change blocked by pre-conditions',
   },
+  FISCAL_SCOPE_SCHEDULE_UNAVAILABLE: {
+    code: 'FISCAL_SCOPE_SCHEDULE_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'The fiscal scope change cannot be scheduled',
+  },
+  FISCAL_SCOPE_SCHEDULE_NOT_FOUND: {
+    code: 'FISCAL_SCOPE_SCHEDULE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'There is no pending scheduled fiscal scope change',
+  },
   FISCAL_SCOPE_FORCE_REASON_REQUIRED: {
     code: 'FISCAL_SCOPE_FORCE_REASON_REQUIRED',
     httpStatus: 400,
@@ -8820,8 +9106,10 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'This NIT is already configured for another store of the organization',
     suggested_action: {
-      label: 'Configurar el modo fiscal de la organización',
-      route: '/admin/fiscal/wizard',
+      label: 'Mis tiendas usan el mismo NIT',
+      // En la tienda, `/admin/fiscal/wizard` es el asistente que acaba de fallar.
+      route: '/admin/settings/fiscal-scope',
+      environment: 'ORG_ADMIN',
     },
   },
 
@@ -9067,7 +9355,11 @@ export const ErrorCodes = {
   PAYVAL_PAYMENT_ALREADY_HAS_NOTICE: { code: 'PAYVAL_PAYMENT_ALREADY_HAS_NOTICE', httpStatus: 409, devMessage: 'Este pago ya tiene un aviso del banco asignado.' },
   PAYVAL_NOTICE_NOT_USABLE: { code: 'PAYVAL_NOTICE_NOT_USABLE', httpStatus: 409, devMessage: 'Este aviso no se puede usar para validar (descartado o sin datos).' },
   PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso no es confiable o no se pudo leer con seguridad: confirma que verificaste el pago en tu banco para usarlo.' },
-  PAYVAL_MODE_UNAVAILABLE: { code: 'PAYVAL_MODE_UNAVAILABLE', httpStatus: 409, devMessage: 'La validación automática estará disponible en una próxima versión.' },
+  // QUI-1449 — validación automática (en pruebas).
+  PAYVAL_AUTO_ACK_REQUIRED: { code: 'PAYVAL_AUTO_ACK_REQUIRED', httpStatus: 409, devMessage: 'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.' },
+  PAYVAL_AUTO_REQUIRES_ASSISTANT: { code: 'PAYVAL_AUTO_REQUIRES_ASSISTANT', httpStatus: 409, devMessage: 'Activa el asistente de validación antes de elegir la validación automática.' },
+  // QUI-1464 — aviso de responsabilidad del asistente.
+  PAYVAL_DISCLAIMER_REQUIRED: { code: 'PAYVAL_DISCLAIMER_REQUIRED', httpStatus: 409, devMessage: 'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.' },
   PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },
   PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
   PAYVAL_BANK_ACCOUNT_INVALID: { code: 'PAYVAL_BANK_ACCOUNT_INVALID', httpStatus: 400, devMessage: 'Elige cuentas bancarias activas de la tienda.' },
@@ -9085,6 +9377,29 @@ export const ErrorCodes = {
   PAYVAL_AI_DISABLED: { code: 'PAYVAL_AI_DISABLED', httpStatus: 409, devMessage: 'Mejorar precisión con IA está apagado en el asistente de validación.' },
   PAYVAL_AI_NO_RECEIPT: { code: 'PAYVAL_AI_NO_RECEIPT', httpStatus: 409, devMessage: 'Este pago no tiene comprobante para analizar.' },
   PAYVAL_AI_CONFIRM_REQUIRED: { code: 'PAYVAL_AI_CONFIRM_REQUIRED', httpStatus: 400, devMessage: 'Confirma que quieres volver a analizar: se descontará otra vez de tu saldo de IA.' },
+  // QUI-1467 — correos que avisan.
+  PAYVAL_SOURCE_NOT_FOUND: { code: 'PAYVAL_SOURCE_NOT_FOUND', httpStatus: 404, devMessage: 'Ese correo ya no está en tu lista.' },
+  PAYVAL_SOURCE_EMAIL_TAKEN: { code: 'PAYVAL_SOURCE_EMAIL_TAKEN', httpStatus: 409, devMessage: 'Ese correo ya está en tu lista. Agrega sus cuentas ahí.' },
+  PAYVAL_SOURCE_STORES_FORBIDDEN: { code: 'PAYVAL_SOURCE_STORES_FORBIDDEN', httpStatus: 403, devMessage: 'Solo el dueño o un administrador de esas tiendas puede cambiar un correo que sirve a varias.' },
+  PAYVAL_SOURCE_STORES_INVALID: { code: 'PAYVAL_SOURCE_STORES_INVALID', httpStatus: 400, devMessage: 'Elige al menos una tienda activa de tu organización.' },
+  PAYVAL_SOURCE_STORE_CURRENT: { code: 'PAYVAL_SOURCE_STORE_CURRENT', httpStatus: 400, devMessage: 'Para que este correo deje de atender la tienda en la que estás, cámbialo desde otra de sus tiendas.' },
+  PAYVAL_SOURCE_NAME_REQUIRED: { code: 'PAYVAL_SOURCE_NAME_REQUIRED', httpStatus: 400, devMessage: 'Escribe un nombre fácil para el correo.' },
+  PAYVAL_HOLD_NOT_FOUND: { code: 'PAYVAL_HOLD_NOT_FOUND', httpStatus: 404, devMessage: 'Ese aviso ya no está pendiente de ubicar.' },
+  PAYVAL_HOLD_ASSISTANT_OFF: { code: 'PAYVAL_HOLD_ASSISTANT_OFF', httpStatus: 409, devMessage: 'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.' },
+  // QUI-1462 — «¿entró este pago?» desde Vex y WhatsApp.
+  PAYVAL_CHECK_NOT_FOUND: { code: 'PAYVAL_CHECK_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos esta consulta de pago.' },
+  PAYVAL_CHECK_FORBIDDEN: { code: 'PAYVAL_CHECK_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite consultar si un pago entró. Pídeselo al dueño.' },
+  PAYVAL_CHECK_APPLY_FORBIDDEN: { code: 'PAYVAL_CHECK_APPLY_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite validar pagos. Pídeselo al dueño.' },
+  PAYVAL_CHECK_INPUT: { code: 'PAYVAL_CHECK_INPUT', httpStatus: 400, devMessage: 'Envía la foto del comprobante o el valor del pago, no ambos.' },
+  PAYVAL_CHECK_NOT_CONFIRMED: { code: 'PAYVAL_CHECK_NOT_CONFIRMED', httpStatus: 409, devMessage: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.' },
+  PAYVAL_CHECK_SALE_MISMATCH: { code: 'PAYVAL_CHECK_SALE_MISMATCH', httpStatus: 409, devMessage: 'El valor de esta venta no es igual al que llegó al banco.' },
+  PAYVAL_CHECK_IN_PROGRESS: { code: 'PAYVAL_CHECK_IN_PROGRESS', httpStatus: 409, devMessage: 'Este pago se está aplicando a esa venta. Intenta de nuevo en un momento.' },
+  PAYVAL_CHECK_RECEIPT_USED: { code: 'PAYVAL_CHECK_RECEIPT_USED', httpStatus: 409, devMessage: 'Este comprobante ya se usó en otra venta. No lo uses para esta.' },
+  PAYVAL_CHECK_NEEDS_REVIEW: { code: 'PAYVAL_CHECK_NEEDS_REVIEW', httpStatus: 409, devMessage: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.' },
+  // QUI-1465: anuncio de pagos en voz alta.
+  PAYVOICE_EVENT_NOT_FOUND: { code: 'PAYVOICE_EVENT_NOT_FOUND', httpStatus: 404, devMessage: 'Ese anuncio de pago no existe o ya venció.' },
+  // QUI-1463 — panel «Plata protegida».
+  PAYVAL_INSIGHTS_STORE_DENIED: { code: 'PAYVAL_INSIGHTS_STORE_DENIED', httpStatus: 403, devMessage: 'No tienes permiso para ver los pagos de esa sede.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },
@@ -10561,7 +10876,7 @@ export const ErrorCodes = {
   KDS_VOICE_QUOTA_EXHAUSTED: {
     code: 'KDS_VOICE_QUOTA_EXHAUSTED',
     httpStatus: 429,
-    devMessage: 'Se acabó el cupo de voz con IA de este mes',
+    devMessage: 'La tienda se quedó sin saldo de IA para la voz',
   },
   KDS_VOICE_UNAVAILABLE: {
     code: 'KDS_VOICE_UNAVAILABLE',
@@ -10614,6 +10929,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'El plato preparado debe estar listo en cocina antes de marcarse entregado',
+  },
+  // QUI-1458 — «Deshacer» al agregar, con «Entregas automáticas».
+  ORDER_ITEM_UNDO_UNAVAILABLE: {
+    code: 'ORDER_ITEM_UNDO_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Ya no se puede deshacer. Si fue un error, cancela el producto desde la cuenta.',
   },
   // 1060 paso 1 — un ítem con `delivered_at` es un hecho de servicio
   // consumado: la cancelación normal lo rechaza (409, sin mutar nada) y
@@ -10732,6 +11054,29 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   },
+  // QUI-1440 — lo pagado supera el total que quedaría: la persona elige qué
+  // pasa con el sobrante (`details.surplus`) y vuelve a confirmar.
+  ORD_ITEM_CANCEL_SURPLUS_001: {
+    code: 'ORD_ITEM_CANCEL_SURPLUS_001',
+    httpStatus: 409,
+    devMessage:
+      'Al cancelar queda un sobrante: elige si se devuelve o queda a favor del cliente.',
+  },
+  // QUI-1440 — el cupón de la mesa ya no cumple sus condiciones sin ese producto:
+  // no se quita sin que la persona lo acepte (`accept_coupon_loss`).
+  ORD_ITEM_CANCEL_COUPON_001: {
+    code: 'ORD_ITEM_CANCEL_COUPON_001',
+    httpStatus: 409,
+    devMessage:
+      'Sin este producto el cupón de la cuenta deja de aplicar: los demás productos pierden ese descuento. Confirma para cancelar de todas formas.',
+  },
+  // QUI-1440 — un producto que ya se entregó lo cancela quien tiene el permiso,
+  // aunque su entrega se haya deshecho en cocina.
+  ORD_ITEM_CANCEL_DELIVERED_PERM_001: {
+    code: 'ORD_ITEM_CANCEL_DELIVERED_PERM_001',
+    httpStatus: 403,
+    devMessage: 'Este producto ya se había entregado: lo cancela un encargado.',
+  },
   // QUI-1210 — el saldo, las cuotas y la CxC de un crédito no siguen al total
   // recalculado: con un abono, el ítem no se cancela.
   ORD_ITEM_CANCEL_CREDIT_PAID_001: {
@@ -10824,6 +11169,12 @@ export const ErrorCodes = {
     code: 'POS_TABLE_BALANCE_CHANGED_001',
     httpStatus: 409,
     devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
+  },
+  // QUI-1435 — lo que mostraba la caja no es lo que vale la venta nueva.
+  POS_SALE_TOTAL_CHANGED_001: {
+    code: 'POS_SALE_TOTAL_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El total de la venta cambió. Revísalo y vuelve a cobrar',
   },
   POS_TABLE_CHARGE_IN_PROGRESS_001: {
     code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',
@@ -11137,6 +11488,30 @@ export const ErrorCodes = {
     code: 'CASH_SESSION_REQUIRED_001',
     httpStatus: 409,
     devMessage: 'Abre tu caja para registrar pagos.',
+  },
+  // QUI-1423: de dónde salió el dinero de un gasto.
+  EXPENSE_CASH_SESSION_REQUIRED: {
+    code: 'EXPENSE_CASH_SESSION_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'No tienes una caja abierta para mover este dinero. Abre una caja e intenta de nuevo.',
+  },
+  EXPENSE_CASH_SESSION_CHOICE_REQUIRED: {
+    code: 'EXPENSE_CASH_SESSION_CHOICE_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Hay varias cajas abiertas y ninguna es tuya. Elige la caja o abre la tuya e intenta de nuevo.',
+  },
+  EXPENSE_PAY_BANK_ACCOUNT_REQUIRED: {
+    code: 'EXPENSE_PAY_BANK_ACCOUNT_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Elige la cuenta bancaria del pago.',
+  },
+  EXPENSE_PAY_BANK_ACCOUNT_INVALID: {
+    code: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta bancaria elegida no está disponible para esta tienda.',
   },
   CASH_REGISTER_LOCATION_REQUIRED_001: {
     code: 'CASH_REGISTER_LOCATION_REQUIRED_001',
@@ -12450,6 +12825,14 @@ export const FiscalScopeBlockerCodes = {
   PREVIOUS_PERIODS_OPEN: 'FISCAL_SCOPE_PREVIOUS_PERIODS_OPEN',
   PENDING_ACCOUNTING_ENTRIES: 'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES',
   ASSIGNED_RESOLUTIONS_IN_USE: 'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE',
+  // QUI-1451: traslado de lo ya habilitado al modo de la organización.
+  NIT_CONFIRMATION_REQUIRED: 'FISCAL_SCOPE_NIT_CONFIRMATION_REQUIRED',
+  PRINCIPAL_STORE_REQUIRED: 'FISCAL_SCOPE_PRINCIPAL_STORE_REQUIRED',
+  DIFFERENT_NIT_STORES: 'FISCAL_SCOPE_DIFFERENT_NIT_STORES',
+  NUMBERING_COLLISION: 'FISCAL_SCOPE_NUMBERING_COLLISION',
+  ORGANIZATION_IDENTITY_INCOMPLETE:
+    'FISCAL_SCOPE_ORGANIZATION_IDENTITY_INCOMPLETE',
+  REQUESTER_WITHOUT_PERMISSION: 'FISCAL_SCOPE_REQUESTER_WITHOUT_PERMISSION',
 } as const;
 
 export type FiscalScopeBlockerCode =

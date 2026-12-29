@@ -1,6 +1,6 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideMockStore, MockStore } from '@ngrx/store/testing';
 import { Subject, of, throwError } from 'rxjs';
@@ -9,6 +9,7 @@ import { ToastService } from '../../../../shared/components/toast/toast.service'
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { toLocalDateString } from '../../../../shared/utils/date.util';
 import { approvalGateInterceptor } from '../../../../core/interceptors/approval-gate.interceptor';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { AiScanJobService } from '../../../../core/services/ai-scan-job.service';
 import { ExpenseCreateComponent } from './components/expense-create/expense-create.component';
 import { ExpenseScannerModalComponent } from './components/expense-scanner/expense-scanner-modal.component';
@@ -66,6 +67,7 @@ describe('Registrar un gasto (QUI-1270)', () => {
         { provide: ExpenseScannerService, useValue: scanner },
         { provide: ToastService, useValue: toast },
         { provide: AiScanJobService, useValue: {} },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
         { provide: CurrencyFormatService, useValue: { format: String } },
       ],
     });
@@ -139,6 +141,7 @@ describe('Registrar un gasto (QUI-1270)', () => {
     it('si falla aprobar, no dice que todo salió bien', () => {
       scan();
       service.approveExpense.and.returnValue(throwError(() => forbidden));
+      modal.paymentSource.set({ payment_source: 'other' });
       modal.onSubmit('paid');
       expect(toast.success).not.toHaveBeenCalled();
       expect(service.payExpense).not.toHaveBeenCalled();
@@ -150,11 +153,24 @@ describe('Registrar un gasto (QUI-1270)', () => {
     it('si falla pagar, dice que quedó aprobado sin pagar', () => {
       scan();
       service.payExpense.and.returnValue(throwError(() => forbidden));
+      modal.paymentSource.set({ payment_source: 'other' });
       modal.onSubmit('paid');
       expect(toast.success).not.toHaveBeenCalled();
       expect(toast.warning).toHaveBeenCalledOnceWith(
         'Gasto registrado y aprobado, pero no se pudo marcar como pagado: No tiene permisos para realizar esta acción.',
       );
+    });
+
+    it('QUI-1419: pagado con el mes del pago cerrado, muestra el aviso', () => {
+      scan();
+      const warning = 'El gasto quedó pagado, pero diciembre de 2026 está cerrado en Contabilidad.';
+      service.payExpense.and.returnValue(
+        of({ success: true, data: { id: 7, accounting_warnings: [warning] } } as any),
+      );
+      modal.paymentSource.set({ payment_source: 'other' });
+      modal.onSubmit('paid');
+      expect(toast.warning).toHaveBeenCalledOnceWith(warning, 'Revisa la contabilidad', 12000);
+      expect(toast.success).toHaveBeenCalledTimes(1);
     });
 
     it('si no sube el comprobante, avisa y registra el gasto sin él', () => {
@@ -369,8 +385,17 @@ describe('Registrar un gasto (QUI-1270)', () => {
       expect(dispatch).toHaveBeenCalledWith(ExpensesActions.clearFilters());
     });
 
-    it('dice cuando quedó pagado', () => {
+    it('QUI-1423: sin decir de dónde salió el dinero no guarda ni paga', () => {
       form.onSubmit('paid');
+      expect(service.createExpense).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledOnceWith('Elige de dónde salió el dinero.');
+    });
+
+    it('dice cuando quedó pagado y envía de dónde salió el dinero', () => {
+      const payment = { payment_source: 'cash' as const, cash_session_id: 4 };
+      form.paymentSource.set(payment);
+      form.onSubmit('paid');
+      expect(service.payExpense).toHaveBeenCalledOnceWith(7, payment);
       expect(toast.success.calls.mostRecent().args[0]).toBe(
         'Gasto registrado, aprobado y pagado',
       );
@@ -382,6 +407,17 @@ describe('Registrar un gasto (QUI-1270)', () => {
       expect(service.approveExpense).toHaveBeenCalledOnceWith(7, { ownGateNotice: true });
       expect(toast.warning).toHaveBeenCalledOnceWith(APPROVAL_PENDING_MESSAGE);
       expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1419: pagado con el mes del pago cerrado, muestra el aviso', () => {
+      const warning = 'El gasto quedó pagado, pero diciembre de 2026 está cerrado en Contabilidad.';
+      service.payExpense.and.returnValue(
+        of({ success: true, data: { id: 7, accounting_warnings: [warning] } } as any),
+      );
+      form.paymentSource.set({ payment_source: 'other' });
+      form.onSubmit('paid');
+      expect(toast.warning).toHaveBeenCalledOnceWith(warning, 'Revisa la contabilidad', 12000);
+      expect(toast.success).toHaveBeenCalledTimes(1);
     });
 
     it('no deja seguir con una descripción o un monto que el servidor rechaza', () => {

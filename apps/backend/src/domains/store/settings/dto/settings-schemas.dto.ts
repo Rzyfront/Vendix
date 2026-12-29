@@ -1848,6 +1848,16 @@ export class RestaurantSettingsDto {
   kds_voice_enabled?: boolean;
 
   @ApiProperty({
+    example: true,
+    required: false,
+    description:
+      'QUI-1457 — «Pedir confirmación al cambiar el estado de un ticket». Default true. When false, «Iniciar» and «Listo» change the ticket with one tap.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  kds_confirm_status_change?: boolean;
+
+  @ApiProperty({
     enum: ['off', 'selected', 'all'],
     example: 'off',
     required: false,
@@ -1877,6 +1887,16 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsBoolean()
   table_search_by_categories?: boolean;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1458 — «Entregas automáticas». Default false: every line is delivered by hand. When true, lines that are not prepared are delivered when added, and kitchen/bar lines when their station marks them «Listo» (when sent, with a paper kitchen).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  auto_delivery?: boolean;
 }
 
 export class FingerprintDeviceConfigDto {
@@ -2829,9 +2849,9 @@ export class CrmSettingsDto {
 /** Espejo de `store_settings.settings.bank_reconciliation` (QUI-1330). */
 export class BankReconciliationSettingsDto {
   @ApiProperty({
-    example: false,
+    example: true,
     required: false,
-    description: 'Conciliación bancaria nueva. Apagada por defecto.',
+    description: 'Conciliación bancaria nueva. Encendida por defecto.',
   })
   @IsOptional()
   @IsBoolean()
@@ -2846,6 +2866,42 @@ export class BankReconciliationSettingsDto {
   @IsOptional()
   @IsBoolean()
   allow_reopen?: boolean;
+}
+
+/** Espejo de `store_settings.settings.payment_voice` (QUI-1465). */
+export class PaymentVoiceSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description: 'La caja anuncia los pagos en voz alta. Apagado por defecto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiProperty({
+    enum: ['amount', 'bank', 'table', 'customer'],
+    required: false,
+    description: 'Qué dice: solo el valor, más el banco, más la mesa, más el cliente.',
+  })
+  @IsOptional()
+  @IsIn(['amount', 'bank', 'table', 'customer'])
+  detail?: 'amount' | 'bank' | 'table' | 'customer';
+
+  @ApiProperty({ example: true, required: false, description: 'Anuncia los pagos confirmados.' })
+  @IsOptional()
+  @IsBoolean()
+  announce_confirmed?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Avisa cuando un pago está repetido.' })
+  @IsOptional()
+  @IsBoolean()
+  announce_repeated?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Avisa cuando un pago no coincide.' })
+  @IsOptional()
+  @IsBoolean()
+  announce_review?: boolean;
 }
 
 /** Espejo de `store_settings.settings.product_options`. */

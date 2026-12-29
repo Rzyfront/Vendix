@@ -80,8 +80,12 @@ export interface StoreSettings {
   crm?: CrmSettings;
   /** Conciliación bancaria nueva (QUI-1330). */
   bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
+  /** QUI-1465 — anuncio de pagos en voz alta. Ausente = apagado. */
+  payment_voice?: PaymentVoiceSettings;
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
+  /** QUI-1466 — Voz de los equipos que no eligieron la suya. Sin clave = la del dispositivo. */
+  voice?: { default_mode?: 'device' | 'vendix' | 'auto' };
   /**
    * Master switch for the Vexi assistant. Mirrors backend `VexiSettings`.
    *
@@ -658,6 +662,11 @@ export interface RestaurantSettings {
    */
   table_search_by_categories?: boolean;
   /**
+   * QUI-1458 — «Entregas automáticas». Missing/null resolves to off. Lo que no
+   * se prepara queda entregado al agregarlo; lo de cocina y barra, con «Listo».
+   */
+  auto_delivery?: boolean;
+  /**
    * Kitchen workflow mode. Missing/null resolves to `'virtual'`.
    */
   kitchen_mode?: KitchenMode;
@@ -665,6 +674,8 @@ export interface RestaurantSettings {
   hybrid_printing?: HybridPrintingSettings;
   /** QUI-1272 — spoken KDS announcements (AI voice). Missing/null resolves to off. */
   kds_voice_enabled?: boolean;
+  /** QUI-1457 — the KDS confirms «Iniciar» and «Listo» in a window. Missing/null resolves to ON. */
+  kds_confirm_status_change?: boolean;
   /**
    * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
    * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.
@@ -1196,4 +1207,15 @@ export interface ApiResponse<T> {
   success: boolean;
   data: T;
   message?: string;
+}
+
+/** Espejo de `PaymentVoiceSettings` del backend (QUI-1465). */
+export interface PaymentVoiceSettings {
+  enabled?: boolean;
+  /** Qué dice; cada opción suma a la anterior. Ausente = solo el valor. */
+  detail?: 'amount' | 'bank' | 'table' | 'customer';
+  /** Ausentes = encendidos. */
+  announce_confirmed?: boolean;
+  announce_repeated?: boolean;
+  announce_review?: boolean;
 }

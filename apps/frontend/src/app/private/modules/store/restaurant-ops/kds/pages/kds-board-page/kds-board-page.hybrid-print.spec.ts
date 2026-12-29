@@ -80,10 +80,13 @@ describe('KdsBoardPageComponent · comanda al pasar a preparación (QUI-1301)', 
           useValue: {
             tickets,
             closed: signal(new Map()),
+            // QUI-1457 — aquí se prueba el toque directo: confirmación apagada.
+            confirmStatusChange: signal(false),
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),
             lastError: signal(null),
+            autoDelivered: signal(new Set<number>()),
             mode: signal('live'),
             consecutiveFailures: signal(0),
             hasSnapshot: signal(true),

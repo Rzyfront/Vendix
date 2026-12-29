@@ -94,6 +94,7 @@ import {
   isPresentationLine,
   resolveSaleQuantity,
   scannedBarcodeOf,
+  weightPayload,
 } from './utils/line-units.util';
 import {
   PosCustomerService,
@@ -201,6 +202,8 @@ import {
 } from './utils/customer-tier-prompt.util';
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
+import { savedOrderTipBase } from './utils/pos-discount-tax.util';
+import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { formatPosDateTime } from './utils/pos-date-time.util';
 import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
@@ -1728,6 +1731,7 @@ export class PosComponent {
         });
     });
     this.setupOrderEditEnd();
+    this.setupSavedOrderGuard();
     this.checkQuotationMode();
     this.checkLayawayMode();
     this.checkCustomerParam();
@@ -2545,9 +2549,13 @@ export class PosComponent {
 
   private waitingForPrices = false;
 
-  /** Una caja recién leída o una lista de precios que aún no tiene su precio. */
+  /** Una caja recién leída, una lista de precios o un cupón que aún no tiene su valor. */
   private pricesInFlight(): boolean {
-    return this.cartService.loading() || this.cartService.applyingTier();
+    return (
+      this.cartService.loading() ||
+      this.cartService.applyingTier() ||
+      this.cartService.couponChecking()
+    );
   }
 
   /** `false` si mientras tanto se rechazó algo: el cajero lo revisa antes de seguir. */
@@ -2675,6 +2683,7 @@ export class PosComponent {
 
     this.completedOrder.set({
       ...(result.order || {}),
+      cart_discount_rows: this.cartService.savedDiscountRows(),
       customer: result.order?.customer || sc || undefined,
       customer_name: customerName,
       customer_email:
@@ -3243,6 +3252,10 @@ export class PosComponent {
     }
     if (!this.cartState() || this.isEmpty) return;
     if (this.waitsForPrices(() => this.onCheckout())) return;
+    if (!this.isEditMode() && this.hasUnsavedOrder()) {
+      this.resumeOrderEdit(() => this.onCheckout());
+      return;
+    }
 
     // CP-POS-MODAL-SCOPE-001 / Phase A.4 — edit mode now opens the shell
     // with `mode='edit'` (full wizard: Cliente + Cobro). The shell emits
@@ -3250,6 +3263,7 @@ export class PosComponent {
     // Cobrar from the same modal without leaving the POS. Guardar uses
     // the direct editor path without reopening this wizard.
     if (this.isEditMode()) {
+      if (this.cartService.couponBlocksCharge()) return;
       this.mode.set('edit');
       this.initialEntrega.set(this.entregaChoiceForEditingOrder());
       this.showCheckoutModal.set(true);
@@ -3259,6 +3273,9 @@ export class PosComponent {
     if (this.replacedSaleUnread() && this.saleReplacement.blocksUnread(this.cartService.cartState())) {
       return;
     }
+
+    // Sin el descuento de esta venta no se abre el cobro: mostraría un total viejo.
+    if (this.cartService.couponBlocksCharge()) return;
 
     // Fase 5·B3: el checkout pasa por el SHELL con stepper — único checkout del POS.
     // mode='create-payment' so the shell skips Actualizar and shows only the Cobro CTA.
@@ -3317,6 +3334,7 @@ export class PosComponent {
     // cliente + payment before POST flow/pay. The shell still falls back to
     // the legacy OrderPaymentModalComponent for non-edit flows.
     if (this.isEditMode()) {
+      if (this.cartService.couponBlocksCharge()) return;
       this.mode.set('edit');
       this.initialEntrega.set(this.entregaChoiceForEditingOrder());
       this.showCheckoutModal.set(true);
@@ -3434,7 +3452,7 @@ export class PosComponent {
     // backend down the direct-payment code path with an async gateway payload.
     // The canonical, future-proof rule: a method is online iff its
     // `PaymentMethod.type` is one of the known online gateways.
-    const ONLINE_PAYMENT_TYPES = new Set(['wompi', 'epayco', 'mercadopago']);
+    const ONLINE_PAYMENT_TYPES = new Set(['wompi', 'epayco', 'mercadopago', 'addi']);
     const dto: PayOrderDto = {
       store_payment_method_id: Number(submit.storePaymentMethodId),
       payment_type: ONLINE_PAYMENT_TYPES.has(String(submit.methodType))
@@ -3488,8 +3506,13 @@ export class PosComponent {
       }));
     }
     this.isCharging.set(true);
-    this.ordersService
-      .flowPayOrder(String(order.id), dto)
+    const charge = () => this.ordersService.flowPayOrder(String(order.id), dto);
+    // Si el carrito es de esta misma orden, pasa por la puerta común (QUI-1435).
+    const cart = this.cartService.getCurrentState();
+    (Number(cart.linkedOrderId) === Number(order.id)
+      ? this.paymentService.whenOrderSaved(cart, Number(order.id), charge)
+      : charge()
+    )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: any) => {
@@ -3680,8 +3703,11 @@ export class PosComponent {
       const csm = this.cartSummary();
       const sc = this.selectedCustomer();
 
+      // Wompi confirma sin la orden: llegan solo sus montos guardados.
+      const saved = paymentData.order || paymentData.saleTotals || {};
+
       this.completedOrder.set({
-        ...(paymentData.order || {}),
+        ...saved,
         // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
         kitchenExpected: this.hasUnfiredPreparedItems(),
         isCreditSale: !!paymentData.isCreditSale,
@@ -3715,11 +3741,11 @@ export class PosComponent {
             // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
             dispatch_texts: cartDispatchLineTexts(item),
           })),
-        subtotal: paymentData.order?.subtotal || csm.subtotal,
-        tax_amount: paymentData.order?.tax_amount || csm.taxAmount,
+        subtotal: saved.subtotal || saved.subtotal_amount || csm.subtotal,
+        tax_amount: saved.tax_amount || csm.taxAmount,
         discount_amount:
-          paymentData.order?.discount_amount || csm.discountAmount,
-        total_amount: paymentData.order?.total_amount || csm.total,
+          saved.discount_amount || csm.discountAmount,
+        total_amount: saved.total_amount || csm.total,
         customer_name: resolvePosPaymentCustomerName(
           paymentData.order,
           sc,
@@ -3734,6 +3760,7 @@ export class PosComponent {
           : paymentData.order?.customer_tax_id || sc?.document_number || '',
         customer: paymentData.order?.customer || sc,
         payment: paymentData.order?.payment || paymentData.payment,
+        cart_discount_rows: this.cartService.savedDiscountRows(),
         // QUI-576 — retención sufrida del cobro: explica Total vs lo cobrado.
         withholding: paymentData.withholding,
         invoiceDataToken: paymentData.order?.invoice_data_token,
@@ -4622,7 +4649,7 @@ export class PosComponent {
       };
     }
 
-    if (this.isEditMode()) {
+    if (this.isEditMode() || this.hasUnsavedOrder()) {
       return {
         status: 'error',
         message:
@@ -4633,7 +4660,7 @@ export class PosComponent {
     if (this.pricesInFlight() && !(await this.pricesReady())) {
       return {
         status: 'error',
-        message: 'Un producto no se pudo agregar a la venta. Revísala antes de cobrar.',
+        message: 'No se pudo terminar de calcular la venta. Revisa los productos y el cupón antes de cobrar.',
       };
     }
 
@@ -4799,7 +4826,7 @@ export class PosComponent {
             // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
             dispatch_texts: cartDispatchLineTexts(item),
           })),
-        subtotal: shippingData.order?.subtotal || csm.subtotal,
+        subtotal: shippingData.order?.subtotal || shippingData.order?.subtotal_amount || csm.subtotal,
         tax_amount: shippingData.order?.tax_amount || csm.taxAmount,
         discount_amount:
           shippingData.order?.discount_amount || csm.discountAmount,
@@ -4812,6 +4839,7 @@ export class PosComponent {
           sc?.document_number || shippingData.order?.customer_tax_id || '',
         customer: shippingData.order?.customer || sc,
         payment: shippingData.order?.payment || shippingData.payment,
+        cart_discount_rows: this.cartService.savedDiscountRows(),
         // QUI-576 — retención sufrida del cobro: explica Total vs lo cobrado.
         withholding: shippingData.withholding,
       });
@@ -5252,6 +5280,66 @@ export class PosComponent {
       });
   }
 
+  /** El carrito es de una orden guardada y tiene cambios que ella todavía no tiene. */
+  private hasUnsavedOrder(): boolean {
+    const { linkedOrderId, hasUnsavedChanges } = this.cartService.getCurrentState();
+    return linkedOrderId != null && hasUnsavedChanges === true;
+  }
+
+  /**
+   * QUI-1435 — al salir de la caja y volver, el carrito conserva la orden con
+   * sus cambios sin guardar, pero la edición se perdió. Se retoma sin recargar
+   * las líneas, para que «Cobrar» pida «Actualizar» antes: cobrada tal cual, la
+   * orden quedaría debiendo la diferencia.
+   */
+  private resumeOrderEdit(action: () => void): void {
+    if (this.loading()) return;
+    const orderId = Number(this.cartService.getCurrentState().linkedOrderId);
+    this.loading.set(true);
+    this.ordersService
+      .getOrderById(String(orderId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order: Order) => {
+          this.loading.set(false);
+          const cart = this.cartService.getCurrentState();
+          // El cajero pasó a otra venta mientras respondía.
+          if (Number(cart.linkedOrderId) !== orderId) return;
+          if (order.state !== 'created' && order.state !== 'draft') {
+            this.toastService.error(
+              'Solo se pueden editar ordenes en estado "Creada" o "Borrador"',
+            );
+            this.router.navigate(['/admin/orders', orderId]);
+            return;
+          }
+          // Otra persona la cambió: guardar este carrito borraría lo que agregó.
+          const savedBase = savedOrderTipBase(order);
+          if (
+            savedBase != null &&
+            cart.savedTipBase != null &&
+            differsByAtLeastCents(savedBase, cart.savedTipBase, 1)
+          ) {
+            this.toastService.warning(
+              'La orden cambió desde otro lugar. La cargamos de nuevo, sin tus cambios sin guardar: revísala antes de cobrar.',
+            );
+            this.loadOrderForEditing(String(orderId));
+            return;
+          }
+          this.isEditMode.set(true);
+          this.editingOrderId.set(String(orderId));
+          this.editingOrderNumber.set(order.order_number);
+          this.editingOrder.set(order);
+          this.readyToPayOrder.set(null);
+          this.hydrateTableSessionFromOrder(order);
+          action();
+        },
+        error: () => {
+          this.loading.set(false);
+          this.toastService.error('No se pudo leer la orden. Intenta cobrar de nuevo.');
+        },
+      });
+  }
+
   /**
    * Helper invoked from every error path of `loadOrderForEditing`: keeps the
    * state machine clean and prevents the "back to POS keeps re-entering edit"
@@ -5306,6 +5394,35 @@ export class PosComponent {
       if (Number(this.cartService.cartState().linkedOrderId) === editingId) return;
       untracked(() => this.endOrderEdit());
     });
+  }
+
+  /**
+   * QUI-1435 — una orden guardada que cambia con el cobro abierto (otro cliente,
+   * el cupón que se cayó) pasa a edición: el cobro pide «Actualizar» primero.
+   */
+  private setupSavedOrderGuard(): void {
+    effect(() => {
+      if (!this.showCheckoutModal() || this.isEditMode() || !this.hasUnsavedOrder()) return;
+      untracked(() => this.resumeOrderEdit(() => this.mode.set('edit')));
+    });
+    this.paymentService.savedTotalDiffers$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((order) => {
+        if (this.cartService.syncWithSavedOrder(order)) {
+          this.toastService.warning(
+            'La orden cambió desde otro lugar. La cargamos de nuevo: revisa el total antes de cobrar.',
+          );
+        }
+      });
+    // El aviso con los dos totales lo da el error del cobro. En una orden guardada
+    // la lista de promociones de la caja puede estar vieja: sin leerla otra vez,
+    // volvería a poner la vencida después de «Actualizar».
+    this.paymentService.saleTotalChanged$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((sale) => {
+        this.cartService.showServerTotals(sale);
+        if (sale.order_id != null) this.desktopCart()?.reloadPromotions();
+      });
   }
 
   /**
@@ -5517,6 +5634,7 @@ export class PosComponent {
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
         ...scannedBarcodeOf(item ?? {}),
+        ...weightPayload(item),
         // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
         // calcula la línea igual que sin él).
         ...(item?.isPriceOverridden === true && item?.priceOverrideReason

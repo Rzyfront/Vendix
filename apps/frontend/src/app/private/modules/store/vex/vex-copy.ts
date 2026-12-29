@@ -175,7 +175,7 @@ export const VEX_COPY = {
     empty_title: 'Aún no hay chats',
     empty_search_description: 'Prueba con otra palabra.',
     empty_description: 'Tu primer chat con Vex aparecerá aquí.',
-    user_fallback: 'Usuario',
+    user_menu: (name: string) => `Menú de ${name}`,
     delete_title: 'Borrar conversación',
     delete_confirm: 'Borrar definitivamente',
     running_title: 'No se puede borrar todavía',
@@ -360,6 +360,23 @@ export const VEX_COPY = {
     chart: {
       label: 'Gráfico de Vex',
       empty: 'Sin datos para graficar',
+    },
+    payment_check: {
+      label: 'Consulta de un pago',
+      loading: 'Consultando el pago…',
+      load_failed: 'No se pudo consultar este pago.',
+      retry: 'Reintentar',
+      apply_to: (sale: string, hour: string) => `Aplicar a ${sale} · ${hour}`,
+      pick: (position: number, hour: string, who: string, used: boolean) =>
+        `${position}. ${hour} · ${who}${used ? ' · Ya se usó' : ''}`,
+      confirm: (sale: string) => `La venta de ${sale} queda cobrada con este pago. ¿Lo aplicas?`,
+      apply: 'Aplicar',
+      applying: 'Aplicando…',
+      cancel: 'Cancelar',
+      applied: (sale: string) => `Pago aplicado a ${sale}`,
+      applied_warning: (sale: string) => `Pago aplicado a ${sale}. Revisa la mesa o la orden.`,
+      open_payment: 'Ver el pago',
+      open_assistant: 'Abrir el asistente de validación',
     },
     write_batch: {
       label: 'Cambios propuestos por Vex',

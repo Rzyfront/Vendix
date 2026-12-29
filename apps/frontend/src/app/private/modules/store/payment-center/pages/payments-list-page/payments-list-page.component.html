@@ -1,4 +1,6 @@
 <div class="w-full">
+  <app-bank-connection-strip class="mb-3" />
+
   <div class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent">
     <app-stats
       title="Total recibido"
@@ -95,6 +97,9 @@
           (retry)="retry()"
         />
       } @else {
+        @if (assistantOn() && rows().length) {
+          <app-payment-disclaimer variant="short" class="mb-2 px-2 md:px-0" />
+        }
         <app-responsive-data-view
           [data]="rows()"
           [columns]="columns()"

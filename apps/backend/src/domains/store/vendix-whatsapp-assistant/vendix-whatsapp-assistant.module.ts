@@ -7,11 +7,13 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { McpModule } from '../mcp/mcp.module';
 import { OrdersModule } from '../orders/orders.module';
 import { PaymentRequestsModule } from '../payment-requests/payment-requests.module';
+import { PaymentValidationModule } from '../payment-validation/payment-validation.module';
 import { SettingsModule } from '../settings/settings.module';
 import { VexiModule } from '../vexi/vexi.module';
 import { WithholdingTaxModule } from '../withholding-tax/withholding-tax.module';
 import { VendixWhatsappApprovalsService } from './approvals.service';
 import { FixedQueriesService } from './fixed-queries.service';
+import { PaymentCheckReplies } from './payment-check-replies.service';
 import { VendixWhatsappAssistantProcessor } from './vendix-whatsapp-assistant.processor';
 import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.service';
 
@@ -26,12 +28,14 @@ import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.serv
     McpModule,
     OrdersModule,
     PaymentRequestsModule,
+    PaymentValidationModule,
     SettingsModule,
     VexiModule,
     WithholdingTaxModule,
   ],
   providers: [
     FixedQueriesService,
+    PaymentCheckReplies,
     VendixWhatsappApprovalsService,
     VendixWhatsappAssistantService,
     VendixWhatsappAssistantProcessor,

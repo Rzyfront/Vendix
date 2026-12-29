@@ -12,12 +12,14 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Meta } from '@angular/platform-browser';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { AddiCustomerFormComponent } from '../../shared/components/addi-customer-form/addi-customer-form.component';
 import { BadgeComponent } from '../../shared/components/badge/badge.component';
 import { ButtonComponent } from '../../shared/components/button/button.component';
 import { IconComponent } from '../../shared/components/icon/icon.component';
 import { StationDepositLegendComponent } from '../../shared/components/station-deposit-legend/station-deposit-legend.component';
 import { CurrencyFormatService } from '../../shared/pipes/currency';
 import { formatStoreDateTime } from '../../shared/utils/date.util';
+import { AddiCustomerDraft, readyAddiCustomer } from '../../shared/utils/addi-customer.util';
 import { stationDepositLegend } from '../../shared/utils/station-deposit-legend.util';
 import {
   PaymentRequestService,
@@ -51,7 +53,7 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
 @Component({
   selector: 'app-payment-request-page',
   standalone: true,
-  imports: [BadgeComponent, ButtonComponent, IconComponent, RouterLink, StationDepositLegendComponent],
+  imports: [AddiCustomerFormComponent, BadgeComponent, ButtonComponent, IconComponent, RouterLink, StationDepositLegendComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <main class="mx-auto flex min-h-screen w-full max-w-xl flex-col gap-4 bg-background px-4 py-6 text-text-primary">
@@ -97,10 +99,14 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
               @if (depositLegend(); as legend) {
                 <app-station-deposit-legend class="mt-3" [legend]="legend" />
               }
-              @if (req.status === 'pending' && req.expires_at) {
+              @if (req.status === 'pending' && req.expires_at && !req.addi?.approved && !req.addi?.review) {
                 <p class="mt-2 text-xs text-text-secondary">Disponible hasta {{ dateTime(req.expires_at) }}</p>
               }
             </section>
+
+            @if (req.addi_late; as late) {
+              <section class="rounded-2xl border border-warning/25 bg-warning/10 p-4 text-sm" role="status">{{ late }}</section>
+            }
 
             @switch (req.status) {
               @case ('paid') {
@@ -179,17 +185,52 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                   <p class="rounded-xl border border-error/25 bg-error/10 p-3 text-sm text-error" role="alert">{{ message }}</p>
                 }
 
-                @if (req.methods.length === 0) {
+                @if (req.addi; as addi) {
+                  @if (addi.approved) {
+                    <section class="rounded-2xl border border-warning/25 bg-warning/10 p-4" role="status">
+                      <h2 class="text-base font-bold">Pago en proceso</h2>
+                      <p class="mt-1 text-sm text-text-secondary">
+                        Addi ya aprobó tu compra y la estamos registrando. No pagues de nuevo.
+                      </p>
+                    </section>
+                  } @else if (addi.waiting) {
+                    <section class="rounded-2xl border border-warning/25 bg-warning/10 p-4" role="status">
+                      <h2 class="text-base font-bold">Esperando a Addi</h2>
+                      <p class="mt-1 text-sm text-text-secondary">
+                        {{ addi.message
+                          ? addi.message + ' La tienda lo está revisando; no pagues de nuevo.'
+                          : 'Tu pago se confirma solo cuando Addi apruebe la compra.' }}
+                      </p>
+                      @if (!addi.message) {
+                        <div class="mt-3 flex flex-wrap gap-2">
+                          @if (addi.checkout_url; as url) {
+                            <app-button size="sm" [disabled]="busy()" (clicked)="leaveFor(url)">Continuar en Addi</app-button>
+                          }
+                          <app-button size="sm" variant="secondary" [loading]="busyAddi()" (clicked)="payAnotherWay()">
+                            Pagar de otra forma
+                          </app-button>
+                        </div>
+                      }
+                    </section>
+                  } @else if (addi.message) {
+                    <section class="rounded-2xl border border-error/25 bg-error/10 p-4" role="alert">
+                      <h2 class="text-base font-bold text-error">No se pagó con Addi</h2>
+                      <p class="mt-1 text-sm text-text-secondary">{{ addi.message }} Puedes pagar de otra forma.</p>
+                    </section>
+                  }
+                }
+
+                @if (req.methods.length === 0 && !req.addi?.approved) {
                   <section class="rounded-2xl border border-border bg-surface p-4 text-sm text-text-secondary">
                     La tienda no tiene medios de pago en línea disponibles para este valor. Contáctala para pagar.
                   </section>
                 }
 
-                @for (method of req.methods; track $index) {
+                @for (method of payableMethods(); track $index) {
                   <section class="rounded-2xl border border-border bg-surface p-4">
                     <div class="flex items-center gap-3">
                       <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
-                        <app-icon [name]="method.kind === 'wompi' ? 'credit-card' : 'landmark'" [size]="18" />
+                        <app-icon [name]="method.kind === 'wompi' || method.kind === 'addi' ? 'credit-card' : 'landmark'" [size]="18" />
                       </span>
                       <h2 class="min-w-0 flex-1 truncate text-base font-bold">{{ method.name }}</h2>
                     </div>
@@ -208,6 +249,27 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                           Pagar {{ money(req.amount) }}
                         </app-button>
                       </div>
+                    } @else if (method.kind === 'addi') {
+                      @if (method.unavailable_reason; as reason) {
+                        <p class="mt-3 text-sm text-text-secondary">{{ reason }}</p>
+                        <div class="mt-3">
+                          <app-button [fullWidth]="true" [disabled]="true">Continuar con Addi</app-button>
+                        </div>
+                      } @else {
+                        <p class="mt-3 text-sm text-text-secondary">
+                          Compra ahora y paga después en cuotas. Terminas en la página de Addi.
+                        </p>
+                        @if (addiOpen()) {
+                          <div class="mt-3">
+                            <app-addi-customer-form [(draft)]="addiCustomer" [showErrors]="addiErrorsVisible()" />
+                          </div>
+                        }
+                        <div class="mt-3">
+                          <app-button [fullWidth]="true" [loading]="busyAddi()" [disabled]="busy()" (clicked)="payWithAddi()">
+                            Continuar con Addi
+                          </app-button>
+                        </div>
+                      }
                     } @else {
                       @if (accountsOf(method).length > 0) {
                         <ul class="mt-3 grid gap-2">
@@ -222,6 +284,11 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                                   <p class="truncate text-xs text-text-secondary">{{ account.name }}</p>
                                 }
                                 <p class="break-all font-medium tabular-nums">{{ account.account_number }}</p>
+                                @if (account.bre_b_key) {
+                                  <p class="break-all text-xs text-text-secondary">
+                                    Llave Bre-B: <span class="font-medium text-text-primary">{{ account.bre_b_key }}</span>
+                                  </p>
+                                }
                               </div>
                             </li>
                           }
@@ -313,7 +380,18 @@ export class PaymentRequestPageComponent implements OnInit {
   readonly actionError = signal<string | null>(null);
   readonly busyWompi = signal(false);
   readonly busyTransfer = signal(false);
-  readonly busy = computed(() => this.busyWompi() || this.busyTransfer());
+  readonly busyAddi = signal(false);
+  readonly busy = computed(() => this.busyWompi() || this.busyTransfer() || this.busyAddi());
+  readonly addiOpen = signal(false);
+  readonly addiCustomer = signal<AddiCustomerDraft>({});
+  readonly addiErrorsVisible = signal(false);
+  /** While Addi decides, no other method can charge the same payment. */
+  readonly payableMethods = computed(() => {
+    const request = this.request();
+    return !request || request.addi?.waiting ? [] : request.methods;
+  });
+  private addiTimer: ReturnType<typeof setTimeout> | null = null;
+  private addiPolls = 0;
   readonly openTransfer = signal<number | undefined>(undefined);
   readonly file = signal<File | null>(null);
   readonly reference = signal('');
@@ -322,7 +400,7 @@ export class PaymentRequestPageComponent implements OnInit {
 
   readonly statusLabel = computed(() => {
     const labels: Record<PaymentRequestStatus, string> = {
-      pending: 'Pendiente',
+      pending: this.request()?.addi?.approved ? 'En proceso' : 'Pendiente',
       awaiting_confirmation: 'En revisión',
       paid: 'Pagado',
       expired: 'Vencido',
@@ -356,6 +434,9 @@ export class PaymentRequestPageComponent implements OnInit {
     // The token is a credential: never leak it through the Referer header.
     this.meta.updateTag({ name: 'referrer', content: 'no-referrer' });
     this.destroyRef.onDestroy(() => this.meta.removeTag("name='referrer'"));
+    this.destroyRef.onDestroy(() => {
+      if (this.addiTimer) clearTimeout(this.addiTimer);
+    });
     this.load();
   }
 
@@ -366,8 +447,7 @@ export class PaymentRequestPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (value) => {
-          this.request.set(value);
-          this.state.set('loaded');
+          this.show(value);
           this.loadBankAccounts(value.methods);
         },
         error: (error: HttpErrorResponse) => {
@@ -435,6 +515,82 @@ export class PaymentRequestPageComponent implements OnInit {
           this.handleActionError(error);
         },
       });
+  }
+
+  /** First it asks for the data Addi needs; with them, it leaves for its page. */
+  payWithAddi(): void {
+    if (this.busy()) return;
+    this.actionError.set(null);
+    if (!this.addiOpen()) {
+      this.addiOpen.set(true);
+      return;
+    }
+    const customer = readyAddiCustomer(this.addiCustomer());
+    if (!customer) {
+      this.addiErrorsVisible.set(true);
+      return;
+    }
+    this.busyAddi.set(true);
+    this.api
+      .startAddi(this.token, this.document.location.href.split('#')[0], customer)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ checkout_url }) => {
+          // Coming back with the browser's arrow shows «Esperando a Addi».
+          this.request.update((request) =>
+            request ? { ...request, addi: { waiting: true, message: null, checkout_url } } : request,
+          );
+          this.busyAddi.set(false);
+          this.watchAddi();
+          this.leaveFor(checkout_url);
+        },
+        error: (error: HttpErrorResponse) => {
+          this.busyAddi.set(false);
+          this.handleActionError(error);
+        },
+      });
+  }
+
+  payAnotherWay(): void {
+    if (this.busy()) return;
+    this.actionError.set(null);
+    this.busyAddi.set(true);
+    this.api
+      .abandonAddi(this.token)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (value) => {
+          this.busyAddi.set(false);
+          this.show(value);
+        },
+        error: (error: HttpErrorResponse) => {
+          this.busyAddi.set(false);
+          this.handleActionError(error);
+        },
+      });
+  }
+
+  leaveFor(url: string): void {
+    this.document.location.assign(url);
+  }
+
+  private show(value: PublicPaymentRequest): void {
+    this.request.set(value);
+    this.state.set('loaded');
+    this.watchAddi();
+  }
+
+  /** Asks every 5 seconds, for 10 minutes, whether Addi's notice arrived. */
+  private watchAddi(): void {
+    if (this.addiTimer) clearTimeout(this.addiTimer);
+    this.addiTimer = null;
+    if (!this.request()?.addi?.waiting || ++this.addiPolls > 120) return;
+    this.addiTimer = setTimeout(() => {
+      this.api
+        .get(this.token)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({ next: (value) => this.show(value), error: () => this.watchAddi() });
+    }, 5_000);
   }
 
   openTransferForm(method: PublicPaymentMethod): void {

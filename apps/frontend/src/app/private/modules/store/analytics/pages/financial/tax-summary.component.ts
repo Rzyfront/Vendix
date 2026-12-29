@@ -150,6 +150,10 @@ import {
             } @else {
               <app-chart [options]="taxComparisonChartOptions()" size="large" [showLegend]="true"></app-chart>
             }
+            <p class="mt-3 text-xs text-[var(--color-text-secondary)] flex items-start gap-1.5">
+              <app-icon name="info" [size]="14" class="shrink-0 mt-0.5"></app-icon>
+              <span>Los impuestos devueltos no incluyen las ventas canceladas, porque su impuesto tampoco está en lo cobrado, y sí incluyen el IVA del envío. Por eso pueden ser distintos a los de Resumen de Reembolsos.</span>
+            </p>
           </div>
         </app-card>
 
@@ -224,7 +228,13 @@ import {
             <div class="text-lg font-bold text-[var(--color-text-primary)]">
               {{ data()?.iva_generado | currency }}
             </div>
-            <div class="text-[10px] text-[var(--color-text-secondary)] mt-0.5">Ventas gravadas</div>
+            <div class="text-[10px] text-[var(--color-text-secondary)] mt-0.5">
+              @if (data()?.iva_devuelto) {
+                Devuelto: {{ data()?.iva_devuelto | currency }}
+              } @else {
+                Ventas gravadas
+              }
+            </div>
           </div>
           <div class="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
             <div class="text-xs font-medium text-[var(--color-text-secondary)] mb-1">INC generado</div>

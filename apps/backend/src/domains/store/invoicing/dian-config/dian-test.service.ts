@@ -1,3 +1,4 @@
+import { Prisma, type dian_configurations } from '@prisma/client';
 import { withJobOrigin } from '../../../../common/queue/job-origin';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -72,6 +73,7 @@ import {
   TestSetZipCounts,
   TestSetZipVerdict,
 } from './test-set-zip-aggregate.util';
+import { assertTestSetNotInheritable } from './enablement-source.util';
 import {
   buildNotePhaseView,
   canWriteEnablementStatus,
@@ -87,6 +89,7 @@ import {
   normalizeTechnicalKey,
   TECHNICAL_KEY_LENGTHS,
   TECHNICAL_KEY_LENGTHS_LABEL,
+  type DianConfigurationType,
 } from '../fiscal-document-requirements';
 import {
   DianTestSetJob,
@@ -99,6 +102,21 @@ import {
   resolveTestSetComposition,
   testSetSize,
 } from './dian-test-set-composition';
+import {
+  assertTestSetNumbering,
+  DIAN_TEST_SET_EXECUTORS,
+  resolveTestSetExecutor,
+} from './test-set/dian-test-set.registry';
+import type {
+  DianTestSetExecutor,
+  DianTestSetRun,
+  DianTestSetRunOptions,
+} from './test-set/dian-test-set-executor.interface';
+import {
+  buildSupportTestSetPanel,
+  saveSupportTestNumbering,
+} from './test-set/support-test-set.numbering';
+import type { CreateSupportTestNumberingDto } from './dto/support-test-set.dto';
 
 /**
  * StatusCodes con los que la DIAN dice "no tengo ese documento".
@@ -420,6 +438,8 @@ export class DianTestService {
      */
     config_environment: 'production' | 'test';
     accounting_entity_id: number | null;
+    /** El eje de la configuración: decide el tipo de lo que se sincroniza. */
+    configuration_type: DianConfigurationType;
     queried_at: string;
     raw_response: string;
   }> {
@@ -477,6 +497,7 @@ export class DianTestService {
       environment: queried_environment,
       config_environment,
       accounting_entity_id: config.accounting_entity_id ?? null,
+      configuration_type: config.configuration_type,
       queried_at: new Date().toISOString(),
       raw_response: response.raw_response,
     };
@@ -575,15 +596,26 @@ export class DianTestService {
    *
    * Las validaciones BARATAS se repiten aquí a propósito, para que el llamador
    * reciba su 409/412 en la misma respuesta HTTP en vez de tener que sondear un
-   * job que va a fallar. Las caras (leer la resolución, contar facturas
-   * emitidas) se quedan solo en el worker.
+   * job que va a fallar. Las caras (contar facturas emitidas) se quedan solo en
+   * el worker.
    */
   async enqueueTestSet(
     config_id: number,
     resolution_id: number,
-    options: { smoke?: boolean; validate_only?: boolean } = {},
+    options: Pick<
+      DianTestSetRunOptions,
+      'smoke' | 'validate_only' | 'support_composition'
+    > = {},
   ): Promise<{ job_id: string }> {
     const config = await this.getConfigById(config_id);
+    // Antes que el candado por tipo y los requisitos: si se puede heredar, eso es
+    // lo que hay que decir, no «falta el Test Set ID» ni «no hay set de este tipo».
+    if (!options.validate_only && !options.smoke) {
+      await assertTestSetNotInheritable(this.prisma, config);
+    }
+    const executor = resolveTestSetExecutor(config);
+    executor.assertOptions?.(options);
+    await executor.assertConfig?.(this.prisma, config, options);
     // F5-R7: missing requirements answer the list; nothing is queued.
     assertTestSetRequirements(config, options);
 
@@ -655,12 +687,18 @@ export class DianTestService {
       );
     }
 
+    const resolution = await this.loadTestSetResolution(resolution_id);
+    assertTestSetNumbering(executor, config_id, resolution);
+
     const context = RequestContextService.getContext();
     const payload: DianTestSetJob = {
       config_id,
       resolution_id,
       smoke: options.smoke === true,
       validate_only: options.validate_only === true,
+      ...(options.support_composition
+        ? { support_composition: options.support_composition }
+        : {}),
       context: {
         // `store_id` puede quedar `undefined` legítimamente: la plataforma emite
         // con la organización como identidad fiscal, sin tienda.
@@ -808,6 +846,7 @@ export class DianTestService {
        * Con esto la pregunta cuesta 1.
        */
       validate_kind?: DianDocumentKind;
+      support_composition?: DianTestSetRunOptions['support_composition'];
     } = {},
   ) {
     // CONSULTA DE VEREDICTO — corta aquí, sin emitir ni reservar numeración.
@@ -847,12 +886,17 @@ export class DianTestService {
       };
     }
 
-    // Una validación es por definición de UN documento: someter 50 a `SendBillSync`
-    // no diría nada que el primero no diga y gastaría 50 consecutivos. Se deriva
-    // aquí, una vez, para que el resto del método no tenga que recordar la regla.
-    const diagnostic = options.smoke === true || options.validate_only === true;
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
+    // Copia de la guarda de `enqueueTestSet`, en el mismo orden: la cola se puede
+    // alimentar directo.
+    if (!options.validate_only && !options.smoke) {
+      await assertTestSetNotInheritable(this.prisma, config);
+    }
+    // La configuración pudo cambiar de tipo entre el encolado y el worker.
+    const executor = resolveTestSetExecutor(config);
+    executor.assertOptions?.(options);
+    await executor.assertConfig?.(this.prisma, config, options);
     // F5-R7: the queue can be fed without `enqueueTestSet`, so the worker
     // repeats the guard BEFORE reserving numbering or calling the DIAN.
     assertTestSetRequirements(config, options);
@@ -935,15 +979,8 @@ export class DianTestService {
     });
 
     // 2. Load resolution
-    const resolution = await this.prisma.invoice_resolutions.findFirst({
-      where: { id: resolution_id },
-    });
-    if (!resolution) {
-      throw new VendixHttpException(
-        ErrorCodes.DIAN_CONFIG_001,
-        'Resolution not found',
-      );
-    }
+    const resolution = await this.loadTestSetResolution(resolution_id);
+    assertTestSetNumbering(executor, config_id, resolution);
 
     // GUARDA — la misma resolución DIAN activa dos veces en la misma organización.
     //
@@ -1065,6 +1102,75 @@ export class DianTestService {
         { resolution_id, issued_invoices },
       );
     }
+
+    return executor.run(
+      { config, resolution, options, software_pin, cert_password, started_at },
+      {
+        prisma: this.prisma,
+        soap_client: this.soap_client,
+        response_parser: this.response_parser,
+        s3_service: this.s3_service,
+        xml_signer: this.xml_signer,
+        technical_key_vault: this.technicalKeyVault,
+        runInvoiceTestSet: (run) => this.runInvoiceTestSet(run),
+        assertSendable: (xml) => {
+          this.assertStructurallyValid(xml);
+          this.assertTotalsCoherent(xml);
+        },
+        buildZip: (files) => this.buildMultiFileZip(files),
+        decodeRejection: (raw) => this.decodeRejection(raw),
+        waitForRegistered: (zip_keys, ws_credentials, poll_history, evidence) =>
+          this.waitForInvoicesRegistered(
+            zip_keys,
+            environment,
+            ws_credentials,
+            poll_history,
+            evidence,
+          ),
+        createAuditLog: (id, data) => this.createAuditLog(id, data),
+        recordTestSetPassed: () =>
+          this.recordTestSetPassed(config, 'run_test_set'),
+      },
+    );
+  }
+
+  /** Numeración del set, leída con el alcance del llamador. */
+  private async loadTestSetResolution(resolution_id: number) {
+    const resolution = await this.prisma.invoice_resolutions.findFirst({
+      where: { id: resolution_id },
+    });
+    if (!resolution) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_CONFIG_001,
+        'Resolution not found',
+      );
+    }
+    return resolution;
+  }
+
+  /**
+   * Set de facturación (facturas y notas). Se llega solo por
+   * `invoiceTestSetExecutor`, con las guardas de `executeTestSet` ya cumplidas.
+   */
+  private async runInvoiceTestSet({
+    config,
+    resolution,
+    options,
+    software_pin,
+    cert_password,
+    started_at,
+  }: DianTestSetRun) {
+    const config_id = config.id;
+    const resolution_id = resolution.id;
+    const environment = config.environment as 'test' | 'production';
+    const previous_result = (config.last_test_result ?? {}) as Record<
+      string,
+      any
+    >;
+    // Una validación es por definición de UN documento: someter 50 a `SendBillSync`
+    // no diría nada que el primero no diga y gastaría 50 consecutivos. Se deriva
+    // aquí, una vez, para que el resto del método no tenga que recordar la regla.
+    const diagnostic = options.smoke === true || options.validate_only === true;
 
     // Composition comes from the tenant's declared mode of operation. La cantidad
     // la provisiona la DIAN por set y la publica en su portal («Total de
@@ -1939,7 +2045,8 @@ export class DianTestService {
             : await this.soap_client.sendTestSetAsync(
                 this.buildMultiFileZip([file]),
                 file_zip_name,
-                config.test_set_id,
+                // No nulo: `executeTestSet` ya lo exigió fuera de `validate_only`.
+                config.test_set_id!,
                 environment,
                 ws_credentials,
               );
@@ -2513,6 +2620,9 @@ export class DianTestService {
       );
     }
 
+    // A mitad del envío faltan documentos: juzgarlo ahora daría un resultado falso.
+    if (previous.sending === true) await this.assertNoLiveTestSetJob(config_id);
+
     const zip_key: string | null = previous.zip_key ?? null;
 
     if (!zip_key) {
@@ -2533,6 +2643,9 @@ export class DianTestService {
       Array.isArray(previous.zip_keys) ? previous.zip_keys : []
     ).filter((k: unknown): k is string => typeof k === 'string' && k.length > 0);
     const batch_keys = zip_keys.length ? zip_keys : [zip_key];
+    // Un tipo con criterio propio siempre se agrega, aunque sea un solo ZipKey.
+    const aggregate = DIAN_TEST_SET_EXECUTORS[config.configuration_type]
+      ?.aggregate;
 
     const ws_credentials = await this.loadWsCredentials(config);
 
@@ -2542,7 +2655,7 @@ export class DianTestService {
     let zip_counts: TestSetZipCounts | undefined;
     let zip_aggregate: TestSetZipAggregate | undefined;
 
-    if (batch_keys.length === 1) {
+    if (batch_keys.length === 1 && !aggregate) {
       // Un lote único conserva el reintento acotado de siempre: el asistente
       // espera que UNA consulta lo resuelva, y con un solo ZipKey esos ~36 s de
       // espera sí caben en la petición.
@@ -2563,8 +2676,19 @@ export class DianTestService {
         poll_history,
         (previous.zip_verdicts ?? {}) as Record<string, TestSetZipVerdict>,
         documents_by_zip_key,
+        aggregate &&
+          ((keys, verdicts) => aggregate(previous, keys, verdicts)),
       );
-      verdict = batch.primary;
+      // Si la DIAN dice que el set ya está aceptado, esa respuesta es la evidencia.
+      verdict = batch.aggregate.closure
+        ? {
+            ...batch.primary,
+            raw_response: '',
+            ...batch.aggregate.closure,
+            success: true,
+            error_messages: [],
+          }
+        : batch.primary;
       zip_verdicts = batch.verdicts;
       zip_aggregate = batch.aggregate;
       zip_counts = batch.aggregate.counts;
@@ -2592,6 +2716,12 @@ export class DianTestService {
       ? zip_aggregate.pending
       : !success && !this.isTerminalZipStatus(verdict);
     const rejected = !success && !still_processing;
+    // Aprobado por el mínimo, lo que falta se puede seguir consultando: solo
+    // actualiza el resultado, no el estado que ya se ganó.
+    const already_passed =
+      !!aggregate && isTestSetClosedByDian(config.enablement_status);
+    const enablement_status =
+      success && !already_passed ? 'test_set_passed' : config.enablement_status;
 
     const result_data = {
       ...previous,
@@ -2633,7 +2763,15 @@ export class DianTestService {
       string,
       any
     >;
-    if (current_result.zip_key !== zip_key) {
+    // Un set con notas en espera puede sumar envíos al MISMO lote mientras se
+    // consulta: escribir encima borraría sus ZipKeys.
+    const batch_grew =
+      !!aggregate &&
+      ((Array.isArray(current_result.zip_keys) &&
+        current_result.zip_keys.length !== batch_keys.length) ||
+        current_result.note_phase?.sending_at !==
+          previous.note_phase?.sending_at);
+    if (current_result.zip_key !== zip_key || batch_grew) {
       // Otro envío reemplazó el lote mientras consultábamos. El veredicto que
       // traemos es de un lote que ya no es el vigente: escribirlo perdería el
       // nuevo. Se descarta el resultado, no el lote.
@@ -2658,15 +2796,13 @@ export class DianTestService {
       data: {
         last_test_result: result_data,
         // Only ever promote enablement_status; never demote a passed set.
-        enablement_status: success
-          ? 'test_set_passed'
-          : config.enablement_status,
+        ...(already_passed ? {} : { enablement_status }),
         // Only write evidence on success; leave the prior value untouched otherwise.
         ...(success && { enablement_evidence: result_data }),
       },
     });
 
-    if (success) {
+    if (success && !already_passed) {
       this.recordTestSetPassed(config, 'check_test_set_status');
     }
 
@@ -2680,7 +2816,7 @@ export class DianTestService {
     // espera le ofrecía ejecutar un set nuevo sobre una habilitación concedida.
     // Es el defecto del 2026-08-09, que quedó vivo en esta ruta.
     const wait = resolveTestSetWait({
-      enablement_status: success ? 'test_set_passed' : config.enablement_status,
+      enablement_status,
       enablement_evidence: success ? result_data : config.enablement_evidence,
       last_test_result: result_data,
     });
@@ -2727,7 +2863,7 @@ export class DianTestService {
       debit_notes_count: previous.debit_notes ?? null,
       credit_notes_count: previous.credit_notes ?? null,
       environment,
-      enablement_status: success ? 'test_set_passed' : config.enablement_status,
+      enablement_status,
       // Bounded reading of the wait, so the UI can stop offering "vuelve a
       // consultar" once that has demonstrably stopped working.
       wait,
@@ -2860,6 +2996,16 @@ export class DianTestService {
    */
   async abandonTestSet(config_id: number) {
     const config = await this.getConfigById(config_id);
+    const executor = DIAN_TEST_SET_EXECUTORS[config.configuration_type];
+    if (executor?.assertCanDiscard) {
+      executor.assertCanDiscard(config);
+      // El envío en curso volvería a guardar su resultado y desharía el descarte.
+      await this.assertNoLiveTestSetJob(config_id);
+    }
+    // Reabrir un set dado por aprobado: esa evidencia deja de probar algo.
+    const reopened =
+      !!executor?.assertCanDiscard &&
+      config.enablement_status === 'test_set_passed';
     const previous = (config.last_test_result ?? {}) as Record<string, any>;
     const zip_key: string | null = previous.zip_key ?? null;
 
@@ -2917,13 +3063,16 @@ export class DianTestService {
         ...(canWriteEnablementStatus(config.enablement_status)
           ? { enablement_status: 'testing' as const }
           : {}),
+        ...(reopened ? { enablement_evidence: Prisma.DbNull } : {}),
       },
     });
 
     await this.createAuditLog(config.id, {
       action: 'abandon_test_set',
       status: 'success',
-      error_message: `Lote ${zip_key} descartado sin veredicto de la DIAN; la configuración queda libre para reenviar.`,
+      error_message: reopened
+        ? `Lote ${zip_key} reabierto: el portal de la DIAN no muestra el set aceptado.`
+        : `Lote ${zip_key} descartado sin veredicto de la DIAN; la configuración queda libre para reenviar.`,
     });
 
     return {
@@ -2991,6 +3140,11 @@ export class DianTestService {
   async transmitDeferredNotes(config_id: number, limit?: number) {
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
+    const executor = resolveTestSetExecutor(config);
+    if (executor.assertHeldNotesReady) {
+      await this.assertNoLiveTestSetJob(config_id);
+      executor.assertHeldNotesReady(config);
+    }
     const environment = config.environment as 'test' | 'production';
 
     if (!config.test_set_id) {
@@ -3018,7 +3172,25 @@ export class DianTestService {
       );
     }
 
-    const previous = (config.last_test_result ?? {}) as Record<string, any>;
+    // Antes de apartar las notas: si el certificado no se puede leer, no quedan
+    // bloqueadas sin haber salido.
+    const ws_credentials = await this.loadWsCredentials(config);
+    if (executor.assertHeldNotesReady && !ws_credentials) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_CERT_001,
+        'No se pudo leer el certificado digital de la empresa. No se envió ninguna nota; revisa el certificado y vuelve a intentarlo.',
+        { dian_configuration_id: config_id },
+      );
+    }
+
+    // Este envío no pasa por la cola: se aparta en la base antes de mandar nada,
+    // para que dos pestañas no envíen las mismas notas.
+    const previous = (
+      executor.assertHeldNotesReady
+        ? await this.claimHeldNotes(config_id, executor)
+        : (config.last_test_result ?? {})
+    ) as Record<string, any>;
+    const sendable = executor.sendableHeldNotes?.(previous);
     const note_phase = (previous.note_phase ?? {}) as Record<string, any>;
     const deferred: { name: string; consecutive: number; content: string }[] =
       Array.isArray(note_phase.deferred) ? note_phase.deferred : [];
@@ -3027,7 +3199,10 @@ export class DianTestService {
     // consecutive}` SIN `content` (ver `persistNotePhaseCheckpoint`), y sin el
     // XML firmado no hay nada que transmitir: regenerarlo daría otro CUDE.
     const transmittable = deferred.filter(
-      (note) => typeof note?.content === 'string' && note.content.length > 0,
+      (note) =>
+        typeof note?.content === 'string' &&
+        note.content.length > 0 &&
+        (!sendable || sendable.some((s) => s.name === note.name)),
     );
     if (!transmittable.length) {
       throw new VendixHttpException(
@@ -3045,7 +3220,6 @@ export class DianTestService {
         ? transmittable.slice(0, limit)
         : transmittable;
 
-    const ws_credentials = await this.loadWsCredentials(config);
     const software_code = softwareCodeForOperationMode(config.operation_mode);
     const documents: any[] = Array.isArray(previous.documents)
       ? previous.documents
@@ -3609,6 +3783,10 @@ export class DianTestService {
      * pudiendo sondear; lo único que pierde es el nombre del documento.
      */
     documents_by_zip_key: Record<string, TestSetDocumentRef> = {},
+    aggregateBatch: (
+      zip_keys: string[],
+      verdicts: Record<string, TestSetZipVerdict>,
+    ) => TestSetZipAggregate = aggregateZipVerdicts,
   ): Promise<{
     primary: DianSendBillResponse;
     verdicts: Record<string, TestSetZipVerdict>;
@@ -3688,7 +3866,7 @@ export class DianTestService {
       Array.from({ length: Math.min(CONCURRENCY, pending_keys.length) }, worker),
     );
 
-    const aggregate = aggregateZipVerdicts(zip_keys, verdicts);
+    const aggregate = aggregateBatch(zip_keys, verdicts);
 
     // `duration_ms: 0` porque este objeto no representa una llamada: reconstituye
     // un veredicto YA persistido para que el agregado tenga la misma forma que un
@@ -3875,6 +4053,8 @@ export class DianTestService {
         // Un `select` es un contrato con el resto del método, no una optimización.
         enablement_evidence: true,
         operation_mode: true,
+        configuration_type: true,
+        accounting_entity_id: true,
       },
     });
 
@@ -3898,7 +4078,61 @@ export class DianTestService {
       // Cuántos documentos y consecutivos implica un envío en ESTE modo de
       // operación. Sin esto la UI imprimía 50, la composición de 2019.
       composition: buildTestSetCompositionView(config.operation_mode),
+      ...(config.configuration_type === 'support_document'
+        ? { support_set: await buildSupportTestSetPanel(this.prisma, config) }
+        : {}),
     };
+  }
+
+  /** Un envío en curso todavía puede mandar esas mismas notas. */
+  private async assertNoLiveTestSetJob(config_id: number): Promise<void> {
+    const live = await this.testSetQueue.getJobs(['waiting', 'active']);
+    if (!live.some((job) => job?.data?.config_id === config_id)) return;
+    throw new VendixHttpException(
+      ErrorCodes.DIAN_TEST_SET_002,
+      'El set todavía se está enviando. Espera a que termine y consulta el resultado.',
+      { dian_configuration_id: config_id },
+    );
+  }
+
+  /**
+   * Aparta las notas retenidas para UN envío y devuelve el resultado tal como
+   * estaba bajo el candado. La marca `sending_at` se quita al guardar el envío.
+   */
+  private async claimHeldNotes(
+    config_id: number,
+    executor: DianTestSetExecutor,
+  ): Promise<Record<string, any>> {
+    return this.prisma.withoutScope().$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM dian_configurations WHERE id = ${config_id} FOR UPDATE`;
+      const row: dian_configurations =
+        await tx.dian_configurations.findUniqueOrThrow({
+          where: { id: config_id },
+        });
+      executor.assertHeldNotesReady?.(row);
+      const result = (row.last_test_result ?? {}) as Record<string, any>;
+      if (!result.note_phase?.deferred?.length) return result;
+      const { sending_at: _expired, ...note_phase } = result.note_phase;
+      await tx.dian_configurations.update({
+        where: { id: config_id },
+        data: {
+          last_test_result: {
+            ...result,
+            note_phase: { ...note_phase, sending_at: new Date().toISOString() },
+          },
+        },
+      });
+      return { ...result, note_phase };
+    });
+  }
+
+  /** Registra la numeración de pruebas del set de documento soporte. */
+  async createTestNumbering(
+    config_id: number,
+    dto: CreateSupportTestNumberingDto,
+  ) {
+    const config = await this.getConfigById(config_id);
+    return saveSupportTestNumbering(this.prisma, config, dto);
   }
 
   /**

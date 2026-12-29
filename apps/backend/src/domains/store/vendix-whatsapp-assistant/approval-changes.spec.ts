@@ -23,6 +23,7 @@ import {
   TOLD,
   type WithholdingQuoter,
   withKnownMethod,
+  withScreenMethod,
 } from './approval-details';
 import { looksLikeAmount } from './assistant-commands';
 import { CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
@@ -104,6 +105,17 @@ describe('de cuánto es el cambio', () => {
       label: 'Valor',
     });
     expect(await changeAmount('update_product', {}, preview(), db)).toEqual({ needed: false });
+  });
+
+  it('una devolución pide lo que recibe el cliente, con los intereses que se le devuelven (QUI-1398)', async () => {
+    const amount = { field: 'monto', label: 'Monto a devolver', from: null, to: 1000000 };
+    const total = { field: 'total_al_cliente', label: 'Total que recibe el cliente', from: null, to: 1040000 };
+    expect(await changeAmount('refund_order', {}, preview({ changes: [amount] }), db)).toMatchObject({ value: 1000000 });
+    expect(await changeAmount('refund_order', {}, preview({ changes: [amount, total] }), db)).toEqual({
+      needed: true,
+      value: 1040000,
+      label: 'Total que recibe el cliente',
+    });
   });
 
   it('si es dinero y no se sabe cuánto, lo dice', async () => {
@@ -585,6 +597,13 @@ describe('el medio de pago de un abono', () => {
     expect(method('cheque', 'pay_payable')).toBe('check');
     expect(method('efectivo', 'record_po_payment')).toBe('cash');
     for (const said of ['Nequi', 'tarjeta débito', 'Banco Caja Social', 'QR de Bancolombia']) expect(method(said)).toBe(said);
+  });
+
+  it('en Cartera, lo que no es efectivo ni cheque va como transferencia', () => {
+    const screen = (payment_method: string) => withScreenMethod({ payment_method }).payment_method;
+    for (const said of ['cash', 'bank_transfer', 'check']) expect(screen(said)).toBe(said);
+    for (const said of ['Nequi', 'tarjeta débito', 'QR de Bancolombia']) expect(screen(said)).toBe('bank_transfer');
+    expect(screen('Cheque de Davivienda')).toBe('check');
   });
 
   it('si falta, no se reconoce o puede ser efectivo, hay que preguntarlo', () => {

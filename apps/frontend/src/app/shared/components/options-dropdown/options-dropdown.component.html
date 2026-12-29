@@ -213,6 +213,32 @@
                 [disabled]="filter.disabled || false"
                 />
             }
+            <!-- Valor en dinero: se escribe con los separadores de la tienda
+                 («50.000») y entrega el número («50000»). -->
+            @if (filter.type === 'amount') {
+              <input
+                appCurrencyInput
+                [id]="filterControlId(filter.key)"
+                [ngModel]="getFilterValue(filter.key) ? +getFilterValue(filter.key) : null"
+                (ngModelChange)="onFilterChange(filter.key, $event)"
+                class="date-filter-input"
+                [placeholder]="filter.placeholder || ''"
+                [disabled]="filter.disabled || false"
+                />
+            }
+            <!-- Texto libre -->
+            @if (filter.type === 'text') {
+              <input
+                type="text"
+                maxlength="120"
+                [id]="filterControlId(filter.key)"
+                [ngModel]="getFilterValue(filter.key)"
+                (ngModelChange)="onFilterChange(filter.key, $event)"
+                class="date-filter-input"
+                [placeholder]="filter.placeholder || ''"
+                [disabled]="filter.disabled || false"
+                />
+            }
             <!-- Date Range Filter — preset + rango, proyectado desde shared.
                  Escribe TRES keys en filterValues (start / end / preset). -->
             @if (filter.type === 'date-range') {

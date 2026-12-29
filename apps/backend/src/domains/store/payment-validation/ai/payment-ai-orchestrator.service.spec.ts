@@ -25,6 +25,7 @@ jest.mock('./payment-receipt-reuse.service', () => ({ PaymentReceiptReuseService
 jest.mock('./payment-receipt-source.service', () => ({ PaymentReceiptSourceService: class {} }));
 
 import { PaymentAiOrchestratorService } from './payment-ai-orchestrator.service';
+import { ReceiptReadService } from './receipt-read.service';
 
 const STORE = 100;
 const SHA = 'c'.repeat(64);
@@ -126,6 +127,7 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   const prisma: any = {
     payment_ai_analyses: analyses,
     payment_assistant_ai_usage: {
+      findFirst: jest.fn(async ({ where }: any) => ledgerRows.find((r) => r.dedup_id === where.dedup_id) ?? null),
       create: jest.fn(async ({ data }: any) => {
         if (ledgerRows.some((r) => r.dedup_id === data.dedup_id)) throw Object.assign(new Error('unique'), { code: 'P2002' });
         ledgerRows.push(data);
@@ -172,10 +174,14 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   const classifier: any = { classify: jest.fn().mockResolvedValue(clsOk()) };
   const extractor: any = { extract: jest.fn() };
   const service = new PaymentAiOrchestratorService(
-    prisma, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor,
+    prisma, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices,
+    new ReceiptReadService(prisma, matching, pool, vision), classifier, extractor,
   );
   return { service, prisma, analyses, ledgerRows, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor };
 }
+
+/** Las filas del pago; la del archivo (`file:<sha>`) es la lectura compartida. */
+const own = (t: { analyses: { rows: any[] } }) => t.analyses.rows.filter((r) => !r.dedup_key.startsWith('file:'));
 
 beforeEach(() => mockRequestContext({ store_id: STORE, organization_id: 1, user_id: 7 }));
 
@@ -227,7 +233,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     });
     expect(read.result).toMatchObject({ amount: 100000, reference: SECRET_REFERENCE, reuse: { reused: false } });
     expect(t.vision.read).toHaveBeenCalledWith(
-      expect.objectContaining({ store_id: STORE, dedup_id: `payval:${STORE}:read:order_payment:10:${SHA}`, file: expect.objectContaining({ mimetype: 'image/jpeg' }) }),
+      expect.objectContaining({ store_id: STORE, dedup_id: `payval:${STORE}:file:${SHA}`, file: expect.objectContaining({ mimetype: 'image/jpeg' }) }),
     );
     expect(t.reuse.record).toHaveBeenCalledWith({ type: 'order_payment', id: 10 }, SHA, expect.objectContaining({ amount: 100000 }));
 
@@ -239,7 +245,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       engine_path: 'primary',
       confidence: 0.91,
     });
-    expect(cls.explanation).toMatch(/^Consistente: /);
+    expect(cls.explanation).toBe('No coincide el pagador. Coinciden el valor, la fecha y la cuenta de destino. Pagó desde Bancolombia.');
     expect(t.classifier.classify).toHaveBeenCalledWith(
       expect.objectContaining({ dedup_id: `payval:${STORE}:cls:order_payment:10:${SHA}:none` }),
     );
@@ -247,7 +253,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(JSON.stringify(t.classifier.classify.mock.calls[0][0])).not.toContain('bytes-del-comprobante');
 
     expect(t.ledgerRows).toEqual([
-      expect.objectContaining({ store_id: STORE, kind: 'receipt_read', tokens: 1200, dedup_id: `read:order_payment:10:${SHA}` }),
+      expect.objectContaining({ store_id: STORE, kind: 'receipt_read', tokens: 1200, dedup_id: `file:${SHA}` }),
       expect.objectContaining({ store_id: STORE, kind: 'analysis', tokens: 300, dedup_id: `cls:order_payment:10:${SHA}:none` }),
     ]);
   });
@@ -269,7 +275,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     t.classifier.classify.mockResolvedValue(clsOk('CONSISTENT', 'fallback', injected));
     await t.service.analyzePayment('order_payment:10');
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
-    expect(cls.explanation).toMatch(/^Consistente: /);
+    expect(cls.explanation).toBe('No coincide el pagador. Coinciden el valor, la fecha y la cuenta de destino. Pagó desde Bancolombia.');
     expect(cls.explanation).not.toContain(injected);
     expect(cls.result.model_reason).toBe(injected);
   });
@@ -297,7 +303,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     await t.service.analyzePayment('order_payment:10');
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
     expect(cls.verdict).toBe('INCONSISTENT');
-    expect(cls.explanation).toMatch(/^Inconsistente: /);
+    expect(cls.explanation).toMatch(/^No coinciden el valor y el pagador\./);
     expect(cls.result.model_verdict).toBe('CONSISTENT');
   });
 
@@ -343,7 +349,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     t.vision.read.mockResolvedValue(failed('timeout'));
     const out = await t.service.analyzePayment('order_payment:10');
     expect(out).toEqual({ status: 'unread', classification: null, retryable: true });
-    expect(t.analyses.rows).toHaveLength(1);
+    expect(own(t)).toHaveLength(1);
     expect(t.analyses.rows[0]).toMatchObject({ kind: 'receipt_read', status: 'failed', error_code: 'timeout', attempts: 1 });
     expect(t.classifier.classify).not.toHaveBeenCalled();
     expect(t.reuse.record).not.toHaveBeenCalled();
@@ -402,7 +408,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(out).toEqual({ status: 'done', classification: 'failed', retryable: true });
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
     expect(cls).toMatchObject({ status: 'failed', engine_path: 'rules_only', verdict: null, error_code: 'provider_error' });
-    expect(cls.explanation).toMatch(/^Solo reglas: /);
+    expect(cls.explanation).toBe('No coincide el pagador. Coinciden el valor, la fecha y la cuenta de destino. Pagó desde Bancolombia.');
     expect(t.analyses.rows.find((r) => r.kind === 'receipt_read').status).toBe('done');
   });
 
@@ -426,7 +432,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       t.pool.check.mockResolvedValue({ allowed: true });
       const out = await t.service.analyzePayment('order_payment:10');
       expect(out).toEqual({ status: 'done', classification: 'done', retryable: false });
-      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      const reads = own(t).filter((r) => r.kind === 'receipt_read');
       expect(reads).toHaveLength(1);
       expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, dedup_key: `read:order_payment:10:${SHA}`, error_code: null });
       expect(t.vision.read).toHaveBeenCalledTimes(1);
@@ -503,9 +509,27 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       await t.service.analyzePayment('order_payment:10');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
       expect(t.classifier.classify).toHaveBeenCalledTimes(1);
-      expect(t.analyses.rows).toHaveLength(2);
+      expect(own(t)).toHaveLength(2);
       expect(t.ledgerRows).toHaveLength(2);
       expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    });
+
+    it('el mismo archivo subido otra vez: reutiliza la lectura, no cobra y la anota en la subida nueva', async () => {
+      const t = build();
+      await t.service.analyzePayment('order_payment:10');
+      t.receipts.load.mockResolvedValue({
+        source_type: 'order_payment', source_id: 10, key: 'receipts/10-b.jpg', uploaded_at: new Date(Date.now() + 60_000),
+      });
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.vision.read).toHaveBeenCalledTimes(1);
+      expect(t.ledgerRows).toHaveLength(2);
+      const [read] = t.analyses.rows;
+      expect(read.result).toMatchObject({ amount: 100000, receipt_key: 'receipts/10-b.jpg' });
+      expect(t.service.readStored(read).reading).not.toHaveProperty('receipt_key');
+      // Repetirlo no vuelve a escribir.
+      const writes = t.analyses.update.mock.calls.length;
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.analyses.update).toHaveBeenCalledTimes(writes);
     });
 
     it('«Volver a analizar» crea llaves nuevas, cobra de nuevo y no cuenta para el tope automático', async () => {
@@ -532,7 +556,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       const out = await t.service.analyzePayment('order_payment:10', { manual: true, nonce: 'ab12cd34', requested_by: 7 });
       expect(out.status).toBe('done');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
-      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      const reads = own(t).filter((r) => r.kind === 'receipt_read');
       expect(reads).toHaveLength(1);
       expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, receipt_sha256: SHA, manual: true });
     });
@@ -543,7 +567,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       t.analyses.rows[0].updated_at = new Date(Date.now() - 11 * 60_000);
       await t.service.analyzePayment('order_payment:10');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
-      expect(t.vision.read.mock.calls[0][0].dedup_id).toBe(`payval:${STORE}:read:order_payment:10:${SHA}`);
+      expect(t.vision.read.mock.calls[0][0].dedup_id).toBe(`payval:${STORE}:file:${SHA}`);
     });
 
     it('un reclamo reciente de otro trabajador no se pisa: no llama a la IA', async () => {
@@ -796,5 +820,45 @@ describe('PaymentAiOrchestratorService.parseNotice (H10)', () => {
     t.extractor.extract.mockResolvedValue(failed());
     expect(await t.service.parseNotice(5)).toEqual({ status: 'failed', retryable: true });
     expect(t.prisma.bank_payment_notices.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('T153: los reintentos no chocan con las llaves únicas', () => {
+  it('dos fallos y un acierto: una sola fila y ningún intento de duplicar análisis ni consumo', async () => {
+    const t = build();
+    const cut = { ...failed('extraction_truncated'), calls: [trace({ ok: true, tokens: 1200 })] };
+    t.vision.read.mockResolvedValueOnce(cut).mockResolvedValueOnce(cut).mockResolvedValue(readOk());
+    await t.service.analyzePayment('order_payment:10');
+    await t.service.analyzePayment('order_payment:10');
+    const out = await t.service.analyzePayment('order_payment:10');
+    expect(out.status).toBe('done');
+    const reads = own(t).filter((r) => r.kind === 'receipt_read');
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toMatchObject({ status: 'done', attempts: 3 });
+    // Una creación por el archivo, otra por la lectura del pago y otra por el análisis: ninguna repetida.
+    expect(t.analyses.create).toHaveBeenCalledTimes(3);
+    expect(t.prisma.payment_assistant_ai_usage.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('la lectura sale en el último intento y el análisis falla: la fila dice que no viene otro', async () => {
+    const t = build();
+    t.vision.read.mockResolvedValueOnce(failed()).mockResolvedValueOnce(failed()).mockResolvedValue(readOk());
+    t.classifier.classify.mockResolvedValue(failed());
+    await t.service.analyzePayment('order_payment:10', { last_attempt: false });
+    expect(t.analyses.rows[0].result).not.toHaveProperty('no_retry');
+    await t.service.analyzePayment('order_payment:10', { last_attempt: false });
+    await t.service.analyzePayment('order_payment:10', { last_attempt: true });
+    const read = t.analyses.rows.find((r) => r.kind === 'receipt_read');
+    const cls = t.analyses.rows.find((r) => r.kind === 'classification');
+    expect(read).toMatchObject({ status: 'done', attempts: 3 });
+    expect(read.result).not.toHaveProperty('no_retry');
+    expect(cls).toMatchObject({ status: 'failed', attempts: 1, engine_path: 'rules_only', result: { no_retry: true } });
+  });
+
+  it('la lectura falla en el último intento del trabajo: también queda marcada', async () => {
+    const t = build();
+    t.vision.read.mockResolvedValue(failed());
+    await t.service.analyzePayment('order_payment:10', { last_attempt: true });
+    expect(t.analyses.rows[0]).toMatchObject({ status: 'failed', attempts: 1, result: { no_retry: true } });
   });
 });

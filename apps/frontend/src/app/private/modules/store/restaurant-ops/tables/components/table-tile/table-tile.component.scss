@@ -42,8 +42,8 @@
   @include card.ramp-dark;
 
   &.is-muted {
-    --cell-strip-top: color-mix(in srgb, var(--cell-color) 62%, var(--color-surface));
-    --cell-strip: color-mix(in srgb, var(--cell-color) 62%, var(--color-surface));
+    --cell-strip-top: color-mix(in srgb, var(--cell-color) 38%, var(--color-surface));
+    --cell-strip: color-mix(in srgb, var(--cell-color) 38%, var(--color-surface));
     --cell-fade: color-mix(in srgb, var(--cell-color) 16%, var(--color-surface));
   }
 }

@@ -154,6 +154,7 @@ export class WorkflowActionsExecutor {
 
     let createdId: number | null | undefined = row.payload.created_id;
     let outputValues: Record<string, unknown> | undefined;
+    let warnings: string[] | undefined;
     const output = row.payload.output as Record<string, string> | undefined;
     if (createdId === undefined) {
       const spec = WORKFLOW_ACTION_CATALOG[action];
@@ -173,6 +174,7 @@ export class WorkflowActionsExecutor {
         });
         createdId = result.record_id;
         outputValues = result.fields;
+        warnings = result.warnings;
       } catch (e) {
         // The domain transaction rolled back: the effect did not happen, so a
         // retry may run it. Not so when an external service may have done it:
@@ -190,6 +192,7 @@ export class WorkflowActionsExecutor {
       row.payload = {
         ...row.payload,
         created_id: createdId,
+        ...(warnings?.length ? { warnings } : {}),
         ...(outputValues && Object.keys(outputValues).length > 0
           ? { output_values: outputValues }
           : {}),
@@ -219,6 +222,7 @@ export class WorkflowActionsExecutor {
       action,
       created_id: createdId,
       stage_key: row.payload.stage_key ?? null,
+      ...(row.payload.warnings ? { warnings: row.payload.warnings } : {}),
       // Field keys only: the values (a response) never go to the timeline.
       ...(Array.isArray(row.payload.output_applied)
         ? {

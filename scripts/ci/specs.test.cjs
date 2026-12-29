@@ -40,6 +40,7 @@ test('agregar una prueba a una lista corre solo su trabajo', () => {
   assert.deepEqual(running('.github/ci-specs/backend-guard.txt'), ['guard']);
   assert.deepEqual(running('.github/ci-specs/backend-workflows.txt'), ['workflows']);
   assert.deepEqual(running('.github/ci-specs/backend-workflows-postgres.txt'), ['workflows']);
+  assert.deepEqual(running('.github/ci-specs/importador-postgres.txt'), ['workflows']);
   assert.deepEqual(running('.github/ci-specs/pwa.txt'), ['pwa']);
 });
 
@@ -108,6 +109,34 @@ test('el control detecta rutas repetidas, inexistentes o en la lista equivocada'
   assert.match(s.listErrors('frontend', ['**/x/*.spec.ts'], files)[0], /no existe/);
 });
 
+test('importador-postgres: pruebas del Importador contra la base, sin la regla de nombre, y fuera de las listas en paralelo', () => {
+  const files = ['apps/backend/src/i/a.postgres.spec.ts', 'apps/backend/src/i/b.pg.spec.ts', 'apps/backend/src/i/c.service.spec.ts', 'apps/backend/src/b.postgres.integration.spec.ts'];
+  const entries = ['src/i/a.postgres.spec.ts', 'src/i/b.pg.spec.ts', 'src/i/c.service.spec.ts'];
+  assert.deepEqual(s.listErrors('importador-postgres', entries, files), []);
+  assert.deepEqual(s.listErrors('importador-postgres', ['src/b.postgres.integration.spec.ts'], files), []);
+  assert.match(s.listErrors('importador-postgres', ['src/i/z.postgres.spec.ts'], files)[0], /no existe/);
+  assert.match(s.listErrors('importador-postgres', [], files)[0], /vacía/);
+  // En backend-workflows corren 3 procesos sobre una sola base: se pisarían.
+  for (const entry of ['src/i/a.postgres.spec.ts', 'src/i/b.pg.spec.ts']) {
+    assert.match(s.listErrors('backend-workflows', [entry], files)[0], /importador-postgres\.txt/, entry);
+  }
+  assert.deepEqual(s.listErrors('backend-workflows', ['src/i/c.service.spec.ts'], files), []);
+  // El paso «contra Postgres» lee las dos listas, una por una y con la base limpia.
+  const pgStep = s.jobBlocks(ci)['backend-workflows-postgres-partes'];
+  assert.match(pgStep, /specs\.cjs lista backend-workflows-postgres > "\$RUNNER_TEMP\/specs\.txt"/);
+  assert.match(pgStep, /specs\.cjs lista importador-postgres >> "\$RUNNER_TEMP\/specs\.txt"/);
+  // Reparto en partes: cada prueba cae en una y solo una, y el trabajo con el
+  // nombre que exige la rama solo pasa si pasan todas.
+  const jobs = s.jobBlocks(ci);
+  for (const [job, summary] of [['backend-workflows-postgres-partes', 'backend-workflows-postgres'], ['frontend-karma', 'frontend']]) {
+    const partes = /parte: \[([\d, ]+)\]/.exec(jobs[job])[1].split(',').map(Number);
+    const total = Number(/\(NR - 1\) % (\d+) == p - 1/.exec(jobs[job])[1]);
+    assert.deepEqual(partes, Array.from({ length: total }, (_, i) => i + 1), job);
+    assert.match(jobs[summary], new RegExp(`needs\\.${job}\\.result`), summary);
+  }
+  assert.match(jobs.frontend, /needs\.frontend-build\.result/);
+});
+
 test('una prueba escrita a mano en ci.yml no pasa', () => {
   assert.deepEqual(s.strayCiSpecs(ci), []);
   assert.deepEqual(s.strayCiSpecs("\njobs:\n  frontend:\n    run: --include='**/a.spec.ts'\n"), ['**/a.spec.ts']);
@@ -132,7 +161,7 @@ test('un lector sin anotar corre siempre su trabajo, y solo el suyo, y deja un a
   const { run, git, write, remove } = tempRepo();
   try {
     write('.github/workflows/ci.yml', 'on: x\njobs:\n  backend-importador:\n    run: x\n');
-    for (const name of ['backend-guard', 'backend-workflows', 'backend-workflows-postgres', 'pwa', 'frontend']) {
+    for (const name of ['backend-guard', 'backend-workflows', 'backend-workflows-postgres', 'importador-postgres', 'pwa', 'frontend']) {
       write(`.github/ci-specs/${name}.txt`, 'src/a.spec.ts\n');
     }
     write('scripts/ci/specs.cjs', fs.readFileSync(path.join(__dirname, 'specs.cjs'), 'utf8'));
@@ -179,6 +208,7 @@ test('resolver: toma el ci.yml de develop y lleva a su lista lo que la rama agre
     write('.github/ci-specs/backend-guard.txt', '# nota\nsrc/a.spec.ts\nsrc/otra.spec.ts\n');
     write('.github/ci-specs/backend-workflows.txt', 'src/f.spec.ts\n');
     write('.github/ci-specs/backend-workflows-postgres.txt', 'src/p.postgres.integration.spec.ts\n');
+    write('.github/ci-specs/importador-postgres.txt', 'src/q.postgres.spec.ts\n');
     write('.github/ci-specs/pwa.txt', 'src/i.spec.ts\n');
     write('.github/ci-specs/frontend.txt', '**/v.spec.ts\n**/w.spec.ts\n');
     write('scripts/ci/specs.cjs', fs.readFileSync(path.join(__dirname, 'specs.cjs'), 'utf8'));
@@ -199,6 +229,7 @@ test('resolver: toma el ci.yml de develop y lleva a su lista lo que la rama agre
     assert.equal(list('backend-guard'), '# nota\nsrc/a.spec.ts\nsrc/nueva.spec.ts\nsrc/otra.spec.ts\n');
     assert.equal(list('backend-workflows'), 'src/f.spec.ts\n');
     assert.equal(list('backend-workflows-postgres'), 'src/p.postgres.integration.spec.ts\nsrc/x.postgres.integration.spec.ts\n');
+    assert.equal(list('importador-postgres'), 'src/q.postgres.spec.ts\n');
     assert.equal(list('frontend'), '**/w.spec.ts\n**/z.spec.ts\n');
   } finally {
     remove();

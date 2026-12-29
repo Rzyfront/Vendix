@@ -1,5 +1,5 @@
 import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked } from '@angular/core';
-import { DatePipe, CurrencyPipe, DecimalPipe } from '@angular/common';
+import { DatePipe, CurrencyPipe } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -16,12 +16,10 @@ import { SubscriptionFacade } from '../../../../../../core/store/subscription/su
 import { StoreSubscriptionService } from '../../services/store-subscription.service';
 import { WompiCheckoutService } from '../../../../../../core/services/wompi-checkout.service';
 import {
-  AiUsageGroupKey,
-  AiUsageReport,
-  AiUsageUnit,
   STATE_PAYWALL_MAP,
   SubscriptionAccessService,
 } from '../../../../../../core/services/subscription-access.service';
+import { AiUsageDetailComponent } from '../../components/ai-usage-detail/ai-usage-detail.component';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import {
   CancellationFlowModalComponent,
@@ -40,7 +38,7 @@ import {
     CancellationFlowModalComponent,
     DatePipe,
     CurrencyPipe,
-    DecimalPipe,
+    AiUsageDetailComponent,
   ],
   template: `
     <div class="w-full min-h-full">
@@ -545,57 +543,12 @@ import {
           <!-- Feature usage detail -->
           <app-card>
             <div class="p-5 md:p-6 space-y-5">
-              <div class="flex items-center justify-between flex-wrap gap-2">
-                <div class="flex items-center gap-2">
-                  <app-icon name="bar-chart-3" [size]="20" class="text-text-primary"></app-icon>
-                  <h3 class="text-base font-bold text-text-primary">Uso de funciones IA</h3>
-                </div>
-                <span class="text-xs text-text-secondary">Consumo de este mes</span>
+              <div class="flex items-center gap-2">
+                <app-icon name="bar-chart-3" [size]="20" class="text-text-primary"></app-icon>
+                <h3 class="text-base font-bold text-text-primary">Uso de IA</h3>
               </div>
 
-              @if (usageLoading()) {
-                <p class="text-sm text-text-secondary">Cargando consumo...</p>
-              } @else if (usageGroups() === null) {
-                <p class="text-sm text-text-secondary">No se pudo cargar el consumo de IA.</p>
-              } @else if (usageGroups()!.length === 0) {
-                <p class="text-sm text-text-secondary">Aún no hay consumo de IA este mes.</p>
-              } @else {
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  @for (g of usageGroups(); track g.group) {
-                    <div class="p-4 rounded-xl border border-border bg-surface space-y-3">
-                      <div class="flex items-center gap-3 min-w-0">
-                        <div
-                          class="w-9 h-9 rounded-lg bg-gray-100 flex items-center justify-center shrink-0"
-                        >
-                          <app-icon [name]="g.icon" [size]="18" class="text-primary"></app-icon>
-                        </div>
-                        <div class="min-w-0">
-                          <p class="text-sm font-semibold text-text-primary truncate">{{ g.label }}</p>
-                          <p class="text-[11px] text-text-secondary">{{ g.summary }}</p>
-                        </div>
-                      </div>
-
-                      @if (g.quota) {
-                        <div class="space-y-1">
-                          <p class="text-[11px] text-text-secondary">
-                            {{ g.quota.usedText }} / {{ g.quota.capText }} {{ g.quota.unitLabel }}
-                            · {{ g.quota.periodLabel }}
-                          </p>
-                          <div class="w-full bg-gray-100 rounded-full h-1.5 overflow-hidden">
-                            <div
-                              class="h-1.5 rounded-full bg-primary transition-all"
-                              [style.width.%]="g.quota.percent"
-                            ></div>
-                          </div>
-                          <p class="text-[10px] text-text-secondary text-right font-medium">
-                            {{ g.quota.percent | number: '1.0-0' }}%
-                          </p>
-                        </div>
-                      }
-                    </div>
-                  }
-                </div>
-              }
+              <app-ai-usage-detail [embedded]="true" />
             </div>
           </app-card>
 
@@ -791,17 +744,17 @@ export class MySubscriptionComponent implements OnInit {
   });
 
   readonly activeGradient =
-    'linear-gradient(135deg, #7ED7A5 0%, #2F6F4E 60%, #1f4f37 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #7ED7A5 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #2F6F4E var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #1f4f37 var(--dark-fill-share, 100%), #0f172a) 100%)';
   readonly trialGradient =
-    'linear-gradient(135deg, #fbbf24 0%, #d97706 60%, #92400e 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #fbbf24 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #d97706 var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #92400e var(--dark-fill-share, 100%), #0f172a) 100%)';
   // Red gradient for terminal states (cancelled / expired) — signals to the
   // user that the subscription is no longer providing access.
   readonly cancelledGradient =
-    'linear-gradient(135deg, #f87171 0%, #b91c1c 60%, #7f1d1d 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #f87171 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #b91c1c var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #7f1d1d var(--dark-fill-share, 100%), #0f172a) 100%)';
   readonly graceGradient =
-    'linear-gradient(135deg, #fb923c 0%, #ea580c 60%, #9a3412 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #fb923c var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #ea580c var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #9a3412 var(--dark-fill-share, 100%), #0f172a) 100%)';
   readonly unavailableGradient =
-    'linear-gradient(135deg, #f97316 0%, #dc2626 62%, #7f1d1d 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #f97316 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #dc2626 var(--dark-fill-share, 100%), #0f172a) 62%, color-mix(in srgb, #7f1d1d var(--dark-fill-share, 100%), #0f172a) 100%)';
 
   readonly currentPlanUnavailable = computed(() => {
     const sub: any = this.current();
@@ -998,70 +951,6 @@ export class MySubscriptionComponent implements OnInit {
     return 'fresh';
   });
 
-  /**
-   * Consumo real del mes por grupo de funciones IA (`GET
-   * /store/subscriptions/usage`). `null` = el backend no pudo leerlo; nunca
-   * se pintan ceros falsos.
-   */
-  readonly usageLoading = signal(true);
-  private readonly usageReport = signal<AiUsageReport>({ periodStart: null, consumption: null });
-
-  readonly usageGroups = computed(() => {
-    const consumption = this.usageReport().consumption;
-    if (consumption === null) return null;
-    const meta: Record<AiUsageGroupKey, { label: string; icon: string }> = {
-      assistant: { label: 'Asistente IA', icon: 'sparkles' },
-      vex: { label: 'Vex', icon: 'bot' },
-      text_generation: { label: 'Generación de texto', icon: 'pen-line' },
-      jobs: { label: 'Escáneres e imágenes', icon: 'scan-line' },
-      semantic_search: { label: 'Búsqueda semántica', icon: 'search' },
-      voice: { label: 'Voz', icon: 'mic' },
-    };
-    const units: Record<AiUsageUnit, string> = {
-      messages: 'mensajes',
-      tokens: 'tokens',
-      jobs: 'trabajos',
-      docs: 'documentos',
-      seconds: 'segundos',
-    };
-    return consumption
-      .filter((g) => g.calls > 0 || (g.quota?.cap ?? 0) > 0)
-      .map((g) => {
-        const q = g.quota;
-        const cap = q?.cap ?? 0;
-        const parts = [`${this.formatNumber(g.calls)} llamadas`];
-        if (g.tokens > 0) parts.push(`${this.formatTokens(g.tokens)} tokens`);
-        return {
-          group: g.group,
-          label: meta[g.group]?.label ?? g.group,
-          icon: meta[g.group]?.icon ?? 'sparkles',
-          summary: parts.join(' · '),
-          quota:
-            q && cap > 0
-              ? {
-                  usedText: this.formatNumber(q.used),
-                  capText: this.formatNumber(cap),
-                  unitLabel: units[q.unit] ?? q.unit,
-                  periodLabel: q.period === 'daily' ? 'por día' : 'por mes',
-                  percent: this.usagePercent({ used: q.used, limit: cap }),
-                }
-              : null,
-        };
-      });
-  });
-
-  private formatNumber(n: number): string {
-    return n.toLocaleString('es-CO');
-  }
-
-  /** Tokens grandes abreviados ("1,9 M"); bajo 1 millón, separador de miles. */
-  private formatTokens(n: number): string {
-    if (n >= 1_000_000) {
-      return `${(n / 1_000_000).toLocaleString('es-CO', { maximumFractionDigits: 1 })} M`;
-    }
-    return this.formatNumber(n);
-  }
-
   // ─── Sticky header bindings ────────────────────────────────────────────────
 
   readonly headerSubtitle = computed(() => {
@@ -1178,16 +1067,6 @@ export class MySubscriptionComponent implements OnInit {
   ngOnInit(): void {
     this.facade.loadCurrent();
     this.facade.loadAccess();
-    // Consumo real del mes por grupo; el servicio nunca lanza (consumption null = error).
-    void this.accessService.getAiUsageReport().then((report) => {
-      this.usageReport.set(report);
-      this.usageLoading.set(false);
-    });
-  }
-
-  usagePercent(feature: { used: number; limit: number | null }): number {
-    if (!feature.limit || feature.limit <= 0) return 0;
-    return Math.min(100, Math.max(0, (feature.used / feature.limit) * 100));
   }
 
   onHeaderAction(id: string): void {

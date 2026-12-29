@@ -118,7 +118,7 @@ function todayISO(): string {
                 type="date"
                 inputId="cp-due"
                 label="Fecha de pago del saldo (opcional)"
-                helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = sin fecha."
+                helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = 30 días desde la recepción."
                 [min]="todayMin"
                 [formControl]="form.controls.dueDate"
                 [control]="form.controls.dueDate"
@@ -307,7 +307,7 @@ function todayISO(): string {
         padding: 6px 8px;
         border: 1px solid var(--color-border, #e5e7eb);
         border-radius: 6px;
-        background: var(--color-input, #fff);
+        background: var(--dark-paper, var(--color-input, #fff));
         color: var(--color-text-primary);
       }
       .cp-installment-row {
@@ -320,7 +320,7 @@ function todayISO(): string {
         padding: 6px 8px;
         border: 1px solid var(--color-border, #e5e7eb);
         border-radius: 6px;
-        background: var(--color-input, #fff);
+        background: var(--dark-paper, var(--color-input, #fff));
         color: var(--color-text-primary);
       }
       .cp-remove {

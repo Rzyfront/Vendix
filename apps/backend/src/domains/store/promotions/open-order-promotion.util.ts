@@ -1,7 +1,9 @@
+import { linePackStockUnits } from '../products/services/packaging.util';
 import { resolvePriceUnits } from '../products/services/price-unit.util';
 import {
   applyGrossDiscountRetax,
   distributeAmount,
+  preDiscountTaxAmounts,
   resolveGrossDiscountByLine,
   type GrossDiscountableLine,
   type GrossDiscountSplit,
@@ -50,18 +52,14 @@ export function resolveRetaxRate(row: any, base: number): number {
  * Impuesto PRE-descuento de una línea YA persistida. Las filas
  * `order_item_taxes.tax_amount` y `order_items.tax_amount_item` se
  * sobrescriben con el valor post-descuento en cada recotización; `total_price`
- * (base) jamás se muta, así que `tax_rate × total_price` es la fuente
- * estable. Sin `tax_rate` cae al valor persistido.
+ * (base) y los precios por unidad jamás se mutan: de ahí sale el mismo impuesto
+ * de la venta nueva (`preDiscountTaxAmounts`). Sin `tax_rate` cae al valor
+ * persistido.
  */
 export function resolvePreDiscountLineTax(item: any, rows: any[]): number {
   const base = Number(item.total_price || 0);
   if (rows.length > 0) {
-    return rows.reduce((s: number, r: any) => {
-      const rate = Number(r.tax_rate || 0);
-      return (
-        s + (rate > 0 ? roundMoney(rate * base) : Number(r.tax_amount || 0))
-      );
-    }, 0);
+    return preDiscountTaxAmounts(item, rows).reduce((s, v) => s + v, 0);
   }
   const itemRate = Number(item.tax_rate || 0);
   return itemRate > 0
@@ -86,7 +84,8 @@ export function persistedLineToPromotionQuoteItem(
     ? item.order_item_taxes
     : [];
   const snapshotGross = Number(item.final_unit_price || 0);
-  const multiplier = lineMultiplier(item);
+  const weight = Number(item.weight || 0);
+  const multiplier = weight > 0 ? weight : lineMultiplier(item);
   const unitGross =
     snapshotGross > 0
       ? snapshotGross
@@ -106,9 +105,8 @@ export function persistedLineToPromotionQuoteItem(
     unit_price: unitGross,
     quantity: Number(item.quantity || 0),
     applied_price_tier_id: item.applied_price_tier_id ?? null,
-    // Línea de PESO: `stock_units_consumed` es la pesada, no paquetes.
-    stock_units_consumed:
-      Number(item.weight || 0) > 0 ? null : (item.stock_units_consumed ?? null),
+    stock_units_consumed: linePackStockUnits(item),
+    ...(weight > 0 ? { weight } : {}),
   };
 }
 
@@ -170,12 +168,11 @@ export async function retaxOpenOrderLines(
       const data: any = { discount_amount: 0 };
       if (Number(item.discount_amount || 0) > 0) {
         const rows = rowsOf(item);
-        const base = Number(item.total_price || 0);
+        const amounts = preDiscountTaxAmounts(item, rows);
         let restoredLine = 0;
-        for (const r of rows) {
-          const rate = Number(r.tax_rate || 0);
-          if (rate > 0) {
-            const amount = roundMoney(rate * base);
+        for (const [k, r] of rows.entries()) {
+          if (Number(r.tax_rate || 0) > 0) {
+            const amount = amounts[k];
             restoredLine += amount;
             await tx.order_item_taxes.update({
               where: { id: r.id },

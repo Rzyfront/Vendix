@@ -35,7 +35,7 @@ describe('SlowRequestsComponent (QUI-1396)', () => {
     });
     const fixture = TestBed.createComponent(SlowRequestsComponent);
     fixture.componentRef.setInput('requests', [
-      slow({ waitMs: 700 }),
+      slow({ waitMs: 700, slowestQuery: 'SELECT … FROM orders WHERE store_id = $1', slowestQueryMs: 640 }),
       slow({ path: '/api/store/reports', aborted: true }),
     ]);
     fixture.componentRef.setInput('pools', [
@@ -48,6 +48,7 @@ describe('SlowRequestsComponent (QUI-1396)', () => {
     expect(text).toContain('GET /api/store/reports (abandonada)');
     expect(text).not.toContain('/api/store/orders/:id (abandonada)');
     expect(text).toContain('1000 ms');
+    expect(text).toContain('640 ms · SELECT … FROM orders WHERE store_id = $1');
     expect(text).toContain('Espera por conexión');
     expect(text).toContain('25 abiertas, 5 en uso, 3 en espera');
   });

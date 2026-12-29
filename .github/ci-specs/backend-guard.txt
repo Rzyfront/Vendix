@@ -4,6 +4,7 @@
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
 src/ai-engine/tools/bridge/api-catalog.permissions.spec.ts
 src/ai-engine/tools/bridge/capability.tools.spec.ts
+src/ai-engine/tools/bridge/change-risk-warning.spec.ts
 src/ai-engine/tools/bridge/discovery-pagination.spec.ts
 src/ai-engine/tools/bridge/h-artifact-transport.spec.ts
 src/ai-engine/tools/domains/shipping.tools.spec.ts
@@ -16,6 +17,7 @@ src/common/helpers/organization-fiscal-columns.helper.spec.ts
 src/common/helpers/sign-product-images.helper.spec.ts
 src/common/middleware/http-compression.middleware.spec.ts
 src/common/observability/slow-requests.spec.ts
+src/common/platform-alerts/platform-alert-catalog.spec.ts
 src/common/public-images/image-sizes.interceptor.spec.ts
 src/common/public-images/image-sizes.spec.ts
 src/common/public-images/public-image-backfill.spec.ts
@@ -40,9 +42,11 @@ src/domains/auth/auth.service.owner-registration.spec.ts
 src/domains/auth/auth.service.reading-preferences.spec.ts
 src/domains/auth/auth.service.spec.ts
 src/domains/auth/auth.service.start-menu.spec.ts
+src/domains/auth/auth.service.vex-preferences.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts
+src/domains/auth/imports-permissions.spec.ts
 src/domains/auth/mcp-connections-permission.spec.ts
 src/domains/auth/panel-hidden.spec.ts
 src/domains/auth/panel-order.spec.ts
@@ -80,7 +84,9 @@ src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.r5-s
 src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
+src/domains/store/accounting/journal-entries/journal-entries.entry-type.spec.ts
 src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
+src/domains/store/accounting/source-documents/source-document-registry.spec.ts
 src/domains/store/accounts-payable/accounts-payable.service.spec.ts
 src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
@@ -94,7 +100,10 @@ src/domains/store/integrations/api-keys/api-keys.surface.spec.ts
 src/domains/store/integrations/api-keys/organization-store-api-keys.controller.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.controller.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
+src/domains/store/invoicing/dian-config/dian-config.production-readiness.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
+src/domains/store/invoicing/dian-config/test-set/dian-test-set-lock.spec.ts
+src/domains/store/invoicing/dian-config/test-set/support-test-set.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.late-withholding.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
@@ -126,6 +135,7 @@ src/domains/store/notifications/notifications-push.service.spec.ts
 src/domains/store/notifications/silence/notice-silence.spec.ts
 src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
+src/domains/store/print-formats/services/__tests__/dispatch-sheets-content.spec.ts
 src/domains/store/products/products-bulk-image.service.spec.ts
 src/domains/store/products/products.service.variant-image.spec.ts
 src/domains/store/products/services/product-tax-combination.util.spec.ts
@@ -149,6 +159,7 @@ src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts
 src/domains/store/vendix-print/vendix-print.pairing.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
+src/domains/store/vendix-print/vendix-print.sheets.spec.ts
 src/domains/store/vendix-whatsapp-assistant/approval-changes.spec.ts
 src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.spec.ts
 src/domains/store/withholding-tax/late-withholding.service.spec.ts

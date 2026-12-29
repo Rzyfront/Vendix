@@ -6,6 +6,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -20,8 +21,13 @@ import { print_job_status_enum } from '@prisma/client';
 import {
   DIRECT_PRINT_FORMATS,
   DirectPrintFormat,
+  LOCAL_DOCUMENT_MAX_CHARS,
+  LOCAL_PRINT_DOCUMENTS,
+  LocalPrintDocument,
   PRINT_NOTICES,
   PrintNotice,
+  ROUTE_FORMATS,
+  isCertificate,
 } from '../vendix-print.constants';
 
 export class UpdatePrintAgentDto {
@@ -44,6 +50,11 @@ export class UpdatePrintPrinterDto {
   @Max(300)
   paper_width_mm?: number;
 
+  /** Resolución del cabezal. `null` vuelve a «Automática». */
+  @IsOptional()
+  @IsIn([180, 203])
+  dpi?: number | null;
+
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;
@@ -51,7 +62,7 @@ export class UpdatePrintPrinterDto {
 
 /** Crea la regla de ese documento y destino, o cambia la que ya existe. */
 export class SavePrintRouteDto {
-  @IsIn(DIRECT_PRINT_FORMATS)
+  @IsIn(ROUTE_FORMATS)
   format_type!: DirectPrintFormat;
 
   /** Estación (solo comandas). Sin estación ni caja es la regla general. */
@@ -60,7 +71,7 @@ export class SavePrintRouteDto {
   @Min(1)
   kds_id?: number;
 
-  /** Caja (solo ticket y factura POS). */
+  /** Caja (ticket, factura POS y cierre de caja). */
   @IsOptional()
   @IsInt()
   @Min(1)
@@ -117,6 +128,71 @@ export class CreatePrintJobDto {
   @ArrayUnique()
   @IsIn(PRINT_NOTICES, { each: true })
   notices?: PrintNotice[];
+}
+
+/** Las medidas de un rollo. Las de un certificado se leen de su propia hoja. */
+const IsRollDocument = () =>
+  ValidateIf((dto: CreateLocalPrintJobDto) => !isCertificate(dto.document));
+
+/** Un documento ya armado por la pantalla, con las medidas de su papel. */
+export class CreateLocalPrintJobDto {
+  @IsIn(LOCAL_PRINT_DOCUMENTS)
+  document!: LocalPrintDocument;
+
+  /** Qué se imprime dentro de ese tipo: solo identifica, no se busca. */
+  @IsString()
+  @MaxLength(60)
+  @Matches(/^[\w:.-]+$/)
+  document_id!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(160)
+  title!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(LOCAL_DOCUMENT_MAX_CHARS)
+  html!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  copies!: number;
+
+  @IsRollDocument()
+  @IsNumber()
+  @Min(40)
+  @Max(120)
+  width_mm!: number;
+
+  @IsRollDocument()
+  @IsNumber()
+  @Min(30)
+  @Max(120)
+  printable_width_mm!: number;
+
+  @IsRollDocument()
+  @IsNumber()
+  @Min(30)
+  @Max(120)
+  content_width_mm!: number;
+
+  /** Uno por pulsación: un reenvío no la repite. */
+  @IsUUID()
+  request_id!: string;
+
+  /** Orden de la que sale, para deducir la caja que la cobró. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  order_id?: number;
+}
+
+export class TakePrintJobDto {
+  /** Uno por pulsación: con el mismo se vuelve a entregar la hoja, con otro no. */
+  @IsUUID()
+  request_id!: string;
 }
 
 export class RetryPrintJobDto {

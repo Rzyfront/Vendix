@@ -159,6 +159,9 @@ function build(sold?: ReturnType<typeof sale>) {
     ar_payments: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     accounts_receivable: { findMany: jest.fn(async () => []) },
     service_deposits: { findMany: jest.fn(async () => []) },
+    inventory_transactions: {
+      findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0),
+    },
     stores: { findUnique: jest.fn(async () => ({ default_location_id: 5, organization_id: 1 })) },
     inventory_locations: { findFirst: jest.fn(async () => ({ id: 5 })) },
     withholding_calculations: { findMany: jest.fn(async () => []) },
@@ -325,12 +328,12 @@ function build(sold?: ReturnType<typeof sale>) {
   );
   /** Aviso `transaction.updated` de Wompi con el pago anulado. */
   const notice = (id = TX, reference?: string) =>
-    webhook.applyWompiTransaction({ id, status: 'VOIDED', reference });
+    webhook.applyWompiTransaction({ id, status: 'VOIDED', reference }, db.order.store_id);
   /** Aviso `transaction.updated` de Wompi con cualquier estado. */
   const gatewayNotice = (status: string, id: string, reference: string) =>
     webhook.applyWompiTransaction({
       id, status, reference, amount_in_cents: db.payments[0].amount * 100, payment_method_type: remote.type,
-    });
+    }, db.order.store_id);
   const alerts = () => emitter.emit.mock.calls
     .filter((call) => call[0] === GATEWAY_VOID_NOTICED_EVENT).map((call) => call[1]);
   return {

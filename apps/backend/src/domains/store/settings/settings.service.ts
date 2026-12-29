@@ -28,6 +28,11 @@ import { OrganizationPrismaService } from '../../../prisma/services/organization
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
+import {
+  NIT_NOT_SHARED,
+  checkSameNit,
+  type SameNitCheck,
+} from '../invoicing/dian-config/same-organization-nit.util';
 import { lockStoreSettings } from '../../../common/utils/store-settings-lock.util';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import {
@@ -74,6 +79,8 @@ import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
 import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { assertCanChangeOverbooking } from '../hospitality/unit-types/overbooking-permission';
+import { RntSettings, storeRnt } from '../hospitality/compliance/rnt';
+import { TYPED_RNT_PREFIX } from '../print-formats/lib/print-rnt';
 import {
   SETTINGS_TRANSITION_GUARDS,
   findSettingsStateViolation,
@@ -174,8 +181,12 @@ export const KNOWN_SECTIONS = [
   'crm',
   // Conciliación bancaria nueva (QUI-1330). Sección + DTO, ver `scheduled_orders`.
   'bank_reconciliation',
+  // Anuncio de pagos en voz alta (QUI-1465). Sección + DTO, ver `scheduled_orders`.
+  'payment_voice',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
+  // Voz de toda la tienda (QUI-1466). Sección + DTO, ver `scheduled_orders`.
+  'voice',
   // `app` is intentionally accepted here because the service maps it to
   // branding via updateStoreBranding(); the migrator strips persisted `app`
   // afterwards. The legacy alias should not break update calls.
@@ -708,6 +719,9 @@ export class SettingsService {
         // (`inventory.low_stock_threshold`, `hospitality.guest_email_*`)
         // under this lock: the ones this PATCH did not send keep what is stored.
         keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent);
+        // QUI-1441: el RNT también se edita en Datos fiscales (`saveRnt`). Si esta
+        // petición no lo trae, se conserva el guardado; vacío sí lo borra.
+        keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent, ['hospitality.rnt_number']);
         // Dos guardados casi a la vez: los interruptores de asientos parten de lo
         // guardado ahora, no de lo leído antes del candado, aunque este guardado
         // sea de otra sección. Si no, volvería a encender uno recién apagado.
@@ -719,6 +733,9 @@ export class SettingsService {
         // el guardado, aunque haya cambiado desde que se leyó `merged`.
         if (stored.panel_order) settings.panel_order = stored.panel_order;
         else delete settings.panel_order;
+        // QUI-1453: igual la regla de vencimiento de compras.
+        if (stored.purchases) settings.purchases = stored.purchases;
+        else delete settings.purchases;
         if (change) {
           await assertStoreSlugAvailable(tx.stores, {
             organization_id: change.organization_id,
@@ -843,6 +860,22 @@ export class SettingsService {
         throw new VendixHttpException(
           ErrorCodes.SYS_FORBIDDEN_001,
           'Solo el propietario o un administrador de la tienda pueden configurar a Vex.',
+        );
+      }
+    }
+
+    // La voz de la tienda puede gastar saldo de IA: misma regla de dueño/admin.
+    if (dto.voice !== undefined) {
+      const roles = RequestContextService.getRoles();
+      const canConfigure = roles.some((role) =>
+        ['owner', 'admin', 'STORE_OWNER', 'ORG_OWNER', 'super_admin'].includes(
+          role,
+        ),
+      );
+      if (!canConfigure) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_FORBIDDEN_001,
+          'Solo el propietario o un administrador de la tienda pueden elegir la voz de toda la tienda.',
         );
       }
     }
@@ -1097,12 +1130,28 @@ export class SettingsService {
       };
     }
 
+    // `voice` se mezcla por clave, como `vex`.
+    if (dto.voice !== undefined) {
+      (updatedSettings as any).voice = {
+        ...((currentSettings as any).voice ?? {}),
+        ...dto.voice,
+      };
+    }
+
     // `bank_reconciliation` se mezcla por clave: «Permitir reabrir» se guarda
     // desde Conciliaciones y no debe apagar el interruptor (QUI-1330).
     if (dto.bank_reconciliation !== undefined) {
       (updatedSettings as any).bank_reconciliation = {
         ...((currentSettings as any).bank_reconciliation ?? {}),
         ...dto.bank_reconciliation,
+      };
+    }
+
+    // `payment_voice` se mezcla por clave: la pestaña «Voz» guarda un ajuste a la vez.
+    if (dto.payment_voice !== undefined) {
+      (updatedSettings as any).payment_voice = {
+        ...((currentSettings as any).payment_voice ?? {}),
+        ...dto.payment_voice,
       };
     }
 
@@ -1436,6 +1485,77 @@ export class SettingsService {
     }
 
     return mergeStoreSettingsWithDefaults(result.settings);
+  }
+
+  /**
+   * QUI-1441 — RNT de la tienda (`hospitality.rnt_number`, vacío si no tiene) y
+   * si su industria es turística: entonces la pantalla muestra el campo de una.
+   */
+  async getRnt(): Promise<{ rnt_number: string; is_tourism: boolean }> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const [row, store] = await Promise.all([
+      this.prisma.store_settings.findUnique({
+        where: { store_id },
+        select: { settings: true },
+      }),
+      this.prisma.withoutScope().stores.findUnique({
+        where: { id: store_id },
+        select: { industries: true },
+      }),
+    ]);
+    return {
+      rnt_number: storeRnt((row?.settings as { hospitality?: RntSettings } | null)?.hospitality) ?? '',
+      is_tourism: (store?.industries ?? []).includes('hospitality'),
+    };
+  }
+
+  /**
+   * QUI-1441 — escribe SOLO `hospitality.rnt_number`, el mismo dato que edita
+   * Hotelería, sobre lo guardado ahora por las demás pantallas.
+   */
+  async saveRnt(value: string): Promise<string> {
+    const context = RequestContextService.getContext();
+    const store_id = context?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+
+    const rnt_number = value.trim().replace(TYPED_RNT_PREFIX, '');
+    await this.ensureDefaults(store_id);
+    const previous = await this.prisma.$transaction(async (tx: any) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await tx.store_settings.findUnique({
+        where: { store_id },
+        select: { settings: true },
+      });
+      const settings = (row?.settings ?? {}) as { hospitality?: RntSettings };
+      await tx.store_settings.update({
+        where: { store_id },
+        data: {
+          settings: { ...settings, hospitality: { ...settings.hospitality, rnt_number } },
+          updated_at: new Date(),
+        },
+      });
+      return storeRnt(settings.hospitality) ?? '';
+    });
+    this.emitSettingsUpdated(store_id);
+
+    try {
+      await this.auditService.logUpdate(
+        context.user_id!,
+        AuditResource.SETTINGS,
+        store_id,
+        { hospitality: { rnt_number: previous } },
+        { hospitality: { rnt_number } },
+        { action: 'update_rnt', store_id },
+      );
+    } catch (error) {
+      this.logger.error(`Failed to create audit log for RNT: ${(error as Error).message}`);
+    }
+    return rnt_number;
   }
 
   /**
@@ -1811,6 +1931,25 @@ export class SettingsService {
    *
    * Canonical endpoint: `PATCH /store/settings/fiscal-data`.
    */
+  /** QUI-1451: aviso temprano de NIT repetido entre tiendas de la organización. */
+  async checkFiscalNit(nit: string): Promise<SameNitCheck> {
+    const context = RequestContextService.getContext();
+    if (!context?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    if (!context.organization_id) {
+      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
+    }
+    const scope = await this.fiscalScope.requireFiscalScope(context.organization_id);
+    if (scope === 'ORGANIZATION') return NIT_NOT_SHARED;
+    return checkSameNit(this.prisma, {
+      organization_id: context.organization_id,
+      store_id: context.store_id,
+      user_id: context.user_id,
+      nit,
+    });
+  }
+
   async getFiscalData(): Promise<StoreSettings['fiscal_data']> {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;

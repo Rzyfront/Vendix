@@ -11,6 +11,7 @@ import {
   ensureFiscalMonthPeriodInTx,
   findLockedYear,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
+import { MANUAL_SOURCE_TYPES } from '../source-documents/source-document-registry';
 import { entryLineStoreId } from '../shared/entry-line-store';
 import {
   ADJUSTMENT_ACCOUNT_PREFIXES,
@@ -72,7 +73,7 @@ const EXPENSE_SOURCES = [
   'expense.refunded',
 ];
 /** Lo que descuenta el banco al abonar: tarjetas y pasarelas. */
-const CARD_METHODS: payment_methods_type_enum[] = ['card', 'wompi', 'paypal'];
+const CARD_METHODS: payment_methods_type_enum[] = ['card', 'wompi', 'paypal', 'addi'];
 const DAY_MS = 86_400_000;
 
 export interface Account {
@@ -879,9 +880,9 @@ export class ReconciliationAdjustmentsService {
   }
 
   /**
-   * Gastos registrados, y costos bancarios escritos a mano contra la caja. Un
-   * gasto no guarda de qué banco salió: su pago se acredita a la cuenta
-   * asignada, que de fábrica es Caja.
+   * Gastos registrados, y costos bancarios escritos a mano contra la caja. El
+   * gasto que no dice de dónde salió se acredita a la cuenta asignada, que de
+   * fábrica es Caja; si dice que no fue de este banco, solo se avisa.
    */
   private async costsPaidElsewhere(
     reconciliation: ReconciliationRow,
@@ -922,7 +923,7 @@ export class ReconciliationAdjustmentsService {
                     OR: [
                       { source_type: null },
                       {
-                        source_type: { in: ['manual', 'manual_journal_entry'] },
+                        source_type: { in: ['manual', ...MANUAL_SOURCE_TYPES] },
                       },
                     ],
                   },
@@ -999,6 +1000,8 @@ export class ReconciliationAdjustmentsService {
           id: true,
           description: true,
           expense_date: true,
+          payment_source: true,
+          bank_account_id: true,
           expense_categories: { select: { name: true, account_code: true } },
         },
       }),
@@ -1031,6 +1034,7 @@ export class ReconciliationAdjustmentsService {
         date: Date;
         bank_cost: boolean;
       },
+      declared?: 'other_bank' | 'other_source',
     ): RecordedCost[] => {
       const left = cents - (spent.get(entry.id) ?? 0);
       const accounts = credited(entry);
@@ -1056,9 +1060,10 @@ export class ReconciliationAdjustmentsService {
             ? 'organization'
             : !paid
               ? 'unpaid'
-              : accounts.some((id) => bank_ids.has(id))
-                ? 'other_bank'
-                : 'paid',
+              : (declared ??
+                (accounts.some((id) => bank_ids.has(id))
+                  ? 'other_bank'
+                  : 'paid')),
           account_id: own && paid && accounts.length === 1 ? accounts[0] : null,
           store_id: entryLineStoreId(source?.store_id, entry.store_id),
         }),
@@ -1080,6 +1085,13 @@ export class ReconciliationAdjustmentsService {
             date: expense?.expense_date ?? entry.entry_date,
             bank_cost: isBankExpense(expense),
           },
+          expense?.payment_source === 'cash' ||
+            expense?.payment_source === 'other'
+            ? 'other_source'
+            : expense?.bank_account_id &&
+                expense.bank_account_id !== reconciliation.bank_account.id
+              ? 'other_bank'
+              : undefined,
         );
       }),
       ...manual

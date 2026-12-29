@@ -25,6 +25,7 @@ import { IconName } from '../icon/icons.registry';
 import { SelectorComponent } from '../selector/selector.component';
 import { MultiSelectorComponent } from '../multi-selector/multi-selector.component';
 import { DateRangeFilterComponent } from '../date-range-filter/date-range-filter.component';
+import { CurrencyInputDirective } from '../../directives/currency-input.directive';
 import { DateRangeFilter } from '../../interfaces/date-range-filter.interface';
 
 import { describeOpenRange, shortDay } from '../../utils/date-range-presets.util';
@@ -62,6 +63,7 @@ const VIEWPORT_MARGIN = 8;
   imports: [
     FormsModule,
     IconComponent,
+    CurrencyInputDirective,
     SelectorComponent,
     MultiSelectorComponent,
     DateRangeFilterComponent,
@@ -214,6 +216,7 @@ export class OptionsDropdownComponent {
       return value.length > 2 ? `${value.length} elegidos` : value.map(labelOf).join(', ');
     }
     if (!value) return '';
+    if (filter.type === 'amount') return Number(value).toLocaleString('es-CO');
     return filter.type === 'date' ? shortDay(value) : labelOf(value);
   }
 

@@ -134,6 +134,36 @@
       </div>
     </app-card>
 
+    <!-- ── Confirmar cambios de estado (QUI-1457) ──────────────────────
+         Es de la TIENDA: aplica en todas sus pantallas de cocina, sin recargar. -->
+    @if (isVirtualKitchen()) {
+      <app-card title="Confirmar cambios de estado" [responsive]="true">
+        <p class="display-hint">
+          Al tocar «Iniciar» o «Listo» se abre una ventana para revisar el ticket
+          antes de cambiarlo. Apagado, el ticket cambia con un solo toque. Aplica en
+          todas las pantallas de cocina de la tienda.
+        </p>
+        <ul class="display-list">
+          <li class="display-row">
+            <span class="display-name">Pedir confirmación al cambiar el estado de un ticket</span>
+            <app-toggle
+              [checked]="confirmSwitch()"
+              [disabled]="!canConfigureVoice() || savingConfirm()"
+              ariaLabel="Pedir confirmación al cambiar el estado de un ticket"
+              (changed)="setConfirmStatusChange($event)"
+            ></app-toggle>
+          </li>
+        </ul>
+        <p class="display-hint mt-2">
+          Ejemplo: tocas «Listo» en la Mesa 12, marcas 2 de sus 3 platos y confirmas.
+          Esos 2 quedan listos y el otro sigue en preparación.
+        </p>
+        @if (!canConfigureVoice()) {
+          <p class="display-hint">Solo un encargado puede cambiar este ajuste.</p>
+        }
+      </app-card>
+    }
+
     <!-- ── Voz del tablero (QUI-1272 / QUI-1298) ───────────────────────
          El primer interruptor es de la TIENDA («la tienda quiere voz en su KDS»);
          el modo, la voz y el volumen son preferencia de ESTA pantalla. -->
@@ -141,20 +171,17 @@
       <app-card title="Voz del tablero" [responsive]="true">
         <p class="display-hint">
           El tablero dice en voz alta los cambios de los tickets. En cada pantalla
-          puedes elegir la voz gratuita del equipo o la voz Vendix con los minutos
-          de tu plan.
+          puedes elegir la voz del dispositivo, que es gratis, o la Voz de Vendix, que
+          gasta saldo de IA.
         </p>
         @if (voiceQuotaMeter(); as quota) {
           <p class="display-hint" data-testid="kds-voice-quota-summary">
-            <strong>Minutos de voz Vendix este mes:</strong>
+            <strong>Voz de Vendix este mes:</strong>
             @if (!quota.enabled) {
-              No incluidos en tu plan (puedes usar la voz gratuita de este equipo).
-            } @else if (quota.cap === null) {
-              {{ formatVoiceMinutes(quota.used) }} usados · Sin límite.
+              No incluida en tu plan (puedes usar la voz del dispositivo, que es gratis).
             } @else {
-              {{ formatVoiceMinutes(quota.used) }} usados ·
-              {{ formatVoiceMinutes(voiceQuotaRemaining(quota)) }} disponibles de
-              {{ formatVoiceMinutes(quota.cap) }} (compartidos con Vex y Vexi).
+              {{ formatVoiceMinutes(quota.used) }} usados entre la cocina, Vex y Vexi.
+              Salen del saldo de IA de la tienda.
             }
           </p>
         }
@@ -196,7 +223,10 @@
               [testing]="voice.testing()"
               [activeSource]="voice.activeSource()"
               [notice]="voice.notice()?.message ?? null"
+              [inherited]="voicePreferences.inherited()"
+              [storeMode]="voicePreferences.storeMode()"
               (modeChange)="voice.setMode($event)"
+              (useStoreRequested)="voice.useStoreMode()"
               (voiceURIChange)="voicePreferences.setVoiceURI($event)"
               (rateChange)="voicePreferences.setRate($event)"
               (volumeChange)="setVoiceVolume($event)"

@@ -10,7 +10,6 @@ import type { RawTableChunk } from '../../contracts/imports-contract';
 export interface TabularExtractWarning {
   code:
     | 'columns_truncated'
-    | 'hidden_sheet_skipped'
     | 'zip_entry_skipped';
   message: string;
   /** Sheet or ZIP entry the warning is about. */
@@ -25,6 +24,8 @@ export interface TabularExtractWarning {
 export interface TabularExtractorContext extends ExtractorContext {
   maxRows?: number;
   onWarning?: (warning: TabularExtractWarning) => void;
+  /** Leaves the hidden sheets out: they were already counted (second reading). */
+  skipHidden?: boolean;
 }
 
 /**
@@ -38,10 +39,31 @@ export interface TabularExtractorDeps {
   openSource?: ImportSourceOpener;
 }
 
+/**
+ * What the tabular extractors add to the contract's chunk, for the analysis
+ * only (it never travels to the frontend).
+ */
+export interface TabularChunk extends RawTableChunk {
+  /** Hidden sheet: registered, never classified nor loaded (§5.6, §18.1). */
+  hidden?: true;
+  /**
+   * Rows of the WHOLE table with some value, counted where they are read;
+   * only in its last chunk. The analysis fails when the rows it accounts for
+   * are not these (§18.1): a lost row never becomes a count that adds up.
+   */
+  value_rows?: number;
+  /**
+   * Cells of these rows that are numbers of the workbook and whose text has a
+   * separator, flat: row (index in `rows`), column, number. «12.375» may be
+   * 12.375 or a typed 12375: only the reader of the workbook can tell.
+   */
+  numbers?: number[];
+}
+
 /** An `Extractor` of §3.5 that also honours the tabular context. */
 export interface TabularExtractor extends Extractor {
   extract(
     input: ExtractorInput,
     ctx: TabularExtractorContext,
-  ): AsyncIterable<RawTableChunk>;
+  ): AsyncIterable<TabularChunk>;
 }

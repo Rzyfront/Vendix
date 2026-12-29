@@ -217,7 +217,7 @@ const LIST_LIMIT = 20;
             <app-card shadow="none" [padding]="false" overflow="hidden" [showHeader]="true">
               <div slot="header" class="results-header flex flex-col">
                 <span class="text-sm font-bold text-[var(--color-text-primary)]">Composición de reembolsos</span>
-                <span class="text-xs text-[var(--color-text-secondary)]">Subtotal, IVA y envío devueltos</span>
+                <span class="text-xs text-[var(--color-text-secondary)]">{{ (data()?.interest_refunds ?? 0) > 0 ? 'Subtotal, IVA, envío e intereses devueltos' : 'Subtotal, IVA y envío devueltos' }}</span>
               </div>
               <div class="p-4">
                 @if (loading()) {
@@ -240,6 +240,10 @@ const LIST_LIMIT = 20;
                 <p class="mt-3 text-xs text-[var(--color-text-secondary)] flex items-start gap-1.5">
                   <app-icon name="info" [size]="14" class="shrink-0 mt-0.5"></app-icon>
                   <span>El IVA devuelto reduce el IVA a pagar; no es una pérdida de la tienda.</span>
+                </p>
+                <p class="mt-3 text-xs text-[var(--color-text-secondary)] flex items-start gap-1.5">
+                  <app-icon name="info" [size]="14" class="shrink-0 mt-0.5"></app-icon>
+                  <span>Incluye lo devuelto de ventas canceladas, y el IVA del envío va dentro de Envío. Por eso el IVA puede ser distinto al de Resumen de Impuestos.</span>
                 </p>
               </div>
             </app-card>
@@ -540,6 +544,9 @@ export class RefundsSummaryComponent implements OnInit, Refreshable {
       { name: 'Subtotal', value: d?.subtotal_refunds ?? 0, color: '#f97316' },
       { name: 'IVA', value: d?.tax_refunds ?? 0, color: '#f59e0b' },
       { name: 'Envío', value: d?.shipping_refunds ?? 0, color: '#3b82f6' },
+      ...((d?.interest_refunds ?? 0) > 0
+        ? [{ name: 'Intereses', value: d!.interest_refunds, color: '#8b5cf6' }]
+        : []),
     ];
     return {
       tooltip: { trigger: 'item', formatter: (p: any) => this.moneyTooltip({ ...p, name: '' }) },

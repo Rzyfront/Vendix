@@ -7,6 +7,7 @@ import { PaymentRequestPageComponent } from './payment-request-page.component';
 import {
   PaymentRequestService,
   PaymentRequestStatus,
+  PublicBankAccount,
   PublicPaymentRequest,
 } from './payment-request.service';
 
@@ -31,6 +32,7 @@ async function render(
   status: PaymentRequestStatus,
   volver: string | null,
   extra: Partial<PublicPaymentRequest> = {},
+  accounts: PublicBankAccount[] = [],
 ) {
   await TestBed.configureTestingModule({
     imports: [PaymentRequestPageComponent],
@@ -46,7 +48,7 @@ async function render(
           },
         },
       },
-      { provide: PaymentRequestService, useValue: { get: () => of({ ...request(status), ...extra }) } },
+      { provide: PaymentRequestService, useValue: { get: () => of({ ...request(status), ...extra }), bankAccounts: () => of(accounts) } },
       { provide: CurrencyFormatService, useValue: { format: (value: number) => String(value), loadCurrency: () => Promise.resolve() } },
     ],
   }).compileComponents();
@@ -56,6 +58,28 @@ async function render(
   fixture.detectChanges();
   return fixture.nativeElement as HTMLElement;
 }
+
+describe('PaymentRequestPageComponent — Addi (QUI-1406)', () => {
+  it('con Addi ya aprobado dice que está en proceso y no ofrece otro cobro', async () => {
+    const page = await render('pending', null, {
+      methods: [{ kind: 'wompi', name: 'Wompi', logo_url: null }],
+      addi: { waiting: true, approved: true, message: null, checkout_url: null },
+    });
+    expect(page.textContent).toContain('Pago en proceso');
+    expect(page.textContent).toContain('No pagues de nuevo');
+    expect(page.querySelector('app-button')).toBeNull();
+  });
+
+  it('si Addi aprobó otro valor, pide no pagar de nuevo y no ofrece otro cobro', async () => {
+    const page = await render('pending', null, {
+      methods: [{ kind: 'wompi', name: 'Wompi', logo_url: null }],
+      addi: { waiting: true, review: true, message: 'Addi aprobó un valor distinto al de la compra.', checkout_url: null },
+    });
+    expect(page.textContent).toContain('no pagues de nuevo');
+    expect(page.textContent).not.toContain('Disponible hasta');
+    expect(page.querySelector('app-button')).toBeNull();
+  });
+});
 
 describe('PaymentRequestPageComponent — «Ver mi reserva» (QUI-1063)', () => {
   for (const status of ['paid', 'awaiting_confirmation', 'expired', 'cancelled'] as const) {
@@ -103,4 +127,18 @@ describe('PaymentRequestPageComponent — leyenda del anticipo (QUI-1283)', () =
   it('otros cobros no muestran leyenda', async () => {
     expect(legendOf(await render('pending', null, { station_deposit: null }))).toBeUndefined();
   });
+
+describe('PaymentRequestPageComponent — llave Bre-B (QUI-1461)', () => {
+  it('se ve junto al número solo en la cuenta que la tiene', async () => {
+    const account = { name: 'Tienda', bank_name: 'Nequi', image_url: null };
+    const page = await render('pending', null, { methods: [{ id: 5, kind: 'transfer', name: 'Transferencia', logo_url: null }] }, [
+      { ...account, id: 1, account_number: '000-1', bre_b_key: '@mitienda' },
+      { ...account, id: 2, account_number: '000-2', bre_b_key: null },
+    ]);
+    const [withKey, without] = Array.from(page.querySelectorAll('li')).filter((li) => li.textContent?.includes('000-'));
+    expect(withKey.textContent).toContain('000-1');
+    expect(withKey.textContent).toContain('@mitienda');
+    expect(without.textContent).not.toContain('Llave Bre-B');
+  });
+});
 });

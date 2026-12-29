@@ -667,9 +667,11 @@ describe('FinancialAnalyticsService', () => {
       expect(pl.comparison.operating_revenue).toBe(revenue);
       expect(pl.bottom_line.net_profit).toBe(revenue);
       expect(tax.net_tax).toBe(netTax);
-      // Lo devuelto se sigue informando completo.
+      // En el Estado de Resultados lo devuelto se sigue informando completo.
       expect(pl.refunds.tax_refunds).toBe(refund.tax);
-      expect(tax.total_tax_refunded).toBe(refund.tax);
+      // QUI-1418: «Cobrados» menos «Devueltos» es el neto que se muestra.
+      expect(tax.total_tax_refunded).toBe(refund.tax - cancelled.tax);
+      expect(tax.total_tax_collected - tax.total_tax_refunded).toBe(tax.net_tax);
     });
 
     it('la consulta de líneas canceladas filtra tienda, estado y período', async () => {
@@ -941,6 +943,13 @@ describe('FinancialAnalyticsService', () => {
       await listener.handleSurplusResolved({ store_id: 1 } as any);
       expect(invalidateCache).toHaveBeenCalledWith(1);
     });
+
+    it('QUI-1418: un abono registrado en Cartera también borra la caché', async () => {
+      const invalidateCache = jest.fn();
+      const listener = new FinancialAnalyticsCacheInvalidationListener({ invalidateCache } as any);
+      await listener.handleArPaymentRegistered({ store_id: 1 });
+      expect(invalidateCache).toHaveBeenCalledWith(1);
+    });
   });
 
   describe('getTaxSummary', () => {
@@ -1028,36 +1037,36 @@ describe('FinancialAnalyticsService', () => {
       expect(result.effective_tax_rate).toBe(19);
     });
 
-    it('QUI-630 defect 5: refunded orders are EXCLUDED from tax collected (defect: their tax was already collected when delivered)', async () => {
-      // Period with one delivered order (tax 190) and one refunded order (tax 50).
-      // The SQL behind $queryRaw was already filtered by COMPLETED_SALE_STATES
-      // (no `refunded`), so only the 190 reaches the aggregate. The refund
-      // subtracts separately via `refunds.tax_refund`.
-      prisma.$queryRaw.mockResolvedValueOnce([
-        {
-          tax_type: 'iva',
-          tax_name: 'IVA 19%',
-          tax_rate: 0.19,
-          is_compound: false,
-          total_tax: '190.000',
-          taxable_amount: '1000.0000000000',
-        },
-      ]);
-      prisma.$queryRaw.mockResolvedValueOnce([
-        { taxable_revenue: '1000.000', exempt_revenue: '0.000' },
-      ]);
-      prisma.refunds.aggregate.mockResolvedValue({
-        _sum: { tax_refund: 50 },
+    it('QUI-1418: a fully returned sale keeps the tax it collected, so its refund leaves the net at zero', async () => {
+      const sqlOf = (args: unknown[]): string => {
+        const [first, ...values] = args;
+        if (!Array.isArray(first)) return (first as { sql: string }).sql;
+        return Prisma.sql(first as unknown as TemplateStringsArray, ...(values as never[])).sql;
+      };
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+        const sql = sqlOf(args);
+        if (/AS total_tax/.test(sql)) {
+          return Promise.resolve([
+            { tax_type: 'iva', tax_name: 'IVA', tax_rate: 0.19, is_compound: false, total_tax: 190, taxable_amount: 1000 },
+          ]);
+        }
+        if (/AS iva_refunded/.test(sql)) {
+          return Promise.resolve([{ iva_refunded: 190, shipping_tax_refunded: 0 }]);
+        }
+        return Promise.resolve([]);
       });
+      prisma.refunds.aggregate.mockResolvedValue({ _sum: { tax_refund: 190 } });
 
       const result = await service.getTaxSummary(QUERY as any);
 
-      // The refunded order's 50 is NOT in collected (it's not in the GROUP BY
-      // because `orders.state IN ('delivered','finished')` excludes 'refunded').
+      const taxRows = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .find((sql: string) => /AS total_tax/.test(sql));
+      expect(taxRows).toContain("'delivered', 'finished', 'refunded'");
       expect(result.total_tax_collected).toBe(190);
-      // It IS subtracted as a refund.
-      expect(result.total_tax_refunded).toBe(50);
-      expect(result.net_tax).toBe(140);
+      expect(result.total_tax_refunded).toBe(190);
+      expect(result.net_tax).toBe(0);
+      expect(result.net_vat_position).toBe(0);
     });
 
     it('QUI-630 defect 7: tax_type NULL is surfaced as `unclassified` (never silently classified as `iva`)', async () => {
@@ -1622,6 +1631,17 @@ describe('FinancialAnalyticsService', () => {
       expect(total!.tax_collected).toBe(277.64);
     });
 
+    it('QUI-1418: the file closes like the screen: collected, returned and net', async () => {
+      prisma.refunds.aggregate.mockResolvedValue({ _sum: { tax_refund: 77.64 } });
+      const rows = await service.getTaxSummaryForExport(QUERY as any);
+
+      expect(rows.slice(-3).map((r) => [r.row_type, r.tax_name, r.tax_collected])).toEqual([
+        ['total', 'TOTAL', 277.64],
+        ['refunded', 'Impuestos devueltos', 77.64],
+        ['net', 'Impuesto neto', 200],
+      ]);
+    });
+
     it('DATA-CELL-3: the TOTAL row uses null (never "") for non-applicable columns', async () => {
       const rows = await service.getTaxSummaryForExport(QUERY as any);
       const total = rows.find((r) => r.row_type === 'total')!;
@@ -1646,8 +1666,8 @@ describe('FinancialAnalyticsService', () => {
         expect(
           row.is_compound === null || typeof row.is_compound === 'boolean',
         ).toBe(true);
-        // monetary columns are always numeric
-        expect(typeof row.taxable_amount).toBe('number');
+        // monetary columns are numeric (the base does not apply to refunded / net)
+        expect(row.taxable_amount === null || typeof row.taxable_amount === 'number').toBe(true);
         expect(typeof row.tax_collected).toBe('number');
       }
     });
@@ -2131,8 +2151,8 @@ describe('FinancialAnalyticsService', () => {
      * previous); `raw` answers each $queryRaw by its SQL shape.
      */
     const setupSummary = (opts: {
-      current: { amount: number; subtotal: number; tax: number; shipping: number; count: number };
-      previous: { amount: number; count: number; tax?: number };
+      current: { amount: number; subtotal: number; tax: number; shipping: number; count: number; interest?: number };
+      previous: { amount: number; count: number; tax?: number; interest?: number };
       revenue: [number, number];
       inconsistent?: number;
       /** Freight tax inside the refunded shipping: [current, previous]. */
@@ -2154,6 +2174,7 @@ describe('FinancialAnalyticsService', () => {
             subtotal_refund: opts.current.subtotal,
             tax_refund: opts.current.tax,
             shipping_refund: opts.current.shipping,
+            interest_refund: opts.current.interest ?? 0,
           },
           _count: { id: opts.current.count },
         })
@@ -2161,6 +2182,7 @@ describe('FinancialAnalyticsService', () => {
           _sum: {
             amount: opts.previous.amount,
             tax_refund: opts.previous.tax ?? 0,
+            interest_refund: opts.previous.interest ?? 0,
           },
           _count: { id: opts.previous.count },
         });
@@ -2268,6 +2290,28 @@ describe('FinancialAnalyticsService', () => {
       });
       expect(result.total_refunds).toBe(300);
       expect(result.return_rate).toBe(10);
+    });
+
+    it('QUI-1398: los intereses devueltos suman en el total y el motivo, no en la tasa', async () => {
+      setupSummary({
+        current: { amount: 1000000, subtotal: 1000000, tax: 0, shipping: 0, count: 1, interest: 40000 },
+        previous: { amount: 100000, count: 1, interest: 4000 },
+        revenue: [10000000, 2000000],
+      });
+      prisma.refunds.groupBy = jest.fn().mockResolvedValue([
+        { reason: 'Daño', _count: { id: 1 }, _sum: { amount: 1000000, interest_refund: 40000 } },
+      ]);
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.total_refunds).toBe(1040000);
+      expect(result.interest_refunds).toBe(40000);
+      expect(result.previous_total_refunds).toBe(104000);
+      expect(result.by_reason).toEqual([{ reason: 'Daño', count: 1, amount: 1040000 }]);
+      expect(result.return_rate).toBe(10); // 1.000.000 / 10.000.000
+      expect(result.previous_return_rate).toBe(5); // 100.000 / 2.000.000
+      const series = prisma.$queryRaw.mock.calls.find((c) => sqlText(c[0]).includes('AS period'));
+      expect(sqlText(series![0])).toContain('SUM(r.amount + r.interest_refund)');
     });
 
     it('QUI-1311: cancelar una venta ya reembolsada no mueve la tasa ni infla los ingresos', async () => {
@@ -2454,6 +2498,7 @@ describe('FinancialAnalyticsService', () => {
           created_at: createdAt,
           order_id: 76,
           amount: 200,
+          interest_refund: new Prisma.Decimal('8.50'),
           reason: null,
           state: 'approved',
           refund_method: null,
@@ -2499,6 +2544,7 @@ describe('FinancialAnalyticsService', () => {
         refund_method: 'cash',
       });
       expect(result.data[1].customer_name).toBeNull();
+      expect(result.data[1].amount).toBe(208.5); // con sus intereses (QUI-1398)
     });
 
     it('getRefundsList caps limit at 100 and defaults to page 1 / limit 20', async () => {

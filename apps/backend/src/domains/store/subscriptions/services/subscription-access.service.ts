@@ -1189,7 +1189,8 @@ export class SubscriptionAccessService {
     try {
       const notification = await this.prisma.notifications.findFirst({
         where: { store_id: storeId, type },
-        orderBy: { id: 'desc' },
+        // Mismo orden que el índice `[store_id, type, created_at]` (QUI-1439).
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         select: { id: true },
       });
       return notification?.id ?? null;
@@ -1608,9 +1609,6 @@ export class SubscriptionAccessService {
     const remaining: AccessCheckResult['remaining'] = {};
     if (feature === 'text_generation') remaining.tokens = remainingUnits;
     else if (feature === 'streaming_chat') remaining.messages = remainingUnits;
-    else if (feature === 'async_queue') remaining.jobs = remainingUnits;
-    else if (feature === 'realtime_voice')
-      remaining.voice_seconds = remainingUnits;
     else if (feature === 'tool_agents') remaining.tool_calls = remainingUnits;
 
     return {

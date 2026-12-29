@@ -29,12 +29,14 @@ const READING = {
   reference: 'AB1234', destination_account_last4: '1234', scheduled: false, edit_signals: [], confidence: 90,
 };
 const readRow = (over: Record<string, unknown> = {}) => ({
+  error_code: null, manual: false, updated_at: new Date(),
   kind: 'receipt_read', status: 'done', attempts: 1, engine_path: 'primary', verdict: null, confidence: null, explanation: null,
   completed_at: new Date('2026-12-01T09:05:00Z'),
   result: { ...READING, reuse: { reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] } },
   ...over,
 });
 const clsRow = (over: Record<string, unknown> = {}) => ({
+  error_code: null, manual: false, updated_at: new Date(),
   kind: 'classification', status: 'done', attempts: 1, engine_path: 'fallback', verdict: 'INCONSISTENT', confidence: '0.80',
   explanation: 'No coincide el valor.', completed_at: new Date('2026-12-01T09:06:00Z'),
   result: { comparison: [{ field: 'amount', label: 'Valor', receipt: 90000, payment: 100000, notice: null, match: 'diff' }] },
@@ -89,7 +91,7 @@ describe('PaymentAiQueryService.get', () => {
   });
 
   it('nada todavía: pending y se puede volver a analizar', async () => {
-    const t = build();
+    const t = build({}, { uploaded_at: new Date() });
     expect(await t.service.get('order_payment:10')).toMatchObject({ status: 'pending', can_reanalyze: true, receipt: null });
   });
 
@@ -102,7 +104,7 @@ describe('PaymentAiQueryService.get', () => {
     ['no_balance', 1, 'no_balance'],
   ])('lectura %s (intentos %s) → %s', async (status, attempts, expected) => {
     const t = build();
-    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow({ status, attempts, result: null })]);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow({ status, attempts, result: null, completed_at: new Date() })]);
     expect((await t.service.get('order_payment:10')).status).toBe(expected);
   });
 
@@ -155,12 +157,12 @@ describe('PaymentAiQueryService.get', () => {
       readRow(),
     ]);
     const out = await t.service.get('order_payment:10');
-    expect(out).toMatchObject({ analysis_status: 'failed', verdict: null, rules_explanation: 'Solo reglas: coinciden valor.' });
+    expect(out).toMatchObject({ analysis_status: 'failed', verdict: null, rules_explanation: 'No coincide el valor.' });
     expect(out.engine.classifier).toBe('rules_only');
 
     const retrying = build();
     retrying.prisma.payment_ai_analyses.findMany.mockResolvedValue([
-      clsRow({ status: 'failed', attempts: 1, engine_path: 'rules_only', verdict: null, explanation: 'Solo reglas: coinciden valor.' }),
+      clsRow({ status: 'failed', attempts: 1, engine_path: 'rules_only', verdict: null, completed_at: new Date() }),
       readRow(),
     ]);
     expect(await retrying.service.get('order_payment:10')).toMatchObject({ analysis_status: 'pending', rules_explanation: null });
@@ -236,7 +238,7 @@ describe('PaymentAiQueryService.get', () => {
 
   it('H1 r2: análisis fallido con intentos por gastar sigue pending; agotado, failed', async () => {
     const t = build();
-    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow({ status: 'failed', attempts: 1, verdict: null }), readRow()]);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow({ status: 'failed', attempts: 1, verdict: null, completed_at: new Date() }), readRow()]);
     expect((await t.service.get('order_payment:10')).analysis_status).toBe('pending');
     t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow({ status: 'failed', attempts: 3, verdict: null }), readRow()]);
     expect((await t.service.get('order_payment:10')).analysis_status).toBe('failed');
@@ -455,5 +457,73 @@ describe('PaymentAiQueryService.usage', () => {
   it('apagado: enabled false y contadores en 0', async () => {
     const t = build({ ai_enabled: false });
     expect(await t.service.usage()).toMatchObject({ enabled: false, month: { receipt_reads: 0, analyses: 0, notice_parses: 0, tokens: 0 } });
+  });
+});
+
+describe('T153/T154: nada queda «Pendiente» para siempre', () => {
+  const MIN = 60_000;
+  const ago = (minutes: number) => new Date(Date.now() - minutes * MIN);
+  const view = async (rows: unknown[], receipt: Record<string, unknown> = {}, pending = true) => {
+    const t = build({}, receipt);
+    t.matching.isPendingValidation.mockResolvedValue(pending);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue(rows);
+    return t.service.get('order_payment:10');
+  };
+  const failedRead = (attempts: number, minutes: number) =>
+    readRow({ status: 'failed', attempts, error_code: 'extraction_truncated', result: null, completed_at: ago(minutes), updated_at: ago(minutes) });
+
+  it('falló y queda un reintento por llegar: «Reintentando»', async () => {
+    expect(await view([failedRead(2, 1)])).toMatchObject({ status: 'pending', retrying: true, unread_reason: null });
+    expect(await view([readRow({ status: 'running', attempts: 2, result: null })])).toMatchObject({ status: 'pending', retrying: true });
+    expect(await view([readRow({ status: 'running', attempts: 1, result: null })])).toMatchObject({ status: 'pending', retrying: false });
+  });
+
+  it('falló con intentos por gastar pero nadie la va a retomar: no leído, con motivo y salida', async () => {
+    expect(await view([failedRead(2, 30)])).toMatchObject({
+      status: 'unread', retrying: false, can_reanalyze: true, unread_reason: 'la lectura quedó incompleta',
+    });
+  });
+
+  it('falló en el último intento del trabajo: no dice «Reintentando» y se puede volver a analizar al instante', async () => {
+    const cls = clsRow({
+      status: 'failed', attempts: 1, engine_path: 'rules_only', verdict: null, completed_at: new Date(),
+      result: { ...clsRow().result, no_retry: true },
+    });
+    expect(await view([cls, readRow({ attempts: 3 })])).toMatchObject({
+      status: 'read', analysis_status: 'failed', retrying: false, can_reanalyze: true, rules_explanation: 'No coincide el valor.',
+    });
+    expect(await view([{ ...failedRead(1, 0), result: { no_retry: true } }])).toMatchObject({ status: 'unread', retrying: false });
+  });
+
+  it('cortada a mitad: se da por interrumpida; la automática espera al barrido, la manual no', async () => {
+    const cut = (manual: boolean, minutes: number) => readRow({ status: 'running', manual, result: null, updated_at: ago(minutes) });
+    expect((await view([cut(false, 15)])).status).toBe('pending');
+    expect(await view([cut(false, 25)])).toMatchObject({ status: 'unread', unread_reason: 'la lectura se interrumpió' });
+    expect(await view([cut(true, 15)])).toMatchObject({ status: 'unread', unread_reason: 'la lectura se interrumpió' });
+  });
+
+  it('un código desconocido nunca se muestra tal cual', async () => {
+    const out = await view([readRow({ status: 'failed', attempts: 3, error_code: 'AI_PROVIDER_999', result: null })]);
+    expect(out.unread_reason).toBe('el servicio de lectura no respondió bien');
+  });
+
+  it('sin lectura y sin nadie que la haga: comprobante viejo o pago ya resuelto', async () => {
+    expect(await view([], { uploaded_at: ago(8 * 24 * 60) })).toMatchObject({ status: 'unread', can_reanalyze: true });
+    expect(await view([], { uploaded_at: new Date() }, false)).toMatchObject({
+      status: 'unread', can_reanalyze: false, unread_reason: 'el pago se resolvió antes de leerlo',
+    });
+  });
+
+  it('un análisis guardado antes de T154 se explica con las reglas y palabras de hoy', async () => {
+    const rows = [
+      { field: 'amount', label: 'Valor', receipt: 1000, payment: 1000, notice: 1000, match: 'match' },
+      { field: 'bank', label: 'Banco', receipt: 'Nequi', payment: 'Ana Ruiz', notice: 'bancolombia', match: 'diff' },
+    ];
+    const out = await view([
+      clsRow({ verdict: 'CONSISTENT', explanation: 'Consistente: no coinciden banco; coinciden valor.', result: { comparison: rows, notice_id: 77 } }),
+      readRow(),
+    ]);
+    expect(out.verdict?.explanation).toBe('Coincide el valor. Pagó desde Nequi.');
+    expect(out.comparison[1]).toMatchObject({ match: 'unknown', note: 'Pagó desde Nequi. Elige el banco de la cuenta' });
   });
 });

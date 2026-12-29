@@ -5,6 +5,7 @@
 //! que falte y no sea indispensable toma un valor razonable. El servidor puede ser
 //! más nuevo que la app.
 
+use crate::sheet::SheetPage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -82,11 +83,14 @@ pub struct Configured {
     pub paper_width_mm: u32,
     #[serde(default = "yes")]
     pub is_active: bool,
+    /// Resolución elegida en Vendix; sin ella decide la app.
+    #[serde(default)]
+    pub dpi: Option<u32>,
 }
 
 /// Una hoja para imprimir. `claim_id` identifica esta entrega: al reintentar
 /// llega el mismo `id` con otro `claim_id`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
     pub id: i64,
     pub claim_id: String,
@@ -98,6 +102,12 @@ pub struct Sheet {
     pub copies: u32,
     #[serde(default = "eighty")]
     pub paper_width_mm: u32,
+    /// Resolución elegida en Vendix; sin ella decide la app.
+    #[serde(default)]
+    pub dpi: Option<u32>,
+    /// Carta, media carta o A4. En un rollo no viene.
+    #[serde(default)]
+    pub page: Option<SheetPage>,
 }
 
 impl Sheet {
@@ -391,6 +401,41 @@ mod tests {
         let gone = &c["error_desvinculado"];
         let status = gone["status"].as_u64().unwrap() as u16;
         assert_eq!(answer(status, &gone.to_string()), Err(Trouble::Unlinked));
+    }
+
+    #[test]
+    fn reads_the_resolution_chosen_in_vendix_and_works_without_it() {
+        let c: Value = serde_json::from_str(include_str!("../../../contrato-v1-resolucion.json")).unwrap();
+        let api = Api {
+            http: Recorder::default(),
+        };
+        *api.http.answer.borrow_mut() = c["respuestas"]["printers"].clone();
+        let dpi: Vec<_> = api.printers("t").unwrap().iter().map(|p| p.dpi).collect();
+        assert_eq!(dpi, [Some(180), None]);
+        *api.http.answer.borrow_mut() = c["respuestas"]["claim"].clone();
+        let dpi: Vec<_> = api.claim("t", 3).unwrap().1.iter().map(|s| s.dpi).collect();
+        assert_eq!(dpi, [Some(180), None]);
+        // Un Vendix anterior no manda el campo.
+        let old: Value = serde_json::from_str(CONTRACT).unwrap();
+        *api.http.answer.borrow_mut() = old["respuestas"]["claim"].clone();
+        assert_eq!(api.claim("t", 3).unwrap().1[0].dpi, None);
+    }
+
+    #[test]
+    fn reads_the_page_of_a_sheet_and_none_for_a_roll() {
+        let c: Value = serde_json::from_str(include_str!("../../../contrato-v1-hojas.json")).unwrap();
+        let api = Api {
+            http: Recorder::default(),
+        };
+        *api.http.answer.borrow_mut() = c["respuestas"]["claim"].clone();
+        let sheets = api.claim("t", 3).unwrap().1;
+        let page = sheets[0].page.unwrap();
+        assert_eq!((page.width_mm, page.height_mm, page.margins.top), (215.9, 279.4, 18.0));
+        assert_eq!(sheets[1].page, None);
+        // Un Vendix anterior no manda el campo.
+        let old: Value = serde_json::from_str(CONTRACT).unwrap();
+        *api.http.answer.borrow_mut() = old["respuestas"]["claim"].clone();
+        assert_eq!(api.claim("t", 3).unwrap().1[0].page, None);
     }
 
     #[test]

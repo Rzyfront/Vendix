@@ -51,6 +51,16 @@ describe('OperationalNoticesListener', () => {
     expect(data).toEqual(expect.objectContaining({ order_id: 12, payment_id: 77, route: '/admin/orders/sales/12' }));
   });
 
+  it('dinero en línea por revisar -> aviso de pago tardío con su orden (QUI-1406)', async () => {
+    const n = make();
+    await n.listener.handleOnlineMoneyAttention({
+      store_id: 3, title: 'Addi canceló una compra tardía', body: 'x', amount: 200000, reason: 'addi_late_returned', order_id: 12,
+    });
+    const [store, type, , , data] = call(n);
+    expect([store, type]).toEqual([3, 'payment_received']);
+    expect(data).toEqual(expect.objectContaining({ flow_variant: 'late_payment', route: '/admin/orders/sales/12' }));
+  });
+
   it('payment.failed de un pago en línea vencido no dice que la pasarela lo rechazó', async () => {
     const n = make();
     await n.listener.handlePaymentFailed({
@@ -378,27 +388,6 @@ describe('OperationalNoticesListener', () => {
     await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 100, tokens_used: 50, tokens_cap: 50 });
     expect(call(n, 0).slice(1, 3)).toEqual(['ai_balance_low', 'Saldo de IA bajo']);
     expect(call(n, 1)[2]).toBe('Saldo de IA agotado');
-  });
-
-  it('agent_voice.threshold_reached -> avisa a dueños/administradores al 80 % sin hablar de dinero (QUI-1297)', async () => {
-    const n = make();
-    await n.listener.handleVoiceQuotaWarning({
-      store_id: 3,
-      threshold: 80,
-      used_seconds: 1440,
-      cap_seconds: 1800,
-      period: '202612',
-    });
-    expect(n.notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
-    const [storeId, type, title, body, data] =
-      n.notifications.createForStoreAdmins.mock.calls[0];
-    expect(storeId).toBe(3);
-    expect(type).toBe('ai_balance_low');
-    // Its own flow (on by default), not the AI balance flow that starts off.
-    expect(data).toEqual(expect.objectContaining({ flow_variant: 'voice_quota' }));
-    expect(title).toContain('80 %');
-    expect(body).toContain('24 de 30 minutos');
-    expect(body).not.toMatch(/\$|COP|USD|precio|costo|dinero/i);
   });
 
   it('never throws when the hub or a lookup fails', async () => {

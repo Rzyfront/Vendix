@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { computed, DestroyRef, Directive, effect, inject, signal, untracked } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -24,6 +25,7 @@ import {
   TableStatus,
   TransferResult,
 } from '../interfaces';
+import { AutoDeliveryWait, offerUndoAdded } from '../utils/auto-delivery-ui.util';
 import { TablesService } from '../services/tables.service';
 import { AdminTablesSseService } from '../services/admin-tables-sse.service';
 import { KdsSseService, KitchenTicketsService } from '../../kds/services';
@@ -84,6 +86,8 @@ export abstract class TableAccountActions {
   protected readonly router = inject(Router);
   protected readonly panelHistory = inject(PanelHistoryService);
   protected readonly destroyRef = inject(DestroyRef);
+  /** QUI-1458 — lo recién agregado que el servidor está entregando solo. */
+  protected readonly autoDelivery = new AutoDeliveryWait(this.destroyRef);
   /** Relecturas de la cuenta pedidas por avisos en vivo. */
   private readonly liveReload$ = new Subject<number>();
   /** Productos cambiados en otro equipo: se juntan en una sola lectura. */
@@ -549,6 +553,25 @@ export abstract class TableAccountActions {
       });
     });
 
+    // QUI-1458 — algo no se pudo entregar solo (p. ej. sin existencias): se dice
+    // por qué y la línea recupera su botón «Entregar».
+    effect(() => {
+      const event = this.adminTablesSse.lastEvent();
+      if (event?.type !== 'order.list_updated') return;
+      const data = event.data as Record<string, unknown> | undefined;
+      const failed = data?.['auto_delivery_failed'];
+      if (!Array.isArray(failed) || Number(data?.['order_id']) !== untracked(this.session)?.order_id) {
+        return;
+      }
+      untracked(() => {
+        const lines = failed as Array<{ order_item_id: number; product_name: string; reason: string }>;
+        this.autoDelivery.release(lines.map((line) => line.order_item_id));
+        this.toastService.warning(
+          `Quedó por entregar: ${lines.map((line) => `${line.product_name} (${line.reason})`).join(', ')}`,
+        );
+      });
+    });
+
     // QUI-1343 — otro equipo cobró mientras aquí estaba abierto el cobro. Se
     // siguen `isPaying`/`isChargingRoom`: si el aviso llega con un cobro en
     // curso, la ventana se cierra cuando ese cobro termina rechazado.
@@ -764,7 +787,7 @@ export abstract class TableAccountActions {
       await this.posTicket.printOrderTicket(orderId);
     } catch (error) {
       console.error('Error al imprimir el ticket de la mesa:', error);
-      this.toastService.error('No se pudo imprimir el ticket');
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el ticket'));
     } finally {
       this.ticketPrinting.set(false);
     }
@@ -804,7 +827,7 @@ export abstract class TableAccountActions {
           this.isAddItemsOpen.set(false);
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
-          this.toastService.success(`${items.length} línea(s) agregada(s)`);
+          this.announceAdded(items.length, beforeIds);
           // QUI-1306: flag «Enviar a cocina al agregar productos» (Configuración → Mesas).
           if (this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true) {
             const newIds = (this.items() ?? [])
@@ -837,6 +860,42 @@ export abstract class TableAccountActions {
           );
         },
       });
+  }
+
+  /**
+   * QUI-1458 — con «Entregas automáticas», lo que no se prepara queda entregado
+   * al agregarlo: por unos segundos se puede deshacer. Apagada, el aviso de siempre.
+   */
+  private announceAdded(count: number, beforeIds: ReadonlySet<number>): void {
+    const message = `${count} línea(s) agregada(s)`;
+    const orderId = this.session()?.order_id;
+    const lines = (this.items() ?? []).filter(
+      (it) =>
+        !beforeIds.has(it.id) && !it.cancelled_at && !this.isPrepared(it) && !this.isItemFired(it),
+    );
+    const added = lines.map((it) => it.id);
+    if (
+      this.settingsFacade.settings()?.restaurant?.auto_delivery !== true ||
+      !orderId ||
+      added.length === 0
+    ) {
+      this.toastService.success(message);
+      return;
+    }
+    // Lo que va a producción no se entrega solo: no espera nada.
+    this.autoDelivery.start(
+      lines.filter((it) => it.fulfillment_destination !== 'production').map((it) => it.id),
+    );
+    offerUndoAdded(
+      this.toastService,
+      this.destroyRef,
+      message,
+      () => this.tablesService.undoAddedItems(orderId, added),
+      () => {
+        const id = this.session()?.id;
+        if (id) this.loadSession(id, { silent: true });
+      },
+    );
   }
 
   /**

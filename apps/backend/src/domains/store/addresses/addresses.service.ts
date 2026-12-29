@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
+import { customerVisibleName } from '../../../common/helpers/customer-display-name.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { AccessValidationService } from '@common/services/access-validation.service';
 import {
@@ -661,13 +662,18 @@ export class AddressesService {
         user_roles: { some: { roles: { name: 'customer' } } },
         store_users: { some: { store_id } },
       },
-      select: { id: true, first_name: true, last_name: true, legal_name: true },
+      select: {
+        id: true,
+        first_name: true,
+        last_name: true,
+        legal_name: true,
+        // Lo que se muestra cuando el cliente está sin nombre.
+        phone: true,
+        email: true,
+      },
     });
     if (!owner) return;
-    const name =
-      owner.legal_name?.trim() ||
-      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
-      `Cliente #${owner.id}`;
+    const name = customerVisibleName(owner);
     throw new VendixHttpException(
       ErrorCodes.SYS_CONFLICT_001,
       `Ya existe un cliente con este documento en esta tienda: ${name}`,

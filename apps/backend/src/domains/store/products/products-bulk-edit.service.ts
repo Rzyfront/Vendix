@@ -43,9 +43,11 @@ import {
 import { BrandActionMode } from './dto/bulk-edit-products.dto';
 import {
   applyUsageNatureRules,
+  isNeverSellable,
   isSaleNature,
   USAGE_NATURE_LABELS,
   UsageNature,
+  usageNatureCompanions,
 } from './services/product-usage-nature.util';
 import {
   findProductTaxComboViolation,
@@ -63,12 +65,26 @@ import {
   type BulkAdjustablePriceField,
   type PriceAdjustmentInstruction,
 } from './services/bulk-price-adjustment.util';
-import { Prisma } from '@prisma/client';
+import {
+  adjustStockCost,
+  isPieceUnit,
+  isSameUnit,
+  principalSaleUomId,
+  resolveCostUnits,
+  returnToSaleUnits,
+  type BulkUnitChanges,
+  stockCostToSale,
+  type CostUnits,
+} from './services/product-uom-config.util';
+import { uomRatio } from '@common/money-kernel/uom-conversion';
+import { Prisma, type products } from '@prisma/client';
+import { formatNumber } from '../documents/templates/template-tokens';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   findReservedInventoryChanges,
   RESERVED_INVENTORY_CHANGE_MESSAGE,
 } from './services/reserved-inventory-change.util';
+import { stationProductLocked } from '../service-stations/booking-offer/station-product-lock.util';
 
 /** Etiqueta humana de cada campo con ajuste relativo (QUI-754). */
 const ADJUSTABLE_FIELD_LABELS: Record<BulkAdjustablePriceField, string> = {
@@ -167,6 +183,13 @@ interface EffectiveChanges {
   neutralized: boolean;
 }
 
+/** Una unidad de venta en el diff (`sale_uoms`). */
+interface SaleUomDiff {
+  id: number;
+  name: string;
+  is_principal: boolean;
+}
+
 /** Fila mínima para clasificar un archivado: no hay diff que calcular. */
 interface ArchiveProductRow {
   id: number;
@@ -207,7 +230,7 @@ interface ArchiveConstraints {
 const TERMINAL_ORDER_STATES = ['finished', 'cancelled', 'refunded'] as const;
 
 /**
- * Las 36 claves escalares de `BulkEditableChangesDto`, en el orden del DTO.
+ * Las claves escalares de `BulkEditableChangesDto`, en el orden del DTO.
  *
  * El diff se calcula EXCLUSIVAMENTE sobre esta lista, no sobre las claves del
  * payload efectivo, porque `sanitizeIngredientPayload()` inyecta dos campos que
@@ -271,7 +294,102 @@ const BULK_EDITABLE_FIELDS: readonly string[] = [
   'send_preconsultation',
   'consultation_template_id',
   'preconsultation_template_id',
+  // QUI-1410. `sale_uoms` es relacional: su diff se arma aparte.
+  'usage_nature',
+  'iva_excluded',
+  'fiscal_category_code',
+  'production_site',
+  'production_plant_id',
+  'requires_station',
+  'rental_pricing_mode',
+  'booking_slot_capacity',
+  'recurrence_interval_days',
+  'service_arrival_time',
+  'plan_duration_days',
+  'plan_duration_nights',
+  'plan_departure_mode',
+  'plan_price_mode',
+  'plan_min_pax',
+  'plan_max_pax',
+  'plan_includes',
+  'plan_excludes',
+  'plan_recommendations',
 ];
+
+/** Datos que solo leen los planes (`service_pricing_type = package`). */
+const PLAN_FIELDS = [
+  'plan_duration_days',
+  'plan_duration_nights',
+  'plan_departure_mode',
+  'plan_price_mode',
+  'plan_min_pax',
+  'plan_max_pax',
+  'plan_includes',
+  'plan_excludes',
+  'plan_recommendations',
+] as const;
+
+/**
+ * QUI-1410 — campos cuyo resultado depende de otras reglas de `update()`
+ * (estación, plan, producción, IVA, uso, precio, unidades, costo, noches de
+ * hotel). Si el lote trae alguno, la vista previa ensaya la fila con `rehearseConfigUpdate()`.
+ */
+const REHEARSED_FIELDS = [
+  'product_type',
+  'state',
+  'service_pricing_type',
+  'service_duration_minutes',
+  'service_duration_unit',
+  'is_recurring',
+  'recurrence_interval_days',
+  'requires_station',
+  'rental_pricing_mode',
+  'booking_mode',
+  'is_batch_produced',
+  'production_site',
+  'production_plant_id',
+  'iva_excluded',
+  'fiscal_category_code',
+  'stock_uom_id',
+  'purchase_uom_id',
+  'price_unit_quantity',
+  'sale_uoms',
+  'cost_price',
+  'usage_nature',
+  'is_sellable',
+  'is_ingredient',
+  'pricing_type',
+  'base_price',
+  'sale_price',
+  ...PLAN_FIELDS,
+] as const;
+
+/** Cambios tras los que se dice por qué unidad queda el precio. */
+const PRICE_UNIT_FIELDS: ReadonlySet<string> = new Set([
+  'usage_nature',
+  'is_sellable',
+  'pricing_type',
+  'base_price',
+  'sale_price',
+  'stock_uom_id',
+  'price_unit_quantity',
+  'sale_uoms',
+]);
+
+/** Cambios en que el servidor entiende el costo y las unidades como en bloque. */
+const BULK_UOM_FIELDS = [
+  'sale_uoms',
+  'stock_uom_id',
+  'purchase_uom_id',
+  'pricing_type',
+  'cost_price',
+  'usage_nature',
+  'is_sellable',
+  'is_ingredient',
+] as const;
+
+/** Filas que se ensayan a la vez en la vista previa. */
+const PREVIEW_CONCURRENCY = 10;
 
 /**
  * Edición masiva de productos: preview read-only + aplicación fila por fila.
@@ -462,7 +580,13 @@ export class ProductsBulkEditService {
 
     // --- Clasificación ----------------------------------------------------
     const tierChangedIds = new Set<number>();
-    const items: BulkEditPreviewItemDto[] = ids.map((id) => {
+    const saleUoms = await this.loadSaleUomState(
+      dto.changes,
+      products.filter((product) => product.state !== ProductState.ARCHIVED),
+    );
+    const costUnits = await this.loadAdjustCostUnits(dto.changes, products);
+    const stationNames = await this.loadBookingStationNames(products);
+    const classify = async (id: number): Promise<BulkEditPreviewItemDto> => {
       const product = productById.get(id);
 
       // Mismo código que lanzará `update()` en el apply: ausente ⇒
@@ -488,7 +612,11 @@ export class ProductsBulkEditService {
       // inyectan ANTES de las neutralizaciones (insumo puro / naturaleza) para
       // que el preview anuncie lo mismo que `update()` persistirá.
       const adjustPlan = bulkAdjust
-        ? this.planPriceAdjustments(bulkAdjust, product)
+        ? this.planPriceAdjustments(
+            bulkAdjust,
+            product,
+            costUnits.get(product.id),
+          )
         : null;
       const productBatch = adjustPlan
         ? this.withAdjustedValues(batch, adjustPlan.values)
@@ -511,13 +639,35 @@ export class ProductsBulkEditService {
               product.has_multiple_price_tiers === true,
             )
           : null;
-      const effective: EffectiveChanges = tierPlan?.enablesFlag
+      const planned: EffectiveChanges = tierPlan?.enablesFlag
         ? {
             ...resolved,
             payload: { ...resolved.payload, has_multiple_price_tiers: true },
           }
         : resolved;
+      const rehearsal = await this.rehearseRow(
+        product,
+        planned.payload,
+        taxAction && bulkTax
+          ? this.resolveBulkTaxTarget(
+              taxAction,
+              bulkTax.normalizedMap,
+              new Map(
+                [...(productTaxesMap.get(product.id) ?? new Map())].map(
+                  ([cid, v]) => [cid, v.is_inclusive] as const,
+                ),
+              ),
+              (cid) => bulkTax.catalogById.get(cid)?.catalogDefault ?? false,
+            ).targetIds
+          : undefined,
+        adjustPlan?.values.cost_price !== undefined,
+      );
+      const effective: EffectiveChanges = {
+        ...planned,
+        payload: rehearsal.payload,
+      };
       const changes = this.buildDiff(product, effective.payload);
+      this.describeUnitDiffs(changes, rehearsal.costUnits);
 
       if (bulkTiers && tierState && tierPlan?.setChanged) {
         const currentIds = tierState.assigned.get(product.id) ?? [];
@@ -650,6 +800,26 @@ export class ProductsBulkEditService {
         Object.keys(adjustPlan?.values ?? {}).length === 0 &&
         Object.keys(tierPlan?.payload ?? {}).length === 0;
 
+      // Un insumo no lleva unidades de venta: `update()` las vacía aunque el
+      // lote pida otras o no las mencione.
+      if (saleUoms && !noOpWrite) {
+        const current = saleUoms.current.get(product.id) ?? [];
+        const asked = effective.payload.sale_uoms as unknown[] | undefined;
+        // `[]` sin pedirlo: volvió a la venta y queda por pieza.
+        const next: SaleUomDiff[] | null | undefined = effective.neutralized
+          ? null
+          : asked?.length
+            ? saleUoms.requested
+            : asked && [];
+        if (
+          next === null
+            ? current.length > 0
+            : next && JSON.stringify(current) !== JSON.stringify(next)
+        ) {
+          changes.push({ field: 'sale_uoms', current, next });
+        }
+      }
+
       // QUI-754 — un ajuste cuyo resultado no cabe en la columna no se aplica.
       // Va ANTES de detectFailure: apply() lanza el desborde antes de llamar a
       // `update()`, así que una fila con dos problemas da el mismo código y
@@ -682,9 +852,13 @@ export class ProductsBulkEditService {
             variantProductIds,
             derivedFactorProductIds,
             requestedTrackInventory,
+            stationNames,
           );
       if (failure) {
         return { ...base, status: 'error', ...failure };
+      }
+      if (rehearsal.failure && !noOpWrite) {
+        return { ...base, status: 'error', ...rehearsal.failure };
       }
 
       // Multi-tarifa ⊕ variantes: `update()` rechaza encender el flag sobre un
@@ -738,6 +912,9 @@ export class ProductsBulkEditService {
         batch,
         ingredientCapableStores,
         activeRecipeProductIds,
+        { ...dto.changes, ...adjustPlan?.values },
+        changes.length > 0,
+        rehearsal.costUnits?.next.name ?? null,
       );
 
       if (taxAction && bulkTax) {
@@ -766,6 +943,41 @@ export class ProductsBulkEditService {
         );
       }
 
+      if (rehearsal.convertsStock) {
+        warnings.push(
+          'Tiene inventario: sus existencias, costos, lotes y recetas se convierten a la nueva unidad.',
+        );
+      }
+
+      if (rehearsal.costUnits && !effective.neutralized) {
+        warnings.push(
+          ...this.saleUnitNotices(
+            product,
+            changes,
+            effective.payload,
+            rehearsal.costUnits,
+          ),
+        );
+      }
+      // Con cualquiera de los dos campos: un bulto de 25 pasaría de 25 kg a 25 g.
+      if (
+        rehearsal.stockUnitChanges &&
+        (effective.payload.has_multiple_price_tiers ??
+          product.has_multiple_price_tiers) === true
+      ) {
+        warnings.push(
+          'Si se vende por caja o bulto, revisa en su ficha cuántas unidades trae y su precio: ese número no se convierte y cada venta descontaría otra cantidad.',
+        );
+      }
+      if (rehearsal.staleThresholds) {
+        warnings.push(
+          'Sus mínimos de inventario conservan el número y pasan a leerse en la nueva unidad: revísalos.',
+        );
+      }
+      if (rehearsal.variantCosts.length > 0) {
+        warnings.push(this.variantCostNotice(rehearsal.variantCosts));
+      }
+
       if (tierPlan?.changed) tierChangedIds.add(product.id);
 
       if (warnings.length > 0) {
@@ -773,7 +985,15 @@ export class ProductsBulkEditService {
       }
 
       return { ...base, status: 'ok' };
-    });
+    };
+    const items: BulkEditPreviewItemDto[] = [];
+    for (let from = 0; from < ids.length; from += PREVIEW_CONCURRENCY) {
+      items.push(
+        ...(await Promise.all(
+          ids.slice(from, from + PREVIEW_CONCURRENCY).map(classify),
+        )),
+      );
+    }
 
     return {
       total: items.length,
@@ -829,9 +1049,16 @@ export class ProductsBulkEditService {
         track_inventory: true,
         stock_uom_id: true,
         purchase_uom_id: true,
+        price_unit_quantity: true,
+        pricing_type: true,
         // Tarifas: mismo cálculo de neutralización y flag que el preview.
         store_id: true,
         usage_nature: true,
+        // Lo que acompaña a la naturaleza (`usageNatureCompanions`).
+        is_sellable: true,
+        is_ingredient: true,
+        is_combo: true,
+        product_type: true,
         has_multiple_price_tiers: true,
         state: true,
         // QUI-753/754 — marca actual y valores base de los ajustes relativos.
@@ -930,6 +1157,7 @@ export class ProductsBulkEditService {
       dto.changes.brand_action,
     );
     const bulkAdjust = this.resolveBulkAdjustments(dto.changes);
+    const costUnits = await this.loadAdjustCostUnits(dto.changes, rows);
     const hasRelationalActions =
       !!bulkTiers || !!bulkCategories || !!bulkBrand || !!bulkAdjust;
 
@@ -985,6 +1213,12 @@ export class ProductsBulkEditService {
         }
 
         const row = rowById.get(id);
+        if (row) {
+          Object.assign(
+            productPayload,
+            usageNatureCompanions(productPayload, row),
+          );
+        }
 
         // QUI-753 — categorías: MISMO resolvedor que el preview; solo viaja si
         // el conjunto cambia (añadir lo ya asignado no reescribe nada).
@@ -1034,10 +1268,12 @@ export class ProductsBulkEditService {
         // medio (p. ej. una compra que recalcula el costo), la fila falla en
         // vez de pisarla con «valor viejo + ajuste».
         let expectedValues: Record<string, unknown> | undefined;
+        let costAdjusted = false;
         if (bulkAdjust && row && row.state !== ProductState.ARCHIVED) {
           const plan = this.planPriceAdjustments(
             bulkAdjust,
             row as unknown as ProductRow,
+            costUnits.get(id),
           );
           if (plan.error) {
             throw new VendixHttpException(
@@ -1046,6 +1282,7 @@ export class ProductsBulkEditService {
             );
           }
           Object.assign(productPayload, plan.values);
+          costAdjusted = plan.values.cost_price !== undefined;
           const adjustedFields = Object.keys(plan.values);
           if (adjustedFields.length > 0) {
             // `update()` valida la oferta con el estado que lee ANTES de su
@@ -1054,6 +1291,12 @@ export class ProductsBulkEditService {
             // simultáneo de la oferta haga fallar la fila en vez de validarla
             // con valores viejos.
             const guardedFields = new Set<string>(adjustedFields);
+            // El costo se calculó por la unidad en que se vende.
+            if (costAdjusted) {
+              guardedFields.add('stock_uom_id');
+              guardedFields.add('price_unit_quantity');
+              guardedFields.add('pricing_type');
+            }
             if (
               guardedFields.has('base_price') ||
               guardedFields.has('sale_price')
@@ -1124,8 +1367,17 @@ export class ProductsBulkEditService {
               >,
             }),
             // QUI-1209 — los productos de esta edición se registran juntos.
-            ...(productPayload.tax_category_ids !== undefined && {
+            ...((productPayload.tax_category_ids !== undefined ||
+              productPayload.iva_excluded !== undefined ||
+              productPayload.fiscal_category_code !== undefined) && {
               tax_change: { via: 'manual' as const, batch_id: taxBatchId },
+            }),
+            // QUI-1410 — el costo, solo o con unidades, se entiende por la
+            // unidad en que se vende y sigue a la de inventario.
+            ...(BULK_UOM_FIELDS.some(
+              (field) => productPayload[field] !== undefined,
+            ) && {
+              bulk_uom: { cost_adjusted: costAdjusted },
             }),
           },
         );
@@ -1844,14 +2096,14 @@ export class ProductsBulkEditService {
    */
   private sanitizeIngredientPayload(
     payload: Record<string, any>,
+    existingIsIngredient?: boolean | null,
   ): EffectiveChanges {
     const isPure = !!payload.is_ingredient && payload.is_sellable === false;
     if (!isPure) {
       // Regla del dueño: todo insumo (vendible o no) queda fuera de ecommerce.
-      // Las filas que YA son insumo y el lote no marca como tal las cubre
-      // ProductsService.update() (que lee is_ingredient del producto existente);
-      // aquí solo se refleja el caso del lote que deja is_ingredient=true.
-      if (payload.is_ingredient === true) {
+      // Si el lote no trae `is_ingredient` se hereda el del producto, igual que
+      // `update()`; en el paso de lote todavía no hay producto.
+      if ((payload.is_ingredient ?? existingIsIngredient) === true) {
         return {
           payload: {
             ...payload,
@@ -1950,7 +2202,13 @@ export class ProductsBulkEditService {
     ingredientCapableStores: Map<number, boolean>,
   ): EffectiveChanges {
     const gated = this.enforceIngredientCapability(
-      batch.payload,
+      {
+        ...batch.payload,
+        ...usageNatureCompanions(
+          batch.payload,
+          product as Record<string, any>,
+        ),
+      },
       product.store_id,
       ingredientCapableStores,
     );
@@ -1960,6 +2218,7 @@ export class ProductsBulkEditService {
     // re-sanitize. Sin esto el preview anunciaría cambios que el apply no hace.
     const natured = this.sanitizeIngredientPayload(
       applyUsageNatureRules(resanitized.payload, product.usage_nature),
+      product.is_ingredient,
     );
     // El sanitizer de lote ya pudo haber neutralizado precios ANTES del gate, y
     // el gate no revierte esa neutralización: se persiste igual. Se propaga el
@@ -1983,6 +2242,7 @@ export class ProductsBulkEditService {
     variantProductIds: Set<number>,
     derivedFactorProductIds: Set<number>,
     requestedTrackInventory: unknown,
+    stationNames: ReadonlyMap<number, string>,
   ): { code: string; message: string } | null {
     // 0. `purchase_to_stock_factor` sobre una pareja de UoM derivable del
     //    catálogo: el factor es crítico de costeo y `update()` lo recalcula
@@ -2008,6 +2268,16 @@ export class ProductsBulkEditService {
       variantProductIds,
     );
     if (trackFailure) return trackFailure;
+
+    // 0a'. QUI-1413 — el servicio de reserva de una estación solo se cambia
+    //    desde ella: `update()` lo rechaza antes que nada.
+    const stationName = stationNames.get(product.id);
+    if (stationName !== undefined) {
+      const { code, message } = this.extractErrorInfo(
+        stationProductLocked(stationName),
+      );
+      return { code: code ?? ErrorCodes.PROD_VALIDATE_001.code, message };
+    }
 
     // 0b. Oferta: `update()` corre `assertProductSaleValid` (precio de oferta
     //    > 0 y < precio base cuando hay oferta) antes del bloqueo de reservas.
@@ -2081,6 +2351,325 @@ export class ProductsBulkEditService {
     if (consultationError) return consultationError;
 
     return null;
+  }
+
+  /**
+   * QUI-1410 — ensaya la fila con las reglas de `update()` (ver
+   * `rehearseConfigUpdate`). Devuelve el cambio como quedaría y, si `update()`
+   * lo rechazaría, el motivo con el mismo texto.
+   */
+  private async rehearseRow(
+    product: ProductRow,
+    payload: Record<string, any>,
+    nextTaxIds: number[] | undefined,
+    costAdjusted: boolean,
+  ): Promise<{
+    payload: Record<string, any>;
+    convertsStock: boolean;
+    costUnits: CostUnits | null;
+    variantCosts: Array<{ name: string; current: number; next: number }>;
+    staleThresholds: boolean;
+    stockUnitChanges: boolean;
+    failure: { code: string; message: string } | null;
+  }> {
+    const same = {
+      payload,
+      convertsStock: false,
+      costUnits: null,
+      variantCosts: [],
+      staleThresholds: false,
+      stockUnitChanges: false,
+      failure: null,
+    };
+    const needed =
+      REHEARSED_FIELDS.some((field) => payload[field] !== undefined) ||
+      (nextTaxIds !== undefined && product.iva_excluded === true);
+    if (!needed) return same;
+    try {
+      const rehearsed = await this.productsService.rehearseConfigUpdate(
+        product as unknown as products,
+        {
+          ...payload,
+          ...(nextTaxIds && { tax_category_ids: nextTaxIds }),
+        } as UpdateProductDto,
+        { cost_adjusted: costAdjusted },
+      );
+      return {
+        payload: rehearsed.payload as Record<string, any>,
+        convertsStock: rehearsed.converts_stock,
+        costUnits: rehearsed.cost_units ?? null,
+        variantCosts: rehearsed.variant_costs ?? [],
+        staleThresholds: rehearsed.stale_thresholds === true,
+        stockUnitChanges: rehearsed.stock_unit_changes === true,
+        failure: null,
+      };
+    } catch (error) {
+      if (!(error instanceof HttpException)) throw error;
+      const { code, message } = this.extractErrorInfo(error);
+      return {
+        ...same,
+        failure: { code: code ?? ErrorCodes.PROD_VALIDATE_001.code, message },
+      };
+    }
+  }
+
+  /**
+   * QUI-1410 — por qué unidad queda el precio. LA única regla: compara la unidad
+   * en que se vendía con la del estado FINAL (`resolveCostUnits`), cambie lo que
+   * cambie el lote (precio, uso, tipo de venta o unidades). El precio nunca se
+   * convierte. Por pieza no hace falta decirlo.
+   *
+   * Si el precio cambia, su diff ya dice la unidad (`describeUnitDiffs`).
+   */
+  private saleUnitNotices(
+    product: ProductRow,
+    changes: BulkEditFieldDiffDto[],
+    payload: Record<string, any>,
+    units: CostUnits,
+  ): string[] {
+    const after = {
+      ...product,
+      usage_nature: payload.usage_nature ?? product.usage_nature,
+      is_sellable: payload.is_sellable ?? product.is_sellable,
+      is_ingredient: payload.is_ingredient ?? product.is_ingredient,
+    };
+    if (
+      isNeverSellable(after) ||
+      !changes.some((change) => PRICE_UNIT_FIELDS.has(change.field))
+    ) {
+      return [];
+    }
+    const [from, to] = [units.current.name, units.next.name];
+    const price = Number(payload.base_price ?? product.base_price ?? 0);
+    const amount = price > 0 ? formatNumber(price) : null;
+    const same = isSameUnit(units.current.unit, units.next.unit);
+    const changed = (field: string) =>
+      changes.some((change) => change.field === field);
+
+    if (isNeverSellable(product)) {
+      const notices: string[] = [];
+      if (amount && !changed('base_price') && !isPieceUnit(units.next.unit)) {
+        notices.push(`Queda a la venta a ${amount} por ${to}.`);
+      }
+      // De gramos a pieza no hay conversión posible: el número se queda.
+      const cost = stockCostToSale(Number(product.cost_price ?? 0), units.current);
+      if (
+        uomRatio(units.current.unit, units.next.unit) === null &&
+        cost > 0 &&
+        payload.cost_price === undefined
+      ) {
+        notices.push(
+          `Su costo conserva el número: ${formatNumber(cost)} por ${from} pasa a ser ${formatNumber(cost)} por ${to}. Revísalo.`,
+        );
+      }
+      return notices;
+    }
+    if (same) {
+      return amount && !changed('base_price') && !isPieceUnit(units.next.unit)
+        ? [`Su precio sigue siendo por ${to}: ${amount}.`]
+        : [];
+    }
+    const own =
+      payload.base_price === undefined && amount
+        ? `El precio no se convierte: ${amount} por ${from} pasa a ser ${amount} por ${to}.`
+        : `Se vendía por ${from} y pasa a venderse por ${to}${amount ? `: ${amount}` : ''}.`;
+    return [
+      `${own} El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`,
+    ];
+  }
+
+  /**
+   * QUI-1413 — servicios de reserva de una estación, con el nombre de ella. Solo
+   * consulta si algún producto usa estación, igual que `assertNotStationProduct`.
+   */
+  private async loadBookingStationNames(
+    products: ProductRow[],
+  ): Promise<Map<number, string>> {
+    const ids = products
+      .filter((product) => product.requires_station)
+      .map((product) => product.id);
+    const names = new Map<number, string>();
+    if (ids.length === 0) return names;
+    const stations = await this.prisma.service_stations.findMany({
+      where: { booking_product_id: { in: ids } },
+      select: { name: true, booking_product_id: true },
+      orderBy: { id: 'asc' },
+    });
+    for (const { booking_product_id, name } of stations) {
+      if (booking_product_id != null && !names.has(booking_product_id)) {
+        names.set(booking_product_id, name);
+      }
+    }
+    return names;
+  }
+
+  /**
+   * QUI-1410 — unidades con que se lee el costo de cada producto, para los
+   * ajustes relativos. Misma regla (`resolveCostUnits`) que `update()`.
+   */
+  private async loadAdjustCostUnits(
+    changes: BulkEditableChangesDto,
+    products: Array<{
+      id: number;
+      stock_uom_id?: number | null;
+      price_unit_quantity?: number | null;
+      pricing_type?: string | null;
+      usage_nature?: string | null;
+      is_sellable?: boolean | null;
+      is_ingredient?: boolean | null;
+      product_type?: string | null;
+      name: string;
+    }>,
+  ): Promise<Map<number, CostUnits>> {
+    if (!changes.price_adjustments?.cost_price || products.length === 0) {
+      return new Map();
+    }
+    const [catalog, saleUoms] = await Promise.all([
+      this.prisma.units_of_measure.findMany({
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          dimension: true,
+          factor_to_base: true,
+        },
+      }),
+      this.prisma.product_sale_uoms.findMany({
+        where: { product_id: { in: products.map((product) => product.id) } },
+        select: { product_id: true, uom_id: true, is_principal: true },
+      }),
+    ]);
+    const asked = (product: (typeof products)[number]) => {
+      const own = {
+        ...changes,
+        ...usageNatureCompanions(changes, product),
+      } as BulkUnitChanges;
+      return { ...own, ...returnToSaleUnits(catalog, product, own)?.changes };
+    };
+    return new Map(
+      products.map((product) => [
+        product.id,
+        resolveCostUnits(
+          catalog,
+          {
+            stock_uom_id: product.stock_uom_id,
+            price_unit_quantity: product.price_unit_quantity,
+            pricing_type: product.pricing_type,
+            principal_uom_id: principalSaleUomId(
+              saleUoms.filter((row) => row.product_id === product.id),
+            ),
+          },
+          asked(product),
+        ),
+      ]),
+    );
+  }
+
+  /**
+   * El costo, además de como se guarda, por la unidad en que se vende. Y el
+   * precio, que ya se guarda por ella, dice cuál es si no es por pieza.
+   */
+  private describeUnitDiffs(
+    changes: BulkEditFieldDiffDto[],
+    units: CostUnits | null,
+  ): void {
+    if (!units) return;
+    const measured = ![units.current, units.next].every(({ unit }) =>
+      isPieceUnit(unit),
+    );
+    for (const diff of changes) {
+      const isCost = diff.field === 'cost_price';
+      const isPrice = diff.field === 'base_price' || diff.field === 'sale_price';
+      if (!isCost && !(isPrice && measured)) continue;
+      const read = (value: unknown, unit: CostUnits['current']) => ({
+        amount:
+          value == null
+            ? null
+            : isCost
+              ? stockCostToSale(Number(value), unit)
+              : Number(value),
+        unit: unit.name,
+      });
+      diff.per_unit = {
+        current: read(diff.current, units.current),
+        next: read(diff.next, units.next),
+      };
+    }
+  }
+
+  /** Antes y después del costo de las variantes; las primeras tres. */
+  private variantCostNotice(
+    costs: Array<{ name: string; current: number; next: number }>,
+  ): string {
+    const shown = costs
+      .slice(0, 3)
+      .map(
+        (cost) =>
+          `${cost.name} ${formatNumber(cost.current)} → ${formatNumber(cost.next)}`,
+      )
+      .join(', ');
+    const rest = costs.length - 3;
+    return `Costo de sus variantes en la nueva unidad de inventario: ${shown}${rest > 0 ? ` y ${rest} más` : ''}.`;
+  }
+
+  /**
+   * Unidades de venta actuales y pedidas, con nombre, para el diff. También se
+   * leen sin pedirlas si algún producto puede quedar como insumo: las pierde.
+   */
+  private async loadSaleUomState(
+    changes: BulkEditableChangesDto,
+    products: ProductRow[],
+  ): Promise<{
+    current: Map<number, SaleUomDiff[]>;
+    requested: SaleUomDiff[] | null;
+  } | null> {
+    const requested = changes.sale_uoms;
+    const mayDrop =
+      changes.usage_nature === 'supply' ||
+      changes.is_ingredient === true ||
+      products.some(isNeverSellable);
+    if ((!requested && !mayDrop) || products.length === 0) return null;
+    const productIds = products.map((product) => product.id);
+    const [rows, catalog] = await Promise.all([
+      this.prisma.product_sale_uoms.findMany({
+        where: { product_id: { in: productIds } },
+        select: {
+          product_id: true,
+          uom_id: true,
+          is_principal: true,
+          uom: { select: { name: true } },
+        },
+      }),
+      this.prisma.units_of_measure.findMany({
+        where: { id: { in: (requested ?? []).map((row) => row.uom_id) } },
+        select: { id: true, name: true },
+      }),
+    ]);
+    const nameById = new Map(catalog.map((uom) => [uom.id, uom.name]));
+    const byPrincipal = (a: SaleUomDiff, b: SaleUomDiff) =>
+      Number(b.is_principal) - Number(a.is_principal) || a.id - b.id;
+    const current = new Map<number, SaleUomDiff[]>();
+    for (const row of rows) {
+      const list = current.get(row.product_id) ?? [];
+      list.push({
+        id: row.uom_id,
+        name: row.uom?.name ?? `Unidad ${row.uom_id}`,
+        is_principal: row.is_principal === true,
+      });
+      current.set(row.product_id, list);
+    }
+    for (const list of current.values()) list.sort(byPrincipal);
+    return {
+      current,
+      requested:
+        requested
+          ?.map((row) => ({
+            id: row.uom_id,
+            name: nameById.get(row.uom_id) ?? `Unidad ${row.uom_id}`,
+            is_principal: row.is_principal === true,
+          }))
+          .sort(byPrincipal) ?? null,
+    };
   }
 
   /** Paso 0 de `detectFailure`; apply() lo lanza antes de todo. */
@@ -2174,23 +2763,95 @@ export class ProductsBulkEditService {
     batch: EffectiveChanges,
     ingredientCapableStores: Map<number, boolean>,
     activeRecipeProductIds: Set<number>,
+    /** Lo pedido, antes de neutralizar, con los ajustes ya calculados. */
+    asked: Record<string, any>,
+    hasChanges: boolean,
+    /** Unidad por la que queda el precio. */
+    priceUnit: string | null,
   ): string[] {
     const warnings: string[] = [];
 
     // `applyUsageNatureRules()` descarta en silencio los campos de venta.
+    const nextNature: string | null =
+      effective.payload.usage_nature ?? product.usage_nature;
     if (
-      !isSaleNature(product.usage_nature) &&
+      !isSaleNature(nextNature) &&
       BULK_SALE_FIELDS.some((field) => {
         const value = batch.payload[field];
         return value === true || (typeof value === 'string' && value !== '');
       })
     ) {
       const label =
-        USAGE_NATURE_LABELS[product.usage_nature as UsageNature] ??
-        product.usage_nature;
+        USAGE_NATURE_LABELS[nextNature as UsageNature] ?? nextNature;
       warnings.push(
         `Es un producto de ${label}: nunca se vende, así que los campos de venta del lote no se aplican.`,
       );
+    } else if (!isSaleNature(nextNature) && isSaleNature(product.usage_nature)) {
+      warnings.push(
+        `Pasa a ${USAGE_NATURE_LABELS[nextNature as UsageNature] ?? nextNature}: deja de venderse en caja y en la tienda en línea.`,
+      );
+    }
+
+    // QUI-1410 — se guarda, pero no tiene efecto en este producto.
+    const next = <T = unknown>(field: string): T =>
+      (effective.payload[field] !== undefined
+        ? effective.payload[field]
+        : product[field]) as T;
+    // Pasar a Insumo dejó el precio en 0; al volver a Venta se vendería gratis.
+    if (
+      isNeverSellable(product) &&
+      isSaleNature(nextNature) &&
+      next('is_sellable') !== false &&
+      !(Number(next('base_price') ?? 0) > 0)
+    ) {
+      warnings.push(
+        `Queda a la venta con precio $0${priceUnit ? ` por ${priceUnit}` : ''}: escríbele un precio.`,
+      );
+    }
+    if (
+      isSaleNature(nextNature) &&
+      !effective.neutralized &&
+      next('is_ingredient') === true &&
+      (asked.available_for_ecommerce === true || asked.is_featured === true)
+    ) {
+      warnings.push(
+        'También es insumo: no se publica ni se destaca en la tienda en línea.',
+      );
+    }
+    const requested = (field: string) =>
+      batch.payload[field] !== undefined && batch.payload[field] !== null;
+    if (
+      PLAN_FIELDS.some(requested) &&
+      next('service_pricing_type') !== 'package'
+    ) {
+      warnings.push(
+        'No es un plan (servicio cobrado por paquete): los datos del plan se guardan, pero no se usan.',
+      );
+    }
+    if (requested('recurrence_interval_days') && next('is_recurring') !== true) {
+      warnings.push(
+        'No es un servicio recurrente: el intervalo se guarda, pero no se usa.',
+      );
+    }
+    if (
+      requested('booking_slot_capacity') &&
+      next('booking_mode') === 'provider_required'
+    ) {
+      warnings.push(
+        'Se reserva con profesional: los cupos por horario solo cuentan en reserva libre o híbrida.',
+      );
+    }
+    if (
+      (requested('production_site') || requested('production_plant_id')) &&
+      next('is_batch_produced') !== true
+    ) {
+      warnings.push(
+        'No se produce por lotes: el lugar de producción se guarda, pero no se usa.',
+      );
+    }
+    // Un IVA asignado en el mismo lote apaga la exclusión (misma regla del editor).
+    if (product.iva_excluded === true && effective.payload.iva_excluded === false && batch.payload.iva_excluded === undefined) {
+      warnings.push('Tenía «Excluido de IVA»: se desactiva porque ahora lleva IVA.');
     }
 
     // `enforceIngredientCapability()` apagará el flag en silencio.
@@ -2199,16 +2860,21 @@ export class ProductsBulkEditService {
       effective.payload.is_ingredient !== true
     ) {
       warnings.push(
-        'Las industrias de esta tienda no admiten insumos: "is_ingredient" se guardará como falso.',
+        'Las industrias de esta tienda no admiten insumos: «Es insumo» quedará apagado.',
       );
     }
 
-    // `sanitizeIngredientPayload()` ya anuló precios y flags de venta.
-    if (effective.neutralized) {
+    // `sanitizeIngredientPayload()` ya anuló precios y flags de venta. Se dice
+    // solo si algo cambia o si el lote pidió venderlo: repetir el mismo cambio
+    // en un insumo es «Ya estaba así».
+    const asksToSell =
+      !!asked.price_tier_action ||
+      Number(asked.base_price ?? 0) > 0 ||
+      Number(asked.sale_price ?? 0) > 0 ||
+      BULK_SALE_FIELDS.some((field) => !!asked[field]);
+    if (effective.neutralized && (hasChanges || asksToSell)) {
       warnings.push(
-        'Insumo puro (is_ingredient + no vendible): se anularán precio base, precio de oferta, "en oferta", ' +
-          'override de precio en POS, tramos de precio (incluidas sus asignaciones), disponibilidad en ecommerce, ' +
-          'destacado y el link de compra online.',
+        'Insumo que no se vende: queda con precio $0, sin oferta, tarifas, unidad de venta ni enlace de compra, y fuera de la tienda en línea.',
       );
     }
 
@@ -2818,11 +3484,13 @@ export class ProductsBulkEditService {
    * Valor final de cada ajuste para UNA fila, calculado con Decimal contra el
    * valor actual. Campo vacío (null) ⇒ no se ajusta y se avisa; resultado
    * negativo ⇒ piso en 0 y aviso; resultado fuera del tope de la columna ⇒
-   * error de la fila.
+   * error de la fila. El costo se ajusta por la unidad en que se vende
+   * (QUI-1410) y sale como se guarda, por unidad de inventario.
    */
   private planPriceAdjustments(
     adjustments: BulkAdjustments,
     product: ProductRow,
+    costUnits: CostUnits | undefined,
   ): ProductAdjustmentPlan {
     const values: Record<string, number> = {};
     const warnings: string[] = [];
@@ -2833,12 +3501,15 @@ export class ProductsBulkEditService {
         warnings.push(`El producto no tiene ${label}: no se ajusta.`);
         continue;
       }
-      const current =
+      const stored =
         typeof raw === 'object' ? String(raw) : (raw as number | string);
-      const { next, clamped, roundedToZero, zeroed } = applyPriceAdjustment(
-        current,
-        instruction,
-      );
+      const costAdjustment =
+        field === 'cost_price' && costUnits
+          ? adjustStockCost(stored, instruction, costUnits)
+          : null;
+      const current = costAdjustment?.unadjusted ?? stored;
+      const { next, clamped, roundedToZero, zeroed } =
+        costAdjustment ?? applyPriceAdjustment(stored, instruction);
       // Un porcentaje sobre 0 da 0: la fila avisa que el ajuste pedido no
       // cambia nada (preview y apply comparten este plan).
       if (

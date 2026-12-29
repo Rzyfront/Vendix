@@ -10,6 +10,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { keepsOwingInterest } from '../orders/shared/credit-interest-return.util';
 import { isEmptiedOrder } from '../orders/shared/emptied-order.util';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
@@ -22,6 +23,15 @@ import { givenBackCents } from '../payments/utils/order-balance-sync.util';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
 import { arCustomerSelect, projectArCustomer } from './utils/ar-customer.projection';
+import { customerDisplayName } from '../../../common/helpers/customer-display-name.helper';
+
+/** u3-21 — debtor fields the abono's journal entry carries as third party. */
+const AR_PAYMENT_CUSTOMER_SELECT = {
+  first_name: true,
+  last_name: true,
+  legal_name: true,
+  document_number: true,
+} satisfies Prisma.usersSelect;
 
 /**
  * QUI-979 — marca de la fila de `ar_payments` que asienta la cuota inicial de
@@ -256,6 +266,9 @@ export class AccountsReceivableService {
   ) {
     const ar = await this.prisma.accounts_receivable.findFirst({
       where: { id: ar_id },
+      // u3-21 — snapshot of the debtor for the abono's journal entry (third
+      // party name and NIT on the receivable line).
+      include: { customer: { select: AR_PAYMENT_CUSTOMER_SELECT } },
     });
 
     if (!ar) {
@@ -272,6 +285,15 @@ export class AccountsReceivableService {
     const result = await this.prisma.$transaction((tx: Prisma.TransactionClient) =>
       this.registerPaymentInTx(tx, ar, dto, user_id),
     );
+
+    // u3-21 (Q23 = B) — only a manual abono gets its journal entry here, after
+    // the commit. With `payment_id` its payment lane already posted it; with
+    // `already_received` (a surplus applied to Cartera, QUI-1360) the money had
+    // already come in and `credit_surplus.applied` posts it. Never inside
+    // `registerPaymentInTx`: the receivable would be credited twice (PERLA-C2).
+    if (!dto.payment_id && !dto.already_received) {
+      this.emitArPaymentRegistered(ar, result.payment, user_id);
+    }
 
     // A manual abono (no POS payment) that settles a credit sale completes the
     // credit. With `payment_id` the POS lane (`registerCreditPayment`) owns the
@@ -308,7 +330,13 @@ export class AccountsReceivableService {
         throw new BadRequestException('No se puede abonar una orden cancelada');
       }
       // El aviso de un pago ya registrado sí baja la cartera: entró antes.
-      if (order.state === 'refunded' && !dto.payment_id) {
+      // QUI-1398 — devolvió los productos, pero la tienda decidió que siga debiendo los
+      // intereses: Cartera es donde los paga.
+      const owes_interest =
+        order.state === 'refunded' &&
+        !dto.payment_id &&
+        (await keepsOwingInterest(tx, ar.source_id));
+      if (order.state === 'refunded' && !dto.payment_id && !owes_interest) {
         throw new BadRequestException('No se puede abonar una orden reembolsada');
       }
       // QUI-1311 — sin ítems activos la deuda se anula al cancelar la orden. Un
@@ -317,7 +345,11 @@ export class AccountsReceivableService {
         where: { order_id: ar.source_id },
         select: { cancelled_at: true, quantity: true, refunded_qty: true },
       });
-      if (!dto.payment_id && isEmptiedOrder({ state: order.state, order_items })) {
+      if (
+        !dto.payment_id &&
+        !owes_interest &&
+        isEmptiedOrder({ state: order.state, order_items })
+      ) {
         throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
       }
       // QUI-1287: el aviso del cobro llega después de guardarlo. Si en ese
@@ -515,6 +547,59 @@ export class AccountsReceivableService {
     });
 
     return { payment, ar: updated_ar };
+  }
+
+  /**
+   * `ar.payment_registered` after the commit (same pattern as
+   * `ap.payment_registered`). The accounting listener posts DR cash/bank /
+   * CR receivable. Never throws: the abono is already saved.
+   */
+  private emitArPaymentRegistered(
+    ar: {
+      id: number;
+      store_id: number;
+      organization_id: number;
+      customer_id: number;
+      source_type: string;
+      source_id: number | null;
+      document_number: string | null;
+      customer?: Prisma.usersGetPayload<{ select: typeof AR_PAYMENT_CUSTOMER_SELECT }> | null;
+    },
+    payment: {
+      id: number;
+      amount: Prisma.Decimal | number;
+      payment_method: string | null;
+      payment_date: Date;
+    },
+    user_id: number,
+  ): void {
+    try {
+      this.event_emitter.emit('ar.payment_registered', {
+        ar_id: ar.id,
+        ar_payment_id: payment.id,
+        organization_id: ar.organization_id,
+        store_id: ar.store_id,
+        customer_id: ar.customer_id,
+        // Same snapshot shape as `ar.written_off` / `credit_sale.created`: the
+        // engine never looks the third party up, it writes what the event carries.
+        customer: {
+          id: ar.customer_id,
+          name: customerDisplayName(ar.customer) || undefined,
+          tax_id: ar.customer?.document_number?.trim() || undefined,
+        },
+        amount: Number(payment.amount),
+        payment_method: payment.payment_method,
+        payment_date: payment.payment_date,
+        source_type: ar.source_type,
+        source_id: ar.source_id,
+        document_number: ar.document_number,
+        user_id,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `ar.payment_registered not emitted for AR #${ar.id} payment #${payment.id}: ${(error as Error).message}`,
+      );
+    }
   }
 
   /** `credit.completed` for a credit sale paid in full from Cuentas por Cobrar. Never throws. */

@@ -15,6 +15,13 @@
  * and two customized formats (logo `size_mm` 10 and 25, `position: full`,
  * opacity 60, roll and sheet; plus a fiscal header with `size_mm` 40).
  *
+ * QUI-1442 changed on purpose ONE thing: a ticket (roll) with the store logo and
+ * no chosen size prints it at 28 mm (20 mm on 58 mm paper). Sheets, the kitchen
+ * ticket, chosen sizes and the Vendix fallback logo keep their old bytes.
+ *
+ * QUI-1455 changed on purpose the factory dispatch note: its shipping block, which
+ * came out empty, now names the note, the customer, the address and the carrier.
+ *
  * Regenerate ONLY on purpose (never to hide a difference):
  *   PRINT_PARITY_UPDATE=1 npm run test:path -w apps/backend -- src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
  */

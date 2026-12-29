@@ -4,12 +4,14 @@ import { firstValueFrom, timeout, type Subscription } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { BrowserSpeechService } from '../../../../../../core/services/browser-speech.service';
 import { NotificationSoundPlayerService } from '../../../../../../core/services/notification-sound-player.service';
+import { SpokenQueueService } from '../../../../../../core/services/spoken-queue.service';
 import {
   NO_SPANISH_VOICE_MESSAGE,
   UNSUPPORTED_BROWSER_SPEECH_MESSAGE,
   type ActiveVoiceSource,
   type VoiceReadoutMode,
 } from '../../../../../../core/services/voice-readout.types';
+import { StoreVoiceModeService } from '../../../../../../core/services/store-voice-mode.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import type { KdsClosedTicketRef, KitchenTicket } from '../interfaces';
@@ -32,6 +34,8 @@ export interface KdsVoiceView {
   businessDate: string;
   now: number;
   available: boolean;
+  /** QUI-1458 — «Entregas automáticas» encendida en la tienda. */
+  autoDelivery?: boolean;
 }
 
 export interface KdsVoiceNotice {
@@ -94,13 +98,13 @@ const UNSUPPORTED_NOTICE: KdsVoiceNotice = {
  *
  * Tres modos por pantalla:
  * - `device` (por defecto en pantallas nuevas): voz gratuita del navegador/equipo;
- *   nunca llama a `POST /store/kds/voice` y funciona sin cupo de voz en el plan.
+ *   nunca llama a `POST /store/kds/voice` y funciona sin saldo de IA.
  * - `vendix`: voz con IA del servidor, con caché local por frase.
- * - `auto`: intenta voz Vendix y, si se acaban los minutos o falla, anuncia ese
+ * - `auto`: intenta voz Vendix y, si se acaba el saldo de IA o falla, anuncia ese
  *   mismo aviso una sola vez con la voz del equipo e indica cuál está sonando.
  *
  * Separación clave (QUI-1298): `available` solo refleja si la tienda quiere voz
- * en su KDS (`restaurant.kds_voice_enabled`), nunca si hay cupo de voz Vendix.
+ * en su KDS (`restaurant.kds_voice_enabled`), nunca si hay saldo de IA.
  */
 @Injectable({ providedIn: 'root' })
 export class KdsVoiceService {
@@ -108,8 +112,11 @@ export class KdsVoiceService {
   private readonly player = inject(KdsVoicePlayerService);
   private readonly browserSpeech = inject(BrowserSpeechService);
   private readonly sounds = inject(NotificationSoundPlayerService);
+  /** La fila compartida con los demás anuncios de esta pantalla (pagos). */
+  private readonly spoken = inject(SpokenQueueService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly preferences = inject(KdsVoicePreferencesService);
+  private readonly storeVoice = inject(StoreVoiceModeService);
 
   private readonly tracker = new KdsVoiceTracker();
   private readonly phrases = new Map<string, ArrayBuffer>();
@@ -118,7 +125,7 @@ export class KdsVoiceService {
   private speaking = false;
   /** La fila quedó esperando un toque que desbloquee el sonido. */
   private held = false;
-  /** En modo `auto`, la sesión ya cayó a la voz del equipo por cupo/plan. */
+  /** En modo `auto`, la sesión ya cayó a la voz del equipo por saldo/plan. */
   private autoFallbackActive = false;
   /** Lo último que mostró el tablero: decide qué avisos retenidos siguen en pie. */
   private tickets: KitchenTicket[] = [];
@@ -130,7 +137,7 @@ export class KdsVoiceService {
 
   /**
    * Interruptor de la tienda («la tienda quiere voz en su KDS»). Independiente
-   * del plan y del cupo de voz Vendix. La cocina física no usa este tablero.
+   * del plan y del saldo de IA. La cocina física no usa este tablero.
    */
   private readonly storeSwitch = linkedSignal(() => {
     const restaurant = this.settings.settings()?.restaurant;
@@ -139,7 +146,8 @@ export class KdsVoiceService {
   readonly available = this.storeSwitch.asReadonly();
   readonly enabled = computed(() => this.available() && this.preferences.enabled());
 
-  private readonly _activeSource = signal<ActiveVoiceSource>(
+  /** Sigue a la voz elegida, aunque la cambie la tienda; el respaldo automático la corrige. */
+  private readonly _activeSource = linkedSignal<ActiveVoiceSource>(() =>
     this.preferences.mode() === 'device' ? 'device' : 'vendix',
   );
   readonly activeSource = this._activeSource.asReadonly();
@@ -187,8 +195,19 @@ export class KdsVoiceService {
   setMode(mode: VoiceReadoutMode): void {
     this.browserSpeech.unlock();
     this.preferences.setMode(mode);
+    this.restartSource();
+  }
+
+  /** Vuelve a la voz de la tienda, con los avisos de respaldo en limpio. */
+  useStoreMode(): void {
+    this.browserSpeech.unlock();
+    this.preferences.useStoreMode();
+    this.restartSource();
+  }
+
+  private restartSource(): void {
     this.autoFallbackActive = false;
-    this._activeSource.set(mode === 'device' ? 'device' : 'vendix');
+    this._activeSource.set(this.preferences.mode() === 'device' ? 'device' : 'vendix');
     this._notice.set(null);
   }
 
@@ -209,6 +228,7 @@ export class KdsVoiceService {
       view.businessDate,
       view.now,
       view.closed,
+      view.autoDelivery,
     );
     if (events.length && this.enabled()) this.announce(events);
   }
@@ -229,16 +249,17 @@ export class KdsVoiceService {
   }
 
   /**
-   * Lee el interruptor de la tienda al entrar al tablero.
+   * Lee el interruptor y la voz de la tienda al entrar al tablero.
    * Si el modo es «este equipo» no se toca ningún endpoint de síntesis; este
-   * GET solo consulta el ajuste de la tienda (no depende del plan ni del cupo).
+   * GET solo consulta los ajustes de la tienda (no depende del plan ni del cupo).
    */
   private readSwitch(): void {
     this.switchRead?.unsubscribe();
     this.switchRead = this.http
-      .get<{ data: { enabled: boolean } }>(`${environment.apiUrl}/store/kds/voice/status`)
+      .get<{ data: { enabled: boolean; mode?: VoiceReadoutMode } }>(`${environment.apiUrl}/store/kds/voice/status`)
       .subscribe({
         next: (response) => {
+          this.storeVoice.sync(response?.data?.mode);
           const enabled = response?.data?.enabled;
           if (typeof enabled !== 'boolean' || enabled === this.available()) return;
           this.storeSwitch.set(enabled);
@@ -391,12 +412,16 @@ export class KdsVoiceService {
       this._notice.set(null);
       // Los sonidos de notificación callan solo mientras la voz suena: si la
       // frase tarda o falla, la pantalla conserva su campana.
-      this.sounds.holdForVoice(true);
-      try {
-        await this.player.play(audio, this.preferences.volume());
-      } finally {
-        this.sounds.holdForVoice(false);
-      }
+      await this.spoken.turn('kitchen', async () => {
+        // Pudo envejecer mientras esperaba que otro anuncio terminara.
+        if (!isCurrent()) return;
+        this.sounds.holdForVoice(true);
+        try {
+          await this.player.play(audio, this.preferences.volume());
+        } finally {
+          this.sounds.holdForVoice(false);
+        }
+      });
       return 'done';
     } catch (error) {
       if (!isCurrent()) return 'done';
@@ -440,10 +465,10 @@ export class KdsVoiceService {
 
     const fallbackMessage =
       code === 'KDS_VOICE_QUOTA_EXHAUSTED'
-        ? 'Se agotaron los minutos de voz Vendix; anunciando con la voz de este equipo.'
+        ? 'Tu tienda se quedó sin saldo de IA; anunciando con la voz del dispositivo.'
         : code === 'KDS_VOICE_NOT_IN_PLAN'
-          ? 'Tu plan no incluye voz Vendix; anunciando con la voz de este equipo.'
-          : 'No se pudo usar la voz Vendix; anunciando con la voz de este equipo.';
+          ? 'Tu plan no incluye la Voz de Vendix; anunciando con la voz del dispositivo.'
+          : 'No se pudo usar la Voz de Vendix; anunciando con la voz del dispositivo.';
 
     const outcome = await this.sayWithDevice(phrase, isCurrent, false);
     if (outcome === 'spoken' && isCurrent()) {
@@ -452,7 +477,16 @@ export class KdsVoiceService {
     return outcome;
   }
 
-  private async sayWithDevice(
+  /** Espera su turno en la fila compartida: nunca corta otro anuncio. */
+  private sayWithDevice(
+    phrase: string,
+    isCurrent: () => boolean,
+    clearNoticeOnSuccess: boolean,
+  ): Promise<DeviceOutcome> {
+    return this.spoken.turn('kitchen', () => this.speakOnDevice(phrase, isCurrent, clearNoticeOnSuccess));
+  }
+
+  private async speakOnDevice(
     phrase: string,
     isCurrent: () => boolean,
     clearNoticeOnSuccess: boolean,
@@ -489,7 +523,7 @@ export class KdsVoiceService {
       } else if (result.reason !== 'empty') {
         this._notice.set({
           kind: 'problem',
-          message: 'No se pudo reproducir la voz de este equipo. El tablero sigue funcionando.',
+          message: 'No se pudo reproducir la voz del dispositivo. El tablero sigue funcionando.',
         });
       }
       return 'failed';
@@ -615,7 +649,9 @@ export class KdsVoiceService {
 
   private stopPlayback(): void {
     this.player.stop();
-    this.browserSpeech.stop();
+    // El anuncio de un pago o lo que lee Vex no es de la cocina: termina de sonar.
+    const speaker = this.spoken.owner();
+    if (!speaker || speaker === 'kitchen') this.browserSpeech.stop();
   }
 
   private silence(): void {

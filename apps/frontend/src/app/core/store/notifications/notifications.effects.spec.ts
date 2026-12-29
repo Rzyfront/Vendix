@@ -11,6 +11,7 @@ import * as SubscriptionActions from '../subscription/subscription.actions';
 import { NotificationsApiService } from '../../services/notifications.service';
 import { StreamTicketService } from '../../services/stream-ticket.service';
 import { PushSubscriptionService } from '../../services/push-subscription.service';
+import { PaymentVoiceBridgeService } from '../../services/payment-voice/payment-voice-bridge.service';
 import { AuthFacade } from '../auth/auth.facade';
 import { NotificationSoundPlayerService } from '../../services/notification-sound-player.service';
 import { NotificationSoundsCatalogService } from '../../services/notification-sounds-catalog.service';
@@ -44,6 +45,7 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
 
   let ticketCounter = 0;
   let getSseUrlMock: jasmine.Spy;
+  let paymentVoice: { arm: jasmine.Spy; receive: jasmine.Spy };
 
   beforeEach(() => {
     actions$ = new Subject<Action>();
@@ -58,6 +60,13 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
           `https://api.test/store/notifications/stream?stream_ticket=ticket-${++ticketCounter}`,
         ),
       );
+
+    paymentVoice = {
+      arm: jasmine.createSpy('arm'),
+      receive: jasmine
+        .createSpy('receive')
+        .and.callFake((data: { type?: string }) => data.type === 'order.payment_voice'),
+    };
 
     TestBed.configureTestingModule({
       providers: [
@@ -89,6 +98,7 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
         { provide: StoreSettingsFacade, useValue: {} },
         { provide: StaffScanApprovalService, useValue: {} },
         { provide: ToastService, useValue: {} },
+        { provide: PaymentVoiceBridgeService, useValue: paymentVoice },
       ],
     });
     effects = TestBed.inject(NotificationsEffects);
@@ -227,6 +237,31 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
     expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(
       true,
     );
+    sub.unsubscribe();
+  });
+
+  // QUI-1465: «entró un pago» se dice en voz alta; no es un aviso de la campana.
+  it('sends the payment announcement to the voice and not to the bell', async () => {
+    const emitted: Action[] = [];
+    const sub = effects.connectSse$.subscribe((a) => emitted.push(a));
+    actions$.next(NotificationsActions.connectSse());
+    await Promise.resolve();
+
+    const signal = { type: 'order.payment_voice', event_id: 'confirmed:order_payment:10:manual' };
+    FakeEventSource.instances[0].emit(signal);
+    expect(paymentVoice.receive).toHaveBeenCalledOnceWith(signal);
+    expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(false);
+    sub.unsubscribe();
+  });
+
+  it('prepares the payment voice only in staff apps', () => {
+    const sub = effects.armPaymentVoice$.subscribe();
+    appType = 'STORE_ECOMMERCE';
+    actions$.next(NotificationsActions.sseConnected());
+    expect(paymentVoice.arm).not.toHaveBeenCalled();
+    appType = 'STORE_ADMIN';
+    actions$.next(NotificationsActions.sseConnected());
+    expect(paymentVoice.arm).toHaveBeenCalledTimes(1);
     sub.unsubscribe();
   });
 

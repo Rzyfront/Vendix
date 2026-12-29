@@ -66,6 +66,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     },
     service_deposits: { findMany: jest.fn() },
     ar_payments: { findFirst: jest.fn().mockResolvedValue(null) },
+    inventory_transactions: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
   };
   const manualRefundDelivery = { deliver: jest.fn(), enqueue: jest.fn() };
@@ -1004,7 +1005,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.objectContaining({ id: 8101 }),
-        [{ orderItemId: 1, refundAmount: 1000 }],
+        [{ orderItemId: 1, refundAmount: 1000, stockHandled: false }],
         'cliente no lo quiso',
       );
       // The cancel core owns the line's stock: no refund restock (no phantom units).
@@ -1025,7 +1026,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.anything(),
-        [{ orderItemId: 1, refundAmount: 1000, cancellationType: 'after_fire_waste' }],
+        [{ orderItemId: 1, refundAmount: 1000, stockHandled: false, cancellationType: 'after_fire_waste' }],
         'cliente no lo quiso',
       );
     });
@@ -1038,7 +1039,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         expect.anything(),
       );
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
-        mockPrisma, expect.anything(), [{ orderItemId: 1, refundAmount: 1000 }], 'cliente no lo quiso',
+        mockPrisma, expect.anything(), [{ orderItemId: 1, refundAmount: 1000, stockHandled: true }], 'cliente no lo quiso',
       );
     });
 
@@ -1063,7 +1064,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.anything(),
-        [{ orderItemId: 1, refundAmount: 1000, reservationReleased: true }],
+        [{ orderItemId: 1, refundAmount: 1000, stockHandled: true, reservationReleased: true }],
         'cliente no lo quiso',
       );
     });
@@ -1255,7 +1256,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       mockPrisma.orders.findFirst.mockResolvedValue(comboOrder);
       mockCalculationService.calculate.mockResolvedValue(comboCalculation('restock'));
       mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: 7, organization_id: 1 });
-      (mockPrisma as any).inventory_transactions = { count: jest.fn().mockResolvedValue(2) };
+      mockPrisma.inventory_transactions.count.mockResolvedValueOnce(2);
 
       await expect(
         service.createRefund(1, {
@@ -1265,12 +1266,11 @@ describe('RefundFlowService — refund overhaul invariants', () => {
           reason: 'test',
         } as any),
       ).rejects.toThrow(/Combo almuerzo/);
-      expect((mockPrisma as any).inventory_transactions.count).toHaveBeenCalledWith({
+      expect(mockPrisma.inventory_transactions.count).toHaveBeenCalledWith({
         where: { order_item_id: 1, product_id: { not: 50 }, quantity_change: { lt: 0 } },
       });
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
       expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
-      delete (mockPrisma as any).inventory_transactions;
     });
   });
 

@@ -2,11 +2,18 @@ import {
   RETURN_DECISION_COST_EVENT,
   type ReturnDecisionCostEvent,
 } from '../../orders/shared/return-decision-cost.event';
+import {
+  ORDER_ITEM_RESTOCK_COST_EVENT,
+  REFUND_RESTOCK_COST_EVENT,
+  type OrderItemRestockCostEvent,
+  type RefundRestockCostEvent,
+} from '../../orders/shared/refund-restock-cost.event';
+import type { CostExit } from '../../orders/shared/cost-exit';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -16,6 +23,10 @@ import {
   CREDIT_SURPLUS_RESOLVED_EVENT,
   type CreditSurplusResolvedEvent,
 } from '../../payments/utils/credit-payment-legs.util';
+import {
+  BOOKED_SALE_CORRECTED,
+  type BookedSaleCorrectedEvent,
+} from '../../payments/utils/booked-sale-correction.util';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 
@@ -476,6 +487,24 @@ export class AccountingEventsListener {
   }
 
   /**
+   * QUI-1440 — se canceló un producto entregado y los abonos habían asentado un impuesto que
+   * la cuenta ya no tiene. No lanza hacia el emisor: la cancelación ya se completó.
+   */
+  @OnEvent(BOOKED_SALE_CORRECTED)
+  async handleBookedSaleCorrected(event: BookedSaleCorrectedEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'payments', event.organization_id))) return;
+      await this.auto_entry_service.onBookedSaleCorrected(event);
+      this.logger.log(`Auto-entry processed for ${BOOKED_SALE_CORRECTED} #${event.event_id}`);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${BOOKED_SALE_CORRECTED} #${event.event_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /**
    * QUI-1361 — venta a crédito cancelada: reversa lo que quede de su asiento.
    * No lanza hacia el emisor: la cancelación ya se completó.
    */
@@ -540,6 +569,8 @@ export class AccountingEventsListener {
     total_amount: number;
     /** Propina (sin IVA) incluida en total_amount; se acredita a su pasivo. */
     tip_amount?: number;
+    /** QUI-1398 — intereses pactados; no van en total_amount. */
+    interest_amount?: number;
     user_id?: number;
   }) {
     try {
@@ -575,6 +606,34 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for credit_sale.created order #${event.order_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+    if (Number(event.interest_amount ?? 0) > 0) await this.postCreditSaleInterest(event);
+  }
+
+  /** Aparte: si el asiento de la venta falla, el de los intereses entra igual. */
+  private async postCreditSaleInterest(event: {
+    order_id: number;
+    organization_id: number;
+    store_id?: number;
+    order_number?: string;
+    interest_amount?: number;
+    user_id?: number;
+  }): Promise<void> {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'credit_sales', event.organization_id))) return;
+      await this.auto_entry_service.onCreditSaleInterest({
+        order_id: event.order_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        order_number: event.order_number,
+        interest_amount: Number(event.interest_amount),
+        user_id: event.user_id,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create interest auto-entry for credit sale #${event.order_id}: ${error.message}`,
         error.stack,
       );
     }
@@ -689,6 +748,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_date?: Date | null;
     expense_kind?: ExpenseEventKind;
     support_document?: SupportDocumentAmounts;
   }) {
@@ -710,6 +770,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_date: event.expense_date,
         expense_kind: event.expense_kind,
         support_document: event.support_document,
       });
@@ -754,6 +815,9 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    paid_at?: Date | null;
+    payment_source?: string | null;
+    bank_account_id?: number | null;
     expense_kind?: ExpenseEventKind;
   }) {
     try {
@@ -771,6 +835,9 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        paid_at: event.paid_at,
+        payment_source: event.payment_source,
+        bank_account_id: event.bank_account_id,
         expense_kind: event.expense_kind,
       });
       this.logger.log(
@@ -781,6 +848,53 @@ export class AccountingEventsListener {
         `Failed to create auto-entry for expense.paid #${event.expense_id}: ${error.message}`,
         error.stack,
       );
+    }
+  }
+
+  // QUI-1399: el dinero de un anticipo a un empleado (mismo interruptor que la
+  // nómina que lo descuenta).
+  @OnEvent('employee_advance.delivered')
+  async handleEmployeeAdvanceDelivered(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('delivered', event);
+  }
+
+  @OnEvent('employee_advance.payment')
+  async handleEmployeeAdvancePayment(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('payment', event);
+  }
+
+  @OnEvent('employee_advance.cancelled')
+  async handleEmployeeAdvanceCancelled(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('cancelled', event);
+  }
+
+  private async bookEmployeeAdvance(
+    step: EmployeeAdvanceStep,
+    event: EmployeeAdvanceMoneyEvent,
+  ) {
+    try {
+      // El pago y la cancelación siguen a la entrega: si ya está en los libros y
+      // el interruptor está apagado, esperan en la bandeja en vez de perderse.
+      if (
+        step === 'delivered' &&
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'payroll',
+          event.organization_id,
+        ))
+      )
+        return;
+      if (await this.auto_entry_service.bookEmployeeAdvance(step, event)) {
+        this.logger.log(
+          `Auto-entry created for employee_advance.${step} #${event.advance_id}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for employee_advance.${step} #${event.advance_id}: ${error.message}`,
+        error.stack,
+      );
+      await this.auto_entry_service.recordEmployeeAdvanceFailure(step, event, error);
     }
   }
 
@@ -2226,8 +2340,11 @@ export class AccountingEventsListener {
     pending_salary?: number;
     pending_transport_subsidy?: number;
     indemnification?: number;
+    /** QUI-1454: día elegido para el gasto. */
+    expense_date?: Date | null;
     net_settlement?: number;
     approved_by?: number;
+    approved_at?: Date | null;
   }) {
     try {
       if (
@@ -2252,7 +2369,9 @@ export class AccountingEventsListener {
         pending_salary: Number(event.pending_salary || 0),
         pending_transport_subsidy: Number(event.pending_transport_subsidy || 0),
         indemnification: Number(event.indemnification || 0),
+        expense_date: event.expense_date,
         user_id: event.approved_by,
+        approved_at: event.approved_at,
       });
       this.logger.log(
         `Auto-entry (accrual) created for settlement.approved #${event.settlement_id}`,
@@ -2282,6 +2401,7 @@ export class AccountingEventsListener {
     pension_deduction: number;
     net_settlement: number;
     user_id?: number;
+    paid_at?: Date | null;
   }) {
     try {
       if (
@@ -2308,6 +2428,7 @@ export class AccountingEventsListener {
         pension_deduction: Number(event.pension_deduction),
         net_settlement: Number(event.net_settlement),
         user_id: event.user_id,
+        paid_at: event.paid_at,
       });
       this.logger.log(
         `Auto-entry created for settlement.paid ${event.settlement_number}`,
@@ -2498,7 +2619,32 @@ export class AccountingEventsListener {
 
   // ===== STOCK TRANSFERS =====
 
+  /**
+   * QUI-1452 — una recepción puede dar por perdidos muchos productos a la vez y
+   * cada uno tiene su asiento. Escritos al tiempo se quitan el número unos a
+   * otros y varios fallan: los de traslados de una organización van en fila, en
+   * el orden en que se avisaron (las pérdidas, y luego el traslado).
+   */
+  private readonly transfer_turns = new Map<number, Promise<void>>();
+
+  /** `work` maneja sus propios errores: uno fallido no detiene la fila. */
+  private inTransferTurn(
+    organization_id: number,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const previous = this.transfer_turns.get(organization_id);
+    const turn: Promise<void> = (previous ?? Promise.resolve()).then(work).finally(() => {
+      if (this.transfer_turns.get(organization_id) === turn) {
+        this.transfer_turns.delete(organization_id);
+      }
+    });
+    this.transfer_turns.set(organization_id, turn);
+    return turn;
+  }
+
+  /** `ended_partially`: closed with loss or cancelled after receiving a part. */
   @OnEvent('stock_transfer.completed')
+  @OnEvent('stock_transfer.ended_partially')
   async handleStockTransferCompleted(event: {
     transfer_id: number;
     transfer_number: string;
@@ -2510,9 +2656,23 @@ export class AccountingEventsListener {
     to_location_id: number;
     total_cost: number;
     user_id?: number;
-  }) {
+  }): Promise<void> {
+    return this.inTransferTurn(event.organization_id, () =>
+      this.bookStockTransfer(event),
+    );
+  }
+
+  private async bookStockTransfer(
+    event: Parameters<
+      AccountingEventsListener['handleStockTransferCompleted']
+    >[0],
+  ): Promise<void> {
     try {
+      // QUI-1400: between two stores with separate books the event has no single
+      // store; the service asks each store's switch instead of this one, which
+      // without a store always answered «off» and dropped the transfer.
       if (
+        !(await this.auto_entry_service.isIntercompanyStockTransfer(event)) &&
         !(await this.isFlowEnabled(
           event.store_id,
           'stock_transfers',
@@ -2524,7 +2684,7 @@ export class AccountingEventsListener {
         );
         return;
       }
-      await this.auto_entry_service.onStockTransferCompleted({
+      const posted = await this.auto_entry_service.onStockTransferCompleted({
         transfer_id: event.transfer_id,
         transfer_number: event.transfer_number,
         organization_id: event.organization_id,
@@ -2537,7 +2697,9 @@ export class AccountingEventsListener {
         user_id: event.user_id,
       });
       this.logger.log(
-        `Auto-entry created for stock_transfer.completed #${event.transfer_id}`,
+        posted
+          ? `Auto-entry created for stock_transfer.completed #${event.transfer_id}`
+          : `stock_transfer.completed #${event.transfer_id} finished without a complete auto-entry`,
       );
     } catch (error) {
       this.logger.error(
@@ -2545,6 +2707,23 @@ export class AccountingEventsListener {
         error.stack,
       );
     }
+  }
+
+  /** QUI-1452 — gasto de lo perdido en un traslado, o su corrección. */
+  @OnEvent('stock_transfer.loss_booked')
+  async handleStockTransferLossBooked(
+    event: Parameters<AutoEntryService['onStockTransferLossBooked']>[0],
+  ): Promise<void> {
+    return this.inTransferTurn(event.organization_id, async () => {
+      try {
+        await this.auto_entry_service.onStockTransferLossBooked(event);
+      } catch (error) {
+        this.logger.error(
+          `Failed to create auto-entry for stock_transfer.loss_booked #${event.event_id}: ${error.message}`,
+          error.stack,
+        );
+      }
+    });
   }
 
   // ===== DISPATCH NOTES (remisiones bidireccionales — Fase 4) =====
@@ -2607,6 +2786,34 @@ export class AccountingEventsListener {
     }
   }
 
+  /** QUI-1419 — costo de lo que un reembolso devolvió a la bodega. */
+  @OnEvent(REFUND_RESTOCK_COST_EVENT)
+  async handleRefundRestocked(event: RefundRestockCostEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'inventory', event.organization_id))) return;
+      await this.auto_entry_service.onRefundRestocked(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for the restocked cost of refund #${event.refund_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1419 — costo de lo que volvió a la bodega al reversar una entrega. */
+  @OnEvent(ORDER_ITEM_RESTOCK_COST_EVENT)
+  async handleOrderItemRestocked(event: OrderItemRestockCostEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'inventory', event.organization_id))) return;
+      await this.auto_entry_service.onOrderItemRestocked(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for the restocked cost of order item #${event.order_item_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   /**
    * Entrada de inventario de una remisión de entrada: purchase_receipt
    * (DR inventario / CR proveedores) o customer_return (DR inventario /
@@ -2620,8 +2827,10 @@ export class AccountingEventsListener {
     store_id?: number;
     subtype: string;
     total_cost: number;
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    cost_exits?: CostExit[];
   }) {
     try {
       if (
@@ -2639,8 +2848,10 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         subtype: event.subtype,
         total_cost: Number(event.total_cost),
+        occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
+        cost_exits: event.cost_exits,
       });
       this.logger.log(
         `Auto-entry created for dispatch_note.received #${event.dispatch_note_id} (${event.subtype})`,
@@ -2668,8 +2879,11 @@ export class AccountingEventsListener {
     direction: string;
     subtype: string;
     total_cost: number;
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    cost_exits?: CostExit[];
+    received_cost?: number;
   }) {
     try {
       if (
@@ -2688,8 +2902,11 @@ export class AccountingEventsListener {
         direction: event.direction,
         subtype: event.subtype,
         total_cost: Number(event.total_cost),
+        occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
+        cost_exits: event.cost_exits,
+        received_cost: event.received_cost,
       });
       this.logger.log(
         `Auto-entry created for dispatch_note.void #${event.dispatch_note_id} (${event.direction}/${event.subtype})`,
@@ -2910,6 +3127,67 @@ export class AccountingEventsListener {
     }
   }
 
+  // ===== ACCOUNTS RECEIVABLE PAYMENTS (u3-21 · Q23 = B) =====
+
+  /**
+   * Abono registrado en Cartera (sin `payment_id`). Mismo flujo contable que
+   * el castigo de CxC y el pago de CxP (`ar_ap`); con el flujo apagado no hay
+   * asiento ni error. Un fallo nunca vuelve al usuario: el abono ya quedó
+   * guardado y `createAutoEntry` deja la fila en el informe de fallas.
+   */
+  @OnEvent('ar.payment_registered')
+  async handleArPaymentRegistered(event: {
+    ar_id: number;
+    ar_payment_id: number;
+    organization_id: number;
+    store_id: number;
+    customer_id: number;
+    customer?: { id: number; name?: string; tax_id?: string } | null;
+    amount: number;
+    payment_method?: string | null;
+    payment_date?: Date | string | null;
+    source_type: string;
+    source_id?: number | null;
+    document_number?: string | null;
+    user_id?: number;
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'ar_ap',
+          event.organization_id,
+        ))
+      )
+        return;
+      const entry = await this.auto_entry_service.onArPaymentRegistered({
+        ar_id: event.ar_id,
+        ar_payment_id: event.ar_payment_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        customer_id: event.customer_id,
+        customer: event.customer ?? null,
+        amount: Number(event.amount),
+        payment_method: event.payment_method,
+        payment_date: event.payment_date,
+        source_type: event.source_type,
+        source_id: event.source_id,
+        document_number: event.document_number,
+        user_id: event.user_id,
+      });
+      this.logger.log(
+        entry
+          ? `Auto-entry created for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}`
+          : `Auto-entry skipped for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   // ===== ACCOUNTS PAYABLE =====
 
   @OnEvent('ap.payment_registered')
@@ -3041,6 +3319,8 @@ export class AccountingEventsListener {
     organization_id: number;
     amount: number;
     reference_type: string;
+    /** Solo en una recarga: por dónde entró el dinero. */
+    payment_method?: string;
     user_id?: number;
   }) {
     try {
@@ -3058,6 +3338,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         reference_type: event.reference_type,
+        payment_method: event.payment_method,
         user_id: event.user_id,
       });
       this.logger.log(
@@ -3074,6 +3355,7 @@ export class AccountingEventsListener {
   @OnEvent('wallet.debited')
   async handleWalletDebited(event: {
     wallet_id: number;
+    wallet_transaction_id?: number;
     store_id: number;
     organization_id: number;
     amount: number;
@@ -3092,6 +3374,7 @@ export class AccountingEventsListener {
         return;
       await this.auto_entry_service.onWalletDebited({
         wallet_id: event.wallet_id,
+        wallet_transaction_id: event.wallet_transaction_id,
         organization_id: event.organization_id,
         store_id: event.store_id,
         amount: Number(event.amount),
@@ -3117,6 +3400,9 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    refunded_at?: Date | null;
+    payment_source?: string | null;
+    bank_account_id?: number | null;
   }) {
     try {
       if (
@@ -3133,6 +3419,9 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        refunded_at: event.refunded_at,
+        payment_source: event.payment_source,
+        bank_account_id: event.bank_account_id,
       });
       this.logger.log(
         `Auto-entry created for expense.refunded #${event.expense_id}`,
@@ -3152,6 +3441,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_date?: Date | null;
     expense_kind?: ExpenseEventKind;
     support_document_paid?: boolean;
   }) {
@@ -3170,6 +3460,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_date: event.expense_date,
         expense_kind: event.expense_kind,
         support_document_paid: event.support_document_paid,
       });

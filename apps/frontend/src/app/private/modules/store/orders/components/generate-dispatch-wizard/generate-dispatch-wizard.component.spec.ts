@@ -1,7 +1,8 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
+import type { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
 import { FleetService } from '../../../fleet/services/fleet.service';
 import { LocationsService } from '../../../inventory/services/locations.service';
@@ -13,14 +14,22 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
   const chair = { id: 7, product_name: 'Silla', quantity: 4, unit_price: 100 };
   const table = { id: 8, product_name: 'Mesa', quantity: 1, unit_price: 500 };
 
-  function open() {
+  const note = (...lines: Array<[id: number, units: number]>) =>
+    ({
+      dispatch_note_items: lines.map(([sales_order_item_id, dispatched_quantity]) => ({
+        sales_order_item_id, dispatched_quantity,
+      })),
+    }) as DispatchNote;
+
+  function open(sent: Observable<DispatchNote[]> = of([])) {
+    const getByOrder = jasmine.createSpy('getByOrder').and.returnValue(sent);
     const createFromOrder = jasmine.createSpy().and.returnValue(of({ id: 1, dispatch_number: 'R-1' }));
     const toast = jasmine.createSpyObj('ToastService', ['warning', 'success', 'error']);
     TestBed.configureTestingModule({
       imports: [GenerateDispatchWizardComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: DispatchNotesService, useValue: { createFromOrder } },
+        { provide: DispatchNotesService, useValue: { createFromOrder, getByOrder } },
         { provide: PlanillasRutasService, useValue: {} },
         { provide: FleetService, useValue: {} },
         { provide: ToastService, useValue: toast },
@@ -37,7 +46,7 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
       fixture.detectChanges();
     };
     fixture.componentRef.setInput('isOpen', true);
-    return { wizard: fixture.componentInstance, show, toast, createFromOrder };
+    return { wizard: fixture.componentInstance, show, toast, createFromOrder, getByOrder };
   }
 
   it('conserva paso, cantidades y notas; otra orden empieza de nuevo', () => {
@@ -104,6 +113,41 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     wizard.onQuantityChange(wizard.itemRows()[1], 20);
     expect(wizard.totalToDispatch()).toBe(20400);
     expect(wizard.itemRows().map((row) => row.price_unit)).toEqual(['kg', null, null]);
+  });
+
+  it('QUI-1460: propone solo lo que falta por remitir y no lo da por un cambio de la orden', () => {
+    const { wizard, show, toast, createFromOrder } = open(of([note([7, 2], [8, 1]), note([7, 1])]));
+    show(1, [chair, table]);
+    expect(wizard.quantities()).toEqual({ 7: 1 });
+    expect(wizard.onQuantityChange(wizard.itemRows()[0], 4)).toBe(1);
+    expect(toast.warning).not.toHaveBeenCalled();
+    wizard.submit();
+    expect(createFromOrder.calls.mostRecent().args[1].items)
+      .toEqual([{ order_item_id: 7, dispatched_quantity: 1 }]);
+  });
+
+  it('QUI-1460: mientras lee lo remitido no deja enviar; si no se puede leer, usa la orden', () => {
+    const sent = new Subject<DispatchNote[]>();
+    const { wizard, show } = open(sent);
+    show(1);
+    expect(wizard.loadingItems()).toBeTrue();
+    expect(wizard.hasDispatchableItems()).toBeFalse();
+    sent.error(new Error('sin permiso'));
+    expect(wizard.loadingItems()).toBeFalse();
+    expect(wizard.quantities()).toEqual({ 7: 4 });
+  });
+
+  it('QUI-1460: si otra persona despachó con la ventana abierta, muestra lo que queda', () => {
+    const { wizard, show, toast, createFromOrder, getByOrder } = open();
+    show(1);
+    getByOrder.and.returnValue(of([note([7, 4])]));
+    createFromOrder.and.returnValue(
+      throwError(() => ({ error: { error_code: 'DSP_VALIDATE_005', message: '«Silla» ya está completo' } })),
+    );
+    wizard.submit();
+    expect(toast.error).toHaveBeenCalledOnceWith('«Silla» ya está completo');
+    expect(wizard.itemRows()).toEqual([]);
+    expect(wizard.hasDispatchableItems()).toBeFalse();
   });
 
   it('una línea cancelada o quitada sale de la remisión', () => {

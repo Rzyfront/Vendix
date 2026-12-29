@@ -546,11 +546,14 @@ export class CreatePosPaymentDto {
    * frontend-sent `discount_amount` is ignored. If the code is missing,
    * invalid, or fails business rules, the sale proceeds with zero coupon
    * discount.
+   *
+   * With `order_id`, `null` states the order no longer has a code, so a
+   * promotion it got from one is dropped. Omitted, the order keeps it.
    */
   @IsOptional()
   @IsString()
   @MaxLength(50)
-  coupon_code?: string;
+  coupon_code?: string | null;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -568,6 +571,18 @@ export class CreatePosPaymentDto {
   @Min(0)
   @Type(() => Number)
   expected_amount_due?: number;
+
+  /**
+   * QUI-1435 — lo que valen los productos en la pantalla, con descuentos e
+   * impuestos, sin envío ni propina; en una venta nueva y al cobrar una orden
+   * guardada. Si el servidor va a registrar otro total, se rechaza con 409. Sin
+   * el campo (app móvil) se registra como siempre.
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Type(() => Number)
+  expected_total?: number;
 
   @IsOptional()
   @IsString()
@@ -1035,6 +1050,14 @@ export class PosPaymentResponseDto {
     grand_total?: number | string;
     total_paid?: number | string;
     remaining_balance?: number | string;
+    /** Credit sale with interest: initial payment + financed balance + interest. */
+    total_with_interest?: number;
+    /** What makes up `total_amount`: subtotal − discount + tax + shipping + tip. */
+    subtotal?: number;
+    tax_amount?: number;
+    discount_amount?: number;
+    shipping_cost?: number;
+    tip_amount?: number;
     /** S7: present only when the sale was created OPEN with an abono. */
     is_partial?: boolean;
     /** S7: amount paid now by the abono (`total_paid` after a single charge). */

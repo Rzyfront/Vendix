@@ -43,6 +43,7 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
     // Same contract as the facade: the updater gets a copy, the result replaces the draft.
     const facade = {
       draftDefinition: draft,
+      editorFormatType: signal('pos_sale_ticket'),
       galleryImagesAllowed: galleryAllowed,
       fiscalMisplacedImageIds: misplaced,
       selectElement,
@@ -82,6 +83,21 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
     expect(qr.getAttribute('aria-label')).toBe('Mostrar el bloque Código QR Validación DIAN');
     expect(header.getAttribute('aria-pressed')).toBe('true');
     expect(qr.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('QUI-1443: la comanda nueva no ofrece datos del encabezado que no imprime', async () => {
+    const component = fixture.componentInstance;
+    const header = { id: 'h', type: 'header', title: 'Encabezado', enabled: true, order: 1 } as never;
+    const table = { id: 't', type: 'table_info', title: 'Mesa', enabled: true, order: 2 } as never;
+    expect(component.defaultFields(header).length).toBeGreaterThan(0);
+
+    draft.update((current) => ({
+      ...current!,
+      sections: [{ id: 'i', type: 'kitchen_items', title: 'Platos', enabled: true, order: 1, layout: 'sheet' }],
+    }) as PrintFormatDefinition);
+    expect(component.defaultFields(header)).toEqual([]);
+    expect(component.availableFields(header)).toEqual([]);
+    expect(component.availableFields(table).length).toBeGreaterThan(0);
   });
 
   it('ocultar y volver a mostrar un bloque cambia el borrador (y con él la vista previa)', async () => {

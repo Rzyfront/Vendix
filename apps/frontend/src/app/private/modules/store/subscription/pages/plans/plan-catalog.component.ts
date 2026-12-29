@@ -179,7 +179,7 @@ const COUPON_REASON_COPY: Record<string, string> = {
                 <div class="flex justify-center pb-2">
                   <app-ai-tier-badge
                     [pool]="plan.ai_pool"
-                    [voiceMinutes]="plan.voice_monthly_minutes"
+                    [includesVoice]="plan.includes_voice ?? false"
                     [showLimits]="true"
                   />
                 </div>

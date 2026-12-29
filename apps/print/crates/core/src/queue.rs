@@ -24,7 +24,7 @@ pub enum Stage {
     Cerrado,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Entry {
     agent_id: i64,
     /// Orden de llegada.
@@ -253,6 +253,8 @@ pub mod tests {
             html: "<p>cliente</p>".into(),
             copies: 1,
             paper_width_mm: 80,
+            dpi: None,
+            page: None,
         }
     }
 

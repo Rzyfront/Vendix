@@ -232,6 +232,15 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
     return { service, prismaMock, orderSse, updateSpy };
   };
 
+  it('QUI-1458: si la entregó «Entregas automáticas», el cambio dice con qué aviso', async () => {
+    const { service, updateSpy } = buildService({ state: 'processing' }, [delivered()]);
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance', 'ready');
+    expect(updateSpy).toHaveBeenCalledWith(ORDER_ID, 'delivered', expect.any(Object), {
+      source: 'kitchen_bridge',
+      autoDelivery: 'ready',
+    });
+  });
+
   it('entregar el último ítem en mostrador → Entregado y un solo order.status_changed por SSE', async () => {
     const { service, orderSse, updateSpy } = buildService({ state: 'processing' }, [
       delivered(),

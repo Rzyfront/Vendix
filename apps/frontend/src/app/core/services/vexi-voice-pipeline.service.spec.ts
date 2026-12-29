@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpClientTestingModule } from '@angular/common/http/testing';
-import { VexiVoicePipelineService } from './vexi-voice-pipeline.service';
+import { BrowserSpeechService } from './browser-speech.service';
+import { SpokenQueueService } from './spoken-queue.service';
+import { VexiVoicePipelineService, speakableEnd } from './vexi-voice-pipeline.service';
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 
 class FakeAudio {
@@ -48,6 +50,109 @@ class FakeAudio {
     /* noop */
   }
 }
+
+/** QUI-1466 · La voz del dispositivo no espera a que termine la respuesta. */
+describe('VexiVoicePipelineService · voz del dispositivo frase por frase', () => {
+  const prefs = { voiceURI: null, rate: 1, volume: 80 };
+  let service: VexiVoicePipelineService;
+  let spoken: string[];
+  let finish: Array<() => void>;
+  let stop: jasmine.Spy;
+
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+
+  beforeEach(() => {
+    spoken = [];
+    finish = [];
+    stop = jasmine.createSpy('stop');
+    TestBed.configureTestingModule({
+      imports: [HttpClientTestingModule],
+      providers: [
+        VexiVoicePipelineService,
+        { provide: VexiVoiceSafetyService, useValue: { invalidate: () => undefined } },
+        {
+          provide: BrowserSpeechService,
+          useValue: {
+            unlock: () => undefined,
+            stop,
+            isSpeaking: () => false,
+            speak: (text: string) => {
+              spoken.push(text.trim());
+              return new Promise((resolve) => finish.push(() => resolve({ ok: true })));
+            },
+          },
+        },
+      ],
+    });
+    service = TestBed.inject(VexiVoicePipelineService);
+  });
+
+  it('empieza con la primera frase completa y lee el resto en orden, sin repetir', async () => {
+    service.startDeviceTurn('t1', prefs);
+    service.pushDeviceText('t1', 'Vendiste diez');
+    expect(spoken).toEqual([]);
+    service.pushDeviceText('t1', 'Vendiste diez pedidos. Falta');
+    expect(spoken).toEqual(['Vendiste diez pedidos.']);
+
+    service.finishDeviceTurn('t1', 'Vendiste diez pedidos. Falta cobrar uno.');
+    expect(spoken.length).toBe(1);
+    finish[0]();
+    await settle();
+    expect(spoken).toEqual(['Vendiste diez pedidos.', 'Falta cobrar uno.']);
+    finish[1]();
+    await settle();
+    expect(service.activeTurnId()).toBeNull();
+    expect(service.state()).toBe('idle');
+  });
+
+  it('al detenerla no lee lo que faltaba', async () => {
+    service.startDeviceTurn('t1', prefs);
+    service.pushDeviceText('t1', 'Uno listo. Dos listos. ');
+    service.interrupt();
+    finish[0]?.();
+    await settle();
+    expect(spoken.length).toBe(1);
+  });
+
+  it('espera a que termine el anuncio de un pago y luego lee; empezar o callarla no corta el anuncio', async () => {
+    let paid!: () => void;
+    const payment = TestBed.inject(SpokenQueueService).turn('payments', () => new Promise<void>((done) => (paid = done)));
+    service.startDeviceTurn('t1', prefs);
+    service.pushDeviceText('t1', 'Uno listo. ');
+    await settle();
+    expect(spoken).toEqual([]);
+    expect(stop).not.toHaveBeenCalled();
+    paid();
+    await payment;
+    await settle();
+    expect(spoken).toEqual(['Uno listo.']);
+    // Cuando habla Vex, callarla sí la corta.
+    service.interrupt();
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it('si la callan mientras espera su turno, ya no habla', async () => {
+    let paid!: () => void;
+    const payment = TestBed.inject(SpokenQueueService).turn('payments', () => new Promise<void>((done) => (paid = done)));
+    service.startDeviceTurn('t1', prefs);
+    service.pushDeviceText('t1', 'Uno listo. ');
+    service.interrupt();
+    expect(stop).not.toHaveBeenCalled();
+    paid();
+    await payment;
+    await settle();
+    expect(spoken).toEqual([]);
+  });
+
+  it('no corta en decimales, números de lista ni dentro de un bloque de código', () => {
+    expect(speakableEnd('Son $1.500 en total', 0)).toBe(0);
+    expect(speakableEnd('1. Revisa el', 0)).toBe(0);
+    expect(speakableEnd('Listo. Sigue', 0)).toBe(6);
+    expect(speakableEnd('```\nHola. Mundo\n', 0)).toBe(0);
+  });
+});
 
 describe('VexiVoicePipelineService playback ordering and continuity', () => {
   let service: VexiVoicePipelineService;

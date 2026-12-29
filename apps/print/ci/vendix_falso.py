@@ -45,10 +45,10 @@ class Vendix:
 
     # ---------------------------------------------------- lo que hace la tienda
 
-    def send(self, html, printer, title="Comanda", copies=1, paper=80):
+    def send(self, html, printer, title="Comanda", copies=1, paper=80, dpi=None, page=None):
         with self.lock:
             job = {"id": len(self.jobs) + 1, "status": "pending", "claim": None, "started": False, "error": None}
-            job.update(html=html, printer=printer, title=title, copies=copies, paper=paper, claims=0)
+            job.update(html=html, printer=printer, title=title, copies=copies, paper=paper, dpi=dpi, page=page, claims=0)
             self.jobs[job["id"]] = job
         self.signal("jobs")
         return job
@@ -116,9 +116,11 @@ class Vendix:
                         "printer_key": job["printer"],
                         "paper_width_mm": job["paper"],
                         "copies": job["copies"],
+                        "dpi": job["dpi"],
                         "title": job["title"],
                         "html": job["html"],
-                        "layout": {"is_roll": True},
+                        "layout": {"is_roll": job["page"] is None},
+                        "page": job["page"],
                         "campo_nuevo": "de un servidor más nuevo",
                     }
                 )

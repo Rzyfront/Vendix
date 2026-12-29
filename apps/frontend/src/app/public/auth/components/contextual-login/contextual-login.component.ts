@@ -38,6 +38,7 @@ import {
 import { DOCUMENT } from '@angular/common';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata, MARKETING_PAGES } from '../../../marketing-page-metadata';
+import { VendixWebpPipe } from '../../../../shared/pipes/vendix-webp.pipe';
 
 export type LoginState =
   | 'idle'
@@ -70,6 +71,7 @@ export interface OrganizationCandidate {
   selector: 'app-contextual-login',
   standalone: true,
   imports: [
+    VendixWebpPipe,
     RouterModule,
     ReactiveFormsModule,
     InputComponent,
@@ -93,11 +95,14 @@ export interface OrganizationCandidate {
               <div
                 class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center overflow-hidden"
               >
-                <img
-                  [src]="logoUrl()"
-                  alt="Logo"
-                  class="w-full h-full object-contain"
-                />
+                <picture class="contents">
+                  <source type="image/webp" [attr.srcset]="logoUrl() | vendixWebp" />
+                  <img
+                    [src]="logoUrl()"
+                    alt="Logo"
+                    class="w-full h-full object-contain"
+                  />
+                </picture>
               </div>
             } @else {
               <div
@@ -107,13 +112,13 @@ export interface OrganizationCandidate {
                   name="cart"
                   [size]="20"
                   class="sm:hidden"
-                  color="white"
+                  color="var(--dark-on-primary, white)"
                 ></app-icon>
                 <app-icon
                   name="cart"
                   [size]="24"
                   class="hidden sm:block"
-                  color="white"
+                  color="var(--dark-on-primary, white)"
                 ></app-icon>
               </div>
             }

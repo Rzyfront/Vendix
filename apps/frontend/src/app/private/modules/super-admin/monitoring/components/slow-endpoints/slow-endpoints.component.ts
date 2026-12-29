@@ -99,9 +99,9 @@ import { CardComponent } from '../../../../../../shared/components/card/card.com
                       >{{ i + 1 }}</span
                     >
                     <span
-                      class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded"
+                      class="vx-ink text-[10px] font-bold uppercase px-1.5 py-0.5 rounded"
                       [style.background]="getMethodBg(ep.method)"
-                      [style.color]="getMethodColor(ep.method)"
+                      [style.--vx-ink]="getMethodColor(ep.method)"
                     >
                       {{ ep.method }}
                     </span>
@@ -256,8 +256,8 @@ export class SlowEndpointsComponent {
   }
 
   getDurationColor(ms: number): string {
-    if (ms < 200) return '#22c55e';
-    if (ms < 500) return '#eab308';
-    return '#ef4444';
+    if (ms < 200) return 'var(--dark-ink-success, #22c55e)';
+    if (ms < 500) return 'var(--dark-ink-warning, #eab308)';
+    return 'var(--dark-ink-error, #ef4444)';
   }
 }

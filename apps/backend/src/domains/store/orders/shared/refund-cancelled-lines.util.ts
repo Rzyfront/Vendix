@@ -29,6 +29,8 @@ export const COMPLETED_REFUNDS_NET_SELECT = {
     shipping_refund: true,
     order_effect: true,
     order_discount_amount: true,
+    // QUI-1398 — una orden reembolsada solo debe los intereses que se dejaron debiendo.
+    interest_kept_owed: true,
     refund_items: REFUND_ITEMS_NET_SELECT,
   },
 } as const;

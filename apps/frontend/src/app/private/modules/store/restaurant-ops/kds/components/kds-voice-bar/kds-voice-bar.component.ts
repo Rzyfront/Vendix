@@ -1,5 +1,12 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
-import { activeVoiceSourceLabel } from '../../../../../../../core/services/voice-readout.types';
+import { ChangeDetectionStrategy, Component, Injector, computed, inject, signal } from '@angular/core';
+import { voiceInUseLabel } from '../../../../../../../core/services/voice-readout.types';
+import {
+  VoiceUsageService,
+  hasVoiceBalance,
+  voiceBalanceMessage,
+  voiceCostMessage,
+} from '../../../../../../../core/services/voice-usage.service';
+import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { KdsStationsService } from '../../services/kds-stations.service';
 import { KdsVoicePreferencesService } from '../../services/kds-voice-preferences.service';
@@ -14,7 +21,7 @@ import { KdsVoiceService } from '../../services/kds-voice.service';
 @Component({
   selector: 'app-kds-voice-bar',
   standalone: true,
-  imports: [IconComponent],
+  imports: [ButtonComponent, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (voice.available()) {
@@ -36,6 +43,28 @@ import { KdsVoiceService } from '../../services/kds-voice.service';
           <span class="kds-voice__notice" role="status">{{ text }}</span>
         }
       </div>
+      @if (voice.enabled() && preferences?.moved()) {
+        <div class="kds-voice" role="status" data-testid="kds-voice-moved">
+          <span class="kds-voice__notice">
+            Ahora habla la voz del dispositivo: es gratis.
+            @if (cost(); as text) {
+              {{ text }}
+            }
+          </span>
+          @if (canActivate()) {
+            <app-button variant="outline" size="sm" (clicked)="voice.setMode('vendix')">
+              Activar la Voz de Vendix
+            </app-button>
+          } @else if (!cost()) {
+            <app-button variant="outline" size="sm" (clicked)="askCost()">
+              Volver a la Voz de Vendix
+            </app-button>
+          }
+          <app-button variant="ghost" size="sm" (clicked)="preferences?.acknowledgeMove()">
+            Entendido
+          </app-button>
+        </div>
+      }
     }
   `,
   styles: [
@@ -93,15 +122,26 @@ import { KdsVoiceService } from '../../services/kds-voice.service';
 export class KdsVoiceBarComponent {
   readonly voice = inject(KdsVoiceService);
   private readonly stations = inject(KdsStationsService);
-  private readonly preferences = inject(KdsVoicePreferencesService, { optional: true });
+  protected readonly preferences = inject(KdsVoicePreferencesService, { optional: true });
+  private readonly injector = inject(Injector);
+
+  /** Lo que gasta la Voz de Vendix, antes de volver a activarla. */
+  protected readonly cost = signal<string | null>(null);
+  /** Ya se vio el gasto y la Voz de Vendix sonaría: el plan la incluye y queda saldo. */
+  protected readonly canActivate = signal(false);
+
+  protected async askCost(): Promise<void> {
+    const usage = await this.injector.get(VoiceUsageService).load();
+    this.cost.set(`${voiceCostMessage(usage)} ${voiceBalanceMessage(usage)}`);
+    this.canActivate.set(hasVoiceBalance(usage));
+  }
 
   /** Indica qué voz se está usando en esta pantalla cuando la voz está encendida. */
   readonly activeSourceChip = computed(() => {
     if (!this.voice.enabled()) return null;
     const source = this.voice.activeSource?.();
     if (!source) return null;
-    const label = activeVoiceSourceLabel(source);
-    return this.preferences?.mode() === 'auto' ? `Automática · ${label}` : label;
+    return voiceInUseLabel(this.preferences?.mode() ?? source, source);
   });
 
   /** Sin estación la voz calla, porque no sabe qué tickets son suyos: se dice. */

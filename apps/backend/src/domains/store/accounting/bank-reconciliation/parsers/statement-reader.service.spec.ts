@@ -12,7 +12,7 @@ import {
 import { CsvStatementParser } from './csv-statement.parser';
 import { Mt940StatementParser } from './mt940-statement.parser';
 import { OfxStatementParser } from './ofx-statement.parser';
-import { compareAccountNumbers, findBank } from './statement-bank.util';
+import { compareAccountNumbers, findBank, findBankInBody } from './statement-bank.util';
 import { parseStatementDate } from './statement-date.util';
 import { StatementParserFactory } from './statement-parser.factory';
 import {
@@ -565,5 +565,11 @@ describe('Lector de extractos', () => {
       tested: false,
     });
     expect(findBank('Otro banco')).toBeNull();
+  });
+
+  it('un pago a otra billetera entre los movimientos no dice de qué banco es el extracto', () => {
+    expect(findBank('Banco de Occidente')).toMatchObject({ code: 'occidente', tested: false });
+    expect(findBankInBody('COMPRA MERCADO PAGO')).toBeNull();
+    expect(findBankInBody('COMPRA MERCADO PAGO Bancolombia')).toMatchObject({ code: 'bancolombia' });
   });
 });

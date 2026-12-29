@@ -1,18 +1,21 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 
 import { STORE_TIMEZONE } from '../../services/store-timezone.token';
+import { DocumentPrintService } from '../../services/print/document-print.service';
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
 import { PrintJob, PrintSummary } from '../../services/vendix-print/vendix-print.models';
 import { DialogService } from '../dialog/dialog.service';
-import { ToastService } from '../toast/toast.service';
+import { ToastOptions, ToastService } from '../toast/toast.service';
 import { PrintIssuesNoticeComponent } from './print-issues-notice.component';
 
-const printer = (id: number, name: string, is_online = true) => ({
+const printer = (id: number, name: string, is_online = true, paper_width_mm = 80) => ({
   id,
   name,
+  paper_width_mm,
   agent_name: `PC ${id}`,
   is_available: true,
   is_online,
@@ -27,7 +30,7 @@ const job = (over: Partial<PrintJob>): PrintJob => ({
   error_message: 'La impresora no tiene papel.',
   created_at: '2026-12-01T15:00:00.000Z',
   printed_at: null,
-  printer: { id: 7, name: 'Cocina', agent_id: 1 },
+  printer: { id: 7, name: 'Cocina', agent_id: 1, paper_width_mm: 80 },
   ...over,
 });
 
@@ -38,6 +41,7 @@ describe('Avisos de falla de Vendix Print', () => {
   let api: jasmine.SpyObj<VendixPrintApiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let announceSent: jasmine.Spy;
+  let printGatewayHtml: jasmine.Spy;
 
   /** Las consultas van en promesas que la estabilidad de Angular no espera. */
   const settle = async () => {
@@ -62,6 +66,11 @@ describe('Avisos de falla de Vendix Print', () => {
     });
     issuesOpen.set(true);
     await settle();
+    // La lista se baja al abrir.
+    for (let i = 0; i < 50 && jobs.length && !page().querySelector('app-print-jobs-list li'); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await settle();
   };
 
   beforeEach(async () => {
@@ -72,7 +81,10 @@ describe('Avisos de falla de Vendix Print', () => {
       'retry',
       'cancel',
       'confirmPrinted',
+      'takeForBrowser',
     ]);
+    api.takeForBrowser.and.returnValue(of({ html: '<html></html>', copies: 2 }));
+    printGatewayHtml = jasmine.createSpy().and.resolveTo();
     api.retry.and.returnValue(of(job({ status: 'pending' })));
     api.cancel.and.returnValue(of(job({ status: 'cancelled' })));
     api.confirmPrinted.and.returnValue(of(job({ status: 'printed' })));
@@ -97,6 +109,7 @@ describe('Avisos de falla de Vendix Print', () => {
             announceSent,
           },
         },
+        { provide: DocumentPrintService, useValue: { printGatewayHtml } },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
         { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
@@ -128,6 +141,43 @@ describe('Avisos de falla de Vendix Print', () => {
     expect(announceSent).toHaveBeenCalled();
   });
 
+  it('«Imprimir desde el navegador» la saca de la cola y la imprime aquí', async () => {
+    await show([job({})]);
+    button('Imprimir desde el navegador')!.click();
+    await settle();
+    expect(api.takeForBrowser).toHaveBeenCalledOnceWith(1, jasmine.any(String));
+    expect(printGatewayHtml).toHaveBeenCalledOnceWith('<html></html>', 2, {
+      sandbox: true,
+      detectDialog: false,
+    });
+  });
+
+  it('si ya empezó a salir por la impresora, el navegador no la imprime', async () => {
+    await show([job({})]);
+    api.takeForBrowser.and.returnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
+    button('Imprimir desde el navegador')!.click();
+    await settle();
+    expect(printGatewayHtml).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('si se pierde la respuesta, «Volver a intentar» pide la misma hoja', async () => {
+    await show([job({})]);
+    let calls = 0;
+    printGatewayHtml.and.callFake(() =>
+      ++calls === 1 ? Promise.reject(new Error('sin red')) : Promise.resolve(),
+    );
+    button('Imprimir desde el navegador')!.click();
+    await settle();
+    const [, options] = toast.error.calls.mostRecent().args as [string, ToastOptions];
+    options.action!.onClick();
+    options.action!.onClick();
+    await settle();
+    const [first, again] = api.takeForBrowser.calls.allArgs().map(([, requestId]) => requestId);
+    expect(again).toBe(first);
+    expect(printGatewayHtml).toHaveBeenCalledTimes(2);
+  });
+
   it('una impresión sin confirmar pide mirar la impresora antes de repetir', async () => {
     await show([job({ status: 'needs_review', error_code: 'unconfirmed' })]);
     expect(button('Reintentar')).toBeUndefined();
@@ -146,7 +196,7 @@ describe('Avisos de falla de Vendix Print', () => {
           id: 2,
           status: 'pending',
           title: 'En camino',
-          printer: { id: 8, name: 'Barra', agent_id: 2 },
+          printer: { id: 8, name: 'Barra', agent_id: 2, paper_width_mm: 80 },
         }),
       ],
       { printers: [printer(7, 'Cocina', false), printer(8, 'Barra')] },
@@ -155,6 +205,35 @@ describe('Avisos de falla de Vendix Print', () => {
     expect(page().querySelector('[data-testid="print-job-2"]')).toBeNull();
     expect(button('Reintentar')).toBeUndefined();
     expect(button('Usar otra impresora')).toBeDefined();
+  });
+
+  it('«Usar otra impresora» ofrece solo las del mismo papel', async () => {
+    const sheet = { id: 9, name: 'Láser', agent_id: 1, paper_width_mm: 216 };
+    await show(
+      [
+        job({ id: 1, title: 'Cotización COT-1', format_type: 'quotation', printer: sheet }),
+        job({ id: 2, title: 'Comanda' }),
+      ],
+      { printers: [printer(7, 'Cocina'), printer(8, 'Barra'), printer(9, 'Láser', true, 216)] },
+    );
+    const row = (id: number) => page().querySelector(`[data-testid="print-job-${id}"]`)!;
+    // La única de hojas es la suya: no hay otra.
+    expect(row(1).textContent).toContain('Imprimir desde el navegador');
+    expect(row(1).textContent).not.toContain('Usar otra impresora');
+    expect(row(2).textContent).toContain('Usar otra impresora');
+  });
+
+  it('si su impresora cambió de papel, ofrece las del papel de la hoja y no «Reintentar»', async () => {
+    await show([job({ format_type: 'quotation', paper: 'sheet', error_code: 'paper_changed' })], {
+      printers: [printer(7, 'Cocina'), printer(8, 'Barra'), printer(9, 'Láser', true, 216)],
+    });
+    expect(button('Reintentar')).toBeUndefined();
+    expect(button('Imprimir desde el navegador')).toBeDefined();
+    button('Usar otra impresora')!.click();
+    await settle();
+    const options = page().querySelector('app-selector')!.textContent;
+    expect(options).toContain('Láser');
+    expect(options).not.toContain('Barra');
   });
 
   it('si el reintento falla lo dice y vuelve a pedir la lista', async () => {

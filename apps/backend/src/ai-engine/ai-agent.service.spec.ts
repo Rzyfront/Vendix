@@ -10,6 +10,7 @@ import { AgentPlan, AgentPlanHook } from './interfaces/agent-plan.interface';
 import { AIStreamChunk } from './interfaces/ai-provider.interface';
 import { ErrorCodes, VendixHttpException } from '../common/errors';
 import { ConflictException } from '@nestjs/common';
+import { aiPoolTurnContext } from '../domains/store/subscriptions/services/ai-pool-turn.context';
 import {
   INTERNAL_JARGON,
   USER_NOTICES,
@@ -1584,6 +1585,30 @@ describe('AIAgentService.runAgentStream', () => {
     expect(executeTool).not.toHaveBeenCalled();
   });
 
+  it('(QUI-1473) the turn is one message for the AI pool: let in by its first check, or by the message it continues', async () => {
+    configureStorePlan(['*']);
+    const seen: Array<{ admittedStoreId: number | null; open: boolean }> = [];
+    (service as any).aiPool = {
+      assertAvailable: jest.fn(async () => {
+        const turn = aiPoolTurnContext.getStore()!;
+        seen.push({ ...turn });
+        turn.admittedStoreId = 42;
+      }),
+    };
+    chat.mockImplementation(async () => {
+      seen.push({ ...aiPoolTurnContext.getStore()! });
+      return ok({ content: 'listo' });
+    });
+    await drain({ agent_key: 'vexi' });
+    expect(seen[0]).toEqual({ admittedStoreId: null, open: true });
+    expect(seen[1]).toEqual({ admittedStoreId: 42, open: true });
+
+    seen.length = 0;
+    await drain({ agent_key: 'vexi', continues_message: true });
+    expect(seen[0]).toEqual({ admittedStoreId: 42, open: true });
+    expect(aiPoolTurnContext.getStore()).toBeUndefined();
+  });
+
   it('(rx2-f) cuotas-ia-planes: the old per-assistant caps are retired (R22)', async () => {
     configureStorePlan(['*']);
     (service as any).aiPool = {
@@ -2221,6 +2246,7 @@ describe('AIAgentService.runAgentStream', () => {
       expect(chat.mock.calls[1][1]?.tools).toBeUndefined();
       expect(result.content).toBe('Encontré 3 cosas.');
       expect(result.exhausted).not.toBe(true);
+      expect(result.cut_short).toBe(true);
       expect(result.execution?.next_action).toBeTruthy();
     });
     // Prod (Vexi): the model answers `stop` with an empty body right after its
@@ -3314,6 +3340,10 @@ describe('D1 durable loop seam', () => {
       const good = rows.find((c) => c.tool?.id === 'good');
       expect(bad?.tool?.execution?.error_code).toBe('INVALID_ARGS');
       expect(bad?.tool?.failed).toBe(true);
+      // Never retried: the turn is not announced as done, and what was asked
+      // stays inside the server.
+      expect(result.tool_failed).toBe(true);
+      expect(bad?.tool).not.toHaveProperty('asked');
       // The model must learn WHICH field failed, not only the field list.
       const badMessage = chat.mock.calls[1][0].find(
         (m: { role: string; tool_call_id?: string }) =>

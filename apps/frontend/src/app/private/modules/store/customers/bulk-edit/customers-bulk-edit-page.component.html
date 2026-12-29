@@ -40,9 +40,7 @@
           [totalPages]="totalPages()"
           [capped]="capped()"
           [cappedLimit]="cappedLimit"
-          [segments]="segmentCatalog()"
-          [tags]="tagCatalog()"
-          [priceTiers]="priceTierCatalog()"
+          [catalogs]="filterCatalogs()"
           [(selectedIds)]="selectedIds"
           [filters]="filters()"
           (filtersChange)="onFiltersChanged($event)"
@@ -67,6 +65,9 @@
       [selectionCount]="selectedCount()"
       [priceTiers]="priceTierOptions()"
       [crmTags]="tagOptions()"
+      [crmSegments]="segmentOptions()"
+      [staff]="staffOptions()"
+      [hiddenFields]="hiddenFields()"
       [(activeFields)]="activeFields"
       (resetRequested)="onResetChanges()"
     />
@@ -95,6 +96,7 @@
     cumple.
   -->
   <div
+    appVexFabClear
     class="sticky bottom-0 z-20 flex items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2 lg:hidden"
   >
     <p class="text-[11px] font-semibold text-text-primary" role="status">

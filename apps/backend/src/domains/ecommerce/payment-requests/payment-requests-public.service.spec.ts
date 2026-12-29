@@ -41,6 +41,7 @@ describe('PaymentRequestsPublicService', () => {
   let s3: any;
   let paths: any;
   let events: any;
+  let addi: any;
 
   beforeEach(() => {
     prisma = {
@@ -61,11 +62,84 @@ describe('PaymentRequestsPublicService', () => {
     s3 = { uploadFile: jest.fn().mockResolvedValue(undefined) };
     paths = { buildReceiptPath: jest.fn().mockReturnValue('organizations/org-2/stores/tienda-7/receipts') };
     events = { emit: jest.fn() };
-    service = new PaymentRequestsPublicService(prisma, paymentLinks, s3, paths, events);
+    addi = {
+      paymentRequestAttempt: jest.fn().mockResolvedValue(null),
+      paymentRequestLateMessage: jest.fn().mockResolvedValue(null),
+      availability: jest.fn().mockResolvedValue({ available: true, message: null }),
+    };
+    service = new PaymentRequestsPublicService(prisma, paymentLinks, s3, paths, events, addi);
     jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(7);
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  describe('Addi (QUI-1406)', () => {
+    const WAITING = { waiting: true, message: null, checkout_url: 'https://addi.test/x' };
+
+    beforeEach(() => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow());
+      prisma.store_payment_methods.findMany.mockResolvedValue([
+        { id: 1, display_name: null, min_amount: null, max_amount: null, custom_config: null, system_payment_method: { type: 'addi', display_name: 'Addi', provider: 'addi', processing_mode: 'ONLINE', logo_url: null } },
+      ]);
+    });
+
+    it('fuera del rango se muestra con el motivo, no se esconde', async () => {
+      addi.availability.mockResolvedValue({ available: false, message: 'Addi recibe compras hasta $300.000.' });
+      expect((await service.get('t')).methods).toEqual([
+        expect.objectContaining({ kind: 'addi', unavailable_reason: 'Addi recibe compras hasta $300.000.' }),
+      ]);
+    });
+
+    it('al abrir Addi se desactiva el enlace de Wompi que tenía', async () => {
+      prisma.domain_settings = { findMany: jest.fn().mockResolvedValue([{ hostname: 'cavas.vendix.com' }]) };
+      prisma.payment_requests.findFirst.mockResolvedValue({ ...(await prisma.payment_requests.findFirst()), payment_link_id: 4 });
+      addi.startPaymentRequest = jest.fn().mockResolvedValue({ checkout_url: 'https://addi.test/x', expires_at: '' });
+      paymentLinks.deactivate.mockResolvedValue(undefined);
+      await service.startAddi('t', { return_url: 'https://cavas.vendix.com/pagar/t', customer: {} } as any);
+      expect(addi.startPaymentRequest).toHaveBeenCalledWith(expect.objectContaining({ replacesLinkId: 4 }));
+      expect(paymentLinks.deactivate).toHaveBeenCalledWith(4);
+    });
+
+    it('mientras Addi responde no se puede pagar por otro medio', async () => {
+      addi.paymentRequestAttempt.mockResolvedValue(WAITING);
+      await expect(service.startWompi('t', {})).rejects.toMatchObject({ errorCode: 'PAY_ADDI_WAITING_001' });
+      await expect(service.submitTransfer('t', file(), {})).rejects.toMatchObject({ errorCode: 'PAY_ADDI_WAITING_001' });
+      expect(paymentLinks.create).not.toHaveBeenCalled();
+      expect((await service.get('t')).addi).toEqual(WAITING);
+    });
+
+    it.each([['vigente', future()], ['vencido', past()]])(
+      'con Addi ya aprobado, un enlace %s dice que está en proceso y no ofrece otro cobro',
+      async (_case, expires_at) => {
+        const approved = { waiting: true, message: null, checkout_url: null, approved: true };
+        prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ expires_at }));
+        addi.paymentRequestAttempt.mockResolvedValue(approved);
+        await expect(service.get('t')).resolves.toMatchObject({ status: 'pending', addi: approved });
+        await expect(service.startWompi('t', {})).rejects.toBeDefined();
+        await expect(service.submitTransfer('t', file(), {})).rejects.toBeDefined();
+        expect(paymentLinks.create).not.toHaveBeenCalled();
+        expect(prisma.payment_requests.updateMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it('si Addi aprobó otro valor, un enlace vencido tampoco dice que se pida otro para pagar', async () => {
+      const review = { waiting: true, message: 'Addi aprobó un valor distinto al de la compra.', checkout_url: null, review: true };
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ expires_at: past() }));
+      addi.paymentRequestAttempt.mockResolvedValue(review);
+      await expect(service.get('t')).resolves.toMatchObject({ status: 'pending', addi: review });
+    });
+
+    it('si Addi aprueba mientras se abre Wompi, no devuelve ninguna página de cobro', async () => {
+      addi.paymentRequestAttempt
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ waiting: true, message: null, checkout_url: null, approved: true });
+      paymentLinks.create.mockResolvedValue({ data: { id: 9, checkout_url: 'https://wompi.test/9' } });
+      paymentLinks.deactivate.mockResolvedValue(undefined);
+      prisma.payment_requests.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.startWompi('t', {})).rejects.toMatchObject({ errorCode: 'PAY_ADDI_APPROVED_001' });
+      expect(paymentLinks.deactivate).toHaveBeenCalledWith(9);
+    });
+  });
 
   describe('get', () => {
     it('answers PAYMENT_REQUEST_NOT_FOUND for an unknown token, looking it up by hash', async () => {
@@ -165,6 +239,15 @@ describe('PaymentRequestsPublicService', () => {
       });
       expect(prisma.service_deposits.findFirst.mock.calls[0][0].where).toEqual({ store_id: 7, payment_request_id: 5, kind: 'received' });
       expect(prisma.service_allocations.findFirst.mock.calls[0][0].where).toEqual({ store_id: 7, booking_id: 77 });
+    });
+
+    it('QUI-1413: explains the terms the booking was made with, not the ones of today', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow());
+      prisma.service_allocations.findFirst.mockResolvedValue({
+        station_terms: { product_id: 3, rules: { deposit_policy: 'required', leftover_policy: 'refund_or_credit', accumulates_consumption: true } },
+        station: { deposit_policy: 'optional', leftover_policy: 'minimum_spend', accumulates_consumption: true },
+      });
+      expect((await service.get('t')).station_deposit).toMatchObject({ optional: false, leftover_policy: 'refund_or_credit' });
     });
 
     it('marks an optional deposit as optional', async () => {

@@ -280,7 +280,10 @@
                 [kitchenEnabled]="!!session()?.kitchen_enabled"
                 [serviceActive]="!isClosed() && !accountCancelledFromOrder()"
                 [editable]="!isClosed() && !accountLocked()"
+                [account]="order()"
+                [mayCancelDelivered]="mayCancelDelivered()"
                 [timezone]="timezone()"
+                [autoDeliveringIds]="autoDelivery.waiting()"
                 (sessionChanged)="onItemsSessionChanged($event)"
                 (refreshRequested)="refreshSession()"
                 (removeRequested)="removeItem($event)"
@@ -602,7 +605,7 @@
 
   <!-- Mobile bar with the clock and the main actions -->
   @if (session() && !isClosed()) {
-    <div class="md:hidden fixed bottom-0 inset-x-0 z-20 px-3 py-2 bg-surface border-t border-border flex items-center gap-2" style="padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px))">
+    <div appVexFabClear class="md:hidden fixed bottom-0 inset-x-0 z-20 px-3 py-2 bg-surface border-t border-border flex items-center gap-2" style="padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px))">
       <span class="min-w-0 flex flex-col leading-tight shrink-0">
         <span class="text-xs text-text-secondary">{{ clockLabel() }}</span>
         <span class="font-mono tabular-nums font-bold text-sm" [ngClass]="clock()?.mode === 'overtime' ? 'text-error' : 'text-text-primary'">{{ clock()?.text }}</span>

@@ -18,17 +18,33 @@ describe('Products image AI async scan', () => {
   const ctx = { organization_id: 2, store_id: 5 };
 
   describe('runImageScanJob', () => {
-    it('enhance: sube PNG a S3 y no devuelve base64', async () => {
+    /** Como el motor: guarda con `deliver` y solo después descuenta. */
+    const engineWith = (svc: any, charged: jest.Mock) => {
+      svc.resolveImageReference = jest.fn().mockResolvedValue('https://ref/a.png');
+      svc.ai_engine.runImage.mockImplementation(
+        async (_app: string, _vars: unknown, _opts: unknown, delivery: any) => {
+          const response = {
+            success: true,
+            imageBase64: `data:image/png;base64,${b64}`,
+            revisedPrompt: 'rp',
+            model: 'm',
+          };
+          await delivery.deliver(response);
+          charged(delivery.chargeId);
+          return response;
+        },
+      );
+    };
+
+    it('enhance: sube PNG a S3, no devuelve base64 y descuenta con el id del job', async () => {
       const svc = makeService();
-      jest.spyOn(svc, 'enhanceImageCore').mockResolvedValue({
-        image_url: `data:image/png;base64,${b64}`,
-        revised_prompt: 'rp',
-        model: 'm',
-      });
+      const charged = jest.fn();
+      engineWith(svc, charged);
       const res = await svc.runImageScanJob(
         'product_image_enhance',
         { image_url: 'x', prompt: 'p' },
         ctx,
+        '77',
       );
       const [buf, key, mime] = svc['s3Service'].uploadFile.mock.calls[0];
       expect(Buffer.from(buf).toString()).toBe('png-bytes');
@@ -41,28 +57,29 @@ describe('Products image AI async scan', () => {
         model: 'm',
       });
       expect(JSON.stringify(res)).not.toContain('data:');
+      expect(charged.mock.calls).toEqual([
+        ['ai-scan:product_image_enhance:77:pool'],
+      ]);
     });
 
-    it('generate: usa generateImageCore', async () => {
+    it('generate: usa el generador', async () => {
       const svc = makeService();
-      const spy = jest.spyOn(svc, 'generateImageCore').mockResolvedValue({
-        image_url: `data:image/png;base64,${b64}`,
-        revised_prompt: undefined,
-        model: 'm',
-      } as any);
+      engineWith(svc, jest.fn());
       await svc.runImageScanJob('product_image_generate', { prompt: 'p' }, ctx);
-      expect(spy).toHaveBeenCalledWith({ prompt: 'p' });
+      expect(svc.ai_engine.runImage.mock.calls[0][0]).toBe(
+        'product_image_generator',
+      );
     });
 
-    it('fallo de S3 -> UPLOAD_FAILED_001 (502, reintentable)', async () => {
+    it('fallo de S3 -> UPLOAD_FAILED_001 (502, reintentable) y no se descuenta', async () => {
       const svc = makeService();
-      jest.spyOn(svc, 'generateImageCore').mockResolvedValue({
-        image_url: `data:image/png;base64,${b64}`,
-      } as any);
+      const charged = jest.fn();
+      engineWith(svc, charged);
       svc['s3Service'].uploadFile.mockRejectedValue(new Error('boom'));
       await expect(
         svc.runImageScanJob('product_image_generate', { prompt: 'p' }, ctx),
       ).rejects.toMatchObject({ errorCode: 'UPLOAD_FAILED_001' });
+      expect(charged).not.toHaveBeenCalled();
     });
   });
 

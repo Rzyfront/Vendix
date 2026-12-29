@@ -74,6 +74,8 @@ import {
 } from '../../../../common/utils/store-timezone.util';
 import { mapFiscalDocumentToPrintData } from '../../print-formats/providers/fiscal-document-print.mapper';
 import { PrintLayoutComposerService } from '../../print-formats/services/print-layout-composer.service';
+import { withTicketLogoDefault } from '../../print-formats/lib/print-logo-size';
+import { rntFromSettings, withStoreRnt } from '../../print-formats/lib/print-rnt';
 import { resolvePrintsVatBreakdownForPrint } from '../../print-formats/services/print-vat-breakdown.resolver';
 
 /**
@@ -584,7 +586,7 @@ export class ProfilePreviewService {
       // emisores reales. Sin esto cae al default `prints_vat_breakdown: false`
       // del mapper y la regla anti-huerfana del composer oculta Subtotal e IVA:
       // el usuario aprobaria en el editor un formato distinto al que imprime.
-      const data = mapFiscalDocumentToPrintData(invoice, {
+      const mapped = mapFiscalDocumentToPrintData(invoice, {
         pendingLabel: 'Pendiente',
         money_basis: 'taxable_base',
         prints_vat_breakdown: resolvePrintsVatBreakdownForPrint(
@@ -592,6 +594,10 @@ export class ProfilePreviewService {
           (invoice as any).store,
         ),
       });
+      const data = withStoreRnt(
+        mapped,
+        rntFromSettings((invoice as any).store?.store_settings?.settings),
+      );
       // Step 8 — fecha del papel en la zona de la tienda, no la del
       // contenedor. Un fallo al resolver la zona no debe costar el papel:
       // cae al default del compositor y el preview sigue pintando.
@@ -608,7 +614,12 @@ export class ProfilePreviewService {
           'Zona horaria del preview no resuelta: se usa la zona por defecto.',
         );
       }
-      return composer.compose(definition, data, 'dummy', tz);
+      return composer.compose(
+        withTicketLogoDefault(definition, 'fiscal_electronic_invoice', data.store?.logo_url),
+        data,
+        'dummy',
+        tz,
+      );
     } catch (error) {
       this.logger.warn(
         'Representación gráfica del preview omitida: se devuelve sólo el XML.',

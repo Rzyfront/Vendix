@@ -1,0 +1,73 @@
+import { AccountingEventsListener } from './accounting-events.listener';
+import { AutoEntryService } from './auto-entry.service';
+
+/**
+ * Como dueño de una tienda, quiero que la recarga de saldo a favor quede en la
+ * cuenta donde entró el dinero: transferencia en Bancos y efectivo en Caja.
+ */
+describe('recarga de saldo a favor · el asiento usa el medio de pago', () => {
+  const CODES: Record<string, string> = {
+    'wallet.topup.cash_bank': '110505',
+    'wallet.topup.customer_advance': '280505',
+    'payment.received.cash': '110505',
+    'payment.received.bank': '111005',
+  };
+
+  /** El evento pasa por el oyente de verdad; devuelve las líneas del asiento. */
+  const post = async (
+    payment_method?: string,
+    topup: { origin: 'system' | 'user'; code: string } = { origin: 'system', code: '110505' },
+  ) => {
+    const configured = async (_org: number, key: string) =>
+      key === 'wallet.topup.cash_bank'
+        ? { account_code: topup.code, origin: topup.origin }
+        : { account_code: CODES[key], origin: 'system' };
+    const recordSkip = jest.fn();
+    const service = new AutoEntryService(
+      {} as any,
+      { resolveForPosting: configured, configuredMapping: configured } as any,
+      {} as any,
+      {} as any,
+      { recordFailure: jest.fn(), recordSkip } as any,
+    );
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    const listener = Object.assign(Object.create(AccountingEventsListener.prototype), {
+      auto_entry_service: service,
+      logger: { log: jest.fn(), error: jest.fn() },
+      isFlowEnabled: jest.fn().mockResolvedValue(true),
+    }) as AccountingEventsListener;
+    await listener.handleWalletCredited({
+      wallet_id: 21,
+      store_id: 10,
+      organization_id: 1,
+      amount: 100000,
+      reference_type: 'topup',
+      payment_method,
+    });
+    const [debit, credit] = create.mock.calls[0][0].lines as any[];
+    expect(debit).toMatchObject({ debit_amount: 100000, credit_amount: 0 });
+    expect(credit).toMatchObject({ account_code: '280505', debit_amount: 0, credit_amount: 100000 });
+    return { account: debit.account_code, recordSkip };
+  };
+
+  it.each([
+    ['bank_transfer', '111005'],
+    ['cash', '110505'],
+    [undefined, '110505'],
+  ])('%s → %s', async (method, code) => {
+    const { account, recordSkip } = await post(method);
+    expect(account).toBe(code);
+    expect(recordSkip).not.toHaveBeenCalled();
+  });
+
+  it('un medio que no se reconoce va a Bancos y deja aviso en la bandeja', async () => {
+    const { account, recordSkip } = await post('como siempre');
+    expect(account).toBe('111005');
+    expect(recordSkip).toHaveBeenCalledTimes(1);
+  });
+
+  it('respeta la cuenta que la tienda eligió para las recargas', async () => {
+    const { account } = await post('bank_transfer', { origin: 'user', code: '111010' });
+    expect(account).toBe('111010');
+  });
+});

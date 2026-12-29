@@ -1,3 +1,4 @@
+import type { PayExpenseDto } from '../../expenses/interfaces/expense.interface';
 import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 export interface Employee {
   id: number;
@@ -85,6 +86,11 @@ export interface PayrollRun {
    * run cannot be paid nor regularized until support fixes it.
    */
   withholdings_cutoff_unverifiable?: boolean;
+  /**
+   * QUI-1417: the withholding should already be in the declaration and it is
+   * not. Paying the run retries it; once paid nothing does. Absent on list rows.
+   */
+  withholdings_pending?: boolean;
   /** Accounting side effects that did not complete (e.g. labor withholding). */
   accounting_warnings?: string[];
   items?: PayrollItem[];
@@ -112,6 +118,8 @@ export interface PayrollItem {
   total_deductions: number;
   total_employer_costs: number;
   net_pay: number;
+  /** Última respuesta de la DIAN para este empleado. */
+  provider_response?: DianItemResult | null;
 }
 
 export interface OvertimeEarningDetail {
@@ -380,6 +388,25 @@ export interface SettlementCalculationDetail {
   warnings?: string[];
 }
 
+/** QUI-1454: en qué mes queda el gasto de la liquidación. */
+export type SettlementExpenseMonth = 'termination' | 'approval' | 'custom';
+
+export interface SettlementExpenseChoice {
+  expense_month: SettlementExpenseMonth;
+  /** Fecha exacta que se mostró (YYYY-MM-DD). */
+  expense_date: string;
+}
+
+/** Fechas YYYY-MM-DD, en el día de la tienda. */
+export interface SettlementExpenseDateOptions {
+  termination_date: string;
+  /** `false`: el retiro es posterior a hoy. */
+  termination_available: boolean;
+  today: string;
+  closed_months: { id: number; name: string; start_date: string; end_date: string }[];
+  locked_years: number[];
+}
+
 export interface PayrollSettlement {
   id: number;
   organization_id: number;
@@ -410,6 +437,12 @@ export interface PayrollSettlement {
   notes: string | null;
   employee?: any;
   approved_by_user?: any;
+  /** Al aprobar o pagar: el asiento quedó pendiente por un mes cerrado. */
+  accounting_warnings?: string[];
+  approved_at?: string | null;
+  /** Sin elección, el gasto quedó el día de la aprobación. */
+  expense_month?: SettlementExpenseMonth | null;
+  expense_date?: string | null;
   created_at: string;
 }
 
@@ -452,6 +485,8 @@ export interface EmployeeAdvance {
   employee?: any;
   advance_payments?: AdvancePayment[];
   advance_installments?: AdvanceInstallment[];
+  /** Solo en el detalle de uno ya entregado: el dinero salió de una caja. */
+  delivered_from_cash?: boolean;
   approved_by_user?: any;
   approved_at: string | null;
   completed_at: string | null;
@@ -496,14 +531,19 @@ export interface CreateAdvanceDto {
   reason?: string;
 }
 
-export interface AdvanceApproveDto {
+/** De dónde sale (o a dónde entra) el dinero de un anticipo. */
+export type AdvanceMoneyOrigin = Partial<PayExpenseDto>;
+
+export interface AdvanceApproveDto extends AdvanceMoneyOrigin {
   amount_approved?: number;
   installments?: number;
   notes?: string;
 }
 
-export interface AdvanceManualPaymentDto {
+export interface AdvanceManualPaymentDto extends AdvanceMoneyOrigin {
   amount: number;
+  /** Lo pendiente en pantalla: evita cobrar dos veces al repetir. */
+  expected_pending: number;
   payment_date: string;
   notes?: string;
   installment_id?: number;
@@ -552,14 +592,28 @@ export interface DianStatusView {
   payroll_number: string;
   current_status: string;
   dian_status: DianStatusResponse;
+  accounting_warnings?: string[];
 }
 
 /** Per-item send result inside the DIAN send summary. */
 export interface DianItemResult {
   employee_document: string;
   success: boolean;
+  /** 'pending': salió y la DIAN no ha confirmado. 'error': no entró a la DIAN. */
+  dian_status?: DianStatusValue;
   cune?: string;
   message?: string;
+  /** Número y fecha con los que salió: los que cita su nota de ajuste. */
+  document_number?: string;
+  generation_date?: string;
+  /** Última nota aceptada: el documento vigente, que cita la siguiente nota. */
+  last_adjustment?: {
+    cune: string;
+    document_number: string;
+    generation_date: string;
+    /** '1' = reemplaza, '2' = elimina. */
+    adjustment_type: '1' | '2';
+  };
 }
 
 /** Envelope returned by POST runs/:id/send-dian. */
@@ -573,6 +627,7 @@ export interface DianSendResult {
     message?: string;
     item_results: DianItemResult[];
   };
+  accounting_warnings?: string[];
 }
 
 /** Body for POST runs/:id/items/:itemId/send-adjustment (Nota de Ajuste 103). */
@@ -587,10 +642,13 @@ export interface DianAdjustmentPayload {
 /** Provider adjustment result (mirrors the DIAN provider sendAdjustment). */
 export interface DianAdjustmentProviderResult {
   success: boolean;
+  dian_status?: DianStatusValue;
   tracking_id: string;
   cune?: string;
   xml?: string;
   message?: string;
+  document_number?: string;
+  generation_date?: string;
 }
 
 /** Envelope returned by the send-adjustment endpoint. */

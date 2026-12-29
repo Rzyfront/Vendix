@@ -59,22 +59,30 @@ export type DomainResolutionErrorKind = 'not_found' | 'transient';
           class="dre-card w-full max-w-md rounded-3xl bg-surface px-6 py-10 text-center shadow-xl ring-1 ring-black/5 sm:px-9 sm:py-12"
         >
           <!-- Vendix logo -->
-          <img
-            src="/vlogo-128.png"
-            width="32"
-            height="32"
-            alt="Vendix"
-            class="mx-auto mb-6 h-8 w-auto opacity-95"
-          />
+          <picture class="contents">
+            <source type="image/webp" srcset="/vlogo-128.webp" />
+            <img
+              src="/vlogo-128.png"
+              width="32"
+              height="32"
+              alt="Vendix"
+              class="mx-auto mb-6 h-8 w-auto opacity-95"
+            />
+          </picture>
 
           <!-- Vendix mascot cat with a soft brand halo behind it -->
           <div class="relative mx-auto mb-6 flex items-center justify-center">
             <div class="dre-halo" aria-hidden="true"></div>
-            <img
-              class="dre-cat relative w-44 sm:w-52"
-              src="/vendixcat.png"
-              [attr.alt]="catAriaLabel()"
-            />
+            <picture class="contents">
+              <source type="image/webp" srcset="/vendixcat.webp" />
+              <img
+                class="dre-cat relative w-44 sm:w-52"
+                src="/vendixcat.png"
+                width="416"
+                height="416"
+                [attr.alt]="catAriaLabel()"
+              />
+            </picture>
           </div>
 
           <h2

@@ -907,10 +907,10 @@ export class CarrierDeliveryService {
         });
         dispatchNoteId = existingNote.id;
       } else {
-        const items = await this.buildDispatchItems(order_id);
         const dto: CreateFromOrderDto = {
           target_status: 'confirmed',
-          items,
+          // Sin líneas = todo lo pendiente que no esté cancelado.
+          items: [],
           route_assignment: { mode: 'existing', route_id },
         };
         const note = await this.dispatchNotesService.createFromOrder(
@@ -940,29 +940,6 @@ export class CarrierDeliveryService {
   }
 
   // ── Helpers privados ─────────────────────────────────────────────────────
-
-  /**
-   * Build the full-order dispatch items (COD shortcut): dispatch every ordered
-   * line at its full quantity. `createFromOrder` requires `items` y valida
-   * stock.
-   *
-   * Sólo se usa en el camino LEGACY del claim (orden pooleada por un flujo
-   * antiguo que NO dejó remisión). El flujo actual publica con remisión, así que
-   * el claim la ADJUNTA y nunca llega aquí; `createFromOrder` rechazaría el
-   * duplicado con DSP_ORDER_STATE_001.
-   */
-  private async buildDispatchItems(order_id: number): Promise<
-    CreateFromOrderDto['items']
-  > {
-    const order = await this.prisma.orders.findFirst({
-      where: { id: order_id },
-      select: { order_items: { select: { id: true, quantity: true } } },
-    });
-    return (order?.order_items ?? []).map((oi) => ({
-      order_item_id: oi.id,
-      dispatched_quantity: oi.quantity,
-    }));
-  }
 
   /**
    * Create a brand-new carrier route (`is_carrier_route=true`, `draft`) owned by

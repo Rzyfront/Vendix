@@ -9,6 +9,7 @@
     [reloadTrigger]="reloadTick()"
     [canBulkOperations]="canBulkOrderOperations()"
     [canCreateKitchenFire]="canCreateKitchenFire()"
+    [dispatchMethods]="dispatchMethods()"
     (viewOrder)="viewOrderDetails($event)"
     (create)="createNewOrder()"
     (refresh)="refreshOrders()"

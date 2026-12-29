@@ -48,6 +48,8 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     const codeOf = (key: string) =>
       rows[key] ?? DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
     const db = {
+      // Nunca cambió de modo fiscal: un solo libro.
+      fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
       accounting_entities: {
         findFirst: jest.fn().mockResolvedValue({ id: 10 }),
       },
@@ -191,6 +193,43 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
       ['510506', 1_000_000],
       ['250505', 0],
     ]);
+  });
+
+  it('QUI-1454: la fecha elegida solo mueve el asiento; lo provisionado se descuenta igual', async () => {
+    const post = async (expense_date?: Date) => {
+      const { service, create } = build({ 2: 300000, 4: 60000 });
+      await service.onSettlementApproved({ ...settlement, expense_date });
+      return create.mock.calls[0][0] as any;
+    };
+    const today = await post();
+    // Sin fecha elegida ni hora de aprobación, el asiento usa la de hoy.
+    expect(today.entry_date).toBeUndefined();
+    expect(
+      today.lines.map((l: any) => [l.account_code, l.debit_amount, l.credit_amount]),
+    ).toEqual([
+      ['251005', 300000, 0],
+      [shortfallCode, 200000, 0],
+      ['251505', 60000, 0],
+      ['250505', 0, 560000],
+    ]);
+    for (const day of ['2026-11-28', '2026-12-01', '2026-12-05']) {
+      const chosen = await post(new Date(day));
+      // La fecha viaja en el asiento: es lo que guarda la bandeja para el reintento.
+      expect(chosen.entry_date).toEqual(new Date(day));
+      expect(chosen.lines).toEqual(today.lines);
+    }
+  });
+
+  it('con las dos fechas manda la elegida, no el día de la aprobación', async () => {
+    const approved_at = new Date('2026-12-16T15:00:00.000Z');
+    const post = async (expense_date?: Date) => {
+      const { service, create } = build({ 2: 500000, 4: 60000 });
+      (service as any).store_tz_cache.set(3, 'America/Bogota');
+      await service.onSettlementApproved({ ...settlement, approved_at, expense_date });
+      return (create.mock.calls[0][0] as any).entry_date;
+    };
+    expect(await post(new Date('2026-11-28'))).toEqual(new Date('2026-11-28'));
+    expect(await post()).toEqual(new Date('2026-12-16'));
   });
 
   it('drains the provision on the account the payroll accrual credited when the merchant remapped it', async () => {

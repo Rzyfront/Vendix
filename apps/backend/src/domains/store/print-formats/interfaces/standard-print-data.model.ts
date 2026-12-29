@@ -1,7 +1,12 @@
+import type { RouteSheet } from '../../dispatch-routes/utils/route-sheet.util';
+import type { KitchenSheetInfo, KitchenSheetItemInfo } from '../lib/kitchen-sheet';
+
 export interface StandardPrintParty {
   name: string;
   legal_name?: string;
   tax_id?: string;
+  /** QUI-1441 — Registro Nacional de Turismo; solo tienda y solo si lo registró. */
+  rnt?: string;
   phone?: string;
   email?: string;
   address?: string;
@@ -83,6 +88,8 @@ export interface StandardPrintItem {
    * "PARA LLEVAR"). Solo `kitchen_ticket` lo llena; vacío = consumo en mesa.
    */
   packaging_label?: string;
+  /** QUI-1443 — solo la comanda: marca, cancelación parcial y renglones del plato. */
+  kitchen?: KitchenSheetItemInfo;
   /**
    * CP-DTLP-20260827 (Phase B.4): cantidad despachada del ítem (logística).
    * Solo `dispatch_ticket` la usa hoy; los formatos comerciales siguen con
@@ -311,6 +318,10 @@ export interface StandardPrintDataModel {
     total_with_suggested_tip_formatted?: string;
   };
   custom_variables?: Record<string, any>;
+  /** QUI-1443 — solo la comanda: lo que su diseño dice además del modelo común. */
+  kitchen?: KitchenSheetInfo;
+  /** QUI-1455 — solo la guía de ruta: paradas, cobros y artículos, los mismos de su PDF. */
+  route_sheet?: RouteSheet;
 }
 
 /**

@@ -1,0 +1,90 @@
+<div class="w-full space-y-4">
+  @if (!canEdit()) {
+    <app-alert-banner variant="info" icon="lock">
+      Solo quien puede cambiar la configuración decide qué anuncia la tienda.
+      @if (canHear()) {
+        Lo de este equipo sí lo puedes ajustar.
+      }
+    </app-alert-banner>
+  }
+
+  <app-card [responsive]="true">
+    <div class="flex items-start gap-3">
+      <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+        <app-icon name="volume-2" [size]="20" />
+      </div>
+      <div class="min-w-0 flex-1">
+        <h2 class="text-base font-semibold text-text-primary">Anunciar los pagos en voz alta</h2>
+        <p class="mt-1 text-sm text-text-secondary">
+          Cuando entra un pago por transferencia o en línea, el equipo donde se cobró lo dice una vez. El efectivo y el
+          datáfono no suenan. Usa la voz del equipo y no gasta tu saldo de IA.
+        </p>
+        <p class="mt-1 text-sm text-text-secondary">
+          Una transferencia que solo se registró en la caja dice «Pago registrado»: revisa que haya llegado al banco.
+        </p>
+        <p class="mt-1 text-sm text-text-secondary">
+          Cada persona ajusta o calla su equipo en Mi perfil → Apariencia.
+        </p>
+      </div>
+    </div>
+
+    <app-setting-toggle
+      label="Anunciar los pagos en esta tienda"
+      description="Aplica en todos los equipos de la tienda. Cada equipo se puede callar aparte."
+      [disabled]="!canEdit() || saving()"
+      [ngModel]="store().enabled"
+      (ngModelChange)="toggle('enabled', $event)"
+    />
+
+    @if (store().enabled) {
+      <h3 id="payment-voice-detail" class="mt-4 text-sm font-semibold text-text-primary">Qué dice</h3>
+      <div class="mt-2 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby="payment-voice-detail">
+        @for (option of details; track option.id) {
+          <button
+            type="button"
+            role="radio"
+            class="min-h-11 rounded-xl border p-3 text-left disabled:cursor-not-allowed disabled:opacity-60"
+            [class]="store().detail === option.id ? 'border-primary bg-primary/10' : 'border-border bg-surface'"
+            [attr.aria-checked]="store().detail === option.id"
+            [disabled]="!canEdit() || saving()"
+            (click)="selectDetail(option.id)"
+          >
+            <span class="block text-sm font-semibold text-text-primary">{{ option.label }}</span>
+            <span class="mt-0.5 block text-xs text-text-secondary">«{{ option.example }}»</span>
+          </button>
+        }
+      </div>
+
+      <h3 class="mt-4 text-sm font-semibold text-text-primary">Qué anuncia</h3>
+      <app-setting-toggle
+        label="Pagos confirmados"
+        description="Transferencias cobradas o confirmadas, y pagos en línea aprobados."
+        [disabled]="!canEdit() || saving()"
+        [ngModel]="store().announce_confirmed"
+        (ngModelChange)="toggle('announce_confirmed', $event)"
+      />
+      @if (reviewReady) {
+        <app-setting-toggle
+          label="Pagos repetidos"
+          description="Con otro tono y sin dar detalles: «Revisa el último pago»."
+          [disabled]="!canEdit() || saving()"
+          [ngModel]="store().announce_repeated"
+          (ngModelChange)="toggle('announce_repeated', $event)"
+        />
+        <app-setting-toggle
+          label="Pagos que hay que revisar"
+          description="Cuando el pago no coincide con la venta, el aviso del banco no llega o la foto parece editada: «Revisa el último pago»."
+          [disabled]="!canEdit() || saving()"
+          [ngModel]="store().announce_review"
+          (ngModelChange)="toggle('announce_review', $event)"
+        />
+      }
+    }
+  </app-card>
+
+  @if (canHear()) {
+    <app-card [responsive]="true">
+      <app-payment-voice-device />
+    </app-card>
+  }
+</div>

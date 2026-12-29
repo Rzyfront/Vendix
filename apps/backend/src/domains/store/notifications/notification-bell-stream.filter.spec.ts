@@ -49,10 +49,18 @@ describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
     expect(isStaffBellEvent({ id: 2, type: 'order.production_status_changed' })).toBe(false);
   });
 
+  it('QUI-1465: lets the spoken payment signal through, for the voice of the panel', () => {
+    expect(isStaffBellEvent({ type: 'order.payment_voice', event_id: 'confirmed:order_payment:1:manual' })).toBe(true);
+  });
+
   it('r11 H10: drops the KDS lifecycle (ticket.*), which has its own stream and no flow', () => {
     for (const type of ['ticket.created', 'ticket.ready', 'ticket.cancelled']) {
       expect(isStaffBellEvent({ type, ticket: { id: 9 }, ts: 1 })).toBe(false);
     }
+  });
+
+  it('QUI-1457: drops the live kitchen setting, which only the boards read', () => {
+    expect(isStaffBellEvent({ type: 'settings.updated', confirm_status_change: false, ts: 1 })).toBe(false);
   });
 
   it('lets the governed table notices and other real notices through', () => {

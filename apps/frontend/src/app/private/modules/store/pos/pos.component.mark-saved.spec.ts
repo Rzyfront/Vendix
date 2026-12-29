@@ -106,6 +106,7 @@ describe('POS «Cobrar saldo» y la propina que la orden ya traía (QUI-1362)', 
     const flowPayOrder = jasmine.createSpy('flowPayOrder').and.returnValue(of({}));
     Object.assign(component, {
       ordersService: { flowPayOrder },
+      cartService: { getCurrentState: () => ({ linkedOrderId: null }) },
       toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
       readyToPayOrder: signal<any>({ id: 777, grand_total: 110000, tip_amount: 10000 }),
       isCharging: signal(false),
@@ -137,6 +138,7 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
     const flowPayOrder = jasmine.createSpy('flowPayOrder').and.returnValue(of({}));
     Object.assign(component, {
       ordersService: { flowPayOrder },
+      cartService: { getCurrentState: () => ({ linkedOrderId: null }) },
       toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
       readyToPayOrder: signal<any>({ id: 777, grand_total: 11933.33 }),
       isCharging: signal(charging),

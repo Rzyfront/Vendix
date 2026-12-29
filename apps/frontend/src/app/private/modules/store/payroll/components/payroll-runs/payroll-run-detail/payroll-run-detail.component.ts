@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { WorkflowEntityLinkComponent } from '../../../../workflows/components/workflow-entity-link/workflow-entity-link.component';
 import { Actions, ofType } from '@ngrx/effects';
@@ -54,6 +55,7 @@ import {
   PayrollNovelty,
   DianStatusView,
 } from '../../../interfaces/payroll.interface';
+import { PENDING_WITHHOLDINGS_CONFIRM } from '../../../constants/pending-withholdings';
 import { PayrollService } from '../../../services/payroll.service';
 import {
   getNoveltyTypeLabel,
@@ -71,6 +73,7 @@ import {
   SelectorComponent,
   StepsLineComponent,
   ResponsiveDataViewComponent,
+  SpinnerComponent,
 } from '../../../../../../../shared/components';
 import type {
   TableColumn,
@@ -82,6 +85,7 @@ import type {
   SelectorOption,
 } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-detail.component';
 import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
@@ -102,6 +106,7 @@ export const PAYROLL_PLAN_NOTICE =
     SelectorComponent,
     StepsLineComponent,
     ResponsiveDataViewComponent,
+    SpinnerComponent,
     PayrollItemDetailComponent,
     WorkflowEntityLinkComponent,
   ],
@@ -131,7 +136,18 @@ export const PAYROLL_PLAN_NOTICE =
         </span>
       }
 
-      @if (payrollRun()) {
+      @if (!detailReady()) {
+        <div class="flex justify-center py-10" data-testid="payroll-run-loading">
+          @if (loadFailed()) {
+            <div class="flex flex-col items-center gap-3 text-center">
+              <p class="text-sm text-[var(--color-text-secondary)]">No se pudo cargar el detalle de la nómina</p>
+              <app-button variant="outline" size="sm" (clicked)="retryLoad.emit()">Reintentar</app-button>
+            </div>
+          } @else {
+            <app-spinner text="Cargando nómina..."></app-spinner>
+          }
+        </div>
+      } @else {
         <div class="space-y-4">
 
           <app-workflow-entity-link
@@ -144,7 +160,7 @@ export const PAYROLL_PLAN_NOTICE =
           <!-- 1. STEPS LINE -->
           <app-steps-line
             [steps]="statusSteps()"
-            [currentStep]="currentStatusIndex"
+            [currentStep]="currentStatusIndex()"
             size="sm"
             orientation="horizontal"
           ></app-steps-line>
@@ -223,13 +239,26 @@ export const PAYROLL_PLAN_NOTICE =
                     }
                     {{ planNotice }}.
                   </p>
+                  @if (!planBlocksPayroll()) {
+                    <div class="mt-2">
+                      <app-button variant="outline" size="sm" data-testid="payroll-dian-activate" (clicked)="goToDianActivation()">
+                        Activar nómina electrónica
+                      </app-button>
+                    </div>
+                  }
                 }
 
-                @if (!dianAccepted()) {
+                @if (canTransmit() && dianVerdict() === 'pending') {
+                  <p class="text-[11px] text-[var(--color-text-secondary)] mt-1" data-testid="payroll-dian-unconfirmed">
+                    La DIAN no ha confirmado todos los documentos. Al reenviar se consulta primero y no se repite lo que ya aceptó.
+                  </p>
+                }
+
+                @if (canTransmit() && !dianAccepted()) {
                   <div class="mt-2">
                     <app-button variant="primary" size="sm" (clicked)="onSendDian()" [loading]="dianLoading()">
                       <app-icon slot="icon" name="send" [size]="14" class="mr-1"></app-icon>
-                      {{ dianStatusView() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
+                      {{ dianVerdict() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
                     </app-button>
                   </div>
                 }
@@ -449,6 +478,23 @@ export const PAYROLL_PLAN_NOTICE =
             </div>
           }
 
+          <!-- 7a''. RETENCION PENDIENTE (QUI-1417): sigue aquí hasta que quede registrada -->
+          @if (withholdingsPending()) {
+            <div class="mt-4 p-3 bg-warning-light rounded-xl border border-warning" data-testid="withholdings-pending">
+              <p class="text-sm font-semibold text-text-primary">La retención de esta nómina no llegó a la declaración de retenciones</p>
+              <p class="text-xs text-text-secondary mt-1">
+                @if (payrollRun()!.status === 'paid') {
+                  La nómina ya está pagada y no se vuelve a intentar: tu contador debe sumarla al presentar la declaración.
+                } @else {
+                  Antes de marcarla como pagada, revisa que haya un solo concepto activo «Salarios y pagos laborales»,
+                  tipo «Retefuente» y aplica a «Otros», en Contabilidad → Retenciones y declaraciones → Tipos de retención.
+                  El código es libre y la tasa no cambia lo ya retenido.
+                  Se vuelve a intentar al marcarla como pagada y quedará en la declaración del mes en que se registre.
+                }
+              </p>
+            </div>
+          }
+
           <!-- 7b. REVERTIR APROBACION (FQ3 r2 · P2-2): aprobada por error, sin pagar ni transmitir -->
           @if (canRevertApproval) {
             <div class="mt-4 pt-4 border-t border-[var(--color-border)]" data-testid="revert-approval">
@@ -551,7 +597,7 @@ export const PAYROLL_PLAN_NOTICE =
                 <div class="w-4 h-4 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin"></div>
                 <span class="text-xs font-semibold text-[var(--color-text-primary)]">{{ fastTrackCurrentLabel() }}</span>
               </div>
-            } @else if (canProcess) {
+            } @else if (detailReady() && canProcess) {
               @if (quickProcessEnabled()) {
                 <app-button variant="primary" (clicked)="onFastTrack()" [loading]="loading()" [disabled]="approvalPending()">
                   <app-icon slot="icon" name="zap" [size]="16" class="mr-1"></app-icon>
@@ -585,6 +631,7 @@ export const PAYROLL_PLAN_NOTICE =
       [isOpen]="employeeDetailOpen()"
       [item]="selectedItem"
       [runId]="payrollRun()?.id ?? null"
+      [runStatus]="payrollRun()?.status ?? null"
       (isOpenChange)="employeeDetailOpen.set($event)"
     ></vendix-payroll-item-detail>
   `,
@@ -592,6 +639,9 @@ export const PAYROLL_PLAN_NOTICE =
 export class PayrollRunDetailComponent {
   readonly isOpen = input<boolean>(false);
   readonly payrollRun = input<PayrollRun | null>(null);
+  /** The detail could not be loaded. */
+  readonly loadFailed = input<boolean>(false);
+  readonly retryLoad = output<void>();
   /** An approval gate holds this run: the approve step stays disabled. */
   readonly approvalPending = signal(false);
   readonly nextStepBlocked = computed(() => this.approvalPending() && this.payrollRun()?.status === 'calculated');
@@ -599,6 +649,7 @@ export class PayrollRunDetailComponent {
 
   private currencyService = inject(CurrencyFormatService);
   private payrollService = inject(PayrollService);
+  private dialogService = inject(DialogService);
   private accessGate = inject(AccessGateService);
 
   readonly planNotice = PAYROLL_PLAN_NOTICE;
@@ -613,14 +664,17 @@ export class PayrollRunDetailComponent {
    * plan includes it AND its DIAN payroll enablement is active. The backend
    * decides it (`can_transmit`, same rule that books the accrual on approval);
    * a store that does not transmit goes from «Aprobada» straight to «Pagada».
-   * Before the detail loads (list row), only the plan switch is known.
+   * The list row does not carry it: until the detail arrives it is unknown and
+   * no action is offered (`detailReady`).
    */
-  readonly canTransmit = computed(() => {
-    const fromBackend = this.payrollRun()?.can_transmit;
-    if (typeof fromBackend === 'boolean') return fromBackend;
-    return !this.planBlocksPayroll();
-  });
+  readonly canTransmit = computed(() => this.payrollRun()?.can_transmit === true);
+
+  /** The detail (not the list row) is on screen. */
+  readonly detailReady = computed(
+    () => typeof this.payrollRun()?.can_transmit === 'boolean',
+  );
   private store = inject(Store);
+  private router = inject(Router);
   private actions$ = inject(Actions);
   private destroyRef = inject(DestroyRef);
 private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation token para fast-track pipeline
@@ -641,16 +695,29 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return id != null ? (this.dianStatusByRun()[id] ?? null) : null;
   });
 
-  readonly dianAccepted = computed(
-    () => this.dianStatusView()?.dian_status?.status === 'accepted',
-  );
+  /**
+   * Veredicto de TODA la nómina, guardado en la corrida. La consulta a la DIAN
+   * habla de un solo documento: con un envío parcial no basta.
+   */
+  protected readonly dianVerdict = computed(() => {
+    const saved = this.payrollRun()?.dian_status;
+    return saved === 'accepted' ||
+      saved === 'rejected' ||
+      saved === 'pending' ||
+      saved === 'error'
+      ? saved
+      : this.dianStatusView()?.dian_status?.status;
+  });
+
+  readonly dianAccepted = computed(() => this.dianVerdict() === 'accepted');
 
   readonly dianCune = computed<string | null>(
-    () => this.dianStatusView()?.dian_status?.cune ?? null,
+    () =>
+      this.dianStatusView()?.dian_status?.cune ?? this.payrollRun()?.cune ?? null,
   );
 
   readonly dianBadge = computed<{ label: string; variant: BadgeVariant }>(() => {
-    const status = this.dianStatusView()?.dian_status?.status;
+    const status = this.dianVerdict();
     switch (status) {
       case 'accepted':
         return { label: 'Aceptado', variant: 'success' };
@@ -659,7 +726,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       case 'error':
         return { label: 'Error', variant: 'error' };
       case 'pending':
-        return { label: 'Enviado', variant: 'info' };
+        return { label: 'Sin confirmar', variant: 'warning' };
       default:
         return { label: 'No enviado', variant: 'neutral' };
     }
@@ -684,7 +751,21 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     ...(this.canTransmit() ? [{ label: 'Enviada' }] : []),
     { label: 'Pagada' },
   ]);
-  currentStatusIndex = 0;
+  readonly currentStatusIndex = computed(() => {
+    const statusMap: Record<string, number> = {
+      draft: 0,
+      calculated: 1,
+      approved: 2,
+      sent: 3,
+      accepted: 3,
+      paid: 4,
+      cancelled: -1,
+      rejected: -1,
+    };
+    const index = statusMap[this.payrollRun()?.status || 'draft'] ?? 0;
+    // Without the «Enviada» step, «Pagada» is one position earlier.
+    return !this.canTransmit() && index >= 4 ? index - 1 : index;
+  });
 
   // ── Quick process ─────────────────────────────────────
   quickProcessEnabled = signal(false);
@@ -716,7 +797,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   readonly groupedNovelties = signal<
     Array<{ key: string; employeeName: string; novelties: PayrollNovelty[] }>
   >([]);
-  /** Evita recargar novedades si el run no cambió de id/estado. */
+  /** Evita recargar novedades si el run no cambió de id/estado, y descarta las de otro. */
   private lastNoveltiesKey = '';
 
   employeeColumns: TableColumn[] = [
@@ -783,10 +864,26 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
 
   // ── Lifecycle ─────────────────────────────────────────
 
+  /** Run on screen; null while the detail is closed. */
+  private readonly openedRunId = computed(() =>
+    this.isOpen() ? (this.payrollRun()?.id ?? null) : null,
+  );
+
   constructor() {
+    // Opening a run starts clean: nothing half-confirmed on another one stays.
+    effect(() => {
+      this.openedRunId();
+      this.quickProcessEnabled.set(false);
+      this.cancelConfirmStep.set(0);
+      this.revertConfirm.set(false);
+      this.revertReason.set('');
+      this.regularizeConfirm.set(false);
+      this.regularizeNote.set('');
+      this.employeeDetailOpen.set(false);
+    });
+
     effect(() => {
       const run = this.payrollRun();
-      this.updateStatusIndex();
       this.rebuildTableData();
       this.loadAppliedNovelties(run);
     });
@@ -865,9 +962,14 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return !!this.payrollRun()?.withholdings_cutoff_unverifiable;
   }
 
+  /** QUI-1417: backend rule, sent with the run detail. */
+  readonly withholdingsPending = computed(
+    () => this.payrollRun()?.withholdings_pending === true,
+  );
+
+  /** «Pagada», «Cancelada» and «Rechazada» have no next step to offer. */
   get canProcess(): boolean {
-    const run = this.payrollRun();
-    return !!run && !['paid', 'cancelled'].includes(run.status);
+    return this.nextStepLabel !== '';
   }
 
   get nextStepLabel(): string {
@@ -907,10 +1009,21 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
 
   async onNextStep(): Promise<void> {
     const run = this.payrollRun();
-    if (!run) return;
+    if (!run || !this.detailReady()) return;
     this.loading.set(true);
     const status = run.status;
     const id = run.id;
+    if (status === 'draft' && !(await this.confirmLegalValues(id))) {
+      this.loading.set(false);
+      return;
+    }
+    const pays =
+      ['sent', 'accepted'].includes(status) ||
+      (status === 'approved' && !this.canTransmit());
+    if (pays && !(await this.confirmPendingWithholdings())) {
+      this.loading.set(false);
+      return;
+    }
 
     const actionMap: Record<string, () => void> = {
       draft: () => this.store.dispatch(calculatePayrollRun({ id })),
@@ -948,6 +1061,42 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     }
   }
 
+  /**
+   * Before calculating: when the year of the period has no legal figures, or
+   * they could not be checked, the person decides.
+   */
+  private async confirmLegalValues(id: number): Promise<boolean> {
+    let notice: string | null;
+    try {
+      notice = await firstValueFrom(this.payrollService.getLegalValuesNotice(id));
+    } catch {
+      return this.dialogService.confirm({
+        title: 'No pudimos comprobar los valores del año',
+        message:
+          'No se pudo revisar si el salario mínimo y el auxilio de transporte del año están cargados. Puedes volver e intentarlo de nuevo.',
+        confirmText: 'Calcular así',
+        cancelText: 'Volver',
+      });
+    }
+    if (!notice) return true;
+    return this.dialogService.confirm({
+      title: 'Revisa el salario mínimo y el auxilio',
+      message: `${notice} Puedes corregirlo en la configuración de nómina.`,
+      confirmText: 'Calcular así',
+      cancelText: 'Volver',
+    });
+  }
+
+  /**
+   * QUI-1417: paying is the last attempt to record the withholding; with it
+   * still pending, the person decides. Whether the concept was already fixed is
+   * only known when paying.
+   */
+  private async confirmPendingWithholdings(): Promise<boolean> {
+    if (!this.withholdingsPending()) return true;
+    return this.dialogService.confirm(PENDING_WITHHOLDINGS_CONFIRM);
+  }
+
   onRevertApproval(): void {
     const run = this.payrollRun();
     if (run) {
@@ -982,11 +1131,20 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
 
   // ── Fast-track ────────────────────────────────────────
 
-  onFastTrack(): void {
+  async onFastTrack(): Promise<void> {
     const run = this.payrollRun();
-    if (!run) return;
-    this.fastTracking.set(true);
+    if (!run || !this.detailReady()) return;
     this.loading.set(true);
+    if (run.status === 'draft' && !(await this.confirmLegalValues(run.id))) {
+      this.loading.set(false);
+      return;
+    }
+    // This path always ends paying the run.
+    if (!(await this.confirmPendingWithholdings())) {
+      this.loading.set(false);
+      return;
+    }
+    this.fastTracking.set(true);
     // Do NOT recreate fastTrackCancel$ — just signal to cancel previous subscriptions
     this.fastTrackCancel$.next();
     this.dispatchNextStep(run.status, run.id);
@@ -1047,6 +1205,13 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       }
 
       const nextStatus = nextStatusMap[currentStatus];
+      // QUI-1417: something is left to fix (the withholding); paying is its
+      // last retry, so the person decides when.
+      if (nextStatus !== 'paid' && action.payrollRun?.accounting_warnings?.length) {
+        this.quickProcessEnabled.set(false);
+        this.stopFastTrack();
+        return;
+      }
       if (nextStatus === 'paid') {
         // All done
         setTimeout(() => this.stopFastTrack(), 500);
@@ -1082,6 +1247,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
 
     const key = `${run.id}:${run.status}`;
     if (key === this.lastNoveltiesKey) return;
+    if (!this.lastNoveltiesKey.startsWith(`${run.id}:`)) this.groupedNovelties.set([]);
     this.lastNoveltiesKey = key;
 
     this.payrollService
@@ -1094,6 +1260,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          if (key !== this.lastNoveltiesKey) return;
           const runNovelties = (res.data || []).filter(
             (novelty) =>
               novelty.payroll_run_id === run.id ||
@@ -1101,7 +1268,9 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
           );
           this.groupedNovelties.set(this.groupByEmployee(runNovelties));
         },
-        error: () => this.groupedNovelties.set([]),
+        error: () => {
+          if (key === this.lastNoveltiesKey) this.groupedNovelties.set([]);
+        },
       });
   }
 
@@ -1182,7 +1351,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     this.store.dispatch(sendToDian({ runId }));
 
     const action: any = await actionPromise;
-    if (action.type === sendToDianSuccess.type) {
+    // With everything rejected no document is in force: nothing to ask about.
+    if (
+      action.type === sendToDianSuccess.type &&
+      action.result.payroll_run.cune
+    ) {
       // Kick off the polling loop to reflect acceptance/rejection.
       this.store.dispatch(loadDianStatus({ runId }));
     }
@@ -1224,23 +1397,6 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return labels[step] || step;
   }
 
-  private updateStatusIndex(): void {
-    const run = this.payrollRun();
-    const statusMap: Record<string, number> = {
-      draft: 0,
-      calculated: 1,
-      approved: 2,
-      sent: 3,
-      accepted: 3,
-      paid: 4,
-      cancelled: -1,
-      rejected: -1,
-    };
-    const index = statusMap[run?.status || 'draft'] ?? 0;
-    // Without the «Enviada» step, «Pagada» is one position earlier.
-    this.currentStatusIndex = !this.canTransmit() && index >= 4 ? index - 1 : index;
-  }
-
   private rebuildTableData(): void {
     const run = this.payrollRun();
     if (!run?.items) {
@@ -1274,6 +1430,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       accepted: { success: payPayrollRunSuccess, failure: payPayrollRunFailure },
     };
     return map[status] || null;
+  }
+
+  goToDianActivation(): void {
+    this.onClose();
+    void this.router.navigate(['/admin/invoicing/dian-config/payroll']);
   }
 
   onClose(): void {

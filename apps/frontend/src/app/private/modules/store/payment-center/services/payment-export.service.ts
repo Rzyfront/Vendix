@@ -6,9 +6,8 @@ import {
   PaymentCenterFilters,
   PaymentCenterItem,
   SOURCE_LABELS,
-  VALIDATION_LABELS,
 } from '../interfaces/payment-center.interface';
-import { bankAccountLabel, channelLabel, methodLabel, stateLabel } from '../utils/payment-center-view.util';
+import { bankAccountLabel, channelLabel, methodLabel, stateLabel, validationLabel } from '../utils/payment-center-view.util';
 import { PaymentCenterService } from './payment-center.service';
 
 /** Tope de filas del export en el navegador (E4). */
@@ -63,7 +62,7 @@ export class PaymentExportService {
       Valor: Number(item.amount) || 0,
       Moneda: item.currency ?? '',
       Estado: stateLabel(item.state),
-      Validación: VALIDATION_LABELS[item.validation_state] ?? item.validation_state,
+      Validación: validationLabel(item),
       Comprobante: item.has_receipt ? 'Sí' : 'No',
       Referencia: item.ref,
     }));

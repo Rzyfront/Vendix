@@ -2,6 +2,9 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { VexiRealtimeService } from '../../../../../../core/services/vexi-realtime.service';
+import { AiUsageStatusService } from '../../../../../../core/services/ai-usage-status.service';
+import type { AiPoolStatusView } from '../../../../../../core/services/subscription-access.service';
+import { aiPool, aiWindow } from '../../../../../../shared/components/ai-usage/ai-usage.fixtures';
 import { VexiVoicePipelineService } from '../../../../../../core/services/vexi-voice-pipeline.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { VexConversation, VexMessage } from '../../models/vex.models';
@@ -16,6 +19,7 @@ function msg(partial: Partial<VexMessage> & Pick<VexMessage, 'id' | 'role'>): Ve
 }
 
 describe('VexComposerComponent status line', () => {
+  const pool = signal<AiPoolStatusView | null>(null);
   const conversation = signal<VexConversation | null>(null);
   const store = {
     active_conversation: conversation,
@@ -23,6 +27,7 @@ describe('VexComposerComponent status line', () => {
     context_warning: signal(false),
     active_context_budget: signal(null),
     voice_mode: signal(false),
+    voice_in_use: signal('Voz del dispositivo · gratis'),
     is_agent_typing: signal(false),
     is_resuming: signal(false),
     stream_progress: signal(''),
@@ -62,6 +67,7 @@ describe('VexComposerComponent status line', () => {
   ];
 
   beforeEach(() => {
+    pool.set(null);
     presence.state.set('silent');
     presence.reading_aloud.set(false);
     presence.speaking_message_id.set(null);
@@ -80,6 +86,10 @@ describe('VexComposerComponent status line', () => {
         { provide: VexiRealtimeService, useValue: { voiceConsentEnabled: () => Promise.resolve(false) } },
         { provide: VexApiService, useValue: {} },
         { provide: ToastService, useValue: {} },
+        {
+          provide: AiUsageStatusService,
+          useValue: { pool, ensure: () => Promise.resolve(), refresh: () => Promise.resolve() },
+        },
       ],
     });
     fixture = TestBed.createComponent(VexComposerComponent);
@@ -94,7 +104,6 @@ describe('VexComposerComponent status line', () => {
     const context = row.querySelector('[data-testid="vex-composer-context"]');
     expect(presenceEl).not.toBeNull();
     expect(context).not.toBeNull();
-    expect(row.lastElementChild).toBe(context);
     expect(presenceEl!.compareDocumentPosition(context!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(context!.textContent).toContain('Contexto 19 %');
     expect(el.querySelectorAll('[role="meter"]').length).toBe(1);
@@ -108,6 +117,25 @@ describe('VexComposerComponent status line', () => {
     expect(warning.textContent).toContain('Contexto casi lleno');
     expect(warning.className).toContain('sr-only');
     expect(warning.className).toContain('sm:not-sr-only');
+  });
+
+  it('cerca del tope de IA, en celular el contexto queda en el anillo (QUI-1476)', async () => {
+    const el = await show(vexAnswer);
+    const text = () => el.querySelector('[data-testid="vex-composer-context-text"]')!.className;
+    expect(text()).toBe('');
+    pool.set(aiPool([aiWindow('window', 5), aiWindow('week', 100, 'paused')], { level: 'paused' }));
+    await fixture.whenStable();
+    expect(text()).toBe('hidden sm:inline');
+    expect(el.querySelector('[role="meter"]')!.getAttribute('aria-label')).toBe('Contexto 19 %');
+  });
+
+  it('con el modo voz se ve cuál voz habla y si gasta (QUI-1466)', async () => {
+    store.voice_mode.set(true);
+    const el = await show(vexAnswer);
+    expect(el.querySelector('[data-testid="vex-composer-voice"]')!.textContent).toContain(
+      'Voz del dispositivo · gratis',
+    );
+    store.voice_mode.set(false);
   });
 
   it('no context meter until the first answer gives an estimate', async () => {

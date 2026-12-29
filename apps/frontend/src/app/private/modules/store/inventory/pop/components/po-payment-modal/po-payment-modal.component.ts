@@ -24,6 +24,7 @@ import {
   Validators,
 } from '@angular/forms';
 
+import { PurchaseWithholdingNoticeComponent } from '../../../../withholding-tax/components/purchase-withholding-notice.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { FileUploadDropzoneComponent } from '../../../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
@@ -70,6 +71,10 @@ export interface PoPaymentModalOrder {
   id: number;
   total_amount: number | string;
   paid_amount: number | string;
+  /** Lo castigado en Cuentas por Pagar: el servidor no deja pagarlo. */
+  written_off_amount?: number | string | null;
+  /** Solo existe la cuenta castigada: el servidor rechaza todo pago o abono. */
+  payable_written_off?: boolean;
   payment_plan?: string | null;
   status?: string | null;
 }
@@ -130,6 +135,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
     InputComponent,
     InputButtonsComponent,
     AiJobProgressComponent,
+    PurchaseWithholdingNoticeComponent,
   ],
   template: `
     <app-modal
@@ -161,6 +167,16 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
           Configurar plan
         </button>
       </div>
+
+      <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
+      @if (showWithholdingNotice()) {
+        <app-purchase-withholding-notice
+          [sourceId]="order()?.id ?? null"
+          [balance]="remaining()"
+          [payment]="amountValue()"
+          [advance]="activeView() === 'plan'"
+        />
+      }
 
       <!-- ════════ VISTA: REGISTRAR PAGO (default) ════════ -->
       @if (activeView() === 'pay') {
@@ -224,7 +240,11 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                 data-testid="po-amount-input"
               />
               <p class="text-xs text-text-muted mt-1">
-                Total orden: {{ formatCurrency(total()) }} · Pagado: {{ formatCurrency(paidAmount()) }} · Pendiente: {{ formatCurrency(remaining()) }}
+                Total orden: {{ formatCurrency(total()) }} · Pagado: {{ formatCurrency(paidAmount()) }}
+                @if (writtenOff() > 0) {
+                  · Castigado: {{ formatCurrency(writtenOff()) }}
+                }
+                · Pendiente: {{ formatCurrency(remaining()) }}
               </p>
               <!--
                 Los dos límites del monto tienen que DECIRSE, no solo apagar el
@@ -235,7 +255,9 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                 desde RegisterPaymentDto (Min 0.01): cero también es un pago
                 inválido, no solo los negativos.
               -->
-              @if (amountValue() <= 0) {
+              @if (awaitingReception()) {
+                <p class="text-xs text-destructive mt-1" data-testid="po-awaiting-reception">{{ awaitingReceptionText }}</p>
+              } @else if (amountValue() <= 0) {
                 <p class="text-xs text-destructive mt-1">El monto debe ser mayor que cero.</p>
               } @else if (amountValue() > remaining()) {
                 <p class="text-xs text-destructive mt-1">El monto no puede superar el saldo pendiente.</p>
@@ -428,7 +450,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                     type="date"
                     inputId="po-due-date"
                     label="Fecha de pago del saldo (opcional)"
-                    helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = sin fecha."
+                    helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = 30 días desde la recepción."
                     [min]="todayMin()"
                     [formControl]="form.controls.dueDate"
                     [control]="form.controls.dueDate"
@@ -438,6 +460,9 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                   Total: {{ formatCurrency(total()) }} · Queda debiendo:
                   {{ formatCurrency(pendingBalance()) }}
                 </p>
+                @if (awaitingReception()) {
+                  <p class="text-xs text-destructive" data-testid="po-awaiting-reception">{{ awaitingReceptionText }}</p>
+                }
               </section>
             }
             @case ('deferred') {
@@ -905,9 +930,20 @@ export class PoPaymentModalComponent {
     round2(Number(this.order()?.paid_amount ?? 0)),
   );
 
-  readonly remaining = computed<number>(() =>
-    Math.max(0, this.total() - this.paidAmount()),
+  readonly writtenOff = computed<number>(() =>
+    round2(Number(this.order()?.written_off_amount ?? 0)),
   );
+
+  readonly remaining = computed<number>(() =>
+    Math.max(0, round2(this.total() - this.paidAmount() - this.writtenOff())),
+  );
+
+  /** La cuenta de lo recibido se castigó y falta mercancía: aún no hay qué pagar. */
+  readonly awaitingReception = computed<boolean>(
+    () => !!this.order()?.payable_written_off && this.remaining() > 0,
+  );
+  readonly awaitingReceptionText =
+    'La cuenta de lo que ya recibiste fue castigada. Podrás pagar el resto de la compra cuando lo recibas.';
 
   /**
    * `amount` (vista `pay`) — signal mutable directo. El OCR lo escribe vía
@@ -1042,7 +1078,12 @@ export class PoPaymentModalComponent {
   readonly isPayValid = computed<boolean>(() => {
     this.formTick();
     const a = this.amountValue();
-    return a > 0 && a <= this.remaining() && !!this.paymentDate();
+    return (
+      !this.awaitingReception() &&
+      a > 0 &&
+      a <= this.remaining() &&
+      !!this.paymentDate()
+    );
   });
 
   readonly isPlanValid = computed<boolean>(() => {
@@ -1050,6 +1091,7 @@ export class PoPaymentModalComponent {
     const m = this.mode();
     if (m === 'immediate') return !!this.paymentMethod() && !!this.paymentDate();
     if (m === 'partial') {
+      if (this.awaitingReception()) return false;
       const d = this.downPayment();
       const total = this.total();
       if (!(d > 0 && d < total)) return false;
@@ -1115,6 +1157,15 @@ export class PoPaymentModalComponent {
   /** Vista activa: override local del usuario si lo usó, si no el input del padre. */
   readonly activeView = computed<'pay' | 'plan'>(() => this._localView() ?? this.view());
 
+  /** El abono del plan también es un pago; las demás opciones no sacan dinero. */
+  readonly showWithholdingNotice = computed<boolean>(
+    () =>
+      this.isOpen() &&
+      this.remaining() > 0 &&
+      !this.awaitingReception() &&
+      (this.activeView() === 'pay' || this.mode() === 'partial'),
+  );
+
   setView(v: 'pay' | 'plan'): void {
     this._localView.set(v);
   }
@@ -1154,7 +1205,7 @@ export class PoPaymentModalComponent {
     if (presetAmt !== null && presetAmt > 0) {
       this.amountValue.set(Math.min(presetAmt, this.remaining()));
     } else {
-      this.amountValue.set(this.remaining() || this.total() || 0);
+      this.amountValue.set(this.remaining());
     }
     if (presetDt) {
       this.form.controls.paymentDate.setValue(presetDt);

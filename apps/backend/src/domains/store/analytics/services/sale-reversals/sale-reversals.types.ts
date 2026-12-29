@@ -94,9 +94,9 @@ export interface ReversalRow {
   product_id: number | null;
   product_name: string;
   quantity: number;
-  /** What the customer would have paid (or got back), taxes included. */
+  /** What the customer would have paid (or got back), taxes and returned interest included. */
   amount: number;
-  /** Same value before taxes and tip: only for the rate over sales. */
+  /** Same value before taxes, tip and interest: only for the rate over sales. */
   base: number;
   /** Taxes inside `amount`. */
   tax: number;

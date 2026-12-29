@@ -33,6 +33,8 @@ Un cabezal térmico no imprime todo el ancho del papel: rollo 80 mm imprime ~72 
 4. **El clamp ocurre al renderizar**, no se migran filas guardadas (regla 6 de migraciones: no mutar datos de negocio). Prod tiene márgenes 0 y 1,5 mm guardados; el kernel los neutraliza.
 5. Impresión sin diálogo (`--kiosk-printing`, agente local) está fuera de alcance: ticket QUI-951.
 
+6. **Vendix Print (`apps/print`): los mm son iguales en toda impresora; los puntos no.** 80 mm = 576 puntos a 203 dpi y 512 a 180 dpi (Epson TM-T88). El cabezal sale de `layout::head` (elegido en la app, en Vendix, controlador, 203); nunca un ancho en puntos fijo.
+
 ## Kernel
 
 `apps/backend/src/domains/store/print-formats/lib/print-geometry.ts` — `resolvePrintGeometry(paper)` pura. Espejo idéntico en lógica: `apps/frontend/src/app/core/lib/print-geometry.ts` (solo difiere `lookupPaper`; cualquier cambio va en AMBOS). Spec: `lib/__tests__/print-geometry.spec.ts`.
@@ -68,10 +70,12 @@ Detalle: `references/consumidores.md` (schema `printable_width_mm` 42–76, `che
 3. pdfkit: tamaño de página = papel, márgenes laterales >= `(paper − printable)/2` (patrón `rollMarginPt`); contenido, QR y logo acotados a `content_width_mm`.
 4. Texto inquebrantable (emails, nombres largos): ajustar (`overflow-wrap: anywhere`), no `overflow: hidden` (corta en silencio).
 5. Probar con contenido hostil y en 58 mm.
+6. Tablas con montos: en rollo ningún número ni título se parte. Los anchos configurados pasan por `fitRollTableColumns` (`PF/lib/roll-table-columns.ts`): cede la descripción y, si no alcanza, baja la letra (mínimo 6 pt).
 
 ## Logo, imágenes y contramarca en mm (QUI-1200)
 
 - **Logo:** sin `logo.sizing` se dibuja como antes (tope 64 px, salida congelada); con `sizing: 'exact'` el `size_mm` es el ancho impreso real (5–80 mm), acotado a `content_width_mm` con `resolveExactLogoWidthMm` (`PF/lib/print-logo-size.ts`). Lo usan el compositor (encabezado normal y fiscal) y los builders pdfkit.
+- **Logo en tickets (QUI-1442):** un ticket (rollo) con logo propio y sin tamaño elegido imprime 28 mm en 80 mm y 20 mm en 58 mm. Se resuelve al imprimir con `withTicketLogoDefault` en el gateway; nada guardado cambia. `sizing: 'fit'` = `size_mm` es el lado más largo (un logo vertical no pasa de ese alto). Tener `size_mm` o `position: 'full'` es haber elegido: se respeta. No aplica a hojas, a la comanda, al logo de Vendix ni al defecto de los PDF pdfkit. El logo de la tienda se guarda hasta 640 × 640 px (`ImageContext.STORE_LOGO`); el aviso de logo borroso nunca pide más que eso.
 - **Bloque `image`:** `width_mm` = ancho impreso conservando proporción, acotado a `content_width_mm`; `full` = 100 %. En rollo va en escala de grises. Guarda `media_id` (galería de la tienda), nunca URLs; se firma al renderizar.
 - **Contramarca:** una por formato, capa `vx-watermark-layer` detrás del contenido (`z-index` 0/1); rollo `absolute` sobre todo el tiquete, hoja `fixed` del tamaño del área imprimible (se repite por página). Opacidad 5–30 %.
 - **Fiscales** (`FISCAL_FORMATS`): imagen en línea solo antes o después de las secciones obligatorias, alto máximo 60 mm hoja / 40 mm rollo; contramarca máx. 15 % con CUFE, QR, impuestos y emisor sobre fondo blanco (`PF/lib/print-fiscal-images.ts`).

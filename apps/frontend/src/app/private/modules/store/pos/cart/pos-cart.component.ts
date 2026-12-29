@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {
   asIntegerRatio,
   toStockUnitsByFactor,
@@ -14,8 +15,8 @@ import {
 } from '../utils/plan-pax.util';
 import { Component, input, output, inject, DestroyRef, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Observable, of, timer } from 'rxjs';
-import { map, distinctUntilChanged, skip, switchMap, catchError } from 'rxjs/operators';
+import { Observable, Subject, Subscription, merge, of, timer } from 'rxjs';
+import { map, distinctUntilChanged, skip, switchMap, catchError, finalize } from 'rxjs/operators';
 import { toSignal, toObservable, takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {
   PosCartService,
@@ -512,7 +513,7 @@ ${POS_CART_LINE_EXTRAS}                    <!-- Line 2: Base price, discount & b
                     <div class="flex items-center justify-between gap-1 mt-1 text-xs">
                       <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                         <span
-                          class="text-[11px] text-[#5C6672]"
+                          class="text-[11px] text-[color:var(--dark-ink-soft,#5C6672)]"
                           [class]="getOversellDetail(item) ? 'max-w-full truncate leading-tight' : 'leading-none'"
                           data-testid="cart-base-price"
                         >
@@ -866,8 +867,18 @@ protected cartService = inject(PosCartService);
    * the existing loosely-typed promotions payload.
    */
   readonly activePromotions = signal<any[]>([]);
-  couponCode = '';
-  couponLoading = false;
+  private readonly promotionsReload = new Subject<void>();
+
+  /** Vuelve a leer las promociones vigentes sin esperar los 15 minutos. */
+  reloadPromotions(): void {
+    this.promotionsReload.next();
+  }
+
+  readonly couponCode = signal('');
+  readonly couponLoading = signal(false);
+  readonly couponChecking = this.cartService.couponChecking;
+  readonly couponOutdated = this.cartService.couponOutdated;
+  private couponRequest?: Subscription;
 
   /**
    * Best-effort "faltan N und para el siguiente tramo" hints for auto-apply
@@ -1034,7 +1045,10 @@ protected cartService = inject(PosCartService);
     // only returns what applies TODAY (store timezone, weekday, usage left), so
     // a POS left open across midnight or past an end date must not keep
     // previewing promotions the backend will no longer charge.
-    timer(0, PosCartComponent.PROMOTIONS_REFRESH_MS)
+    merge(
+      timer(0, PosCartComponent.PROMOTIONS_REFRESH_MS),
+      this.promotionsReload.pipe(map(() => 1)),
+    )
       .pipe(
         switchMap((tick) =>
           this.posApiService.getActivePromotions().pipe(
@@ -1500,7 +1514,7 @@ protected cartService = inject(PosCartService);
           if (tier) {
             this.toastService.success(`Tarifa "${tier.name}" aplicada`);
           } else {
-            this.toastService.info('Tarifa default restaurada');
+            this.toastService.info('Precio normal restaurado');
           }
         },
         error: (error) =>
@@ -1962,12 +1976,14 @@ protected cartService = inject(PosCartService);
       return;
     }
     if (this.ticketPrinting()) return;
+    // El papel no puede salir con el descuento de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     this.ticketPrinting.set(true);
     try {
       await this.ticketPrint.printTicket(currentState);
     } catch (error) {
       console.error('Error al imprimir el ticket:', error);
-      this.toastService.error('No se pudo imprimir el ticket');
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el ticket'));
     } finally {
       this.ticketPrinting.set(false);
     }
@@ -2100,90 +2116,24 @@ protected cartService = inject(PosCartService);
   }
 
   applyCoupon(): void {
-    const code = this.couponCode?.trim().toUpperCase();
-    if (!code) return;
+    const code = this.couponCode().trim().toUpperCase();
+    if (!code || this.couponLoading()) return;
 
-    const currentState = this.cartService.getCurrentState();
-    const subtotal = this.cartService.couponBase();
-    const customerId = currentState.customer?.id;
-    const productIds = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => parseInt(item.product.id))
-      .filter((id) => Number.isFinite(id));
-    const categoryIds = Array.from(
-      new Set(
-        currentState.items.flatMap((item) => {
-          const product = item.product as any;
-          const ids = Array.isArray(product.category_ids)
-            ? product.category_ids
-            : product.category_id
-              ? [product.category_id]
-              : [];
-          return ids
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id));
-        }),
-      ),
-    );
-    const couponItems = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => {
-        const product = item.product as any;
-        const itemCategoryIds = Array.isArray(product.category_ids)
-          ? product.category_ids
-          : product.category_id
-            ? [product.category_id]
-            : [];
-
-        return {
-          product_id: Number(item.product.id),
-          category_ids: itemCategoryIds
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id)),
-          line_total: Number(item.totalPrice || 0),
-          // Si el código resulta ser una promoción, el motor necesita
-          // cantidad y precio unitario (escalas por cantidad).
-          quantity: Number(item.quantity || 0),
-          unit_price: Number(item.finalPrice ?? 0),
-        };
-      })
-      .filter((item) => Number.isFinite(item.product_id));
-
-    this.couponLoading = true;
-    this.posApiService
-      .validateCoupon(code, subtotal, customerId, productIds, categoryIds, couponItems)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    this.couponLoading.set(true);
+    this.couponRequest = this.cartService
+      .applyCode(code)
+      .pipe(
+        finalize(() => this.couponLoading.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (response) => {
-          const validation = response?.data || response;
-          if (validation?.valid) {
-            this.cartService
-              .applyCouponDiscount(validation)
-              .pipe(takeUntilDestroyed(this.destroyRef))
-              .subscribe({
-                next: () => {
-                  this.toastService.success(`Código "${code}" aplicado`);
-                  this.couponCode = '';
-                  this.couponLoading = false;
-                  this.closeCouponModal();
-                },
-                error: (error) => {
-                  this.toastService.error(
-                    error.message || 'Error al aplicar cupón',
-                  );
-                  this.couponLoading = false;
-                } });
-          } else {
-            this.toastService.error(validation?.message || 'Cupón no válido');
-            this.couponLoading = false;
-          }
+        next: () => {
+          this.toastService.success(`Código "${code}" aplicado`);
+          this.couponCode.set('');
+          this.closeCouponModal();
         },
-        error: (error) => {
-          this.toastService.error(
-            error?.error?.message || 'Cupón no válido o expirado',
-          );
-          this.couponLoading = false;
-        } });
+        error: (error: Error) => this.toastService.error(error.message),
+      });
   }
 
   removeCoupon(): void {
@@ -2201,11 +2151,13 @@ protected cartService = inject(PosCartService);
   }
 
   openCouponModal(): void {
-    this.couponCode = '';
+    this.couponCode.set('');
     this.isCouponModalOpen.set(true);
   }
 
+  /** Cerrar mientras se valida cancela: el código no se pone después. */
   closeCouponModal(): void {
+    this.couponRequest?.unsubscribe();
     this.isCouponModalOpen.set(false);
   }
 
@@ -2213,10 +2165,15 @@ protected cartService = inject(PosCartService);
     return this.cartService.getAppliedCoupon();
   }
 
+  /** Descuento sin impuesto: el mismo que suma «Descuento aplicado». */
+  getDiscountAmount(discount: CartDiscount): number {
+    return this.cartService.discountDisplay().amounts[discount.id] ?? discount.amount;
+  }
+
   getCouponDiscountAmount(): number {
     const state = this.cartService.getCurrentState();
     const couponDiscount = state.appliedDiscounts.find((d) => this.cartService.isCodeDiscount(d));
-    return couponDiscount?.amount || 0;
+    return couponDiscount ? this.getDiscountAmount(couponDiscount) : 0;
   }
 
   formatCurrency(amount: number): string {
@@ -2236,8 +2193,9 @@ protected cartService = inject(PosCartService);
     return rate;
   }
 
+  /** IVA que se cobra por la línea, ya con el descuento. */
   getItemTaxAmount(item: CartItem): number {
-    return item.taxAmount;
+    return this.cartService.discountDisplay().lineTax[item.id] ?? item.taxAmount;
   }
 
   /**

@@ -4,6 +4,8 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../testing/destructive-e2e.guard';
+import { POS_SALE_COMPLETED_EVENT } from '../invoicing/pos/pos-sale-completed.event';
+import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { PaymentsService } from '../payments/payments.service';
 import { WebhookHandlerService } from '../payments/services/webhook-handler.service';
 import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
@@ -27,6 +29,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
   let storeId: number;
   let userId: number;
   let methodId: number;
+  let wompiMethodId: number;
   let sequence = 0;
 
   /** Lo que no es de este ticket (promos, cupón, propina, seriales) va fijo. */
@@ -152,13 +155,13 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const { id } = await db.payments.create({
       data: {
         order_id: orderId, amount, state: 'pending',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
     webhookEvents.emit.mockClear();
     await webhook.applyWompiTransaction({
       id: `w-${run}-${tag}`, status: 'APPROVED', reference, amount_in_cents: amount * 100,
-    });
+    }, storeId);
     return db.payments.findUniqueOrThrow({ where: { id } });
   };
 
@@ -203,6 +206,12 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
       data: { store_id: store.id, system_payment_method_id: system.id, state: 'enabled' },
     });
     methodId = method.id;
+    const wompiSystem = await db.system_payment_methods.create({
+      data: { name: `wompi-${run}`, display_name: 'Wompi', type: 'wompi', provider: 'wompi' },
+    });
+    wompiMethodId = (await db.store_payment_methods.create({
+      data: { store_id: store.id, system_payment_method_id: wompiSystem.id, state: 'enabled' },
+    })).id;
   });
 
   afterAll(async () => {
@@ -291,6 +300,25 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     expect(await received(check.orderId)).toBe(0);
   });
 
+  it('el aviso de Wompi se busca dentro de la tienda que lo recibe', async () => {
+    const check = await openCheck();
+    const reference = `vendix_${storeId}_${check.orderId}_tienda`;
+    const wompi = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: TOTAL, state: 'pending',
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
+      },
+    });
+    const state = async () => (await db.payments.findUniqueOrThrow({ where: { id: wompi.id } })).state;
+    const txn = { id: `w-${run}-tienda`, status: 'APPROVED', reference, amount_in_cents: TOTAL * 100 };
+
+    await webhook.applyWompiTransaction(txn, storeId + 1_000_000);
+    expect(await state()).toBe('pending');
+    await webhook.applyWompiTransaction(txn, storeId);
+    expect(await state()).toBe('succeeded');
+    webhookEvents.emit.mockClear();
+  });
+
   it('abre el pago en línea por 50.000, la cuenta sube a 60.000 y Wompi cobra 60.000: saldo 0', async () => {
     const check = await openCheck();
     await db.orders.update({
@@ -305,14 +333,14 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const wompi = await db.payments.create({
       data: {
         order_id: check.orderId, amount: 50_000, state: 'pending',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
     webhookEvents.emit.mockClear();
 
     await webhook.applyWompiTransaction({
       id: `w-${run}-crece`, status: 'APPROVED', reference, amount_in_cents: 6_000_000,
-    });
+    }, storeId);
 
     expect(Number((await db.payments.findUniqueOrThrow({ where: { id: wompi.id } })).amount)).toBe(60_000);
     const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
@@ -386,7 +414,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const voided = await db.payments.create({
       data: {
         order_id: check.orderId, amount: TOTAL, state: 'cancelled',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
     if (paid > 0) await addPayment(check.orderId, paid, 'succeeded');
@@ -397,7 +425,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     webhookEvents.emit.mockClear();
     const approve = () => webhook.applyWompiTransaction({
       id: `w-${run}-${state}`, status: 'APPROVED', reference, amount_in_cents: TOTAL * 100,
-    });
+    }, storeId);
     await approve();
     await approve();
 
@@ -483,11 +511,11 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const wompi = await db.payments.create({
       data: {
         order_id: check.orderId, amount: 59_500, state: 'pending',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
 
-    await webhook.applyWompiTransaction({ id: `w-${run}`, status: 'APPROVED', reference });
+    await webhook.applyWompiTransaction({ id: `w-${run}`, status: 'APPROVED', reference }, storeId);
 
     const entries = webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received');
     expect(entries).toHaveLength(1);
@@ -514,5 +542,82 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     expect(sale).toMatchObject({ subtotal_amount: 10_000, tax_amount: 0, tip_amount: 5_000 });
     const closed = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
     expect([Number(closed.total_paid), Number(closed.remaining_balance)]).toEqual([74_500, 0]);
+  });
+
+  /**
+   * QUI-1440 — la cuenta de $100.000 tiene un abono de $60.000 y se cancela el producto
+   * entregado de $40.000: queda pagada, pero la mesa sigue abierta y la venta también.
+   */
+  describe('la cuenta queda pagada al cancelar un producto entregado', () => {
+    const saleEvents = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
+    const commit = { commitOrderDelivery: jest.fn().mockResolvedValue({ totalCost: 0 }) };
+    const none = {} as any;
+    const orderFlow = new OrderFlowService(
+      prisma, saleEvents as any, { getSettings: async () => ({}) } as any, none, none, none,
+      { computeEta: () => ({ readyAt: null, deliveredAt: null }) } as any, commit as any,
+      { logCustom: async () => undefined } as any,
+    );
+    const closer = new TableSessionsService(
+      prisma, none, { getSettings: async () => ({}) } as any, notifications as any,
+      { push: jest.fn() } as any, { emit: jest.fn() } as any, none, none,
+      { emitOpenDeliveryTicketsOfOrder: async () => undefined } as any, none, orderFlow, none, none, none,
+    );
+    jest.spyOn(closer, 'findOne').mockResolvedValue({} as any);
+    const close = (check: { sessionId: number }) => asStaff(() => closer.closeSession(check.sessionId));
+    const invoices = () => saleEvents.emit.mock.calls.filter(([name]) => name === POS_SALE_COMPLETED_EVENT);
+
+    async function paidByCancel() {
+      const check = await openCheck();
+      await db.orders.update({
+        where: { id: check.orderId }, data: { channel: 'pos', delivery_type: 'direct_delivery' },
+      });
+      await db.order_items.updateMany({
+        where: { order_id: check.orderId },
+        data: { unit_price: 60_000, total_price: 60_000, delivered_at: new Date() },
+      });
+      const extra = await db.order_items.create({
+        data: {
+          order_id: check.orderId, product_name: 'Postre', quantity: 1,
+          unit_price: 40_000, total_price: 40_000, delivered_at: new Date(),
+        },
+      });
+      await addPayment(check.orderId, 60_000, 'succeeded');
+      await asStaff(() =>
+        orderFlow.cancelDeliveredOrderItem(check.orderId, extra.id, 'No le gustó', 'waste'),
+      );
+      const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+      expect([order.state, Number(order.grand_total), Number(order.remaining_balance), order.finish_pending_at])
+        .toEqual(['draft', 60_000, 0, null]);
+      saleEvents.emit.mockClear();
+      commit.commitOrderDelivery.mockClear();
+      return check;
+    }
+
+    it('dos equipos cierran la mesa a la vez: la venta se cierra una sola vez', async () => {
+      for (let round = 0; round < 5; round++) {
+        const check = await paidByCancel();
+        await Promise.all([close(check), close(check)]);
+        const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+        expect([order.state, Number(order.total_paid), order.finish_pending_at]).toEqual(['finished', 60_000, null]);
+        expect(invoices()).toHaveLength(1);
+        expect(commit.commitOrderDelivery).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('si el cierre falla, la mesa queda cerrada y la tarea de cierres pendientes lo termina', async () => {
+      const check = await paidByCancel();
+      commit.commitOrderDelivery.mockRejectedValueOnce(new Error('sin conexión'));
+      await close(check);
+      const session = await db.table_sessions.findUniqueOrThrow({ where: { id: check.sessionId } });
+      expect(session.closed_at).toBeInstanceOf(Date);
+      const left = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+      expect([left.state, left.finish_pending_at]).toEqual(['draft', expect.any(Date)]);
+      expect(invoices()).toHaveLength(0);
+
+      await asStaff(() => orderFlow.resumeFinishPendingAfterPayment(check.orderId));
+      const done = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+      expect([done.state, done.finish_pending_at]).toEqual(['finished', null]);
+      expect(invoices()).toHaveLength(1);
+    });
   });
 });

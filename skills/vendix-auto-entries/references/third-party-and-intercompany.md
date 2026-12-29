@@ -40,5 +40,9 @@ Rules:
 - Create two posted accounting entries, one for the source store entity and one for the destination store entity.
 - Link them through `intercompany_transactions` with `origin='stock_transfer'`, `source_type='stock_transfer'`, and `source_id=transfer_id`.
 - If fiscal scope is ORGANIZATION or source/destination stores are the same/missing, fall back to the normal stock-transfer entry.
+- The event carries no `store_id` when the stores differ: the flow switch is read per store (never with a null store, which fails closed under `fiscal_scope=STORE`), and each entry posts inside its own store context (`runIsolated`), because the scoped client reads periods, accounts and duplicates of the store in context.
+- A store that cannot post never stops the other one: it leaves a pending row with its own `store_id` (none when neither store keeps accounting). Retrying it calls `retryIntercompanyTransfer`, which resolves amount and accounts again (the amount of the other store's entry wins), keeps the date of the transfer unless that month was closed, and registers the balance once both entries exist.
+- The amount is what the goods cost when they LEFT the origin (`transfer-cost.ts`, read from `inventory_transactions`), never the current `stock_levels.cost_per_unit`: under FIFO, or when days pass before receiving, they differ.
+- A transfer between stores that ends after receiving only a part (closed with loss or cancelled) emits `stock_transfer.ended_partially`; the entry covers only what arrived. The lost units have no entry yet.
 - Log when stock-transfer auto-entry flow is disabled or when a transfer is not intercompany; silent skips make accounting diagnosis difficult.
 

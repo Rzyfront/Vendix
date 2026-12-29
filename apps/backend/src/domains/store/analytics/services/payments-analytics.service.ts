@@ -36,7 +36,7 @@ import {
 const REFUNDED_JOIN_SQL = Prisma.sql`LEFT JOIN LATERAL (
   SELECT
     COALESCE((
-      SELECT SUM(r.amount - r.withholding_reversed)
+      SELECT SUM(r.amount - r.withholding_reversed + r.interest_refund)
       FROM refunds r
       WHERE r.payment_id = p.id
         AND r.state IN (${sqlStateList([...REFUND_CASH_OUT_STATES])})
@@ -599,7 +599,9 @@ export class PaymentsAnalyticsService {
           COUNT(*) AS payments_count,
           COALESCE(SUM(p.amount) FILTER (WHERE p.state IN (${pending})), 0) AS pending_amount,
           COUNT(*) FILTER (WHERE p.state = 'failed') AS failed_count,
-          COALESCE(SUM(rf.refunded), 0) AS total_refunded
+          -- QUI-1418: el pago de una venta cancelada no está en lo recaudado, así
+          -- que su devolución tampoco se resta.
+          COALESCE(SUM(rf.refunded) FILTER (WHERE p.state IN (${collected})), 0) AS total_refunded
         ${this.baseJoins(storeId)}
         ${REFUNDED_JOIN_SQL}
         WHERE ${where}

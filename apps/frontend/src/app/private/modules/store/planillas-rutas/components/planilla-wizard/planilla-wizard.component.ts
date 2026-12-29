@@ -57,7 +57,7 @@ import {
 import { storeWallTimeToIso } from '../../../reservations/components/service-stations/service-stations-time.util';
 import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { toStoreWallClock } from '../../../../../../shared/utils/date.util';
-import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
+import { customerContactLabel, customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 
 /** Tamaño de página del selector de remisiones disponibles (máx. 100 en backend). */
 const AVAILABLE_NOTES_PAGE_SIZE = 15;
@@ -1099,11 +1099,11 @@ export class PlanillaWizardComponent {
     this.ordersPicker.reload();
   }
 
-  /** Nombre legible del cliente de una orden (fallback a "Cliente #id"). */
+  /** Nombre legible del cliente de una orden (sin nombre: teléfono o correo). */
   orderCustomerName(order: Order): string {
     const u = order.users;
     const name = u ? customerDisplayName(u, '') : '';
-    return name || (order.customer_id ? `Cliente #${order.customer_id}` : 'Sin cliente');
+    return name || (order.customer_id ? customerContactLabel(u) : 'Sin cliente');
   }
 
   /** ¿La orden está seleccionada para crear su remisión (Modo B)? */

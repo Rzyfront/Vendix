@@ -1,0 +1,770 @@
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
+import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
+import { decimalReading, separatorUsesOf, type SeparatorUse } from '../normalize/semantic-types';
+import {
+  cellText,
+  isDateText,
+  isNumericText,
+  parseCommaDecimalNumber,
+  parseDateCell,
+  parseNumberCell,
+  parseQuantityCell,
+  parseRenderedNumber,
+} from '../normalize/value-parsers';
+import type {
+  LayoutInvalidDetail,
+  LayoutSeparator,
+  StagingColumnMapEntry,
+  StagingLayoutOp,
+  StagingRaw,
+} from './staging.types';
+
+/** Rows one `drop_rows` op may name (bounded `IN`, §7.6). */
+export const STAGING_MAX_DROP_ROWS = 2_000;
+
+/**
+ * Deterministic table layout of the preview (§7.6, §7.7; D20: no AI).
+ *
+ * - Structural ops (`header_row`, `merge`, `drop_rows`) exist only on `raw`
+ *   tables and free text; they change the column space, so `column_map`
+ *   indexes refer to the table AFTER them.
+ * - `split` and `parse` work on any table and never shift indexes: the extra
+ *   parts of a split are their own columns (`~<col>`, `~<col>.<k>`), the same
+ *   convention u2-02 uses for its `split_of` columns.
+ * - The person's cell edits are keyed by column ref and overlay the result.
+ */
+
+export const MAX_SPLIT_PARTS = 20;
+const SEPARATOR_TEXT_MAX = 10;
+
+/** Ref of a base column (`"3"`) or of a split part (`"~3"`, `"~3.2"`). */
+export function columnRef(index: number): string {
+  return String(index);
+}
+
+export function splitPartRef(of: number, part: number): string {
+  return part <= 1 ? `~${of}` : `~${of}.${part}`;
+}
+
+export function entryRef(entry: Pick<StagingColumnMapEntry, 'column_index' | 'split_of' | 'split_part'>): string | null {
+  if (typeof entry.column_index === 'number') return columnRef(entry.column_index);
+  if (typeof entry.split_of === 'number') return splitPartRef(entry.split_of, entry.split_part ?? 1);
+  return null;
+}
+
+const STRUCTURAL = new Set(['header_row', 'merge', 'drop_rows']);
+
+export const isStructuralOp = (op: StagingLayoutOp): boolean => STRUCTURAL.has(op.op);
+
+// ─── Validation ─────────────────────────────────────────────────────────────
+
+export interface LayoutValidationContext {
+  /** `true` for `raw` tables and free text: structural ops allowed. */
+  structural: boolean;
+  /** Widest raw row of the table (before any op). */
+  width: number;
+  /** Whether a `row_ref` belongs to this table. */
+  hasRow: (rowRef: string) => boolean;
+}
+
+function isSeparator(value: unknown): value is LayoutSeparator {
+  if (value === ';' || value === '|' || value === '\t' || value === '  ') return true;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const text = (value as { text?: unknown }).text;
+    return (
+      typeof text === 'string' &&
+      text.length >= 1 &&
+      text.length <= SEPARATOR_TEXT_MAX &&
+      Object.keys(value).length === 1
+    );
+  }
+  return false;
+}
+
+const isIndex = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+/**
+ * Normalizes a request's ops and reports every problem with its index
+ * (`IMPORT_TABLE_LAYOUT_INVALID` details, §7.6). Structural ops run first in
+ * their order (each `merge` narrows the table by one); `split` / `parse` are
+ * checked against the resulting width.
+ */
+export function validateLayoutOps(
+  input: unknown[],
+  ctx: LayoutValidationContext,
+): { ops: StagingLayoutOp[]; errors: LayoutInvalidDetail[] } {
+  const errors: LayoutInvalidDetail[] = [];
+  const ops: StagingLayoutOp[] = [];
+  let width = ctx.width;
+  const parsed: { index: number; op: StagingLayoutOp }[] = [];
+
+  input.forEach((raw, index) => {
+    const op = raw as Record<string, unknown>;
+    const suggested_by =
+      typeof op?.suggested_by === 'string' ? { suggested_by: op.suggested_by } : {};
+    switch (op?.op) {
+      case 'split':
+        if (!isIndex(op.col) || !isSeparator(op.separator)) {
+          errors.push({ index, reason: 'invalid_op' });
+          return;
+        }
+        parsed.push({ index, op: { op: 'split', col: op.col, separator: op.separator, ...suggested_by } });
+        return;
+      case 'parse': {
+        const dateOrder = op.date_order;
+        const decimal = op.decimal;
+        const unit = op.unit;
+        const okDate = dateOrder === undefined || dateOrder === 'dmy' || dateOrder === 'mdy' || dateOrder === 'ymd';
+        const okDecimal = decimal === undefined || decimal === ',' || decimal === '.';
+        const okUnit = unit === undefined || (typeof unit === 'string' && unit.trim().length > 0 && unit.length <= 16);
+        if (!isIndex(op.col) || !okDate || !okDecimal || !okUnit || (dateOrder === undefined && decimal === undefined && unit === undefined)) {
+          errors.push({ index, reason: 'invalid_op' });
+          return;
+        }
+        parsed.push({
+          index,
+          op: {
+            op: 'parse',
+            col: op.col,
+            ...(dateOrder !== undefined ? { date_order: dateOrder as 'dmy' | 'mdy' | 'ymd' } : {}),
+            ...(decimal !== undefined ? { decimal: decimal as ',' | '.' } : {}),
+            ...(unit !== undefined ? { unit: String(unit).trim() } : {}),
+            ...suggested_by,
+          },
+        });
+        return;
+      }
+      case 'header_row':
+        if (typeof op.row_ref !== 'string') {
+          errors.push({ index, reason: 'invalid_op' });
+          return;
+        }
+        parsed.push({ index, op: { op: 'header_row', row_ref: op.row_ref, ...suggested_by } });
+        return;
+      case 'merge': {
+        const cols = op.cols;
+        if (!Array.isArray(cols) || cols.length !== 2 || !isIndex(cols[0]) || !isIndex(cols[1])) {
+          errors.push({ index, reason: 'invalid_op' });
+          return;
+        }
+        parsed.push({ index, op: { op: 'merge', cols: [cols[0], cols[1]], ...suggested_by } });
+        return;
+      }
+      case 'drop_rows': {
+        const refs = op.row_refs;
+        if (
+          !Array.isArray(refs) ||
+          refs.length === 0 ||
+          refs.length > STAGING_MAX_DROP_ROWS ||
+          refs.some((r) => typeof r !== 'string')
+        ) {
+          errors.push({ index, reason: 'invalid_op' });
+          return;
+        }
+        parsed.push({ index, op: { op: 'drop_rows', row_refs: [...new Set(refs as string[])], ...suggested_by } });
+        return;
+      }
+      default:
+        errors.push({ index, reason: 'invalid_op' });
+    }
+  });
+
+  for (const { index, op } of parsed) {
+    if (!isStructuralOp(op)) continue;
+    if (!ctx.structural) {
+      errors.push({ index, reason: 'grid_table' });
+      continue;
+    }
+    if (op.op === 'merge') {
+      const [a, b] = op.cols;
+      if (a >= width || b >= width) errors.push({ index, reason: 'column_out_of_range' });
+      else if (b !== a + 1) errors.push({ index, reason: 'not_contiguous' });
+      else width -= 1;
+    } else if (op.op === 'header_row') {
+      if (!ctx.hasRow(op.row_ref)) errors.push({ index, reason: 'unknown_row' });
+    } else if (op.op === 'drop_rows') {
+      if (op.row_refs.some((ref) => !ctx.hasRow(ref))) errors.push({ index, reason: 'unknown_row' });
+    }
+  }
+  for (const { index, op } of parsed) {
+    if (op.op !== 'split' && op.op !== 'parse') continue;
+    if (op.col >= Math.max(width, 0)) errors.push({ index, reason: 'column_out_of_range' });
+  }
+
+  if (errors.length === 0) {
+    // Stored order: structural first (in their order), then the column ops.
+    for (const { op } of parsed) if (isStructuralOp(op)) ops.push(op);
+    for (const { op } of parsed) if (!isStructuralOp(op)) ops.push(op);
+  }
+  errors.sort((a, b) => a.index - b.index);
+  return { ops, errors };
+}
+
+/** Ops as stored in `import_tables.layout_ops` (tolerant of u2-02 rows). */
+export function readLayoutOps(value: unknown): StagingLayoutOp[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (op): op is StagingLayoutOp =>
+      !!op && typeof op === 'object' && typeof (op as { op?: unknown }).op === 'string',
+  );
+}
+
+// ─── Applying ───────────────────────────────────────────────────────────────
+
+export interface CompiledLayout {
+  merges: [number, number][];
+  splits: Extract<StagingLayoutOp, { op: 'split' }>[];
+  parses: Extract<StagingLayoutOp, { op: 'parse' }>[];
+  dropped: ReadonlySet<string>;
+  headerRowRef: string | null;
+}
+
+export function compileLayout(ops: readonly StagingLayoutOp[]): CompiledLayout {
+  const merges: [number, number][] = [];
+  const splits: CompiledLayout['splits'] = [];
+  const parses: CompiledLayout['parses'] = [];
+  const dropped = new Set<string>();
+  let headerRowRef: string | null = null;
+  for (const op of ops) {
+    if (op.op === 'merge') merges.push(op.cols);
+    else if (op.op === 'split') splits.push(op);
+    else if (op.op === 'parse') parses.push(op);
+    else if (op.op === 'drop_rows') op.row_refs.forEach((ref) => dropped.add(ref));
+    else if (op.op === 'header_row') headerRowRef = op.row_ref;
+  }
+  return { merges, splits, parses, dropped, headerRowRef };
+}
+
+/** Structural part only: merged columns joined with a space. */
+export function applyStructural(cells: readonly string[], layout: CompiledLayout): string[] {
+  let out = cells.map((c) => cellText(c));
+  for (const [a, b] of layout.merges) {
+    if (a >= out.length) continue;
+    const joined = [out[a], out[b] ?? ''].filter((v) => v !== '').join(' ');
+    out = [...out.slice(0, a), joined, ...out.slice(b + 1)];
+  }
+  return out;
+}
+
+/** Where a column of the file is after the merges of the layout. */
+export function mergedColumn(index: number, layout: Pick<CompiledLayout, 'merges'>): number {
+  return layout.merges.reduce((at, [a]) => (at > a ? at - 1 : at), index);
+}
+
+function splitValue(value: string, separator: LayoutSeparator): string[] {
+  if (!value) return [value];
+  let parts: string[];
+  if (separator === '  ') parts = value.split(/\s{2,}/);
+  else if (typeof separator === 'string') parts = value.split(separator);
+  else {
+    // A literal (e.g. ' talla '): case-insensitive, matched as written.
+    const escaped = separator.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    parts = value.split(new RegExp(escaped, 'i'));
+  }
+  return parts.slice(0, MAX_SPLIT_PARTS).map((p) => p.trim());
+}
+
+/** How many parts `value` gives with the op's separator (for `parts`). */
+export function splitPartsOf(value: string, separator: LayoutSeparator): number {
+  return splitValue(cellText(value), separator).length;
+}
+
+/**
+ * A plain number as text that every later reader (`parseMoneyCell`, §7.7)
+ * reads back as the same number: with exactly three decimals «1.250» would be
+ * taken for thousands, so it is written «1.2500».
+ */
+export function canonicalNumberText(value: number | string): string {
+  const text = plainDigits(String(value));
+  return /^[-+]?\d+\.\d{3}$/.test(text) ? `${text}0` : text;
+}
+
+/** «1.2e-7» → «0.00000012»: no later reader understands an exponent. */
+function plainDigits(text: string): string {
+  const match = /^(-?)(\d)(?:\.(\d+))?e([-+]\d+)$/.exec(text);
+  if (!match) return text;
+  const [, sign, unit, decimals = '', exponent] = match;
+  const at = Number(exponent) + 1;
+  const digits = unit + decimals;
+  return at > 0 ? `${sign}${digits.padEnd(at, '0')}` : `${sign}0.${'0'.repeat(-at)}${digits}`;
+}
+
+/**
+ * A figure written with that decimal separator, as plain text: «$ 1.234,50»
+ * with a comma → «1234.50». `null` when the text cannot be read that way
+ * («1.5» or «1,234.50» with a comma): the separator says nothing about it.
+ */
+function decimalText(text: string, decimal: ',' | '.'): string | null {
+  const value = decimal === ',' ? parseCommaDecimalNumber(text) : parseRenderedNumber(text);
+  if (value === null) return null;
+  const digits = text.replace(/[^\d.,]/g, '');
+  const plain = decimal === ',' ? digits.replace(/\./g, '').replace(',', '.') : digits.replace(/,/g, '');
+  return canonicalNumberText(value < 0 ? `-${plain}` : plain);
+}
+
+/** «12,5 kg» → «12,5» and « kg». */
+function figureAndUnit(text: string): [string, string] {
+  const [, figure, unit] = /^(.*\d)(\s*[a-záéíóú][a-záéíóú.]*)$/i.exec(text) ?? [text, text, ''];
+  return [figure, unit];
+}
+
+/** `written`: the text of the file, when `value` is already a reading of it. */
+function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>, written?: string): string {
+  let text = value;
+  if (!text) return text;
+  if (op.unit) {
+    const unit = op.unit.toLowerCase();
+    const lower = text.toLowerCase();
+    if (lower.endsWith(unit)) text = text.slice(0, text.length - unit.length).trim();
+  }
+  if (op.decimal) {
+    // The separator the person chose is the one of the FILE: on «1234.5», read
+    // from «$ 1.234,50», a decimal comma would give 12345.
+    const said = written !== undefined && isNumericText(text) ? written : text;
+    const [figure, unit] = figureAndUnit(said);
+    const read = decimalText(figure, op.decimal);
+    if (read !== null) text = `${read}${unit}`;
+  }
+  if (op.date_order) {
+    const iso = parseDateCell(text, op.date_order);
+    if (iso) text = iso;
+  }
+  return text;
+}
+
+/**
+ * A figure the person typed, read with the decimal separator of its column:
+ * with «Punto decimal», «12.000» is 12 («12.0000»). What that separator does
+ * not read, and what was already read, stays as it is.
+ */
+export function typedFigure(value: string, decimal: ',' | '.'): string {
+  return parseValue(cellText(value), { op: 'parse', col: 0, decimal });
+}
+
+/**
+ * Column values of one row after the layout and the person's edits, keyed by
+ * column ref. `null` when the layout removes the row (header or dropped).
+ * `figures` ({@link figureRefs}): the columns whose edits follow the answer
+ * about their decimals, also when that answer changes later.
+ */
+export function layoutRow(
+  rowRef: string,
+  raw: StagingRaw,
+  layout: CompiledLayout,
+  figures: ReadonlySet<string> = new Set(),
+): Record<string, string> | null {
+  if (layout.dropped.has(rowRef) || layout.headerRowRef === rowRef) return null;
+  const base = applyStructural(raw.cells ?? [], layout);
+  const values: Record<string, string> = {};
+  base.forEach((v, i) => {
+    values[columnRef(i)] = v;
+  });
+  // What is split is the text of the file: «12-10-24» may not be a date.
+  const said = layout.splits.length ? fileCells(raw, layout) : base;
+  for (const op of layout.splits) {
+    const parts = splitValue(said[op.col] ?? '', op.separator);
+    const total = Math.max(op.parts ?? parts.length, parts.length);
+    values[columnRef(op.col)] = parts[0] ?? '';
+    for (let k = 1; k < total; k++) values[splitPartRef(op.col, k)] = parts[k] ?? '';
+  }
+  for (const op of layout.parses) {
+    const ref = columnRef(op.col);
+    if (values[ref] === undefined) continue;
+    // A merge or a split leaves another text in the column.
+    const whole = !layout.merges.length && !layout.splits.some((s) => s.col === op.col);
+    values[ref] = parseValue(values[ref], op, whole && !raw.native?.includes(ref) ? raw.file?.[ref] : undefined);
+  }
+  for (const [ref, value] of Object.entries(raw.edits ?? {})) {
+    const decimal = figures.has(ref) ? layout.parses.find((op) => op.decimal && columnRef(op.col) === ref)?.decimal : undefined;
+    values[ref] = decimal ? typedFigure(value, decimal) : value;
+  }
+  return values;
+}
+
+/**
+ * What the file says in the cells whose value is a reading of it, by column
+ * ref: «10-02-01» where the staging reads 2001-02-10. Not where the person
+ * changed the cell, split the column or answered how to read it; a unit
+ * taken off («Separar la unidad») is taken off here too.
+ */
+export function writtenTexts(raw: StagingRaw, layout: CompiledLayout): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (layout.merges.length) return out;
+  const refs = new Set([...Object.keys(raw.file ?? {}), ...layout.parses.map((op) => columnRef(op.col))]);
+  for (const ref of refs) {
+    const col = Number(ref);
+    const parses = layout.parses.filter((op) => op.col === col);
+    const answered = !raw.native?.includes(ref) && parses.some((op) => !op.suggested_by && (op.date_order || op.decimal));
+    if (answered || raw.edits?.[ref] !== undefined || layout.splits.some((op) => op.col === col)) continue;
+    out[ref] = parses.reduce(
+      (text, op) => (op.unit ? parseValue(text, { op: 'parse', col, unit: op.unit }) : text),
+      raw.file?.[ref] ?? raw.cells[col] ?? '',
+    );
+  }
+  return out;
+}
+
+/** The row as the file says it, by base column: neither how it was read nor the person's edits. */
+export function fileCells(raw: StagingRaw, layout: CompiledLayout): string[] {
+  return applyStructural(
+    raw.cells.map((cell, i) => raw.file?.[columnRef(i)] ?? cell),
+    layout,
+  );
+}
+
+/**
+ * The ops of a table once the person answers a `format` card (§7.7). The
+ * answer goes in as made by hand (no `suggested_by`), in place of whatever
+ * the column had for the same question; `keep` only takes that away.
+ */
+export function answerFormat(
+  ops: readonly StagingLayoutOp[],
+  col: number,
+  value: string,
+  details: { separator?: unknown; unit?: unknown },
+): StagingLayoutOp[] {
+  if (value === 'split' || value === 'keep' || value === 'strip') {
+    const { separator, unit } = details;
+    const kind = typeof separator === 'string' ? 'split' : 'unit';
+    const rest = ops.filter(
+      (op) => !((op.op === 'split' || op.op === 'parse') && op.col === col && (kind === 'split' ? op.op === 'split' : op.op === 'parse' && op.unit !== undefined)),
+    );
+    if (value === 'split' && typeof separator === 'string') {
+      return [...rest, { op: 'split', col, separator: isSeparator(separator) ? separator : { text: separator } }];
+    }
+    return value === 'strip' && typeof unit === 'string' ? [...rest, { op: 'parse', col, unit }] : rest;
+  }
+  const answer =
+    value === 'dmy' || value === 'mdy' || value === 'ymd'
+      ? { date_order: value as 'dmy' | 'mdy' | 'ymd' }
+      : value === 'comma' || value === 'dot'
+        ? { decimal: value === 'comma' ? (',' as const) : ('.' as const) }
+        : null;
+  if (!answer) return [...ops];
+  const mine = ops.filter((op): op is Extract<StagingLayoutOp, { op: 'parse' }> => op.op === 'parse' && op.col === col);
+  const merged = Object.assign({}, ...mine, { op: 'parse', col }, answer) as Extract<StagingLayoutOp, { op: 'parse' }>;
+  delete merged.suggested_by;
+  return [...ops.filter((op) => !(op.op === 'parse' && op.col === col)), merged];
+}
+
+/** Old column position → new one, by header (`column_map` of the table a corrected file replaces). */
+export function columnsByHeader(
+  before: readonly { column_index?: unknown; header?: unknown }[],
+  after: readonly { index: number; header_key: string }[],
+): Map<number, number> {
+  const free = new Map<string, number[]>();
+  for (const column of after) free.set(column.header_key, [...(free.get(column.header_key) ?? []), column.index]);
+  const out = new Map<number, number>();
+  for (const entry of before) {
+    if (typeof entry.column_index !== 'number') continue;
+    const index = free.get(headerKey(String(entry.header ?? '')))?.shift();
+    if (index !== undefined) out.set(entry.column_index, index);
+  }
+  return out;
+}
+
+/** A column ref (`"3"`, `"~3"`, `"~3.2"`) at the new position of its base column; `null` when it is gone. */
+export function movedRef(ref: string, at: ReadonlyMap<number, number>): string | null {
+  // The cell of a field the file has no column for: no column moves it.
+  if (ref.startsWith(VIRTUAL_REF_PREFIX)) return ref;
+  const match = /^(~?)(\d+)(\.\d+)?$/.exec(ref);
+  const index = match ? at.get(Number(match[2])) : undefined;
+  return match && index !== undefined ? `${match[1]}${index}${match[3] ?? ''}` : null;
+}
+
+// ─── Columns of a table ─────────────────────────────────────────────────────
+
+/** Prefix of the cells of a field without a column (`@sku`). */
+export const VIRTUAL_REF_PREFIX = '@';
+
+/**
+ * Cells of the fields a target can derive (`ImportExistingHooks.derivedFields`)
+ * when the file has no column for them: the person can still write the SKU or
+ * the supplier code of a row.
+ */
+export function virtualColumns(
+  fields: readonly string[],
+  columns: readonly { field: string | null }[],
+): { ref: string; field: string }[] {
+  return fields
+    .filter((field) => !columns.some((column) => column.field === field))
+    .map((field) => ({ ref: `${VIRTUAL_REF_PREFIX}${field}`, field }));
+}
+
+export interface StagingColumn {
+  ref: string;
+  column_index: number | null;
+  split_of?: number;
+  split_part?: number;
+  header: string;
+  field: string | null;
+  decided_by: string;
+  movement?: StagingColumnMapEntry['movement'];
+  relation?: StagingColumnMapEntry['relation'];
+}
+
+export function readColumnMap(value: unknown): StagingColumnMapEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((e): e is StagingColumnMapEntry => !!e && typeof e === 'object');
+}
+
+/**
+ * Every column of the table after its layout: `width` base columns plus the
+ * parts of each split, named by `column_map`, the header row or «Columna N».
+ */
+export function tableColumns(
+  width: number,
+  columnMap: readonly StagingColumnMapEntry[],
+  layout: CompiledLayout,
+  headerCells: readonly string[] | null,
+): StagingColumn[] {
+  const byRef = new Map<string, StagingColumnMapEntry>();
+  for (const entry of columnMap) {
+    const ref = entryRef(entry);
+    if (ref) byRef.set(ref, entry);
+  }
+  const structuralWidth = Math.max(0, width - layout.merges.length);
+  const columns: StagingColumn[] = [];
+  const add = (ref: string, column_index: number | null, fallback: string, split?: { of: number; part: number }) => {
+    const entry = byRef.get(ref);
+    columns.push({
+      ref,
+      column_index,
+      ...(split ? { split_of: split.of, split_part: split.part } : {}),
+      header: (entry?.header && String(entry.header)) || fallback,
+      field: entry?.field ?? null,
+      decided_by: String(entry?.decided_by ?? 'user'),
+      ...(entry?.movement ? { movement: entry.movement } : {}),
+      ...(entry?.relation ? { relation: entry.relation } : {}),
+    });
+  };
+  for (let i = 0; i < structuralWidth; i++) {
+    add(columnRef(i), i, headerCells?.[i] || `Columna ${i + 1}`);
+  }
+  for (const op of layout.splits) {
+    const base = headerCells?.[op.col] || byRef.get(columnRef(op.col))?.header || `Columna ${op.col + 1}`;
+    for (let k = 1; k < (op.parts ?? 2); k++) {
+      add(splitPartRef(op.col, k), null, `${base} (${k + 1})`, { of: op.col, part: k });
+    }
+  }
+  // u2-02 split columns without a matching op still show up.
+  for (const [ref, entry] of byRef) {
+    if (columns.some((c) => c.ref === ref)) continue;
+    if (typeof entry.split_of === 'number') {
+      add(ref, null, entry.header || `Columna ${entry.split_of + 1} (2)`, {
+        of: entry.split_of,
+        part: entry.split_part ?? 1,
+      });
+    }
+  }
+  return columns;
+}
+
+/** Column map entry of a column as stored after an edit. */
+export function columnEntry(column: StagingColumn): StagingColumnMapEntry {
+  return {
+    column_index: column.column_index,
+    ...(column.split_of !== undefined ? { split_of: column.split_of, split_part: column.split_part ?? 1 } : {}),
+    header: column.header,
+    field: column.field,
+    decided_by: column.decided_by,
+    ...(column.movement ? { movement: column.movement } : {}),
+    ...(column.relation ? { relation: column.relation } : {}),
+  };
+}
+
+// ─── Mapping without AI (D20) ───────────────────────────────────────────────
+
+export function normalizeHeader(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Deterministic mapping by the field's key, label and synonyms (rule level,
+ * no AI): used when a layout op gives a raw table its headers. A field is
+ * used once; columns the person already mapped keep their field.
+ */
+export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[]): StagingColumn[] {
+  const used = new Set(columns.map((c) => c.field).filter((f): f is string => !!f));
+  return columns.map((column) => {
+    if (column.field) return column;
+    const header = normalizeHeader(column.header);
+    if (!header) return column;
+    const match = fields.find(
+      (f) =>
+        !used.has(f.key) &&
+        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header),
+    );
+    if (!match) return column;
+    used.add(match.key);
+    return { ...column, field: match.key, decided_by: 'rule' };
+  });
+}
+
+/** What a field expects of its cell: decides if it takes the reading or the text of the file. */
+export type FieldReading = Pick<FieldSpec, 'type' | 'unit'>;
+
+export function fieldReadings(
+  fields: readonly Pick<FieldSpec, 'key' | 'type' | 'unit'>[],
+): ReadonlyMap<string, FieldReading> {
+  return new Map(fields.map((f) => [f.key, { type: f.type, ...(f.unit ? { unit: f.unit } : {}) }]));
+}
+
+const FIGURE_TYPES: readonly FieldSpecType[] = ['number', 'money', 'percent', 'integer'];
+const READ_TYPES: readonly FieldSpecType[] = [...FIGURE_TYPES, 'date', 'phone', 'document'];
+
+/** Refs of the columns that go to a quantity, money, cost, weight or percent field. */
+export function figureRefs(
+  columns: readonly Pick<StagingColumn, 'ref' | 'field'>[],
+  fields: ReadonlyMap<string, FieldReading>,
+): ReadonlySet<string> {
+  return new Set(
+    columns.flatMap(({ ref, field }) => {
+      const type = field ? fields.get(field)?.type : undefined;
+      return type && FIGURE_TYPES.includes(type) ? [ref] : [];
+    }),
+  );
+}
+
+/** What the cells of a column of figures say of its decimals, whatever kind of column the analysis took it for. */
+export class ColumnDecimals {
+  private readonly uses = new Set<SeparatorUse>();
+  private readonly separators = new Set<',' | '.'>();
+  private unread = false;
+
+  /** `said`: the text of the file; `read`: the one of the staging (the same when nobody read it). */
+  add(said: string, read: string): void {
+    const [figure] = figureAndUnit(said);
+    if (parseNumberCell(figure) === null) return;
+    const uses = separatorUsesOf(said);
+    for (const use of uses) this.uses.add(use);
+    if (said === read && uses.some((use) => use.endsWith('three'))) {
+      this.unread = true;
+      return;
+    }
+    const comma = parseCommaDecimalNumber(figure);
+    const dot = parseRenderedNumber(figure);
+    if (comma === dot) return;
+    const value = parseNumberCell(figureAndUnit(read)[0]);
+    if (value !== null && value === comma) this.separators.add(',');
+    else if (value !== null && value === dot) this.separators.add('.');
+  }
+
+  /** Some «12,000» would load as thousands and nothing in the column says it is. */
+  get doubt(): boolean {
+    return this.unread && decimalReading(this.uses) !== null;
+  }
+
+  /** The only decimal separator its figures were read with, if any. */
+  get separator(): ',' | '.' | null {
+    return !this.doubt && this.separators.size === 1 ? [...this.separators][0] : null;
+  }
+}
+
+/**
+ * The columns of figures nobody answered about, to be filled with `addDecimals`.
+ * Not the parts of a split: their text is not the one of the file.
+ */
+export function openDecimals(figures: ReadonlySet<string>, layout: CompiledLayout): Map<string, ColumnDecimals> {
+  const taken = new Set([...layout.splits, ...layout.parses.filter((op) => op.decimal)].map((op) => columnRef(op.col)));
+  return new Map([...figures].filter((ref) => /^\d+$/.test(ref) && !taken.has(ref)).map((ref) => [ref, new ColumnDecimals()]));
+}
+
+export function addDecimals(columns: ReadonlyMap<string, ColumnDecimals>, rowRef: string, raw: StagingRaw, layout: CompiledLayout): void {
+  if (columns.size === 0 || layout.dropped.has(rowRef) || layout.headerRowRef === rowRef) return;
+  const said = fileCells(raw, layout);
+  const read = applyStructural(raw.cells, layout);
+  const native = new Set((raw.native ?? []).map((ref) => columnRef(mergedColumn(Number(ref), layout))));
+  for (const [ref, decimals] of columns) {
+    if (said[Number(ref)] && !native.has(ref)) decimals.add(said[Number(ref)], read[Number(ref)] ?? '');
+  }
+}
+
+/**
+ * The text of a cell for the field its column goes to. A figure, a date, a
+ * phone or a document takes the reading; any other field («10-02-01» may be
+ * a product code, «500 ml» a description) takes what the file says. So does
+ * a field whose cell was read as something else: the kind of a column with an
+ * unknown header is only a guess.
+ * `written`: see `writtenTexts`.
+ */
+export function cellForField(value: string, field: FieldReading | undefined, written: string | undefined): string {
+  if (written === undefined || !field) return value;
+  const misread =
+    (field.type !== 'phone' && value.startsWith('+')) || (field.type !== 'date' && isDateText(value));
+  return READ_TYPES.includes(field.type) && !misread ? value : written;
+}
+
+/**
+ * The figure of a cell as every handler reads it: «$ 1.234,50» → «1234.5»,
+ * with the same parser the load uses. Its unit goes only when it is the one of
+ * the field («2,5 kg» in a weight, «12 und» in a count). Plain numbers and
+ * what is not a figure («500 g» in kilos) stay as they are: the handler
+ * reports the latter.
+ */
+function figureText(text: string, field: FieldReading): string {
+  const unit = field.unit ?? (field.type === 'number' || field.type === 'integer' ? 'und' : null);
+  const figure = unit && parseQuantityCell(text)?.unit === unit ? text.replace(/[^\d]+$/, '') : text;
+  const value = parseNumberCell(figure);
+  // «0.500» is a plain number, but the load would read it as thousands.
+  const plain = value === null || (Number(figure) === value && parseMoneyCell(figure) === value);
+  return plain ? figure : canonicalNumberText(value);
+}
+
+/**
+ * Field-keyed data of a row: what `validateRows` checks and the load writes.
+ * `fields`: what each field expects (`fieldReadings`). `written`: see
+ * `writtenTexts`.
+ */
+export function rowData(
+  values: Record<string, string>,
+  columns: readonly Pick<StagingColumn, 'ref' | 'field'>[],
+  fields: ReadonlyMap<string, FieldReading> = new Map(),
+  written: Readonly<Record<string, string>> = {},
+): Record<string, unknown> {
+  const data: Record<string, unknown> = {};
+  for (const { ref, field } of columns) {
+    if (!field || !values[ref] || data[field] !== undefined) continue;
+    const reading = fields.get(field);
+    const text = cellForField(values[ref], reading, written[ref]);
+    data[field] = reading && FIGURE_TYPES.includes(reading.type) ? figureText(text, reading) : text;
+  }
+  return data;
+}
+
+/** Separator of the parts of a composite match key (accepted by Postgres `text` and `jsonb`). */
+export const MATCH_KEY_SEPARATOR = '\u001f';
+
+/** Normalized in-file key of a row: first complete match key of the target. */
+export function matchKeyOf(
+  data: Record<string, unknown>,
+  matchKeys: readonly (readonly string[])[],
+): string | null {
+  for (const key of matchKeys) {
+    const parts = key.map((field) => {
+      const v = data[field];
+      // Control characters never reach the key: the parts are joined with
+      // U+001F (unit separator). Never U+0000: Postgres rejects it in both
+      // `text` and `jsonb` (a composite key would turn into a 500).
+      return v === undefined || v === null ? '' : String(v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().toLowerCase();
+    });
+    if (parts.every((p) => p !== '')) return parts.join(MATCH_KEY_SEPARATOR).slice(0, 200);
+  }
+  return null;
+}
+
+export function readRaw(value: unknown): StagingRaw {
+  if (value && typeof value === 'object' && Array.isArray((value as StagingRaw).cells)) {
+    const raw = value as StagingRaw;
+    return { ...raw, cells: raw.cells.map((c) => cellText(c)) };
+  }
+  if (Array.isArray(value)) return { cells: value.map((c) => cellText(c)) };
+  return { cells: [] };
+}

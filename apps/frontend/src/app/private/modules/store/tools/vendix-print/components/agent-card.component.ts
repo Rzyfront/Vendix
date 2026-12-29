@@ -19,10 +19,33 @@ import { VendixPrintLiveService } from '../../../../../../shared/services/vendix
 import {
   PrintAgent,
   PrintPrinter,
+  SHEET_PAPER_MM,
+  paperKindOf,
 } from '../../../../../../shared/services/vendix-print/vendix-print.models';
 import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 
-const PAPER_WIDTHS = [80, 58];
+const ROLL_WIDTHS = [80, 58];
+
+/** Rollos y, si está instalada en Windows, hojas. */
+function paperOptions({ connection, paper_width_mm }: PrintPrinter) {
+  const widths = [...ROLL_WIDTHS, ...(connection === 'windows' ? [SHEET_PAPER_MM] : [])];
+  if (paperKindOf(paper_width_mm) === 'sheet') {
+    // Otro ancho de hoja también se muestra como «Hojas», una sola vez.
+    widths.splice(ROLL_WIDTHS.length, 1, paper_width_mm);
+  } else if (!widths.includes(paper_width_mm)) {
+    widths.push(paper_width_mm);
+  }
+  return widths.map((value) => ({
+    value,
+    label: paperKindOf(value) === 'sheet' ? 'Hojas' : `${value} mm`,
+  }));
+}
+/** 0 = automática. Con la equivocada el tiquete sale cortado o con renglones partidos. */
+const RESOLUTIONS = [
+  { value: 0, label: 'Resolución automática' },
+  { value: 203, label: '203 dpi (la más común)' },
+  { value: 180, label: '180 dpi (Epson TM-T88)' },
+];
 
 /** Un equipo vinculado: si está conectado, sus impresoras, el papel y la prueba. */
 @Component({
@@ -96,6 +119,16 @@ const PAPER_WIDTHS = [80, 58];
                   [attr.aria-label]="'Papel de ' + row.printer.name"
                   (valueChange)="update(row.printer, { paper_width_mm: +$event! })"
                 />
+                @if (!row.isSheet) {
+                  <app-selector
+                    class="w-52"
+                    size="sm"
+                    [options]="resolutions"
+                    [value]="row.printer.dpi ?? 0"
+                    [attr.aria-label]="'Resolución de ' + row.printer.name"
+                    (valueChange)="update(row.printer, { dpi: +$event! || null })"
+                  />
+                }
                 <app-button
                   size="sm"
                   variant="ghost"
@@ -136,6 +169,7 @@ export class PrintAgentCardComponent {
   /** Algo se guardó (o falló): hay que volver a leer los equipos. */
   readonly changed = output<void>();
 
+  protected readonly resolutions = RESOLUTIONS;
   protected readonly testing = signal<number | null>(null);
   /** Sube al fallar un guardado: interruptor y papel vuelven a lo que está guardado. */
   private readonly attempt = signal(0);
@@ -149,9 +183,7 @@ export class PrintAgentCardComponent {
   protected readonly printers = computed(() =>
     this.agent().printers.map((printer) => {
       const [label, tone] = this.state(printer);
-      const widths = PAPER_WIDTHS.includes(printer.paper_width_mm)
-        ? PAPER_WIDTHS
-        : [...PAPER_WIDTHS, printer.paper_width_mm];
+      const isSheet = paperKindOf(printer.paper_width_mm) === 'sheet';
       return {
         key: `${printer.id}-${this.attempt()}`,
         printer,
@@ -160,11 +192,13 @@ export class PrintAgentCardComponent {
         detail: [
           printer.connection === 'network' ? 'Impresora de red' : 'Instalada en Windows',
           printer.printer_key !== printer.name && printer.printer_key,
+          isSheet && 'Usa el tamaño, los márgenes y la orientación de cada documento',
           printer.status_message,
         ]
           .filter(Boolean)
           .join(' · '),
-        widths: widths.map((value) => ({ value, label: `${value} mm` })),
+        isSheet,
+        widths: paperOptions(printer),
       };
     }),
   );
@@ -190,7 +224,7 @@ export class PrintAgentCardComponent {
 
   protected update(
     printer: PrintPrinter,
-    changes: Partial<Pick<PrintPrinter, 'name' | 'paper_width_mm' | 'is_active'>>,
+    changes: Partial<Pick<PrintPrinter, 'name' | 'paper_width_mm' | 'dpi' | 'is_active'>>,
   ): Promise<void> {
     return this.save(this.api.updatePrinter(printer.id, changes));
   }

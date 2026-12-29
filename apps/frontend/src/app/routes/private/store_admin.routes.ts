@@ -44,6 +44,7 @@ import {
   LEGACY_PRINT_FORMATS_REDIRECTS,
   LEGACY_WHATSAPP_TEMPLATES_REDIRECTS,
 } from '../../private/modules/store/settings/templates/templates-legacy-redirects';
+import { BULK_UPLOADS_LEGACY_REDIRECT } from '../../private/modules/store/settings/imports/imports-legacy-redirect';
 
 /** `admin/vex` y `admin/vex/c/:id`: misma ruta, el id llega como parámetro. */
 export function vexRouteMatcher(segments: UrlSegment[]): UrlMatchResult | null {
@@ -978,15 +979,14 @@ export const storeAdminRoutes: Routes = [
             path: 'print-formats',
             children: LEGACY_PRINT_FORMATS_REDIRECTS,
           },
+          // Importación inteligente (u5-05): un solo historial para el importador
+          // y las cargas de siempre; la ruta vieja redirige a él.
           {
-            path: 'bulk-uploads',
-            title: 'Historial de cargas masivas - Vendix',
-            loadComponent: () =>
-              import('../../private/modules/store/bulk-uploads/pages/bulk-upload-history-page.component').then(
-                (c) => c.BulkUploadHistoryPageComponent,
-              ),
+            path: 'imports',
+            loadChildren: () =>
+              import('../../private/modules/store/settings/imports/imports.routes').then((m) => m.IMPORTS_ROUTES),
           },
-          // Importador universal: la ruta `imports` llega en la entrega O5 (u5-01).
+          BULK_UPLOADS_LEGACY_REDIRECT,
           {
             path: 'payments',
             loadComponent: () =>
@@ -1493,6 +1493,15 @@ export const storeAdminRoutes: Routes = [
               }),
           },
         ],
+      },
+      // Uso de IA: abierta a todo el personal; precios, recargas y uso por
+      // persona solo para quien administra el plan.
+      {
+        path: 'ai-usage',
+        loadComponent: () =>
+          import('../../private/modules/store/ai-usage/ai-usage-page.component').then(
+            (c) => c.AiUsagePageComponent,
+          ),
       },
       // Subscription Routes
       {

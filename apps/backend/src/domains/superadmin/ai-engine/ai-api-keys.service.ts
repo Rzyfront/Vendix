@@ -29,11 +29,12 @@ const MODEL_SELECT = {
   is_active: true,
 } satisfies Prisma.ai_engine_configsSelect;
 
-/** Everything but `value_encrypted`, which never leaves this service. */
+/** `value_encrypted` only tells whether it can be read: `toView` drops it. */
 const KEY_SELECT = {
   id: true,
   name: true,
   provider: true,
+  value_encrypted: true,
   last4: true,
   is_default: true,
   expires_at: true,
@@ -41,7 +42,8 @@ const KEY_SELECT = {
   last_test_ok: true,
   value_updated_at: true,
   configs: {
-    select: MODEL_SELECT,
+    // The address fields tell which models really use the key.
+    select: { ...MODEL_SELECT, provider: true, sdk_type: true, base_url: true },
     orderBy: [{ is_active: 'desc' }, { label: 'asc' }],
   },
 } satisfies Prisma.ai_api_keysSelect;
@@ -54,7 +56,8 @@ export interface AIApiKeyView {
   provider: string;
   provider_label: string;
   last4: string | null;
-  status: 'empty' | 'ok' | 'failed' | 'untested';
+  /** `unreadable`: this server cannot decrypt it, so no model is using it. */
+  status: 'empty' | 'ok' | 'failed' | 'untested' | 'unreadable';
   is_default: boolean;
   /** `YYYY-MM-DD`. */
   expires_at: string | null;
@@ -79,6 +82,7 @@ export interface AIApiKeyResult {
  * OpenRouter whatever its SDK says.
  */
 export function modelKeyProvider(config: {
+  provider?: string | null;
   base_url?: string | null;
   sdk_type?: string | null;
   model_id?: string | null;
@@ -99,6 +103,13 @@ export function assertKeyMatchesModel(
 ): void {
   const provider = modelKeyProvider(model);
   if (provider === key.provider) return;
+  if (!provider && !model.base_url?.trim()) {
+    throw new VendixHttpException(
+      ErrorCodes.AI_KEY_003,
+      `El modelo${model.label ? ` «${model.label}»` : ''} no tiene dirección (URL base). ` +
+        `Escríbela para poder usar la clave «${key.name}».`,
+    );
+  }
   throw new VendixHttpException(
     ErrorCodes.AI_KEY_003,
     `La clave «${key.name}» es de ${providerLabel(key.provider)} y el modelo` +
@@ -111,19 +122,24 @@ export function assertKeyMatchesModel(
 const dateOnly = (value: Date | null): string | null =>
   value ? value.toISOString().slice(0, 10) : null;
 
+const keyStatus = (row: KeyRow): AIApiKeyView['status'] => {
+  if (!row.value_encrypted) return 'empty';
+  try {
+    openSavedKeyValue(row.value_encrypted);
+  } catch {
+    return 'unreadable';
+  }
+  if (row.last_test_ok === null) return 'untested';
+  return row.last_test_ok ? 'ok' : 'failed';
+};
+
 const toView = (row: KeyRow): AIApiKeyView => ({
   id: row.id,
   name: row.name,
   provider: row.provider,
   provider_label: providerLabel(row.provider),
   last4: row.last4,
-  status: !row.last4
-    ? 'empty'
-    : row.last_test_ok === null
-      ? 'untested'
-      : row.last_test_ok
-        ? 'ok'
-        : 'failed',
+  status: keyStatus(row),
   is_default: row.is_default,
   expires_at: dateOnly(row.expires_at),
   last_tested_at: row.last_tested_at,
@@ -175,6 +191,7 @@ export class AIApiKeysService {
     const rows = await this.prisma.ai_engine_configs.findMany({
       select: {
         ...MODEL_SELECT,
+        provider: true,
         sdk_type: true,
         base_url: true,
         api_key_id: true,
@@ -296,7 +313,7 @@ export class AIApiKeysService {
     const before = await this.load(id);
     const models = await this.prisma.ai_engine_configs.findMany({
       where: { id: { in: configIds } },
-      select: { ...MODEL_SELECT, sdk_type: true, base_url: true },
+      select: { ...MODEL_SELECT, provider: true, sdk_type: true, base_url: true },
     });
     if (models.length !== configIds.length) {
       throw new VendixHttpException(
@@ -530,6 +547,8 @@ export class AIApiKeysService {
 
   /**
    * Other providers have no free check: one connected model answers for all.
+   * It must be one that uses this key: a model that calls another address
+   * answers with its own key and would prove nothing about this one.
    * Only a rejected credential counts against the key; a retired model, a rate
    * limit or an outage says nothing about it.
    */
@@ -537,7 +556,9 @@ export class AIApiKeysService {
     key: KeyRow,
     value: string,
   ): Promise<AIApiKeyTest & { expiresAt?: string }> {
-    const model = key.configs[0];
+    const model = key.configs.find(
+      (config) => modelKeyProvider(config) === key.provider,
+    );
     if (!model) {
       return {
         ok: null,

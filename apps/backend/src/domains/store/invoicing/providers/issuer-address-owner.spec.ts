@@ -103,6 +103,7 @@ describe('El emisor DIAN nunca sale de la dirección de un cliente', () => {
         organization_id: 1,
         accounting_entity_id: 5,
         nit: NIT,
+        configuration_type: 'invoicing',
         environment: 'test',
       });
     };
@@ -155,6 +156,7 @@ describe('El emisor DIAN nunca sale de la dirección de un cliente', () => {
             software_id: '0f8fad5b-d9cb-469f-a165-70867728950e',
             enablement_status: 'testing',
             last_test_result: null,
+            configuration_type: 'invoicing',
             environment: 'test',
             operation_mode: 'own_software',
             software_pin_encrypted: 'pin',
@@ -171,7 +173,7 @@ describe('El emisor DIAN nunca sale de la dirección de un cliente', () => {
                   id: 9,
                   organization_id: 1,
                   accounting_entity_id: 5,
-                  document_type: 'invoice',
+                  document_type: 'sales_invoice',
                   resolution_number: '18760000001',
                   prefix: 'SETP',
                   range_from: 990000000,
@@ -216,5 +218,84 @@ describe('El emisor DIAN nunca sale de la dirección de un cliente', () => {
       });
       await expect(run([CUSTOMER])).rejects.toMatchObject(INCOMPLETE);
     });
+  });
+});
+
+/**
+ * QUI-1451 · Como cliente de una de las tiendas, quiero que mi factura traiga
+ * los datos legales de la empresa y la dirección del local donde compré.
+ */
+describe('Organización con un solo NIT: dirección de la tienda que vende', () => {
+  const load = (addresses: any[], fiscal_scope = 'ORGANIZATION', store_id?: number) => {
+    const findMany = jest.fn().mockResolvedValue(addresses);
+    const prisma = {
+      withoutScope: () => ({
+        accounting_entities: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 5,
+            fiscal_scope,
+            name: 'Comercial Ejemplo',
+            legal_name: 'Comercial Ejemplo SAS',
+            organization: {
+              legal_name: 'Comercial Ejemplo SAS',
+              name: 'Comercial Ejemplo',
+              email: 'a@b.co',
+              phone: null,
+              organization_settings: {
+                settings: { fiscal_data: { nit: NIT, legal_name: 'Comercial Ejemplo SAS' } },
+              },
+              addresses: [{ ...CUSTOMER, user_id: null, address_line1: 'Oficina principal' }],
+            },
+            store: {
+              store_settings: {
+                settings: { fiscal_data: { nit: NIT, legal_name: 'Comercial Ejemplo SAS' } },
+              },
+              addresses: [STORE],
+            },
+          }),
+        },
+        addresses: { findMany },
+      }),
+    };
+    const issuer = new (DianDirectProvider as any)(prisma).loadIssuerData(
+      { id: 27, organization_id: 1, accounting_entity_id: 5, nit: NIT },
+      store_id,
+    );
+    return { issuer, findMany };
+  };
+  const PHYSICAL = { ...STORE, type: 'store_physical' };
+
+  it('declara el local y conserva la dirección legal de la organización', async () => {
+    const { issuer, findMany } = load([PHYSICAL], 'ORGANIZATION', 11);
+    await expect(issuer).resolves.toMatchObject({
+      nit: NIT,
+      address_line: 'Oficina principal',
+      physical_address: { address_line: 'Local de la tienda', city_code: '85001' },
+    });
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      store_id: 11,
+      user_id: null,
+      type: { in: ['store_physical', 'branch_office', 'billing'] },
+      stores: { organization_id: 1 },
+    });
+  });
+
+  it('con la dirección de la tienda incompleta no se frena: sale la de la organización', async () => {
+    const { issuer } = load(
+      [{ ...PHYSICAL, municipality_code: null, city: 'Sin municipio' }],
+      'ORGANIZATION',
+      11,
+    );
+    const result = await issuer;
+    expect(result.address_line).toBe('Oficina principal');
+    expect(result.physical_address).toBeUndefined();
+  });
+
+  it('documento soporte (sin tienda que vende) y NIT por tienda: igual que antes', async () => {
+    const support = load([PHYSICAL]);
+    expect((await support.issuer).physical_address).toBeUndefined();
+    const own_nit = load([PHYSICAL], 'STORE', 11);
+    expect((await own_nit.issuer).physical_address).toBeUndefined();
+    expect(own_nit.findMany).not.toHaveBeenCalled();
   });
 });

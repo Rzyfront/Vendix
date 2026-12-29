@@ -5,7 +5,9 @@
  * handed to `parseMoneyCell` as a number, the same call the writer makes,
  * so `0.125` stays 0.125 instead of being re-read as «0.125» (thousands).
  * A figure rendered by SheetJS in en-US (column `decimal_separator: '.'`)
- * is turned into its number first and takes the same path.
+ * is turned into its number first and takes the same path; so is a figure
+ * of a column whose system declares `,` as decimal (`decimal_separator: ','`,
+ * D19): «320,125» is 320.125, never 320125.
  */
 import type { NormalizedCell, NormalizedColumn } from './normalize.types';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
@@ -17,6 +19,7 @@ import {
   parsePhoneCell,
   parseQuantityCell,
   parseRenderedNumber,
+  parseCommaDecimalNumber,
   isEmailText,
   hasTwoDigitYear,
   pastCenturyDate,
@@ -37,9 +40,39 @@ export function readCell(
   source?: unknown,
   today: string = new Date().toISOString().slice(0, 10),
 ): NormalizedCell {
+  const cell = readByType(text, column, source, today);
+  if (typeof source === 'number' && Number.isFinite(source) && /[.,]/.test(text) && NATIVE_TYPES.has(column.semantic))
+    cell.native = source;
+  return cell;
+}
+
+/**
+ * Columns where a number of the source is a figure. In a text or empty one it
+ * still counts: the person may say later that the column is a quantity.
+ */
+const NATIVE_TYPES = new Set<NormalizedColumn['semantic']>([
+  'money',
+  'percent',
+  'number',
+  'integer',
+  'quantity',
+  'text',
+  'empty',
+]);
+
+function readByType(
+  text: string,
+  column: NormalizedColumn,
+  source: unknown,
+  today: string,
+): NormalizedCell {
   if (text === '') return { raw: '', value: null };
   const rendered =
-    column.decimal_separator === '.' ? parseRenderedNumber(text) : null;
+    column.decimal_separator === '.'
+      ? parseRenderedNumber(text)
+      : column.decimal_separator === ','
+        ? parseCommaDecimalNumber(text)
+        : null;
   const native =
     typeof source === 'number' && Number.isFinite(source)
       ? parseMoneyCell(source)
@@ -58,8 +91,11 @@ export function readCell(
         : { raw: text, value };
     }
     case 'quantity': {
-      if (native !== null) return { raw: text, value: native };
       const parsed = parseQuantityCell(text);
+      if (native !== null)
+        return parsed?.unit && parsed.unit !== column.unit
+          ? { raw: text, value: native, unit: parsed.unit }
+          : { raw: text, value: native };
       if (!parsed) return { raw: text, value: null, issue: 'invalid_number' };
       const cell: NormalizedCell = { raw: text, value: parsed.value };
       if (parsed.unit && parsed.unit !== column.unit) cell.unit = parsed.unit;

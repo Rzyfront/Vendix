@@ -53,6 +53,8 @@ import {
 import {
   kpiSheet,
   sumTotals,
+  REFUND_NOTES,
+  noteFilter,
   truncationNotice,
 } from './utils/report-export.helpers';
 import type {
@@ -200,6 +202,8 @@ export class AnalyticsController {
       dayOnly?: boolean;
       /** Rows in the file when a cap left others out. */
       truncated?: number;
+      /** Why a figure differs from the one of another report. */
+      note?: string;
     } = {},
   ): Promise<ReportExportContext> {
     const filters = await this.report_filter_labels_service.describe(
@@ -210,6 +214,7 @@ export class AnalyticsController {
     if (options.truncated !== undefined) {
       filters.push(truncationNotice(options.truncated));
     }
+    if (options.note) filters.push(noteFilter(options.note));
     return {
       title,
       tz,
@@ -2081,7 +2086,7 @@ export class AnalyticsController {
       { key: 'value', header: 'Valor', type: 'text', align: 'right' },
     ];
 
-    await this.emitReport(res, 'financiero', await this.context('Estado de Resultados', tz, query), [
+    await this.emitReport(res, 'financiero', await this.context('Estado de Resultados', tz, query, { note: REFUND_NOTES.financial }), [
       this.toSheet('Financiero', columns, rows, tz),
     ]);
   }
@@ -2100,7 +2105,7 @@ export class AnalyticsController {
     // stay raw. tax_rate is stored as a FRACTION (order_item_taxes.tax_rate is
     // Decimal(6,5), e.g. 0.19), so it maps to a `percent` column.
     const rows = data.map((r) => ({
-      row_type: r.row_type === 'total' ? 'TOTAL' : 'Detalle',
+      row_type: { detail: 'Detalle', total: 'TOTAL', refunded: 'Devueltos', net: 'Neto' }[r.row_type],
       tax_name: r.tax_name,
       tax_type: r.tax_type,
       tax_rate: r.tax_rate,
@@ -2119,7 +2124,7 @@ export class AnalyticsController {
       { key: 'is_compound', header: 'Compuesto', type: 'text' },
     ];
 
-    await this.emitReport(res, 'impuestos_operativos', await this.context('Resumen de Impuestos', tz, query), [
+    await this.emitReport(res, 'impuestos_operativos', await this.context('Resumen de Impuestos', tz, query, { note: REFUND_NOTES.taxes }), [
       this.toSheet('Impuestos operativos', columns, rows, tz),
     ]);
   }
@@ -2217,7 +2222,7 @@ export class AnalyticsController {
       { key: 'expense_count', header: 'Nº Gastos', type: 'number' },
       { key: 'total_amount', header: 'Total', type: 'currency' },
       { key: 'avg_expense', header: 'Promedio', type: 'currency' },
-      { key: 'last_expense_date', header: 'Último Gasto', type: 'date' },
+      { key: 'last_expense_date', header: 'Último Gasto', type: 'date-only' },
     ];
 
     await this.emitReport(res, 'resumen_gastos', await this.context('Resumen de gastos', tz, query, { dayOnly: true }), [
@@ -2926,6 +2931,7 @@ export class AnalyticsController {
       res,
       'reembolsos',
       await this.context('Reembolsos', tz, query, {
+        note: REFUND_NOTES.refunds,
         truncated,
       }),
       [
@@ -2968,6 +2974,9 @@ export class AnalyticsController {
           ['Subtotal', summary.subtotal_refunds],
           ['Impuestos', summary.tax_refunds],
           ['Envíos', summary.shipping_refunds],
+          ...(summary.interest_refunds > 0
+            ? [['Intereses', summary.interest_refunds] as [string, number]]
+            : []),
           ['Costo de reposiciones asumido por la tienda', summary.without_refund.store_cost],
         ], tz, { informative: true }),
       ],

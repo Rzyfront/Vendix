@@ -137,12 +137,22 @@ describe('KdsVoiceService', () => {
     ['con cocina física', { kds_voice_enabled: true, kitchen_mode: 'physical' }, false],
     // QUI-1301 — la cocina híbrida tiene tablero: la voz funciona como en virtual.
     ['con cocina híbrida', { kds_voice_enabled: true, kitchen_mode: 'hybrid' }, true],
-  ])('status %s: solo el interruptor de la tienda del contexto', async (_label, value, enabled) => {
+  ])('status %s: el interruptor y la voz de la tienda del contexto', async (_label, value, enabled) => {
     restaurant = value;
-    expect(await service.status()).toEqual({ enabled });
+    expect(await service.status()).toEqual({ enabled, mode: 'device' });
     expect(prisma.store_settings.findFirst.mock.calls[0][0].where).toEqual({ store_id: STORE });
     expect(access.canUseAIFeature).not.toHaveBeenCalled();
   });
+
+  it.each([['vendix', 'vendix'], ['auto', 'auto'], ['otra', 'device']])(
+    'status dice la voz de la tienda (%s → %s)',
+    async (saved, mode) => {
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { restaurant, voice: { default_mode: saved } },
+      });
+      expect((await service.status()).mode).toBe(mode);
+    },
+  );
 
   it.each([
     ['SUBSCRIPTION_005', 'KDS_VOICE_NOT_IN_PLAN'],

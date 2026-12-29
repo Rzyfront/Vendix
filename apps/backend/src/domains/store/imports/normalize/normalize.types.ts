@@ -90,6 +90,8 @@ export type NormalizeSkipReason =
   | 'blank'
   /** «Total», «Subtotal», «Gran total»… with figures. */
   | 'total'
+  /** One-cell text after the data («Generado por…»). */
+  | 'footer'
   /** The header repeated (page breaks of an export). */
   | 'repeated_header';
 
@@ -125,9 +127,9 @@ export interface NormalizedColumn {
    * Numeric columns where a written `,` or `.` reads as thousands in some
    * cells («2,500» → 2500) and as decimals in others («1,5» → 1.5): read
    * with `parseMoneyCell` (same as the writer) but worth the K `format`
-   * question (D19). Native numbers (JSON) never count. In a `sheetjs` source,
-   * also a column whose only figures with a separator are «d.ddd» («5.000»,
-   * «45.900»): Colombian thousands typed as text or en-US decimals.
+   * question (D19). Native numbers (JSON) never count. Also a column whose
+   * only figures with a separator have three digits after it («5.000»,
+   * «12,000»), whatever the source and the row they come in.
    */
   decimal_ambiguous?: boolean;
   /**
@@ -139,9 +141,13 @@ export interface NormalizedColumn {
    * Numeric columns of a `sheetjs` source whose written figures are all in
    * the en-US form SheetJS renders and at least one can only be en-US
    * («1,234.56», «0.125», «1.5»): `.` is the decimal separator, and those figures reach `parseMoneyCell` as numbers, like a
-   * native value. Unset: the text goes to `parseMoneyCell` as written.
+   * native value. In any source, the one of a figure that starts with zero
+   * («0,500») when no other contradicts it. `,`: a source-system profile declared it as the decimal
+   * separator (D19); figures in the «4.500,50» / «320,125» form are read with
+   * it (`.` as thousands) and reach `parseMoneyCell` as numbers.
+   * Unset: the text goes to `parseMoneyCell` as written.
    */
-  decimal_separator?: '.';
+  decimal_separator?: '.' | ',';
   /** `money` columns: ISO currency when the header or the values say it. */
   currency?: string;
   /** `quantity` columns: dominant unit («kg», «und», «lt»…). */
@@ -188,6 +194,12 @@ export interface NormalizedCell {
    */
   value: string | number | boolean | null;
   issue?: NormalizeCellIssue;
+  /**
+   * The cell was a number in the source and its text has a separator («12.375»
+   * of a spreadsheet, 0.125 of a JSON): this is the number, whatever its column
+   * reads and whoever answers how its texts are written.
+   */
+  native?: number;
   /** `document` cells. */
   document?: NormalizedDocument;
   /** `quantity` cells whose unit differs from the column's. */
@@ -215,6 +227,8 @@ export interface NormalizedTable {
   header_source: 'detected' | 'given' | 'positional';
   /** 1-based source row of the detected header; `null` otherwise. */
   header_row_number: number | null;
+  /** Row of the group titles joined to the header; `null` without one. */
+  header_band_row_number: number | null;
   columns: NormalizedColumn[];
   rows: NormalizedRow[];
   skipped: NormalizeSkippedRow[];
@@ -255,6 +269,21 @@ export interface TableNormalizerOptions {
   today?: string;
 }
 
+/**
+ * Type of a column declared by whoever knows the file (a source-system
+ * profile, D19): the normalizer reads the column with it instead of inferring
+ * one. Keyed by `headerKey` of the header in `NormalizeInput.column_semantics`.
+ */
+export interface NormalizeDeclaredColumn {
+  semantic: ImportSemanticType;
+  /** `document` columns: what the column holds (no per-cell guess). */
+  document_kind?: Exclude<ImportDocumentKind, 'mixed'>;
+  /** `date` columns: the order the system writes (never ambiguous). */
+  date_order?: ImportDateOrder;
+  /** Numeric columns: the decimal separator the system writes. */
+  decimal_separator?: ',' | '.';
+}
+
 /** What the normalizer reads: a `RawTable` or the rows of its chunks. */
 export interface NormalizeInput {
   table_key: string;
@@ -280,4 +309,11 @@ export interface NormalizeInput {
    * Note: `RawTableChunk` does not carry it yet (u0-03/u1-04).
    */
   text_rendering?: NormalizeTextRendering;
+  /** `TabularChunk.numbers` of `rows`. */
+  numbers?: readonly number[];
+  /**
+   * Declared column types by `headerKey` (source-system profiles, u2-12).
+   * A declared column skips type inference; the rest infer as usual.
+   */
+  column_semantics?: Readonly<Record<string, NormalizeDeclaredColumn>>;
 }

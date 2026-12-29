@@ -20,6 +20,7 @@ import {
   normalizeClassification,
   traceFromResponse,
   PROMPT_INJECTION_GUARD,
+  SOURCE_BANK_GUIDANCE,
 } from './payment-ai.schemas';
 import { loadAppModels } from './receipt-vision.adapter';
 
@@ -133,7 +134,7 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
 
     const criteria: Record<string, string> = { ...PAYMENT_DECISIONS_CRITERIA };
     const state = JSON.stringify(data);
-    const instructions = `${app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS}\n\n${PROMPT_INJECTION_GUARD}`;
+    const instructions = `${app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS}\n\n${SOURCE_BANK_GUIDANCE}\n\n${PROMPT_INJECTION_GUARD}`;
     const result = await this.decisions.askChoice({ target, state, instructions, criteria, timeoutMs });
     // H4 r4: an answer without `usage` still charges an estimated minimum.
     const tokens = result.ok && !(result.tokens > 0) ? estimateDecisionsTokens(state, instructions, criteria) : result.tokens;
@@ -147,9 +148,9 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
       cost_usd: result.cost > 0 ? result.cost : null,
       error_code: result.ok ? null : result.reason,
     });
-    if (tokens > 0) await this.charge(storeId, tokens, `${dedupId}:decisions`);
-
     if (!result.ok || !isAiVerdict(result.choice)) return null;
+    // QUI-1477: only an answer that is used takes one classification.
+    await this.charge(storeId, `${dedupId}:decisions`);
     return { verdict: result.choice, confidence: result.confidence, reason: null };
   }
 
@@ -165,7 +166,7 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
       const raw = await this.extraction.extract<Record<string, unknown>>({
         appKey,
         schema: PAYMENT_CLASSIFICATION_SCHEMA,
-        messages: [{ role: 'user', content: `${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(data)}\n</data>` }],
+        messages: [{ role: 'user', content: `${SOURCE_BANK_GUIDANCE}\n\n${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(data)}\n</data>` }],
         poolDedupId: `${dedupId}:chat`,
         onResponse: (response) => calls.push(traceFromResponse(appKey, response, models)),
       });
@@ -180,9 +181,9 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
     }
   }
 
-  private async charge(storeId: number, tokens: number, dedupId: string): Promise<void> {
+  private async charge(storeId: number, dedupId: string): Promise<void> {
     try {
-      await this.aiPool.consume(storeId, tokens, dedupId);
+      await this.aiPool.consumeUse(storeId, 'classification', 1, dedupId);
     } catch {
       this.logger.warn(`payment decisions pool charge failed store=${storeId} dedup=${dedupId}`);
     }

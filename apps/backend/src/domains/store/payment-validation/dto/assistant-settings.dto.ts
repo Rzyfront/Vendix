@@ -7,6 +7,8 @@ import {
   IsIn,
   IsNumber,
   IsOptional,
+  IsString,
+  MaxLength,
   ValidateIf,
 } from 'class-validator';
 
@@ -28,10 +30,20 @@ export class UpdateAssistantSettingsDto {
   @IsBoolean()
   ai_enabled?: boolean;
 
-  /** `auto` se rechaza con 409 PAYVAL_MODE_UNAVAILABLE en este PR (D12). */
+  /** Pasar a `auto` exige `acknowledge_auto_risk`, `disclaimer_version` y el asistente encendido (QUI-1449). */
   @IsOptional()
   @IsIn(['indicator', 'auto'])
   mode?: 'indicator' | 'auto';
+
+  /** La persona aceptó el riesgo de la validación automática (en pruebas): al activarla, subir el tope, bajar el umbral o apagar la IA. */
+  @IsOptional()
+  @IsBoolean()
+  acknowledge_auto_risk?: boolean;
+
+  /** Versión del aviso de responsabilidad que la persona leyó y aceptó al activar `auto` (QUI-1464). */
+  @IsOptional()
+  @IsInt()
+  disclaimer_version?: number;
 
   @IsOptional()
   @IsInt()
@@ -66,6 +78,12 @@ export class UpdateAssistantSettingsDto {
   @ValidateIf((_, value) => value !== null)
   @IsEmail()
   authorized_forwarder_email?: string | null;
+
+  /** Nombre fácil del correo que se está conectando: «Correo de la empresa» (QUI-1467). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  source_name?: string;
 
   @IsOptional()
   @IsArray()

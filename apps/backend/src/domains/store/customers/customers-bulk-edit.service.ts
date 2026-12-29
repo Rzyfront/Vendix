@@ -2,13 +2,45 @@ import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { user_state_enum, Prisma } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import type { ErrorCodeEntry } from 'src/common/errors';
+import { customerVisibleName } from '../../../common/helpers/customer-display-name.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { AuditService } from '../../../common/audit/audit.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import {
   localInstantFilter,
   resolveStoreTimezoneOrDefault,
 } from '../../../common/utils/store-timezone.util';
 import { CustomersService } from './customers.service';
+import {
+  CUSTOMER_ROLE_NAME,
+  LIST_ADDRESS_TYPES,
+  bulkCustomerFilterWhere,
+  creditWhere,
+  debtWhere,
+  purchaseWhere,
+  type ResolvedFilterRanges,
+} from './customer-bulk-filters.util';
+import {
+  recordConsentChanges,
+  type ConsentChanges,
+  type ConsentValue,
+} from './consent/customer-consent';
+import { CrmSegmentMembersService } from './crm/segments/crm-segment-members.service';
+import {
+  activeStoreStaffUserWhere,
+  canSeeAllCrm,
+  isActiveStoreStaff,
+} from './crm/shared/crm-access';
+import { RECEIVABLE_READ_PERMISSION } from './crm/shared/open-receivables';
 import { storeAddressWhere } from './store-address-where';
+import {
+  customerPendingSurplus,
+  HELD_PAYMENT_STATES,
+} from '../payments/utils/credit-payment-legs.util';
+import {
+  paymentFullyReturned,
+  RETURNED_PAYMENT_REFUND_SELECT,
+} from '../payments/utils/gateway-refund-claim.util';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import {
   BulkCustomerFieldDiffDto,
@@ -17,6 +49,7 @@ import {
   BulkCustomerItemStatus,
   BulkCustomerListQueryDto,
   BulkCustomerListRowDto,
+  BulkCustomerOptionsDto,
   BulkCustomerPreviewItemDto,
   BulkCustomerPreviewResultDto,
   BulkCustomerResultDto,
@@ -48,11 +81,29 @@ const BULK_CUSTOMER_SCALAR_FIELDS = [
 
 type BulkCustomerScalarField = (typeof BULK_CUSTOMER_SCALAR_FIELDS)[number];
 
-/** Nombre del rol que identifica a un cliente de la tienda. */
-const CUSTOMER_ROLE_NAME = 'customer';
+/** Campos que exigen que el cliente quede con nombre o razón social. */
+const IDENTITY_FIELDS = [
+  'first_name',
+  'last_name',
+  'legal_name',
+  'person_type',
+] as const;
 
-/** Tipos de dirección que el panel usa para ciudad/departamento. */
-const LIST_ADDRESS_TYPES = ['billing', 'shipping'] as const;
+/** Cambios que quedan en la auditoría de la tienda, como en la ficha. */
+const AUDITED_FIELDS = [
+  'state',
+  'source',
+  'owner_user_id',
+  'contact_consent',
+  'smart_ads_consent',
+];
+
+/** Un responsable tiene que poder ver clientes. */
+const CUSTOMER_OWNER_PERMISSION = 'store:customers:read';
+const WALLET_READ_PERMISSION = 'store:wallets:read';
+const SEGMENTS_MANAGE_PERMISSION = 'store:crm_segments:manage';
+const MAX_PLACE_OPTIONS = 2000;
+const MAX_STAFF_OPTIONS = 200;
 
 /**
  * Fila de `users` leída para el preview/apply del lote.
@@ -77,8 +128,51 @@ interface CustomerRow {
   email: string | null;
   document_type: string | null;
   document_number: string | null;
-  store_users: { price_tier_id: number | null }[];
+  email_verified?: boolean;
+  store_users: CustomerMembership[];
   user_roles: { id: number }[];
+}
+
+/** Lo del cliente en ESTA tienda. */
+interface CustomerMembership {
+  price_tier_id: number | null;
+  crm_source?: string | null;
+  crm_owner?: PersonRef | null;
+  whatsapp_consent?: ConsentValue;
+  sms_consent?: ConsentValue;
+  email_consent?: ConsentValue;
+  ai_ads_consent?: ConsentValue;
+}
+
+interface PersonRef {
+  id: number;
+  first_name: string | null;
+  last_name: string | null;
+}
+
+/** Lo que el lote pidió, ya validado contra la tienda (una sola vez). */
+interface BatchContext {
+  tier?: PriceTierContext;
+  tags?: TagContext;
+  /** Etiquetas actuales por cliente. */
+  currentTags: Map<number, number[]>;
+  segments?: {
+    mode: BulkCustomerTagActionMode;
+    items: { id: number; name: string }[];
+  };
+  /** De los segmentos del lote, en cuáles está puesto a mano cada cliente. */
+  manualSegments: Map<number, Set<number>>;
+  owner?: PersonRef | null;
+  consents: ConsentChanges;
+  account?: AccountContext;
+}
+
+/** Quiénes, de los del lote, necesitan cuidado al activar o desactivar. */
+interface AccountContext {
+  staff: Set<number>;
+  other_store: Set<number>;
+  debt: Set<number>;
+  credit: Set<number>;
 }
 
 /** Tarifa resuelta del lote. `id: null` = limpiar; `undefined` = no tocar. */
@@ -103,9 +197,9 @@ interface ClassifiedRow {
  *
  * ## Qué escribe y qué no
  *
- * Solo `users` (datos de la persona y fiscales), `store_users` (la tarifa, que
- * es la única columna de cliente que vive en la membresía) y `crm_customer_tags`
- * (etiquetas pedidas explícitamente). Nada de `orders`, `invoices`, `addresses`
+ * Solo `users` (datos de la persona, fiscales y estado), `store_users` (tarifa,
+ * canal, responsable y permisos, estos con su historial), `crm_customer_tags` y
+ * `crm_segment_members` (los pedidos explícitamente). Nada de `orders`, `invoices`, `addresses`
  * ni precios de productos: la lista de campos editables y sus exclusiones está
  * documentada en `dto/bulk-edit-customers.dto.ts`.
  *
@@ -134,8 +228,8 @@ interface ClassifiedRow {
  *
  * ## Sin N+1
  *
- * Resolver el lote son 4 lecturas fijas (clientes, membresías de tarifa, tarifas
- * por nombre, etiquetas actuales) sin importar el tamaño del lote. Las escrituras
+ * Resolver el lote es una cantidad fija de lecturas (`resolveBatch`) sin importar
+ * su tamaño. Las escrituras
  * son una transacción por cliente, que es el mismo reparto que el masivo de
  * productos: la fila que falla no arrastra a las demás y el operador recibe un
  * resultado por cliente.
@@ -147,6 +241,8 @@ export class CustomersBulkEditService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly customersService: CustomersService,
+    private readonly segmentMembers: CrmSegmentMembersService,
+    private readonly audit: AuditService,
   ) {}
 
   // ===========================================================================
@@ -162,8 +258,7 @@ export class CustomersBulkEditService {
     this.assertHasChanges(changes);
 
     // Validaciones de LOTE: fallan rápido para todo el lote (una sola vez).
-    const tier = await this.resolvePriceTierContext(changes.price_tier_id);
-    const tagContext = await this.resolveTagContext(changes.tag_action);
+    const batch = await this.resolveBatch(storeId, ids, changes);
 
     const rows = await this.loadRows(storeId, ids);
     const rowById = new Map(rows.map((row) => [row.id, row]));
@@ -175,11 +270,8 @@ export class CustomersBulkEditService {
       .filter((id): id is number => typeof id === 'number');
     const tierNames = await this.loadPriceTierNames(currentTierIds);
 
-    const currentTags = tagContext
-      ? await this.loadCustomerTagIds(ids)
-      : new Map<number, number[]>();
-
     let tierOverwrites = 0;
+    let deactivateWithBalance = 0;
 
     const items: BulkCustomerPreviewItemDto[] = ids.map((id) => {
       const row = rowById.get(id);
@@ -195,15 +287,7 @@ export class CustomersBulkEditService {
         };
       }
 
-      const classified = this.classifyRow(
-        row,
-        changes,
-        tier,
-        tierContextLabel(tier),
-        tierNames,
-        tagContext,
-        currentTags.get(id) ?? [],
-      );
+      const classified = this.classifyRow(row, changes, batch, tierNames);
 
       if (classified.status !== 'error') {
         const currentTierId = row.store_users[0]?.price_tier_id ?? null;
@@ -213,6 +297,14 @@ export class CustomersBulkEditService {
           currentTierId !== (changes.price_tier_id ?? null)
         ) {
           tierOverwrites += 1;
+        }
+        if (
+          classified.changes.some(
+            (change) => change.field === 'state' && change.next === 'inactive',
+          ) &&
+          (batch.account?.debt.has(id) || batch.account?.credit.has(id))
+        ) {
+          deactivateWithBalance += 1;
         }
       }
 
@@ -233,6 +325,7 @@ export class CustomersBulkEditService {
       warnings: items.filter((item) => item.status === 'warning').length,
       errors: items.filter((item) => item.status === 'error').length,
       tier_overwrite_count: tierOverwrites,
+      deactivate_with_balance_count: deactivateWithBalance,
       items,
     };
   }
@@ -250,19 +343,18 @@ export class CustomersBulkEditService {
     this.assertHasChanges(changes);
 
     // Mismas validaciones de LOTE que el preview, resueltas una sola vez.
-    const tier = await this.resolvePriceTierContext(changes.price_tier_id);
-    const tagContext = await this.resolveTagContext(changes.tag_action);
+    const batch = await this.resolveBatch(storeId, ids, changes);
+    const { tier, tags: tagContext } = batch;
 
     const rows = await this.loadRows(storeId, ids);
     const rowById = new Map(rows.map((row) => [row.id, row]));
-    const currentTags = await this.loadCustomerTagIds(ids);
 
     const results: BulkCustomerResultItemDto[] = [];
 
     for (const id of ids) {
       const row = rowById.get(id);
       try {
-        const failure = row ? this.detectFailure(row, changes) : null;
+        const failure = row ? this.detectFailure(row, changes, batch) : null;
         if (!row || failure) {
           throw new VendixHttpException(
             failure?.entry ?? ErrorCodes.CUST_FIND_001,
@@ -271,8 +363,8 @@ export class CustomersBulkEditService {
         }
 
         // Tarifa: batch-level ya validada; aquí solo se decide si se toca.
-        const currentTagIds = currentTags.get(id) ?? [];
-        const diff = this.buildDiff(row, changes, tier, tagContext, currentTagIds);
+        const currentTagIds = batch.currentTags.get(id) ?? [];
+        const diff = this.buildDiff(row, changes, batch);
 
         // Nada que cambiar: no se escribe (no se toca `updated_at`) y se
         // reporta como omitido, no como editado.
@@ -309,12 +401,14 @@ export class CustomersBulkEditService {
             );
             await this.replaceCustomerTags(storeId, id, nextTags, tx);
           }
+          await this.writeStoreChanges(tx, storeId, row, changes, batch, diff);
         });
         // QUI-1256: con el teléfono nuevo ya confirmado, la Bandeja puede
         // vincular las conversaciones de ese número.
         if (payload.phone !== undefined) {
           this.customersService.announceContactChange(storeId, id);
         }
+        await this.auditChanges(storeId, id, changes, diff);
 
         results.push({ id, name: this.displayName(row), status: 'ok' });
       } catch (error) {
@@ -330,6 +424,13 @@ export class CustomersBulkEditService {
           message,
         });
       }
+    }
+
+    // El conteo de cada segmento se recalcula una vez por lote, no por cliente.
+    if (batch.segments && results.some((result) => result.status === 'ok')) {
+      await this.segmentMembers.refreshCounts(
+        batch.segments.items.map((segment) => segment.id),
+      );
     }
 
     return {
@@ -447,14 +548,13 @@ export class CustomersBulkEditService {
   private classifyRow(
     row: CustomerRow,
     changes: BulkEditableCustomerChangesDto,
-    tier: PriceTierContext | undefined,
-    tierLabel: string,
+    batch: BatchContext,
     currentTierNames: Map<number, string>,
-    tagContext: TagContext | undefined,
-    currentTagIds: number[],
   ): ClassifiedRow {
+    const { tier } = batch;
+    const tierLabel = tierContextLabel(tier);
     const name = this.displayName(row);
-    const changesDiff = this.buildDiff(row, changes, tier, tagContext, currentTagIds);
+    const changesDiff = this.buildDiff(row, changes, batch);
     const base: ClassifiedRow = {
       row,
       id: row.id,
@@ -463,7 +563,7 @@ export class CustomersBulkEditService {
       changes: changesDiff,
     };
 
-    const failure = this.detectFailure(row, changes);
+    const failure = this.detectFailure(row, changes, batch);
     if (failure) {
       return {
         ...base,
@@ -510,11 +610,56 @@ export class CustomersBulkEditService {
       }
     }
 
+    warnings.push(...this.accountWarnings(row, changesDiff, batch));
+    warnings.push(...this.consentWarnings(changesDiff));
+
     if (warnings.length > 0) {
       return { ...base, status: 'warning', message: warnings.join(' ') };
     }
 
     return base;
+  }
+
+  /** Consecuencias de activar o desactivar que hay que saber antes. */
+  private accountWarnings(
+    row: CustomerRow,
+    diff: BulkCustomerFieldDiffDto[],
+    batch: BatchContext,
+  ): string[] {
+    const account = batch.account;
+    const change = diff.find((entry) => entry.field === 'state');
+    if (!account || !change) return [];
+    const warnings: string[] = [];
+    if (change.next === 'inactive') {
+      if (account.debt.has(row.id)) {
+        warnings.push('Debe dinero en esta tienda: la deuda sigue pendiente.');
+      }
+      if (account.credit.has(row.id)) {
+        warnings.push('Tiene saldo a favor: lo conserva, pero no podrá usarlo en línea.');
+      }
+    }
+    if (account.other_store.has(row.id)) {
+      warnings.push(
+        // Deuda y saldo solo se miran en esta tienda; allá no se consulta.
+        change.next === 'inactive'
+          ? 'También es cliente de otra tienda de tu organización: el cambio vale allá también, donde puede tener deuda o saldo.'
+          : 'También es cliente de otra tienda de tu organización: el cambio vale allá también.',
+      );
+    }
+    return warnings;
+  }
+
+  /** Volver a autorizar a quien dijo que no. */
+  private consentWarnings(diff: BulkCustomerFieldDiffDto[]): string[] {
+    return diff.some(
+      (entry) =>
+        (entry.field === 'contact_consent' ||
+          entry.field === 'smart_ads_consent') &&
+        entry.next === 'opted_in' &&
+        (entry.current === 'opted_out' || entry.current === 'mixed'),
+    )
+      ? ['Había dicho que no: confirma que volvió a autorizar.']
+      : [];
   }
 
   // ===========================================================================
@@ -533,6 +678,7 @@ export class CustomersBulkEditService {
   private detectFailure(
     row: CustomerRow,
     changes: BulkEditableCustomerChangesDto,
+    batch: BatchContext,
   ): { entry: ErrorCodeEntry; message: string } | null {
     if (row.state === user_state_enum.archived) {
       return {
@@ -554,6 +700,29 @@ export class CustomersBulkEditService {
         message:
           'No es un cliente de la tienda (parece staff o manager): el lote no edita membresías internas.',
       };
+    }
+
+    if (changes.state !== undefined) {
+      if (batch.account?.staff.has(row.id)) {
+        return {
+          entry: ErrorCodes.CUST_VALIDATE_001,
+          message:
+            'También trabaja en la tienda: su acceso se activa o desactiva desde Usuarios.',
+        };
+      }
+      if (row.state === user_state_enum.suspended) {
+        return {
+          entry: ErrorCodes.CUST_VALIDATE_001,
+          message:
+            'La organización suspendió su cuenta: solo se reactiva desde Usuarios de la organización.',
+        };
+      }
+    }
+
+    // QUI-1411: el nombre solo se exige si el lote lo toca. Un cliente sin
+    // nombre (llegó por WhatsApp) sí se puede etiquetar o desactivar.
+    if (!IDENTITY_FIELDS.some((field) => changes[field] !== undefined)) {
+      return null;
     }
 
     const nextPersonType =
@@ -617,10 +786,11 @@ export class CustomersBulkEditService {
   private buildDiff(
     row: CustomerRow,
     changes: BulkEditableCustomerChangesDto,
-    tier: PriceTierContext | undefined,
-    tagContext: TagContext | undefined,
-    currentTagIds: number[],
+    batch: BatchContext,
   ): BulkCustomerFieldDiffDto[] {
+    const { tier, tags: tagContext } = batch;
+    const currentTagIds = batch.currentTags.get(row.id) ?? [];
+    const membership = row.store_users[0];
     const diff: BulkCustomerFieldDiffDto[] = [];
 
     for (const field of BULK_CUSTOMER_SCALAR_FIELDS) {
@@ -655,6 +825,80 @@ export class CustomersBulkEditService {
       }
     }
 
+    if (changes.state !== undefined) {
+      const next = nextAccountState(row, changes.state);
+      if (next !== row.state) {
+        diff.push({ field: 'state', current: row.state, next });
+      }
+    }
+    if (changes.source !== undefined) {
+      const current = membership?.crm_source ?? null;
+      if (current !== changes.source) {
+        diff.push({ field: 'source', current, next: changes.source });
+      }
+    }
+    if (batch.owner !== undefined) {
+      const current = membership?.crm_owner ?? null;
+      if ((current?.id ?? null) !== (batch.owner?.id ?? null)) {
+        diff.push({
+          field: 'owner_user_id',
+          current: personName(current),
+          next: personName(batch.owner),
+        });
+      }
+    }
+    if (batch.segments) {
+      // Solo los segmentos del lote: de los demás no se cambia nada.
+      const { mode, items } = batch.segments;
+      const manual = batch.manualSegments.get(row.id) ?? new Set<number>();
+      const before = items.filter((segment) => manual.has(segment.id));
+      const after = mode === BulkCustomerTagActionMode.ADD ? items : [];
+      if (before.length !== after.length) {
+        diff.push({
+          field: 'segments',
+          current: before.map((segment) => segment.name),
+          next: after.map((segment) => segment.name),
+        });
+      }
+    }
+    diff.push(...this.consentDiff(membership, batch.consents));
+
+    return diff;
+  }
+
+  /** Los tres canales de contacto se ven como un solo permiso, como en la ficha. */
+  private consentDiff(
+    membership: CustomerMembership | undefined,
+    consents: ConsentChanges,
+  ): BulkCustomerFieldDiffDto[] {
+    const diff: BulkCustomerFieldDiffDto[] = [];
+    if (consents.whatsapp) {
+      const channels = [
+        membership?.whatsapp_consent ?? 'unknown',
+        membership?.sms_consent ?? 'unknown',
+        membership?.email_consent ?? 'unknown',
+      ];
+      const current = channels.every((value) => value === channels[0])
+        ? channels[0]
+        : 'mixed';
+      if (current !== consents.whatsapp) {
+        diff.push({
+          field: 'contact_consent',
+          current,
+          next: consents.whatsapp,
+        });
+      }
+    }
+    if (consents.ai_ads) {
+      const current = membership?.ai_ads_consent ?? 'unknown';
+      if (current !== consents.ai_ads) {
+        diff.push({
+          field: 'smart_ads_consent',
+          current,
+          next: consents.ai_ads,
+        });
+      }
+    }
     return diff;
   }
 
@@ -688,13 +932,132 @@ export class CustomersBulkEditService {
     const hasScalar = BULK_CUSTOMER_SCALAR_FIELDS.some(
       (field) => raw[field] !== undefined,
     );
-    if (hasScalar || changes.price_tier_id !== undefined || changes.tag_action) {
+    if (
+      hasScalar ||
+      changes.price_tier_id !== undefined ||
+      changes.tag_action ||
+      changes.state !== undefined ||
+      changes.source !== undefined ||
+      changes.owner_user_id !== undefined ||
+      changes.segment_action ||
+      changes.consent_action?.contact ||
+      changes.consent_action?.smart_ads
+    ) {
       return;
     }
     throw new VendixHttpException(
       ErrorCodes.CUST_VALIDATE_001,
       'El lote no trae ningún cambio: activa al menos un campo antes de previsualizar o aplicar.',
     );
+  }
+
+  /** Todo lo que el lote necesita de la base, además de las filas. */
+  private async resolveBatch(
+    storeId: number,
+    ids: number[],
+    changes: BulkEditableCustomerChangesDto,
+  ): Promise<BatchContext> {
+    const tier = await this.resolvePriceTierContext(changes.price_tier_id);
+    const tags = await this.resolveTagContext(changes.tag_action);
+    const segments = await this.resolveSegments(changes.segment_action);
+    const owner = await this.resolveOwner(changes.owner_user_id);
+    return {
+      tier,
+      tags,
+      segments,
+      owner,
+      consents: this.resolveConsents(changes.consent_action),
+      currentTags: tags
+        ? await this.loadCustomerTagIds(ids)
+        : new Map<number, number[]>(),
+      manualSegments: segments
+        ? await this.loadManualSegments(
+            ids,
+            segments.items.map((segment) => segment.id),
+          )
+        : new Map<number, Set<number>>(),
+      account:
+        changes.state !== undefined
+          ? await this.loadAccountContext(storeId, ids)
+          : undefined,
+    };
+  }
+
+  /** Los segmentos del lote deben ser de la tienda (consulta scoped). */
+  private async resolveSegments(
+    action: BulkEditableCustomerChangesDto['segment_action'],
+  ): Promise<BatchContext['segments']> {
+    if (!action) return undefined;
+    // En grupo pide lo mismo que cargar clientes al segmento desde el CRM.
+    if (!this.can(SEGMENTS_MANAGE_PERMISSION)) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    }
+    const ids = [...new Set(action.ids)];
+    const items = await this.prisma.crm_segments.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+    if (items.length !== ids.length) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_SEGMENT_002,
+        'Alguno de los segmentos del lote no existe en esta tienda.',
+      );
+    }
+    return { mode: action.mode, items };
+  }
+
+  /** Misma regla que la ficha: solo asigna quien puede asignar en el CRM. */
+  private async resolveOwner(
+    ownerId: number | null | undefined,
+  ): Promise<PersonRef | null | undefined> {
+    if (ownerId === undefined) return undefined;
+    if (!canSeeAllCrm(RequestContextService.getContext() ?? {})) {
+      throw new VendixHttpException(ErrorCodes.CRM_PROFILE_001);
+    }
+    if (ownerId === null) return null;
+    if (
+      !(await isActiveStoreStaff(
+        this.prisma,
+        ownerId,
+        CUSTOMER_OWNER_PERMISSION,
+      ))
+    ) {
+      throw new VendixHttpException(ErrorCodes.CRM_STAFF_001);
+    }
+    return this.prisma.users.findFirst({
+      where: { id: ownerId },
+      select: { id: true, first_name: true, last_name: true },
+    });
+  }
+
+  /** El DTO ya exige el origen; aquí se repite porque es una regla legal. */
+  private resolveConsents(
+    action: BulkEditableCustomerChangesDto['consent_action'],
+  ): ConsentChanges {
+    if (!action) return {};
+    if (
+      (action.contact === 'grant' || action.smart_ads === 'grant') &&
+      !action.origin?.trim()
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_VALIDATE_001,
+        'Para registrar un permiso en grupo, indica de dónde salió la autorización.',
+      );
+    }
+    const value = (decision: 'grant' | 'revoke'): ConsentValue =>
+      decision === 'grant' ? 'opted_in' : 'opted_out';
+    const changes: ConsentChanges = {};
+    if (action.contact) {
+      const contact = value(action.contact);
+      Object.assign(changes, {
+        whatsapp: contact,
+        sms: contact,
+        email: contact,
+      });
+    }
+    if (action.smart_ads) changes.ai_ads = value(action.smart_ads);
+    return changes;
   }
 
   /**
@@ -775,11 +1138,22 @@ export class CustomersBulkEditService {
         fiscal_responsibilities: true,
         state: true,
         email: true,
+        email_verified: true,
         document_type: true,
         document_number: true,
         store_users: {
           where: { store_id: storeId },
-          select: { price_tier_id: true },
+          select: {
+            price_tier_id: true,
+            crm_source: true,
+            crm_owner: {
+              select: { id: true, first_name: true, last_name: true },
+            },
+            whatsapp_consent: true,
+            sms_consent: true,
+            email_consent: true,
+            ai_ads_consent: true,
+          },
         },
         user_roles: {
           where: { roles: { name: CUSTOMER_ROLE_NAME } },
@@ -817,9 +1191,188 @@ export class CustomersBulkEditService {
     return map;
   }
 
+  private async loadManualSegments(
+    ids: number[],
+    segmentIds: number[],
+  ): Promise<Map<number, Set<number>>> {
+    const rows = await this.prisma.crm_segment_members.findMany({
+      where: { customer_id: { in: ids }, segment_id: { in: segmentIds } },
+      select: { customer_id: true, segment_id: true },
+    });
+    const map = new Map<number, Set<number>>();
+    for (const row of rows) {
+      const set = map.get(row.customer_id) ?? new Set<number>();
+      set.add(row.segment_id);
+      map.set(row.customer_id, set);
+    }
+    return map;
+  }
+
+  private async loadAccountContext(
+    storeId: number,
+    ids: number[],
+  ): Promise<AccountContext> {
+    const matching = async (where: Prisma.usersWhereInput) => {
+      const rows = await this.prisma.users.findMany({
+        where: {
+          AND: [
+            { id: { in: ids } },
+            { store_users: { some: { store_id: storeId } } },
+            where,
+          ],
+        },
+        select: { id: true },
+      });
+      return new Set<number>(rows.map((row: { id: number }) => row.id));
+    };
+    const surplus = await this.customersWithSurplus(storeId, ids);
+    const [staff, other_store, debt, credit] = await Promise.all([
+      matching({
+        user_roles: { some: { roles: { name: { not: CUSTOMER_ROLE_NAME } } } },
+      }),
+      matching({ store_users: { some: { store_id: { not: storeId } } } }),
+      matching(debtWhere(storeId)),
+      matching(creditWhere(storeId, surplus)),
+    ]);
+    return { staff, other_store, debt, credit };
+  }
+
+  /**
+   * Clientes con un sobrante de pago en línea «Por conciliar» (QUI-1360): la
+   * misma regla con la que Cartera deja devolverlo o abonarlo.
+   */
+  private async customersWithSurplus(
+    storeId: number,
+    ids?: number[],
+  ): Promise<number[]> {
+    const payments = await this.prisma.payments.findMany({
+      where: {
+        state: { in: [...HELD_PAYMENT_STATES] },
+        gateway_response: { path: ['reconciliation_required'], equals: true },
+        orders: {
+          store_id: storeId,
+          payment_form: '2',
+          customer_id: ids ? { in: ids } : { not: null },
+        },
+      },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        gateway_response: true,
+        orders: { select: { customer_id: true, payment_form: true } },
+        refunds: { select: RETURNED_PAYMENT_REFUND_SELECT },
+      },
+    });
+    const customers = new Set<number>();
+    for (const payment of payments) {
+      const customerId = payment.orders.customer_id;
+      if (
+        customerId !== null &&
+        customerPendingSurplus(payment) > 0 &&
+        !paymentFullyReturned(payment, payment.refunds)
+      ) {
+        customers.add(customerId);
+      }
+    }
+    return [...customers];
+  }
+
   // ===========================================================================
   // Escrituras auxiliares
   // ===========================================================================
+
+  /**
+   * QUI-1411 — estado, canal, responsable, segmentos y permisos, dentro de la
+   * transacción del cliente. `diff` manda: lo que no cambia no se escribe.
+   */
+  private async writeStoreChanges(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    row: CustomerRow,
+    changes: BulkEditableCustomerChangesDto,
+    batch: BatchContext,
+    diff: BulkCustomerFieldDiffDto[],
+  ): Promise<void> {
+    const changed = new Map(diff.map((entry) => [entry.field, entry]));
+
+    const state = changed.get('state');
+    if (state) {
+      // Con el estado leído: si alguien lo cambió entre tanto, no se pisa.
+      const { count } = await tx.users.updateMany({
+        where: { id: row.id, state: row.state as user_state_enum },
+        data: {
+          state: state.next as user_state_enum,
+          updated_at: new Date(),
+        },
+      });
+      if (count === 0) {
+        throw new VendixHttpException(
+          ErrorCodes.CUST_VALIDATE_001,
+          'Su estado cambió mientras aplicabas: vuelve a revisarlo.',
+        );
+      }
+    }
+
+    const membership: Prisma.store_usersUncheckedUpdateManyInput = {};
+    if (changed.has('source')) membership.crm_source = changes.source;
+    if (changed.has('owner_user_id')) {
+      membership.crm_owner_user_id = batch.owner?.id ?? null;
+    }
+    if (Object.keys(membership).length > 0) {
+      await tx.store_users.updateMany({
+        where: { store_id: storeId, user_id: row.id },
+        data: membership,
+      });
+    }
+
+    if (batch.segments && changed.has('segments')) {
+      await this.segmentMembers.changeInTransaction(
+        tx,
+        batch.segments.mode === BulkCustomerTagActionMode.ADD
+          ? 'added'
+          : 'removed',
+        row.id,
+        batch.segments.items,
+      );
+    }
+
+    if (changed.has('contact_consent') || changed.has('smart_ads_consent')) {
+      await recordConsentChanges(tx, {
+        store_id: storeId,
+        customer_id: row.id,
+        changes: batch.consents,
+        source: 'bulk_edit',
+        actor_user_id: RequestContextService.getContext()?.user_id ?? null,
+        note: changes.consent_action?.origin?.trim() || null,
+      });
+    }
+  }
+
+  private async auditChanges(
+    storeId: number,
+    customerId: number,
+    changes: BulkEditableCustomerChangesDto,
+    diff: BulkCustomerFieldDiffDto[],
+  ): Promise<void> {
+    const audited = diff.filter((entry) => AUDITED_FIELDS.includes(entry.field));
+    if (audited.length === 0) return;
+    await this.audit.log({
+      userId: RequestContextService.getContext()?.user_id,
+      storeId,
+      action: 'UPDATE',
+      resource: 'customer_crm_profile',
+      resourceId: customerId,
+      oldValues: Object.fromEntries(audited.map((e) => [e.field, e.current])),
+      newValues: Object.fromEntries(audited.map((e) => [e.field, e.next])),
+      metadata: {
+        reason: 'customers_bulk_edit',
+        ...(changes.consent_action?.origin && {
+          consent_origin: changes.consent_action.origin,
+        }),
+      },
+    });
+  }
 
   /**
    * Reemplaza el conjunto de etiquetas del cliente, igual que
@@ -914,115 +1467,137 @@ export class CustomersBulkEditService {
   /**
    * `where` único para el listado y para "seleccionar los N del filtro".
    *
-   * El scope de tienda y el rol `customer` NO son filtros opcionales: sin ellos
-   * el panel podría listar usuarios de otra tienda o staff de la propia.
-   *
-   * Los segmentos llegan ya compilados como `customer_ids`: el motor de reglas
-   * del CRM (`CrmSegmentQueryService`) vive en `CustomerCrmModule` y lo resuelve
-   * el controlador con la MISMA evaluación que el listado individual — así el
-   * panel masivo y la lista grande nunca discrepan sobre quién está en un
-   * segmento.
+   * Los segmentos llegan ya resueltos como `customer_ids`: el motor de reglas
+   * del CRM lo usa el controlador con la MISMA evaluación que el listado
+   * individual, así que nunca discrepan sobre quién está en un segmento.
    */
   private async buildFilterWhere(
     storeId: number,
     filters: BulkCustomerFilters,
-  ): Promise<Record<string, any>> {
-    const and: Record<string, any>[] = [
-      { store_users: { some: { store_id: storeId } } },
-      { user_roles: { some: { roles: { name: CUSTOMER_ROLE_NAME } } } },
-      // Los archivados no se editan en lote ni se listan en el panel.
-      { state: { not: user_state_enum.archived } },
-    ];
-
-    if (filters.state) {
-      and.push({ state: filters.state });
-    }
-
-    if (filters.search) {
-      const search = filters.search.trim();
-      if (search) {
-        and.push({
-          OR: [
-            { first_name: { contains: search, mode: 'insensitive' } },
-            { last_name: { contains: search, mode: 'insensitive' } },
-            { legal_name: { contains: search, mode: 'insensitive' } },
-            { email: { contains: search, mode: 'insensitive' } },
-            { document_number: { contains: search, mode: 'insensitive' } },
-            { phone: { contains: search, mode: 'insensitive' } },
-          ],
-        });
-      }
-    }
-
-    if (filters.tag_ids?.length) {
-      // Scope explícito de tienda: una etiqueta de otra tienda nunca matchea,
-      // aunque el id exista (mismo criterio que `findAll`).
-      and.push({
-        crm_customer_tags: {
-          some: { store_id: storeId, tag_id: { in: filters.tag_ids } },
-        },
-      });
-    }
-
-    // Segmento: `in: []` no devuelve filas, que es exactamente lo que se quiere
-    // cuando el segmento no tiene a nadie.
-    if (filters.customer_ids !== undefined) {
-      and.push({ id: { in: filters.customer_ids } });
-    }
-
-    // Lectura acotada por id (hidratación del stack de seleccionados).
-    if (filters.ids?.length) {
-      and.push({ id: { in: filters.ids } });
-    }
-
-    if (filters.price_tier_id) {
-      and.push({
-        store_users: {
-          some: { store_id: storeId, price_tier_id: filters.price_tier_id },
-        },
-      });
-    }
-
-    if (filters.without_price_tier) {
-      and.push({
-        store_users: { some: { store_id: storeId, price_tier_id: null } },
-      });
-    }
-
-    if (filters.city) {
-      and.push({
-        addresses: {
-          some: {
-            city: { equals: filters.city.trim(), mode: 'insensitive' },
-            type: { in: [...LIST_ADDRESS_TYPES] },
-            ...storeAddressWhere(storeId),
-          },
-        },
-      });
-    }
-
-    if (filters.state_province) {
-      and.push({
-        addresses: {
-          some: {
-            state_province: {
-              equals: filters.state_province.trim(),
-              mode: 'insensitive',
-            },
-            type: { in: [...LIST_ADDRESS_TYPES] },
-            ...storeAddressWhere(storeId),
-          },
-        },
-      });
-    }
-
-    if (filters.created_from || filters.created_to) {
+  ): Promise<Prisma.usersWhereInput> {
+    this.assertCanFilterByBalance(filters);
+    const resolved: ResolvedFilterRanges = {
+      spent: await this.resolveSpent(storeId, filters),
+      ...(filters.has_credit !== undefined && {
+        surplus_customers: await this.customersWithSurplus(storeId),
+      }),
+    };
+    const {
+      created_from,
+      created_to,
+      last_purchase_from,
+      last_purchase_to,
+    } = filters;
+    if (created_from || created_to || last_purchase_from || last_purchase_to) {
       // Días de la tienda, con el último completo.
       const tz = await resolveStoreTimezoneOrDefault(this.prisma, storeId);
-      and.push({ created_at: localInstantFilter(filters.created_from, filters.created_to, tz) });
+      resolved.created = localInstantFilter(created_from, created_to, tz);
+      resolved.last_purchase = localInstantFilter(
+        last_purchase_from,
+        last_purchase_to,
+        tz,
+      );
     }
+    return { AND: bulkCustomerFilterWhere(storeId, filters, resolved) };
+  }
 
-    return { AND: and };
+  /** Quién debe o tiene saldo solo lo filtra quien puede ver esos módulos. */
+  private assertCanFilterByBalance(filters: BulkCustomerFilters): void {
+    if (
+      (filters.has_debt !== undefined &&
+        !this.can(RECEIVABLE_READ_PERMISSION)) ||
+      (filters.has_credit !== undefined && !this.can(WALLET_READ_PERMISSION))
+    ) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    }
+  }
+
+  private can(permission: string): boolean {
+    const context = RequestContextService.getContext();
+    return (
+      !!context?.is_super_admin ||
+      !!context?.is_owner ||
+      !!context?.permissions?.includes(permission)
+    );
+  }
+
+  /**
+   * Clientes por monto comprado. Quien nunca compró lleva $0, así que sin
+   * mínimo se excluye a los que se pasan del máximo en vez de listar al resto.
+   */
+  private async resolveSpent(
+    storeId: number,
+    { spent_min: min, spent_max: max }: BulkCustomerFilters,
+  ): Promise<ResolvedFilterRanges['spent']> {
+    if (!min && max === undefined) return undefined;
+    const sum = min
+      ? { gte: min, ...(max !== undefined && { lte: max }) }
+      : { gt: max };
+    const groups = await this.prisma.orders.groupBy({
+      by: ['customer_id'],
+      where: { ...purchaseWhere(storeId), customer_id: { not: null } },
+      having: { grand_total: { _sum: sum } },
+    });
+    const ids = groups
+      .map((group: { customer_id: number | null }) => group.customer_id)
+      .filter((id: number | null): id is number => id !== null);
+    return min ? { in: ids } : { notIn: ids };
+  }
+
+  /** Listas de la tienda para los filtros y los cambios del panel. */
+  async options(storeId: number): Promise<BulkCustomerOptionsDto> {
+    const canAssign = canSeeAllCrm(RequestContextService.getContext() ?? {});
+    const [places, segments, tags, staff] = await Promise.all([
+      // Sin scope porque también cuentan las direcciones sin tienda; la tienda
+      // va explícita, por la dirección y por el cliente.
+      this.prisma.withoutScope().addresses.groupBy({
+        by: ['city', 'state_province'],
+        where: {
+          type: { in: [...LIST_ADDRESS_TYPES] },
+          ...storeAddressWhere(storeId),
+          users: { AND: bulkCustomerFilterWhere(storeId, {}) },
+        },
+        orderBy: { city: 'asc' },
+        take: MAX_PLACE_OPTIONS,
+      }),
+      this.prisma.crm_segments.findMany({
+        select: { id: true, name: true, is_dynamic: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.crm_tags.findMany({
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      canAssign
+        ? this.prisma.store_users.findMany({
+            where: {
+              store_id: storeId,
+              user: activeStoreStaffUserWhere(CUSTOMER_OWNER_PERMISSION),
+            },
+            select: {
+              user: { select: { id: true, first_name: true, last_name: true } },
+            },
+            orderBy: [{ user: { first_name: 'asc' } }, { user_id: 'asc' }],
+            take: MAX_STAFF_OPTIONS,
+          })
+        : Promise.resolve([]),
+    ]);
+    return {
+      cities: distinctNames(places.map((place) => place.city)),
+      state_provinces: distinctNames(
+        places.map((place) => place.state_province),
+      ),
+      segments,
+      tags,
+      staff: staff.map(({ user }) => ({
+        id: user.id,
+        name: personName(user) ?? 'Sin nombre',
+      })),
+      can_assign_owner: canAssign,
+      can_manage_segments: this.can(SEGMENTS_MANAGE_PERMISSION),
+      can_filter_debt: this.can(RECEIVABLE_READ_PERMISSION),
+      can_filter_credit: this.can(WALLET_READ_PERMISSION),
+    };
   }
 
   private toListRow(row: Record<string, any>): BulkCustomerListRowDto {
@@ -1067,7 +1642,7 @@ export class CustomersBulkEditService {
       return legalName;
     }
     const natural = `${row.first_name ?? ''} ${row.last_name ?? ''}`.trim();
-    return natural || legalName || `Cliente #${row.id}`;
+    return natural || customerVisibleName(row);
   }
 
   /** Conjunto de etiquetas resultante de la acción (idempotente por fila). */
@@ -1128,6 +1703,41 @@ export class CustomersBulkEditService {
 interface TagContext {
   action: { mode: BulkCustomerTagActionMode; ids: number[] };
   ids: number[];
+}
+
+/**
+ * Activar devuelve la cuenta a como estaba: quien nunca confirmó su correo
+ * vuelve a «por confirmar» y conserva la opción de reclamar su cuenta en la
+ * tienda en línea. Activar a quien ya puede usarla no cambia nada.
+ */
+function nextAccountState(
+  row: Pick<CustomerRow, 'state' | 'email_verified'>,
+  wanted: 'active' | 'inactive',
+): string {
+  if (wanted === 'inactive') return user_state_enum.inactive;
+  if (row.state !== user_state_enum.inactive) return row.state;
+  return row.email_verified
+    ? user_state_enum.active
+    : user_state_enum.pending_verification;
+}
+
+function personName(person: PersonRef | null | undefined): string | null {
+  if (!person) return null;
+  return (
+    `${person.first_name ?? ''} ${person.last_name ?? ''}`.trim() || 'Sin nombre'
+  );
+}
+
+/** Sin vacíos ni repetidos por mayúsculas, en orden alfabético. */
+function distinctNames(values: Array<string | null>): string[] {
+  const byKey = new Map<string, string>();
+  for (const value of values) {
+    const name = value?.trim();
+    if (name && !byKey.has(name.toLowerCase())) {
+      byKey.set(name.toLowerCase(), name);
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.localeCompare(b, 'es'));
 }
 
 /** Etiqueta legible de la tarifa destino, para los mensajes del preview. */

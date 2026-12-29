@@ -28,6 +28,8 @@ import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   PAYMENT_AI_ANALYSIS_NO_BALANCE_TEXT,
   paymentAiPollDelays,
+  PAYMENT_AI_RETRYING_HINT,
+  PAYMENT_AI_RETRYING_TEXT,
   PAYMENT_AI_REUSE_REASON_TEXT,
   PAYMENT_AI_STATUS_HINT,
   PAYMENT_AI_STATUS_TEXT,
@@ -39,9 +41,9 @@ import {
   PaymentAiComparisonRow,
   PaymentAiMatch,
   PaymentAiReuseReason,
-  confidencePercent,
   engineFootnote,
   isPaymentAiBusy,
+  unreadHint,
 } from '../../interfaces/payment-ai.interface';
 import { PaymentAiService } from '../../services/payment-ai.service';
 
@@ -141,7 +143,7 @@ export const REANALYZE_CONFIRM_MESSAGE =
           }
           @if (ai.status === 'read' && ai.analysis_status === 'pending') {
             <p class="mt-1 flex items-center gap-2 text-sm text-text-secondary" aria-live="polite">
-              <app-icon name="loader-2" [size]="14" [spin]="true" /> Comparando el comprobante con el pago y el aviso del banco…
+              <app-icon name="loader-2" [size]="14" [spin]="true" /> {{ ai.retrying ? retryingHint : 'Comparando el comprobante con el pago y el aviso del banco…' }}
             </p>
           }
           @if (busy() && pollExhausted()) {
@@ -199,7 +201,12 @@ export const REANALYZE_CONFIRM_MESSAGE =
                 <tbody>
                   @for (row of ai.comparison; track row.field) {
                     <tr class="border-t border-border align-top">
-                      <th scope="row" class="py-2 pr-3 text-left font-medium text-text-primary">{{ row.label }}</th>
+                      <th scope="row" class="py-2 pr-3 text-left font-medium text-text-primary">
+                        {{ row.label }}
+                        @if (row.note) {
+                          <span class="block text-xs font-normal text-text-secondary">{{ row.note }}</span>
+                        }
+                      </th>
                       <td class="py-2 pr-3 break-words text-text-primary">{{ cell(row, row.receipt) }}</td>
                       <td class="py-2 pr-3 break-words text-text-primary">{{ cell(row, row.payment) }}</td>
                       <td class="py-2 pr-3 break-words text-text-primary">{{ cell(row, row.notice) }}</td>
@@ -226,6 +233,9 @@ export const REANALYZE_CONFIRM_MESSAGE =
                       {{ matchText(row.match) }}
                     </span>
                   </div>
+                  @if (row.note) {
+                    <p class="mt-1 text-xs text-text-secondary">{{ row.note }}</p>
+                  }
                   <dl class="mt-2 space-y-1 text-sm">
                     <div class="flex justify-between gap-3">
                       <dt class="text-text-secondary">Comprobante</dt>
@@ -250,9 +260,6 @@ export const REANALYZE_CONFIRM_MESSAGE =
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-xs font-bold uppercase tracking-wider text-text-secondary">Veredicto</span>
                 <app-badge [variant]="verdictVariant()" size="sm">{{ verdictLabel() }}</app-badge>
-                @if (confidence(); as pct) {
-                  <span class="font-mono text-xs font-bold text-text-primary">{{ pct.value }}% de confianza</span>
-                }
               </div>
               <p class="mt-2 text-sm text-text-primary break-words">{{ verdict.explanation }}</p>
               @if (footnote(); as note) {
@@ -290,7 +297,7 @@ export const REANALYZE_CONFIRM_MESSAGE =
               La IA solo ayuda a revisar: el comprobante por sí solo nunca valida un pago.
             </p>
             @if (showReanalyze()) {
-              <app-button variant="outline" size="sm" [loading]="reanalyzing()" [disabled]="reanalyzing() || busy()" (clicked)="reanalyze()">
+              <app-button variant="outline" size="sm" [loading]="reanalyzing()" [disabled]="reanalyzing() || (busy() && !pollExhausted())" (clicked)="reanalyze()">
                 <app-icon slot="icon" name="refresh-cw" [size]="14" />
                 Volver a analizar
               </app-button>
@@ -326,14 +333,24 @@ export class ReceiptAiReadingComponent {
    */
   readonly everEnabled = signal(false);
   readonly plansRoute = PLANS_ROUTE;
+  readonly retryingHint = PAYMENT_AI_RETRYING_HINT;
   readonly analysisNoBalanceText = PAYMENT_AI_ANALYSIS_NO_BALANCE_TEXT;
 
   private loadSub?: Subscription;
   private pollSub?: Subscription;
 
-  readonly statusText = computed(() => PAYMENT_AI_STATUS_TEXT[this.data()?.status ?? 'disabled']);
+  readonly statusText = computed(() => {
+    const ai = this.data();
+    if (ai?.status === 'pending' && ai.retrying) return PAYMENT_AI_RETRYING_TEXT;
+    return PAYMENT_AI_STATUS_TEXT[ai?.status ?? 'disabled'];
+  });
   readonly statusVariant = computed(() => PAYMENT_AI_STATUS_VARIANTS[this.data()?.status ?? 'disabled']);
-  readonly statusHint = computed(() => PAYMENT_AI_STATUS_HINT[this.data()?.status ?? 'disabled']);
+  readonly statusHint = computed(() => {
+    const ai = this.data();
+    if (ai?.status === 'pending' && ai.retrying) return PAYMENT_AI_RETRYING_HINT;
+    if (ai?.status === 'unread') return unreadHint(ai.unread_reason, this.showReanalyze());
+    return PAYMENT_AI_STATUS_HINT[ai?.status ?? 'disabled'];
+  });
   /** The API label wins: «Consistente con el pago, sin aviso del banco» (H2 r2). */
   readonly verdictLabel = computed(() => {
     const verdict = this.data()?.verdict;
@@ -347,11 +364,6 @@ export class ReceiptAiReadingComponent {
       : `La lectura encontró ${count} detalles que podrían indicar edición. Revisa el comprobante original antes de validar.`;
   });
 
-  /** Null when the rules changed the model's verdict: its confidence no longer applies. */
-  readonly confidence = computed(() => {
-    const value = this.data()?.verdict?.confidence;
-    return value == null ? null : { value: confidencePercent(value) };
-  });
   readonly footnote = computed(() => {
     const ai = this.data();
     return ai ? engineFootnote(ai.engine) : '';
@@ -410,7 +422,7 @@ export class ReceiptAiReadingComponent {
       const result = await firstValueFrom(this.api.reanalyzePayment(ref));
       const current = this.data();
       // The previous verdict is not the result of this new analysis (H1 r2).
-      if (current) this.data.set({ ...current, status: result.status, analysis_status: null, verdict: null });
+      if (current) this.data.set({ ...current, status: result.status, analysis_status: null, verdict: null, retrying: false });
       if (result.status === 'pending') this.startPolling(ref);
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error) || 'No se pudo volver a analizar el comprobante.');

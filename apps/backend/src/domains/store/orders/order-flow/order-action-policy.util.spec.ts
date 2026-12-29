@@ -19,6 +19,7 @@ import {
   canManualShip,
   canReadyForPickupBeforePayment,
   canDirectDeliver,
+  canSendFromList,
   canCollectViaShip,
   hasKitchenLinesAwaitingHandoff,
   kitchenHandoffBlocker,
@@ -614,6 +615,15 @@ describe('order-action-policy — canReverseDeliveredItem', () => {
     ).toEqual({ enabled: true });
   });
 
+  it('QUI-1440: the open account of a hotel guest never offers it; once checked out it is a normal sale', () => {
+    const line = { delivered_at: new Date(), lodging_folio: { id: 40 } };
+    expect(canReverseDeliveredItem(item({ ...line, order_state: 'draft' }))).toEqual({
+      enabled: false,
+      reason: 'ORD_RESERVATION_LOCKED_001',
+    });
+    expect(canReverseDeliveredItem(item({ ...line, order_state: 'processing' }))).toEqual({ enabled: true });
+  });
+
   it('does not offer a second reversal after a delivered item was cancelled', () => {
     expect(canReverseDeliveredItem(item({
       delivered_at: new Date(), cancelled_at: new Date(),
@@ -1156,6 +1166,48 @@ describe('order-action-policy — canReadyForPickupBeforePayment', () => {
       canReadyForPickupBeforePayment(dispatchOrder({ state: 'processing', delivery_type: 'pickup' }))
         .enabled,
     ).toBe(false);
+  });
+});
+
+describe('order-action-policy — canSendFromList (QUI-1460)', () => {
+  const RESTAURANT = { isRestaurant: true };
+  const line = (status?: string) => ({
+    products: { product_type: 'prepared' },
+    skip_kds: false,
+    kitchen_ticket_items: status ? [{ status }] : [],
+  });
+  const row = (overrides: Record<string, unknown> = {}) => ({
+    state: 'processing',
+    delivery_type: 'home_delivery',
+    dispatch_fulfillment: 'none',
+    order_items: [],
+    ...overrides,
+  });
+
+  it.each(['processing', 'pending_payment'])('un domicilio en %s se puede enviar', (state) => {
+    expect(canSendFromList(row({ state }), RESTAURANT)).toBe(true);
+  });
+
+  it.each(['draft', 'created', 'shipped', 'delivered', 'finished', 'cancelled', 'refunded'])(
+    'en %s no',
+    (state) => expect(canSendFromList(row({ state }), RESTAURANT)).toBe(false),
+  );
+
+  it.each(['direct_delivery', 'dine_in', 'pickup', 'other', null])('entrega %s: no', (delivery_type) => {
+    expect(canSendFromList(row({ delivery_type }), RESTAURANT)).toBe(false);
+  });
+
+  it('ya remitida por completo no; con una parte pendiente sí', () => {
+    expect(canSendFromList(row({ dispatch_fulfillment: 'full' }), RESTAURANT)).toBe(false);
+    expect(canSendFromList(row({ dispatch_fulfillment: 'partial' }), RESTAURANT)).toBe(true);
+  });
+
+  it('con platos sin entregar en cocina espera; entregados, se puede', () => {
+    expect(canSendFromList(row({ order_items: [line()] }), RESTAURANT)).toBe(false);
+    expect(canSendFromList(row({ order_items: [line('ready')] }), RESTAURANT)).toBe(false);
+    expect(canSendFromList(row({ order_items: [line('delivered')] }), RESTAURANT)).toBe(true);
+    // Una tienda que ya no es restaurante no espera a una cocina que no usa.
+    expect(canSendFromList(row({ order_items: [line()] }), { isRestaurant: false })).toBe(true);
   });
 });
 

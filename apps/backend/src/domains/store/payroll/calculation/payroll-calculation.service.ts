@@ -237,7 +237,7 @@ export class PayrollCalculationService {
 
     // Resolve the UVT once per run (art. 383 ET progressive withholding).
     // Precedence: entity-specific uvt_values row → org-level default.
-    const fiscal_year = period_start.getFullYear();
+    const fiscal_year = period_start.getUTCFullYear();
     const uvt_value = await this.payroll_rules_service.getUvtValueForYear(
       fiscal_year,
       payroll_run.accounting_entity_id ?? null,
@@ -365,11 +365,14 @@ export class PayrollCalculationService {
           select: { id: true },
         });
         if (payroll_item) {
-          await this.advances_service.applyPayrollDeduction(
+          const deducted = await this.advances_service.applyPayrollDeduction(
             calc.employee_id,
             payroll_item.id,
             advance_deduction,
           );
+          if (deducted < advance_deduction) {
+            await this.discardStaleCalculation(payroll_run_id);
+          }
         }
       }
     }
@@ -380,6 +383,20 @@ export class PayrollCalculationService {
     );
 
     return calculations;
+  }
+
+  /**
+   * QUI-1399: an advance was paid or cancelled between computing its deduction
+   * and applying it, so this run would withhold money the employee no longer
+   * owes. It goes back to draft (it cannot be approved) and must be recalculated.
+   */
+  private async discardStaleCalculation(payroll_run_id: number): Promise<never> {
+    await this.advances_service.revertDeductionsForRun(payroll_run_id);
+    await this.prisma.payroll_runs.updateMany({
+      where: { id: payroll_run_id, status: 'calculated' },
+      data: { status: 'draft' },
+    });
+    throw new VendixHttpException(ErrorCodes.PAYROLL_ADVANCE_CHANGED_001);
   }
 
   /**
@@ -399,7 +416,7 @@ export class PayrollCalculationService {
     const { period_start, period_end, store_id, rules } = input;
     const employees = await this.loadRunEmployees(period_end, store_id);
     const worked_days = this.calculateWorkedDays(period_start, period_end);
-    const fiscal_year = period_start.getFullYear();
+    const fiscal_year = period_start.getUTCFullYear();
     const uvt_value = await this.payroll_rules_service.getUvtValueForYear(
       fiscal_year,
       input.accounting_entity_id ?? null,
@@ -950,16 +967,19 @@ export class PayrollCalculationService {
     // art. 132): only vacation accrues, and on 100 % of the salary, as in the
     // final settlement. The 70 % is only for contributions (Corte Suprema, Sala
     // Laboral, rad. 10864 de 1999).
+    // Cesantías and prima include the transport subsidy paid in the period (Ley
+    // 1 de 1963 art. 7), as the final settlement does; vacation does not.
+    const benefits_base = this.round(ibc_base + transport_subsidy);
     const severance = is_integral
       ? 0
-      : this.round(ibc_base * rules.severance_rate);
+      : this.round(benefits_base * rules.severance_rate);
     const severance_interest = this.round(
       severance * (rules.severance_interest_rate / 12),
     );
     const vacation = this.round(ibc_base * rules.vacation_rate);
     const bonus = is_integral
       ? 0
-      : this.round(ibc_base * rules.bonus_rate);
+      : this.round(benefits_base * rules.bonus_rate);
     const total_provisions = this.round(
       severance + severance_interest + vacation + bonus,
     );

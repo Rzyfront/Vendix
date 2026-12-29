@@ -32,6 +32,7 @@ import * as ConfigActions from '../../../../core/store/config/config.actions';
 import { DOCUMENT } from '@angular/common';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata, MARKETING_PAGES } from '../../../marketing-page-metadata';
+import { VendixWebpPipe } from '../../../../shared/pipes/vendix-webp.pipe';
 
 type RegistrationState = 'idle' | 'loading' | 'success' | 'error';
 
@@ -45,6 +46,7 @@ interface RegistrationError {
   selector: 'app-register-owner',
   standalone: true,
   imports: [
+    VendixWebpPipe,
     ReactiveFormsModule,
     RouterLink,
     InputComponent,
@@ -63,14 +65,17 @@ interface RegistrationError {
           <div class="mx-auto flex items-center justify-center space-x-2 sm:space-x-3 mb-3 sm:mb-4">
             @if (logoUrl()) {
               <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center overflow-hidden">
-                <img [src]="logoUrl()" alt="Logo" class="w-full h-full object-contain" />
+                <picture class="contents">
+                  <source type="image/webp" [attr.srcset]="logoUrl() | vendixWebp" />
+                  <img [src]="logoUrl()" alt="Logo" class="w-full h-full object-contain" />
+                </picture>
               </div>
             } @else {
               <div
                 class="w-8 h-8 sm:w-10 sm:h-10 bg-[var(--color-primary)] rounded-xl flex items-center justify-center"
               >
-                <app-icon name="cart" [size]="20" class="sm:hidden" color="white"></app-icon>
-                <app-icon name="cart" [size]="24" class="hidden sm:block" color="white"></app-icon>
+                <app-icon name="cart" [size]="20" class="sm:hidden" color="var(--dark-on-primary, white)"></app-icon>
+                <app-icon name="cart" [size]="24" class="hidden sm:block" color="var(--dark-on-primary, white)"></app-icon>
               </div>
             }
             <h1 class="text-lg sm:text-xl font-semibold text-[var(--color-text-primary)]">

@@ -2,9 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { WompiClientFactory } from '../processors/wompi/wompi.factory';
+import { wompiAccounts, wompiLookup } from '../processors/wompi/wompi-accounts';
 import {
-  WompiConfig,
-  WompiEnvironment,
   WompiTransactionData,
   WompiTransactionStatus,
 } from '../processors/wompi/wompi.types';
@@ -184,6 +183,7 @@ export class WompiReconciliationService {
         store_payment_method: {
           include: { system_payment_method: true },
         },
+        orders: { select: { store_id: true } },
       },
       orderBy: { created_at: 'asc' },
       take: WompiReconciliationService.BATCH_SIZE,
@@ -283,29 +283,25 @@ export class WompiReconciliationService {
     // Decrypt per-tenant Wompi credentials. Same pattern used by
     // WompiWebhookValidatorService — webhook flow has no tenant context
     // either.
-    const decrypted = this.paymentEncryption.decryptConfig(
-      storePaymentMethod.custom_config as Record<string, any>,
-      'wompi',
+    const accounts = wompiAccounts(
+      storePaymentMethod.custom_config,
+      this.paymentEncryption,
     );
 
-    if (!decrypted.public_key || !decrypted.private_key) {
+    if (!accounts[0].config.public_key || !accounts[0].config.private_key) {
       this.logger.debug(
         `Payment ${payment.id}: incomplete Wompi credentials — skipping`,
       );
       return 'skipped';
     }
 
-    const wompiConfig: WompiConfig = {
-      public_key: decrypted.public_key,
-      private_key: decrypted.private_key,
-      events_secret: decrypted.events_secret || '',
-      integrity_secret: decrypted.integrity_secret || '',
-      environment:
-        (decrypted.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-
-    const cacheKey = `store-${payment.store_id}`;
-    const client = this.wompiClientFactory.getClient(cacheKey, wompiConfig);
+    // The payment may be in the account the store had before (QUI-1405).
+    const client = wompiLookup(
+      this.wompiClientFactory,
+      `store-${payment.store_id}`,
+      accounts,
+      payment.created_at,
+    );
 
     // Lookup priority:
     //  1. gateway_reference  -> /v1/transactions/?reference=<ref>
@@ -371,10 +367,11 @@ export class WompiReconciliationService {
     // applyWompiTransaction wraps lookup + CAS update + order transition
     // in a single transaction; running it twice on a final-state txn
     // is a no-op.
-    const mappedStatus = await this.webhookHandler.applyWompiTransaction(txn, {
-      transaction: txn,
-      source: 'wompi-reconciliation-cron',
-    });
+    const mappedStatus = await this.webhookHandler.applyWompiTransaction(
+      txn,
+      payment.orders?.store_id,
+      { transaction: txn, source: 'wompi-reconciliation-cron' },
+    );
 
     if (mappedStatus) {
       this.logger.log(

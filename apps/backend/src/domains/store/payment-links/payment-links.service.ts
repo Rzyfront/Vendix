@@ -6,8 +6,24 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { WompiClientFactory } from '../payments/processors/wompi/wompi.factory';
 import { WompiEnvironment } from '../payments/processors/wompi/wompi.types';
 import { PaymentEncryptionService } from '../payments/services/payment-encryption.service';
+import { ADDI_LINK_PREFIX } from '../payments/utils/addi-attempt.util';
 import { CreatePaymentLinkDto } from './dto/create-payment-link.dto';
 import { PaymentLinkQueryDto } from './dto/payment-link-query.dto';
+
+/**
+ * QUI-1406: the Addi requests of the payment pages are kept here too, but are not links
+ * of the store. Only those approved too late are listed: their money has no sale.
+ */
+const WITHOUT_ADDI = {
+  AND: [
+    {
+      OR: [
+        { NOT: { wompi_link_id: { startsWith: ADDI_LINK_PREFIX } } },
+        { wompi_response: { path: ['unapplied'], equals: true } },
+      ],
+    },
+  ],
+};
 
 @Injectable()
 export class PaymentLinksService {
@@ -42,7 +58,7 @@ export class PaymentLinksService {
     const wompiMethod = await this.findWompiMethod();
     if (!wompiMethod?.custom_config) {
       throw new BadRequestException(
-        'Wompi no está configurado para esta tienda. Configúralo en Configuración → Métodos de pago.',
+        'Wompi no está configurado para esta tienda. Conéctalo en Conectores → Pagos y actívalo en Métodos de pago.',
       );
     }
 
@@ -156,7 +172,7 @@ export class PaymentLinksService {
     // Update expired links first
     await this.checkExpiredLinks();
 
-    const where: any = {};
+    const where: any = { ...WITHOUT_ADDI };
     if (query.status) where.status = query.status;
     if (query.search) {
       where.OR = [
@@ -304,10 +320,10 @@ export class PaymentLinksService {
 
   async getStats() {
     const [total, active, paid, expired] = await Promise.all([
-      this.prisma.payment_links.count(),
-      this.prisma.payment_links.count({ where: { status: 'active' } }),
-      this.prisma.payment_links.count({ where: { status: 'paid' } }),
-      this.prisma.payment_links.count({ where: { status: 'expired' } }),
+      this.prisma.payment_links.count({ where: WITHOUT_ADDI }),
+      this.prisma.payment_links.count({ where: { ...WITHOUT_ADDI, status: 'active' } }),
+      this.prisma.payment_links.count({ where: { ...WITHOUT_ADDI, status: 'paid' } }),
+      this.prisma.payment_links.count({ where: { ...WITHOUT_ADDI, status: 'expired' } }),
     ]);
 
     return this.response.success({ total, active, paid, expired });
@@ -330,16 +346,33 @@ export class PaymentLinksService {
   async handlePaymentCompleted(
     wompiLinkId: string,
     transactionData: any,
+    storeId: number,
   ): Promise<void> {
+    if (!storeId) return;
     const link = await (
       this.prisma.withoutScope() as any
     ).payment_links.findFirst({
-      where: { wompi_link_id: wompiLinkId },
+      where: { wompi_link_id: wompiLinkId, store_id: storeId },
     });
 
     if (!link) {
       this.logger.warn(
         `Payment link not found for Wompi link ID: ${wompiLinkId}`,
+      );
+      return;
+    }
+
+    // A link without amount takes whatever the customer typed; any other one is
+    // paid only with its own amount, in its own currency.
+    const amount = Number(transactionData?.amount_in_cents);
+    const currency = String(transactionData?.currency ?? '').toUpperCase();
+    if (
+      !(amount > 0) ||
+      (link.amount_in_cents != null && amount !== Number(link.amount_in_cents)) ||
+      currency !== String(link.currency || 'COP').toUpperCase()
+    ) {
+      this.logger.warn(
+        `Payment link ${link.id} of store ${storeId} not marked as paid: approved ${transactionData?.amount_in_cents} ${currency}, expected ${link.amount_in_cents ?? 'any amount'} ${link.currency}`,
       );
       return;
     }
@@ -372,6 +405,8 @@ export class PaymentLinksService {
         where: {
           status: 'active',
           expires_at: { lt: new Date() },
+          // QUI-1406: `AddiPaymentsService` expires its own, except those left to review.
+          NOT: { wompi_link_id: { startsWith: ADDI_LINK_PREFIX } },
         },
         data: { status: 'expired', updated_at: new Date() },
       });

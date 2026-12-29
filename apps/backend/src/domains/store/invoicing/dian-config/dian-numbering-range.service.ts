@@ -7,7 +7,11 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { TechnicalKeyVaultService } from '../../../../common/services/technical-key-vault.service';
 import { parsePlausibleFiscalDate } from '../../../../common/utils/fiscal-date.util';
-import { normalizeTechnicalKey } from '../fiscal-document-requirements';
+import {
+  normalizeTechnicalKey,
+  type DianConfigurationType,
+  type FiscalDocumentType,
+} from '../fiscal-document-requirements';
 import {
   assertTechnicalKeyShape,
   describeTechnicalKeyShape,
@@ -19,12 +23,28 @@ import {
   parseNumberingRangeResponse,
 } from '../providers/dian-direct/dian-numbering-range.parser';
 import { DianTestService } from './dian-test.service';
-import { assertNoCrossTenantNumberingOverlap } from '../utils/cross-tenant-numbering-guard.util';
+import {
+  assertNoCrossTenantNumberingOverlap,
+  findNumberingRegisteredElsewhere,
+  rangesOverlap,
+  type NumberingRegisteredElsewhere,
+} from '../utils/cross-tenant-numbering-guard.util';
+import {
+  lockResolutionForMaintenance,
+  resolutionStoreIds,
+} from '../utils/resolution-selection.util';
+import { syncEstablishmentAssignment } from '../utils/establishment-assignment.util';
 import {
   ApplyNumberingRangeItemDto,
   ApplyNumberingRangesDto,
 } from './dto/apply-numbering-range.dto';
 import { isHabilitationNumbering } from './habilitation-numbering.util';
+import {
+  documentTypeForNewRange,
+  documentTypeForStoredRange,
+  isSameKindOfNumbering,
+  type NumberingRangeDocumentType,
+} from './numbering-range-document-type.util';
 
 /** La resolución guardada, tal como puede viajar al cliente. */
 export interface LocalResolutionView {
@@ -40,6 +60,11 @@ export interface LocalResolutionView {
   document_type: string;
   /** ISO cuando la resolución está archivada (solo lectura); `null` si no. */
   archived_at: string | null;
+  /**
+   * QUI-1451 · Tiendas que usan esta numeración (varias solo si ya era
+   * compartida). Viaja únicamente en la consulta de la organización.
+   */
+  stores?: Array<{ id: number; name: string }>;
 }
 
 export interface NumberingRangeComparison {
@@ -80,6 +105,21 @@ export interface NumberingRangeComparison {
    * derivada es la única señal que distingue una cosa de la otra.
    */
   is_habilitation_numbering: boolean;
+  /**
+   * Tipo de documento con el que queda guardada al sincronizar. `null` cuando
+   * no se puede sincronizar desde esta configuración (ver `blocked_reason`).
+   */
+  document_type: FiscalDocumentType | null;
+  blocked_reason: string | null;
+  /**
+   * El prefijo ya está registrado con el mismo NIT en otra cuenta. Solo rangos y
+   * tipos: nunca ids ni nombres de la otra cuenta. `null` si no lo está.
+   */
+  registered_elsewhere: {
+    ranges: Array<{ document_type: string; from: number; to: number }>;
+    /** Los números se cruzan: registrarla aquí será rechazado (guarda 017). */
+    blocks_sync: boolean;
+  } | null;
 }
 
 export interface NumberingRangeReport {
@@ -204,6 +244,8 @@ export interface ApplyNumberingRangesResult {
 interface NumberingRangeSelector {
   resolution_number: string;
   prefix: string;
+  /** Tienda pedida para este rango; ausente ⇒ la del lote. */
+  store_id?: number;
 }
 
 /**
@@ -222,6 +264,7 @@ interface ApplyBatchContext {
   config: { organization_id: number; store_id: number | null };
   nit: string;
   accounting_entity_id: number | null;
+  configuration_type: DianConfigurationType;
   ranges: DianNumberingRange[];
   element_names: string[];
   /**
@@ -257,6 +300,7 @@ type StoredResolution = {
   is_active: boolean;
   document_type: string;
   archived_at: Date | null;
+  is_test_numbering?: boolean;
   technical_key: string | null;
   technical_key_encrypted: string | null;
   technical_key_fingerprint: string | null;
@@ -342,10 +386,21 @@ export class DianNumberingRangeService {
       query.accounting_entity_id,
     );
     const matched_ids = new Set<number>();
-    const pairing = this.pairRanges(ranges, local_rows, matched_ids);
+    const pairing = this.pairRanges(
+      ranges,
+      local_rows,
+      matched_ids,
+      query.configuration_type,
+    );
+    const elsewhere = query.accounting_entity_id
+      ? await findNumberingRegisteredElsewhere(this.prisma.withoutScope(), {
+          accounting_entity_id: query.accounting_entity_id,
+          prefixes: ranges.flatMap((range) => range.prefix ?? []),
+        })
+      : [];
 
     const comparisons = ranges.map((range, index) =>
-      this.compare(range, pairing[index]),
+      this.compare(range, pairing[index], query.configuration_type, elsewhere),
     );
 
     // PRODUCCIÓN PRIMERO, y el orden se decide AQUÍ y no en la pantalla.
@@ -357,6 +412,7 @@ export class DianNumberingRangeService {
     // El emparejamiento con las filas locales ya ocurrió arriba, así que
     // reordenar aquí no mueve ninguna correspondencia.
     comparisons.sort(sortProductionFirst);
+    await this.attachOwnerStores(comparisons);
 
     const report: NumberingRangeReport = {
       dian_configuration_id: query.dian_configuration_id,
@@ -381,7 +437,8 @@ export class DianNumberingRangeService {
           valid_to: row.valid_to.toISOString(),
           is_active: row.is_active,
           archived_at: row.archived_at ? row.archived_at.toISOString() : null,
-          is_habilitation_numbering: isHabilitationNumbering(row),
+          is_habilitation_numbering:
+            isHabilitationNumbering(row) || row.is_test_numbering === true,
         })),
     };
 
@@ -404,6 +461,67 @@ export class DianNumberingRangeService {
     }
 
     return report;
+  }
+
+  /**
+   * QUI-1451 · En la consulta de la organización (contexto sin tienda) dice de
+   * qué tienda es cada numeración ya guardada, para repartir solo las libres.
+   */
+  private async attachOwnerStores(
+    comparisons: NumberingRangeComparison[],
+  ): Promise<void> {
+    const context = RequestContextService.getContext();
+    if (!context?.organization_id || context.store_id) return;
+    const locals = comparisons.flatMap((row) => row.local ?? []);
+    if (locals.length === 0) return;
+    const rows = await this.prisma.withoutScope().invoice_resolutions.findMany({
+      where: {
+        id: { in: locals.map((row) => row.id) },
+        organization_id: context.organization_id,
+      },
+      select: {
+        id: true,
+        store: { select: { id: true, name: true } },
+        establishments: {
+          select: { store: { select: { id: true, name: true } } },
+          orderBy: { store_id: 'asc' },
+        },
+      },
+    });
+    const by_id = new Map(rows.map((row) => [row.id, row]));
+    for (const local of locals) {
+      const row = by_id.get(local.id);
+      local.stores = row?.store
+        ? [row.store]
+        : (row?.establishments ?? []).map((e) => e.store);
+    }
+  }
+
+  /**
+   * QUI-1451 · La misma operación, pedida desde el panel de UNA tienda. Con el
+   * NIT de la organización la tienda no reparte numeraciones: ni a otra ni las
+   * que están sin dueña a sí misma. Es la regla de
+   * `ResolutionsService.assertNoAssignmentFromStore`. Traer las suyas sin elegir
+   * tienda sigue igual.
+   */
+  async applyRangesFromStore(
+    config_id: number,
+    dto: ApplyNumberingRangesDto,
+  ): Promise<ApplyNumberingRangesResult> {
+    const own_store_id = RequestContextService.getContext()?.store_id;
+    const assigns =
+      (dto.ranges ?? []).some((range) => range.store_id != null) ||
+      (dto.store_id != null && dto.store_id !== own_store_id);
+    if (own_store_id && assigns) {
+      const config = await this.dian_test_service.getConfigById(config_id);
+      if (config.store_id == null) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+          'Las numeraciones se asignan a las tiendas desde el panel de la organización (Facturación → Establecimientos).',
+        );
+      }
+    }
+    return this.applyRanges(config_id, dto);
   }
 
   /**
@@ -502,18 +620,29 @@ export class DianNumberingRangeService {
     // POR TIENDA: la resolución que se crea es de UNA tienda. En modo STORE es
     // la de la configuración; en ORGANIZATION (configuración sin tienda) la
     // elige quien importa y se valida que sea de la organización.
-    const numbering_store_id = await this.resolveNumberingStore(
-      config,
-      query.accounting_entity_id,
-      // Desde el panel de tienda la tienda es implícita: la del contexto.
-      dto.store_id ?? RequestContextService.getContext()?.store_id ?? undefined,
-    );
+    // QUI-1451 · cada rango puede traer SU tienda; la del lote solo hace falta
+    // para los que no la traen.
+    const batch_store_id =
+      selectors.length > 0 && selectors.every((s) => s.store_id !== undefined)
+        ? null
+        : await this.resolveNumberingStore(
+            config,
+            query.accounting_entity_id,
+            // Desde el panel de tienda la tienda es implícita: la del contexto.
+            dto.store_id ??
+              RequestContextService.getContext()?.store_id ??
+              undefined,
+          );
 
     const context: ApplyBatchContext = {
       config_id,
-      config: { organization_id: config.organization_id, store_id: numbering_store_id },
+      config: {
+        organization_id: config.organization_id,
+        store_id: batch_store_id,
+      },
       nit: query.nit,
       accounting_entity_id: query.accounting_entity_id,
+      configuration_type: config.configuration_type,
       ranges,
       element_names,
       outcome,
@@ -524,7 +653,21 @@ export class DianNumberingRangeService {
 
     for (const selector of selectors) {
       try {
-        const { applied, target } = await this.applyOne(selector, context);
+        const item_context =
+          selector.store_id === undefined
+            ? context
+            : {
+                ...context,
+                config: {
+                  organization_id: config.organization_id,
+                  store_id: await this.resolveNumberingStore(
+                    config,
+                    query.accounting_entity_id,
+                    selector.store_id,
+                  ),
+                },
+              };
+        const { applied, target } = await this.applyOne(selector, item_context);
         results.push({
           resolution_number: selector.resolution_number,
           prefix: selector.prefix,
@@ -669,7 +812,12 @@ export class DianNumberingRangeService {
     const local_rows = await this.loadLocalResolutions(
       context.accounting_entity_id,
     );
-    const existing = this.matchLocal(target, local_rows, new Set<number>());
+    const existing = this.matchLocal(
+      target,
+      ranges,
+      local_rows,
+      context.configuration_type,
+    );
 
     // Archivada = solo lectura y sigue ocupando su prefijo: se empareja (para no
     // intentar recrearla) pero no se escribe sobre ella. El error viaja por el
@@ -682,13 +830,57 @@ export class DianNumberingRangeService {
       );
     }
 
+    // El tipo sale del servidor, nunca del cliente. Ante la duda no se guarda:
+    // una numeración de documento soporte no puede quedar como factura de venta.
+    const { document_type, blocked_reason } = this.documentTypeFor(
+      target,
+      existing,
+      context.configuration_type,
+    );
+    if (!document_type) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_008,
+        blocked_reason ?? undefined,
+        { dian_configuration_id: config_id, resolution_number, prefix },
+      );
+    }
+
+    // Renovación con el mismo prefijo: la fila guardada es de la autorización
+    // anterior y la base admite una sola por entidad, prefijo y tipo
+    // (`invoice_resolutions_entity_prefix_doctype_uidx`). Comparación exacta,
+    // como la del índice: solo se frena el alta que la base iba a rechazar.
+    const occupied_by = existing
+      ? undefined
+      : local_rows.find(
+          (row) =>
+            row.prefix === target.prefix && row.document_type === document_type,
+        );
+    if (occupied_by) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_007,
+        `El prefijo ${occupied_by.prefix} ya lo ocupa la resolución ${occupied_by.resolution_number}${
+          occupied_by.archived_at ? ', que está archivada' : ''
+        }. Solo se guarda una numeración por prefijo, así que la ${resolution_number} no se trajo y la guardada quedó igual. Si todavía no la has usado, edítala con los datos nuevos; si ya la usaste o está archivada, pide en la DIAN una numeración con otro prefijo.`,
+        { resolution_id: occupied_by.id, prefix: occupied_by.prefix, document_type },
+      );
+    }
+
+    if (existing && selector.store_id !== undefined) {
+      await this.assertOrAssignOwner(
+        existing,
+        context.config.store_id,
+        context.accounting_entity_id,
+      );
+    }
+
     const applied = existing
-      ? await this.updateFromDian(existing, target, config_id)
+      ? await this.updateFromDian(existing, target, config_id, document_type)
       : await this.createFromDian(
           target,
           config_id,
           context.accounting_entity_id,
           context.config,
+          document_type,
         );
 
     return { applied, target };
@@ -794,10 +986,14 @@ export class DianNumberingRangeService {
    * que exista cualquier candidato laxo. Ningún criterio flojo puede quedarse
    * con una fila que otro rango reclama de manera precisa.
    *
-   *   1. número Y prefijo — la identidad completa que autoriza la DIAN.
+   *   1. número Y prefijo — la identidad completa que autoriza la DIAN. Si hay
+   *      dos filas así, primero la que ya tiene el tipo de documento correcto.
    *   2. sólo número — para filas guardadas sin prefijo o con uno corregido.
    *   3. sólo prefijo — respaldo para las anteriores a que el número se
-   *      exigiera, y para las notas, rotuladas `INTERNA-<prefijo>`.
+   *      exigiera.
+   *
+   * Los criterios 2 y 3 exigen además que la fila sea del mismo tipo de
+   * documento: ver `isSameKindOfNumbering`.
    *
    * @param taken se rellena con los ids reclamados; el llamador lo usa para
    *              calcular `local_only`.
@@ -807,6 +1003,7 @@ export class DianNumberingRangeService {
     ranges: DianNumberingRange[],
     rows: StoredResolution[],
     taken: Set<number>,
+    configuration_type: DianConfigurationType,
   ): (StoredResolution | null)[] {
     const paired: (StoredResolution | null)[] = ranges.map(() => null);
 
@@ -833,49 +1030,122 @@ export class DianNumberingRangeService {
       !!range.prefix &&
       normalizeText(row.prefix) === normalizeText(range.prefix);
 
+    const sameKind = (range: DianNumberingRange, row: StoredResolution) =>
+      isSameKindOfNumbering(
+        configuration_type,
+        hasTechnicalKey(range),
+        row.document_type,
+      );
+
+    claim(
+      (range, row) =>
+        sameNumber(range, row) && samePrefix(range, row) && sameKind(range, row),
+    );
     claim((range, row) => sameNumber(range, row) && samePrefix(range, row));
-    claim(sameNumber);
-    claim(samePrefix);
+    // Una numeración marcada como de pruebas nunca se empareja solo por número.
+    claim(
+      (range, row) =>
+        !row.is_test_numbering && sameNumber(range, row) && sameKind(range, row),
+    );
+    claim((range, row) => samePrefix(range, row) && sameKind(range, row));
 
     return paired;
   }
 
   /**
-   * La versión de un solo rango, para el carril de escritura.
+   * La fila de UN rango, para el carril de escritura.
    *
-   * `applyRanges` resuelve un rango a la vez contra la lista local completa, así
-   * que no hay competencia entre rangos que resolver: basta con preferir el par
-   * exacto antes que los laxos, por el mismo motivo que {@link pairRanges}.
+   * QUI-1451 · Usa el MISMO reparto que la consulta, con todos los rangos que
+   * devolvió la DIAN: una resolución puede amparar varios prefijos, y decidir
+   * mirando solo este rango tomaba por número la fila de otro prefijo. Con ella
+   * se perdía la numeración o se le cambiaban el límite y la clave técnica.
    */
   private matchLocal(
     range: DianNumberingRange,
+    ranges: DianNumberingRange[],
     rows: StoredResolution[],
-    taken: Set<number>,
+    configuration_type: DianConfigurationType,
   ): StoredResolution | null {
-    const available = rows.filter((row) => !taken.has(row.id));
+    const paired = this.pairRanges(ranges, rows, new Set(), configuration_type);
+    return paired[ranges.indexOf(range)] ?? null;
+  }
 
-    const same_number = (row: StoredResolution) =>
-      !!range.resolution_number &&
-      normalizeText(row.resolution_number) ===
-        normalizeText(range.resolution_number);
+  /** Tipo de documento con el que queda el rango. Ver el util del mismo tema. */
+  private documentTypeFor(
+    range: DianNumberingRange,
+    local: StoredResolution | null,
+    configuration_type: DianConfigurationType,
+  ): NumberingRangeDocumentType {
+    const range_has_key = hasTechnicalKey(range);
+    if (!local) return documentTypeForNewRange(configuration_type, range_has_key);
+    if (local.is_test_numbering) {
+      return {
+        document_type: null,
+        blocked_reason:
+          'Este prefijo está registrado aquí como numeración de pruebas, y esa no se convierte en real ni se cambia al sincronizar.',
+      };
+    }
+    return documentTypeForStoredRange(configuration_type, range_has_key, {
+      document_type: local.document_type,
+      // La bóveda solo se abre cuando la respuesta puede cambiar el tipo.
+      has_key:
+        local.document_type === 'sales_invoice' &&
+        !range_has_key &&
+        !!normalizeTechnicalKey(this.technicalKeyVault.reveal(local)),
+    });
+  }
 
-    const same_prefix = (row: StoredResolution) =>
-      !!range.prefix &&
-      normalizeText(row.prefix) === normalizeText(range.prefix);
-
-    return (
-      available.find((row) => same_number(row) && same_prefix(row)) ??
-      available.find(same_number) ??
-      available.find(same_prefix) ??
-      null
+  private registeredElsewhere(
+    range: DianNumberingRange,
+    local: StoredResolution | null,
+    document_type: FiscalDocumentType | null,
+    elsewhere: NumberingRegisteredElsewhere[],
+  ): NumberingRangeComparison['registered_elsewhere'] {
+    const rows = elsewhere.filter(
+      (row) =>
+        !!range.prefix &&
+        normalizeText(row.prefix) === normalizeText(range.prefix),
     );
+    if (rows.length === 0) return null;
+    const { range_from, range_to } = range;
+    return {
+      ranges: rows.map((row) => ({
+        document_type: row.document_type,
+        from: row.range_from,
+        to: row.range_to,
+      })),
+      blocks_sync:
+        !local &&
+        range_from !== null &&
+        range_to !== null &&
+        rows.some(
+          (row) =>
+            row.document_type === document_type &&
+            rangesOverlap(range_from, range_to, row.range_from, row.range_to),
+        ),
+    };
   }
 
   private compare(
     range: DianNumberingRange,
     local: StoredResolution | null,
+    configuration_type: DianConfigurationType,
+    elsewhere: NumberingRegisteredElsewhere[],
   ): NumberingRangeComparison {
+    const { document_type, blocked_reason } = this.documentTypeFor(
+      range,
+      local,
+      configuration_type,
+    );
     const base = {
+      document_type,
+      blocked_reason,
+      registered_elsewhere: this.registeredElsewhere(
+        range,
+        local,
+        document_type,
+        elsewhere,
+      ),
       resolution_number: range.resolution_number,
       prefix: range.prefix,
       range_from: range.range_from,
@@ -895,7 +1165,8 @@ export class DianNumberingRangeService {
     // pantalla decide si presenta el rango como facturable.
     const is_habilitation_numbering =
       isHabilitationNumbering(range) ||
-      (local !== null && isHabilitationNumbering(local));
+      (local !== null &&
+        (isHabilitationNumbering(local) || local.is_test_numbering === true));
 
     if (!local) {
       return {
@@ -910,6 +1181,9 @@ export class DianNumberingRangeService {
 
     const technical_key_matches = this.technicalKeyMatches(range, local);
     const differences = this.fieldDifferences(range, local);
+    if (document_type && document_type !== local.document_type) {
+      differences.push('document_type');
+    }
 
     // LA ClTec ES UNA DIFERENCIA MÁS, y la que más importa.
     //
@@ -1047,6 +1321,74 @@ export class DianNumberingRangeService {
     return store.id;
   }
 
+  /**
+   * QUI-1451 · El rango ya está guardado y se pidió para una tienda concreta.
+   * Una numeración es de una sola tienda: si ya tiene dueña (o la comparten
+   * varias desde antes) no se cambia, se dice de quién es. Si no tiene, y no se
+   * ha usado, queda asignada a la tienda pedida.
+   */
+  private async assertOrAssignOwner(
+    local: StoredResolution,
+    store_id: number | null,
+    accounting_entity_id: number | null,
+  ): Promise<void> {
+    if (store_id == null || accounting_entity_id == null) return;
+    await this.prisma.withoutScope().$transaction(async (tx: any) => {
+      const before = await tx.invoice_resolutions.findFirst({
+        where: { id: local.id },
+        select: { id: true, accounting_entity_id: true, store_id: true },
+      });
+      if (!before) return;
+      if (before.store_id === store_id) return;
+      await lockResolutionForMaintenance(
+        tx,
+        {
+          id: local.id,
+          accounting_entity_id: before.accounting_entity_id,
+          document_type: local.document_type,
+          store_id: before.store_id,
+        },
+        {
+          destination: {
+            accounting_entity_id: before.accounting_entity_id,
+            document_type: local.document_type,
+            store_id,
+          },
+        },
+      );
+      const row = await tx.invoice_resolutions.findFirst({
+        where: { id: local.id },
+        select: {
+          id: true,
+          accounting_entity_id: true,
+          store_id: true,
+          prefix: true,
+          current_number: true,
+          range_from: true,
+        },
+      });
+      if (!row) return;
+      const owners = await resolutionStoreIds(tx, row);
+      if (owners.includes(store_id)) return;
+      if (owners.length > 0) {
+        const stores: Array<{ name: string }> = await tx.stores.findMany({
+          where: { id: { in: owners } },
+          select: { name: true },
+          orderBy: { id: 'asc' },
+        });
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+          `La numeración ${row.prefix ?? ''} ya es de ${stores.map((s) => s.name).join(', ')}. Cada numeración pertenece a una sola tienda: elige otra para esta tienda.`,
+          { resolution_id: row.id },
+        );
+      }
+      await syncEstablishmentAssignment(tx, {
+        resolution: row,
+        next_ids: [store_id],
+      });
+    });
+  }
+
   private async createFromDian(
     range: DianNumberingRange,
     config_id: number,
@@ -1054,6 +1396,7 @@ export class DianNumberingRangeService {
     // Llega resuelta desde `applyRanges` en vez de leerse aquí: es la misma fila
     // para todo el lote y no cambia entre elementos.
     config: { organization_id: number; store_id: number | null },
+    document_type: FiscalDocumentType,
   ): Promise<ApplyNumberingRangeResult> {
     if (!accounting_entity_id) {
       throw new VendixHttpException(
@@ -1103,7 +1446,7 @@ export class DianNumberingRangeService {
         await assertNoCrossTenantNumberingOverlap(tx, {
           lock_in_transaction: true,
           accounting_entity_id,
-          document_type: 'sales_invoice',
+          document_type,
           prefix: range_prefix,
           range_from: range_from,
           range_to: range_to,
@@ -1119,10 +1462,9 @@ export class DianNumberingRangeService {
             organization_id: config.organization_id,
             store_id: config.store_id,
             accounting_entity_id,
-            // La DIAN no reporta el tipo de documento en `GetNumberingRange`: un
-            // rango autorizado por resolución es de factura de venta. Los tipos que
-            // no numeran contra resolución no llegan por esta vía.
-            document_type: 'sales_invoice',
+            // La DIAN no reporta el tipo en `GetNumberingRange`: se deduce en
+            // `documentTypeForNewRange` (QUI-1429).
+            document_type,
             resolution_number: range_resolution_number,
             resolution_date: this.toFiscalDate(
               'fecha de resolución',
@@ -1208,6 +1550,7 @@ export class DianNumberingRangeService {
     local: StoredResolution,
     range: DianNumberingRange,
     config_id: number,
+    document_type: FiscalDocumentType,
   ): Promise<ApplyNumberingRangeResult> {
     // `current_number` arranca en `range_from - 1`. Alcanzar `range_from`
     // significa que la DIAN ya vio un consecutivo salido de este rango —incluido
@@ -1275,6 +1618,16 @@ export class DianNumberingRangeService {
       applied_fields.push(field);
     }
 
+    // Numeración guardada como factura de venta que no lo es (QUI-1429). El tipo
+    // es identidad fiscal: con consecutivos usados no se cambia, se informa.
+    const corrects_type = document_type !== local.document_type;
+    if (corrects_type && consumed) {
+      skipped_fields.push('document_type');
+    } else if (corrects_type) {
+      data.document_type = document_type;
+      applied_fields.push('document_type');
+    }
+
     // LA ClTec SE CORRIGE SIEMPRE, consumida o no.
     //
     // Es justo el campo que este defecto obliga a poder arreglar: una clave
@@ -1297,8 +1650,9 @@ export class DianNumberingRangeService {
       applied_fields.push('technical_key');
     }
 
-    // Guarda entre cuentas: solo si la alineación mueve prefijo o rango.
+    // Guarda entre cuentas: solo si la alineación mueve tipo, prefijo o rango.
     if (
+      data.document_type !== undefined ||
       data.prefix !== undefined ||
       data.range_from !== undefined ||
       data.range_to !== undefined
@@ -1306,13 +1660,49 @@ export class DianNumberingRangeService {
       await this.prisma.withoutScope().$transaction(async (tx: any) => {
         const row = await tx.invoice_resolutions.findFirst({
           where: { id: local.id },
-          select: { accounting_entity_id: true },
+          select: { accounting_entity_id: true, store_id: true },
         });
+        if (row && data.document_type !== undefined) {
+          // Mismos candados que editar una resolución: una factura que esté
+          // numerando con esta fila termina antes, y entonces ya no se cambia.
+          await lockResolutionForMaintenance(
+            tx,
+            {
+              id: local.id,
+              accounting_entity_id: row.accounting_entity_id,
+              document_type: local.document_type,
+              store_id: row.store_id,
+            },
+            {
+              destination: {
+                accounting_entity_id: row.accounting_entity_id,
+                document_type,
+                store_id: row.store_id,
+              },
+              issuer: {
+                accounting_entity_id: row.accounting_entity_id,
+                prefixes: [local.prefix, data.prefix],
+                document_type,
+              },
+            },
+          );
+          const locked = await tx.invoice_resolutions.findFirst({
+            where: { id: local.id },
+            select: { current_number: true },
+          });
+          if (locked?.current_number !== local.current_number) {
+            throw new VendixHttpException(
+              ErrorCodes.INVOICING_RESOLUTION_005,
+              'Esta numeración se usó mientras se sincronizaba, así que no se cambió. Vuelve a consultar los rangos.',
+              { resolution_id: local.id },
+            );
+          }
+        }
         if (row) {
           await assertNoCrossTenantNumberingOverlap(tx, {
             lock_in_transaction: true,
             accounting_entity_id: row.accounting_entity_id,
-            document_type: local.document_type,
+            document_type: data.document_type ?? local.document_type,
             prefix: data.prefix ?? local.prefix,
             range_from: data.range_from ?? local.range_from,
             range_to: data.range_to ?? local.range_to,
@@ -1364,6 +1754,10 @@ export class DianNumberingRangeService {
   }
 }
 
+function hasTechnicalKey(range: DianNumberingRange): boolean {
+  return !!normalizeTechnicalKey(range.technical_key);
+}
+
 /** Comparación insensible a mayúsculas y espacios de borde. */
 function normalizeText(value: string | null | undefined): string {
   return (value ?? '').trim().toUpperCase();
@@ -1391,7 +1785,7 @@ function describeEnvironment(environment: 'production' | 'test'): string {
 function dedupeSelectors(
   items: ApplyNumberingRangeItemDto[],
 ): NumberingRangeSelector[] {
-  const seen = new Set<string>();
+  const seen = new Map<string, number | undefined>();
   const selectors: NumberingRangeSelector[] = [];
 
   for (const item of items) {
@@ -1399,9 +1793,24 @@ function dedupeSelectors(
     const prefix = (item?.prefix ?? '').trim();
     const key = `${normalizeText(resolution_number)}|${normalizeText(prefix)}`;
 
-    if (seen.has(key)) continue;
-    seen.add(key);
-    selectors.push({ resolution_number, prefix });
+    const store_id = item?.store_id ?? undefined;
+
+    if (seen.has(key)) {
+      // El mismo rango pedido para dos tiendas: no se elige una en silencio.
+      if (seen.get(key) !== store_id) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+          `La numeración ${prefix} está repetida para dos tiendas. Cada numeración pertenece a una sola tienda.`,
+        );
+      }
+      continue;
+    }
+    seen.set(key, store_id);
+    selectors.push({
+      resolution_number,
+      prefix,
+      ...(store_id === undefined ? {} : { store_id }),
+    });
   }
 
   return selectors;

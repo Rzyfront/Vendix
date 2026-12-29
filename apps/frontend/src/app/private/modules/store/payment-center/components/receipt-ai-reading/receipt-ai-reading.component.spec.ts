@@ -167,7 +167,7 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     expect(root.querySelectorAll('ul[aria-label="Comparación del comprobante"] > li').length).toBe(3);
   });
 
-  it('shows the verdict with confidence, explanation and the engine footnote', () => {
+  it('shows the verdict with its explanation and the engine footnote, never a confidence percentage (T154)', () => {
     const fixture = render(
       ai({
         verdict: { value: 'FRAUD_SUSPECTED', label: 'Sospecha de fraude', confidence: 0.91, explanation: 'La referencia no coincide.' },
@@ -175,7 +175,7 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
       }),
     );
     expect(text(fixture)).toContain('Sospecha de fraude');
-    expect(text(fixture)).toContain('91% de confianza');
+    expect(text(fixture)).not.toContain('de confianza');
     expect(text(fixture)).toContain('La referencia no coincide.');
     expect(text(fixture)).toContain('Leído con el modelo de respaldo');
     expect(text(fixture)).toContain('Análisis: solo reglas');
@@ -191,7 +191,6 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     for (const [value, variant] of variants) {
       const fixture = render(ai({ verdict: { value, label: value, confidence: 60, explanation: 'x' } }));
       expect(fixture.componentInstance.verdictVariant()).toBe(variant);
-      expect(fixture.componentInstance.confidence()).toEqual({ value: 60 });
       fixture.destroy();
     }
   });
@@ -249,13 +248,33 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     expect(text(fixture)).not.toContain('Análisis solo con reglas');
   });
 
-  it('H3 r3: a verdict whose confidence is null (rules changed it) hides the percentage', () => {
-    const fixture = render(
-      ai({ verdict: { value: 'FRAUD_SUSPECTED', label: 'Sospecha de fraude', confidence: null, explanation: 'Ya se usó en otro pago.' } }),
+  const reanalyzeDisabled = (fixture: ReturnType<typeof render>): boolean => {
+    const button = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Volver a analizar'),
     );
-    expect(text(fixture)).toContain('Sospecha de fraude');
-    expect(text(fixture)).not.toContain('de confianza');
-    expect(fixture.componentInstance.confidence()).toBeNull();
+    return !!button?.disabled;
+  };
+
+  it('T153: a failed reading says why and leaves «Volver a analizar» enabled', () => {
+    const fixture = render(ai({ status: 'unread', analysis_status: null, comparison: [], verdict: null, receipt: null, unread_reason: 'la lectura quedó incompleta' }));
+    expect(text(fixture)).toContain('No se pudo leer el comprobante: la lectura quedó incompleta. Usa «Volver a analizar»');
+    expect(reanalyzeDisabled(fixture)).toBeFalse();
+  });
+
+  it('T154: with a retry on its way it says «Reintentando», not «Pendiente»', () => {
+    const fixture = render(ai({ status: 'pending', analysis_status: null, comparison: [], verdict: null, receipt: null, retrying: true }));
+    expect(text(fixture)).toContain('Reintentando');
+    expect(text(fixture)).not.toContain('Pendiente');
+    expect(reanalyzeDisabled(fixture)).toBeTrue();
+    fixture.destroy();
+  });
+
+  it('T154: the payer bank is a note, not a difference', () => {
+    const fixture = render(
+      ai({ comparison: [{ field: 'bank', label: 'Banco', receipt: 'Nequi', payment: 'Bancolombia', notice: 'bancolombia', match: 'match', note: 'Pagó desde Nequi' }] }),
+    );
+    expect(text(fixture)).toContain('Pagó desde Nequi');
+    expect(text(fixture)).not.toContain('Difiere');
   });
 
   it('«Volver a analizar» only shows with the validate permission and can_reanalyze', () => {
@@ -422,6 +441,7 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     api.getPaymentAi.and.returnValue(of(ai({ status: 'pending', comparison: [], verdict: null })));
     const fixture = TestBed.createComponent(ReceiptAiReadingComponent);
     fixture.componentRef.setInput('paymentRef', 'order_payment:10');
+    fixture.componentRef.setInput('canValidate', true);
     fixture.detectChanges();
 
     for (let i = 0; i < 24; i++) {
@@ -443,6 +463,8 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     expect(fixture.componentInstance.pollExhausted()).toBeTrue();
     fixture.detectChanges();
     expect(text(fixture)).toContain('Actualizar');
+    // T153: the person always has a way out.
+    expect(reanalyzeDisabled(fixture)).toBeFalse();
     fixture.destroy();
   });
 });

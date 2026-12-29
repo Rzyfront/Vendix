@@ -21,11 +21,13 @@ import { CardComponent } from '../../../../shared/components/card/card.component
 import { SpinnerComponent } from '../../../../shared/components/spinner/spinner.component';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
+import { VendixWebpPipe } from '../../../../shared/pipes/vendix-webp.pipe';
 
 @Component({
   selector: 'app-email-verification',
   standalone: true,
   imports: [
+    VendixWebpPipe,
     RouterModule,
     ReactiveFormsModule,
     CardComponent,
@@ -43,13 +45,16 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
           <div class="mx-auto flex items-center justify-center space-x-3 mb-4">
             @if (logoUrl) {
               <div class="w-10 h-10 rounded-xl flex items-center justify-center overflow-hidden">
-                <img [src]="logoUrl" alt="Vendix" class="w-full h-full object-contain" />
+                <picture class="contents">
+                  <source type="image/webp" [attr.srcset]="logoUrl | vendixWebp" />
+                  <img [src]="logoUrl" alt="Vendix" class="w-full h-full object-contain" />
+                </picture>
               </div>
             } @else {
               <div
                 class="w-10 h-10 bg-[var(--color-primary)] rounded-xl flex items-center justify-center"
                 >
-                <app-icon name="cart" [size]="24" color="white"></app-icon>
+                <app-icon name="cart" [size]="24" color="var(--dark-on-primary, white)"></app-icon>
               </div>
             }
             <h1 class="text-xl font-semibold text-[var(--color-text-primary)]">

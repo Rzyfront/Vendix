@@ -10,6 +10,7 @@ import type {
   ImportDateOrder,
   ImportDocumentKind,
   ImportSemanticType,
+  NormalizeDeclaredColumn,
   NormalizeTextRendering,
 } from './normalize.types';
 import { IMPORT_PERSONAL_SEMANTIC_TYPES } from './normalize.types';
@@ -35,6 +36,7 @@ import {
   parseRenderedNumber,
   separatorUse,
   unitOf,
+  zeroLedSeparator,
 } from './value-parsers';
 
 /**
@@ -312,7 +314,7 @@ export interface ColumnSemantics {
   date_ambiguous?: boolean;
   decimal_ambiguous?: boolean;
   percent_scale_mixed?: boolean;
-  decimal_separator?: '.';
+  decimal_separator?: '.' | ',';
   currency?: string;
   unit?: string;
   embedded_unit?: true;
@@ -322,6 +324,10 @@ export interface ColumnSemantics {
 export interface ColumnSemanticsOptions {
   /** How the extractor rendered the text (`sheetjs`: en-US figures and dates). */
   textRendering?: NormalizeTextRendering;
+  /** Type declared by a source-system profile: no inference (D19). */
+  declared?: NormalizeDeclaredColumn;
+  /** Values that were text in the source: only they can be written two ways. Default: `written`. */
+  typed?: readonly string[];
 }
 
 const NUMERIC_TYPES = new Set<ImportSemanticType>([
@@ -417,7 +423,10 @@ export function inferColumnSemantics(
   const rendered = options.textRendering === 'sheetjs';
   const dateLocale =
     rendered && values.some(hasTwoDigitYear) ? 'en-US' : locale;
-  const semantics = inferBaseSemantics(header, values, locale, dateLocale);
+  const declared = options.declared;
+  const semantics = declared
+    ? declaredSemantics(declared, header, values, locale, dateLocale, dateLocale !== locale)
+    : inferBaseSemantics(header, values, locale, dateLocale);
   if (TEXT_FORMAT_TYPES.has(semantics.semantic)) {
     if (ratio(values, hasEmbeddedUnit) >= 0.5) semantics.embedded_unit = true;
     const separator = compoundSeparator(values);
@@ -425,11 +434,20 @@ export function inferColumnSemantics(
     return semantics;
   }
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
-  const evidence = rendered ? renderedEvidence(written) : null;
-  if (evidence === 'en-us') {
-    semantics.decimal_separator = '.';
-  } else if (evidence === 'ambiguous' || isDecimalAmbiguous(written)) {
+  const typed = options.typed ?? written;
+  const enUs = rendered && isRenderedEnUs(typed);
+  const reading = decimalReading(new Set(typed.flatMap(separatorUsesOf)));
+  if (declared?.decimal_separator) {
+    // The system's separator is known: the cell reader applies it (`,` as
+    // decimal, `.` as thousands, or the strict en-US form), so the column is
+    // never ambiguous and never asked. What SheetJS rendered is en-US anyway.
+    semantics.decimal_separator = enUs ? '.' : declared.decimal_separator;
+  } else if (reading === 'ask') {
     semantics.decimal_ambiguous = true;
+  } else if (enUs) {
+    semantics.decimal_separator = '.';
+  } else if (reading) {
+    semantics.decimal_separator = reading;
   }
   if (semantics.semantic === 'percent' && isPercentScaleMixed(written))
     semantics.percent_scale_mixed = true;
@@ -437,61 +455,122 @@ export function inferColumnSemantics(
 }
 
 /**
- * How the written figures of a `sheetjs` column read:
- * - `en-us`: every figure has the en-US form SheetJS renders and at least one
- *   can only be en-US («1,234.56», «0.125», «1.5», «12,345»): read with `.`
- *   as the decimal separator.
- * - `ambiguous`: the only figures with a separator are «d.ddd» («5.000»,
- *   «45.900»), Colombian thousands as typed text or en-US decimals of a
- *   rendered cell. Read with `parseMoneyCell` (same as the writer) and flagged
- *   for the K `format` question, never decided in silence.
- * - `null`: nothing to decide (integers only) or a figure in the local
- *   convention («1.234,56», «1,5»): the column stays with `parseMoneyCell`.
+ * A column whose type a source-system profile declares (D19): the declared
+ * type, kind and date order replace the inference (confidence 1); the extras
+ * the values give (currency, unit) are still read. What SheetJS rendered in
+ * en-US (date cells, numeric figures) keeps its rendered reading.
  */
-function renderedEvidence(
-  written: readonly string[],
-): 'en-us' | 'ambiguous' | null {
-  let enUs = false;
-  let ambiguous = false;
-  for (const value of written) {
-    if (!isNumericText(value)) continue;
-    if (parseRenderedNumber(value) === null) return null;
-    const core = value
-      .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
-      .replace(/[\s%()+-]/g, '');
-    if (/^[1-9]\d{0,2}\.\d{3}$/.test(core)) ambiguous = true;
-    else if (/[.,]/.test(core)) enUs = true;
+function declaredSemantics(
+  declared: NormalizeDeclaredColumn,
+  header: string,
+  values: readonly string[],
+  locale: string,
+  dateLocale: string,
+  renderedDates: boolean,
+): ColumnSemantics {
+  const semantic = declared.semantic;
+  const semantics: ColumnSemantics = {
+    semantic,
+    personal: IMPORT_PERSONAL_SEMANTIC_TYPES.includes(semantic),
+    confidence: 1,
+    ...extrasFor(semantic, header, values, locale, dateLocale),
+  };
+  if (semantic === 'document' && declared.document_kind)
+    semantics.document_kind = declared.document_kind;
+  // Dates SheetJS rendered from date cells («3/15/24») are en-US whatever
+  // the system writes: the inferred order stays.
+  if (semantic === 'date' && declared.date_order && !renderedDates) {
+    semantics.date_order = declared.date_order;
+    delete semantics.date_ambiguous;
   }
-  if (enUs) return 'en-us';
-  return ambiguous ? 'ambiguous' : null;
+  return semantics;
 }
 
 /**
- * The same separator reads as thousands in some cells and as decimals in
- * others («2,500» and «1,5»): `parseMoneyCell` gives 2500 and 1.5. A figure
- * with both separators («1,234.56») tells which one is the decimal, so next
- * to «0.125» (read as thousands) the column is ambiguous too.
+ * Whether every written figure of a `sheetjs` column has the en-US form SheetJS
+ * renders («1,234.56», «0.125», «1.5») and at least one has a separator: read
+ * with `.` as the decimal one. «d.ddd» alone («5.000») does not say it.
  */
+function isRenderedEnUs(written: readonly string[]): boolean {
+  let enUs = false;
+  for (const value of written) {
+    if (!isNumericText(value)) continue;
+    if (parseRenderedNumber(value) === null) return false;
+    const core = value
+      .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
+      .replace(/[\s%()+-]/g, '');
+    if (/[.,]/.test(core) && !/^[1-9]\d{0,2}\.\d{3}$/.test(core)) enUs = true;
+  }
+  return enUs;
+}
+
 /** «1,234.56», «1.234.567,89»: thousands groups, then the decimal part. */
 const BOTH_SEPARATORS = /^\d{1,3}(?:([.,])\d{3})+([.,])\d+$/;
+/** «1.234.567»: the same separator twice can only be thousands. */
+const THOUSANDS_GROUPS = /^\d{1,3}(?:(?:\.\d{3}){2,}|(?:,\d{3}){2,})$/;
 
-function isDecimalAmbiguous(written: readonly string[]): boolean {
-  const seen = new Set<string>();
-  for (const value of written) {
-    const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
-    const digits = figure.replace(/[^\d.,]/g, '');
-    const both = digits.length <= 40 ? BOTH_SEPARATORS.exec(digits) : null;
-    if (both && both[1] !== both[2]) {
-      seen.add(`${both[1]}thousands`);
-      seen.add(`${both[2]}decimal`);
-      continue;
-    }
-    const use = separatorUse(figure);
-    if (use) seen.add(`${use.separator}${use.use}`);
+/**
+ * What a figure says of a separator, read on its own:
+ * - `three`: exactly three digits after it («5.000», «12,000»): thousands or
+ *   decimals, nobody knows. `unit` when a unit follows («5.000 kg»): only an
+ *   answer reads it, the separator of the column does not reach it.
+ * - `groups` («1.234.567») and `thousands` («1.234,56»): thousands.
+ * - `decimal` («1,5», «1.234,56»), and `zero` when it has three digits after a
+ *   zero («0,500»): the figures like it are decimals too.
+ */
+export type SeparatorUse = `${'.' | ','}${'three' | 'unit' | 'groups' | 'thousands' | 'decimal' | 'zero'}`;
+
+export function separatorUsesOf(value: string): SeparatorUse[] {
+  const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
+  const digits = figure.replace(/[^\d.,]/g, '');
+  if (digits.length <= 40) {
+    const both = BOTH_SEPARATORS.exec(digits);
+    if (both && both[1] !== both[2])
+      return [`${both[1]}thousands`, `${both[2]}decimal`] as SeparatorUse[];
+    if (THOUSANDS_GROUPS.test(digits))
+      return [digits.includes('.') ? '.groups' : ',groups'];
   }
+  const use = separatorUse(figure);
+  if (!use) return [];
+  if (use.use === 'thousands')
+    return isNumericText(value)
+      ? [`${use.separator}three`]
+      : [`${use.separator}three`, `${use.separator}unit`];
+  return zeroLedSeparator(figure) && /[.,]\d{3}$/.test(digits)
+    ? [`${use.separator}decimal`, `${use.separator}zero`]
+    : [`${use.separator}decimal`];
+}
+
+/**
+ * How a column reads its «d.ddd» figures, by everything its cells say:
+ * - `ask`: no other figure tells («12,000» alone), or others say the opposite
+ *   («2,500» next to «1,5»). Never decided in silence.
+ * - a separator: a figure that starts with zero («0,500») says it is the
+ *   decimal one and nothing contradicts it.
+ * - `null`: nothing to decide («1.234,56» next to «5.000», integers only).
+ */
+export function decimalReading(
+  seen: ReadonlySet<SeparatorUse>,
+): 'ask' | '.' | ',' | null {
+  let zero: '.' | ',' | null = null;
+  for (const [mark, other] of [['.', ','], [',', '.']] as const) {
+    if (seen.has(`${mark}thousands`) && seen.has(`${mark}decimal`)) return 'ask';
+    const thousands =
+      seen.has(`${mark}groups`) || seen.has(`${mark}thousands`) || seen.has(`${other}decimal`);
+    const decimal =
+      seen.has(`${mark}decimal`) || seen.has(`${other}thousands`) || seen.has(`${other}groups`);
+    const settled = seen.has(`${mark}zero`) && !thousands && !seen.has(`${mark}unit`);
+    if (seen.has(`${mark}three`) && !settled && (decimal || !thousands)) return 'ask';
+    if (settled) zero = mark;
+  }
+  return zero;
+}
+
+/** Whether a figure that comes after the sample can change how its column reads. */
+export function readsFigure(text: string, column: Pick<ColumnSemantics, 'semantic'>): boolean {
   return (
-    (seen.has('.thousands') && seen.has('.decimal')) ||
-    (seen.has(',thousands') && seen.has(',decimal'))
+    /[.,]/.test(text) &&
+    (NUMERIC_TYPES.has(column.semantic) || (column.semantic === 'empty' && isNumericText(text)))
   );
 }
 

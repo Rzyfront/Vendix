@@ -5,6 +5,7 @@ import {
   ExpenseSummary,
   CreateExpenseDto,
   UpdateExpenseDto,
+  PayExpenseDto,
 } from '../../interfaces/expense.interface';
 
 // Load Expenses
@@ -103,7 +104,7 @@ export const rejectExpenseFailure = createAction(
 
 export const payExpense = createAction(
   '[Expenses] Pay Expense',
-  props<{ id: number }>(),
+  props<{ id: number; payment: PayExpenseDto }>(),
 );
 export const payExpenseSuccess = createAction(
   '[Expenses] Pay Expense Success',
@@ -129,7 +130,7 @@ export const cancelExpenseFailure = createAction(
 
 export const refundExpense = createAction(
   '[Expenses] Refund Expense',
-  props<{ id: number; reason: string }>(),
+  props<{ id: number; reason: string; cash_session_id?: number }>(),
 );
 export const refundExpenseSuccess = createAction(
   '[Expenses] Refund Expense Success',

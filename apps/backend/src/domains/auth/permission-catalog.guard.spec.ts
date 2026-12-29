@@ -37,14 +37,18 @@ const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
  * ejemplo o anotan un dato técnico. Ninguna cambia algo del negocio.
  */
 const REVIEWED_ROUTES = new Set([
+  // QUI-1465: anota en Redis, por cinco minutos, qué equipo ya dijo el pago.
+  'POST /store/payment-voice/claim',
   'POST /store/orders/:orderId/flow/refund/money/preview',
   'POST /store/orders/:orderId/flow/refund/preview',
+  'POST /store/orders/bulk/export',
   'POST /store/orders/purchase-orders/cost-preview',
   'POST /store/orders/purchase-orders/new-item-conflicts',
   'POST /store/kitchen-fire/preview',
   'POST /store/brands/:id/products/preview',
   'POST /store/dispatch-notes/from-orders/validate',
   'POST /store/promotions/validate-code',
+  'POST /store/promotions/quote-automatic',
   'POST /store/accounting/bank-reconciliation/transactions/import/preview',
   'POST /store/print-formats/:formatType/preview',
   'POST /store/print-formats/render',
@@ -80,6 +84,9 @@ const REVIEWED_DELETES = new Set([
   'DELETE /store/products/bulk-images/session/:id',
   'DELETE /store/inventory/adjustments/bulk/session/:id',
   'DELETE /store/customers/:customerId/crm/segments/:segmentId',
+  // Solo su autor y antes de cargar: un archivo o una fila escrita a mano.
+  'DELETE /store/imports/:public_id/sources/:source_id',
+  'DELETE /store/imports/:public_id/tables/:table_id/rows/:row_ref',
 ]);
 
 describe('guard de CI · catálogo de permisos (QUI-1393)', () => {

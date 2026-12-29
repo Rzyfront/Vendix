@@ -368,6 +368,8 @@ export class ReconciliationListComponent {
 
   /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
   newFlow = signal(false);
+  /** QUI-1438: no se pudo saber cuál usa la tienda; se avisa y no se adivina. */
+  flowFailed = signal(false);
 
   /** P11: se puede configurar que nadie reabra lo cerrado. */
   allowReopen = signal(true);
@@ -376,7 +378,7 @@ export class ReconciliationListComponent {
     () => this.newFlow() && this.auth.hasPermission('store:settings:update'),
   );
 
-  basePath = computed(() => bankReconciliationPath(this.newFlow()));
+  basePath = computed(() => bankReconciliationPath(this.newFlow() || this.flowFailed()));
 
   editableAccounts = computed(() =>
     this.bankAccounts().filter((a) => a.can_edit !== false),
@@ -421,7 +423,7 @@ export class ReconciliationListComponent {
       .filter((a) => a.status === 'active' && a.can_edit !== false)
       .map((a) => ({
         value: a.id,
-        label: `${a.name} - ${a.bank_name}`,
+        label: `${a.name} - ${a.bank_name} (${a.account_number})`,
       })),
   );
 
@@ -436,10 +438,14 @@ export class ReconciliationListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          this.flowFailed.set(false);
           this.newFlow.set(res.data?.enabled === true);
           this.allowReopen.set(res.data?.allow_reopen !== false);
         },
-        error: () => this.newFlow.set(false),
+        error: (err) => {
+          this.flowFailed.set(true);
+          this.toastService.error(parseApiError(err).userMessage);
+        },
       });
     this.reconciliationService
       .getBankAccountScopeContext()
@@ -515,6 +521,10 @@ export class ReconciliationListComponent {
 
   openCreateModal(): void {
     if (!this.canCreateReconciliation()) return;
+    if (this.flowFailed()) {
+      this.loadData();
+      return;
+    }
     this.newRecForm = this.emptyForm();
     this.isCreateModalOpen.set(true);
   }

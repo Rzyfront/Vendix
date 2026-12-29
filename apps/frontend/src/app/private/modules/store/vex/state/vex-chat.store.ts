@@ -10,8 +10,12 @@ import { isPersistedStreamReply } from '../../../../../core/services/vexi-stream
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { VoiceMoveNoticeService } from '../../../../../core/services/voice-move-notice.service';
 import { PanelMessageReadoutService } from '../../../../../core/services/panel-message-readout.service';
-import { autoFallbackNotice } from '../../../../../core/services/voice-readout.types';
+import {
+  autoFallbackNotice,
+  voiceInUseLabel,
+} from '../../../../../core/services/voice-readout.types';
 import {
   VoiceConsentApplied,
   VoiceConsentReceipt,
@@ -37,6 +41,10 @@ import {
 } from '../../../../../core/store/vexi/vexi-objective.utils';
 import { cancelVexToolSteps, settleVexToolStep } from './vex-tool-state';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import {
+  AiPoolNotice,
+  AiPoolNoticeService,
+} from '../../../../../core/services/ai-pool-notice.service';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { VEX_COPY } from '../vex-copy';
@@ -431,9 +439,11 @@ export class VexChatStore {
   private readonly voice = inject(VexiVoicePipelineService);
   private readonly panelVoice = inject(PanelVoicePreferencesService);
   private readonly messageReadout = inject(PanelMessageReadoutService);
+  private readonly voiceMoveNotice = inject(VoiceMoveNoticeService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly objectiveApi = inject(VexiApiService);
   private readonly toast = inject(ToastService);
+  private readonly aiPoolNotice = inject(AiPoolNoticeService);
   private readonly activity = inject(VexTurnActivityService);
 
   private stream_sub?: Subscription;
@@ -591,6 +601,10 @@ export class VexChatStore {
   readonly error = this._error.asReadonly();
   readonly busy_plan_id = this._busy_plan_id.asReadonly();
   readonly voice_mode = this._voice_mode.asReadonly();
+  /** Cuál voz se está usando: «Voz del dispositivo · gratis». */
+  readonly voice_in_use = computed(() =>
+    voiceInUseLabel(this.panelVoice.mode(), this.panelVoice.activeSource()),
+  );
   readonly loading_audio_message_id =
     this._loading_audio_message_id.asReadonly();
   readonly speaking_message_id = computed<string | null>(() => {
@@ -624,7 +638,9 @@ export class VexChatStore {
     const next = !this._voice_mode();
     this._voice_mode.set(next);
     if (next) {
-      void this.voice.warm?.();
+      // Preparar la voz de Vendix genera audio: solo si alguien la activó.
+      if (this.panelVoice.mode() !== 'device') void this.voice.warm?.();
+      void this.voiceMoveNotice.tellOnce();
     } else {
       this.stopAudio();
     }
@@ -1225,7 +1241,7 @@ export class VexChatStore {
     if (!deciding && !this.turnInFlight()) return;
     // Its thread is read again on return: this copy stays behind.
     this.loaded_ids.delete(String(numeric));
-    this.activity.watch(numeric);
+    this.activity.watch(numeric, this._voice_mode());
   }
 
   /** The person closed Vex or is looking at another chat. */
@@ -1235,8 +1251,9 @@ export class VexChatStore {
 
   /**
    * The decision finished applying with nobody in front: asks for the turn
-   * that follows without opening it (the server runs it alone), with no voice,
-   * and follows it from outside like any other.
+   * that follows without opening it (the server runs it alone) and follows it
+   * from outside like any other. If they left in voice mode, only its short
+   * summary is said at the end.
    */
   private continueFromOutside(
     numeric: number,
@@ -1252,7 +1269,7 @@ export class VexChatStore {
     )
       // Refused: another turn already works there, and that one is followed.
       .catch(() => undefined)
-      .then(() => this.activity.watch(numeric));
+      .then(() => this.activity.watch(numeric, this._voice_mode()));
   }
 
   /**
@@ -2768,7 +2785,11 @@ export class VexChatStore {
             void this.openIntent(generation, Number(conversation_id), text, {
               attachmentIds: attachment_ids.length ? attachment_ids : undefined,
             }).then(
-              () => this.activity.watch(Number(conversation_id)),
+              () =>
+                this.activity.watch(
+                  Number(conversation_id),
+                  this._voice_mode(),
+                ),
               (error: unknown) =>
                 this.patchMessage(conversation_id, user_message_id, {
                   send_failed: true,
@@ -3081,6 +3102,8 @@ export class VexChatStore {
       options.continuation === 'resume' ? this.task_resumes + 1 : 0;
     const generation = this.stream_generation;
     const speak = options.speak === true;
+    const voiceMode = this.panelVoice.mode();
+    const serverSpeak = speak && voiceMode !== 'device';
     if (speak) this.voice.primeAudio?.();
     this._is_agent_typing.set(true);
     this._is_resuming.set(true);
@@ -3107,10 +3130,14 @@ export class VexChatStore {
         return { ...c, messages };
       }),
     );
-    this.openIntent(generation, numeric, '', options)
+    this.openIntent(generation, numeric, '', {
+      ...options,
+      // Con la voz del dispositivo no se pide audio al servidor.
+      ...(speak && !serverSpeak ? { speak: false } : {}),
+    })
       .then((stream_id) => {
         if (!stream_id || generation !== this.stream_generation) return;
-        if (speak) {
+        if (serverSpeak) {
           this._active_audio_message.set({
             turnId: stream_id,
             messageId: message_id,
@@ -3124,6 +3151,7 @@ export class VexChatStore {
           message_id,
           stream_id,
           true,
+          speak ? voiceMode : null,
         );
       })
       .catch((error) => {
@@ -3207,11 +3235,22 @@ export class VexChatStore {
     // Set by the `voice_status` frame. The live audio becomes the message's
     // reusable audio only when the server confirms no segment was lost.
     let voiceComplete = false;
-    const finishVoiceTurn = () => {
+    // La voz del dispositivo lee frase por frase mientras llega la respuesta.
+    let deviceReading = false;
+    const readWithDevice = () => {
+      if (deviceReading) return;
+      deviceReading = true;
+      this.voice.startDeviceTurn?.(stream_id, this.panelVoice.snapshot());
+      this._active_audio_message.set({ turnId: stream_id, messageId: target });
+      this._spoken_message_id.set(target);
+    };
+    const finishVoiceTurn = (finalText?: string) => {
       if (voiceFinished) return;
       voiceFinished = true;
-      this.voice.finishTurn?.(stream_id);
+      if (deviceReading) this.voice.finishDeviceTurn?.(stream_id, finalText);
+      else this.voice.finishTurn?.(stream_id);
     };
+    if (speakMode === 'device') readWithDevice();
     const recover = (reason: string) => {
       this.stream_sub = undefined;
       this.recoverTurn(numeric, conversation_id, target, stream_id, reason);
@@ -3275,23 +3314,35 @@ export class VexChatStore {
               });
             }
           }
-          // T14 / QUI-1298: en modo automático pasamos a la voz del equipo al
-          // terminar la respuesta en vez de anunciar que no habrá voz.
+          // T14 / QUI-1298: en modo automático se pasa a la voz del equipo en
+          // vez de anunciar que no habrá voz.
           if (chunk.type === 'voice_notice' && chunk.message) {
             voiceNoticeMessage = chunk.message;
             if (speakMode !== 'auto') {
               this.voice.notice(chunk.message);
+            } else if (!liveAudioSegments.length) {
+              // Ya se sabe que no habrá voz de Vendix: el dispositivo sigue.
+              const notice = autoFallbackNotice(chunk.message);
+              if (this.panelVoice.markFallbackToDevice(notice))
+                this.voice.notice(notice);
+              readWithDevice();
             }
           }
           if (chunk.type === 'voice_status')
             voiceComplete = chunk.complete === true;
           if (chunk.type === 'done' || chunk.type === 'error') {
             ended = true;
-            finishVoiceTurn();
+            // El dispositivo lee el texto final, que queda listo más abajo.
+            if (!deviceReading || chunk.type === 'error') finishVoiceTurn();
             this.live_turn = null;
             this.acknowledge(conversation_id, numeric, stream_id);
           }
           this.applyChunk(conversation_id, target, chunk);
+          if (deviceReading && !ended)
+            this.voice.pushDeviceText?.(
+              stream_id,
+              this.findMessageContent(conversation_id, target),
+            );
           // There is no question to repeat in a continuation: it goes on.
           if (
             continuation?.message_id === message_id &&
@@ -3315,17 +3366,8 @@ export class VexChatStore {
                 ordered,
               );
               this.panelVoice.resetActiveSource();
-            } else if (speakMode === 'device' && finalText) {
-              this._active_audio_message.set({
-                turnId: stream_id,
-                messageId: target,
-              });
-              this._spoken_message_id.set(target);
-              void this.voice.speakWithDevice?.(
-                stream_id,
-                finalText,
-                this.panelVoice.snapshot(),
-              );
+            } else if (deviceReading) {
+              finishVoiceTurn(finalText);
             } else if (
               speakMode === 'auto' &&
               liveAudioSegments.length === 0 &&
@@ -3463,6 +3505,8 @@ export class VexChatStore {
       type: string;
       content?: string;
       context_budget?: VexContextBudget;
+      /** `done`: the store's AI is about to pause, or just did (QUI-1473). */
+      ai_pool_notice?: AiPoolNotice;
       /** `done`: the turn closed incomplete; offer «Continuar». */
       pending_continuation?: boolean;
       summary?: string;
@@ -3646,6 +3690,7 @@ export class VexChatStore {
         return;
       }
       case 'done': {
+        this.aiPoolNotice.show(chunk.ai_pool_notice);
         // Absent budget keeps the previous value (never resets to 0).
         if (computeContextPercent(chunk.context_budget) !== null) {
           const budget = chunk.context_budget as VexContextBudget;

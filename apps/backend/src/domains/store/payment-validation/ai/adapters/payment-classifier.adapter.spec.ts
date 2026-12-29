@@ -10,8 +10,9 @@ jest.mock('../../../../../ai-engine/decisions/decisions-choice.client', () => ({
 
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { ClassificationInput } from '../../payment-validation.types';
+import { AI_CONFIG_KEY_INCLUDE } from '../../../../../ai-engine/ai-config-security';
 import { PaymentClassifierAdapter, estimateDecisionsTokens } from './payment-classifier.adapter';
-import { PROMPT_INJECTION_GUARD } from './payment-ai.schemas';
+import { PROMPT_INJECTION_GUARD, SOURCE_BANK_GUIDANCE } from './payment-ai.schemas';
 
 const DATA = {
   payment: { amount: 1000, currency: 'COP', registered_at: '2026-12-08T10:00', customer_name: 'A', destination_account_last4: null },
@@ -31,7 +32,7 @@ function build(opts: { allowed?: boolean; target?: boolean; app?: Record<string,
   const extraction = { extract: jest.fn() };
   const aiPool = {
     check: jest.fn().mockResolvedValue({ allowed: opts.allowed ?? true }),
-    consume: jest.fn().mockResolvedValue(undefined),
+    consumeUse: jest.fn().mockResolvedValue(undefined),
   };
   const app =
     opts.app === undefined
@@ -45,7 +46,7 @@ function build(opts: { allowed?: boolean; target?: boolean; app?: Record<string,
     },
   };
   const adapter = new PaymentClassifierAdapter(decisions as never, extraction as never, aiPool as never, prisma as never);
-  return { adapter, decisions, extraction, aiPool };
+  return { adapter, decisions, extraction, aiPool, prisma };
 }
 
 describe('PaymentClassifierAdapter', () => {
@@ -70,19 +71,29 @@ describe('PaymentClassifierAdapter', () => {
       path: 'primary',
       data: { verdict: 'CONSISTENT', confidence: 0.9, reason: null },
     });
-    expect(aiPool.consume).toHaveBeenCalledTimes(1);
-    expect(aiPool.consume).toHaveBeenCalledWith(3, 40, 'cls:1:decisions');
+    expect(aiPool.consumeUse).toHaveBeenCalledTimes(1);
+    expect(aiPool.consumeUse).toHaveBeenCalledWith(3, 'classification', 1, 'cls:1:decisions');
     expect(extraction.extract).not.toHaveBeenCalled();
     const call = decisions.askChoice.mock.calls[0][0];
     expect(call.timeoutMs).toBe(10000);
-    expect(call.instructions).toBe(`INSTR\n\n${PROMPT_INJECTION_GUARD}`);
+    expect(call.instructions).toBe(`INSTR\n\n${SOURCE_BANK_GUIDANCE}\n\n${PROMPT_INJECTION_GUARD}`);
     expect(Object.keys(call.criteria).sort()).toEqual(
       ['CONSISTENT', 'FRAUD_SUSPECTED', 'INCONSISTENT', 'INSUFFICIENT_DATA'],
     );
     expect(JSON.parse(call.state)).toEqual(JSON.parse(JSON.stringify(DATA)));
   });
 
-  it('H4 r4: decisions ok without usage charges an estimated minimum once, with the same key', async () => {
+  it('QUI-1479: reads the model with its saved key', async () => {
+    const { adapter, decisions, prisma } = build();
+    decisions.askChoice.mockResolvedValue({ ok: true, choice: 'CONSISTENT', confidence: 0.9, tokens: 40, cost: 0 });
+    await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
+    expect(prisma.ai_engine_applications.findUnique).toHaveBeenCalledWith({
+      where: { key: 'payment_validation_classifier' },
+      include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
+    });
+  });
+
+  it('QUI-1477: decisions ok without usage still charges one classification, with the same key', async () => {
     const { adapter, decisions, aiPool } = build();
     decisions.askChoice.mockResolvedValue({ ok: true, choice: 'CONSISTENT', confidence: 0.9, tokens: 0, cost: 0 });
     const res = await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
@@ -90,9 +101,9 @@ describe('PaymentClassifierAdapter', () => {
     const call = decisions.askChoice.mock.calls[0][0];
     const expected = estimateDecisionsTokens(call.state, call.instructions, call.criteria);
     expect(expected).toBeGreaterThan(0);
-    expect(aiPool.consume).toHaveBeenCalledTimes(1);
-    expect(aiPool.consume).toHaveBeenCalledWith(3, expected, 'cls:1:decisions');
-    // The trace carries the charged amount, so the assistant ledger and the pool agree.
+    expect(aiPool.consumeUse).toHaveBeenCalledTimes(1);
+    expect(aiPool.consumeUse).toHaveBeenCalledWith(3, 'classification', 1, 'cls:1:decisions');
+    // The trace keeps the estimated tokens of the call for the ledger.
     expect((res as { calls: Array<{ tokens: number }> }).calls[0].tokens).toBe(expected);
   });
 
@@ -101,7 +112,7 @@ describe('PaymentClassifierAdapter', () => {
     decisions.askChoice.mockResolvedValue({ ok: false, reason: 'provider_error', tokens: 0, cost: 0 });
     extraction.extract.mockRejectedValue(new Error('down'));
     await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
-    expect(aiPool.consume).not.toHaveBeenCalled();
+    expect(aiPool.consumeUse).not.toHaveBeenCalled();
   });
 
   it('decisions timeout: falls back to chat with path fallback', async () => {
@@ -122,8 +133,8 @@ describe('PaymentClassifierAdapter', () => {
       poolDedupId: 'cls:1:chat',
     });
     const content: string = extraction.extract.mock.calls[0][0].messages[0].content;
-    expect(content).toBe(`${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(DATA)}\n</data>`);
-    expect(aiPool.consume).not.toHaveBeenCalled();
+    expect(content).toBe(`${SOURCE_BANK_GUIDANCE}\n\n${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(DATA)}\n</data>`);
+    expect(aiPool.consumeUse).not.toHaveBeenCalled();
     expect((res as { calls: Array<{ app_key: string; ok: boolean }> }).calls.map((c) => [c.app_key, c.ok])).toEqual([
       ['payment_validation_classifier', false],
       ['payment_validation_classifier_chat', true],

@@ -7,21 +7,25 @@ import {
 } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 
 import {
   AlertBannerComponent,
-  BadgeComponent,
   ButtonComponent,
   CardComponent,
+  DialogService,
   IconComponent,
   ItemListCardConfig,
   ResponsiveDataViewComponent,
   SpinnerComponent,
   StickyHeaderComponent,
   TableColumn,
+  ToastService,
 } from '../../../../../shared/components';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { SAME_NIT_GUIDE_PARAMS } from '../../../../../shared/components/same-nit-notice/same-nit.model';
+import { SameNitGuideComponent } from './components/same-nit-guide.component';
 import { ChangeFiscalScopeWizardComponent } from './components/change-fiscal-scope-wizard.component';
 import {
   FiscalScopeApplyResult,
@@ -29,6 +33,7 @@ import {
   FiscalScopeCurrentState,
   FiscalScopeValue,
   FiscalScopeWizardService,
+  humanScheduledDate,
 } from './services/fiscal-scope.service';
 import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
@@ -43,12 +48,13 @@ type FiscalScopeAuditLogRow = FiscalScopeAuditLogEntry & {
   standalone: true,
   imports: [
     AlertBannerComponent,
-    BadgeComponent,
     ButtonComponent,
     CardComponent,
     ChangeFiscalScopeWizardComponent,
     IconComponent,
     ResponsiveDataViewComponent,
+    RouterLink,
+    SameNitGuideComponent,
     SpinnerComponent,
     StickyHeaderComponent,
   ],
@@ -59,6 +65,12 @@ export class FiscalScopeComponent {
   private readonly service = inject(FiscalScopeWizardService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly authFacade = inject(AuthFacade);
+  private readonly dialog = inject(DialogService);
+  private readonly toast = inject(ToastService);
+
+  /** QUI-1451: solo para quien llega desde el aviso de NIT repetido. */
+  readonly showSameNitGuide =
+    inject(ActivatedRoute).snapshot.queryParamMap.get('guia') === SAME_NIT_GUIDE_PARAMS.guia;
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -75,12 +87,21 @@ export class FiscalScopeComponent {
   );
   readonly currentLabel = computed(() =>
     this.current() === 'ORGANIZATION'
-      ? 'Organización (NIT consolidado)'
-      : 'Por tienda (NIT por tienda)',
+      ? 'Una sola empresa con un NIT'
+      : 'Cada tienda con su NIT',
   );
-  readonly invalidOrganizationTarget = computed(
-    () => this.operatingScope() === 'STORE',
+  /** El asistente cambia primero la forma de trabajar y después la de facturar. */
+  readonly needsOperatingChange = computed(
+    () => this.current() === 'STORE' && this.operatingScope() === 'STORE',
   );
+  readonly scheduledChange = computed(() =>
+    this.current() === 'STORE' ? (this.state()?.scheduled_change ?? null) : null,
+  );
+  readonly scheduledDate = computed(() => {
+    const change = this.scheduledChange();
+    return change ? humanScheduledDate(change.scheduled_for) : '';
+  });
+  readonly cancelling = signal(false);
   readonly auditLog = computed<FiscalScopeAuditLogRow[]>(() =>
     (this.state()?.audit_log_recent ?? []).map((entry) => ({
       ...entry,
@@ -147,7 +168,6 @@ export class FiscalScopeComponent {
 
   selectScope(target: FiscalScopeValue): void {
     if (!this.editable() || target === this.current()) return;
-    if (target === 'ORGANIZATION' && this.invalidOrganizationTarget()) return;
     this.pendingTarget.set(target);
     this.wizardOpen.set(true);
   }
@@ -157,6 +177,39 @@ export class FiscalScopeComponent {
     const target: FiscalScopeValue =
       this.current() === 'ORGANIZATION' ? 'STORE' : 'ORGANIZATION';
     this.selectScope(target);
+  }
+
+  async cancelSchedule(): Promise<void> {
+    if (this.cancelling()) return;
+    const confirmed = await this.dialog.confirm({
+      title: 'Cancelar el cambio programado',
+      message: `Tus tiendas seguirán facturando como hoy después del ${this.scheduledDate()}.`,
+      confirmText: 'Sí, cancelarlo',
+      cancelText: 'Dejarlo programado',
+    });
+    if (!confirmed) return;
+    this.cancelling.set(true);
+    this.service
+      .cancelSchedule()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.cancelling.set(false);
+          this.toast.success('Cambio programado cancelado. Todo sigue igual.');
+          this.loadCurrent();
+        },
+        error: (err: HttpErrorResponse) => {
+          this.cancelling.set(false);
+          this.toast.error(this.humanError(err));
+          // Pudo aplicarse o cancelarse mientras tanto.
+          this.loadCurrent();
+        },
+      });
+  }
+
+  onOperatingApplied(): void {
+    this.loadCurrent();
+    this.authFacade.refreshUser();
   }
 
   onApplied(_result: FiscalScopeApplyResult): void {
@@ -181,20 +234,18 @@ export class FiscalScopeComponent {
 
   scopeLabel(value: FiscalScopeValue | null | undefined): string {
     if (!value) return '-';
-    return value === 'ORGANIZATION' ? 'Organización' : 'Por tienda';
+    return value === 'ORGANIZATION' ? 'Una sola empresa' : 'Cada tienda con su NIT';
   }
 
   operatingLabel(): string {
     return this.operatingScope() === 'ORGANIZATION'
-      ? 'Operación consolidada'
-      : 'Operación por tienda';
+      ? 'Tus tiendas trabajan juntas'
+      : 'Cada tienda trabaja por separado';
   }
 
   scopeCardClasses(scope: FiscalScopeValue): string {
     const selected = this.current() === scope;
-    const disabled =
-      !this.editable() ||
-      (scope === 'ORGANIZATION' && this.invalidOrganizationTarget());
+    const disabled = !this.editable();
     return [
       'w-full rounded-2xl border p-5 text-left transition-all duration-200',
       'focus:outline-none focus:ring-2 focus:ring-primary/40',
@@ -206,7 +257,7 @@ export class FiscalScopeComponent {
   }
 
   private changeLabel(entry: FiscalScopeAuditLogEntry): string {
-    return `${this.scopeLabel(entry.previous_value)} -> ${this.scopeLabel(entry.new_value)}`;
+    return `${this.scopeLabel(entry.previous_value)} → ${this.scopeLabel(entry.new_value)}`;
   }
 
   private reasonLabel(value: string | null | undefined): string {
@@ -223,12 +274,12 @@ export class FiscalScopeComponent {
       return 'No se pudo conectar con el servidor.';
     }
     if (status === 401 || status === 403) {
-      return 'No tienes permisos para ver o cambiar el modo fiscal.';
+      return 'No tienes permiso para ver o cambiar cómo facturan tus tiendas.';
     }
     const payload: any = err?.error;
     const msg = payload?.message;
     if (Array.isArray(msg)) return msg.filter(Boolean).join('. ');
     if (typeof msg === 'string' && msg.trim()) return msg;
-    return 'No se pudo cargar el modo fiscal de la organización.';
+    return 'No se pudo cargar cómo facturan tus tiendas.';
   }
 }

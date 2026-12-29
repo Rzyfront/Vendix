@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { By } from '@angular/platform-browser';
+import { CurrencyFormatService } from '../../pipes/currency';
 import { OptionsDropdownComponent } from './options-dropdown.component';
 
 describe('OptionsDropdownComponent accessible identity', () => {
@@ -10,7 +11,13 @@ describe('OptionsDropdownComponent accessible identity', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [OptionsDropdownComponent],
-      providers: [provideZonelessChangeDetection()],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyFormatStyle: signal('dot_comma'), currencyDecimals: signal(0) },
+        },
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(OptionsDropdownComponent);
     component = fixture.componentInstance;
@@ -64,6 +71,42 @@ describe('OptionsDropdownComponent accessible identity', () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
     await render();
     expect(filterChange).toHaveBeenCalledWith({ status: 'closed' });
+  });
+
+  for (const [typed, shown, sent] of [
+    ['50.000', '50.000', '50000'],
+    ['50000', '50.000', '50000'],
+    ['1.200.000', '1.200.000', '1200000'],
+  ]) {
+    it(`an amount typed as «${typed}» is sent as ${sent}`, async () => {
+      fixture.componentRef.setInput('debounceMs', 0);
+      fixture.componentRef.setInput('filters', [{ key: 'min_total', label: 'Valor desde', type: 'amount' }]);
+      const filterChange = jasmine.createSpy('filterChange');
+      component.filterChange.subscribe(filterChange);
+      await render();
+      click('.filters-trigger');
+      await render();
+      const field = fixture.debugElement.query(By.css('input[appCurrencyInput]')).nativeElement as HTMLInputElement;
+      expect((fixture.debugElement.query(By.css('.filter-label')).nativeElement as HTMLLabelElement).htmlFor).toBe(field.id);
+      field.dispatchEvent(new Event('focus'));
+      field.value = typed;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      await render();
+      expect(filterChange).toHaveBeenCalledWith({ min_total: sent });
+      field.dispatchEvent(new Event('blur'));
+      expect(field.value).toBe(shown);
+    });
+  }
+
+  it('an applied amount reads with thousands separators', async () => {
+    fixture.componentRef.setInput('adaptive', true);
+    fixture.componentRef.setInput('filters', [{ key: 'min_total', label: 'Valor desde', type: 'amount' }]);
+    fixture.componentRef.setInput('filterValues', { min_total: '50000' });
+    await render();
+    click('.filters-trigger');
+    await render();
+    expect(fixture.debugElement.query(By.css('.active-filter')).nativeElement.textContent).toContain('50.000');
   });
 
   it('associates same-key filter labels to distinct controls and exposes a clear aria-label', async () => {

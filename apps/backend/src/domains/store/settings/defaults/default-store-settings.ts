@@ -576,12 +576,16 @@ export function getDefaultStoreSettings(): StoreSettings {
       // todas las estaciones imprimen cuando se pide.
       hybrid_printing: { print_trigger: 'manual', screen_only_kds_ids: [] },
       kds_voice_enabled: false,
+      // QUI-1457 — encendido: «Iniciar» y «Listo» abren la ventana de confirmación.
+      kds_confirm_status_change: true,
       kds_delivery_mode: 'off',
       // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
       block_close_without_payment: false,
       // QUI-1321 — apagado: el modal de agregar productos a la mesa sigue
       // listando y buscando productos como hoy (sin vista de categorías).
       table_search_by_categories: false,
+      // QUI-1458 — apagado: cada línea se entrega a mano, como hoy.
+      auto_delivery: false,
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta
@@ -699,6 +703,12 @@ export function getDefaultStoreSettings(): StoreSettings {
     // default for new and existing stores; only an explicit `true` turns it on.
     vexi_public: {
       enabled: false,
+    },
+
+    // Voz (QUI-1466): la del dispositivo, gratis. Las que gastan saldo de IA
+    // solo suenan si alguien las activa.
+    voice: {
+      default_mode: 'device',
     },
 
     // Módulo Apps (apps-module D3/T8; apps-vistas-f1 S1) — estándar, encendido

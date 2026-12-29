@@ -110,7 +110,185 @@ describe('FiscalProductionReadinessService', () => {
         environment: 'production',
       }),
       orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+      // QUI-1439: los registros completos del set no viajan en cada emisión.
+      omit: { enablement_evidence: true, last_test_result: true },
     });
+  });
+
+  it('lee una vez las resoluciones propias y las dos sondas de la clave siguen bloqueando (QUI-1439)', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+    const row = (id: number, fingerprint: string) => ({
+      id,
+      prefix: `F${id}`,
+      resolution_number: `R${id}`,
+      technical_key: null,
+      technical_key_fingerprint: fingerprint,
+      accounting_entity: { tax_id: '900123456' },
+    });
+    const resolveWith = async (own: unknown[], foreign: unknown[]) => {
+      const { service, client } = createService(readyConfig());
+      const findMany = client.invoice_resolutions.findMany;
+      findMany.mockImplementation(async ({ where }: any) => (where.OR ? foreign : own));
+      const evaluate = jest.spyOn(service, 'evaluateProductionReadiness');
+      const error = await service
+        .resolveOwnSoftwareConfig({
+          organization_id: 1,
+          store_id: 2,
+          accounting_entity_id: 77,
+          configuration_type: 'invoicing',
+        })
+        .then(
+          () => null,
+          (e: any) => e,
+        );
+      const ownReads = findMany.mock.calls.filter(([args]: any) => !args.where.OR);
+      expect(ownReads).toHaveLength(1);
+      expect(ownReads[0][0].where).toEqual({
+        organization_id: 1,
+        accounting_entity_id: 77,
+        document_type: 'sales_invoice',
+        is_active: true,
+      });
+      const uniqueness = evaluate.mock.results[0].value.checks.find(
+        (check: any) => check.key === 'technical_key_uniqueness',
+      );
+      return {
+        blocked: error && JSON.stringify(error.getResponse()),
+        action: uniqueness.action,
+      };
+    };
+
+    expect((await resolveWith([row(9, 'b'), row(8, 'a')], [])).blocked).toBeNull();
+    // Clave repetida entre dos rangos propios: el error bloquea y solo lleva el
+    // requisito que falta; los rangos los nombra la lista que evalúa el gate,
+    // primero el más antiguo.
+    const repeated = await resolveWith([row(9, 'a'), row(8, 'a')], []);
+    expect(repeated.blocked).toContain('"missing":["technical_key_uniqueness"]');
+    expect(repeated.action).toMatch(/R8.*R9/);
+    // Clave de otro NIT.
+    expect(
+      (await resolveWith([row(9, 'a')], [{ id: 5, prefix: 'X', accounting_entity: { tax_id: '901' } }])).blocked,
+    ).toContain('technical_key_per_nit');
+  });
+
+  describe('prueba del set leída aparte (QUI-1439)', () => {
+    const resolveWith = async (evidence: unknown, last: unknown) => {
+      process.env.NODE_ENV = 'production';
+      process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+      const { service, client } = createService();
+      const { enablement_evidence: _e, last_test_result: _l, ...row } = readyConfig();
+      const verdict = evidence as any;
+      const proven = verdict?.success === true || verdict?.dian_response?.success === true;
+      client.dian_configurations.findFirst.mockImplementation(async ({ where, omit }: any) => {
+        if (omit) return row;
+        if (where.OR) return proven ? { id: 1 } : null;
+        return { enablement_evidence: evidence, last_test_result: last };
+      });
+      return service.resolveOwnSoftwareConfig({
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        configuration_type: 'invoicing',
+      });
+    };
+
+    it('con el veredicto favorable en la evidencia, deja emitir', async () => {
+      await expect(
+        resolveWith({ dian_response: { success: true } }, { success: false }),
+      ).resolves.toMatchObject({ id: 1 });
+    });
+
+    it('con una evidencia sin veredicto decide el último lote, como siempre', async () => {
+      await expect(resolveWith({ track_id: 't' }, { success: true })).resolves.toMatchObject({ id: 1 });
+      await expect(resolveWith({ track_id: 't' }, { success: false })).rejects.toBeDefined();
+    });
+
+    it('sin evidencia bloquea aunque el último lote haya pasado', async () => {
+      await expect(resolveWith(null, { success: true })).rejects.toBeDefined();
+    });
+  });
+
+  // QUI-1451 + QUI-1396: el modo de la organización se comprueba en la misma lectura.
+  it('si la entidad pedida es la vigente, no lee aparte el modo de la organización', async () => {
+    const { service, client } = createService(readyConfig());
+    const organizations = { findUnique: jest.fn() };
+    Object.assign(client, { organizations });
+
+    await service.resolveOwnSoftwareConfig({
+      organization_id: 1,
+      store_id: 2,
+      accounting_entity_id: 77,
+      configuration_type: 'invoicing',
+      requireProduction: false,
+    });
+
+    expect(organizations.findUnique).not.toHaveBeenCalled();
+    expect(client.dian_configurations.findFirst).toHaveBeenCalledTimes(1);
+    expect(client.dian_configurations.findFirst.mock.calls[0][0].where).toMatchObject({
+      accounting_entity_id: 77,
+      accounting_entity: {
+        NOT: { fiscal_scope: 'STORE', organization: { fiscal_scope: 'ORGANIZATION' } },
+      },
+    });
+  });
+
+  it('si la organización no tiene la suya habilitada, sigue sirviendo la de la tienda', async () => {
+    const { service, client } = createService(readyConfig());
+    jest
+      .spyOn(service as any, 'withCurrentEntity')
+      .mockImplementation(async (params: any) => ({ ...params, accounting_entity_id: 99 }));
+    client.dian_configurations.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      service.resolveOwnSoftwareConfig({
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        configuration_type: 'invoicing',
+        requireProduction: false,
+      }),
+    ).resolves.toMatchObject({ id: 1 });
+
+    expect(
+      client.dian_configurations.findFirst.mock.calls.map(
+        ([args]: any[]) => args.where.accounting_entity_id,
+      ),
+    ).toEqual([77, 99, 77]);
+  });
+
+  it('la revisión previa tampoco reporta un bloqueo cuando sirve la de la tienda, y juzga su identidad', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+    const { service, client } = createService(readyConfig());
+    jest
+      .spyOn(service as any, 'withCurrentEntity')
+      .mockImplementation(async (params: any) => ({ ...params, accounting_entity_id: 99 }));
+    client.dian_configurations.findFirst.mockImplementation(async ({ where }: any) =>
+      where.accounting_entity_id === 99 || where.accounting_entity ? null : readyConfig(),
+    );
+    const identity = jest
+      .spyOn(service as any, 'assertIssuerIdentityResolvable')
+      .mockResolvedValue(undefined);
+    Object.assign(client.accounting_entities, { findFirst: jest.fn().mockResolvedValue(null) });
+    const document = {
+      organization_id: 1,
+      store_id: 2,
+      accounting_entity_id: 77,
+      configuration_type: 'invoicing' as const,
+    };
+
+    await expect(service.collectIssuerReadiness(document)).resolves.toEqual([]);
+    expect(identity.mock.calls[0][0]).toMatchObject({ accounting_entity_id: 77 });
+
+    // Con la de la organización habilitada, el emisor es ella.
+    client.dian_configurations.findFirst.mockImplementation(async ({ where }: any) =>
+      where.accounting_entity ? null : readyConfig({ accounting_entity_id: where.accounting_entity_id }),
+    );
+    await service.collectIssuerReadiness(document);
+    expect(identity.mock.calls[1][0]).toMatchObject({ accounting_entity_id: 99 });
   });
 
   it('una fila con habilitación heredada pasa el gate de producción y la prueba del set', async () => {

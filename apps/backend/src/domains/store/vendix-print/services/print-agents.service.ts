@@ -26,6 +26,8 @@ import {
 import { UpdatePrintPrinterDto } from '../dto/vendix-print.dto';
 import { PrintAgentHubService } from './print-agent-hub.service';
 import { PrintJobsService } from './print-jobs.service';
+import { PrintRoutesService } from './print-routes.service';
+import { paperKindOf, supportsSheets } from '../utils/print-paper.util';
 
 const pairingKey = (code: string) => `vendix-print:pair:${hashPairingCode(code)}`;
 
@@ -40,6 +42,7 @@ const PRINTER_VIEW = {
   printer_key: true,
   connection: true,
   paper_width_mm: true,
+  dpi: true,
   is_active: true,
   is_available: true,
   status_message: true,
@@ -53,6 +56,7 @@ export class PrintAgentsService {
     private readonly storeRunner: StoreContextRunner,
     private readonly hub: PrintAgentHubService,
     private readonly jobs: PrintJobsService,
+    private readonly routes: PrintRoutesService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
@@ -183,14 +187,34 @@ export class PrintAgentsService {
   async updatePrinter(id: number, dto: UpdatePrintPrinterDto) {
     const printer = await this.prisma.print_printers.findFirst({
       where: { id, agent: { revoked_at: null } },
-      select: { id: true, agent_id: true },
+      select: {
+        id: true,
+        agent_id: true,
+        connection: true,
+        paper_width_mm: true,
+        agent: { select: { app_version: true } },
+      },
     });
     if (!printer) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PRINTER_NOT_FOUND_001);
+    const kind = paperKindOf(dto.paper_width_mm ?? printer.paper_width_mm);
+    const changesKind = kind !== paperKindOf(printer.paper_width_mm);
+    if (changesKind) {
+      if (
+        kind === 'sheet' &&
+        (printer.connection !== 'windows' || !supportsSheets(printer.agent.app_version))
+      ) {
+        throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_SHEETS_UNSUPPORTED_001);
+      }
+      if (await this.routes.hasOtherPaper(id, kind)) {
+        throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PAPER_IN_USE_001);
+      }
+    }
     await this.prisma.print_printers.updateMany({
       where: { id },
       data: {
         ...(dto.name !== undefined && { name: dto.name.trim() }),
         ...(dto.paper_width_mm !== undefined && { paper_width_mm: dto.paper_width_mm }),
+        ...(dto.dpi !== undefined && { dpi: dto.dpi }),
         ...(dto.is_active !== undefined && { is_active: dto.is_active }),
       },
     });
@@ -199,6 +223,12 @@ export class PrintAgentsService {
         { printer_id: id },
         PRINT_JOB_REASONS.PRINTER_DISABLED,
         'La impresora se desactivó en Vendix.',
+      );
+    } else if (changesKind) {
+      await this.jobs.failWaiting(
+        { printer_id: id },
+        PRINT_JOB_REASONS.PAPER_CHANGED,
+        'La impresora cambió de papel en Vendix.',
       );
     }
     this.hub.notify(printer.agent_id, 'config');

@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
 import { of, Subject } from 'rxjs';
 
 import { StoresComponent } from './stores.component';
@@ -274,5 +275,54 @@ describe('StoresComponent · «Notificaciones» de la configuración cambia al p
 
     expect(onConfirmed).toHaveBeenCalled();
     expect(component.isSettingsModalOpen()).toBeFalse();
+  });
+});
+
+describe('StoresComponent · tienda nueva como establecimiento (QUI-1451)', () => {
+  function create(fiscalScope: 'STORE' | 'ORGANIZATION') {
+    const navigate = jasmine.createSpy('navigate').and.resolveTo(true);
+    TestBed.configureTestingModule({
+      imports: [StoresComponent],
+      providers: [
+        {
+          provide: OrganizationStoresService,
+          useValue: {
+            createStore: () =>
+              of({ success: true, data: { id: 31, name: 'Tienda Nueva' } }),
+          },
+        },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: DialogService, useValue: {} },
+        { provide: ToastService, useValue: { success: () => undefined } },
+        { provide: EnvironmentSwitchService, useValue: {} },
+        { provide: Router, useValue: { navigate } },
+        {
+          provide: AuthFacade,
+          useValue: { fiscalScope: () => fiscalScope, hasPermission: () => true },
+        },
+      ],
+    });
+    TestBed.overrideComponent(StoresComponent, {
+      set: { template: '', imports: [] },
+    });
+    const component = TestBed.createComponent(StoresComponent).componentInstance;
+    spyOn(component, 'loadStores');
+    spyOn(component, 'loadStats');
+    component.createStore({ name: 'Tienda Nueva' });
+    return { component, navigate };
+  }
+
+  it('con NIT de la organización ofrece agregarla y lleva a sus establecimientos', () => {
+    const { component, navigate } = create('ORGANIZATION');
+    expect(component.newEstablishmentMessage()).toContain('Tienda Nueva');
+    component.goToNewEstablishment(component.newEstablishment()!.id);
+    expect(navigate).toHaveBeenCalledWith(['/admin/invoicing/establishments'], {
+      queryParams: { establishment_store_id: 31 },
+    });
+    expect(component.newEstablishment()).toBeNull();
+  });
+
+  it('con un NIT por tienda no pregunta nada', () => {
+    expect(create('STORE').component.newEstablishment()).toBeNull();
   });
 });

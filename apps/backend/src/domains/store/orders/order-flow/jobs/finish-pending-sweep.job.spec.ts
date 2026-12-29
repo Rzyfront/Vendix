@@ -79,6 +79,15 @@ describe('FinishPendingSweepJob', () => {
     });
   });
 
+  it('QUI-1440: una orden que alguien está cobrando (waiting) conserva la marca para el próximo barrido', async () => {
+    orderFlow.resumeFinishPendingAfterPayment
+      .mockResolvedValueOnce('waiting')
+      .mockResolvedValueOnce('resolved');
+    await expect(job.sweep(now)).resolves.toBe(1);
+    expect(globalPrisma.orders.updateMany).not.toHaveBeenCalled();
+    expect(orderFlow.recordFinishPendingFailure).not.toHaveBeenCalled();
+  });
+
   it('one failing order does not stop the rest of the batch', async () => {
     orderFlow.resumeFinishPendingAfterPayment
       .mockRejectedValueOnce(new Error('still down'))

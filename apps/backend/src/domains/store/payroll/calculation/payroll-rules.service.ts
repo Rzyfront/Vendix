@@ -15,6 +15,7 @@ import {
   PayrollUpdateAvailable,
 } from './interfaces/payroll-rules.interface';
 import { getDefaultPayrollRules } from './colombian-rules';
+import { resolveSettlementLegalValues } from '../settlements/settlement-legal-values';
 
 @Injectable()
 export class PayrollRulesService {
@@ -26,7 +27,10 @@ export class PayrollRulesService {
 
   /**
    * Resolves the effective PayrollRules for a given year.
-   * Resolution chain: store override → org override → system defaults → hardcoded
+   * Resolution chain: store override → org override → system defaults → hardcoded.
+   * The minimum wage and the transport subsidy never go below the legal ones
+   * of the year, same floor as the final settlement: many organizations have
+   * last year's figures saved (QUI-1416). Nothing saved is changed.
    */
   async getRulesForYear(year: number, store_id?: number | null): Promise<PayrollRules> {
     const store_settings = store_id
@@ -54,7 +58,16 @@ export class PayrollRulesService {
     // Base = system defaults si existen, sino hardcoded
     const base = system_rules ?? getDefaultPayrollRules(year);
 
-    return this.mergeRules(this.mergeRules(base, db_rules), store_rules);
+    const rules = this.mergeRules(
+      this.mergeRules(base, db_rules),
+      store_rules,
+    );
+    const { minimum_wage, transport_subsidy } = resolveSettlementLegalValues(
+      year,
+      rules,
+      await this.getPublishedLegalValues(year),
+    );
+    return { ...rules, minimum_wage, transport_subsidy };
   }
 
   /**

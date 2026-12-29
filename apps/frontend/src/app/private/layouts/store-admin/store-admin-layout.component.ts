@@ -58,6 +58,9 @@ import type { StoreSettings } from '../../../core/models/store-settings.interfac
 import { STORE_ADMIN_MENU_ITEMS } from './store-admin-menu-items';
 import { combineLatest } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, filter, startWith } from 'rxjs/operators';
+import { HoverCardComponent } from '../../../shared/components/hover-card/hover-card.component';
+import { canManageSubscription } from '../../../core/guards/subscription-management.guard';
+import { PlanChipCardComponent } from './plan-chip-card/plan-chip-card.component';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
@@ -87,6 +90,8 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     AttendanceHostComponent,
     PullToRefreshDirective,
     SettingsSectionsModalComponent,
+    HoverCardComponent,
+    PlanChipCardComponent,
   ],
   template: `
     <div class="admin-layout-shell flex">
@@ -115,10 +120,14 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         <!-- Footer Content -->
         <div slot="footer" class="sidebar-footer-content">
           @if (canManageSubscription()) {
+          <app-hover-card #planCard label="Tu plan y tu uso de IA" placement="above-start">
           <a
             class="footer-info-item footer-info-item--clickable"
-            routerLink="/admin/subscription"
-            role="button"
+            href="/admin/subscription"
+            aria-haspopup="dialog"
+            [attr.aria-expanded]="planCard.open()"
+            (pointerdown)="planPointer = $event.pointerType"
+            (click)="onPlanChip($event, planCard)"
             [attr.aria-label]="
               'Ir al módulo de suscripción · ' + planDisplayName()
             "
@@ -180,6 +189,14 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
               </div>
             </div>
           </a>
+          <ng-template #card>
+            @defer (on immediate) {
+              <app-plan-chip-card [planName]="planDisplayName()" [cyclePercent]="cyclePercent()" />
+            } @placeholder {
+              <div class="w-60 text-xs text-text-secondary" role="status">Cargando…</div>
+            }
+          </ng-template>
+          </app-hover-card>
           }
         </div>
       </app-sidebar>
@@ -191,11 +208,11 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         aria-live="polite"
         aria-atomic="true"
       >
-        <div class="rounded-2xl border border-dashed border-gray-300 bg-white p-5 dark:border-gray-700 dark:bg-gray-900">
-          <p class="text-sm font-medium text-gray-900 dark:text-gray-100">
+        <div class="rounded-2xl border border-dashed border-gray-300 bg-white p-5">
+          <p class="text-sm font-medium text-gray-900">
             Tu cuenta no tiene módulos habilitados.
           </p>
-          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+          <p class="mt-2 text-xs text-gray-500">
             Pídele a tu administrador que active los módulos que necesitas.
           </p>
         </div>
@@ -267,13 +284,15 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
       </div>
     </div>
 
-    <!-- Weekly Report Takeover (Tu Semana en Vendix) -->
+    <!-- Weekly Report Takeover (Tu Semana en Vendix). Se descarga al abrirla. -->
     @if (showWeeklyReportTakeover() && weeklyReportSnapshot(); as wr) {
-      <app-weekly-report-stories
-        [report]="wr"
-        (closed)="onCloseWeeklyReport()"
-        (viewed)="onCloseWeeklyReport()"
-      ></app-weekly-report-stories>
+      @defer (on immediate) {
+        <app-weekly-report-stories
+          [report]="wr"
+          (closed)="onCloseWeeklyReport()"
+          (viewed)="onCloseWeeklyReport()"
+        ></app-weekly-report-stories>
+      }
     }
 
     <!-- QUI-1228: sections of Configuración -->
@@ -298,9 +317,12 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     <app-industry-paywall-outlet />
 
     <!-- Avatar flotante de Vex (agentes-admin S3): no es un chat, solo
-         lleva a /admin/vex. El Vexi interno ya no existe en el admin. -->
+         lleva a /admin/vex. El Vexi interno ya no existe en el admin.
+         Trae la lectura en voz alta: se baja aparte, no con el panel. -->
     @if (showVexFloatingAvatar()) {
-      <app-vex-floating-avatar />
+      @defer (on idle) {
+        <app-vex-floating-avatar />
+      }
     }
   `,
   styleUrls: ['./store-admin-layout.component.scss'],
@@ -523,17 +545,29 @@ export class StoreAdminLayoutComponent {
    * route. Owner-only (owner + super_admin). Backed by AuthFacade signals so
    * it stays reactive (zoneless-safe).
    */
-  readonly canManageSubscription = computed<boolean>(
-    () =>
-      this.authFacade.isOwner() ||
-      this.authFacade.hasAnyRole([
-        'owner',
-        'OWNER',
-        'super_admin',
-        'STORE_OWNER',
-        'ORG_OWNER',
-      ]),
+  readonly canManageSubscription = computed<boolean>(() =>
+    canManageSubscription(this.authFacade),
   );
+
+  /** How the plan chip was pressed; `''` = keyboard. */
+  protected planPointer = '';
+
+  /**
+   * Mouse and Enter go to the plan, as always. There is no hover on a touch
+   * screen, so a tap opens the card, which has the link to the plan.
+   */
+  protected onPlanChip(event: MouseEvent, card: HoverCardComponent): void {
+    const touch = this.planPointer === 'touch' || this.planPointer === 'pen';
+    this.planPointer = '';
+    if (!touch && (event.ctrlKey || event.metaKey || event.shiftKey)) return;
+    event.preventDefault();
+    if (touch) {
+      card.toggle();
+      return;
+    }
+    card.close();
+    void this.router.navigateByUrl('/admin/subscription');
+  }
 
   /**
    * True when the current store has at least one PQR. Drives the

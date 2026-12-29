@@ -95,6 +95,7 @@ import {
   shouldSwitchCodToFreeCredit,
 } from '../../../utils/cod-free-credit.util';
 import { MultiSelectorOption } from '../../../../../../../shared/components/multi-selector/multi-selector.component';
+import { SavedSaleTotals, savedSaleTotals } from '../../../utils/saved-sale-totals.util';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
@@ -723,6 +724,8 @@ export class PosPaymentStepComponent implements OnInit {
   private wompiPollingSubscription: Subscription | null = null;
   private wompiPaymentId: string | null = null;
   private wompiPaymentDbId: number | null = null;
+  /** Montos guardados de la venta que espera a Wompi, para la confirmación. */
+  private wompiSaleTotals: SavedSaleTotals = {};
   readonly wompiPollingState = signal<{
     active: boolean;
     attempts: number;
@@ -1317,6 +1320,8 @@ export class PosPaymentStepComponent implements OnInit {
   onCollectorSubmit(submit: PaymentSubmit, partialConfirmed = false): void {
     if (this.processing()) return;
     if (!this.cartState()) return;
+    // El cupón se está recalculando: el total de la pantalla todavía es el de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     if (!this.sellerCode.ready()) {
       void this.confirmSellerCode();
       return;
@@ -1521,9 +1526,10 @@ export class PosPaymentStepComponent implements OnInit {
         methodType: method.type,
       });
     const charge = (): Observable<PosSalePaymentResponse> => route === 'existing_digital_tip' && editingId != null
-      ? this.paymentService.processExistingDigitalTip(selectedCart, payment_request, editingId)
+      ? this.paymentService.whenOrderSaved(selectedCart, editingId, () =>
+          this.paymentService.processExistingDigitalTip(selectedCart, payment_request, editingId))
       : route === 'flow_pay' && editingId != null
-      ? this.ordersService.flowPayOrder(String(editingId), {
+      ? this.paymentService.whenOrderSaved(selectedCart, editingId, () => this.ordersService.flowPayOrder(String(editingId), {
           store_payment_method_id: method.id,
           payment_type: 'direct',
           amount: this.cartState()!.summary.total + (submit.tip ?? 0),
@@ -1541,7 +1547,7 @@ export class PosPaymentStepComponent implements OnInit {
           // Multimétodo: `PayOrderDto` exige el escalar pero el backend
           // prefiere `payments[]` cuando llega. Se adjunta, no se sustituye.
           ...(multiLegs ? { payments: toPosPaymentLegs(multiLegs) } : {}),
-        } as any)
+        } as any))
       : this.paymentService.processSaleWithPayment(
           editingId && (immediateSerials || walletMultiInExistingOrder)
             ? { ...selectedCart, linkedOrderId: editingId }
@@ -1810,6 +1816,7 @@ export class PosPaymentStepComponent implements OnInit {
     const nextAction = response?.nextAction || response?.data?.nextAction;
     if (!nextAction) return;
 
+    this.wompiSaleTotals = savedSaleTotals(response?.order);
     this.wompiPaymentId =
       response?.payment?.transaction_id ||
       response?.transactionId ||
@@ -1981,6 +1988,7 @@ export class PosPaymentStepComponent implements OnInit {
       success: true,
       message: 'Pago con Wompi procesado correctamente',
       transactionId: result?.transactionId,
+      saleTotals: this.wompiSaleTotals,
       isAnonymousSale: this.isAnonymous(),
       fulfillment: this.fulfillment(),
       tableId: this.tableId(),

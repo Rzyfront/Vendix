@@ -1,4 +1,5 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
+import { signerPending, supportedBank } from '../payment-validation.types';
 import { PaymentAssistantTestService } from './payment-assistant-test.service';
 
 describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
@@ -14,7 +15,7 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
     jest.restoreAllMocks();
   });
 
-  function build(opts: { settings?: any; notice?: any } = {}) {
+  function build(opts: { settings?: any; notice?: any; sources?: any[]; held?: any } = {}) {
     const settings =
       opts.settings === undefined
         ? { enabled: true, notices_email_enabled: true, gmail_code_received_at: null }
@@ -22,7 +23,9 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
     const prisma: any = {
       payment_assistant_settings: { findFirst: jest.fn(async () => settings) },
       bank_payment_notices: { findFirst: jest.fn(async () => opts.notice ?? null) },
+      payment_notice_source_stores: { findMany: jest.fn(async () => (opts.sources ?? []).map((source) => ({ source }))) },
     };
+    prisma.withoutScope = () => ({ ...prisma, payment_notice_holds: { findFirst: jest.fn(async () => opts.held ?? null) } });
     return { service: new PaymentAssistantTestService(prisma), prisma };
   }
 
@@ -114,6 +117,27 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
     });
   });
 
+  // Nequi today: its signature cannot be checked, the mail that forwarded it can.
+  const itPendingSigner = signerPending(supportedBank('nequi')) ? it : it.skip;
+  itPendingSigner.each([
+    [true, 'signer_pending'],
+    [false, 'forwarder_not_authorized'],
+  ])('a Nequi notice with authorized forwarder %s reads as %s', async (forwarder_authorized, untrusted_reason) => {
+    const { service } = build({
+      notice: {
+        id: 11,
+        status: 'untrusted',
+        bank: 'nequi',
+        parse_status: 'template',
+        status_reason: 'unsigned',
+        forwarder_authorized,
+        received_at: new Date('2026-12-08T14:58:00.000Z'),
+      },
+    });
+
+    await expect(service.result(SINCE)).resolves.toMatchObject({ state: 'notice', trusted: false, untrusted_reason });
+  });
+
   it('reports a discarded mail with its reason only (no content)', async () => {
     const { service } = build({
       notice: {
@@ -191,6 +215,42 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       new Date('2026-12-07T15:00:00.000Z'),
     );
     expect(prisma.bank_payment_notices.findFirst.mock.calls[1][0].where.received_at.gte).toEqual(NOW);
+  });
+
+  describe('varios correos (QUI-1467)', () => {
+    const mail = (over: Record<string, unknown> = {}) => ({
+      id: 21, scope: 'store', status: 'active', is_primary: false, email: 'dos@example.com', gmail_code_received_at: null,
+      stores: [{ store_id: 100 }], accounts: [], ...over,
+    });
+    const copy = {
+      id: 12, status: 'discarded', bank: 'bancolombia', parse_status: 'template', status_reason: 'duplicate_source',
+      signature_verified: true, forwarder_authorized: true, received_at: new Date('2026-12-08T14:58:00.000Z'),
+    };
+
+    it('looks only at what arrived through that mail', async () => {
+      const { service, prisma } = build({ sources: [mail()] });
+      await service.result(SINCE, 21);
+      expect(prisma.bank_payment_notices.findFirst.mock.calls[0][0].where).toMatchObject({ store_id: 100, source_id: 21 });
+    });
+
+    it('a payment already received through another mail still proves this one', async () => {
+      const { service } = build({ sources: [mail()], notice: copy });
+      await expect(service.result(SINCE, 21)).resolves.toMatchObject({ state: 'notice', trusted: true, untrusted_reason: null });
+      const other = build({ sources: [mail()], notice: { ...copy, forwarder_authorized: false } });
+      await expect(other.service.result(SINCE, 21)).resolves.toMatchObject({ trusted: false, untrusted_reason: 'forwarder_not_authorized' });
+    });
+
+    it('a copy of a payment that still waits for its store also proves the mail', async () => {
+      const { received_at, id: _id, ...notice } = { ...copy, status: 'unassigned', status_reason: null };
+      const { service } = build({ sources: [mail()], held: { notice, received_at } });
+      await expect(service.result(SINCE, 21)).resolves.toMatchObject({ state: 'notice', notice_id: null, trusted: true });
+    });
+
+    it('refuses a mail that is not of the store or was removed', async () => {
+      const { service } = build({ sources: [mail({ status: 'removed' })] });
+      await expect(service.result(SINCE, 21)).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_NOT_FOUND' });
+      await expect(service.result(SINCE, 99)).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_NOT_FOUND' });
+    });
   });
 
   it('fails without store context', async () => {

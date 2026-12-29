@@ -192,7 +192,7 @@ export class KdsManagePageComponent implements OnInit {
   readonly voice = inject(KdsVoiceService);
   readonly voicePreferences = inject(KdsVoicePreferencesService);
   readonly voiceKinds = KDS_VOICE_KINDS;
-  /** QUI-1297: minutos de voz del plan (compartido entre Vex, Vexi y cocina). */
+  /** QUI-1477: voz usada en el mes entre Vex, Vexi y cocina; sale del saldo de IA. */
   readonly voiceQuotaMeter = signal<AgentUsageMeter | null>(null);
 
   readonly isVirtualKitchen = computed(
@@ -241,6 +241,32 @@ export class KdsManagePageComponent implements OnInit {
         error: (e) => {
           this.pendingVoice.set(null);
           this.fail(e, 'No se pudo guardar la voz del KDS');
+        },
+      });
+  }
+
+  // ------------------------------- confirmar «Iniciar» y «Listo» (QUI-1457)
+  private readonly pendingConfirm = signal<boolean | null>(null);
+  readonly savingConfirm = computed(() => this.pendingConfirm() !== null);
+  /** Ausente = encendido. */
+  readonly confirmSwitch = computed(
+    () =>
+      this.pendingConfirm() ??
+      this.storeSettings.settings()?.restaurant?.kds_confirm_status_change !== false,
+  );
+
+  setConfirmStatusChange(enabled: boolean): void {
+    if (this.savingConfirm()) return;
+    this.pendingConfirm.set(enabled);
+    const restaurant: Partial<RestaurantSettings> = { kds_confirm_status_change: enabled };
+    this.storeSettingsService
+      .saveSettingsNow({ restaurant: restaurant as RestaurantSettings })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.pendingConfirm.set(null),
+        error: (e) => {
+          this.pendingConfirm.set(null);
+          this.fail(e, 'No se pudo guardar la confirmación de la cocina');
         },
       });
   }
@@ -304,11 +330,6 @@ export class KdsManagePageComponent implements OnInit {
     if (minutes < 1) return 'menos de 1 min';
     const shown = minutes < 10 ? Math.round(minutes * 10) / 10 : Math.round(minutes);
     return `${shown.toLocaleString('es-CO', { maximumFractionDigits: 1 })} min`;
-  }
-
-  voiceQuotaRemaining(meter: AgentUsageMeter): number {
-    if (meter.cap === null) return 0;
-    return Math.max(0, meter.cap - meter.used);
   }
 
   reload(): void {

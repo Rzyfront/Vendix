@@ -281,6 +281,11 @@ export const SHOWN_ARGS: Readonly<Record<string, Readonly<Record<string, ArgRule
     notes: text('Nota'),
     confirm_voided_payment: text('Pago ya anulado', 'pago_ya_anulado'),
     techo_preview: money('Máximo que se puede devolver', 'cobertura'),
+    // Sin respuesta no hay cambio que aprobar; con ella, el resumen dice qué pasa con cada valor.
+    interest_owed: TOLD,
+    interest_paid: TOLD,
+    'interest_seen.owed': TOLD,
+    'interest_seen.paid': TOLD,
   },
   // Una fila por producto con lo decidido, lo que pasa con él y sus seriales.
   resolve_return: {
@@ -641,7 +646,11 @@ export async function paidInOrder(
     where: { id },
     select: {
       payments: { select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true } },
-      refunds: { select: { state: true, amount: true, payment_id: true, ar_payment_id: true, notes: true } },
+      refunds: {
+        select: {
+          state: true, amount: true, interest_refund: true, payment_id: true, ar_payment_id: true, notes: true,
+        },
+      },
     },
   });
   if (!order) return null;
@@ -1069,4 +1078,17 @@ export function withKnownMethod(action: string, args: Args): Args | null {
   const known = METHODS.find(([pattern]) => pattern.test(said));
   if (known) return { ...args, payment_method: known[1] };
   return OTHER_METHODS.test(said) && !MAYBE_CASH.test(said) ? args : null;
+}
+
+/**
+ * Cartera solo tiene efectivo, transferencia y cheque: lo ya reconocido que no
+ * es ninguno (Nequi, tarjeta, un banco) entró al banco y va como transferencia.
+ */
+export function withScreenMethod(args: Args): Args {
+  const said = String(args.payment_method);
+  if (['cash', 'bank_transfer', 'check'].includes(said)) return args;
+  return {
+    ...args,
+    payment_method: /\b(?:cheque|check)\b/i.test(said) ? 'check' : 'bank_transfer',
+  };
 }

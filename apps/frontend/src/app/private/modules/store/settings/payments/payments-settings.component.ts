@@ -4,8 +4,17 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../environments/environment';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { STORE_ADMIN_MENU_ITEMS } from '../../../../layouts/store-admin/store-admin-menu-items';
+import { PaymentGatewayModalComponent } from '../../integrations/payments/payment-gateway-modal.component';
+import {
+  type PaymentConnector,
+  PaymentConnectorsService,
+} from '../../integrations/payments/payment-connectors.service';
 
+import { Router } from '@angular/router';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { FormBuilder, FormGroup } from '@angular/forms';
 
@@ -35,9 +44,19 @@ import {
   ToggleComponent,
   SelectorComponent,
   AlertBannerComponent,
+  BankPickerComponent,
+  type BankChoice,
   ImageSourceModalComponent} from '../../../../../../app/shared/components/index';
 import { ImageUploadService } from '../../../../../../app/shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util';
+import { bankAccountChanges, withTypedData } from '../../../../../../app/shared/utils/bank-account-changes.util';
+import { needsBankChoice } from '@colombian-banks';
+
+/** Una cuenta mientras se edita. */
+interface BankConfigAccount extends BankAccountOption {
+  /** Lo que decía el banco antes de elegirlo de la lista: se ofrece pasarlo a Titular. */
+  previous_bank_name?: string;
+}
 
 @Component({
   selector: 'app-payments-settings',
@@ -56,7 +75,9 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
     ToggleComponent,
     SelectorComponent,
     AlertBannerComponent,
-    ImageSourceModalComponent
+    BankPickerComponent,
+    ImageSourceModalComponent,
+    PaymentGatewayModalComponent
 ],
   template: `
     <div class="w-full md:space-y-4">
@@ -290,240 +311,178 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
       </div>
 
       <form [formGroup]="config_form" class="cfg-form">
-        @if (isWompiConfig()) {
-          <!-- Wompi: explicit layout matching Pencil design -->
-          <div class="cfg-grid" [formGroup]="config_form">
-            <!-- Row 1: Public Key + Private Key -->
-            <div class="cfg-cell">
-              <app-input label="Public Key" type="text" placeholder="pub_test_ o pub_prod_"
-                formControlName="public_key" [required]="true" size="sm">
-              </app-input>
-            </div>
-            <div class="cfg-cell">
-              <app-input label="Private Key" type="password" placeholder="prv_test_ o prv_prod_"
-                formControlName="private_key" [required]="true" size="sm">
-              </app-input>
-            </div>
-            <!-- Row 2: Events Secret + Integrity Secret -->
-            <div class="cfg-cell">
-              <app-input label="Events Secret" type="password" placeholder="Secret de eventos"
-                formControlName="events_secret" [required]="true" size="sm">
-              </app-input>
-            </div>
-            <div class="cfg-cell">
-              <app-input label="Integrity Secret" type="password" placeholder="Secret de integridad"
-                formControlName="integrity_secret" [required]="true" size="sm">
-              </app-input>
-            </div>
-            <!-- Row 3: Ambiente + Badge -->
-            <div class="cfg-cell">
-              <app-selector label="Ambiente"
-                [options]="[{value: 'SANDBOX', label: 'SANDBOX'}, {value: 'PRODUCTION', label: 'PRODUCTION'}]"
-                formControlName="environment" size="sm">
-              </app-selector>
-            </div>
-            <div class="cfg-cell cfg-badge-cell">
-              @if (config_form.value.environment === 'SANDBOX') {
-                <div class="cfg-sandbox-badge">
-                  <app-icon name="flask-conical" [size]="13"></app-icon>
-                  Modo de pruebas activo
-                </div>
-              }
-            </div>
-          </div>
-
-          @if (getWompiKeyWarning()) {
-            <div class="cfg-warn">
-              <app-icon name="alert-triangle" [size]="13"></app-icon>
-              {{ getWompiKeyWarning() }}
-            </div>
+        <!-- Generic: other payment methods use dynamic grid -->
+        <div class="cfg-grid" [formGroup]="config_form">
+          @for (field of config_fields; track field.key) {
+            @if (field.enum_values) {
+              <div class="cfg-cell" style="grid-column: 1 / -1">
+                <app-selector [label]="field.title" [options]="getEnumOptions(field.enum_values)"
+                  [formControlName]="field.key" [required]="field.required" size="sm">
+                </app-selector>
+              </div>
+            } @else if (field.type === 'boolean') {
+              <div class="cfg-cell flex flex-col gap-1">
+                <app-toggle [label]="field.title" [formControlName]="field.key"></app-toggle>
+                @if (field.description) {
+                  <span class="text-xs text-text-secondary">{{ field.description }}</span>
+                }
+              </div>
+            } @else {
+              <div class="cfg-cell">
+                <app-input [label]="field.title"
+                  [type]="field.type === 'number' ? 'number' : field.type === 'password' || field.key.includes('secret') || field.key.includes('private') ? 'password' : 'text'"
+                  [placeholder]="field.title" [formControlName]="field.key"
+                  [required]="field.required" size="sm">
+                </app-input>
+              </div>
+            }
           }
+        </div>
 
-          <!-- Webhook URL + Test Connection -->
-          <div class="cfg-footer-section">
-            <div class="cfg-footer-row">
-              <div class="cfg-webhook">
-                <span class="cfg-wh-label">
-                  <app-icon name="webhook" [size]="13"></app-icon>
-                  URL de Eventos
-                </span>
-                <div class="cfg-wh-box">
-                  <code>{{ wompiWebhookUrl }}</code>
-                  <button type="button" class="cfg-copy-btn" (click)="copyWompiWebhookUrl()">
-                    <app-icon [name]="wompiUrlCopied ? 'check' : 'copy'" [size]="11"></app-icon>
-                    {{ wompiUrlCopied ? 'Copiado' : 'Copiar' }}
-                  </button>
-                </div>
-                <span class="cfg-wh-hint">
-                  Pega en <a href="https://comercios.wompi.co" target="_blank">comercios.wompi.co</a> > Config. avanzadas > Seguimiento
-                </span>
-              </div>
-              <div class="cfg-test-btn">
-                <app-button variant="outline" size="sm" [loading]="wompiTestLoading" (clicked)="testWompiConnection()">
-                  <app-icon name="plug" [size]="13" slot="icon" ></app-icon>
-                  Probar
-                </app-button>
-              </div>
+        <!-- QUI-728: editor multi-cuenta para transferencia bancaria -->
+        @if (isBankTransferConfig()) {
+          <div class="cfg-bank-accounts">
+            <div class="cfg-bank-banner">
+              <app-alert-banner variant="info">
+                Ahora puedes configurar varias cuentas bancarias para
+                transferencia. Tu cuenta actual se migró automáticamente;
+                revísala antes de cobrar.
+              </app-alert-banner>
             </div>
-            @if (wompiTestResult) {
-              <div class="cfg-test-msg" [class.ok]="wompiTestResult.success" [class.fail]="!wompiTestResult.success">
-                <app-icon [name]="wompiTestResult.success ? 'check-circle' : 'x-circle'" [size]="13"></app-icon>
-                {{ wompiTestResult.message }}
-              </div>
-            }
-          </div>
-        } @else {
-          <!-- Generic: other payment methods use dynamic grid -->
-          <div class="cfg-grid" [formGroup]="config_form">
-            @for (field of config_fields; track field.key) {
-              @if (field.enum_values) {
-                <div class="cfg-cell" style="grid-column: 1 / -1">
-                  <app-selector [label]="field.title" [options]="getEnumOptions(field.enum_values)"
-                    [formControlName]="field.key" [required]="field.required" size="sm">
-                  </app-selector>
-                </div>
-              } @else if (field.type === 'boolean') {
-                <div class="cfg-cell flex flex-col gap-1">
-                  <app-toggle [label]="field.title" [formControlName]="field.key"></app-toggle>
-                  @if (field.description) {
-                    <span class="text-xs text-text-secondary">{{ field.description }}</span>
-                  }
-                </div>
-              } @else {
-                <div class="cfg-cell">
-                  <app-input [label]="field.title"
-                    [type]="field.type === 'number' ? 'number' : field.type === 'password' || field.key.includes('secret') || field.key.includes('private') ? 'password' : 'text'"
-                    [placeholder]="field.title" [formControlName]="field.key"
-                    [required]="field.required" size="sm">
-                  </app-input>
-                </div>
-              }
-            }
-          </div>
 
-          <!-- QUI-728: editor multi-cuenta para transferencia bancaria -->
-          @if (isBankTransferConfig()) {
-            <div class="cfg-bank-accounts">
-              <div class="cfg-bank-banner">
-                <app-alert-banner variant="info">
-                  Ahora puedes configurar varias cuentas bancarias para
-                  transferencia. Tu cuenta actual se migró automáticamente;
-                  revísala antes de cobrar.
-                </app-alert-banner>
-              </div>
+            <div class="cfg-bank-toolbar">
+              <span class="cfg-bank-title">Cuentas de destino</span>
+              <app-button
+                variant="outline"
+                size="sm"
+                (clicked)="addBankConfigAccount()"
+              >
+                <app-icon name="plus" [size]="12" slot="icon"></app-icon>
+                Agregar cuenta
+              </app-button>
+            </div>
 
-              <div class="cfg-bank-toolbar">
-                <span class="cfg-bank-title">Cuentas de destino</span>
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  (clicked)="addBankConfigAccount()"
-                >
-                  <app-icon name="plus" [size]="12" slot="icon"></app-icon>
-                  Agregar cuenta
-                </app-button>
-              </div>
-
-              @if (unselectedStoreBankAccounts().length > 0) {
-                <div class="cfg-bank-available">
-                  <span class="cfg-bank-available-label">
-                    Cuentas disponibles para esta tienda (clic para agregar):
-                  </span>
-                  <div class="cfg-bank-available-list">
-                    @for (avail of unselectedStoreBankAccounts(); track avail.id ?? avail.account_number) {
-                      <button
-                        type="button"
-                        class="cfg-bank-available-chip"
-                        (click)="addAvailableBankConfigAccount(avail)"
-                      >
-                        <app-icon name="plus" [size]="12"></app-icon>
-                        <span>{{ avail.bank_name }} · {{ avail.account_number }}</span>
-                        @if (avail.name) {
-                          <span class="cfg-bank-available-name">({{ avail.name }})</span>
-                        }
-                      </button>
-                    }
-                  </div>
-                </div>
-              }
-
-              @if (bankConfigAccounts().length === 0) {
-                <p class="cfg-warn">
-                  Sin cuentas configuradas. Agrega al menos una cuenta bancaria.
-                </p>
-              }
-
-              @for (acc of bankConfigAccounts(); track $index) {
-                <div class="cfg-bank-row">
-                  <!-- Cada campo lleva su rótulo encima: el placeholder
-                       desaparece al escribir y la fila se quedaba sin decir
-                       qué es cada casilla. La fila es flex-wrap, no grid, así
-                       que el rótulo va dentro del campo (una cabecera común
-                       se desalinearía al envolver). -->
-                  <label class="cfg-bank-field">
-                    <span class="cfg-bank-field-label">Banco</span>
-                    <input
-                      class="cfg-bank-in"
-                      placeholder="Bancolombia, NEQUI, Davivienda..."
-                      [value]="acc.bank_name ?? ''"
-                      (input)="bankConfigAccountInput($event, $index, 'bank_name')"
-                    />
-                  </label>
-                  <label class="cfg-bank-field">
-                    <span class="cfg-bank-field-label">Número de cuenta o llave</span>
-                    <input
-                      class="cfg-bank-in"
-                      placeholder="123-456789-00, correo, celular o llave"
-                      [value]="acc.account_number ?? ''"
-                      (input)="bankConfigAccountInput($event, $index, 'account_number')"
-                    />
-                  </label>
-                  <label class="cfg-bank-field">
-                    <span class="cfg-bank-field-label">Titular</span>
-                    <input
-                      class="cfg-bank-in"
-                      placeholder="A nombre de quién está la cuenta"
-                      [value]="acc.name ?? ''"
-                      (input)="bankConfigAccountInput($event, $index, 'name')"
-                    />
-                  </label>
-                  <div class="cfg-bank-field cfg-bank-field--image">
-                    <span class="cfg-bank-field-label">Imagen 21:9</span>
-                    <div class="cfg-bank-image">
-                    @if (signedPreviewUrl(acc, $index); as preview) {
-                      <img
-                        [src]="preview"
-                        alt="Imagen de la cuenta"
-                        class="cfg-bank-image-preview"
-                      />
-                    }
+            @if (unselectedStoreBankAccounts().length > 0) {
+              <div class="cfg-bank-available">
+                <span class="cfg-bank-available-label">
+                  Cuentas disponibles para esta tienda (clic para agregar):
+                </span>
+                <div class="cfg-bank-available-list">
+                  @for (avail of unselectedStoreBankAccounts(); track avail.id ?? avail.account_number) {
                     <button
                       type="button"
-                      class="cfg-bank-image-btn"
-                      (click)="openBankAccountImageModal($index)"
-                      [disabled]="uploadingBankAccountImage"
-                      title="Subir o cambiar la imagen de la cuenta"
+                      class="cfg-bank-available-chip"
+                      (click)="addAvailableBankConfigAccount(avail)"
                     >
-                      <app-icon
-                        [name]="acc.image_s3_key ? 'refresh-cw' : 'upload'"
-                        [size]="12"
-                      ></app-icon>
-                      {{ acc.image_s3_key ? 'Cambiar imagen' : 'Subir imagen' }}
+                      <app-icon name="plus" [size]="12"></app-icon>
+                      <span>{{ avail.bank_name }} · {{ avail.account_number }}</span>
+                      @if (avail.name) {
+                        <span class="cfg-bank-available-name">({{ avail.name }})</span>
+                      }
                     </button>
-                    </div>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (bankConfigAccounts().length === 0) {
+              <p class="cfg-warn">
+                Sin cuentas configuradas. Agrega al menos una cuenta bancaria.
+              </p>
+            }
+
+            @for (acc of bankConfigAccounts(); track $index) {
+              <div class="cfg-bank-row">
+                @if (acc.can_edit === false) {
+                  <div class="cfg-bank-readonly" data-testid="bank-account-readonly">
+                    <strong>{{ acc.bank_name }} · {{ acc.account_number }}</strong>
+                    @if (acc.name) { <span>Titular: {{ acc.name }}</span> }
+                    @if (acc.bre_b_key) { <span>Llave Bre-B: {{ acc.bre_b_key }}</span> }
+                    <span>La administra tu organización: aquí puedes usarla o quitarla.</span>
                   </div>
+                } @else {
+                <!-- Cada campo lleva su rótulo encima: el placeholder
+                     desaparece al escribir y la fila se quedaba sin decir
+                     qué es cada casilla. La fila es flex-wrap, no grid, así
+                     que el rótulo va dentro del campo (una cabecera común
+                     se desalinearía al envolver). -->
+                <div class="cfg-bank-field cfg-bank-field--bank">
+                  <span class="cfg-bank-field-label">Banco</span>
+                  <app-bank-picker
+                    size="sm"
+                    [bankName]="acc.bank_name"
+                    [bankCode]="acc.bank_code"
+                    [previousName]="acc.previous_bank_name"
+                    [holder]="acc.name"
+                    (bankChange)="chooseBankConfigAccountBank($index, $event)"
+                    (holderChange)="setBankConfigAccountField($index, 'name', $event)"
+                  />
+                </div>
+                <label class="cfg-bank-field">
+                  <span class="cfg-bank-field-label">Número de cuenta o llave</span>
+                  <input
+                    class="cfg-bank-in"
+                    placeholder="123-456789-00, correo, celular o llave"
+                    [value]="acc.account_number ?? ''"
+                    (input)="bankConfigAccountInput($event, $index, 'account_number')"
+                  />
+                </label>
+                <label class="cfg-bank-field">
+                  <span class="cfg-bank-field-label">Titular</span>
+                  <input
+                    class="cfg-bank-in"
+                    placeholder="Como aparece en el banco"
+                    [value]="acc.name ?? ''"
+                    (input)="bankConfigAccountInput($event, $index, 'name')"
+                  />
+                </label>
+                <label class="cfg-bank-field">
+                  <span class="cfg-bank-field-label">Llave Bre-B (opcional)</span>
+                  <input
+                    class="cfg-bank-in"
+                    maxlength="100"
+                    placeholder="Celular, correo, cédula o @llave"
+                    [value]="acc.bre_b_key ?? ''"
+                    (input)="bankConfigAccountInput($event, $index, 'bre_b_key')"
+                  />
+                </label>
+                <div class="cfg-bank-field cfg-bank-field--image">
+                  <span class="cfg-bank-field-label">Imagen 21:9</span>
+                  <div class="cfg-bank-image">
+                  @if (signedPreviewUrl(acc, $index); as preview) {
+                    <img
+                      [src]="preview"
+                      alt="Imagen de la cuenta"
+                      class="cfg-bank-image-preview"
+                    />
+                  }
                   <button
                     type="button"
-                    class="cfg-bank-remove"
-                    (click)="removeBankConfigAccount($index)"
-                    title="Quitar cuenta"
+                    class="cfg-bank-image-btn"
+                    (click)="openBankAccountImageModal($index)"
+                    [disabled]="uploadingBankAccountImage"
+                    title="Subir o cambiar la imagen de la cuenta"
                   >
-                    <app-icon name="trash-2" [size]="14"></app-icon>
+                    <app-icon
+                      [name]="acc.image_s3_key ? 'refresh-cw' : 'upload'"
+                      [size]="12"
+                    ></app-icon>
+                    {{ acc.image_s3_key ? 'Cambiar imagen' : 'Subir imagen' }}
                   </button>
+                  </div>
                 </div>
-              }
-            </div>
-          }
+                }
+                <button
+                  type="button"
+                  class="cfg-bank-remove"
+                  (click)="removeBankConfigAccount($index)"
+                  title="Quitar cuenta"
+                >
+                  <app-icon name="trash-2" [size]="14"></app-icon>
+                </button>
+              </div>
+            }
+          </div>
         }
       </form>
 
@@ -548,6 +507,13 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
       (closed)="closeBankAccountImageModal()"
       (imagesAdded)="onBankAccountImage($event)"
     ></app-image-source-modal>
+
+    <!-- QUI-1405: la misma ventana de Conectores › Pagos. -->
+    <app-payment-gateway-modal
+      [connector]="gateway()"
+      [(isOpen)]="show_gateway_modal"
+      (saved)="reloadMethods()"
+    ></app-payment-gateway-modal>
   `,
   styles: [
     `
@@ -576,31 +542,8 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
       }
       .cfg-cell { min-width: 0; }
 
-      /* Badge cell: align to bottom so badge sits next to the select input */
-      .cfg-badge-cell {
-        display: flex;
-        align-items: flex-end;
-      }
-      .cfg-sandbox-badge {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 5px;
-        width: 100%;
-        height: 34px;
-        padding: 0 10px;
-        border-radius: 7px;
-        background: var(--color-warning-subtle, #FEF3C7);
-        border: 1px solid var(--color-warning-border, #FCD34D);
-        font-size: 11px;
-        font-weight: 500;
-        color: var(--color-warning-text, #92400E);
-        white-space: nowrap;
-      }
-
       @media (max-width: 480px) {
         .cfg-grid { grid-template-columns: 1fr; }
-        .cfg-env-row { grid-template-columns: 1fr; }
       }
 
       /* Warning banner */
@@ -615,103 +558,6 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
         font-size: 11px;
         color: var(--warning);
       }
-
-      /* Webhook + Test section below divider */
-      .cfg-footer-section {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding-top: 10px;
-        border-top: 1px solid var(--color-border);
-      }
-      .cfg-footer-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      @media (max-width: 480px) {
-        .cfg-footer-row { flex-direction: column; align-items: stretch; }
-      }
-
-      .cfg-webhook { flex: 1; min-width: 0; }
-
-      .cfg-wh-label {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        font-size: 10px;
-        font-weight: 600;
-        color: var(--color-text-secondary);
-        margin-bottom: 4px;
-        text-transform: uppercase;
-        letter-spacing: 0.3px;
-      }
-
-      .cfg-wh-box {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 4px 8px;
-        height: 30px;
-        background: var(--color-surface-secondary, #F3F4F6);
-        border: 1px solid var(--color-border);
-        border-radius: 6px;
-      }
-      .cfg-wh-box code {
-        flex: 1;
-        font-size: 10px;
-        font-family: 'IBM Plex Mono', 'Fira Code', monospace;
-        word-break: break-all;
-        color: var(--color-text-primary);
-        line-height: 1.2;
-      }
-      .cfg-copy-btn {
-        flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        gap: 3px;
-        background: var(--color-surface, #fff);
-        border: 1px solid var(--color-border);
-        border-radius: 4px;
-        padding: 2px 8px;
-        height: 22px;
-        cursor: pointer;
-        color: var(--color-text-secondary);
-        font-size: 10px;
-        font-family: inherit;
-        transition: all 0.15s;
-      }
-      .cfg-copy-btn:hover {
-        color: var(--color-text-primary);
-        background: var(--color-surface-hover, #f9fafb);
-      }
-
-      .cfg-wh-hint {
-        display: block;
-        font-size: 9.5px;
-        color: var(--color-text-muted);
-        margin-top: 3px;
-      }
-      .cfg-wh-hint a {
-        color: var(--vx-primary-text, var(--color-primary, var(--accent)));
-        text-decoration: none;
-      }
-      .cfg-wh-hint a:hover { text-decoration: underline; }
-
-      /* Test connection */
-      .cfg-test-btn {
-        flex-shrink: 0;
-      }
-      .cfg-test-msg {
-        display: flex;
-        align-items: flex-start;
-        gap: 4px;
-        font-size: 11px;
-        line-height: 1.4;
-        word-break: break-word;
-      }
-      .cfg-test-msg.ok { color: var(--success); }
-      .cfg-test-msg.fail { color: var(--danger); }
 
       /* QUI-728 — editor multi-cuenta de transferencia bancaria */
       .cfg-bank-accounts {
@@ -780,6 +626,22 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
         gap: 4px;
         flex: 1 1 140px;
         min-width: 0;
+      }
+      .cfg-bank-field--bank {
+        flex-basis: 220px;
+      }
+      .cfg-bank-readonly {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        flex: 1 1 220px;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--color-text-secondary, #6b7280);
+        overflow-wrap: anywhere;
+      }
+      .cfg-bank-readonly strong {
+        color: var(--color-text-primary);
       }
       .cfg-bank-field--image {
         flex: 0 0 auto;
@@ -870,6 +732,18 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
   ]})
 export class PaymentsSettingsComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
+  private readonly router = inject(Router);
+  private readonly menu = inject(MenuFilterService);
+  private readonly connectors = inject(PaymentConnectorsService);
+
+  /** El mismo permiso que exige la API para activar o configurar un método. */
+  readonly can_manage = computed(
+    () =>
+      this.auth.isOwner() ||
+      this.auth.hasPermission('store:payment_methods:manage'),
+  );
+
 // Signals
   payment_methods = signal<StorePaymentMethod[]>([]);
   available_payment_methods = signal<SystemPaymentMethod[]>([]);
@@ -893,7 +767,7 @@ export class PaymentsSettingsComponent implements OnInit {
 
   // QUI-728 — editor multi-cuenta para transferencia bancaria (settings).
   // Lista de cuentas de destino en el `custom_config.accounts` del método.
-  bankConfigAccounts = signal<BankAccountOption[]>([]);
+  bankConfigAccounts = signal<BankConfigAccount[]>([]);
   // QUI-1061 — cuentas ya activas y disponibles para esta tienda (propias o
   // asignadas por la organización), para seleccionarlas sin redigitar.
   availableStoreBankAccounts = signal<BankAccountOption[]>([]);
@@ -913,18 +787,12 @@ export class PaymentsSettingsComponent implements OnInit {
   // para previsualizar la imagen sin esperar al reload del `custom_config`.
   bankAccountImagesCache = signal<Map<number, string>>(new Map());
   uploadingBankAccountImage = false;
+  /** QUI-1461 — cómo está guardada cada cuenta (por id), para enviar solo lo que la persona cambió. */
+  private savedBankAccounts = new Map<number, BankAccountOption>();
 
-  // Wompi UX enhancements
-  readonly wompiFieldHelp: Record<string, string> = {
-    public_key: 'Se encuentra en tu dashboard de Wompi > Desarrolladores > Llaves del API',
-    private_key: 'Se encuentra en tu dashboard de Wompi > Desarrolladores > Llaves del API. Nunca se comparte con el frontend.',
-    events_secret: 'Se encuentra en tu dashboard de Wompi > Desarrolladores > Secretos para integración técnica > Eventos',
-    integrity_secret: 'Se encuentra en tu dashboard de Wompi > Desarrolladores > Secretos para integración técnica > Integridad',
-    environment: 'Usa SANDBOX para pruebas con llaves pub_test_/prv_test_. Usa PRODUCTION para pagos reales con llaves pub_prod_/prv_prod_.'};
-  wompiTestLoading = false;
-  wompiTestResult: { success: boolean; message: string } | null = null;
-  wompiWebhookUrl = `${environment.apiUrl}/store/webhooks/wompi`;
-  wompiUrlCopied = false;
+  // QUI-1405 — conexión de una pasarela, cuando no se puede abrir Conectores.
+  readonly gateway = signal<PaymentConnector | null>(null);
+  readonly show_gateway_modal = signal(false);
 
   // UI State
   search_term = signal('');
@@ -1003,12 +871,29 @@ export class PaymentsSettingsComponent implements OnInit {
         item.state === 'enabled' ? 'pause' : 'check-circle',
       variant: 'ghost',
       action: (item: CombinedPaymentMethod) => this.toggleMethod(item),
-      show: (item: CombinedPaymentMethod) => item.is_store_method},
+      show: (item: CombinedPaymentMethod) =>
+        this.can_manage() && !this.needsActivation(item) && item.is_store_method,
+      disabled: (item: CombinedPaymentMethod) =>
+        item.state !== 'enabled' && this.enabling_method_id() !== null},
+    {
+      // QUI-1415: «Disponible» y «Config. Requerida» se activan desde su fila.
+      label: 'Activar',
+      icon: 'check-circle',
+      variant: 'ghost',
+      action: (item: CombinedPaymentMethod) => this.activateFromTable(item),
+      show: (item: CombinedPaymentMethod) =>
+        this.can_manage() &&
+        this.needsActivation(item) &&
+        item.store_payment_method?.system_payment_method?.is_active !== false,
+      disabled: () => this.enabling_method_id() !== null},
     {
       label: 'Editar',
       icon: 'edit',
       action: (item: CombinedPaymentMethod) => this.editMethod(item),
-      show: (item: CombinedPaymentMethod) => item.is_store_method,
+      // Las llaves de una pasarela solo las ve quien configura pagos.
+      show: (item: CombinedPaymentMethod) =>
+        item.is_store_method &&
+        (this.can_manage() || item.store_payment_method?.gateway_connected === undefined),
       variant: 'info'},
   ];
 
@@ -1216,7 +1101,65 @@ onSearchChange(term: string): void {
         }});
   }
 
-  enableMethod(method: SystemPaymentMethod): void {
+  /** Filas que aún no se pueden usar: sin agregar, o agregadas sin configurar. */
+  private needsActivation(item: CombinedPaymentMethod): boolean {
+    return !item.is_store_method || item.state === 'requires_configuration';
+  }
+
+  /** QUI-1415: «Activar» en la tabla abre el mismo flujo que «+». */
+  activateFromTable(item: CombinedPaymentMethod): void {
+    const store_method = item.store_payment_method;
+    if (store_method?.gateway_connected) {
+      this.enableStoreMethod(store_method);
+      return;
+    }
+    if (store_method?.gateway_connected === false) {
+      this.connectGateway(item.type);
+      return;
+    }
+    const method =
+      store_method?.system_payment_method ??
+      this.available_payment_methods().find((m) => m.id === item.id);
+    if (!method) return;
+
+    this.enableMethod(method, 'Activar');
+    if (store_method && this.show_config_modal()) {
+      this.prefillStoredConfig(store_method.custom_config);
+    }
+  }
+
+  /**
+   * Conserva lo que la tienda ya había escrito. Los secretos llegan
+   * enmascarados («****1234») y se dejan vacíos: guardarlos los dañaría.
+   */
+  private prefillStoredConfig(config?: Record<string, any> | null): void {
+    if (!config) return;
+    if (this.isBankTransferConfig()) {
+      if (Array.isArray(config['accounts'])) this.seedBankConfigAccounts(config);
+      return;
+    }
+    this.config_form.patchValue(
+      Object.fromEntries(
+        Object.entries(config).filter(
+          ([, value]) => !(typeof value === 'string' && value.startsWith('****')),
+        ),
+      ),
+    );
+  }
+
+  enableMethod(
+    method: SystemPaymentMethod,
+    verb: 'Agregar' | 'Activar' = 'Agregar',
+  ): void {
+    // Dos toques seguidos no abren dos confirmaciones ni lo agregan dos veces.
+    if (this.enabling_method_id() !== null) return;
+
+    if (method.is_gateway) {
+      this.closeAddModal();
+      this.connectGateway(method.type);
+      return;
+    }
+
     if (method.requires_config && method.config_schema) {
       // Open config modal for methods that need configuration
       this.config_method = method;
@@ -1226,16 +1169,20 @@ onSearchChange(term: string): void {
     }
 
     // Simple confirmation for methods without config
+    this.enabling_method_id.set(method.id);
+    // `confirmChoice` también avisa si la cierran con la X; `confirm` no
+    // respondería y la acción quedaría bloqueada.
     this.dialog_service
-      .confirm({
-        title: 'Agregar Método de Pago',
-        message: `¿Deseas agregar "${method.display_name}" como método de pago?`,
-        confirmText: 'Agregar',
+      .confirmChoice({
+        title: `${verb} Método de Pago`,
+        message: `¿Deseas ${verb.toLowerCase()} "${method.display_name}" como método de pago?`,
+        confirmText: verb,
         cancelText: 'Cancelar',
         confirmVariant: 'primary'})
-      .then((confirmed: boolean) => {
-        if (confirmed) {
-          this.enabling_method_id.set(method.id);
+      .then((outcome) => {
+        if (outcome !== 'confirm') {
+          this.enabling_method_id.set(null);
+        } else {
           this.payment_methods_service
             .enablePaymentMethod(method.id, {
               display_name: method.display_name})
@@ -1256,6 +1203,46 @@ onSearchChange(term: string): void {
       });
   }
 
+  /**
+   * QUI-1405: las pasarelas se conectan en Conectores › Pagos. A quien no le
+   * abre esa pantalla, la misma ventana se le abre aquí.
+   */
+  private connectGateway(type: string): void {
+    const { visible } = this.menu.diagnoseModule('marketing_social_sales', [
+      ...STORE_ADMIN_MENU_ITEMS,
+    ]);
+    if (visible) {
+      void this.router.navigate(['/admin/integrations/connectors'], {
+        queryParams: { tipo: 'pagos' }});
+    } else {
+      this.openGateway(type);
+    }
+  }
+
+  private openGateway(type: string): void {
+    this.connectors
+      .list()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (all) => {
+          const gateway = all.find((one) => one.gateway === type);
+          if (!gateway) {
+            this.toast_service.error('Esta pasarela de pago no está disponible.');
+            return;
+          }
+          this.gateway.set(gateway);
+          this.show_gateway_modal.set(true);
+        },
+        error: (error: unknown) =>
+          this.toast_service.error(parseApiError(error).userMessage)});
+  }
+
+  reloadMethods(): void {
+    this.loadPaymentMethods();
+    this.loadPaymentMethodStats();
+    this.loadAvailablePaymentMethods();
+  }
+
   isBankTransferConfig(): boolean {
     return (
       (this.config_method?.type as string) === 'bank_transfer' ||
@@ -1270,7 +1257,39 @@ onSearchChange(term: string): void {
         ? accounts.map((a: any) => ({ ...a }))
         : [],
     );
+    this.savedBankAccounts = new Map(
+      this.bankConfigAccounts().flatMap((acc) => (acc.id ? [[acc.id, acc] as const] : [])),
+    );
     this.loadAvailableStoreBankAccounts();
+  }
+
+  /**
+   * QUI-1461 — la configuración guarda una copia de cada cuenta y puede estar
+   * vieja: manda la cuenta real, sin pisar lo que la persona ya haya escrito.
+   */
+  private refreshBankConfigAccounts(real: BankAccountOption[]): void {
+    const byId = new Map(real.flatMap((acc) => (acc.id ? [[acc.id, acc] as const] : [])));
+    this.bankConfigAccounts.update((list) =>
+      list.map((acc) => {
+        const current = acc.id ? byId.get(acc.id) : undefined;
+        const saved = acc.id ? this.savedBankAccounts.get(acc.id) : undefined;
+        if (!current || !saved) return acc;
+        // Lo que administra la organización no se corrige desde la tienda.
+        if (current.can_edit === false) return { ...acc, ...current, previous_bank_name: undefined };
+        const bankEdited = acc.bank_name !== saved.bank_name || acc.bank_code !== saved.bank_code;
+        return {
+          ...acc,
+          name: acc.name === saved.name ? current.name : acc.name,
+          account_number:
+            acc.account_number === saved.account_number ? current.account_number : acc.account_number,
+          bank_name: bankEdited ? acc.bank_name : current.bank_name,
+          bank_code: bankEdited ? acc.bank_code : current.bank_code,
+          bre_b_key: (acc.bre_b_key ?? '') === (saved.bre_b_key ?? '') ? current.bre_b_key : acc.bre_b_key,
+          can_edit: current.can_edit,
+        };
+      }),
+    );
+    for (const [id, acc] of byId) this.savedBankAccounts.set(id, acc);
   }
 
   private loadAvailableStoreBankAccounts(): void {
@@ -1283,6 +1302,7 @@ onSearchChange(term: string): void {
         next: (res) => {
           const list = Array.isArray(res?.data) ? res.data : [];
           this.availableStoreBankAccounts.set(list);
+          this.refreshBankConfigAccounts(list);
         },
         error: () => {
           this.availableStoreBankAccounts.set([]);
@@ -1314,17 +1334,33 @@ onSearchChange(term: string): void {
   bankConfigAccountInput(
     event: Event,
     index: number,
-    field: 'name' | 'bank_name' | 'account_number',
+    field: 'name' | 'account_number' | 'bre_b_key',
   ): void {
-    const value = (event.target as HTMLInputElement).value;
+    this.setBankConfigAccountField(index, field, (event.target as HTMLInputElement).value);
+  }
+
+  setBankConfigAccountField(index: number, field: 'name' | 'account_number' | 'bre_b_key', value: string): void {
+    this.bankConfigAccounts.update((list) =>
+      list.map((acc, i) => (i === index ? { ...acc, [field]: value } : acc)),
+    );
+  }
+
+  chooseBankConfigAccountBank(index: number, choice: BankChoice): void {
     this.bankConfigAccounts.update((list) =>
       list.map((acc, i) => {
         if (i !== index) return acc;
-        if (field === 'name') return { ...acc, name: value };
-        if (field === 'bank_name') return { ...acc, bank_name: value };
-        return { ...acc, account_number: value };
+        const previous_bank_name =
+          acc.bank_name?.trim() && needsBankChoice(acc) ? acc.bank_name : acc.previous_bank_name;
+        return { ...acc, ...choice, previous_bank_name };
       }),
     );
+  }
+
+  /** Qué falta en las cuentas de destino para poder guardar, o `null`. */
+  private bankConfigAccountsProblem(): string | null {
+    const accounts = this.bankConfigAccounts();
+    if (accounts.length === 0) return 'Agrega al menos una cuenta bancaria para transferencia.';
+    return accounts.some((acc) => !acc.bank_name?.trim()) ? 'Elige el banco de cada cuenta.' : null;
   }
 
   /**
@@ -1439,16 +1475,19 @@ onSearchChange(term: string): void {
     const resolved: BankAccountOption[] = [];
     for (const acc of accounts) {
       if (acc.id && acc.id > 0) {
-        resolved.push(acc);
+        await this.saveBankAccountChanges(acc);
+        resolved.push(this.bankAccountRef(acc));
         continue;
       }
       const created = await firstValueFrom(
         this.http.post<{ data: BankAccountOption }>(
           `${environment.apiUrl}/store/payments/bank-accounts`,
           {
-            name: acc.name || acc.bank_name || 'Cuenta de transferencia',
+            name: acc.name?.trim() || acc.bank_name || 'Cuenta de transferencia',
             bank_name: acc.bank_name,
+            ...(acc.bank_code && { bank_code: acc.bank_code }),
             account_number: acc.account_number,
+            ...(acc.bre_b_key?.trim() && { bre_b_key: acc.bre_b_key.trim() }),
             ...(acc.image_s3_key && { image_s3_key: acc.image_s3_key }),
           },
         ),
@@ -1459,9 +1498,57 @@ onSearchChange(term: string): void {
           `No se pudo registrar la cuenta "${acc.name || acc.bank_name || acc.account_number}". Revisa los datos e inténtalo de nuevo.`,
         );
       }
-      resolved.push(persisted);
+      resolved.push(this.bankAccountRef(await this.correctExistingAccount(persisted, acc)));
     }
     return resolved;
+  }
+
+  /** Lo que se guarda en el método de pago: sin lo que solo sirve en pantalla. */
+  private bankAccountRef(account: BankConfigAccount): BankAccountOption {
+    const { can_edit: _canEdit, previous_bank_name: _previous, ...ref } = account;
+    return ref;
+  }
+
+  /**
+   * QUI-1461 — lleva a la cuenta real lo que la persona cambió. Antes la
+   * corrección se quedaba en la copia del método de pago y la validación seguía
+   * comparando con el banco viejo. La cuenta es la misma: conserva sus movimientos.
+   */
+  private async saveBankAccountChanges(acc: BankAccountOption): Promise<void> {
+    const saved = this.savedBankAccounts.get(acc.id!);
+    if (!saved || acc.can_edit === false) return;
+    const changes = bankAccountChanges(saved, acc);
+    if (Object.keys(changes).length === 0) return;
+    await firstValueFrom(
+      this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${acc.id}`, changes),
+    );
+    this.savedBankAccounts.set(acc.id!, acc);
+  }
+
+  /**
+   * El alta devuelve la cuenta que ya existía con ese número, con sus datos de
+   * antes: se deja con lo que la persona acaba de escribir. Si la administra la
+   * organización, queda como está y se avisa.
+   */
+  private async correctExistingAccount(
+    persisted: BankAccountOption,
+    typed: BankAccountOption,
+  ): Promise<BankAccountOption> {
+    const corrected = withTypedData(persisted, typed);
+    const changes = bankAccountChanges(persisted, corrected);
+    if (Object.keys(changes).length === 0) return persisted;
+    try {
+      await firstValueFrom(
+        this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${persisted.id}`, changes),
+      );
+      return corrected;
+    } catch (error) {
+      if (parseApiError(error).errorCode !== 'BANK_ACCOUNT_ORG_MANAGED') throw error;
+      this.toast_service.warning(
+        `La cuenta ${persisted.account_number} ya existía y la administra tu organización: quedó con los datos que tenía.`,
+      );
+      return persisted;
+    }
   }
 
   buildConfigForm(schema: any, seedBankAccounts = true): void {
@@ -1516,7 +1603,7 @@ onSearchChange(term: string): void {
   }
 
   saveConfigAndEnable(): void {
-    if (!this.config_method) return;
+    if (!this.config_method || this.config_saving()) return;
 
     // QUI-455: feedback explícito si el form es inválido. Antes solo salía
     // silenciosamente, dejando al usuario sin indicación de por qué
@@ -1532,10 +1619,9 @@ onSearchChange(term: string): void {
     // QUI-728 — `bank_transfer` expone una lista dinámica de cuentas, no un
     // campo plano en el form; se valida y se arma el custom_config por separado.
     if (this.isBankTransferConfig()) {
-      if (this.bankConfigAccounts().length === 0) {
-        this.toast_service.error(
-          'Agrega al menos una cuenta bancaria para transferencia.',
-        );
+      const problem = this.bankConfigAccountsProblem();
+      if (problem) {
+        this.toast_service.error(problem);
         return;
       }
     }
@@ -1634,70 +1720,14 @@ onSearchChange(term: string): void {
     this.availableStoreBankAccounts.set([]);
     this.bankAccountImageModalIdx.set(null);
     this.bankAccountImagesCache.set(new Map());
-    this.wompiTestResult = null;
-  }
-
-  isWompiConfig(): boolean {
-    return this.config_method?.provider === 'wompi' || (this.config_method?.type as string) === 'wompi';
-  }
-
-  getWompiKeyWarning(): string | null {
-    if (!this.config_form || !this.isWompiConfig()) return null;
-
-    const env = this.config_form.value.environment || 'SANDBOX';
-    const pubKey = this.config_form.value.public_key || '';
-    const prvKey = this.config_form.value.private_key || '';
-
-    if (env === 'SANDBOX') {
-      if (pubKey && !pubKey.startsWith('pub_test_')) return 'La llave pública debe iniciar con pub_test_ para el ambiente SANDBOX';
-      if (prvKey && !prvKey.startsWith('prv_test_')) return 'La llave privada debe iniciar con prv_test_ para el ambiente SANDBOX';
-    } else if (env === 'PRODUCTION') {
-      if (pubKey && !pubKey.startsWith('pub_prod_')) return 'La llave pública debe iniciar con pub_prod_ para el ambiente PRODUCTION';
-      if (prvKey && !prvKey.startsWith('prv_prod_')) return 'La llave privada debe iniciar con prv_prod_ para el ambiente PRODUCTION';
-    }
-
-    return null;
   }
 
   getEnumOptions(values: string[]): { value: string; label: string }[] {
     return values.map((v) => ({ value: v, label: v }));
   }
 
-  copyWompiWebhookUrl(): void {
-    navigator.clipboard.writeText(this.wompiWebhookUrl).then(() => {
-      this.wompiUrlCopied = true;
-      setTimeout(() => (this.wompiUrlCopied = false), 2000);
-    });
-  }
-
   private readonly http = inject(HttpClient);
   private readonly imageUploadService = inject(ImageUploadService);
-
-  testWompiConnection(): void {
-    this.wompiTestLoading = true;
-    this.wompiTestResult = null;
-
-    this.http
-      .post<{ success: boolean; message?: string; environment?: string }>(
-        `${environment.apiUrl}/store/payments/wompi/test-connection`,
-        this.config_form.value,
-      )
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => {
-          this.wompiTestLoading = false;
-          this.wompiTestResult = {
-            success: res.success,
-            message: res.message || (res.success ? 'Conexión exitosa con Wompi' : 'Error de conexión')};
-        },
-        error: (err) => {
-          this.wompiTestLoading = false;
-          const msg = err?.error?.message || err?.statusText || 'Error al probar la conexión';
-          this.wompiTestResult = {
-            success: false,
-            message: typeof msg === 'string' ? msg : 'Error al probar la conexión'};
-        }});
-  }
 
   toggleMethod(method: CombinedPaymentMethod): void {
     if (!method.is_store_method || !method.store_payment_method) return;
@@ -1730,28 +1760,42 @@ onSearchChange(term: string): void {
                 }});
           }
         });
+    } else if (store_method.gateway_connected === false) {
+      this.connectGateway(method.type);
     } else {
-      this.payment_methods_service
-        .enableStorePaymentMethod(store_method.id)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: () => {
-            this.toast_service.success('Método de pago activado');
-            this.loadPaymentMethods();
-            this.loadPaymentMethodStats();
-          },
-          error: (error: any) => {
-            this.toast_service.error(
-              'Error al activar método: ' + error.message,
-            );
-          }});
+      this.enableStoreMethod(store_method);
     }
+  }
+
+  private enableStoreMethod(store_method: StorePaymentMethod): void {
+    if (this.enabling_method_id() !== null) return;
+    this.enabling_method_id.set(store_method.id);
+    this.payment_methods_service
+      .enableStorePaymentMethod(store_method.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toast_service.success('Método de pago activado');
+          this.enabling_method_id.set(null);
+          this.loadPaymentMethods();
+          this.loadPaymentMethodStats();
+        },
+        error: (error: any) => {
+          this.toast_service.error(
+            'Error al activar método: ' + error.message,
+          );
+          this.enabling_method_id.set(null);
+        }});
   }
 
   editMethod(method: CombinedPaymentMethod): void {
     if (!method.is_store_method || !method.store_payment_method) return;
 
     const store_method = method.store_payment_method;
+    if (store_method.gateway_connected !== undefined) {
+      this.openGateway(method.type);
+      return;
+    }
     const sys_method = store_method.system_payment_method;
 
     this.edit_mode.set(true);
@@ -1772,7 +1816,6 @@ onSearchChange(term: string): void {
       this.config_form = this.fb.group({ display_name: [store_method.display_name] });
     }
 
-    this.wompiTestResult = null;
     this.show_config_modal.set(true);
   }
 
@@ -1784,10 +1827,9 @@ onSearchChange(term: string): void {
 
     // QUI-728 — `bank_transfer`: lista dinámica de cuentas.
     if (this.isBankTransferConfig()) {
-      if (this.bankConfigAccounts().length === 0) {
-        this.toast_service.error(
-          'Agrega al menos una cuenta bancaria para transferencia.',
-        );
+      const problem = this.bankConfigAccountsProblem();
+      if (problem) {
+        this.toast_service.error(problem);
         return;
       }
     }

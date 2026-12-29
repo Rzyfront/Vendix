@@ -12,7 +12,9 @@
  *   title is never taken for the header.
  * - Several tables in one sheet: after a gap, a new row of labels followed
  *   by values starts another table (`<key>.t2`, «tabla 2 de Hoja1»).
- * - Totals, blank rows and repeated headers are dropped and reported.
+ * - Totals, footers, blank rows and repeated headers are dropped and
+ *   reported: with them and the rows handed back, every row after the header
+ *   up to the last one with a value is accounted for (`rowLedgerOf`).
  * - Each column gets a semantic type from a sample of its first rows
  *   (`sampleRows`); every cell is then read by that type (numbers only with
  *   `parseMoneyCell`, NIT DV derived and checked, phones, dates, units).
@@ -31,6 +33,7 @@ import {
   buildHeaderNames,
   findHeaderIndex,
   isBlankLine,
+  isFooterLine,
   isHeaderBand,
   isTotalLine,
   lineKey,
@@ -51,7 +54,14 @@ import type {
   TableNormalizerOptions,
 } from './normalize.types';
 import { computeNitDv } from '@common/utils/nit.util';
-import { headerSemantic, inferColumnSemantics } from './semantic-types';
+import {
+  type SeparatorUse,
+  decimalReading,
+  headerSemantic,
+  inferColumnSemantics,
+  readsFigure,
+  separatorUsesOf,
+} from './semantic-types';
 import { cellText, isCompanyText, isPersonNameText } from './value-parsers';
 
 export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
@@ -63,11 +73,14 @@ export const NORMALIZER_SAMPLE_ROWS = 200;
  * of being buffered.
  */
 const MAX_BUFFERED_LINES = 1_000;
+/** A one-cell row of a narrower table is data, not a footer. */
+const FOOTER_MIN_COLUMNS = 3;
 
 interface Segment {
   table_key: string;
   header_source: NormalizedTable['header_source'];
   header_row_number: number | null;
+  header_band_row_number: number | null;
   /** `lineKey` of the header row, to drop repeated headers. */
   header_key: string | null;
   /** Names by source column. */
@@ -79,9 +92,16 @@ interface Segment {
   base_names: string[];
   columns: NormalizedColumn[] | null;
   sample: SourceLine[];
+  /** How the typed figures of each source column use their separators. */
+  uses: Map<number, Set<SeparatorUse>>;
   skipped: NormalizeSkippedRow[];
-  /** Blank rows seen since the last data row (reported only if data follows). */
+  /** Blank rows since the last row with a value (reported only if another one of this table follows). */
   pending_blanks: number[];
+  /**
+   * One-cell rows right after a total, without a gap: footers when the table
+   * ends there, records when more rows follow. `null` before a total.
+   */
+  after_total: SourceLine[] | null;
 }
 
 interface MergeState extends NormalizeMergedRange {
@@ -110,6 +130,7 @@ export interface TableNormalizerSessionMeta {
   headers?: string[];
   merges?: NormalizeMergedRange[];
   text_rendering?: NormalizeTextRendering;
+  column_semantics?: NormalizeInput['column_semantics'];
 }
 
 export class TableNormalizerSession {
@@ -147,19 +168,25 @@ export class TableNormalizerSession {
   /**
    * Feeds consecutive source rows (`firstRowNumber` = number of `rows[0]`).
    * `headers` (JSON/XML chunks) may grow from one chunk to the next. Returns
-   * the rows whose table already has its columns decided.
+   * the rows whose table already has its columns decided. `numbers`: the cells
+   * that are numbers of a workbook (`TabularChunk.numbers`).
    */
   push(
     rows: readonly unknown[][],
     firstRowNumber: number,
     headers?: string[],
+    numbers: readonly number[] = [],
   ): NormalizedRowBatch[] {
     if (this.finished)
       throw new Error('TableNormalizerSession already finished');
     if (headers?.length) this.growGivenHeaders(headers);
-    rows.forEach((row, i) =>
-      this.acceptLine(this.toLine(row, firstRowNumber + i)),
-    );
+    let at = 0;
+    rows.forEach((row, i) => {
+      const native = new Map<number, number>();
+      for (; numbers[at] === i; at += 3)
+        native.set(numbers[at + 1], numbers[at + 2]);
+      this.acceptLine(this.toLine(row, firstRowNumber + i, native));
+    });
     return this.drain();
   }
 
@@ -169,7 +196,10 @@ export class TableNormalizerSession {
       if (this.mode === 'seek') this.resolveHeader();
       // Rows fed while resolving a gap may open another gap.
       while (this.mode === 'gap') this.resolveGap(true);
-      for (const segment of this.segments) this.decide(segment);
+      for (const segment of this.segments) {
+        this.closeAfterTotal(segment);
+        this.decide(segment);
+      }
       this.finished = true;
     }
     return { batches: this.drain(), tables: this.layouts() };
@@ -186,6 +216,7 @@ export class TableNormalizerSession {
         : this.meta.locator,
       header_source: s.header_source,
       header_row_number: s.header_row_number,
+      header_band_row_number: s.header_band_row_number,
       columns: s.columns ? s.columns.map((c) => ({ ...c })) : [],
       rows: [],
       skipped: [...s.skipped].sort((a, b) => a.row_number - b.row_number),
@@ -194,9 +225,15 @@ export class TableNormalizerSession {
 
   // ─── Lines ────────────────────────────────────────────────────────────────
 
-  private toLine(row: readonly unknown[], rowNumber: number): BufferedLine {
+  private toLine(
+    row: readonly unknown[],
+    rowNumber: number,
+    native: ReadonlyMap<number, number>,
+  ): BufferedLine {
     const values = Array.isArray(row) ? [...row] : [];
     const cells = values.map(cellText);
+    // The text stays as the workbook shows it; the value is the number.
+    for (const [column, value] of native) values[column] = value;
     const line: BufferedLine = { row_number: rowNumber, cells, values };
     while (
       this.nextMerge < this.merges.length &&
@@ -331,13 +368,16 @@ export class TableNormalizerSession {
       table_key: n === 1 ? this.meta.table_key : `${this.meta.table_key}.t${n}`,
       header_source: source,
       header_row_number: headerRow,
+      header_band_row_number: null,
       header_key: headerKeyValue,
       names,
       base_names: baseNames,
       columns: null,
       sample: [],
+      uses: new Map(),
       skipped: [],
       pending_blanks: [],
+      after_total: null,
     };
   }
 
@@ -393,6 +433,7 @@ export class TableNormalizerSession {
       names,
       bandLine ? header.cells : [],
     );
+    segment.header_band_row_number = bandLine?.row_number ?? null;
     for (let i = 0; i < index; i++) {
       if (lines[i] !== bandLine && !isBlankLine(lines[i].cells)) {
         segment.skipped.push({
@@ -402,16 +443,18 @@ export class TableNormalizerSession {
       }
     }
     this.segments.push(segment);
-    // Skip the blank rows between the header and its first data row.
+    // The blank rows between the header and its first data row open no gap.
     let from = index + 1;
-    while (from < lines.length && isBlankLine(lines[from].cells)) from++;
+    while (from < lines.length && isBlankLine(lines[from].cells))
+      segment.pending_blanks.push(lines[from++].row_number);
     for (const line of lines.slice(from)) this.acceptLine(line);
   }
 
   /**
    * Decides the rows read after a gap: another table, or more rows of the
    * current one. At the end of the source, one-cell rows of a wider table
-   * after the gap are footers («Generado por…») and reported as `title`.
+   * after the gap are footers («Generado por…») and reported as such; so are
+   * the ones right after a total (`after_total`).
    */
   private resolveGap(final: boolean): void {
     const lines = this.gapBuffer;
@@ -427,26 +470,42 @@ export class TableNormalizerSession {
             this.looksLikeDataRow(segment, cells),
           );
     if (start !== null) {
+      this.closeAfterTotal(segment);
+      // «Generado por…» between two tables closes the one above.
+      const closes = start === 1 && isFooterLine(filled[0].cells);
+      if (closes) this.skip(segment, filled[0], 'footer');
       this.decide(segment);
       segment.pending_blanks = [];
-      const sub = lines.slice(lines.indexOf(filled[0]));
+      const sub = lines.slice(lines.indexOf(filled[closes ? 1 : 0]));
       this.openSegment(sub, sub.indexOf(filled[start]));
       return;
     }
-    const width = segment.columns?.length ?? segment.names.length;
     const allFooters =
-      final && width >= 3 && filled.every((l) => nonEmptyCount(l.cells) === 1);
+      final &&
+      this.widthOf(segment) >= FOOTER_MIN_COLUMNS &&
+      filled.every((l) => nonEmptyCount(l.cells) === 1);
     for (const line of lines) {
-      if (allFooters) {
-        if (!isBlankLine(line.cells))
-          segment.skipped.push({
-            row_number: line.row_number,
-            reason: 'title',
-          });
-      } else {
-        this.acceptLine(line);
-      }
+      if (!allFooters) this.acceptLine(line);
+      else if (isBlankLine(line.cells))
+        segment.pending_blanks.push(line.row_number);
+      else this.skip(segment, line, 'footer');
     }
+  }
+
+  /** Drops a row with values; the blank ones before it are inside the table. */
+  private skip(
+    segment: Segment,
+    line: SourceLine,
+    reason: 'total' | 'footer' | 'repeated_header',
+  ): void {
+    this.reportBlanks(segment);
+    segment.skipped.push({ row_number: line.row_number, reason });
+  }
+
+  private reportBlanks(segment: Segment): void {
+    for (const row of segment.pending_blanks)
+      segment.skipped.push({ row_number: row, reason: 'blank' });
+    segment.pending_blanks = [];
   }
 
   private dataLine(segment: Segment, buffered: BufferedLine): void {
@@ -455,19 +514,44 @@ export class TableNormalizerSession {
       segment.header_key !== null &&
       lineKey(line.cells) === segment.header_key
     ) {
-      segment.skipped.push({
-        row_number: line.row_number,
-        reason: 'repeated_header',
-      });
+      this.skip(segment, line, 'repeated_header');
       return;
     }
     if (isTotalLine(line.cells)) {
-      segment.skipped.push({ row_number: line.row_number, reason: 'total' });
+      this.skip(segment, line, 'total');
+      segment.after_total ??= [];
       return;
     }
-    for (const row of segment.pending_blanks)
-      segment.skipped.push({ row_number: row, reason: 'blank' });
-    segment.pending_blanks = [];
+    this.reportBlanks(segment);
+    const held = segment.after_total;
+    if (held) {
+      if (
+        this.widthOf(segment) >= FOOTER_MIN_COLUMNS &&
+        nonEmptyCount(line.cells) === 1 &&
+        held.length < MAX_BUFFERED_LINES
+      ) {
+        held.push(line);
+        return;
+      }
+      // The table goes on: they were rows of it.
+      segment.after_total = null;
+      for (const row of held) this.record(segment, row);
+    }
+    this.record(segment, line);
+  }
+
+  /** The table ends: what followed its total is a footer. */
+  private closeAfterTotal(segment: Segment): void {
+    for (const line of segment.after_total ?? [])
+      segment.skipped.push({ row_number: line.row_number, reason: 'footer' });
+    segment.after_total = null;
+  }
+
+  private widthOf(segment: Segment): number {
+    return segment.columns?.length ?? segment.names.length;
+  }
+
+  private record(segment: Segment, line: SourceLine): void {
     if (!segment.columns) {
       segment.sample.push(line);
       if (segment.sample.length >= this.sampleRows) this.decide(segment);
@@ -509,6 +593,11 @@ export class TableNormalizerSession {
     segment.columns = this.typeColumns(segment);
     const sample = segment.sample;
     segment.sample = [];
+    for (const line of sample)
+      line.cells.forEach((text, i) => {
+        if (text !== '' && typeof line.values?.[i] !== 'number')
+          for (const use of separatorUsesOf(text)) this.usesOf(segment, i).add(use);
+      });
     for (const line of sample) this.emit(segment, line);
   }
 
@@ -521,12 +610,12 @@ export class TableNormalizerSession {
     const columns: NormalizedColumn[] = [];
     for (let i = 0; i < width; i++) {
       const values: string[] = [];
-      const written: string[] = [];
+      const typed: string[] = [];
       for (const line of segment.sample) {
         const text = line.cells[i] ?? '';
         if (text === '') continue;
         values.push(text);
-        if (typeof line.values?.[i] !== 'number') written.push(text);
+        if (typeof line.values?.[i] !== 'number') typed.push(text);
       }
       const named =
         segment.header_source !== 'positional' &&
@@ -534,7 +623,7 @@ export class TableNormalizerSession {
         !/^Columna [A-Z]+$/.test(segment.names[i]);
       if (!named && !values.length && segment.header_source !== 'given')
         continue;
-      columns.push(this.column(segment, columns.length, i, values, written));
+      columns.push(this.column(segment, columns.length, i, values, typed));
     }
     return columns;
   }
@@ -544,7 +633,7 @@ export class TableNormalizerSession {
     index: number,
     sourceIndex: number,
     values: string[],
-    written: string[] = values,
+    typed: string[] = values,
   ): NormalizedColumn {
     const header = segment.names[sourceIndex] ?? positionalHeader(sourceIndex);
     // Under a band, the header cell decides the type; the band only when the
@@ -556,8 +645,13 @@ export class TableNormalizerSession {
       typingHeader,
       values,
       this.locale,
-      written,
-      { textRendering: this.meta.text_rendering },
+      // The percents of a workbook tell their scale even when they are numbers.
+      this.meta.text_rendering === 'sheetjs' ? values : typed,
+      {
+        typed,
+        textRendering: this.meta.text_rendering,
+        declared: this.meta.column_semantics?.[headerKey(header)],
+      },
     );
     return {
       index,
@@ -573,9 +667,33 @@ export class TableNormalizerSession {
     segment: Segment,
     sourceIndex: number,
     values: string[],
+    typed: string[] = values,
   ): void {
     const columns = segment.columns!;
-    columns.push(this.column(segment, columns.length, sourceIndex, values));
+    columns.push(
+      this.column(segment, columns.length, sourceIndex, values, typed),
+    );
+  }
+
+  /** What a figure after the sample changes in how its column reads the next ones. */
+  private rereadDecimals(segment: Segment, column: NormalizedColumn, text: string): void {
+    const declared = this.meta.column_semantics?.[column.header_key]?.decimal_separator;
+    if (declared || column.decimal_ambiguous || !readsFigure(text, column)) return;
+    const seen = this.usesOf(segment, column.source_index);
+    for (const use of separatorUsesOf(text)) seen.add(use);
+    const reading = decimalReading(seen);
+    const three = seen.has('.three') || seen.has(',three');
+    // An empty column keeps the text of its cells: no separator would read it.
+    if (reading === 'ask' || (reading && three && column.semantic === 'empty')) {
+      column.decimal_ambiguous = true;
+      delete column.decimal_separator;
+    } else if (reading) column.decimal_separator = reading;
+  }
+
+  private usesOf(segment: Segment, sourceIndex: number): Set<SeparatorUse> {
+    const uses = segment.uses.get(sourceIndex) ?? new Set<SeparatorUse>();
+    segment.uses.set(sourceIndex, uses);
+    return uses;
   }
 
   private emit(segment: Segment, line: SourceLine): void {
@@ -583,10 +701,17 @@ export class TableNormalizerSession {
     const known = new Set(columns.map((c) => c.source_index));
     line.cells.forEach((text, i) => {
       if (text !== '' && !known.has(i)) {
-        this.appendColumn(segment, i, [text]);
+        const native = typeof line.values?.[i] === 'number';
+        this.appendColumn(segment, i, [text], native ? [] : [text]);
         known.add(i);
       }
     });
+    // Past the sample a figure can still leave its column in doubt: it is asked.
+    for (const c of columns) {
+      const text = line.cells[c.source_index] ?? '';
+      if (text === '' || typeof line.values?.[c.source_index] === 'number') continue;
+      this.rereadDecimals(segment, c, text);
+    }
     const row: NormalizedRow = {
       row_number: line.row_number,
       cells: columns.map((c) =>
@@ -702,8 +827,14 @@ export class TableNormalizer {
       headers: input.headers,
       merges: input.merges,
       text_rendering: input.text_rendering,
+      column_semantics: input.column_semantics,
     });
-    const batches = session.push(input.rows, input.first_row_number ?? 1);
+    const batches = session.push(
+      input.rows,
+      input.first_row_number ?? 1,
+      undefined,
+      input.numbers,
+    );
     const end = session.finish();
     const rowsByTable = new Map<string, NormalizedRow[]>();
     for (const batch of [...batches, ...end.batches]) {

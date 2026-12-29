@@ -150,6 +150,8 @@ export interface Product {
   production_plant_id?: number | null;
   /** Hotelería (R5): tipo de habitación dueño de una noche "Noche – {tipo}". */
   lodging_unit_type?: { id: number; name: string } | null;
+  /** QUI-1413: stations that own this service; it is edited from them. */
+  booking_stations?: Array<{ id: number; name: string }>;
   /// Appointment redesign phase 2 — whether this product is eligible
   /// to be performed at the customer's home. When false (default), the
   /// ecommerce booking flow forces `service_location_type='shop'` for
@@ -200,6 +202,8 @@ export interface Product {
   stock_levels?: StockLevel[];
   inventory_batches?: InventoryBatch[];
   total_stock_available?: number;
+  /** List flag (GET /store/products): el producto tiene una receta activa. */
+  has_active_recipe?: boolean;
   total_stock_reserved?: number;
   image_url?: string; // Main thumbnail URL from API
   /**

@@ -75,6 +75,17 @@ describe('OrderCouponSectionComponent', () => {
     fixture.destroy();
   });
 
+  it('QUI-1435: un código de promoción no se muestra como cupón', () => {
+    const fixture = TestBed.createComponent(OrderCouponSectionComponent);
+    fixture.componentRef.setInput('order', {
+      id: 3, discount_amount: 1000, coupon_id: null, coupon_code: 'MARTES10', coupon_uses: [],
+      order_promotions: [{ promotion_id: 800, discount_amount: 1000, promotions: { name: 'Martes', code: 'MARTES10' } }],
+    } as unknown as Order);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.appliedCoupon()).toBeNull();
+    fixture.destroy();
+  });
+
   it('emits uppercased trimmed code on apply and emits removeCoupon on remove', () => {
     const fixture = TestBed.createComponent(OrderCouponSectionComponent);
     const component = fixture.componentInstance;

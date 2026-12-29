@@ -1,6 +1,8 @@
 // Inventory Module - Core Interfaces
 // Following snake_case for properties as per Context.md
 
+import type { PurchaseDueRule } from '../services/purchase-due-rule.service';
+
 // ============================================================
 // SUPPLIER INTERFACES
 // ============================================================
@@ -229,6 +231,8 @@ export interface PurchaseOrderItem {
    * Lo calcula el backend con la misma regla que rechaza la recepción.
    */
   receipt_uom_block?: string | null;
+  /** Unidades de existencias por cada una comprada (1 docena = 12). */
+  purchase_factor?: number;
   // Populated fields
   product?: {
     id: number;
@@ -290,6 +294,10 @@ export interface PurchaseOrder {
   // Payment fields
   payment_status?: PurchaseOrderPaymentStatus;
   payment_due_date?: string;
+  // QUI-1453 — regla de vencimiento a cuotas; vacía = 30 días.
+  payment_due_rule?: PurchaseDueRule | null;
+  payment_due_days?: number | null;
+  payment_due_rule_custom?: boolean;
   // QUI-647 — modo de pago acordado: 'immediate' | 'partial' | 'deferred' |
   // 'installments'. NULL en órdenes anteriores al ticket.
   payment_plan?: string | null;

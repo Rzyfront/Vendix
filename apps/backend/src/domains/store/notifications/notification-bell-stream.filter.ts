@@ -32,12 +32,17 @@ export function isStaffBellEvent(payload: unknown): boolean {
   const type = (payload as { type?: unknown } | null)?.type;
   if (typeof type !== 'string') return true;
   if (type === 'membership-access') return false;
+  // QUI-1465: spoken payment signal. It shares the staff stream but the panel
+  // sends it to the voice, never to the bell.
+  if (type === 'order.payment_voice') return true;
   // CP-853-fix (paso 3): `order.*` is order telemetry, not a person notice.
   if (type.startsWith('order.')) return false;
   // KDS lifecycle (`ticket.created`, `ticket.ready`…): the kitchen boards and
   // the orders list read it from their own streams; it has no flow because it
   // is not a notice (no id, title nor body), so it never reaches the bell.
   if (type.startsWith('ticket.')) return false;
+  // QUI-1457: a store setting that the kitchen boards read live; not a notice.
+  if (type === 'settings.updated') return false;
   return !DINER_TABLE_ECHO_TYPES.has(type);
 }
 

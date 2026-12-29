@@ -503,6 +503,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
           stop_id: 31,
           result: 'delivered',
           collected_amount: 250000,
+          payment_method: 'transfer',
         },
         CONTEXT,
       );
@@ -522,6 +523,12 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
             label: 'Cobrado',
             from: 0,
             to: 250000,
+          },
+          {
+            field: 'payment_method',
+            label: 'Medio de pago',
+            from: null,
+            to: 'Transferencia',
           },
         ],
         message:
@@ -570,6 +577,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
           stop_id: 31,
           result: 'delivered',
           collected_amount: 100000,
+          payment_method: 'transfer',
         },
         CONTEXT,
       );
@@ -772,6 +780,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
             stop_id: 31,
             result: 'delivered',
             collected_amount: 250000,
+            payment_method: 'transfer',
           },
           CONTEXT,
         ),
@@ -780,11 +789,45 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
       expect(settleStop).toHaveBeenCalledWith(
         9,
         31,
-        expect.objectContaining({ result: 'delivered' }),
+        expect.objectContaining({ result: 'delivered', payment_method: 'transfer' }),
       );
       expect(answer.resultado).toBe('delivered');
       expect(answer.remision).toBe('REM-0101');
     });
+
+    it.each([undefined, '', 'como siempre'])(
+      'settle con recaudo y sin medio claro (%p): lo pregunta y no liquida',
+      async (payment_method) => {
+        const settleStop = jest.fn();
+        const { tools } = buildTools({
+          dispatchRoutesService: {
+            findOne: jest.fn().mockResolvedValue({
+              ...ROUTE_DRAFT,
+              status: 'in_transit',
+              stops: [STOP_PENDING],
+            }),
+          },
+          routeFlowService: { settleStop },
+        });
+        const tool = getTool(tools, 'transition_route_stop');
+        const args = {
+          action: 'settle',
+          route_id: 9,
+          stop_id: 31,
+          result: 'delivered',
+          collected_amount: 250000,
+          payment_method,
+        };
+        expect(await tool.preview!(args, CONTEXT)).toMatchObject({
+          status: 'error',
+          message: expect.stringContaining('pregúntale a la persona'),
+        });
+        expect(JSON.parse(await tool.handler!(args, CONTEXT)).error).toMatch(
+          /Falta el medio de pago/,
+        );
+        expect(settleStop).not.toHaveBeenCalled();
+      },
+    );
 
     it('handler rechaza partial con código sin tocar servicios', async () => {
       const settleStop = jest.fn();
@@ -835,6 +878,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
             stop_id: 32,
             result: 'delivered',
             collected_amount: 180000,
+            payment_method: 'transfer',
           },
           CONTEXT,
         ),

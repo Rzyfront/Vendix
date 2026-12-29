@@ -14,6 +14,8 @@ import {
   ExpenseListResponse,
   ExpenseSummary,
   ApiResponse,
+  ExpensePaymentSources,
+  PayExpenseDto,
 } from '../interfaces/expense.interface';
 
 @Injectable({
@@ -74,10 +76,20 @@ export class ExpensesService {
     );
   }
 
-  payExpense(id: number): Observable<ApiResponse<Expense>> {
+  /** Cajas abiertas y cuentas bancarias de las que puede salir un pago. */
+  getPaymentSources(): Observable<ApiResponse<ExpensePaymentSources>> {
+    return this.http.get<ApiResponse<ExpensePaymentSources>>(
+      this.getApiUrl('payment-sources'),
+    );
+  }
+
+  payExpense(
+    id: number,
+    payment: PayExpenseDto,
+  ): Observable<ApiResponse<Expense>> {
     return this.http.post<ApiResponse<Expense>>(
       this.getApiUrl(`${id}/pay`),
-      {},
+      payment,
     );
   }
 
@@ -88,10 +100,14 @@ export class ExpensesService {
     );
   }
 
-  refundExpense(id: number, reason: string): Observable<ApiResponse<Expense>> {
+  refundExpense(
+    id: number,
+    reason: string,
+    cash_session_id?: number,
+  ): Observable<ApiResponse<Expense>> {
     return this.http.post<ApiResponse<Expense>>(
       this.getApiUrl(`${id}/refund`),
-      { reason },
+      { reason, ...(cash_session_id && { cash_session_id }) },
     );
   }
 

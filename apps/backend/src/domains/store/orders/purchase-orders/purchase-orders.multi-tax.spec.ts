@@ -76,6 +76,7 @@ describe('PurchaseOrdersService — multi-impuesto de compra (QUI-855)', () => {
       },
       purchase_order_receptions: { findMany: jest.fn().mockResolvedValue([]) },
       accounting_entries: { findMany: jest.fn().mockResolvedValue([]) },
+      withoutScope: () => prismaService,
     };
     eventEmitter = { emit: jest.fn() };
     purchaseVatContribution = { reserve: jest.fn().mockResolvedValue({ id: 880 }) };
@@ -171,6 +172,7 @@ describe('PurchaseOrdersService — multi-impuesto de compra (QUI-855)', () => {
         findUnique: jest.fn().mockResolvedValue({ store_id: STORE_ID }),
       },
       suppliers: { findFirst: jest.fn().mockResolvedValue({ id: SUPPLIER_ID }) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       purchase_orders: {
         create: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({

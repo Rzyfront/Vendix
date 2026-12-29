@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -28,7 +29,6 @@ import {
   buildDispatchPlan,
   computeNoSupportAlert,
   createTransferNoteInTx,
-  dispatchedQuantity,
   hasDeliveryDeadlinePassed,
   noSupportAlertNote,
   isNeverDispatched,
@@ -45,7 +45,48 @@ import {
   listTransferLocationStockPage,
   lookupTransferCode,
 } from '../../../store/orders/stock-transfers/transfer-advanced-options';
+import {
+  endedPartiallyReceived,
+  receivedForEntry,
+  transferArrivalCosts,
+  transferExitCosts,
+  transferReceiptReason,
+  transferExitReason,
+  transferCostForAccounting,
+  transferUnitCost,
+} from '../../../store/orders/stock-transfers/transfer-cost';
+import {
+  applyRecovery,
+  applyResend,
+  applyShortageDecisions,
+  assertExpectedLine,
+  clampResendRequest,
+  isShortageOpen,
+  LOSS_BEARERS,
+  recordCancelledReturn,
+  recordTransferEvent,
+  transferClosingData,
+  transferStatusFromLines,
+  withSerialOptions,
+  type RecoverItem,
+  type ResendItem,
+  type ShortageBooking,
+  type ShortageContext,
+  type ShortageDecision,
+} from '../../../store/orders/stock-transfers/transfer-shortage';
+import { TRANSFER_HISTORY_INCLUDE } from '../../../store/orders/stock-transfers/transfer-history';
+import { recordTriggerEvent } from '../../../store/workflows/engine/workflow-trigger.outbox';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
+
+/** Lo que una operación sobre un traslado incompleto deja por avisar. */
+interface ShortageOutcome {
+  transfer: any;
+  /** El traslado terminó con esta operación. */
+  ended: boolean;
+  bookings: ShortageBooking[];
+  resend_requested?: number;
+  resent?: number;
+}
 
 /** Relaciones que devuelven todas las escrituras (mismo shape que `findOne`). */
 const TRANSFER_RESPONSE_INCLUDE = {
@@ -57,7 +98,14 @@ const TRANSFER_RESPONSE_INCLUDE = {
   },
   stock_transfer_items: {
     include: {
-      products: { select: { id: true, name: true, sku: true } },
+      products: {
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          requires_serial_numbers: true,
+        },
+      },
       product_variants: {
         select: { id: true, name: true, sku: true },
       },
@@ -66,6 +114,7 @@ const TRANSFER_RESPONSE_INCLUDE = {
       },
     },
   },
+  ...TRANSFER_HISTORY_INCLUDE,
   dispatch_note: {
     select: {
       id: true,
@@ -148,6 +197,8 @@ const TRANSFER_RESPONSE_INCLUDE = {
  */
 @Injectable()
 export class OrgTransfersService {
+  private readonly logger = new Logger(OrgTransfersService.name);
+
   /**
    * Logical states a transfer can be approved/dispatched/cancelled FROM.
    * Includes legacy `'draft'` for pre-M3 rows.
@@ -302,7 +353,7 @@ export class OrgTransfersService {
       throw new NotFoundException(`Transfer ${id} not found`);
     }
 
-    return this.mapResponse(transfer);
+    return this.mapResponse(await withSerialOptions(this.orgPrisma, transfer));
   }
 
   /**
@@ -583,7 +634,9 @@ export class OrgTransfersService {
             location_id: created.from_location_id,
             quantity_change: -item.quantity,
             movement_type: 'transfer',
-            reason: `Transfer ${created.transfer_number} - source`,
+            reason: transferExitReason.organizationQuick(
+              created.transfer_number,
+            ),
             user_id,
             create_movement: true,
             from_location_id: created.from_location_id,
@@ -619,9 +672,10 @@ export class OrgTransfersService {
       });
     });
 
-    const total_cost = await this.calculateTransferTotalCost(
-      result.stock_transfer_items,
-      result.from_location_id,
+    const total_cost = await transferCostForAccounting(
+      this.orgPrisma,
+      result,
+      this.logger,
     );
     this.eventEmitter.emit('stock_transfer.completed', {
       transfer_id: result.id,
@@ -1112,7 +1166,9 @@ export class OrgTransfersService {
             location_id: transfer.from_location_id,
             quantity_change: -entry.quantity_dispatched,
             movement_type: 'transfer',
-            reason: `Transfer ${transfer.transfer_number} dispatched`,
+            reason: transferExitReason.organizationDispatch(
+              transfer.transfer_number,
+            ),
             user_id,
             create_movement: true,
             validate_availability: true,
@@ -1161,7 +1217,9 @@ export class OrgTransfersService {
               location_id: transfer.to_location_id as number,
               quantity_change: entry.quantity_dispatched,
               movement_type: 'transfer',
-              reason: `Transfer ${transfer.transfer_number} received`,
+              reason: transferReceiptReason.organization(
+                transfer.transfer_number,
+              ),
               user_id,
               create_movement: true,
               from_location_id: transfer.from_location_id,
@@ -1225,13 +1283,14 @@ export class OrgTransfersService {
     const organization_id = this.requireOrgId();
     const user_id = this.requireUserId();
 
-    if (!dto.items || dto.items.length === 0) {
+    const shortages = dto.shortages ?? [];
+    if (!dto.items?.length && shortages.length === 0) {
       throw new BadRequestException(
         'At least one received item is required',
       );
     }
 
-    const outcome = await this.orgPrisma.$transaction(async (tx: any) => {
+    const outcome: ShortageOutcome = await this.orgPrisma.$transaction(async (tx: any) => {
       // Serializa recepciones simultáneas: la segunda lee el saldo ya
       // actualizado por la primera y no suma dos veces las mismas unidades.
       await tx.stock_transfers.updateMany({
@@ -1278,7 +1337,7 @@ export class OrgTransfersService {
       const seen = new Set<number>();
       const normalized: Array<{ line: any; quantity: number }> = [];
 
-      for (const received of dto.items) {
+      for (const received of dto.items ?? []) {
         if (seen.has(received.stock_transfer_item_id)) {
           throw new BadRequestException(
             `La línea #${received.stock_transfer_item_id} está repetida en la recepción`,
@@ -1291,6 +1350,7 @@ export class OrgTransfersService {
             `Item ${received.stock_transfer_item_id} does not belong to transfer ${id}`,
           );
         }
+        assertExpectedLine(line, received);
         const pending = pendingQuantity(line);
         if (received.quantity_received > pending) {
           throw new BadRequestException(
@@ -1303,8 +1363,16 @@ export class OrgTransfersService {
         });
       }
 
+      // Lo que vio la persona se compara antes de sumar lo recibido: si no llegó
+      // nada, `items` puede venir vacío y nadie más lo revisaría.
+      for (const decision of shortages) {
+        const line = linesById.get(decision.id);
+        if (line) assertExpectedLine(line, decision);
+      }
+
       const toReceive = normalized.filter((entry) => entry.quantity > 0);
-      if (toReceive.length === 0) {
+      // Puede no haber llegado nada: basta con decir qué pasó con lo que falta.
+      if (toReceive.length === 0 && shortages.length === 0) {
         throw new BadRequestException(
           'Escribe al menos una cantidad recibida mayor que cero',
         );
@@ -1312,7 +1380,8 @@ export class OrgTransfersService {
 
       // Solo filas sin modo de movimiento llegan acá sin despacho: un modo
       // avanzado sin despacho ya se rechazó arriba.
-      const legacyUndispatched = isNeverDispatched(transfer);
+      const legacyUndispatched =
+        toReceive.length > 0 && isNeverDispatched(transfer);
 
       // Flujo histórico: una transferencia aprobada desde la tienda reservó el
       // origen. Se consume la reserva antes de descontar (igual que la tienda);
@@ -1327,13 +1396,14 @@ export class OrgTransfersService {
         );
       }
 
+      const exitCosts = await transferExitCosts(
+        tx,
+        transfer,
+        toReceive.map((entry) => entry.line),
+      );
       for (const entry of toReceive) {
         const line = entry.line;
-        let unitCost = await this.resolveOriginUnitCost(
-          tx,
-          line,
-          transfer.from_location_id,
-        );
+        let unitCost = await transferUnitCost(tx, transfer, line, exitCosts);
 
         if (legacyUndispatched) {
           const source = await this.stockLevelManager.updateStock(
@@ -1343,7 +1413,9 @@ export class OrgTransfersService {
               location_id: transfer.from_location_id,
               quantity_change: -entry.quantity,
               movement_type: 'transfer',
-              reason: `Transfer ${transfer.transfer_number} dispatched`,
+              reason: transferExitReason.organizationDispatch(
+                transfer.transfer_number,
+              ),
               user_id,
               create_movement: true,
               from_location_id: transfer.from_location_id,
@@ -1355,6 +1427,17 @@ export class OrgTransfersService {
             Number(source.cost_snapshot?.unit_cost || 0) || unitCost;
         }
 
+        // Lo repuesto pudo salir a otro costo: no pisa el de lo ya recibido.
+        const arrival =
+          Number(line.quantity_replaced ?? 0) > 0
+            ? await transferArrivalCosts(
+                tx,
+                line,
+                transfer.to_location_id as number,
+                entry.quantity,
+                unitCost,
+              )
+            : { unit_cost: unitCost };
         await this.stockLevelManager.updateStock(
           {
             product_id: line.product_id,
@@ -1362,22 +1445,33 @@ export class OrgTransfersService {
             location_id: transfer.to_location_id as number,
             quantity_change: entry.quantity,
             movement_type: 'transfer',
-            reason: `Transfer ${transfer.transfer_number} received`,
+            reason: transferReceiptReason.organization(
+              transfer.transfer_number,
+            ),
             user_id,
             create_movement: true,
             from_location_id: transfer.from_location_id,
             to_location_id: transfer.to_location_id ?? undefined,
-            unit_cost: unitCost,
+            ...arrival,
           },
           tx,
         );
 
+        const quantity_received =
+          Number(line.quantity_received ?? 0) + entry.quantity;
         await tx.stock_transfer_items.update({
           where: { id: line.id },
-          data: {
-            quantity_received:
-              Number(line.quantity_received ?? 0) + entry.quantity,
-          },
+          data: { quantity_received },
+        });
+        line.quantity_received = quantity_received;
+        await clampResendRequest(tx, line);
+        await recordTransferEvent(tx, {
+          stock_transfer_id: transfer.id,
+          stock_transfer_item_id: line.id,
+          event_type: 'received',
+          quantity: entry.quantity,
+          unit_cost: unitCost,
+          created_by_user_id: user_id,
         });
       }
 
@@ -1388,7 +1482,10 @@ export class OrgTransfersService {
       );
 
       let receiptNoteId = transfer.receipt_note_id ?? null;
-      if (transfer.movement_mode === 'with_dispatch_notes') {
+      if (
+        transfer.movement_mode === 'with_dispatch_notes' &&
+        toReceive.length > 0
+      ) {
         // La remisión de entrada queda en la tienda que recibe.
         receiptNoteId = await accumulateTransferReceiptNoteInTx(tx, {
           existing_note_id: receiptNoteId,
@@ -1410,40 +1507,257 @@ export class OrgTransfersService {
         });
       }
 
-      const refreshed = await tx.stock_transfer_items.findMany({
-        where: { stock_transfer_id: id },
-      });
-      const fullyReceived = refreshed.every(
-        (line: any) => line.quantity_received >= dispatchedQuantity(line),
-      );
+      // La misma recepción dice qué pasa con lo que faltó: o se guarda todo, o nada.
+      const decided = shortages.length
+        ? await applyShortageDecisions(
+            this.shortageContext(tx, transfer, scope, user_id),
+            shortages.map((decision) => ({
+              ...decision,
+              // Ya se comparó arriba, antes de sumar lo recibido.
+              expected_pending: undefined,
+              expected_resent: undefined,
+            })),
+          )
+        : { bookings: [], resend_requested: 0 };
 
       const mergedNotes = this.mergeNotes(transfer.notes, dto.notes);
-
-      const updated = await tx.stock_transfers.update({
-        where: { id },
-        data: {
-          status: fullyReceived
-            ? transfer_status_enum.received
-            : transfer_status_enum.partially_received,
-          completed_date: fullyReceived ? new Date() : null,
-          receipt_note_id: receiptNoteId,
-          ...(mergedNotes !== transfer.notes ? { notes: mergedNotes } : {}),
-        },
-        include: TRANSFER_RESPONSE_INCLUDE,
+      const result = await this.closeShortageStep(tx, transfer, user_id, {
+        receipt_note_id: receiptNoteId,
+        ...(mergedNotes !== transfer.notes ? { notes: mergedNotes } : {}),
       });
-
-      return { transfer: updated, fullyReceived };
+      return { ...result, ...decided };
     });
 
-    if (outcome.fullyReceived) {
-      const totalCost = await this.calculateTransferTotalCost(
-        outcome.transfer.stock_transfer_items,
-        outcome.transfer.from_location_id,
-      );
-      await this.emitCompleted(outcome.transfer, totalCost, user_id);
-    }
+    return this.publishShortage(outcome, user_id);
+  }
 
-    return this.mapResponse(outcome.transfer);
+  // ------------------------------------------------------------------
+  // QUI-1452 — lo que falta de un traslado incompleto
+  // ------------------------------------------------------------------
+
+  /** Decide, sin recibir nada más, qué pasa con lo que falta. */
+  async resolveShortage(id: number, decisions: ShortageDecision[]) {
+    return this.shortageStep(id, (ctx) =>
+      applyShortageDecisions(ctx, decisions),
+    );
+  }
+
+  /** Envío de ajuste: el origen manda de nuevo lo que le pidieron. */
+  async resendShortage(id: number, items: ResendItem[]) {
+    return this.shortageStep(id, (ctx) => applyResend(ctx, items));
+  }
+
+  /** Llegó algo que se había dado por perdido, aunque el traslado esté cerrado. */
+  async recoverLoss(id: number, items: RecoverItem[]) {
+    return this.shortageStep(
+      id,
+      async (ctx) => {
+        const { bookings, arrived } = await applyRecovery(ctx, items);
+        if (ctx.transfer.movement_mode !== 'with_dispatch_notes') {
+          return { bookings };
+        }
+        const receipt_note_id = await accumulateTransferReceiptNoteInTx(
+          ctx.tx,
+          {
+            existing_note_id: ctx.transfer.receipt_note_id ?? null,
+            store_id: resolveTransferReceiptNoteStoreId(
+              ctx.from_store_id,
+              ctx.to_store_id,
+            ),
+            direction: 'inbound',
+            subtype: 'transfer_in',
+            from_location_id: ctx.transfer.from_location_id,
+            to_location_id: ctx.transfer.to_location_id,
+            items: arrived.map(({ line, quantity }) => ({
+              product_id: line.product_id,
+              product_variant_id: line.product_variant_id,
+              quantity,
+            })),
+            notes: `Remisión de entrada de la transferencia ${ctx.transfer.transfer_number}`,
+            user_id: ctx.user_id,
+          },
+        );
+        return { bookings, header: { receipt_note_id } };
+      },
+      true,
+    );
+  }
+
+  private shortageContext(
+    tx: any,
+    transfer: any,
+    scope: { from_store_id: number | null; to_store_id: number | null },
+    user_id: number,
+  ): ShortageContext {
+    return { tx, stock: this.stockLevelManager, transfer, user_id, ...scope };
+  }
+
+  /** Bloquea el traslado, aplica la operación y recalcula su estado. */
+  private async shortageStep(
+    id: number,
+    work: (ctx: ShortageContext) => Promise<{
+      bookings: ShortageBooking[];
+      resend_requested?: number;
+      resent?: number;
+      header?: Record<string, unknown>;
+    }>,
+    allowEnded = false,
+  ) {
+    const organization_id = this.requireOrgId();
+    const user_id = this.requireUserId();
+    const outcome: ShortageOutcome = await this.orgPrisma.$transaction(
+      async (tx: any) => {
+        // Mismo candado que `receive`: dos personas a la vez se atienden en fila
+        // y la segunda lee lo que dejó la primera.
+        await tx.stock_transfers.updateMany({
+          where: { id, organization_id },
+          data: { updated_at: new Date() },
+        });
+        const transfer = await tx.stock_transfers.findFirst({
+          where: { id, organization_id },
+          include: { stock_transfer_items: true },
+        });
+        if (!transfer) {
+          throw new NotFoundException(`Transfer ${id} not found`);
+        }
+        if (
+          transfer.is_external_destination ||
+          transfer.to_location_id == null
+        ) {
+          throw new BadRequestException(
+            'Una salida a destino externo no tiene nada pendiente por recibir',
+          );
+        }
+        if (!allowEnded && !isShortageOpen(transfer.status)) {
+          throw new ConflictException(
+            'Este traslado ya no tiene nada pendiente: actualiza para ver cómo quedó',
+          );
+        }
+        if (requiresDispatchFirst(transfer)) {
+          throw new BadRequestException(
+            'Este traslado todavía no se ha despachado',
+          );
+        }
+        const scope = await this.validateTransferLocations(
+          organization_id,
+          transfer.from_location_id,
+          transfer.to_location_id,
+        );
+        const { header, ...done } = await work(
+          this.shortageContext(tx, transfer, scope, user_id),
+        );
+        const result = await this.closeShortageStep(
+          tx,
+          transfer,
+          user_id,
+          header,
+        );
+        return { ...result, ...done };
+      },
+    );
+    return this.publishShortage(outcome, user_id);
+  }
+
+  /** Guarda el estado que resulta de las líneas, con su fecha y persona. */
+  private async closeShortageStep(
+    tx: any,
+    transfer: any,
+    user_id: number,
+    header: Record<string, unknown> = {},
+  ): Promise<{ transfer: any; ended: boolean }> {
+    const lines = await tx.stock_transfer_items.findMany({
+      where: { stock_transfer_id: transfer.id },
+    });
+    const status = transferStatusFromLines(lines);
+    const wasOpen = isShortageOpen(transfer.status);
+    const updated = await tx.stock_transfers.update({
+      where: { id: transfer.id },
+      data: {
+        ...(status === transfer.status
+          ? {}
+          : await transferClosingData(tx, transfer.id, status, user_id)),
+        ...header,
+      },
+      include: TRANSFER_RESPONSE_INCLUDE,
+    });
+    const ended = wasOpen && !isShortageOpen(status);
+    // Los flujos automáticos son de una tienda: solo desde su panel.
+    const store_id = RequestContextService.getStoreId();
+    if (ended && status === 'received' && store_id) {
+      await recordTriggerEvent(tx, 'inventory.transferred', {
+        store_id: updated.from_location?.store_id ?? store_id,
+        transfer_id: updated.id,
+        transfer_number: updated.transfer_number,
+        from_location_id: updated.from_location_id,
+        to_location_id: updated.to_location_id,
+      });
+    }
+    return { transfer: updated, ended };
+  }
+
+  /** Con todo guardado, avisa a contabilidad y a la otra tienda. */
+  private async publishShortage(outcome: ShortageOutcome, user_id: number) {
+    const { transfer, bookings } = outcome;
+    const base = {
+      transfer_id: transfer.id,
+      transfer_number: transfer.transfer_number,
+      organization_id: transfer.organization_id,
+      from_store_id: transfer.from_location?.store_id ?? undefined,
+      to_store_id: transfer.to_location?.store_id ?? undefined,
+      user_id,
+      actor_store_id: RequestContextService.getStoreId(),
+    };
+    for (const booking of bookings) {
+      this.eventEmitter.emit('stock_transfer.loss_booked', {
+        ...base,
+        ...booking,
+      });
+    }
+    for (const loss_bearer of LOSS_BEARERS) {
+      const losses = bookings.filter(
+        (b) => b.kind === 'lost' && b.loss_bearer === loss_bearer,
+      );
+      if (losses.length === 0 || base.from_store_id === base.to_store_id) {
+        continue;
+      }
+      this.eventEmitter.emit('stock_transfer.loss_declared', {
+        ...base,
+        loss_bearer,
+        amount: losses.reduce((sum, loss) => sum + loss.amount, 0),
+      });
+    }
+    if (outcome.resend_requested) {
+      this.eventEmitter.emit('stock_transfer.resend_requested', {
+        ...base,
+        quantity: outcome.resend_requested,
+      });
+    }
+    if (outcome.resent) {
+      this.eventEmitter.emit('stock_transfer.resent', {
+        ...base,
+        quantity: outcome.resent,
+      });
+    }
+    if (outcome.ended) {
+      if (transfer.status !== transfer_status_enum.received) {
+        await this.emitEndedPartially(transfer, user_id);
+      } else if (
+        transfer.stock_transfer_items.some(
+          (line: any) => receivedForEntry(line) > 0,
+        )
+      ) {
+        await this.emitCompleted(
+          transfer,
+          await transferCostForAccounting(
+            this.orgPrisma,
+            transfer,
+            this.logger,
+          ),
+          user_id,
+        );
+      }
+    }
+    return this.mapResponse(await withSerialOptions(this.orgPrisma, transfer));
   }
 
   /** Compatibilidad: `complete` es el nombre histórico de `receive`. */
@@ -1466,7 +1780,7 @@ export class OrgTransfersService {
     const organization_id = this.requireOrgId();
     const user_id = this.requireUserId();
 
-    return this.orgPrisma.$transaction(async (tx: any) => {
+    const closed = await this.orgPrisma.$transaction(async (tx: any) => {
       // Mismo candado de fila que `receive`: recepción y cierre simultáneos
       // se serializan y el segundo lee saldo y estado ya actualizados.
       await tx.stock_transfers.updateMany({
@@ -1576,7 +1890,7 @@ export class OrgTransfersService {
 
       const mergedNotes = this.mergeNotes(transfer.notes, notes);
 
-      const updated = await tx.stock_transfers.update({
+      return tx.stock_transfers.update({
         where: { id },
         data: {
           status: transfer_status_enum.closed_with_loss,
@@ -1587,9 +1901,10 @@ export class OrgTransfersService {
         },
         include: TRANSFER_RESPONSE_INCLUDE,
       });
-
-      return this.mapResponse(updated);
     });
+
+    await this.emitEndedPartially(closed, user_id);
+    return this.mapResponse(closed);
   }
 
   /**
@@ -1698,6 +2013,7 @@ export class OrgTransfersService {
           },
           tx,
         );
+        await recordCancelledReturn(tx, item, pending, user_id);
       }
 
       return tx.stock_transfers.update({
@@ -1707,6 +2023,7 @@ export class OrgTransfersService {
       });
     });
 
+    await this.emitEndedPartially(updated, user_id);
     return this.mapResponse(updated);
   }
 
@@ -1842,32 +2159,19 @@ export class OrgTransfersService {
     return `${existing}\n${addition}`;
   }
 
-  /**
-   * Costo unitario con el que sale una línea del origen (mismo criterio que
-   * `calculateTransferTotalCost`: CPP → variante → producto).
-   */
-  private async resolveOriginUnitCost(
-    tx: any,
-    line: { product_id: number; product_variant_id?: number | null },
-    fromLocationId: number,
-  ): Promise<number> {
-    const stockLevel = await tx.stock_levels.findFirst({
-      where: {
-        product_id: line.product_id,
-        product_variant_id: line.product_variant_id ?? null,
-        location_id: fromLocationId,
-      },
-      select: {
-        cost_per_unit: true,
-        products: { select: { cost_price: true } },
-        product_variants: { select: { cost_price: true } },
-      },
-    });
-
-    return (
-      Number(stockLevel?.cost_per_unit || 0) ||
-      Number(stockLevel?.product_variants?.cost_price || 0) ||
-      Number(stockLevel?.products?.cost_price || 0)
+  /** Asiento de lo recibido cuando el traslado termina sin llegar completo. */
+  private async emitEndedPartially(transfer: any, user_id: number) {
+    if (!endedPartiallyReceived(transfer)) return;
+    const totalCost = await transferCostForAccounting(
+      this.orgPrisma,
+      transfer,
+      this.logger,
+    );
+    await this.emitCompleted(
+      transfer,
+      totalCost,
+      user_id,
+      'stock_transfer.ended_partially',
     );
   }
 
@@ -1876,8 +2180,10 @@ export class OrgTransfersService {
     transfer: any,
     totalCost: number,
     user_id: number,
+    event: 'stock_transfer.completed' | 'stock_transfer.ended_partially' =
+      'stock_transfer.completed',
   ): Promise<void> {
-    this.eventEmitter.emit('stock_transfer.completed', {
+    this.eventEmitter.emit(event, {
       transfer_id: transfer.id,
       transfer_number: transfer.transfer_number,
       organization_id: transfer.organization_id,
@@ -1892,37 +2198,6 @@ export class OrgTransfersService {
       total_cost: totalCost,
       user_id,
     });
-  }
-
-  private async calculateTransferTotalCost(
-    items: any[],
-    fromLocationId: number,
-  ): Promise<number> {
-    let total = 0;
-    for (const item of items) {
-      const qty = Number(item.quantity_received || 0);
-      if (qty <= 0) continue;
-
-      const stockLevel = await this.orgPrisma.stock_levels.findFirst({
-        where: {
-          product_id: item.product_id,
-          product_variant_id: item.product_variant_id ?? null,
-          location_id: fromLocationId,
-        },
-        select: {
-          cost_per_unit: true,
-          products: { select: { cost_price: true } },
-          product_variants: { select: { cost_price: true } },
-        },
-      });
-
-      const unitCost =
-        Number(stockLevel?.cost_per_unit || 0) ||
-        Number(stockLevel?.product_variants?.cost_price || 0) ||
-        Number(stockLevel?.products?.cost_price || 0);
-      total += qty * unitCost;
-    }
-    return total;
   }
 
   /**

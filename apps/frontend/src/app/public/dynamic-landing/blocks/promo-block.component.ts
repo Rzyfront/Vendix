@@ -21,7 +21,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
       <div class="relative overflow-hidden rounded-3xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 p-8 sm:p-12 text-white shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
         <div class="relative z-10 max-w-2xl text-center md:text-left">
           <div class="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-bold bg-white/20 text-white backdrop-blur-xs mb-4 border border-white/30">
-            <app-icon name="tag" [size]="13" color="white" />
+            <app-icon name="tag" [size]="13" color="var(--dark-on-fill, white)" />
             <span>{{ props()['badge'] || '⚡ Oferta Especial del Mes' }}</span>
           </div>
 

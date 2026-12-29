@@ -7,9 +7,12 @@ import type { BadgeVariant } from '../../../../../shared/components/badge/badge.
 
 export const PAYMENTS_VIEW_PERMISSION = 'store:payments:view';
 export const PAYMENTS_VALIDATE_PERMISSION = 'store:payments:validate';
+/** Any of them creates bank accounts (`POST store/payments/bank-accounts`). */
+export const BANK_ACCOUNT_CREATE_PERMISSIONS = ['store:settings:write', 'store:payment_methods:manage'] as const;
 
 export type PaymentListSource = 'order_payment' | 'payment_request' | 'layaway_payment' | 'lodging_payment';
 export type PaymentValidationState = 'not_required' | 'pending' | 'validated' | 'rejected';
+export type PaymentValidator = 'manual' | 'assistant';
 export type MatchBand = 'verified' | 'review' | 'no_match' | 'alert';
 export type NoticeStatus = 'unassigned' | 'assigned' | 'untrusted' | 'discarded';
 
@@ -21,6 +24,25 @@ export interface PaymentOrigin {
   payment_request_id: number | null;
   layaway_plan_id: number | null;
   reservation_id: number | null;
+}
+
+/** `neutral`: it is normal that it is missing (the bank never sends it…), not a failure. */
+export type ScoreItemState = 'ok' | 'partial' | 'missing' | 'against' | 'neutral';
+
+export interface ScoreItem {
+  key: string;
+  state: ScoreItemState;
+  text: string;
+  points: number;
+  max: number;
+  /** Adds if present, but it is never needed to reach «Verificado». */
+  optional: boolean;
+}
+
+export interface ScoreBreakdown {
+  conclusion: string;
+  items: ScoreItem[];
+  verified_from: number;
 }
 
 export interface NoticeCandidate {
@@ -37,6 +59,8 @@ export interface NoticeCandidate {
   ai_signals?: string[];
   /** QUI-1197 F4 · The notice was read by AI: it only suggests, never validates. */
   ai_read_notice?: boolean;
+  /** The score explained item by item, in plain words (T153). */
+  breakdown?: ScoreBreakdown;
 }
 
 export interface PaymentCenterItem {
@@ -51,6 +75,8 @@ export interface PaymentCenterItem {
   currency: string | null;
   state: string;
   validation_state: PaymentValidationState;
+  /** Who validated it: a person or the assistant (QUI-1449). */
+  validation_source?: PaymentValidator | null;
   has_receipt: boolean;
   channel: string | null;
   created_at: string | null;
@@ -71,6 +97,12 @@ export interface PaymentHistoryItem {
   action: string;
   actor: PaymentActor | null;
   reason: string | null;
+}
+
+/** `waiting`: it may still be validated alone. `blocked`: it needs a person. */
+export interface AutoValidationView {
+  status: 'ready' | 'waiting' | 'blocked';
+  reasons: { code: string; text: string }[];
 }
 
 export interface PaymentCenterDetail extends PaymentCenterItem {
@@ -100,6 +132,8 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     score: number | null;
     explanation: string | null;
   };
+  /** Why it was not validated alone; null while the automatic validation is off. */
+  auto_validation?: AutoValidationView | null;
   matched_notice: {
     id: number;
     bank: string | null;
@@ -107,8 +141,12 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     currency: string | null;
     occurred_at: string | null;
     payer_name: string | null;
+    payer_bank?: string | null;
     destination_account_last4: string | null;
     reference: string | null;
+    /** Mail it came through and account that received the money. */
+    source?: { name: string; email: string | null } | null;
+    destination_account_name?: string | null;
     used_at: string | null;
     method: string | null;
   } | null;
@@ -134,6 +172,8 @@ export interface BankNotice {
   occurred_at?: string | null;
   destination_account_last4?: string | null;
   payer_name?: string | null;
+  /** Bank the money came from, when the notice says it (Nequi). */
+  payer_bank?: string | null;
   reference?: string | null;
   parse_status?: string;
   suggestion_only?: boolean;
@@ -148,6 +188,10 @@ export interface BankNotice {
   review?: { needed: boolean; label: string | null; reason: string | null };
   /** Original email (.eml) download, while it is kept. */
   raw?: { available: boolean; expires_at: string | null };
+  /** Mail it came through; null for the ones from before having several. */
+  source?: { id: number; name: string; email: string | null } | null;
+  /** The notice this one is a copy of; null in a copy = nobody has said yet whose payment it is. */
+  duplicate_of_notice_id?: number | null;
 }
 
 export interface CandidatesResult {
@@ -171,6 +215,7 @@ export interface PaymentCenterFilters {
   date_to?: string | null;
   state?: string[];
   validation_state?: string[];
+  validation_source?: string[];
   method_type?: string[];
   bank_account_id?: number[];
   source?: string[];
@@ -256,6 +301,14 @@ export const VALIDATION_LABELS: Record<PaymentValidationState, string> = {
   rejected: 'Rechazado',
 };
 
+export const VALIDATED_BY_ASSISTANT_LABEL = 'Validado por el asistente';
+
+/** Filter «Validado por» of the list. */
+export const VALIDATOR_LABELS: Record<PaymentValidator, string> = {
+  assistant: 'El asistente',
+  manual: 'Una persona',
+};
+
 export const VALIDATION_VARIANTS: Record<PaymentValidationState, BadgeVariant> = {
   not_required: 'neutral',
   pending: 'warning',
@@ -305,6 +358,7 @@ export const METHOD_TYPE_LABELS: Record<string, string> = {
   bank_transfer: 'Transferencia',
   voucher: 'Voucher',
   wompi: 'Wompi',
+  addi: 'Addi',
   wallet: 'Billetera',
   cash_on_delivery: 'Contra entrega',
   paypal: 'PayPal',
@@ -324,6 +378,7 @@ export const HISTORY_LABELS: Record<string, string> = {
   receipt_submitted: 'Comprobante enviado',
   confirmed: 'Pago confirmado',
   validated: 'Pago validado',
+  auto_validated: VALIDATED_BY_ASSISTANT_LABEL,
   rejected: 'Pago rechazado',
   validation_reverted: 'Validación revertida',
   notice_linked: 'Aviso del banco enlazado',
@@ -342,14 +397,44 @@ export const HISTORY_LABELS: Record<string, string> = {
   state_changed: 'Cambio de estado de la orden',
 };
 
+/** The copy of a payment already received through another mail (QUI-1467). */
+export const DUPLICATE_SOURCE_REASON = 'duplicate_source';
+
+export const isSourceCopy = (notice: BankNotice): boolean => notice.trust?.reason === DUPLICATE_SOURCE_REASON;
+
+/** Set aside when the same payment arrived through another store's mail: no store uses it yet. */
+export const WAITING_STORE_TEXT = 'El mismo pago llegó por el correo de otra tienda: no se usa mientras no se diga de cuál es';
+
 /** Motivo legible de un aviso no confiable o descartado (`status_reason`). */
 export const NOTICE_REASON_LABELS: Record<string, string> = {
   not_bank_sender: 'No viene de un banco admitido',
+  manual_forward: 'Reenviado a mano: tiene que ser automático',
+  bank_not_supported: 'De un banco que todavía no se admite',
   not_payment_notice: 'No es un aviso de transferencia',
   unsigned: 'Sin firma del banco',
-  forwarder_not_authorized: 'Reenviado desde un correo no autorizado',
+  forwarder_not_authorized: 'Reenviado desde un correo que no está en la lista',
+  other_mailbox: 'Llegó a la dirección de otro correo: copia en el reenvío la dirección de Vendix del correo que lo envió',
   manual: 'Descartado a mano',
+  source_paused: 'Llegó por un correo que está en pausa',
+  source_removed: 'Llegó por un correo que quitaste',
+  [DUPLICATE_SOURCE_REASON]: 'El mismo pago ya había llegado por otro correo: cuenta una sola vez',
 };
+
+/** Why a notice is not trusted, in plain words, next to the suggestion (T153). */
+export const UNTRUSTED_WHY: Record<string, string> = {
+  unsigned: 'No pudimos comprobar que el correo lo haya firmado el banco.',
+  forwarder_not_authorized: 'Llegó reenviado desde un correo que no está en la lista del asistente.',
+  other_mailbox: 'El reenvío usa la dirección de Vendix de otro correo de la lista. Copia la del correo que lo envió.',
+  source_paused: 'Llegó por un correo que está en pausa.',
+  source_removed: 'Llegó por un correo que quitaste de la lista.',
+};
+
+/** «25 de 25», «opcional, hasta +15» for a reinforcement that is not there, or «−30». */
+export function scorePointsText(item: ScoreItem): string {
+  if (item.points < 0) return `−${Math.abs(item.points)}`;
+  if (item.optional) return item.points > 0 ? `+${item.points}` : `opcional, hasta +${item.max}`;
+  return `${item.points} de ${item.max}`;
+}
 
 export function historyLabel(action: string): string {
   return HISTORY_LABELS[action] ?? action.replace(/_/g, ' ');

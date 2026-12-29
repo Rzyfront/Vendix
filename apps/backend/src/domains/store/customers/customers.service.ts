@@ -22,6 +22,7 @@ import {
   pendingBalanceOrderWhere,
 } from '../orders/shared/pending-balance.util';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
+import { customerVisibleName } from '../../../common/helpers/customer-display-name.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -91,7 +92,7 @@ const CUSTOMER_PRIVATE_COLUMNS = {
  * gastó. Lo usan el resumen de la ficha (`findOne`: Pedidos, Gasto total,
  * Última compra) y el saldo abierto del agente (`getOpenBalanceForAgent`).
  */
-const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
+export const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
   order_state_enum.cancelled,
   order_state_enum.refunded,
   order_state_enum.draft,
@@ -416,10 +417,7 @@ export class CustomersService {
         ) {
           matched_by.push('email');
         }
-        const name =
-          u.legal_name?.trim() ||
-          [u.first_name, u.last_name].filter(Boolean).join(' ').trim() ||
-          `Cliente #${u.id}`;
+        const name = customerVisibleName(u);
         return {
           id: u.id,
           display_name: name,
@@ -2682,7 +2680,8 @@ export class CustomersService {
   }
 
   /**
-   * Lo que debe el cliente (sin canceladas, reembolsadas ni borradores), con el
+   * Lo que debe el cliente (sin canceladas ni borradores; de las reembolsadas, solo
+   * los intereses que se decidió que siga debiendo, QUI-1398), con el
    * mismo saldo que el detalle de cada orden: `remaining_balance` solo no sirve,
    * nace en 0 en las órdenes POS sin cobrar.
    */
@@ -2693,10 +2692,7 @@ export class CustomersService {
       where: {
         AND: [
           pendingBalanceOrderWhere(),
-          {
-            customer_id: customerId,
-            state: { notIn: NON_PURCHASE_ORDER_STATES },
-          },
+          { customer_id: customerId, state: { not: order_state_enum.draft } },
         ],
       },
       select: { state: true, grand_total: true, ...ORDER_BALANCE_SELECT },
@@ -3318,10 +3314,7 @@ export class CustomersService {
     last_name?: string | null;
     legal_name?: string | null;
   }): string {
-    const name =
-      owner.legal_name?.trim() ||
-      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
-      `Cliente #${owner.id}`;
+    const name = customerVisibleName(owner);
     return `Ya existe un cliente con este documento en esta tienda: ${name}`;
   }
 

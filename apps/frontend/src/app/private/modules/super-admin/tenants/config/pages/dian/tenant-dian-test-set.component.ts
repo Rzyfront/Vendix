@@ -17,6 +17,8 @@ import {
   type DianTechnicalResponseData,
 } from '../../../../../../../shared/components';
 import {
+  DianPayrollEnablementComponent,
+  DianSupportTestSetPanelComponent,
   DianTestSetPanelComponent,
   summarizeReadiness,
   warningDetail,
@@ -55,6 +57,8 @@ import { TenantDianConsoleStore } from './tenant-dian-console.store';
     BadgeComponent,
     CardComponent,
     IconComponent,
+    DianPayrollEnablementComponent,
+    DianSupportTestSetPanelComponent,
     DianTestSetPanelComponent,
     TenantDianAxisPickerComponent,
   ],
@@ -66,7 +70,12 @@ import { TenantDianConsoleStore } from './tenant-dian-console.store';
       </app-card>
 
       @if (store.selectedAxis(); as axis) {
-        @if (axis.config_id !== null) {
+        @if (axis.configuration_type === 'payroll') {
+          <!-- La nómina tiene su propia guía: su set no usa resolución. -->
+          <app-dian-payroll-enablement
+            (changed)="onPanelChanged()"
+          ></app-dian-payroll-enablement>
+        } @else if (axis.config_id !== null) {
           <!-- Checklist en sus tres registros -->
           <app-card [responsive]="true">
             <div class="space-y-3">
@@ -197,13 +206,21 @@ import { TenantDianConsoleStore } from './tenant-dian-console.store';
           }
 
           <!-- Panel COMPARTIDO: envío, veredicto y diagnóstico -->
-          <app-dian-test-set-panel
-            [configId]="axis.config_id"
-            [enablementStatus]="axis.enablement_status"
-            [resolutions]="axis.resolutions"
-            [lastResult]="lastResult()"
-            (changed)="onPanelChanged()"
-          ></app-dian-test-set-panel>
+          @if (axis.configuration_type === 'support_document') {
+            <app-dian-support-test-set-panel
+              [configId]="axis.config_id"
+              (changed)="onPanelChanged()"
+            ></app-dian-support-test-set-panel>
+          } @else {
+            <app-dian-test-set-panel
+              [configId]="axis.config_id"
+              [configurationType]="axis.configuration_type"
+              [enablementStatus]="axis.enablement_status"
+              [resolutions]="axis.resolutions"
+              [lastResult]="lastResult()"
+              (changed)="onPanelChanged()"
+            ></app-dian-test-set-panel>
+          }
         } @else {
           <app-card [responsive]="true">
             <div class="flex flex-col items-center gap-3 py-10 text-center">

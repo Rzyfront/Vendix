@@ -86,6 +86,37 @@ export interface NoticeCandidate {
   ai_signals?: string[];
   /** QUI-1197 F4 (H10): el aviso lo leyó la IA (formato desconocido): solo sugiere. */
   ai_read_notice?: boolean;
+  /** Banco desde el que pagaron, si el aviso lo dice. Solo informa (QUI-1450). */
+  payer_bank?: string | null;
+  /** Puntaje explicado dato por dato, en lenguaje simple (T153). */
+  breakdown?: ScoreBreakdown;
+}
+
+/**
+ * - `ok`: coincide. `partial`: coincide a medias.
+ * - `missing`: no hay con qué comprobarlo. `against`: contradice o resta.
+ * - `neutral`: es normal que falte (el banco no lo envía…); no es una falla.
+ */
+export type ScoreItemState = 'ok' | 'partial' | 'missing' | 'against' | 'neutral';
+
+export interface ScoreItem {
+  key: 'amount' | 'time' | 'account' | 'payer_name' | 'reference' | 'receipt' | 'unique' | 'fraud';
+  state: ScoreItemState;
+  text: string;
+  /** Lo que sumó (o restó) al puntaje. */
+  points: number;
+  /** Lo máximo que puede sumar (0 en las señales que solo restan). */
+  max: number;
+  /** Refuerzo: suma si está, pero no hace falta para llegar a «Verificado» (T154). */
+  optional: boolean;
+}
+
+export interface ScoreBreakdown {
+  /** «Coincide el valor, la hora y la cuenta. Falta comprobar el nombre.» */
+  conclusion: string;
+  items: ScoreItem[];
+  /** Puntaje desde el que un candidato puede quedar «Verificado». */
+  verified_from: number;
 }
 
 /** D18: texto de la etiqueta de un aviso no confiable. */
@@ -103,6 +134,9 @@ export interface MatchablePayment {
   channel: string | null;
   customer_name: string | null;
   bank_account_id: number | null;
+  /** Cuándo se subió el comprobante actual y su archivo: las lecturas de uno anterior no cuentan. */
+  resubmitted_at?: Date | null;
+  receipt_key?: string | null;
 }
 
 /** Configuración resuelta del asistente (defaults del ticket si no hay fila). */
@@ -119,6 +153,8 @@ export interface ResolvedAssistantSettings {
   amount_tolerance_pct: number;
   auto_threshold: number;
   auto_max_amount: number;
+  /** QUI-1449: desde cuándo valida solo; los pagos anteriores no se tocan. */
+  auto_enabled_at?: Date | null;
   mailbox_local_part: string | null;
   mailbox_domain: string | null;
   authorized_forwarder_email: string | null;
@@ -170,17 +206,68 @@ export interface SupportedBank {
   key: string;
   name: string;
   status: 'active' | 'coming_soon';
-  /** Dominios `From` reales del banco (lista blanca). */
+  /**
+   * Dominios exactos del banco que firman sus avisos (DKIM `d=`, y también el
+   * `dkim=pass` que sella ARC). Un subdominio nuevo se agrega aquí a mano, con
+   * un aviso real como evidencia: nunca se acepta cualquiera.
+   */
   sender_domains: readonly string[];
+  /**
+   * Remitentes visibles exactos (`From`), cuando se conocen por separado de los
+   * dominios que firman. Solo sirven para saber de qué banco DICE ser el
+   * correo: no lo vuelven confiable.
+   */
+  sender_addresses?: readonly string[];
+  /** Datos que los avisos de este banco nunca traen: su ausencia no es una falla. */
+  never_sends?: readonly ('reference' | 'account')[];
 }
 
 export const SUPPORTED_BANKS: readonly SupportedBank[] = Object.freeze([
-  { key: 'bancolombia', name: 'Bancolombia', status: 'active', sender_domains: ['notificacionesbancolombia.com'] },
+  {
+    key: 'bancolombia',
+    name: 'Bancolombia',
+    status: 'active',
+    // `an.` es el que firma las «Alertas y Notificaciones» reales (T153, 26-dic-2026).
+    sender_domains: ['notificacionesbancolombia.com', 'an.notificacionesbancolombia.com'],
+    never_sends: ['reference'],
+  },
+  {
+    key: 'nequi',
+    name: 'Nequi',
+    status: 'active',
+    // PENDIENTE (QUI-1450): falta confirmar con un correo ORIGINAL (no reenviado
+    // a mano) qué dominio firma los avisos de Nequi: el `d=` de su
+    // `DKIM-Signature`. Escríbelo aquí, exacto; es lo único que falta. No se
+    // supone: mientras la lista esté vacía, todo aviso de Nequi queda «no
+    // confiable» (para revisar) y nunca sale «Verificado».
+    sender_domains: [],
+    sender_addresses: ['notificaciones@nequi.com.co'],
+    never_sends: ['reference', 'account'],
+  },
   { key: 'bbva', name: 'BBVA', status: 'coming_soon', sender_domains: [] },
   { key: 'davivienda', name: 'Davivienda', status: 'coming_soon', sender_domains: [] },
-  { key: 'nequi', name: 'Nequi', status: 'coming_soon', sender_domains: [] },
   { key: 'daviplata', name: 'Daviplata', status: 'coming_soon', sender_domains: [] },
 ]);
+
+export function supportedBank(key: string | null | undefined): SupportedBank | null {
+  return SUPPORTED_BANKS.find((bank) => bank.key === key) ?? null;
+}
+
+/**
+ * El aviso de este banco nunca dice a qué cuenta llegó el dinero (Nequi): la
+ * cuenta solo se comprueba por el destinatario firmado (QUI-1450).
+ */
+export function neverSendsAccount(key: string | null | undefined): boolean {
+  return !!supportedBank(key)?.never_sends?.includes('account');
+}
+
+/** Banco activo cuyo dominio de firma aún no se confirma: sus avisos solo quedan para revisar. */
+export function signerPending(bank: SupportedBank | null): boolean {
+  return bank?.status === 'active' && bank.sender_domains.length === 0;
+}
+
+/** Bancos cuya firma aún no se puede comprobar: sus avisos llegan bien y los revisa una persona. */
+export const SIGNER_PENDING_BANKS = SUPPORTED_BANKS.filter(signerPending).map((bank) => bank.key);
 
 // ===========================================================================
 // QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md, H1-H15).
@@ -301,6 +388,12 @@ export interface AiComparisonRow {
   payment: string | number | null;
   notice: string | number | null;
   match: 'match' | 'diff' | 'unknown';
+  /** Aclaración en lenguaje simple: «Pagó desde Nequi», «Bancolombia no la envía» (T154). */
+  note?: string | null;
+  /** Solo en la fecha: la hora del comprobante también cuadra con la del aviso (±15 min). */
+  time_matches?: boolean;
+  /** Solo en el banco: la tienda eligió «Otro», así que no se compara (QUI-1461). */
+  other_bank?: boolean;
 }
 
 /** Entrada estructurada del modelo de decisión (H2, S3). Sin imagen ni texto crudo. */
@@ -356,6 +449,12 @@ export const PAYMENT_AI_LIMITS = Object.freeze({
   max_receipt_pages: 2,
   /** Una fila `pending`/`running` sin tocar por este tiempo quedó cortada y se retoma. */
   stale_claim_ms: 10 * 60_000,
+  /**
+   * Una fila `failed` con intentos por gastar espera su reintento como mucho
+   * esto (backoff de 30 y 60 s, más la fila de trabajos). Después ya nadie la
+   * retoma: la pantalla dice que no se pudo leer (T153).
+   */
+  retry_grace_ms: 5 * 60_000,
   /** El barrido automático no lee comprobantes más viejos que esto (H6 r3). */
   auto_receipt_max_age_days: 7,
 });

@@ -51,6 +51,8 @@ import {
   showsFreeServiceLabel,
 } from '../../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 // QUI-729 — el filtro tri-estado vive ahora en `app-options-dropdown` como
 // una entrada más de `filterConfigs` (label "Productos e insumos"). El
@@ -69,6 +71,7 @@ import {
   formatUnitCost,
   resolveUnitCost,
 } from '../../utils/unit-cost.util';
+import { resolveProductStockDisplay } from '../../utils/product-stock-display.util';
 
 // Import styles
 import './product-list.component.css';
@@ -88,12 +91,15 @@ import { initialPageSize } from '../../../../../../shared/utils/panel-reading.ut
     ButtonComponent, // FIX QUI-503
     IconComponent,   // FIX QUI-503
     ScrollableTabsComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './product-list.component.html',
 })
 export class ProductListComponent {
   private currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
+  /** «Importar» (importador); la carga de siempre sigue como «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('products');
 
   readonly products = input<Product[]>([]);
   readonly isLoading = input(false);
@@ -182,11 +188,15 @@ export class ProductListComponent {
     return nature === ALL_NATURES_TAB ? undefined : nature;
   }
 
-  /** Filas con la naturaleza efectiva para el badge (insumo heredado = Insumo). */
+  /**
+   * Filas con la naturaleza efectiva para el badge (insumo heredado = Insumo)
+   * y las existencias ya rotuladas en su unidad (QUI-1459).
+   */
   readonly rows = computed(() =>
     this.products().map((p) => ({
       ...p,
       usage_nature_effective: effectiveUsageNature(p),
+      stock_display: resolveProductStockDisplay(p),
     })),
   );
 
@@ -331,17 +341,19 @@ export class ProductListComponent {
         action: 'create',
         variant: 'primary',
       },
-      { label: 'Carga Masiva', icon: 'upload-cloud', action: 'bulk-upload' },
+      IMPORT_MENU_ACTION,
+      { label: 'Carga con plantilla', icon: 'file-spreadsheet', action: 'bulk-upload' },
       { label: 'Carga de Imágenes', icon: 'image', action: 'bulk-image-upload' },
       { label: 'Edición masiva', icon: 'list-checks', action: 'bulk-edit' },
       { label: 'Impuestos por Excel', icon: 'percent', action: 'tax-excel' },
       {
         label: 'Descargar Plantilla con Productos Actuales',
-        icon: 'file-spreadsheet',
+        icon: 'download',
         action: 'download-current-products',
       },
     ];
     return all.filter((a) => {
+      if (a.action === IMPORT_MENU_ACTION.action) return this.importEntry.visible();
       if (a.action === 'bulk-edit' || a.action === 'tax-excel') {
         return canBulkEdit;
       }
@@ -371,15 +383,6 @@ export class ProductListComponent {
       width: '250px',
       priority: 1,
     },
-    {
-      key: 'brand',
-      label: 'Marca',
-      sortable: true,
-      width: '120px',
-      priority: 2,
-      transform: (value: Brand) => value?.name || '-',
-    },
-
     { key: 'sku', label: 'SKU', sortable: true, width: '120px', priority: 2 },
     {
       key: 'base_price',
@@ -389,6 +392,15 @@ export class ProductListComponent {
       align: 'right',
       priority: 1,
       transform: (value: number, item?: Product) => this.formatListPrice(value, item),
+    },
+    {
+      key: 'stock_display.label',
+      label: 'Existencias',
+      sortable: false,
+      width: '110px',
+      align: 'right',
+      priority: 1,
+      cellStyle: (_value: string, item) => item.stock_display.style,
     },
     {
       key: 'pricing_type',
@@ -509,8 +521,6 @@ export class ProductListComponent {
   // Card Config
   private readonly baseCardConfig: ItemListCardConfig = {
     titleKey: 'name',
-    subtitleKey: 'brand',
-    subtitleTransform: (item: any) => item?.brand?.name || '-',
     avatarKey: 'image_url',
     avatarClick: (item: Product, event: MouseEvent) =>
       this.openImagePreview(item, event),
@@ -531,6 +541,11 @@ export class ProductListComponent {
     footerStyle: 'prominent', // Large price display
     footerTransform: (val: any, item?: Product) =>
       this.formatListPrice(val, item),
+    footerSecondary: {
+      key: 'stock_display.label',
+      label: 'Existencias',
+      valueStyle: (item) => item.stock_display.style,
+    },
     detailKeys: [
       {
         key: 'sku',
@@ -749,6 +764,9 @@ export class ProductListComponent {
     switch (action) {
       case 'create':
         this.create.emit();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
       case 'bulk-upload':
         this.bulkUpload.emit();

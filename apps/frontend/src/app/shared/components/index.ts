@@ -90,6 +90,8 @@ export { TableComponent } from './table/table.component';
 export { TooltipComponent } from './tooltip/tooltip.component';
 export { TableNotePillComponent } from './table-note-pill/table-note-pill.component';
 export { SelectorComponent } from './selector/selector.component';
+export { BankPickerComponent } from './bank-picker/bank-picker.component';
+export type { BankChoice } from './bank-picker/bank-picker.component';
 export { MultiSelectorComponent } from './multi-selector/multi-selector.component';
 export {
   DocumentIdentityFieldsComponent,
@@ -327,6 +329,6 @@ export {
   type IncentiveProgressData,
 } from './gamified-incentive-bar/gamified-incentive-bar.component';
 
-export { CustomerSelectComponent, type CustomerSelectOption } from './customer-select/customer-select.component';
+export { CustomerSelectComponent, toCustomerSelectOption, type CustomerSelectOption } from './customer-select/customer-select.component';
 export { AttachmentListComponent } from './attachment-list/attachment-list.component';
 export { formatFileSize, attachmentKind, type AttachmentItem, type AttachmentKind } from './attachment-list/attachment-list.util';

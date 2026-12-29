@@ -2924,6 +2924,9 @@
                         {{ refundStateLabel(refund.state) }}
                       </span>
                     </div>
+                    @if (refundInterest(refund); as interest) {
+                      <p class="text-xs text-text-secondary mb-1 tabular-nums" data-testid="refund-interest">{{ interest }}</p>
+                    }
                     @if (refund.order_effect && refund.state === 'completed') {
                       <app-badge
                         [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"
@@ -3441,6 +3444,12 @@
                     <span class="font-semibold text-orange-600">-{{ totalRefunded() | currency }}</span>
                   </div>
                 }
+                @if (interestRefunded() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                    <span class="text-text-secondary">Intereses devueltos</span>
+                    <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
+                  </div>
+                }
                 <div class="pt-3 mt-1 border-t border-border flex justify-between items-center">
                   <span class="text-base font-bold text-gray-900">Saldo a cobrar</span>
                   <span class="text-xl sm:text-2xl font-black text-gray-900 font-mono tracking-tighter">{{ 0 | currency }}</span>
@@ -3489,15 +3498,15 @@
                         </span>
                       </div>
                       <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ promo.discount_amount | currency }}</span
+                        >-{{ discountRows().promotions[$index] | currency }}</span
                       >
                     </div>
                   }
                 </div>
               }
 
-              <!-- Applied coupons (persisted snapshot; editable orders use the interactive block below) -->
-              @if (appliedCoupons().length > 0 && !canEditCoupon()) {
+              <!-- Applied coupons (persisted snapshot) -->
+              @if (appliedCoupons().length > 0) {
                 <div class="pt-1 space-y-1.5">
                   @for (cp of appliedCoupons(); track cp.id) {
                     <div
@@ -3527,7 +3536,7 @@
                         </span>
                       </div>
                       <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ cp.discount_applied | currency }}</span
+                        >-{{ discountRows().coupons[$index] | currency }}</span
                       >
                     </div>
                   }
@@ -3542,18 +3551,19 @@
                     [disabled]="isProcessingAction()"
                     [isLoading]="isApplyingCoupon()"
                     [errorMessage]="couponError()"
+                    [showAmount]="false"
                     (applyCoupon)="onApplyOrderCoupon($event)"
                     (removeCoupon)="onRemoveOrderCoupon()"
                   />
                 </div>
               }
 
-              <!-- Total discount (always shown when > 0; aggregates snapshot or legacy discount_amount) -->
-              @if (orderData.discount_amount && orderData.discount_amount > 0) {
+              <!-- Descuento que no es de promociones ni cupones (o el único dato en órdenes antiguas) -->
+              @if (discountRows().other > 0) {
                 <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Descuento</span>
+                  <span class="text-text-secondary">{{ hasDiscountSnapshot() ? 'Otro descuento' : 'Descuento' }}</span>
                   <span class="font-semibold text-green-600"
-                    >-{{ orderData.discount_amount || 0 | currency }}</span
+                    >-{{ discountRows().other | currency }}</span
                   >
                 </div>
               }
@@ -3690,6 +3700,12 @@
                   >
                     {{ netTotal() | currency }}
                   </span>
+                </div>
+              }
+              @if (interestRefunded() > 0) {
+                <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                  <span class="text-text-secondary">Intereses devueltos</span>
+                  <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
                 </div>
               }
             </div>
@@ -3956,9 +3972,9 @@
                       }}</span>
                       <span
                         class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
-                        [ngClass]="getPaymentStateClass(payment.state)"
+                        [ngClass]="getPaymentStateClass(isAddiUnderReview(payment) ? 'pending' : payment.state)"
                       >
-                        {{ getPaymentStateLabel(payment.state) }}
+                        {{ isAddiUnderReview(payment) ? 'Por revisar con Addi' : payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi' ? 'Esperando a Addi' : getPaymentStateLabel(payment.state) }}
                       </span>
                     </div>
                     @if (paymentCollectorLabel(payment); as collectedBy) {
@@ -4012,6 +4028,33 @@
                       <p class="text-[11px] font-medium text-text-secondary mt-1">
                         Motivo: {{ cancelLabel }}
                       </p>
+                    }
+                    @if (addiPaymentNote(payment); as note) {
+                      <p class="mt-1 text-xs font-semibold text-warning" role="alert" data-testid="payment-addi-note">
+                        {{ note }}
+                      </p>
+                    }
+                    @if (canAnswerAddi(payment)) {
+                      <div class="mt-2 flex flex-wrap gap-2" data-testid="payment-addi-answer">
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'returned'"
+                          [disabled]="answeringAddi() !== null"
+                          (clicked)="answerAddi(payment, 'returned')"
+                        >
+                          Addi ya la canceló
+                        </app-button>
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'paid'"
+                          [disabled]="answeringAddi() !== null"
+                          (clicked)="answerAddi(payment, 'paid')"
+                        >
+                          Addi me la pagó
+                        </app-button>
+                      </div>
                     }
                     @if (isVoidedByGateway(payment)) {
                       <p
@@ -4225,8 +4268,8 @@
       [maxQuantity]="cancellationMaxUnits()"
       [partialBlockedNotice]="cancellationPartialNotice()"
       [(quantity)]="cancellationQuantity"
-      [showDestination]="cancellationTarget()?.mode === 'reverse' || cancellationNeedsDisposition()"
-      [canReuse]="canReuseCancellation()"
+      [showDestination]="cancellationNeedsDisposition()"
+      [canReuse]="cancellationNeedsDisposition()"
       [autoRestorePending]="cancellationPreparedFired() && !cancellationNeedsDisposition()"
       [inFlight]="cancellingItemId() !== null || reversingItemId() !== null"
       [serverError]="cancellationError()"
@@ -4234,6 +4277,17 @@
       [preview]="cancellationPreview()"
       (confirmed)="submitItemCancellation($event)"
     />
+
+    <!-- QUI-1440 — producto ya entregado: misma ventana que mesa y estación. -->
+    @if (deliveredCancellation(); as delivered) {
+      <app-delivered-item-cancellation
+        [target]="delivered"
+        (inFlightChange)="reversingItemId.set($event ? delivered.itemId : null)"
+        (changed)="refreshOrder()"
+        (refundRequired)="onDeliveredRefundRequired($event)"
+        (closed)="deliveredCancellation.set(null)"
+      />
+    }
 
     <app-modal
       [isOpen]="noteEditorOpen()"
@@ -4948,7 +5002,7 @@
             }
             @if (cancelWompiMoney() > 0) {
               <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-wompi-money">
-                Le pediremos a Wompi que devuelva {{ cancelWompiMoney() | currency }} al cliente. Si no
+                Le pediremos a {{ cancelGatewayName() }} que devuelva {{ cancelWompiMoney() | currency }} al cliente. Si no
                 lo confirma, queda pendiente y te avisamos.
               </p>
             }
@@ -4958,6 +5012,11 @@
                 Quedan {{ cancelRetainedMoney() | currency }} cobrados sin devolver. Al cancelar
                 se registra su devolución al cliente. Si el pago en línea no se puede devolver
                 automáticamente, queda pendiente y te avisamos para devolverlo a mano.
+              </p>
+            }
+            @if (cancelKeptInterest(); as notice) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-kept-interest">
+                {{ notice }}
               </p>
             }
             @if (cancelCustomerCredit() > 0) {

@@ -566,7 +566,7 @@ const CASES: Case[] = [
   ),
   {
     name: 'collect_receivable',
-    args: { receivable_id: 4, amount: 1 },
+    args: { receivable_id: 4, amount: 1, payment_method: 'cash' },
     build: (read) =>
       createReceivablesPayablesTools({
         accountsReceivableService: {
@@ -898,7 +898,10 @@ const CASES: Case[] = [
       build: (read) =>
         createPayrollTools({
           payrollRunsService: { findOne: read },
-          payrollFlowService: { [write]: jest.fn().mockResolvedValue({ id: 5 }) },
+          payrollFlowService: {
+            getLegalValuesNotice: jest.fn().mockResolvedValue({ notice: null }),
+            [write]: jest.fn().mockResolvedValue({ id: 5 }),
+          },
         } as any),
       before: [{ id: 5, status, payroll_items: [] }],
       saved: { id: 5, status: 'calculated', total_net_pay: 777 },
@@ -933,7 +936,7 @@ const CASES: Case[] = [
   },
   {
     name: 'approve_advance',
-    args: { advance_id: 5, action: 'approve' },
+    args: { advance_id: 5, action: 'approve', payment_source: 'cash' },
     build: (read) =>
       createPayrollTools({
         advancesService: { findOne: read, approve: jest.fn().mockResolvedValue({ id: 5 }) },
@@ -1393,7 +1396,7 @@ describe('las escrituras responden lo que quedó guardado', () => {
         },
       } as any),
       'collect_receivable',
-      { receivable_id: 4, amount: 1 },
+      { receivable_id: 4, amount: 1, payment_method: 'cash' },
     );
     expect(answer.verificado).toBe(false);
   });

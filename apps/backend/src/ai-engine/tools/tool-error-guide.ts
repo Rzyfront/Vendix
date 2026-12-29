@@ -33,6 +33,10 @@ const PENDING_CASH_NEXT_STEP =
 const BLOCKED_NEXT_STEP =
   'Dile a la persona que su usuario o su plan no lo permite y que un administrador puede revisarlo. No lo intentes por otro camino.';
 
+/** QUI-1451 · Los dos caminos cuando dos tiendas quieren el mismo NIT. */
+export const SAME_NIT_NEXT_STEP =
+  'Pregunta si las tiendas de verdad usan el mismo NIT. Si es así, se configura una sola vez en la organización: panel de la organización › Configuración › Modo fiscal, y pide que el modo operativo también sea de organización. Lo hace el dueño o un administrador de la organización. Avísale antes que el certificado, la habilitación y la numeración que ya tienen las tiendas se conservan, también los de documento soporte y nómina electrónica, y que no se repiten las pruebas de la DIAN. El cambio se hace al empezar un mes, antes de la primera factura; si este mes ya facturaron, lo pueden dejar programado para el día 1. Antes de confirmar, esa pantalla muestra qué cambia, qué se conserva y qué falta. Si otra tienda que ya factura tiene un NIT distinto, el cambio no se puede hacer. Si esta tienda tiene otro NIT, se corrige en Fiscal › Identidad fiscal.';
+
 /** Next step of a Vendix error code. Every tool named here must exist. */
 export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   CASH_SESSION_REQUIRED_001: OPEN_CASH_NEXT_STEP,
@@ -53,6 +57,9 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   CASH_REGISTER_LOCATION_REQUIRED_001:
     'La persona asigna la bodega en Finanzas › Cajas. Las bodegas se ven con get_inventory_locations.',
 
+  ORD_ITEM_CANCEL_DELIVERED_PERM_001:
+    'Dile a la persona que lo cancela un encargado con ese permiso. No lo intentes por otro camino.',
+
   FISCAL_PERIOD_CLOSED: PERIOD_NEXT_STEP,
   FISCAL_PERIOD_NOT_OPEN: PERIOD_NEXT_STEP,
   DEPRECIATION_NO_OPEN_PERIOD: PERIOD_NEXT_STEP,
@@ -60,6 +67,7 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   FISCAL_PERIOD_HAS_DRAFT_ENTRIES:
     'Busca los borradores con get_recent_journal_entries y publícalos con post_journal_entry, o pregunta qué hacer con ellos.',
 
+  FISCAL_NIT_DUPLICATE: SAME_NIT_NEXT_STEP,
   DIAN_CONFIG_001: DIAN_NEXT_STEP,
   DIAN_CERT_001: DIAN_NEXT_STEP,
   DIAN_CERT_002: DIAN_NEXT_STEP,

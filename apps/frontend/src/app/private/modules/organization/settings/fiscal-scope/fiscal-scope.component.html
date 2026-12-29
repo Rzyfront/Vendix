@@ -1,7 +1,7 @@
 <div class="w-full space-y-6">
   <app-sticky-header
     title="Modo fiscal"
-    subtitle="Define si la organización factura por tienda o con un NIT consolidado"
+    subtitle="Elige si cada tienda factura con su NIT o todas como una sola empresa"
     icon="receipt"
     [showBackButton]="true"
     backRoute="/admin/config"
@@ -22,6 +22,65 @@
     }
 
     @if (state()) {
+      @if (showSameNitGuide) {
+        <app-same-nit-guide
+          [operatingScope]="operatingScope()"
+          [fiscalScope]="current()"
+          [editable]="editable()"
+          (changeFiscalScope)="selectScope('ORGANIZATION')"
+        ></app-same-nit-guide>
+      }
+
+      @if (scheduledChange(); as change) {
+        <app-alert-banner
+          [variant]="change.status === 'failed' ? 'warning' : 'info'"
+          [icon]="change.status === 'failed' ? 'alert-triangle' : 'calendar'"
+          [heading]="
+            change.status === 'failed'
+              ? 'El cambio programado no se hizo'
+              : 'Cambio programado para el ' + scheduledDate()
+          "
+          data-testid="scheduled-change"
+        >
+          @if (change.status === 'failed') {
+            Lo programado para el {{ scheduledDate() }} no se aplicó y todo sigue
+            igual. Puedes programarlo de nuevo.
+          } @else {
+            Ese día todas las tiendas pasan a facturar como una sola empresa.
+            Hasta entonces todo sigue igual.
+          }
+          @if (change.pending.length > 0) {
+            <ul class="mt-1 list-disc pl-5">
+              @for (item of change.pending; track $index) {
+                <li>
+                  {{ item.message }}
+                  @if (item.link) {
+                    <a
+                      class="inline-flex min-h-11 items-center font-semibold underline"
+                      [routerLink]="item.link"
+                      >Ir a resolverlo</a
+                    >
+                  }
+                </li>
+              }
+            </ul>
+          }
+          @if (change.status === 'pending') {
+            <app-button
+              bannerActions
+              variant="ghost"
+              size="sm"
+              customClasses="min-h-11"
+              [disabled]="!editable()"
+              [loading]="cancelling()"
+              (clicked)="cancelSchedule()"
+            >
+              Cancelar el cambio
+            </app-button>
+          }
+        </app-alert-banner>
+      }
+
       <app-card [responsivePadding]="true">
         <div class="space-y-5">
           <div
@@ -29,33 +88,27 @@
           >
             <div>
               <p class="text-xs font-bold uppercase tracking-wider text-gray-400">
-                Modo fiscal actual
+                Así facturas hoy
               </p>
               <h2 class="mt-1 text-xl font-semibold text-[var(--color-text-primary)]">
                 {{ currentLabel() }}
               </h2>
               <p class="mt-1 text-sm text-[var(--color-text-secondary)]">
-                {{ operatingLabel() }} · las facturas y asientos fiscales se
-                resuelven según este modo.
+                {{ operatingLabel() }}.
               </p>
             </div>
-
-            <app-badge variant="info" size="md">
-              {{ operatingScope() === "ORGANIZATION" ? "Operación ORG" : "Operación tienda" }}
-            </app-badge>
           </div>
 
-          @if (invalidOrganizationTarget()) {
-            <app-alert-banner variant="warning" icon="alert-triangle">
-              El fiscal consolidado solo está disponible cuando el modo
-              operativo también es organización. Cambia primero el modo
-              operativo si necesitas una sola entidad fiscal.
+          @if (needsOperatingChange()) {
+            <app-alert-banner variant="info" icon="info">
+              Para facturar como una sola empresa, tus tiendas también deben
+              trabajar juntas. El asistente hace los dos cambios en orden.
             </app-alert-banner>
           }
 
           <div>
             <p class="mb-3 text-xs font-bold uppercase tracking-wider text-gray-400">
-              Selecciona el modo fiscal
+              ¿Cómo quieres facturar?
             </p>
 
             <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -72,7 +125,7 @@
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-2">
                       <h3 class="font-semibold text-[var(--color-text-primary)]">
-                        Fiscal por tienda
+                        Cada tienda con su NIT
                       </h3>
                       @if (current() === "STORE") {
                         <span
@@ -83,8 +136,8 @@
                       }
                     </div>
                     <p class="mt-2 text-sm text-[var(--color-text-secondary)]">
-                      Cada tienda factura con su propio NIT, configuración DIAN
-                      y entidad contable fiscal.
+                      Cada tienda es una empresa: tiene su certificado, su
+                      numeración y su contabilidad.
                     </p>
                   </div>
                 </div>
@@ -93,7 +146,7 @@
               <button
                 type="button"
                 [class]="scopeCardClasses('ORGANIZATION')"
-                [disabled]="!editable() || invalidOrganizationTarget()"
+                [disabled]="!editable()"
                 (click)="selectScope('ORGANIZATION')"
               >
                 <div class="flex items-start gap-4">
@@ -103,7 +156,7 @@
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-2">
                       <h3 class="font-semibold text-[var(--color-text-primary)]">
-                        Fiscal consolidado
+                        Una sola empresa con un NIT
                       </h3>
                       @if (current() === "ORGANIZATION") {
                         <span
@@ -114,8 +167,8 @@
                       }
                     </div>
                     <p class="mt-2 text-sm text-[var(--color-text-secondary)]">
-                      La organización emite facturas y reportes fiscales desde
-                      una única entidad jurídica consolidada.
+                      Todas las tiendas facturan con el mismo NIT y cada una
+                      conserva su numeración.
                     </p>
                   </div>
                 </div>
@@ -129,7 +182,7 @@
               [disabled]="!editable()"
               (click)="openWizardForToggle()"
             >
-              Cambiar modo fiscal
+              Cambiar cómo facturo
             </app-button>
           </div>
         </div>
@@ -140,7 +193,7 @@
           <div class="flex items-center gap-2">
             <app-icon name="history" [size]="18" class="text-primary"></app-icon>
             <h3 class="font-semibold text-[var(--color-text-primary)]">
-              Historial fiscal reciente
+              Historial de cambios
             </h3>
           </div>
 
@@ -165,6 +218,9 @@
       [targetScope]="pendingTarget()"
       [operatingScope]="operatingScope()"
       (applied)="onApplied($event)"
+      (scheduled)="loadCurrent()"
+      (operatingApplied)="onOperatingApplied()"
+      (outcomeUnconfirmed)="loadCurrent()"
     ></app-change-fiscal-scope-wizard>
   }
 </div>

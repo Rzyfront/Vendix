@@ -1,5 +1,6 @@
 import { Workbook } from 'exceljs';
 import { COMPLETED_REFUNDS_NET_SELECT } from './shared/refund-cancelled-lines.util';
+import { pendingBalanceOrderWhere } from './shared/pending-balance.util';
 import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -77,6 +78,7 @@ describe('OrdersService', () => {
 
   const mockPrismaService = {
     orders: {
+      groupBy: jest.fn(),
       create: jest.fn(),
       findMany: jest.fn(),
       findFirst: jest.fn(),
@@ -156,6 +158,8 @@ describe('OrdersService', () => {
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
+    // QUI-1440 — anticipos ya reconocidos (`applied`): por defecto ninguno.
+    service_deposits: { findMany: jest.fn().mockResolvedValue([]) },
     // QUI-1311 — `findAll`: datos de cancelación de las órdenes vaciadas.
     dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
     lodging_folios: { findMany: jest.fn().mockResolvedValue([]) },
@@ -412,36 +416,41 @@ describe('OrdersService', () => {
 
   describe('getStats', () => {
     it('returns separate counts for cancelled and refunded orders', async () => {
-      mockPrismaService.orders.count
-        .mockResolvedValueOnce(12)
-        .mockResolvedValueOnce(3)
-        .mockResolvedValueOnce(5)
-        .mockResolvedValueOnce(2)
-        .mockResolvedValueOnce(4)
-        .mockResolvedValueOnce(6)
-        .mockResolvedValueOnce(8);
-      mockPrismaService.orders.aggregate.mockResolvedValue({
-        _sum: { grand_total: 900 },
+      const state = (name: string, orders: number, total: string) => ({
+        state: name,
+        _count: { _all: orders },
+        _sum: { grand_total: new Prisma.Decimal(total) },
       });
+      mockPrismaService.orders.groupBy.mockResolvedValueOnce([
+        state('created', 1, '50'),
+        state('processing', 2, '70'),
+        state('delivered', 1, '100.10'),
+        state('finished', 4, '799.90'),
+        state('cancelled', 2, '33'),
+        state('refunded', 4, '44'),
+      ]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(6).mockResolvedValueOnce(8);
 
-      await expect(service.getStats()).resolves.toEqual({
-        total_orders: 12,
+      const stats = await service.getStats();
+      expect({ ...stats, total_revenue: Number(stats.total_revenue) }).toEqual({
+        total_orders: 14,
         total_revenue: 900,
         pending_orders: 3,
         completed_orders: 5,
         cancelled_orders: 2,
         refunded_orders: 4,
-        average_order_value: 75,
+        average_order_value: 900 / 14,
         orders_growth_rate: -25,
       });
+    });
 
-      expect(mockPrismaService.orders.count).toHaveBeenNthCalledWith(4, {
-        where: { state: 'cancelled' },
-      });
-      expect(mockPrismaService.orders.count).toHaveBeenNthCalledWith(5, {
-        where: {
-          state: 'refunded',
-        },
+    it('sin ventas responde ceros, como antes (QUI-1439)', async () => {
+      mockPrismaService.orders.groupBy.mockResolvedValueOnce([]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(0).mockResolvedValueOnce(0);
+      await expect(service.getStats()).resolves.toMatchObject({
+        total_orders: 0,
+        total_revenue: 0,
+        average_order_value: 0,
       });
     });
 
@@ -455,14 +464,13 @@ describe('OrdersService', () => {
         const context = jest
           .spyOn(RequestContextService, 'getContext')
           .mockReturnValue({ store_id: 1 } as any);
-        mockPrismaService.orders.aggregate.mockResolvedValue({ _sum: { grand_total: 0 } });
-        for (const value of [0, 0, 0, 0, 0, current, previous]) {
+        mockPrismaService.orders.groupBy.mockResolvedValueOnce([]);
+        for (const value of [current, previous]) {
           mockPrismaService.orders.count.mockResolvedValueOnce(value);
         }
         const { orders_growth_rate } = await service.getStats();
         context.mockRestore();
         const ranges = mockPrismaService.orders.count.mock.calls
-          .slice(5)
           .map(([args]: any) =>
             Object.fromEntries(
               Object.entries(args.where.created_at).map(([key, value]) => [
@@ -802,6 +810,37 @@ describe('OrdersService', () => {
         ]);
       });
 
+      it('varios valores se suman: basta con cumplir uno', async () => {
+        await service.findAll({ invoice_status: ['none', 'rejected'] } as any);
+        const live = ['validated', 'sent', 'accepted'];
+        expect(lastWhere().AND).toEqual([
+          {
+            OR: [
+              { AND: [{ NOT: doc([...live, 'rejected']) }] },
+              { AND: [doc(['rejected']), { NOT: doc(live) }] },
+            ],
+          },
+        ]);
+      });
+
+      it('una zona guardada con espacios sobrantes trae las órdenes de sus mesas', async () => {
+        (mockPrismaService as any).tables = {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 1, zone: 'Terraza ' },
+            { id: 2, zone: 'Terraza' },
+            { id: 3, zone: 'Salón' },
+          ]),
+        };
+        try {
+          await service.findAll({ table_zones: ['Terraza'] } as any);
+          expect(lastWhere().AND).toEqual([
+            { table_sessions: { some: { table_id: { in: [1, 2] } } } },
+          ]);
+        } finally {
+          delete (mockPrismaService as any).tables;
+        }
+      });
+
       it('has_customer=true exige customer_id; false exige NULL', async () => {
         await service.findAll({ has_customer: true } as any);
         expect(lastWhere().customer_id).toEqual({ not: null });
@@ -831,19 +870,8 @@ describe('OrdersService', () => {
     });
 
     describe('QUI-1314 — «Sin pagar» (pending_balance)', () => {
-      const pendingWhere = {
-        state: { notIn: ['cancelled', 'refunded'] },
-        OR: [
-          { remaining_balance: { gt: 0 } },
-          {
-            grand_total: { gt: 0 },
-            OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
-            payments: {
-              none: { state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
-            },
-          },
-        ],
-      };
+      // El contenido del filtro se prueba en `pending-balance.util.spec.ts`.
+      const pendingWhere = pendingBalanceOrderWhere();
 
       it('pending_balance=true deja solo las órdenes con saldo por cobrar, también en el conteo', async () => {
         await service.findAll({ pending_balance: true } as any);
@@ -859,7 +887,7 @@ describe('OrdersService', () => {
           invoice_status: 'invoiced',
         } as any);
         expect(lastWhere().state).toBe('finished');
-        expect(lastWhere().OR).toHaveLength(7);
+        expect(lastWhere().OR).toHaveLength(3);
         expect(lastWhere().AND).toHaveLength(2);
         expect(lastWhere().AND[1]).toEqual(pendingWhere);
       });
@@ -1777,6 +1805,8 @@ describe('OrdersService', () => {
         code: true,
         type: true,
         scope: true,
+        // El POS distingue con esto la promoción puesta con un código (QUI-1435).
+        is_auto_apply: true,
       });
 
       expect(args.include.coupon_uses).toBeDefined();
@@ -1810,6 +1840,11 @@ describe('OrdersService', () => {
         shipping_refund: true,
         refund_method: true,
         withholding_reversed: true,
+        // QUI-1398: qué se decidió con los intereses de una venta a crédito.
+        interest_refund: true,
+        interest_forgiven: true,
+        interest_kept_owed: true,
+        interest_kept_paid: true,
         notes: true,
         // QUI-1360: los botones descuentan lo devuelto de productos sin entregar.
         refund_items: {
@@ -2663,6 +2698,32 @@ describe('OrdersService', () => {
           ? { code: 'reverse_delivered', enabled: true }
           : { code: 'reverse_delivered', enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' },
       );
+    });
+
+    // QUI-1440 — un anticipo sin consumir no paga la cuenta abierta; uno ya reconocido sí.
+    it.each([
+      ['sin consumir', [], true],
+      ['ya reconocido', [{ payment_id: 71 }], false],
+    ])('cuenta en draft con un anticipo %s que supera el total', async (_label, applied, enabled) => {
+      mockPrismaService.service_deposits.findMany.mockResolvedValueOnce(applied);
+      mockPrismaService.orders.findFirst.mockResolvedValue({
+        id: 59, state: 'draft', delivery_type: 'direct_delivery', grand_total: 80_000,
+        payment_form: '1', total_paid: 100_000, refunds: [], order_promotions: [], coupon_uses: [],
+        payments: [{ id: 71, state: 'succeeded', amount: 100_000, withheld_amount: 0, transaction_id: 'SVC-3-ADVANCE-1' }],
+        order_items: [{
+          id: 591, item_type: 'physical', quantity: 1, total_price: 20_000, delivered_at: new Date(),
+          products: { product_type: 'physical' }, kitchen_ticket_items: [],
+        }],
+      });
+
+      const order: any = await service.findOne(59);
+      expect(order.order_items[0].available_actions.find((a: any) => a.code === 'reverse_delivered')).toEqual(
+        enabled
+          ? { code: 'reverse_delivered', enabled: true }
+          : { code: 'reverse_delivered', enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' },
+      );
+      // La cuenta abierta sigue sin ofrecer reembolso.
+      expect(order.available_actions.some((a: any) => a.code === 'refund' && a.enabled)).toBe(false);
     });
 
     it('does not advertise item delivery for a physical line with a prepared product pending in KDS', async () => {
@@ -4742,6 +4803,9 @@ describe('OrdersService', () => {
         ];
         expect(rows).toHaveLength(1);
         expect(rows.map((row: any) => [Number(row.final_unit_price), Number(row.total_price), Number(row.stock_units_consumed)])).toEqual([[30000, 30000, 6]]);
+        // QUI-1435 — la promoción recibe la caja con sus unidades.
+        const quotes = mockPromotionEngine.quoteDiscounts.mock.calls as any[][];
+        expect(quotes[quotes.length - 1][0].items[0]).toMatchObject({ applied_price_tier_id: 5, stock_units_consumed: 6 });
       } finally {
         contextSpy.mockRestore();
         for (const table of tables) delete (mockPrismaService as any)[table];
@@ -4852,6 +4916,74 @@ describe('OrdersService', () => {
         await edit();
         expect(mockPrismaService.order_items.create).toHaveBeenCalledTimes(1);
         expect(mockPrismaService.orders.update).toHaveBeenCalled();
+      });
+    });
+
+    describe('QUI-1435: orden guardada con el código de promoción MARTES10 (10 %)', () => {
+      const saved = { promotion_id: 7, promotions: { code: 'MARTES10', is_auto_apply: false } };
+      let contextSpy: jest.SpyInstance;
+      /** Guarda con ese código y devuelve lo que quedó escrito en la orden. */
+      const save = async (code: { coupon_code?: string | null }) => {
+        setupContext();
+        contextSpy = spyContext();
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        mockPrismaService.order_promotions.findMany.mockResolvedValue([saved]);
+        mockPrismaService.order_promotions.createMany.mockClear();
+        mockPrismaService.promotions.updateMany.mockClear();
+        let written: any = {};
+        mockPrismaService.orders.update.mockImplementation(async ({ data }: any) => {
+          written = { ...written, ...data };
+          return {};
+        });
+        mockPrismaService.orders.findFirst.mockReset().mockImplementation(async () => ({
+          ...persistedOrder, coupon_code: 'MARTES10', coupon_id: null, ...written,
+        }));
+        // Motor: el 10 % de $119 solo si la promoción sigue pedida.
+        mockPromotionEngine.quoteDiscounts.mockImplementation((async (input: any) => {
+          const amount = input.manual_promotion_ids.includes(7) ? 11.9 : 0;
+          return {
+            total_discount: amount, applied_promotions: [], items: [],
+            order_promotions_snapshot: amount ? [{ promotion_id: 7, discount_amount: amount }] : [],
+          };
+        }) as any);
+        await service.updateOrderFromEditor(500, { ...fullDto, ...code });
+        return written;
+      };
+      afterEach(() => {
+        mockPrismaService.orders.findFirst.mockReset();
+        mockPrismaService.orders.update.mockReset();
+        mockPrismaService.order_promotions.findMany.mockReset().mockResolvedValue([]);
+        mockPromotionEngine.quoteDiscounts.mockImplementation(async () => ({
+          subtotal: 100, total_discount: 0, promotional_subtotal: 100,
+          applied_promotions: [], items: [], order_promotions_snapshot: [], tier_progress: [],
+        }));
+        contextSpy.mockRestore();
+      });
+
+      it('quitar el código lo quita de la orden y devuelve su uso', async () => {
+        const written = await save({ coupon_code: null });
+        expect(written).toMatchObject({ discount_amount: 0, tax_amount: 19, grand_total: 129, coupon_code: null });
+        expect(mockPrismaService.order_promotions.createMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.promotions.updateMany).toHaveBeenCalledWith({
+          where: { id: { in: [7] }, usage_count: { gt: 0 } },
+          data: { usage_count: { decrement: 1 } },
+        });
+      });
+
+      it('cambiarlo por un cupón del 10 % descuenta una sola vez', async () => {
+        mockCouponsService.validate.mockResolvedValueOnce({
+          valid: true, coupon_id: 9, code: 'DIEZ', discount_amount: 11.9,
+        });
+        const written = await save({ coupon_code: 'DIEZ' });
+        expect((mockCouponsService.validate.mock.calls.at(-1) as any)[0].cart_subtotal).toBe(119);
+        expect(written).toMatchObject({ discount_amount: 10, grand_total: 117.1, coupon_id: 9, coupon_code: 'DIEZ' });
+      });
+
+      it('si quien guarda no menciona el código (app móvil), la orden lo conserva', async () => {
+        expect(await save({})).toMatchObject({ discount_amount: 10, tax_amount: 17.1, grand_total: 117.1 });
       });
     });
 
@@ -6116,6 +6248,18 @@ describe('OrdersService', () => {
           Number(writtenData.tax_amount) /
             Number(writtenData.subtotal_amount),
         ).toBeCloseTo(0.19, 6);
+
+        // QUI-1435 — el cupón se calcula sobre lo que vale la línea (23,80),
+        // no sobre precio × cantidad de inventario (20.000).
+        mockPrismaService.orders.findFirst.mockResolvedValueOnce(
+          scaledDraftOrder as any,
+        );
+        mockCouponsService.validate.mockRejectedValueOnce(new Error('stop'));
+        await service
+          .updateOrderFromEditor(501, { ...scaledDto, coupon_code: 'DIEZ' })
+          .catch(() => undefined);
+        const [couponDto] = mockCouponsService.validate.mock.calls.at(-1) as any;
+        expect(couponDto.items[0].line_total).toBe(23.8);
       } finally {
         contextSpy.mockRestore();
       }
@@ -9214,6 +9358,29 @@ describe('OrdersService', () => {
           expect(line.order_item_taxes).toBeUndefined();
           expect(header.tax_amount).toBe(0);
           expect(header.grand_total).toBe(50000);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('QUI-1413: la estación pasó a «No se cobra» con la reserva sin pagar: la orden lleva el IVA con que se cotizó', async () => {
+        const spy = contextSpy();
+        try {
+          const taxRowsForCategory = arrangeRental('fixed_price', [
+            { tax_rate_id: 31, name: 'IVA 19% estación', rate: 0.19, tax_type: 'iva', is_inclusive: false },
+          ]);
+          const prisma = mockPrismaService as any;
+          prisma.service_stations.findMany.mockResolvedValue([{ id: 5, rental_tax_category_id: null, rental_tax_is_inclusive: true }]);
+          prisma.service_allocations.findMany.mockResolvedValue([{
+            booking_id: 77,
+            station_id: 5,
+            station_terms: { product_id: 1, rental_pricing_mode: 'station_rate', rules: { rental_tax_category_id: 8, rental_tax_is_inclusive: false } },
+          }]);
+          await service.create(reservationStyleDto(59500, { booking_id: 77 }), { id: 99 });
+          const { header, line } = written();
+          expect(taxRowsForCategory).toHaveBeenCalledWith(null, { tax_category_id: 8, tax_is_inclusive: false, store_id: 1 });
+          expect(line.tax_amount_item).toBe(9500);
+          expect(header.grand_total).toBe(59500);
         } finally {
           spy.mockRestore();
         }

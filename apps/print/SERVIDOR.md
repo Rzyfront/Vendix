@@ -17,9 +17,14 @@ siempre con `print-formats/render`; aceptan el mismo id).
 Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` antes de abrir el cuadro:
 
 - **Comandas** (física e híbrida, al enviar, al pasar a preparación, a mano y correcciones), **ticket** y **factura POS**.
-- **Sigue en el navegador** lo que el servidor no puede armar desde un documento guardado o no tiene regla: cuenta de un
-  carrito sin guardar, ticket de una cuenta dividida, tiquete de reembolso, varias órdenes a la vez y despacho.
-- Sin equipos, sin regla, sin permiso o si el servidor rechaza el envío: el cuadro de siempre.
+- **Despacho** (tiquete, remisión y guía de ruta), **cierre de caja**, **cotización**, **orden de compra** y **factura en
+  carta**, por una impresora del mismo papel que su plantilla: de rollo o de hojas.
+- **Lo que arma la pantalla** (`POST documents`): pre-cuenta, cuenta dividida, reembolso, plan separé y reserva. Van a
+  la impresora de tickets; plan separé y reserva, que son A4, se acomodan al rollo solo cuando salen por ahí.
+  Los **certificados de retención** van a su impresora de hojas y piden `withholding:read`, el permiso con el que se abren.
+- Sin equipos, sin regla o sin permiso: el cuadro de siempre. Si el servidor rechaza el envío, también, con un aviso.
+- «Imprimir desde el navegador» (`POST jobs/:id/browser`) lleva `request_id`: con el mismo se vuelve a entregar la hoja si
+  se perdió la respuesta; con otro, no. Se guarda un día.
 - Si nadie contesta, se repite una vez con el mismo `request_id`. Si tampoco, se avisa la falla y **no** se imprime en el
   navegador: la hoja pudo quedar en la cola. Volver a tocar «Imprimir» en dos minutos repite el mismo envío.
 - `notices` lleva los rótulos que el navegador le pone al tiquete: `pre_bill` («Pre-cuenta») y `fe_pending` («Copia
@@ -37,6 +42,14 @@ Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` 
 - Ancho: si la plantilla es de rollo y la impresora es más angosta (58 mm), el servidor arma la hoja a ese ancho. Nunca
   la ensancha. Para un ancho que no sea 58 u 80 mm deja el de la plantilla, y la app debe reducir la hoja hasta que quepa
   (`layout.width_mm` contra `paper_width_mm`).
+- Papel: una impresora con más de 120 mm es **de hojas** (la pantalla guarda 216). Pide estar instalada en Windows y un
+  equipo con la app 1.1. A una de rollo no se le asigna un documento de hoja, ni al contrario, y con documentos asignados
+  no se cambia de una a otra. El papel de cada documento es el de su plantilla (`papers` en `GET /routes/scopes`); si la
+  plantilla cambia después, ese documento vuelve al navegador. «Usar otra impresora» ofrece solo las del mismo papel.
+- Hojas: el tamaño, los márgenes y la orientación salen del `@page` de la hoja, el mismo de la vista previa, y viajan en
+  `page`. El servidor agrega las reglas que evitan partir un renglón y repiten el encabezado de la tabla en cada página.
+- Resolución (`dpi`: 180, 203 o vacío, que es automática): la app la recibe con las impresoras y con cada trabajo. No
+  cambia la hoja, solo con cuántos puntos se dibuja. Lo elegido en la app de ese PC va primero.
 - Reintentar imprime lo mismo que se guardó. Solo se arma de nuevo si la impresora elegida es más angosta o si pasaron
   11 horas, porque los enlaces del logo y las imágenes vencen. Si la hoja nueva ya no trae las mismas líneas (platos
   entregados o cancelados entre medias), sale la guardada; si es más ancha que el papel, la app la reduce.
@@ -82,9 +95,9 @@ vienen en `data`. Un `401` con el código
 | `POST /pair` | `code`, `installation_id` (16 a 64 letras, números o guiones; fijo por instalación), `name`, `app_version?`, `os_version?` | `token` (una sola vez), `agent_id`, `name`, `store_name`, `heartbeat_seconds` |
 | `GET /stream` | — | SSE con `{type}`: `jobs`, `config`, `ping` (25 s), `revoked` |
 | `POST /heartbeat` | `app_version?`, `os_version?` | `heartbeat_seconds` |
-| `GET /printers` | — | Impresoras como están en Vendix |
+| `GET /printers` | — | Impresoras como están en Vendix, con `dpi` |
 | `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
-| `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `copies`, `title`, `html`, `layout`, `created_at` |
+| `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `dpi`, `copies`, `title`, `html`, `layout`, `page` (`width_mm`, `height_mm`, `margins`; `null` en un rollo), `created_at` |
 | `POST /jobs/:id/start` | `claim_id` | `can_print` |
 | `POST /jobs/:id/result` | `claim_id`, `result` (`printed`, `failed`, `unknown`), `error_code?`, `error_message?` | `accepted`, `status` |
 
@@ -109,6 +122,6 @@ servidor rechaza campos que no conoce, se despliega antes de publicar una app qu
 - El código de vinculación tiene 8 caracteres, dura 10 minutos y sirve una vez. Hay límite de intentos por conexión.
 - Cada consulta va filtrada por tienda, y la base impide unir filas de tiendas distintas (FKs compuestas con `store_id`).
 - Los permisos son `store:vendix_print:read`, `:manage` (dueño, administrador, gerente) y `:print` (roles que ya imprimen).
-- Ticket y factura piden además un permiso que hoy permita abrirlos (el mismo de `print-formats/render`). Cocina tiene
+- Todo lo que no es comanda pide además un permiso que hoy permita abrirlos (el mismo de `print-formats/render`). Cocina tiene
   `print`, pero solo ve y maneja comandas.
 - Muchos intentos con un token inválido bloquean esa conexión un minuto, pero nunca a un equipo con token válido.

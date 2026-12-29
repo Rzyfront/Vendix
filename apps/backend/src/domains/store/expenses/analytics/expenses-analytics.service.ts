@@ -2,8 +2,10 @@ import { Injectable, ForbiddenException } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { AnalyticsQueryDto } from '../../analytics/dto/analytics-query.dto';
-import { parseDateRange } from '../../analytics/utils/date.util';
-import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
+import {
+  resolveLocalDateOnlyRange,
+  resolveStoreTimezone,
+} from '@common/utils/store-timezone.util';
 import { RECOGNIZED_EXPENSE_STATES } from '../../analytics/analytics-metrics.contract';
 
 /**
@@ -13,8 +15,10 @@ import { RECOGNIZED_EXPENSE_STATES } from '../../analytics/analytics-metrics.con
  * `pending` NO cuenta (es un borrador pendiente de aprobación que aún no
  * es un gasto real del período).
  *
- * El campo `expense_date` es DateTime (instante), no business-date a
- * medianoche — usamos `parseDateRange` que respeta la TZ de la tienda.
+ * `expense_date` guarda solo el día (medianoche sin zona): la ventana es
+ * `resolveLocalDateOnlyRange` y las columnas del archivo van como `date-only`.
+ * Con la ventana de instantes, un gasto del día 1 caía en el mes anterior
+ * (QUI-1419).
  */
 @Injectable()
 export class ExpensesAnalyticsService {
@@ -33,12 +37,12 @@ export class ExpensesAnalyticsService {
     const storeId = context.store_id;
 
     const tz = await resolveStoreTimezone(this.prisma, storeId);
-    const { startDate, endDate } = parseDateRange(query, tz);
+    const { startDate, endDate } = resolveLocalDateOnlyRange(query, tz);
 
     const expenses = await this.prisma.expenses.findMany({
       where: {
         store_id: storeId,
-        expense_date: { gte: startDate, lte: endDate },
+        expense_date: { gte: startDate, lte: endDate }, // tz-audit:date-only — ventana de resolveLocalDateOnlyRange
       },
       select: {
         amount: true,
@@ -92,12 +96,12 @@ export class ExpensesAnalyticsService {
     const storeId = context.store_id;
 
     const tz = await resolveStoreTimezone(this.prisma, storeId);
-    const { startDate, endDate } = parseDateRange(query, tz);
+    const { startDate, endDate } = resolveLocalDateOnlyRange(query, tz);
 
     const expenses = await this.prisma.expenses.findMany({
       where: {
         store_id: storeId,
-        expense_date: { gte: startDate, lte: endDate },
+        expense_date: { gte: startDate, lte: endDate }, // tz-audit:date-only — ventana de resolveLocalDateOnlyRange
       },
       select: {
         amount: true,
@@ -171,12 +175,12 @@ export class ExpensesAnalyticsService {
     const storeId = context.store_id;
 
     const tz = await resolveStoreTimezone(this.prisma, storeId);
-    const { startDate, endDate } = parseDateRange(query, tz);
+    const { startDate, endDate } = resolveLocalDateOnlyRange(query, tz);
 
     const expenses = await this.prisma.expenses.findMany({
       where: {
         store_id: storeId,
-        expense_date: { gte: startDate, lte: endDate },
+        expense_date: { gte: startDate, lte: endDate }, // tz-audit:date-only — ventana de resolveLocalDateOnlyRange
       },
       select: {
         id: true,

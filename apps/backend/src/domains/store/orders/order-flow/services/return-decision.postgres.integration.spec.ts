@@ -1,5 +1,9 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
+import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import { FiscalGateService } from '@common/services/fiscal-gate.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -7,6 +11,9 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
+import { AccountMappingService } from '../../../accounting/account-mappings/account-mapping.service';
+import { AccountingEntryFailureService } from '../../../accounting/auto-entries/accounting-entry-failure.service';
+import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { FinancialAnalyticsService } from '../../../analytics/services/financial-analytics.service';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
@@ -19,10 +26,15 @@ import { StockValidatorService } from '../../../inventory/shared/services/stock-
 import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
 import { RecipesService } from '../../../recipes/recipes.service';
 import { OrderHistoryService } from '../../order-history/order-history.service';
+import { ITEM_DELIVERY_NOTE } from '../../shared/booked-sale-cost.util';
 import {
   RETURN_DECISION_COST_EVENT,
   type ReturnDecisionCostEvent,
 } from '../../shared/return-decision-cost.event';
+import {
+  REFUND_RESTOCK_COST_EVENT,
+  type RefundRestockCostEvent,
+} from '../../shared/refund-restock-cost.event';
 import type { CreateReturnDecisionDto, ReturnDecisionLineDto } from '../dto/return-decision.dto';
 import { assertReturnNoteFits } from '../utils/return-decision-limits.util';
 import { RefundCalculationService } from './refund-calculation.service';
@@ -30,6 +42,10 @@ import { RefundFlowService } from './refund-flow.service';
 import { RefundMethodsService } from './refund-methods.service';
 import { ReturnDecisionService } from './return-decision.service';
 import { ReturnedMoneyService } from './returned-money.service';
+
+jest.mock('../../../../../email/email.service', () => ({
+  EmailService: class EmailService {},
+}));
 
 /**
  * QUI-1402 — como cajero, quiero decidir qué se hace con cada producto devuelto
@@ -161,7 +177,7 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
   async function sell(
     shop: Shop,
     lines: Array<{ product_id: number; quantity?: number; extra?: object }>,
-    opts: { paid?: number; state?: string; order?: object; deliver?: boolean } = {},
+    opts: { paid?: number; state?: string; order?: object; deliver?: boolean; note?: string } = {},
   ): Promise<Sale> {
     const total = lines.reduce((sum, line) => sum + (line.quantity ?? 1) * 1000, 0);
     const paid = opts.paid ?? total;
@@ -202,7 +218,8 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
     if (opts.deliver !== false) {
       await as(shop, () =>
         commit.commitOrderDelivery(order.id, {
-          movementType: 'sale', blockOnInsufficient: true, consumeSerials: true, reason: 'Venta',
+          movementType: 'sale', blockOnInsufficient: true, consumeSerials: true,
+          reason: opts.note ?? 'Venta',
         }),
       );
     }
@@ -335,7 +352,9 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       });
       expect(Number(row.replacement_cost)).toBe(600);
       expect(row.created_at).toBeInstanceOf(Date);
-      expect(costs).toMatchObject([{ movement: 'delivered', total_cost: 600, decision_id: row.id }]);
+      expect(costs).toMatchObject([
+        { movement: 'delivered', total_cost: 600, decision_id: row.id, occurred_at: expect.any(Date) },
+      ]);
       const history_rows = await db.order_events.findMany({ where: { order_id: sale.id } });
       expect(history_rows.map((event) => String(event.event_type))).toContain('return_decided');
     });
@@ -349,6 +368,22 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(costs.map((cost) => [cost.movement, cost.total_cost])).toEqual([
         ['returned', 600], ['delivered', 600],
       ]);
+    });
+
+    it('QUI-1419: lo entregado solo no resta un costo que no se asentó; su reposición, sí', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product }], { note: ITEM_DELIVERY_NOTE });
+      await decide(sale, [line(sale.items[0], 'replace', 'restock')]);
+      expect(await onHand(shop, product)).toBe(9);
+      expect(costs.map((cost) => [cost.movement, cost.total_cost])).toEqual([['delivered', 600]]);
+      // En los reportes la unidad que volvió sigue contando.
+      expect(Number((await rowsOf(sale))[0].returned_cost)).toBe(600);
+
+      costs = [];
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      expect(await onHand(shop, product)).toBe(10);
+      expect(costs.map((cost) => [cost.movement, cost.total_cost])).toEqual([['returned', 600]]);
     });
 
     it('con adiciones que vuelven a la venta la tienda tampoco asume nada', async () => {
@@ -397,6 +432,565 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
         await codeOf(decide(sale, [line(sale.items[0], 'replace', 'write_off')])),
       ).toMatch(/RET_DECISION_QUANTITY_001|REF_VALIDATE_001/);
       expect(await onHand(shop, product)).toBe(9);
+    });
+
+    /** Contabilidad real de la tienda, con su plan de cuentas. */
+    async function openBooks(shop: Shop): Promise<AutoEntryService> {
+      await db.stores.update({ where: { id: shop.storeId }, data: { tax_id: `${run}${sequence}` } });
+      const fiscal = new FiscalScopeService(prisma);
+      await new DefaultChartOfAccountsSeederService(globalPrisma, fiscal).seed({
+        organization_id: organizationId, store_id: shop.storeId,
+      });
+      return new AutoEntryService(
+        prisma,
+        new AccountMappingService(
+          prisma,
+          { get: async () => undefined, set: async () => undefined, del: async () => undefined } as any,
+          { keys: async () => [], del: async () => 0 } as any,
+          fiscal,
+        ),
+        fiscal,
+        new FiscalGateService(new FiscalStatusResolverService(globalPrisma, fiscal), globalPrisma),
+        new AccountingEntryFailureService(prisma, { add: async () => undefined } as any),
+      );
+    }
+
+    /**
+     * Como contador, quiero que devolver en dinero lo que antes se repuso regrese su costo,
+     * aunque la venta no lo hubiera cargado, para que inventario y existencias coincidan.
+     */
+    it('QUI-1419: entregado solo, repuesto y devuelto en dinero: los libros quedan en cero', async () => {
+      const shop = await openShop();
+      const books = await openBooks(shop);
+      const restocked: RefundRestockCostEvent[] = [];
+      const listen = (event: RefundRestockCostEvent) => restocked.push(event);
+      events.on(REFUND_RESTOCK_COST_EVENT, listen);
+
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product }], { note: ITEM_DELIVERY_NOTE });
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      expect(costs).toMatchObject([{ movement: 'delivered', total_cost: 600 }]);
+      await as(shop, () => books.onReturnDecisionCost(costs[0]));
+
+      await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+      events.off(REFUND_RESTOCK_COST_EVENT, listen);
+      expect(await onHand(shop, product)).toBe(9);
+      expect(restocked).toMatchObject([{ order_id: sale.id, total_cost: 600 }]);
+      await as(shop, () => books.onRefundRestocked(restocked[0]));
+
+      const entries = await db.accounting_entries.findMany({
+        where: { store_id: shop.storeId },
+        orderBy: { id: 'asc' },
+        include: { accounting_entry_lines: { include: { account: { select: { code: true } } } } },
+      });
+      expect(entries.map((entry) => [entry.source_type, Number(entry.total_debit)])).toEqual([
+        ['return_decision.delivered', 600], ['refund.restocked', 600],
+      ]);
+      const balance: Record<string, number> = {};
+      for (const row of entries.flatMap((entry) => entry.accounting_entry_lines)) {
+        balance[row.account.code] =
+          (balance[row.account.code] ?? 0) + Number(row.debit_amount) - Number(row.credit_amount);
+      }
+      expect(Object.keys(balance)).toHaveLength(2);
+      expect(Object.values(balance)).toEqual([0, 0]);
+      expect(
+        await db.accounting_entry_failures.count({ where: { store_id: shop.storeId } }),
+      ).toBe(0);
+    });
+
+    it('QUI-1419: vendido sin contabilidad, repuesto uno y devueltos dos aparte: el costo vuelve una vez', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+      const books = await openBooks(shop);
+      const restocked: RefundRestockCostEvent[] = [];
+      const listen = (event: RefundRestockCostEvent) => restocked.push(event);
+      events.on(REFUND_RESTOCK_COST_EVENT, listen);
+
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      await as(shop, () => books.onReturnDecisionCost(costs[0]));
+      for (const refund of [0, 1]) {
+        await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+        expect(restocked[refund]).toMatchObject({ order_id: sale.id, total_cost: 600 });
+        await as(shop, () => books.onRefundRestocked(restocked[refund]));
+      }
+      events.off(REFUND_RESTOCK_COST_EVENT, listen);
+
+      const entries = await db.accounting_entries.findMany({
+        where: { store_id: shop.storeId }, orderBy: { id: 'asc' },
+      });
+      expect(entries.map((entry) => [entry.source_type, Number(entry.total_debit)])).toEqual([
+        ['return_decision.delivered', 600], ['refund.restocked', 600],
+      ]);
+      const skipped = await db.accounting_entry_failures.findMany({ where: { store_id: shop.storeId } });
+      expect(skipped.map((row) => [row.source_type, row.source_id])).toEqual([
+        ['refund.restocked', restocked[1].refund_id],
+      ]);
+      expect(skipped[0].error_message).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
+    });
+
+    it('QUI-1419: dos reembolsos a la vez con una sola reposición: el costo vuelve una vez, también al reintentar', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+      const books = await openBooks(shop);
+      const restocked: RefundRestockCostEvent[] = [];
+      const listen = (event: RefundRestockCostEvent) => restocked.push(event);
+      events.on(REFUND_RESTOCK_COST_EVENT, listen);
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      await as(shop, () => books.onReturnDecisionCost(costs[0]));
+      for (const _refund of [0, 1]) {
+        await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+      }
+      events.off(REFUND_RESTOCK_COST_EVENT, listen);
+      expect(restocked.map((event) => event.total_cost)).toEqual([600, 600]);
+
+      const returnedEntries = async () =>
+        (
+          await db.accounting_entries.findMany({
+            where: { store_id: shop.storeId, source_type: 'refund.restocked' },
+          })
+        ).map((entry) => Number(entry.total_debit));
+      await as(shop, () => Promise.all(restocked.map((event) => books.onRefundRestocked(event))));
+      expect(await returnedEntries()).toEqual([600]);
+
+      // Sin ese asiento, los dos vuelven a esperar y se reintentan juntos.
+      const waiting = await db.accounting_entry_failures.findFirstOrThrow({
+        where: { store_id: shop.storeId, source_type: 'refund.restocked' },
+      });
+      const payload = waiting.event_payload as any;
+      await db.accounting_entry_lines.deleteMany({
+        where: { entry: { store_id: shop.storeId, source_type: 'refund.restocked' } },
+      });
+      await db.accounting_entries.deleteMany({
+        where: { store_id: shop.storeId, source_type: 'refund.restocked' },
+      });
+      await as(shop, () =>
+        Promise.all(
+          restocked.map(({ refund_id, cost_exits }) =>
+            books.postRetriedEntry({
+              ...payload, source_id: refund_id, cost_exits, entry_date: new Date(payload.entry_date),
+            }),
+          ),
+        ),
+      );
+      expect(await returnedEntries()).toEqual([600]);
+    });
+
+    it('QUI-1419: lo que asume el cliente solo resta el costo que la venta cargó', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const books = await openBooks(shop);
+      for (const is_booked of [false, true]) {
+        costs = [];
+        const sale = await sell(shop, [{ product_id: product }]);
+        if (is_booked) {
+          await as(shop, () =>
+            books.onOrderCompleted({
+              order_id: sale.id, organization_id: organizationId, store_id: shop.storeId, total_cost: 600,
+            }),
+          );
+        }
+        await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+        expect(costs).toMatchObject([{ movement: 'returned', total_cost: 600 }]);
+        await as(shop, () => books.onReturnDecisionCost(costs[0]));
+        const entries = await db.accounting_entries.count({
+          where: { store_id: shop.storeId, source_type: 'return_decision.returned', source_id: costs[0].decision_id },
+        });
+        expect(entries).toBe(is_booked ? 1 : 0);
+      }
+    });
+
+    /**
+     * Como dueño de un restaurante, quiero que un plato devuelto sin devolver el dinero
+     * regrese su costo a Contabilidad, para que el costo de ventas no quede de más.
+     */
+    it.each(['kitchen.fired', 'scheduled_order.produced'] as const)(
+      'QUI-1419: pedido solo de platos (%s): su costo vuelve al asumirlo, al reponerlo y al reintentar',
+      async (source) => {
+        const shop = await openShop();
+        const books = await openBooks(shop);
+        const rice = await addProduct(shop, 1000);
+        const dish = await addProduct(shop, 0, { product_type: 'prepared', track_inventory: false });
+        const kds = await db.kds.create({
+          data: { store_id: shop.storeId, name: 'Cocina', code: `K-${run}-${++sequence}` },
+        });
+        const cook = async (is_booked = true) => {
+          const sale = await sell(
+            shop,
+            [{ product_id: dish, extra: { inventory_consumed_at_fire: true } }],
+            { deliver: false },
+          );
+          await as(shop, () =>
+            prisma.$transaction((tx: any) =>
+              stock.updateStock(
+                {
+                  product_id: rice, location_id: shop.locationId, quantity_change: -10,
+                  movement_type: 'consumption' as any, reason: 'Cocina', create_movement: true,
+                  order_item_id: sale.items[0], user_id: user.id,
+                },
+                tx,
+              ),
+            ),
+          );
+          const cost = {
+            order_id: sale.id, organization_id: organizationId, store_id: shop.storeId,
+            total_cost: 6000, consumed_line_count: 1,
+          };
+          let post: () => Promise<unknown>;
+          if (source === 'kitchen.fired') {
+            const ticket = await db.kitchen_tickets.create({
+              data: {
+                store_id: shop.storeId, order_id: sale.id, kds_id: kds.id,
+                items: { create: [{ order_item_id: sale.items[0], product_id: dish, quantity: 1 }] },
+              },
+            });
+            post = () => books.onKitchenFired({ ...cost, kitchen_ticket_id: ticket.id });
+          } else {
+            const schedule = await db.order_fulfillment_schedules.create({
+              data: {
+                store_id: shop.storeId, order_id: sale.id,
+                scheduled_start: new Date(), scheduled_end: new Date(),
+              },
+            });
+            post = () => books.onScheduledOrderProduced({ ...cost, schedule_id: schedule.id });
+          }
+          if (is_booked) await as(shop, post);
+          costs = [];
+          return { sale, post };
+        };
+        const returnedOf = async (decision_id: number) =>
+          (
+            await db.accounting_entries.findMany({
+              where: {
+                store_id: shop.storeId, source_type: 'return_decision.returned', source_id: decision_id,
+              },
+            })
+          ).map((entry) => Number(entry.total_debit));
+
+        const assumed = await cook();
+        await decide(assumed.sale, [line(assumed.sale.items[0], 'customer_assumes', 'restock')]);
+        expect(costs).toMatchObject([{ movement: 'returned', total_cost: 6000 }]);
+        await as(shop, () => books.onReturnDecisionCost(costs[0]));
+        expect(await returnedOf(costs[0].decision_id)).toEqual([6000]);
+
+        const replaced = await cook();
+        await decide(replaced.sale, [line(replaced.sale.items[0], 'replace', 'restock')]);
+        expect(costs.map((cost) => [cost.movement, cost.total_cost])).toEqual([
+          ['returned', 6000], ['delivered', 6000],
+        ]);
+        for (const cost of costs) await as(shop, () => books.onReturnDecisionCost(cost));
+        expect(await returnedOf(costs[0].decision_id)).toEqual([6000]);
+        expect(await db.accounting_entry_failures.count({ where: { store_id: shop.storeId } })).toBe(0);
+
+        // Quedó omitida porque faltaba el costo de la cocina; al entrar, el reintento la mete.
+        const late = await cook(false);
+        await decide(late.sale, [line(late.sale.items[0], 'customer_assumes', 'restock')]);
+        await as(shop, () => books.onReturnDecisionCost(costs[0]));
+        expect(await returnedOf(costs[0].decision_id)).toEqual([]);
+        const waiting = await db.accounting_entry_failures.findFirstOrThrow({
+          where: { store_id: shop.storeId, source_type: 'return_decision.returned' },
+        });
+        expect(waiting.error_message).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
+        // Quien cambia de modo fiscal solo lo ve pendiente cuando el costo ya entró.
+        expect(await as(shop, () => books.noticeCanPost(waiting))).toBe(false);
+        await as(shop, late.post);
+        expect(await as(shop, () => books.noticeCanPost(waiting))).toBe(true);
+        const payload = waiting.event_payload as any;
+        const event = { ...payload, entry_date: new Date(payload.entry_date) };
+        expect(await as(shop, () => books.retryHoldReason(event))).toBeNull();
+        await as(shop, () => books.postRetriedEntry(event));
+        expect(await returnedOf(costs[0].decision_id)).toEqual([6000]);
+      },
+    );
+
+    /**
+     * Como dueño de un restaurante, quiero que devolver en dinero un plato de varios mueva
+     * solo su costo, para que el inventario contable coincida con la bodega.
+     */
+    it.each([
+      ['restock', 'write_off'],
+      ['write_off', 'restock'],
+    ] as const)('QUI-1419: dos platos en dos reembolsos (%s y %s): cada uno mueve su costo', async (...actions) => {
+      const shop = await openShop();
+      const books = await openBooks(shop);
+      const rice = await addProduct(shop, 1000);
+      const dish = await addProduct(shop, 0, { product_type: 'prepared', track_inventory: false });
+      const kds = await db.kds.create({
+        data: { store_id: shop.storeId, name: 'Cocina', code: `K-${run}-${++sequence}` },
+      });
+      const sale = await sell(
+        shop,
+        [{ product_id: dish, quantity: 2, extra: { inventory_consumed_at_fire: true } }],
+        { deliver: false },
+      );
+      await as(shop, () =>
+        prisma.$transaction((tx: any) =>
+          stock.updateStock(
+            {
+              product_id: rice, location_id: shop.locationId, quantity_change: -20,
+              movement_type: 'consumption' as any, reason: 'Cocina', create_movement: true,
+              order_item_id: sale.items[0], user_id: user.id,
+            },
+            tx,
+          ),
+        ),
+      );
+      const ticket = await db.kitchen_tickets.create({
+        data: {
+          store_id: shop.storeId, order_id: sale.id, kds_id: kds.id,
+          items: { create: [{ order_item_id: sale.items[0], product_id: dish, quantity: 2 }] },
+        },
+      });
+      await as(shop, () =>
+        books.onKitchenFired({
+          order_id: sale.id, organization_id: organizationId, store_id: shop.storeId,
+          total_cost: 12000, consumed_line_count: 1, kitchen_ticket_id: ticket.id,
+        }),
+      );
+
+      const dish_entries = () =>
+        db.accounting_entries.findMany({
+          where: { store_id: shop.storeId, source_type: 'order_item.refund_dish_disposition' },
+          orderBy: { id: 'asc' },
+        });
+      const flow = refundFlow as any;
+      flow.kitchenFireService = {
+        cancelTicketItemsForRefund: async () => ({ cancelledTicketIds: [], updatedTicketIds: [] }),
+      };
+      flow.autoEntryService = books;
+      try {
+        for (const [index, action] of actions.entries()) {
+          await decide(sale, [line(sale.items[0], 'refund', action)], { money: cash });
+          // El primero ya mueve lo suyo, sin esperar a que la línea se devuelva completa.
+          expect((await dish_entries()).map((entry) => Number(entry.total_debit))).toEqual(
+            Array(index + 1).fill(6000),
+          );
+        }
+      } finally {
+        flow.kitchenFireService = undefined;
+        flow.autoEntryService = undefined;
+      }
+
+      const refund_items = await db.refund_items.findMany({
+        where: { order_item_id: sale.items[0] }, orderBy: { id: 'asc' },
+      });
+      expect((await dish_entries()).map((entry) => entry.source_id)).toEqual(
+        refund_items.map((row) => row.id),
+      );
+      // Vuelve a la bodega el arroz de un plato y los libros dicen lo mismo.
+      expect(await onHand(shop, rice)).toBe(990);
+      const balance: Record<string, number> = {};
+      const rows = await db.accounting_entry_lines.findMany({
+        where: { entry: { store_id: shop.storeId } },
+        include: { account: { select: { code: true } } },
+      });
+      for (const row of rows) {
+        const group = row.account.code.slice(0, 2);
+        balance[group] =
+          (balance[group] ?? 0) + Number(row.debit_amount) - Number(row.credit_amount);
+      }
+      expect(balance).toEqual({ '14': -6000, '52': 6000, '61': 0 });
+
+      // El mismo reembolso avisado otra vez no agrega otro asiento.
+      await as(shop, () =>
+        books.onPreparedDishDisposition({
+          order_id: sale.id, order_item_id: sale.items[0], refund_item_id: refund_items[0].id,
+          organization_id: organizationId, store_id: shop.storeId, disposition: 'waste', total_cost: 6000,
+        }),
+      );
+      expect(await dish_entries()).toHaveLength(2);
+      expect(await db.accounting_entry_failures.count({ where: { store_id: shop.storeId } })).toBe(0);
+    });
+
+    it('QUI-1419: anular una entrega solo resta el costo que ella cargó', async () => {
+      const shop = await openShop();
+      const books = await openBooks(shop);
+      for (const is_booked of [false, true]) {
+        const note = await db.dispatch_notes.create({
+          data: {
+            store_id: shop.storeId, dispatch_number: `R-${run}-${++sequence}`, customer_id: customerId,
+            customer_name: 'Cliente', emission_date: new Date(), updated_at: new Date(),
+            status: 'voided', delivered_at: new Date(), voided_at: new Date(),
+          } as any,
+        });
+        const event = {
+          dispatch_note_id: note.id, dispatch_number: note.dispatch_number,
+          organization_id: organizationId, store_id: shop.storeId, total_cost: 600,
+        };
+        if (is_booked) await as(shop, () => books.onDispatchNoteDelivered(event));
+        await as(shop, () =>
+          books.onDispatchNoteVoided({
+            ...event, direction: 'outbound', subtype: 'customer_delivery', occurred_at: new Date(),
+          }),
+        );
+        const voids = await db.accounting_entries.findMany({
+          where: { store_id: shop.storeId, source_type: 'dispatch_note.void', source_id: note.id },
+        });
+        expect(voids.map((entry) => Number(entry.total_debit))).toEqual(is_booked ? [600] : []);
+      }
+    });
+
+    /**
+     * Como contador, quiero que cada unidad que vuelve regrese el costo de la salida que la
+     * sacó, para que el inventario de los libros valga lo mismo que la bodega.
+     */
+    describe('QUI-1419: cada unidad regresa el costo de la salida que la sacó', () => {
+      let restocked: RefundRestockCostEvent[] = [];
+      const listen = (event: RefundRestockCostEvent) => restocked.push(event);
+      beforeEach(() => {
+        restocked = [];
+        events.on(REFUND_RESTOCK_COST_EVENT, listen);
+      });
+      afterEach(() => events.off(REFUND_RESTOCK_COST_EVENT, listen));
+
+      const entriesOf = async (shop: Shop) =>
+        (
+          await db.accounting_entries.findMany({ where: { store_id: shop.storeId }, orderBy: { id: 'asc' } })
+        ).map((entry) => [entry.source_type, Number(entry.total_debit)]);
+      const stockValue = async (shop: Shop, product_id: number) => {
+        const level = await db.stock_levels.findFirstOrThrow({
+          where: { product_id, location_id: shop.locationId },
+        });
+        return Math.round(level.quantity_on_hand * Number(level.cost_per_unit));
+      };
+      /** Lo que hoy cuesta el producto: la reposición sale a ese costo. */
+      const reprice = (product_id: number, cost_per_unit: number) =>
+        db.stock_levels.updateMany({ where: { product_id }, data: { cost_per_unit } });
+      const saleEntry = (books: AutoEntryService, sale: Sale, total_cost: number) =>
+        as(sale.shop, () =>
+          books.onOrderCompleted({
+            order_id: sale.id, organization_id: organizationId, store_id: sale.shop.storeId, total_cost,
+          }),
+        );
+
+      it.each([
+        ['más barata', 400],
+        ['más cara', 900],
+      ])('reposición %s que la venta: el reembolso regresa el de la reposición', async (_case, cost) => {
+        const shop = await openShop();
+        const books = await openBooks(shop);
+        const product = await addProduct(shop);
+        const sale = await sell(shop, [{ product_id: product }]);
+        await saleEntry(books, sale, 600);
+        await reprice(product, cost);
+        const before = await stockValue(shop, product);
+
+        await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+        const [{ decision_id }] = costs;
+        await as(shop, () => books.onReturnDecisionCost(costs[0]));
+        await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+        await as(shop, () => books.onRefundRestocked(restocked[0]));
+
+        expect(restocked).toMatchObject([{ total_cost: cost, cost_exits: [{ decision_id, cost }] }]);
+        expect(await entriesOf(shop)).toEqual([
+          ['order.completed', 600], ['return_decision.delivered', cost], ['refund.restocked', cost],
+        ]);
+        // Salió y volvió la misma unidad: la bodega vale lo de antes de reponer.
+        expect(await stockValue(shop, product)).toBe(before);
+      });
+
+      it('dos vendidas y una repuesta: vuelve primero la repuesta y luego la de la venta', async () => {
+        const shop = await openShop();
+        const books = await openBooks(shop);
+        const product = await addProduct(shop);
+        const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+        await saleEntry(books, sale, 1200);
+        await reprice(product, 900);
+        await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+        await as(shop, () => books.onReturnDecisionCost(costs[0]));
+        for (const refund of [0, 1]) {
+          await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+          await as(shop, () => books.onRefundRestocked(restocked[refund]));
+        }
+        expect(restocked.map((event) => event.total_cost)).toEqual([900, 600]);
+        expect((await entriesOf(shop)).slice(2)).toEqual([
+          ['refund.restocked', 900], ['refund.restocked', 600],
+        ]);
+      });
+
+      it.each([
+        ['reembolso', 'refund', 'refund.restocked'],
+        ['decisión sin dinero', 'customer_assumes', 'return_decision.returned'],
+      ] as const)(
+        'dos remisiones, una sin su costo en los libros (%s): solo vuelve el de la otra',
+        async (_case, decision, source_type) => {
+          const shop = await openShop();
+          const books = await openBooks(shop);
+          const ids = [await addProduct(shop), await addProduct(shop)];
+          const sale = await sell(shop, ids.map((product_id) => ({ product_id })), { deliver: false });
+          for (const order_item_id of sale.items) {
+            const note = await db.dispatch_notes.create({
+              data: {
+                store_id: shop.storeId, dispatch_number: `R-${run}-${++sequence}`, customer_id: customerId,
+                customer_name: 'Cliente', emission_date: new Date(), updated_at: new Date(),
+                order_id: sale.id, status: 'delivered', delivered_at: new Date(),
+              } as any,
+            });
+            await as(shop, () =>
+              commit.commitOrderLines(sale.id, [order_item_id], {
+                blockOnInsufficient: true, reason: `Despacho remisión #${note.id}`,
+              }),
+            );
+            // Solo la primera entrega quedó en los libros.
+            if (order_item_id === sale.items[0]) {
+              await as(shop, () =>
+                books.onDispatchNoteDelivered({
+                  dispatch_note_id: note.id, dispatch_number: note.dispatch_number,
+                  organization_id: organizationId, store_id: shop.storeId, total_cost: 600,
+                }),
+              );
+            }
+          }
+          // Primero la que no está en los libros: la otra no le presta su costo.
+          for (const item of [sale.items[1], sale.items[0]]) {
+            await decide(
+              sale, [line(item, decision, 'restock')], decision === 'refund' ? { money: cash } : {},
+            );
+          }
+          for (const event of restocked) await as(shop, () => books.onRefundRestocked(event));
+          for (const event of costs) await as(shop, () => books.onReturnDecisionCost(event));
+          expect(await entriesOf(shop)).toEqual([
+            ['dispatch_note.delivered', 600], [source_type, 600],
+          ]);
+          const [booked] = await db.accounting_entries.findMany({
+            where: { store_id: shop.storeId, source_type },
+          });
+          const last = decision === 'refund' ? restocked[1].refund_id : costs[1].decision_id;
+          expect(booked.source_id).toBe(last);
+        },
+      );
+
+      it('anular una devolución sin asiento de recepción no reversa nada; con él, lo que cargó', async () => {
+        const shop = await openShop();
+        const books = await openBooks(shop);
+        for (const received of [0, 300, 600]) {
+          const product = await addProduct(shop);
+          const sale = await sell(shop, [{ product_id: product }]);
+          await saleEntry(books, sale, 600);
+          const note = await returnNote(sale, product, 1);
+          const event = {
+            dispatch_note_id: note.id, dispatch_number: note.dispatch_number,
+            organization_id: organizationId, store_id: shop.storeId, subtype: 'customer_return',
+            occurred_at: new Date(),
+          };
+          if (received > 0) {
+            await as(shop, () => books.onDispatchNoteReceived({ ...event, total_cost: received }));
+          }
+          // Hoy el producto cuesta $700; entró a $600.
+          await as(shop, () =>
+            books.onDispatchNoteVoided({
+              ...event, direction: 'inbound', total_cost: 700, received_cost: 600,
+            }),
+          );
+          const voids = await db.accounting_entries.findMany({
+            where: { store_id: shop.storeId, source_type: 'dispatch_note.void', source_id: note.id },
+          });
+          expect(voids.map((entry) => Number(entry.total_debit))).toEqual(
+            received === 0 ? [] : [received === 600 ? 700 : 350],
+          );
+        }
+      });
     });
 
     it('sin existencias lo dice, no mueve nada y deja elegir otra opción', async () => {

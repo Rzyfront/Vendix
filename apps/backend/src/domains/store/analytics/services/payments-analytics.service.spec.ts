@@ -198,7 +198,7 @@ describe('PaymentsAnalyticsService', () => {
       prisma.$queryRaw.mockResolvedValueOnce([{ total: 1 }]).mockResolvedValueOnce([]);
       await service.getPayments(QUERY);
       const rows = capturedSql()[1];
-      expect(rows.text).toContain('SELECT SUM(r.amount - r.withholding_reversed)');
+      expect(rows.text).toContain('SELECT SUM(r.amount - r.withholding_reversed + r.interest_refund)');
       expect(rows.text).not.toMatch(/SUM\(r\.amount\)/);
     });
 
@@ -210,7 +210,11 @@ describe('PaymentsAnalyticsService', () => {
         .mockResolvedValueOnce([]);
       await service.getSummary(QUERY);
       const totals = capturedSql()[0];
-      expect(totals.text).toContain('SELECT SUM(r.amount - r.withholding_reversed)');
+      expect(totals.text).toContain('SELECT SUM(r.amount - r.withholding_reversed + r.interest_refund)');
+      // QUI-1418: el pago cancelado no está en lo recaudado; su devolución tampoco se resta.
+      expect(totals.text).toMatch(
+        /SUM\(rf\.refunded\) FILTER \(WHERE p\.state IN \('succeeded', ?'captured', ?'refunded', ?'partially_refunded'\)\)/,
+      );
     });
   });
 

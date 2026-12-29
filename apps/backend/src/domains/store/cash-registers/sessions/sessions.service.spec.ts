@@ -1858,6 +1858,23 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(report.net.net_taxes).toBe(report.sales.taxes - 4000);
     });
 
+    it('QUI-1435: un código de promoción cuenta como promoción, no como cupón', async () => {
+      const report = async (coupon_code: string) => {
+        prismaMock.orders.findMany.mockImplementation(async (args: any) =>
+          args?.where?.remaining_balance ? [] : [{ ...rows.orders[0], coupon_id: null, coupon_code }],
+        );
+        prismaMock.order_promotions.findMany.mockResolvedValue([
+          { order_id: ORDER_A, discount_amount: 10000, promotions: { name: 'Martes', code: 'Martes10' } },
+        ]);
+        return (await service.getCloseReport(SESSION_ID)).discounts;
+      };
+      expect(await report('MARTES10')).toMatchObject({
+        promotions: [expect.objectContaining({ count: 1, total: 10000 })], coupons: [],
+      });
+      // Un cupón antiguo sin registro de uso se sigue contando.
+      expect((await report('OTRO')).coupons).toHaveLength(1);
+    });
+
     it('net no resta otra vez lo reembolsado antes de entregar, y sí lo demás', async () => {
       // ORDER_B (54.000 con 4.000 de impuesto) se reembolsó completa antes de
       // entregar: su total ya es 0. ORDER_A devolvió 2.700 tras la entrega.

@@ -33,7 +33,7 @@ const MANUAL_METHODS = ['cash', 'card', 'bank_transfer', 'voucher'];
  * Proveedores que cobran por pasarela: su pago lo confirma el proveedor, nunca
  * el cajero. Todo lo demás (internal / organization) se registra a mano en caja.
  */
-const GATEWAY_PROVIDERS = ['stripe', 'paypal', 'wompi', 'mercadopago'];
+const GATEWAY_PROVIDERS = ['stripe', 'paypal', 'wompi', 'mercadopago', 'addi'];
 
 /**
  * Un método manual se registra en caja, sin pasarela.

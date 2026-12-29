@@ -40,6 +40,7 @@ import { ModalComponent } from '../../../../../../shared/components/modal/modal.
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 
 import { DianConfigWizardComponent } from './dian-config-wizard.component';
+import { ManagedInvoicingComponent } from '../managed-invoicing/managed-invoicing.component';
 import { ReceivedDocumentsConfigurationComponent } from '../../received-documents/received-documents-configuration.component';
 
 /**
@@ -92,6 +93,7 @@ interface AxisStats {
     ModalComponent,
     DianDocumentTypeCardComponent,
     DianConfigWizardComponent,
+    ManagedInvoicingComponent,
     ReceivedDocumentsConfigurationComponent,
   ],
   template: `
@@ -145,7 +147,9 @@ interface AxisStats {
       </div>
 
       <div class="mt-4 md:mt-6">
-        @if (scopeBlockReason(); as reason) {
+        @if (managedByOrganization()) {
+          <div class="mb-4"><app-managed-invoicing /></div>
+        } @else if (scopeBlockReason(); as reason) {
           <div
             class="mb-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-text-secondary)]"
           >
@@ -186,7 +190,7 @@ interface AxisStats {
             </div>
           }
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            @for (axis of axes(); track axis.configuration_type) {
+            @for (axis of visibleAxes(); track axis.configuration_type) {
               <app-dian-document-type-card
                 [axis]="axis"
                 [busy]="loading()"
@@ -318,8 +322,19 @@ export class DianConfigComponent {
    */
   readonly scopeBlockReason = computed<string | null>(() =>
     this.fiscalScope() === 'ORGANIZATION'
-      ? 'El NIT fiscal de esta tienda lo lleva la organización: las habilitaciones DIAN se administran desde el panel de la organización, no aquí.'
+      ? 'La facturación de esta tienda la administra la organización: se configura desde el panel de la organización, no aquí.'
       : null,
+  );
+
+  /**
+   * QUI-1451 · En el panel de la tienda se muestra SU estado y lo que le falta.
+   * La consola de super admin conserva las tarjetas técnicas.
+   */
+  readonly managedByOrganization = computed(
+    () => !this.isSuperAdmin() && this.fiscalScope() === 'ORGANIZATION',
+  );
+  readonly visibleAxes = computed<FiscalReadinessAxis[]>(() =>
+    this.managedByOrganization() ? [] : this.axes(),
   );
 
   readonly writeBlockedReason = computed<string | null>(() => {
@@ -437,6 +452,12 @@ export class DianConfigComponent {
     // de super admin (sin `axisDetailRoute`) conserva el modal.
     if (this.hasAxisDetailRoute && axis.configuration_type === SALES_INVOICE_AXIS) {
       this.goToActivation();
+      return;
+    }
+
+    // Nómina: su guía propia, que no pide resolución ni usa el set de facturas.
+    if (this.hasAxisDetailRoute && axis.configuration_type === 'payroll') {
+      this.onViewDetail(axis);
       return;
     }
 

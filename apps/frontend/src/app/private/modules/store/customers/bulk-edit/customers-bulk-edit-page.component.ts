@@ -51,7 +51,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { AbstractControl, FormControl, FormGroup } from '@angular/forms';
-import type { Observable } from 'rxjs';
+import type { Observable, Subscription } from 'rxjs';
 
 import {
   ButtonComponent,
@@ -63,11 +63,10 @@ import {
 } from '../../../../../shared/components/index';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
-import { CustomersService } from '../services/customers.service';
-import { CrmService } from '../crm/shared/crm.service';
 import {
   PriceTiersService,
 } from '../../price-tiers/services/price-tiers.service';
+import { VexFabClearDirective } from '../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { BulkCustomerChangesPanelComponent } from './bulk-customer-changes-panel.component';
 import { BulkCustomerConfirmModalComponent } from './bulk-customer-confirm-modal.component';
 import {
@@ -77,22 +76,28 @@ import {
 import {
   BulkCustomerSelectionPanelComponent,
   displayCustomerName,
-  type BulkCustomerFilterOption,
 } from './bulk-customer-selection-panel.component';
+import { customerFilterCatalogs } from './bulk-customer-filters.util';
 import {
   BULK_CUSTOMER_EDITABLE_FIELDS,
   BulkCustomerField,
   BulkCustomerFieldKey,
+  EMPTY_OPTION_VALUE,
   findBulkCustomerField,
+  NO_OWNER_VALUE,
   NO_PRICE_TIER_VALUE,
 } from './bulk-editable-customer-fields.constant';
 import {
   BulkCustomerFilters,
+  BulkCustomerOptions,
   BulkCustomerRow,
   BulkCustomerResult,
   BulkEditableCustomerChanges,
   EMPTY_BULK_CUSTOMER_FILTERS,
+  EMPTY_BULK_CUSTOMER_OPTIONS,
   MAX_BULK_CUSTOMER_FILTER_IDS,
+  MAX_CONSENT_ORIGIN_LENGTH,
+  MIN_CONSENT_ORIGIN_LENGTH,
 } from './bulk-edit-customers.interface';
 import { CustomersBulkEditService } from './customers-bulk-edit.service';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
@@ -114,6 +119,7 @@ const PAGE_SIZE = 20;
     BulkCustomerSelectedStackComponent,
     BulkCustomerChangesPanelComponent,
     BulkCustomerConfirmModalComponent,
+    VexFabClearDirective,
   ],
   templateUrl: './customers-bulk-edit-page.component.html',
 })
@@ -121,8 +127,6 @@ export class CustomersBulkEditPageComponent {
   private readonly panelHistory = inject(PanelHistoryService);
   private readonly bulkEditService = inject(CustomersBulkEditService);
   private readonly listUrl = inject(ListUrlStateService);
-  private readonly customersService = inject(CustomersService);
-  private readonly crmService = inject(CrmService);
   private readonly priceTiersService = inject(PriceTiersService);
   private readonly authFacade = inject(AuthFacade);
   private readonly toastService = inject(ToastService);
@@ -166,7 +170,7 @@ export class CustomersBulkEditPageComponent {
 
   readonly selectedCount = computed<number>(() => this.selectedIds().size);
 
-  /** Filas del stack. Sin ficha todavía → se pinta el id, nunca un hueco. */
+  /** Filas del stack. Sin ficha todavía → se dice que está cargando, nunca su número. */
   readonly selectedEntries = computed<BulkCustomerSelectedEntry[]>(() => {
     const cache = this.rowCache();
     return this.selectedIdList().map((id) => {
@@ -174,7 +178,7 @@ export class CustomersBulkEditPageComponent {
       if (!row) {
         return {
           id,
-          name: `Cliente #${id}`,
+          name: 'Cargando cliente…',
           document: null,
           hydrated: false,
         };
@@ -227,28 +231,62 @@ export class CustomersBulkEditPageComponent {
     return payload as BulkEditableCustomerChanges;
   });
 
+  /** Primer campo activado al que le falta un valor: no se aplica a medias. */
+  readonly incompleteReason = computed<string>(() => {
+    const value = this.formValue();
+    const changes = this.changes() as Record<string, unknown>;
+    for (const key of this.activeFields()) {
+      const field = findBulkCustomerField(key);
+      if (!field || changes[key] !== undefined) continue;
+      const consents = value[key] as { contact?: string; smart_ads?: string };
+      return field.control === 'consent' &&
+        [consents?.contact, consents?.smart_ads].includes('grant')
+        ? 'Escribe de dónde salió la autorización para registrar el permiso'
+        : field.control === 'text' || field.control === 'multiselect'
+          ? `Completa «${field.label}», elige «Borrar en todos» o desactívalo`
+          : `Elige un valor en «${field.label}» o desactívalo`;
+    }
+    return '';
+  });
+
   readonly changedFieldKeys = computed<string[]>(() => Object.keys(this.changes()));
 
   // ───────────────────────────────────────────────────────────────────────────
   // Catálogos
   // ───────────────────────────────────────────────────────────────────────────
 
-  readonly priceTierCatalog = signal<readonly BulkCustomerFilterOption[]>([]);
-  readonly tagCatalog = signal<readonly BulkCustomerFilterOption[]>([]);
-  readonly segmentCatalog = signal<readonly BulkCustomerFilterOption[]>([]);
+  private readonly priceTierCatalog = signal<readonly SelectorOption[]>([]);
+  /** Ciudades, etiquetas, segmentos, responsables y qué puede usar la persona. */
+  private readonly options = signal<BulkCustomerOptions>(
+    EMPTY_BULK_CUSTOMER_OPTIONS,
+  );
+
+  readonly filterCatalogs = computed(() =>
+    customerFilterCatalogs(this.options(), this.priceTierCatalog()),
+  );
+  readonly tagOptions = computed(() => this.filterCatalogs().tags);
+
+  readonly segmentOptions = computed(() => this.filterCatalogs().segments);
+
+  readonly staffOptions = computed<SelectorOption[]>(() => [
+    { value: NO_OWNER_VALUE, label: 'Sin asignar' },
+    ...this.options().staff.map(({ id, name }) => ({ value: id, label: name })),
+  ]);
+
+  /** Lo que esta persona no puede cambiar no se le ofrece. */
+  readonly hiddenFields = computed<BulkCustomerFieldKey[]>(() => {
+    const { can_assign_owner, can_manage_segments } = this.options();
+    const hidden: BulkCustomerFieldKey[] = [];
+    if (!can_assign_owner) hidden.push('owner_user_id');
+    if (!can_manage_segments) hidden.push('segment_action');
+    return hidden;
+  });
 
   /** Opciones del selector de tarifa: «Sin tarifa» + catálogo de cliente. */
   readonly priceTierOptions = computed<SelectorOption[]>(() => [
     { value: NO_PRICE_TIER_VALUE, label: 'Sin tarifa' },
-    ...this.priceTierCatalog().map((tier) => ({
-      value: tier.id,
-      label: tier.name,
-    })),
+    ...this.priceTierCatalog(),
   ]);
-
-  readonly tagOptions = computed<SelectorOption[]>(() =>
-    this.tagCatalog().map((tag) => ({ value: tag.id, label: tag.name })),
-  );
 
   // ───────────────────────────────────────────────────────────────────────────
   // Confirmación
@@ -257,7 +295,10 @@ export class CustomersBulkEditPageComponent {
   readonly modalOpen = signal<boolean>(false);
 
   readonly canApply = computed<boolean>(
-    () => this.selectedCount() > 0 && this.changedFieldKeys().length > 0,
+    () =>
+      this.selectedCount() > 0 &&
+      this.changedFieldKeys().length > 0 &&
+      !this.incompleteReason(),
   );
 
   /** Permiso de edición de clientes: la vista es afordancia, el backend manda. */
@@ -285,6 +326,7 @@ export class CustomersBulkEditPageComponent {
     if (this.selectedCount() === 0) {
       return 'Selecciona al menos un cliente';
     }
+    if (this.incompleteReason()) return this.incompleteReason();
     if (this.changedFieldKeys().length === 0) {
       return 'Activa al menos un campo para aplicar';
     }
@@ -320,16 +362,21 @@ export class CustomersBulkEditPageComponent {
 
     this.fetchPage();
     this.loadPriceTiers();
-    this.loadCrmCatalogs();
+    this.loadOptions();
   }
 
   // ───────────────────────────────────────────────────────────────────────────
   // Carga de datos
   // ───────────────────────────────────────────────────────────────────────────
 
+  private pageRequest?: Subscription;
+
   private fetchPage(): void {
+    // Solo vale la última consulta: una anterior más lenta pintaría la lista y
+    // el total de otro filtro.
+    this.pageRequest?.unsubscribe();
     this.fetching.set(true);
-    this.bulkEditService
+    this.pageRequest = this.bulkEditService
       .getPage(this.filters(), this.page(), this.limit)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -360,7 +407,7 @@ export class CustomersBulkEditPageComponent {
                   (tier.kind ?? 'customer_tier') === 'customer_tier' &&
                   tier.is_active !== false,
               )
-              .map((tier) => ({ id: tier.id, name: tier.name })),
+              .map((tier) => ({ value: tier.id, label: tier.name })),
           ),
         // Sin catálogo el selector queda vacío y el campo no se puede activar:
         // es exactamente lo que debe pasar si la tienda no tiene tarifas.
@@ -368,41 +415,15 @@ export class CustomersBulkEditPageComponent {
       });
   }
 
-  /** Etiquetas y segmentos vivos de la tienda para filtros y acciones. */
-  private loadCrmCatalogs(): void {
-    this.crmService
-      .tags()
+  /** Etiquetas, segmentos, lugares y responsables para filtros y cambios. */
+  private loadOptions(): void {
+    this.bulkEditService
+      .getOptions()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (tags) =>
-          this.tagCatalog.set(
-            (tags ?? []).map((tag) => ({ id: tag.id, name: tag.name })),
-          ),
-        error: () => this.tagCatalog.set([]),
-      });
-
-    this.customersService
-      .getFilterOptions()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (options) => {
-          this.segmentCatalog.set(
-            (options?.segments ?? []).map((segment) => ({
-              id: segment.id,
-              name: segment.name,
-            })),
-          );
-          // El catálogo de ACCIONES sale de `crmService.tags()` (todas las
-          // etiquetas, incluidas las nuevas sin clientes). `options.tags` solo
-          // trae las que ya tienen uso y pisaba el catálogo, ocultando las
-          // recién creadas; aquí solo se usa para los segmentos.
-          if ((options?.tags ?? []).length > 0 && this.tagCatalog().length === 0) {
-            this.tagCatalog.set(
-              options.tags.map((tag) => ({ id: tag.id, name: tag.name })),
-            );
-          }
-        },
-        error: () => this.segmentCatalog.set([]),
+        next: (options) => this.options.set(options),
+        error: (err: unknown) =>
+          this.toastService.error(extractApiErrorMessage(err)),
       });
   }
 
@@ -580,6 +601,9 @@ export function buildChangesFormDefaults(): Record<string, unknown> {
       case 'tag-action':
         defaults[field.key] = { mode: 'add', ids: [] };
         break;
+      case 'consent':
+        defaults[field.key] = { contact: 'keep', smart_ads: 'keep', origin: '' };
+        break;
       default:
         defaults[field.key] = null;
     }
@@ -617,6 +641,14 @@ export function buildChangesForm(): FormGroup<{
       });
       continue;
     }
+    if (field.control === 'consent') {
+      controls[field.key] = new FormGroup({
+        contact: new FormControl<string>('keep', { nonNullable: true }),
+        smart_ads: new FormControl<string>('keep', { nonNullable: true }),
+        origin: new FormControl<string>('', { nonNullable: true }),
+      });
+      continue;
+    }
     controls[field.key] = new FormControl<string | number | null>(null);
   }
 
@@ -631,11 +663,12 @@ export function buildChangesForm(): FormGroup<{
  * rechazaría con un 400 para el lote entero.
  *
  * Criterio para el vacío:
- * - texto → se envía el `emptyValue` del registro (`''` o `null`), porque
- *   activar el campo y dejarlo en blanco es la única forma de BORRAR el dato;
- * - selector de enum → `null` (limpia el régimen o el tipo de persona);
- * - tarifa → `undefined` si no se eligió nada, `null` si se eligió «Sin tarifa»;
- * - etiquetas → `undefined` si no hay ids: una acción sin etiquetas no hace nada.
+ * - texto y responsabilidades → `undefined` en blanco; solo «Borrar en todos»
+ *   envía el vacío (`emptyValue` del registro, o la lista vacía);
+ * - selector, tarifa y responsable → `undefined` si no se eligió nada (no se
+ *   toca), `null` solo con la opción explícita «Sin definir», «Sin tarifa»…;
+ * - etiquetas y segmentos → `undefined` si no hay ids;
+ * - permisos → `undefined` si nada cambia o falta de dónde salió el permiso.
  */
 export function coerceCustomerFieldValue(
   field: BulkCustomerField,
@@ -646,16 +679,20 @@ export function coerceCustomerFieldValue(
       return Boolean(raw);
 
     case 'multiselect': {
-      if (!Array.isArray(raw)) return [];
+      if (raw === EMPTY_OPTION_VALUE) return [];
+      if (!Array.isArray(raw) || raw.length === 0) return undefined;
       return raw.map((entry) => String(entry));
     }
 
+    case 'owner':
     case 'price-tier': {
       if (raw === null || raw === undefined || raw === '') return undefined;
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) return undefined;
-      // Sentinela «Sin tarifa» → `null` en el payload.
-      return parsed === NO_PRICE_TIER_VALUE ? null : parsed;
+      // Centinela «Sin tarifa» / «Sin asignar» → `null` en el payload.
+      const empty =
+        field.control === 'owner' ? NO_OWNER_VALUE : NO_PRICE_TIER_VALUE;
+      return parsed === empty ? null : parsed;
     }
 
     case 'tag-action': {
@@ -671,16 +708,36 @@ export function coerceCustomerFieldValue(
       };
     }
 
+    case 'consent': {
+      const action = (raw ?? {}) as Record<string, unknown>;
+      const decision = (value: unknown) =>
+        value === 'grant' || value === 'revoke' ? value : undefined;
+      const contact = decision(action['contact']);
+      const smartAds = decision(action['smart_ads']);
+      if (!contact && !smartAds) return undefined;
+      const origin = String(action['origin'] ?? '')
+        .trim()
+        .slice(0, MAX_CONSENT_ORIGIN_LENGTH);
+      const grants = contact === 'grant' || smartAds === 'grant';
+      if (grants && origin.length < MIN_CONSENT_ORIGIN_LENGTH) return undefined;
+      return {
+        ...(contact && { contact }),
+        ...(smartAds && { smart_ads: smartAds }),
+        // Al retirar es opcional: uno demasiado corto no viaja.
+        ...(origin.length >= MIN_CONSENT_ORIGIN_LENGTH && { origin }),
+      };
+    }
+
     case 'selector': {
-      if (raw === null || raw === undefined || raw === '') return null;
-      return String(raw);
+      if (raw === null || raw === undefined || raw === '') return undefined;
+      return raw === EMPTY_OPTION_VALUE ? null : String(raw);
     }
 
     case 'text':
     default: {
+      if (raw === EMPTY_OPTION_VALUE) return field.emptyValue ?? null;
       const text = raw === null || raw === undefined ? '' : String(raw).trim();
-      if (text === '' && field.emptyValue === null) return null;
-      return text;
+      return text === '' ? undefined : text;
     }
   }
 }

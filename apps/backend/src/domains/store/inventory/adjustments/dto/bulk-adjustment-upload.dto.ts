@@ -53,6 +53,11 @@ export class BulkAdjustmentItemResultDto {
   quantity_change?: number;
   /** `created` cuando la fila creó un producto nuevo (carga inicial). */
   action?: 'created' | 'adjusted';
+  /**
+   * `inventory_adjustments.id` que movió el stock de la fila. El Importador
+   * universal lo registra para deshacer con un ajuste compensatorio.
+   */
+  adjustment_id?: number;
 }
 
 export class BulkAdjustmentUploadResultDto {

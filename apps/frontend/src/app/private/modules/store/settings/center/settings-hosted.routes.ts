@@ -109,6 +109,10 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
   // Inventario y compras
   fields('existencias'),
   fields('costeo'),
+  page({
+    path: 'compras',
+    loadComponent: () => import('./editors/purchases.editor').then((c) => c.PurchasesEditor),
+  }),
   // Equipo y acceso · Seguridad
   page({
     path: 'usuarios',
@@ -232,11 +236,15 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
       import('../ai-agents/ai-agents-settings.component').then((c) => c.AiAgentsSettingsComponent),
   }),
   page({
+    path: 'voz',
+    canActivate: [aiAgentsSettingsGuard],
+    loadComponent: () => import('./editors/voice.editor').then((c) => c.VoiceEditor),
+  }),
+  page({
     path: 'cargas',
+    // The single history of the importer and the template loads (u5-05, K16).
     loadComponent: () =>
-      import('../../bulk-uploads/pages/bulk-upload-history-page.component').then(
-        (c) => c.BulkUploadHistoryPageComponent,
-      ),
+      import('../imports/pages/history/history-page.component').then((c) => c.ImportHistoryPageComponent),
   }),
   page({
     path: 'documentos-legales',

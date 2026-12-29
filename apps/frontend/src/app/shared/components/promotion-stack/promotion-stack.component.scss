@@ -377,7 +377,7 @@
   height: 26px;
   border-radius: 999px;
   background: var(--color-success, #059669);
-  color: #ffffff;
+  color: var(--dark-on-fill, #ffffff);
   flex-shrink: 0;
 }
 

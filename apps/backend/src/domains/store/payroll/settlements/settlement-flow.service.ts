@@ -21,7 +21,16 @@ import {
   countLeaveDays,
   countVacationDaysTaken,
 } from './settlement-vacation-days';
+import {
+  resolveSettlementExpenseDate,
+  settlementExpenseDateOptions,
+  settlementToday,
+} from './settlement-expense-date';
 import { SettlementsService } from './settlements.service';
+import {
+  MANUAL_ENTRY_NO_RETRY,
+  closedMonthOfPendingEntry,
+} from '../../accounting/auto-entries/closed-month-warning.util';
 import { CreateSettlementDto } from './dto/create-settlement.dto';
 import { ApproveSettlementDto } from './dto/approve-settlement.dto';
 
@@ -423,6 +432,113 @@ export class SettlementFlowService {
     return settlement;
   }
 
+  /** Avisa y espera a quien contabiliza. Si algo falla, la liquidación ya quedó. */
+  private async announce(event: string, payload: object): Promise<void> {
+    try {
+      await this.event_emitter.emitAsync(event, payload);
+    } catch (error) {
+      this.logger.error(`A listener of ${event} failed: ${(error as Error).message}`);
+    }
+  }
+
+  /** QUI-1419: el mes del asiento está cerrado y quedó en la bandeja. */
+  private async withPendingEntryWarning<
+    T extends { id: number; organization_id: number },
+  >(settlement: T, source_type: string, state: 'aprobada' | 'pagada') {
+    const closed_month = await closedMonthOfPendingEntry(
+      this.prisma,
+      {
+        organization_id: settlement.organization_id,
+        source_type,
+        source_id: settlement.id,
+      },
+      'settlement.approved',
+    );
+    if (!closed_month) return settlement;
+    return {
+      ...settlement,
+      accounting_warnings: [
+        `La liquidación quedó ${state}, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+          `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de esta liquidación, o pide a tu contador que lo registre en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
+      ],
+    };
+  }
+
+  /** Libros donde queda la liquidación; no los crea si la tienda no los tiene. */
+  private async booksOf(settlement: {
+    organization_id: number;
+    store_id: number | null;
+    accounting_entity_id: number | null;
+  }) {
+    const { organization_id, store_id } = settlement;
+    return {
+      organization_id,
+      accounting_entity_id:
+        settlement.accounting_entity_id ??
+        (await this.fiscalScope.findFiscalAccountingEntityId({
+          organization_id,
+          store_id,
+        })),
+    };
+  }
+
+  /** QUI-1454: fechas posibles del gasto y meses cerrados, para elegir al aprobar. */
+  async getExpenseDateOptions(id: number) {
+    const settlement = await this.getSettlement(id);
+    const client = this.prisma.withoutScope();
+    return settlementExpenseDateOptions(
+      client,
+      await this.booksOf(settlement),
+      settlement.termination_date,
+      await settlementToday(client, settlement.store_id, new Date()),
+    );
+  }
+
+  /** QUI-1454: lo que eligió quien aprueba. Sin elección, nada cambia. */
+  private async chosenExpenseDate(
+    settlement: Awaited<ReturnType<SettlementFlowService['getSettlement']>>,
+    dto?: ApproveSettlementDto,
+  ) {
+    if (!dto?.expense_month) {
+      // Una fecha sin decir de qué opción es no se ignora en silencio.
+      if (dto?.expense_date) {
+        throw new VendixHttpException(ErrorCodes.SETTLEMENT_VALIDATE_005);
+      }
+      return null;
+    }
+    const client = this.prisma.withoutScope();
+    return {
+      expense_month: dto.expense_month,
+      expense_date: await resolveSettlementExpenseDate(
+        client,
+        await this.booksOf(settlement),
+        settlement.termination_date,
+        { month: dto.expense_month, shown: dto.expense_date },
+        await settlementToday(client, settlement.store_id, new Date()),
+      ),
+    };
+  }
+
+  /**
+   * Approves only what is still calculated: with two approvals at once, the
+   * saved choice is always the one of the entry.
+   */
+  private async updateCalculated(id: number, data: any) {
+    try {
+      return await this.prisma.payroll_settlements.update({
+        where: { id, status: 'calculated' },
+        data,
+        include: SETTLEMENT_DETAIL_INCLUDE,
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code !== 'P2025') throw error;
+      throw new VendixHttpException(
+        ErrorCodes.SETTLEMENT_STATUS_001,
+        'La liquidación cambió mientras tanto. Recarga la página.',
+      );
+    }
+  }
+
   /**
    * Approve a calculated settlement.
    * Transitions: calculated -> approved
@@ -441,23 +557,24 @@ export class SettlementFlowService {
       throw new VendixHttpException(ErrorCodes.SETTLEMENT_STATUS_002);
     }
 
+    const approved_at = new Date();
+    const chosen = await this.chosenExpenseDate(settlement, dto);
+
     const update_data: any = {
+      ...chosen,
       status: 'approved',
       approved_by_user_id: context.user_id,
-      approved_at: new Date(),
+      approved_at,
     };
 
     if (dto?.notes) {
       update_data.notes = dto.notes;
     }
 
-    const updated = await this.prisma.payroll_settlements.update({
-      where: { id },
-      data: update_data,
-      include: SETTLEMENT_DETAIL_INCLUDE,
-    });
+    const updated = await this.updateCalculated(id, update_data);
 
-    this.event_emitter.emit('settlement.approved', {
+    // QUI-1419: se espera el asiento para avisar si quedó pendiente por un mes cerrado.
+    await this.announce('settlement.approved', {
       settlement_id: id,
       settlement_number: settlement.settlement_number,
       organization_id: settlement.organization_id,
@@ -478,13 +595,17 @@ export class SettlementFlowService {
         settlement.calculation_detail?.pending_transport_subsidy ?? 0,
       ),
       indemnification: Number(settlement.indemnification),
+      // Solo mueve la fecha del gasto; el pago queda el día en que se paga.
+      expense_date: chosen?.expense_date,
       net_settlement: Number(settlement.net_settlement),
       approved_by: context.user_id,
+      // Su asiento va ese día aunque se contabilice después.
+      approved_at,
     });
 
     this.logger.log(`Settlement #${id} approved by user #${context.user_id}`);
 
-    return updated;
+    return this.withPendingEntryWarning(updated, 'settlement.approved', 'aprobada');
   }
 
   /**
@@ -497,6 +618,7 @@ export class SettlementFlowService {
     const context = this.getContext();
 
     this.validateTransition(settlement.status, 'paid');
+    const paid_at = new Date();
 
     const updated = await this.prisma.$transaction(async (tx: any) => {
       // Update settlement status
@@ -521,7 +643,7 @@ export class SettlementFlowService {
       return updated_settlement;
     });
 
-    this.event_emitter.emit('settlement.paid', {
+    await this.announce('settlement.paid', {
       settlement_id: id,
       settlement_number: settlement.settlement_number,
       organization_id: settlement.organization_id,
@@ -541,13 +663,15 @@ export class SettlementFlowService {
       net_settlement: Number(settlement.net_settlement),
       gross_settlement: Number(settlement.gross_settlement),
       user_id: context.user_id,
+      // Su asiento va ese día aunque espere a la causación.
+      paid_at,
     });
 
     this.logger.log(
       `Settlement #${id} paid. Employee #${settlement.employee_id} terminated.`,
     );
 
-    return updated;
+    return this.withPendingEntryWarning(updated, 'settlement.paid', 'pagada');
   }
 
   /**
@@ -629,6 +753,25 @@ export class SettlementFlowService {
       },
       include: SETTLEMENT_DETAIL_INCLUDE,
     });
+    // QUI-1419: los asientos que esperaban en la bandeja ya no corresponden, tampoco
+    // el paso de sus prestaciones entre libros (lleva el id de la liquidación).
+    if (settlement.status === 'approved') {
+      await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+        where: {
+          organization_id: settlement.organization_id,
+          source_type: {
+            in: [
+              'settlement.approved',
+              'settlement.carried_out',
+              'settlement.carried_in',
+            ],
+          },
+          source_id: id,
+          resolved_at: null,
+        },
+        data: { resolved_at: new Date() },
+      });
+    }
 
     this.logger.log(`Settlement #${id} cancelled`);
 

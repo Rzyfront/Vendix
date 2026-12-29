@@ -20,6 +20,7 @@ import {
 } from '../user-avatar/user-avatar.component';
 import { UserMenuShortcutService } from './user-menu-shortcut.service';
 import { UserUiService } from '../../services/user-ui.service';
+import type { MyProfileSectionId } from '../my-profile/my-profile-sections';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AuthService } from '../../../core/services/auth.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
@@ -30,6 +31,7 @@ import { readStartMenu } from '../../../core/utils/start-menu.util';
 import { StartMenuService } from '../../../core/services/start-menu.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
+import { VexPreferencesService } from '../../../core/services/vex-preferences.service';
 import {
   normalizeUiScale,
   stepUiScale,
@@ -237,7 +239,7 @@ export class UserDropdownComponent implements OnInit {
 
   readonly isOpen = signal(false);
   readonly isFullscreen = signal(false);
-  private authFacade = inject(AuthFacade);
+  protected authFacade = inject(AuthFacade);
   private authService = inject(AuthService);
   private menuFilter = inject(MenuFilterService);
   private globalFacade = inject(GlobalFacade);
@@ -250,6 +252,7 @@ export class UserDropdownComponent implements OnInit {
   private userUiService = inject(UserUiService);
   private uiScaleService = inject(UiScaleService);
   private readingPreferences = inject(ReadingPreferencesService);
+  private vexPreferences = inject(VexPreferencesService);
   private startMenu = inject(StartMenuService);
 
   /** Nivel visible (el guardado o el que está por guardarse). */
@@ -313,6 +316,7 @@ export class UserDropdownComponent implements OnInit {
     // Refresh default_panel_ui from API to detect new modules accurately
     // This ensures badges work even if localStorage has stale defaults
     const syncReading = this.readingPreferences.beginSync();
+    const syncVex = this.vexPreferences.beginSync();
     this.authService
       .getSettings()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -326,6 +330,7 @@ export class UserDropdownComponent implements OnInit {
           if (settings.config) {
             void this.startMenu.accountLoaded(readStartMenu(settings.config));
             syncReading(settings.config.reading);
+            syncVex(settings.config.vex);
           }
         },
       });
@@ -465,8 +470,7 @@ export class UserDropdownComponent implements OnInit {
   }
 
   private elementContains(target: HTMLElement): boolean {
-    const element = document.querySelector('.user-dropdown-container');
-    return element?.contains(target) || false;
+    return this.host.nativeElement.contains(target);
   }
 
   /**
@@ -526,14 +530,15 @@ export class UserDropdownComponent implements OnInit {
     this.closeDropdown.emit();
   }
 
-  private goToProfile() {
-    this.userUiService.openProfile();
+  protected goToProfile(section?: MyProfileSectionId) {
+    if (section) this.userUiService.openProfile(section);
+    else this.userUiService.openProfile();
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();
   }
 
-  private async logout(): Promise<void> {
+  protected async logout(): Promise<void> {
     if (await this.userUiService.canLeave()) this.authFacade.logout();
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument

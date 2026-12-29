@@ -35,7 +35,7 @@ import {
   resolveIsInclusive,
   validateTaxInclusiveMap,
 } from './dto';
-import { Prisma } from '@prisma/client';
+import { Prisma, type products } from '@prisma/client';
 import { assertProductFitsLinkedStations } from '../service-stations/station-duration-block.util';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -43,6 +43,7 @@ import {
   resolveVariantEffectivePrice,
   extractTypedRates,
 } from '../taxes/utils/final-price.util';
+import { assertNotStationProduct } from '../service-stations/booking-offer/station-product-lock.util';
 import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import {
@@ -68,6 +69,7 @@ import {
   syncProductSaleUoms,
   SaleUomRow,
 } from './services/sale-uoms-sync.util';
+import { lodgingNightProductMessage } from './services/lodging-night-product.util';
 import { PRODUCT_NOT_PLAN_WHERE } from './services/product-plan.util';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
@@ -75,14 +77,30 @@ import {
   assertScaleCodeUnique as assertScaleCodeUniqueShared,
   assertStockUomEligible as assertStockUomEligibleShared,
   derivePurchaseToStockFactor as derivePurchaseToStockFactorShared,
+  assertPieceStockNotReinterpreted,
+  assertPricingTypeFitsSaleUnit,
   resolveStockUomChange,
+  resolveStockUomCarry,
+  principalSaleUomId,
+  resolveCostUnits,
+  returnToSaleUnits,
+  purchaseUnitToKeep,
+  unitPlural,
+  writtenCostToStock,
+  type BulkUnitChanges,
+  type CostUnits,
 } from './services/product-uom-config.util';
 import {
   applyUsageNatureRules,
   effectiveUsageNature,
+  isNeverSellable,
   NEVER_SELLABLE_WHERE,
   usageNatureListWhere,
 } from './services/product-usage-nature.util';
+import {
+  catalogFilterCacheKey,
+  catalogFilterWhere,
+} from './services/product-catalog-filters.util';
 import {
   assertVariantRemovalAllowed,
   VariantRemovalCandidate,
@@ -194,6 +212,7 @@ import {
 } from './services/product-search-trigram.util';
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
+import { roundUomMoney } from '@common/money-kernel/uom-conversion';
 import {
   assertProductTaxComboValid,
   effectiveTaxType,
@@ -222,6 +241,23 @@ import type {
  * respuesta viene con `capped: true` y la UI debe decirlo explícitamente.
  */
 export const MAX_PRODUCT_IDS = 1000;
+
+/** QUI-1410 — cambio de unidades hecho desde la edición masiva. */
+export interface BulkUomOptions {
+  /**
+   * El costo del cambio viene de un ajuste (+8 %, +$500) ya calculado con
+   * `adjustStockCost`: está por unidad de inventario y no se vuelve a dividir.
+   */
+  cost_adjusted?: boolean;
+}
+
+/** Mínimos del producto: están en unidades de inventario (QUI-1410). */
+const STOCK_THRESHOLD_FIELDS = [
+  'min_stock_level',
+  'max_stock_level',
+  'reorder_point',
+  'reorder_quantity',
+] as const;
 
 /**
  * B.1 (ADR-02) — campos buscables de `GET /store/products` + `/ids`.
@@ -341,6 +377,8 @@ export interface RemoveProductOptions {
    * una misma confirmación.
    */
   batch_id?: string;
+  /** QUI-1413: a station undoes the service it had just created. */
+  from_station?: boolean;
 }
 
 
@@ -363,6 +401,9 @@ interface OnlinePurchaseData {
   online_purchase_domain_id: number;
   online_purchase_generated_at: Date;
 }
+
+/** Guardar la imagen antes de descontarla (`AIEngineService.runImage`). */
+type ImageDelivery = NonNullable<Parameters<AIEngineService['runImage']>[3]>;
 
 @Injectable()
 export class ProductsService {
@@ -498,7 +539,7 @@ export class ProductsService {
    * @param taxCategories categorías ya validadas (existencia/scope) que se van
    *        a asignar, con su `tax_type`.
    */
-  private async assertProductVatAssignmentAllowed(
+  async assertProductVatAssignmentAllowed(
     taxCategories: Array<{ tax_type: string | null }>,
   ): Promise<void> {
     const hasIva = taxCategories.some(
@@ -715,7 +756,10 @@ export class ProductsService {
   }
 
   /** Núcleo compartido por el endpoint síncrono y el handler `product_image_enhance`. */
-  async enhanceImageCore(dto: GenerateProductImageEnhancementDto) {
+  async enhanceImageCore(
+    dto: GenerateProductImageEnhancementDto,
+    delivery?: ImageDelivery,
+  ) {
     const referenceImage = await this.resolveImageReference(dto.image_url);
     const productTypeLabel =
       dto.product_type === 'service' ? 'servicio' : 'producto';
@@ -738,6 +782,7 @@ export class ProductsService {
         size: 'auto',
         referenceImages: [{ url: referenceImage, detail: 'high' }],
       },
+      delivery,
     );
 
     if (!response.success || !response.imageBase64) {
@@ -764,7 +809,10 @@ export class ProductsService {
   }
 
   /** Núcleo compartido por el endpoint síncrono y el handler `product_image_generate`. */
-  async generateImageCore(dto: GenerateProductImageDto) {
+  async generateImageCore(
+    dto: GenerateProductImageDto,
+    delivery?: ImageDelivery,
+  ) {
     const productTypeLabel =
       dto.product_type === 'service' ? 'servicio' : 'producto';
     const variables: Record<string, string> = {
@@ -786,6 +834,7 @@ export class ProductsService {
           outputFormat: 'png',
           size: '1024x1024',
         },
+        delivery,
       );
     } catch (err) {
       if (
@@ -802,6 +851,7 @@ export class ProductsService {
             outputFormat: 'png',
             size: '1024x1024',
           },
+          delivery,
         );
       } else {
         throw err;
@@ -826,43 +876,53 @@ export class ProductsService {
   /**
    * Handler de la cola `ai-scan` para `product_image_enhance` / `product_image_generate`.
    * Ejecuta el núcleo, sube el PNG a S3 y devuelve key + URL firmada (nunca base64).
-   * Fallo de S3 -> UPLOAD_FAILED_001 (502, reintentable por BullMQ).
+   * Fallo de S3 -> UPLOAD_FAILED_001 (502, reintentable por BullMQ). La imagen
+   * se descuenta del saldo cuando ya quedó guardada, y una sola vez por job.
    */
   async runImageScanJob(
     kind: 'product_image_enhance' | 'product_image_generate',
     params: Record<string, unknown>,
     context: { organization_id: number | null; store_id: number | null },
+    jobId?: string,
   ) {
-    const result =
-      kind === 'product_image_enhance'
-        ? await this.enhanceImageCore(
-            params as unknown as GenerateProductImageEnhancementDto,
-          )
-        : await this.generateImageCore(
-            params as unknown as GenerateProductImageDto,
-          );
-
-    const match = /^data:([A-Za-z0-9.+\/-]+);base64,(.+)$/s.exec(
-      result.image_url,
-    );
-    const buffer = Buffer.from(match ? match[2] : result.image_url, 'base64');
-    const mime = match?.[1] ?? 'image/png';
-
     const key = `ai-scans/${context.organization_id ?? 'platform'}/${
       context.store_id ? 'store-' + context.store_id : 'org'
     }/product-image/${Date.now()}.png`;
 
-    let image_key: string;
+    let image_key = '';
     let image_url: string | undefined;
-    try {
-      image_key = await this.s3Service.uploadFile(buffer, key, mime);
-      image_url = await this.s3Service.signUrl(image_key);
-    } catch (err: any) {
-      this.logger.error(
-        `[AiScan] ${kind} S3 upload failed: ${err?.message ?? err}`,
-      );
-      throw new VendixHttpException(ErrorCodes.UPLOAD_FAILED_001);
-    }
+    const delivery: ImageDelivery = {
+      ...(jobId ? { chargeId: `ai-scan:${kind}:${jobId}:pool` } : {}),
+      deliver: async (response) => {
+        const image = response.imageBase64 ?? '';
+        const match = /^data:([A-Za-z0-9.+\/-]+);base64,(.+)$/s.exec(image);
+        const buffer = Buffer.from(match ? match[2] : image, 'base64');
+        try {
+          image_key = await this.s3Service.uploadFile(
+            buffer,
+            key,
+            match?.[1] ?? 'image/png',
+          );
+          image_url = await this.s3Service.signUrl(image_key);
+        } catch (err: any) {
+          this.logger.error(
+            `[AiScan] ${kind} S3 upload failed: ${err?.message ?? err}`,
+          );
+          throw new VendixHttpException(ErrorCodes.UPLOAD_FAILED_001);
+        }
+      },
+    };
+
+    const result =
+      kind === 'product_image_enhance'
+        ? await this.enhanceImageCore(
+            params as unknown as GenerateProductImageEnhancementDto,
+            delivery,
+          )
+        : await this.generateImageCore(
+            params as unknown as GenerateProductImageDto,
+            delivery,
+          );
 
     return {
       image_key,
@@ -1022,6 +1082,24 @@ export class ProductsService {
       is_featured: false,
       online_purchase_url: null,
     } as T;
+  }
+
+  /**
+   * Lo que la naturaleza del producto existente deja de un cambio: sin oferta
+   * ni precio donde no se vende. La usan `update()` y «Actualizar» del
+   * importador, para que la regla sea una sola.
+   */
+  applyProductNature<
+    T extends Parameters<ProductsService['sanitizeIngredientPayload']>[0] &
+      Parameters<typeof applyUsageNatureRules>[0],
+  >(
+    dto: T,
+    existing: { usage_nature?: string | null; is_ingredient?: boolean | null },
+  ): T {
+    return this.sanitizeIngredientPayload(
+      applyUsageNatureRules(dto, existing.usage_nature),
+      existing.is_ingredient,
+    );
   }
 
   /**
@@ -2123,7 +2201,6 @@ export class ProductsService {
       scale_code,
       category_id,
       category_ids,
-      without_brand,
       track_inventory,
       product_type,
       requires_booking,
@@ -2138,6 +2215,8 @@ export class ProductsService {
     // vez de exigirse a la vez, que dejaría el conjunto vacío.
     const hasCategoryIds = !!category_ids?.length;
     const without_category = query.without_category && !hasCategoryIds;
+    // QUI-1410 — igual con `brand_ids`: «Sin marca» se une a ellas.
+    const without_brand = query.without_brand && !query.brand_ids?.length;
 
     // Estado: el query param `state` (vía UI o API) tiene prioridad sobre
     // el default. Si el usuario filtra explícitamente por "Archivado",
@@ -2253,6 +2332,7 @@ export class ProductsService {
           : inCategories,
       );
     }
+    extra.push(...catalogFilterWhere(query));
     if (!pos_optimized && query.usage_nature) {
       extra.push(
         usageNatureListWhere(query.usage_nature) as Prisma.productsWhereInput,
@@ -2712,6 +2792,7 @@ export class ProductsService {
       (query.without_brand === true ? '|wb' : '') +
       (query.usage_nature ? `|un:${query.usage_nature}` : '') +
       (query.exclude_plans === true ? '|np' : '') +
+      catalogFilterCacheKey(query) +
       // QUI-1006 — el conjunto depende de la bodega de la caja: dos cajeros
       // de la misma tienda nunca comparten la lista rankeada.
       (registerLocationId != null ? `|rl:${registerLocationId}` : '');
@@ -2926,7 +3007,8 @@ export class ProductsService {
       brandId: query.brand_id ?? null,
       categoryId: query.category_id ?? null,
       categoryIds: query.category_ids?.length ? query.category_ids : null,
-      withoutBrand: query.without_brand === true ? true : null,
+      withoutBrand:
+        query.without_brand === true && !query.brand_ids?.length ? true : null,
       withoutCategory: query.without_category === true ? true : null,
       trackInventory: query.track_inventory ?? null,
       productType: query.product_type ?? null,
@@ -2938,6 +3020,7 @@ export class ProductsService {
       excludePlans: query.exclude_plans === true ? true : null,
       usageNature: query.pos_optimized ? 'sale' : (query.usage_nature ?? null),
       ids: query.ids ?? null,
+      catalog: query,
     };
     const ranked = buildTrigramRankedQuery(
       storeId,
@@ -4155,6 +4238,8 @@ export class ProductsService {
           // QUI-993 — el buscador de adiciones precarga la unidad de stock;
           // sin ella la adición quedaba con la unidad vacía.
           stock_uom: product.stock_uom ? { code: product.stock_uom.code } : null,
+          // QUI-1459 — unidad en texto de productos sin unidad del catálogo.
+          stock_unit: product.stock_unit ?? null,
           // QUI-993 — a prepared add-on component needs an active recipe to save.
           has_active_recipe: ((product as any).recipes?.length ?? 0) > 0,
           // QUI-978 — el POP precarga la UoM de compra al recomprar (idem).
@@ -4373,6 +4458,16 @@ export class ProductsService {
       return this.throwProductMissing(id);
     }
 
+    // QUI-1413: el servicio de reserva de una estación se edita desde ella. Solo se
+    // consulta si el servicio usa estación: cualquier otro producto no paga la lectura.
+    const bookingStations = product.requires_station
+      ? await this.prisma.service_stations.findMany({
+          where: { booking_product_id: id },
+          select: { id: true, name: true },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+
     // Calcular stock totals dinámicamente.
     // Si el producto tiene variantes, sumar solo filas de variantes (excluir base)
     // para evitar contar stock base huérfano dos veces.
@@ -4444,6 +4539,7 @@ export class ProductsService {
       // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
       kds_delivery: product.kds_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
+      booking_stations: bookingStations,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen
       // de ESTE mapeo. Sin exponerlos aquí, el detalle del producto pierde la
       // capacidad por unidad y el panel muestra el total crudo en vez de
@@ -4695,6 +4791,579 @@ export class ProductsService {
   }
 
   /**
+   * Reglas de servicio, estación, alquiler y plan de un cambio. Solo LEE la
+   * base; normaliza `sanitizedDto` en el sitio. La usan `update()` y el ensayo
+   * de la edición masiva (QUI-1410).
+   */
+  private async applyServiceConfigRules(
+    id: number,
+    sanitizedDto: UpdateProductDto,
+    existingProduct: products,
+  ): Promise<void> {
+    const effectiveProductType =
+      sanitizedDto.product_type ?? existingProduct.product_type;
+    const effectiveRequiresStation =
+      sanitizedDto.requires_station ?? existingProduct.requires_station;
+    if (effectiveRequiresStation && effectiveProductType !== ProductType.SERVICE) {
+      throw new BadRequestException(
+        'Solo los productos de tipo servicio pueden requerir una estación',
+      );
+    }
+    const isStationService =
+      effectiveProductType === ProductType.SERVICE && !!effectiveRequiresStation;
+    this.assertRentalPricingMode(sanitizedDto.rental_pricing_mode, isStationService);
+    this.normalizePlanDurationDays(sanitizedDto, existingProduct);
+    this.defaultPlanPriceMode(sanitizedDto, existingProduct);
+    this.assertPlanFields(sanitizedDto, existingProduct);
+    await this.assertPlanDurationChange(id, sanitizedDto, existingProduct);
+    // A product that stops being a station service cannot keep a rental mode.
+    if (!isStationService && sanitizedDto.rental_pricing_mode === undefined) {
+      sanitizedDto.rental_pricing_mode = null;
+    }
+    // A product that becomes station_rate (or clears its mode) without a booking
+    // mode gets free booking; a plain edit never rewrites the stored mode.
+    const becomesStationRate =
+      isStationService &&
+      sanitizedDto.rental_pricing_mode === 'station_rate' &&
+      existingProduct.rental_pricing_mode !== 'station_rate';
+    if (
+      isStationService &&
+      sanitizedDto.rental_pricing_mode === 'station_rate' &&
+      (sanitizedDto.booking_mode === null ||
+        (sanitizedDto.booking_mode === undefined && becomesStationRate))
+    ) {
+      sanitizedDto.booking_mode = BookingMode.FREE_BOOKING;
+    }
+    // The duration of a station-rate service must be a whole number of blocks
+    // for every station it is linked to.
+    const effectiveRentalMode =
+      sanitizedDto.rental_pricing_mode !== undefined
+        ? sanitizedDto.rental_pricing_mode
+        : existingProduct.rental_pricing_mode;
+    // Only a change is checked: the form resends both fields on every save
+    // and a legacy misaligned service must stay editable.
+    if (
+      isStationService &&
+      ((sanitizedDto.service_duration_minutes !== undefined &&
+        sanitizedDto.service_duration_minutes !==
+          existingProduct.service_duration_minutes) ||
+        (sanitizedDto.rental_pricing_mode !== undefined &&
+          sanitizedDto.rental_pricing_mode !==
+            existingProduct.rental_pricing_mode))
+    ) {
+      await assertProductFitsLinkedStations(
+        this.prisma as any,
+        existingProduct.store_id,
+        id,
+        {
+          rental_pricing_mode: effectiveRentalMode,
+          service_duration_minutes:
+            sanitizedDto.service_duration_minutes !== undefined
+              ? sanitizedDto.service_duration_minutes
+              : existingProduct.service_duration_minutes,
+        },
+      );
+    }
+  }
+
+  /**
+   * QUI-1410 — completa las unidades que la persona no eligió en un cambio en
+   * bloque: por cuál se vende lo que vuelve a la venta (`returnToSaleUnits`) y
+   * qué unidad de compra conserva (`purchaseUnitToKeep`). Solo LEE. La corren
+   * igual el ensayo de la vista previa y `update()`, antes de validar.
+   */
+  private async applyBulkUnitDefaults(
+    id: number,
+    dto: UpdateProductDto,
+    existing: products,
+  ): Promise<UpdateProductDto> {
+    const touchesUnits =
+      !!dto.sale_uoms?.length || dto.stock_uom_id !== undefined;
+    if (
+      (!touchesUnits && !isNeverSellable(existing)) ||
+      (dto.product_type ?? existing.product_type) === ProductType.SERVICE
+    ) {
+      return dto;
+    }
+    const units = await this.prisma.units_of_measure.findMany({
+      select: { id: true, code: true, name: true, dimension: true, factor_to_base: true },
+    });
+    const back = returnToSaleUnits(units, existing, dto as BulkUnitChanges);
+    if (back?.reason) {
+      throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_001, back.reason);
+    }
+    if (back?.drops) await this.assertNothingCounted(id, unitPlural(back.drops));
+    const next = { ...dto, ...back?.changes } as UpdateProductDto;
+    return {
+      ...next,
+      ...purchaseUnitToKeep(units, existing, next as BulkUnitChanges),
+    } as UpdateProductDto;
+  }
+
+  /** Quitar la unidad de inventario haría leer 500 g como 500 piezas. */
+  private async assertNothingCounted(id: number, unit: string): Promise<void> {
+    const reader = this.prisma.withoutScope();
+    const [levels, layers, batches, reserved, recipes] = await Promise.all([
+      reader.stock_levels.count({
+        where: { product_id: id, NOT: { quantity_on_hand: 0 } },
+      }),
+      reader.inventory_cost_layers.count({
+        where: { product_id: id, NOT: { quantity_remaining: 0 } },
+      }),
+      reader.inventory_batches.count({
+        where: { product_id: id, NOT: { quantity: 0 } },
+      }),
+      reader.stock_reservations.count({
+        where: { product_id: id, status: 'active' },
+      }),
+      reader.recipe_items.count({ where: { component_product_id: id } }),
+    ]);
+    const what =
+      levels + layers + batches > 0
+        ? `Tiene existencias en ${unit}`
+        : reserved > 0
+          ? `Tiene apartados en ${unit}`
+          : recipes > 0
+            ? `Hay recetas que lo piden en ${unit}`
+            : null;
+    if (what) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        `${what}: elige también la unidad de venta.`,
+      );
+    }
+  }
+
+  /** Por qué unidad se vende (y se lee el costo) antes y después del cambio. */
+  private async loadCostUnits(
+    id: number,
+    dto: UpdateProductDto,
+    existingProduct: products,
+  ): Promise<CostUnits> {
+    const [catalog, savedSaleUoms] = await Promise.all([
+      this.prisma.units_of_measure.findMany({
+        select: { id: true, code: true, name: true, dimension: true, factor_to_base: true },
+      }),
+      this.prisma.product_sale_uoms.findMany({
+        where: { product_id: id },
+        select: { uom_id: true, is_principal: true },
+      }),
+    ]);
+    return resolveCostUnits(
+      catalog,
+      {
+        stock_uom_id: existingProduct.stock_uom_id,
+        price_unit_quantity: existingProduct.price_unit_quantity,
+        pricing_type: existingProduct.pricing_type,
+        principal_uom_id: principalSaleUomId(savedSaleUoms),
+      },
+      dto,
+    );
+  }
+
+  /**
+   * Unidades de stock, compra y venta de un cambio: valida y calcula lo que
+   * `update()` escribirá. Solo LEE la base. Compartida con el ensayo de la
+   * edición masiva (QUI-1410).
+   */
+  private async resolveUomConfig(
+    id: number,
+    sanitizedDto: UpdateProductDto,
+    existingProduct: products,
+    sale_uoms: SaleUomRow[] | null | undefined,
+    bulk?: BulkUomOptions,
+  ) {
+    // QUI-1410 — un servicio no tiene unidad de venta ni de inventario (el
+    // editor ni las muestra). En bloque la selección puede mezclar tipos.
+    // El `[]` que el sanitizer pone a un insumo no es un cambio de unidades.
+    const changesUnits =
+      !!sale_uoms?.length || sanitizedDto.stock_uom_id !== undefined;
+    if (
+      bulk &&
+      changesUnits &&
+      (sanitizedDto.product_type ?? existingProduct.product_type) ===
+        ProductType.SERVICE
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'Es un servicio: no lleva unidad de venta ni de inventario. Quítalo de la selección si quieres cambiarle lo demás.',
+      );
+    }
+
+    // Derivar purchase_to_stock_factor desde el catálogo de UoM (fuente de
+    // verdad de costeo). PATCH semantics: se usan los FKs efectivos (DTO con
+    // fallback al producto existente) para que cambiar una sola unidad
+    // recalcule el factor contra la contraparte ya persistida. Solo se toca
+    // el factor cuando ambos FKs efectivos están presentes.
+    // `!== undefined`, no `??`: un `null` explícito QUITA la unidad de stock
+    // y debe validarse como tal, no caer a la persistida.
+    const effectiveStockUomId =
+      sanitizedDto.stock_uom_id !== undefined
+        ? sanitizedDto.stock_uom_id
+        : existingProduct.stock_uom_id;
+    const effectivePurchaseUomId =
+      bulk && sanitizedDto.purchase_uom_id === null
+        ? null
+        : (sanitizedDto.purchase_uom_id ?? existingProduct.purchase_uom_id);
+    const uomFkTouched =
+      sanitizedDto.stock_uom_id !== undefined ||
+      sanitizedDto.purchase_uom_id !== undefined;
+    if (sanitizedDto.stock_uom_id !== undefined) {
+      await this.assertStockUomEligible(sanitizedDto.stock_uom_id);
+    }
+
+    // QUI-978 — UoMs de venta contra la unidad de stock efectiva (PATCH:
+    // DTO con fallback al producto existente).
+    let principalScale = await this.assertSaleUomsValid(
+      sale_uoms,
+      effectiveStockUomId,
+      sanitizedDto.pricing_type ?? existingProduct.pricing_type,
+    );
+
+    // QUI-1410 — solo si el tipo CAMBIA: repetir el guardado no se rechaza.
+    const newPricingType =
+      bulk &&
+      sanitizedDto.pricing_type != null &&
+      sanitizedDto.pricing_type !== existingProduct.pricing_type
+        ? sanitizedDto.pricing_type
+        : null;
+    if (newPricingType !== null && sale_uoms === undefined) {
+      const saved = await this.prisma.product_sale_uoms.findMany({
+        where: { product_id: id },
+        select: { uom_id: true, is_principal: true },
+      });
+      await assertPricingTypeFitsSaleUnit(
+        this.prisma,
+        newPricingType,
+        principalSaleUomId(saved),
+      );
+    }
+
+    // QUI-978 — cambiar (o quitar) la unidad de stock sin reenviar
+    // `sale_uoms` no puede dejar unidades de venta que la nueva unidad ya no
+    // admite (otra dimensión, o menores que el stock: "g" con stock en kg).
+    // Se revalidan las persistidas; si no encajan, 400 pidiendo enviarlas.
+    // Lo mismo si solo llega `price_unit_quantity` (edición masiva): la
+    // principal persistida sigue mandando sobre la escala.
+    if (
+      sale_uoms === undefined &&
+      ((sanitizedDto.stock_uom_id !== undefined &&
+        sanitizedDto.stock_uom_id !== existingProduct.stock_uom_id) ||
+        sanitizedDto.price_unit_quantity !== undefined)
+    ) {
+      const persistedSaleUoms = await this.prisma.product_sale_uoms.findMany({
+        where: { product_id: id },
+        select: { uom_id: true, is_principal: true },
+      });
+      principalScale = await this.assertSaleUomsValid(
+        persistedSaleUoms,
+        effectiveStockUomId,
+      );
+    }
+
+    // Cambiar la unidad de stock de un producto que YA opera no es renombrar
+    // una etiqueta: existencias, capas de costo, lotes y recetas están
+    // escritos en la unidad vieja. Se exige el flag explícito porque una
+    // conversión silenciosa multiplicaría el inventario por mil sin que
+    // nadie lo pidiera.
+    // En bloque se cuentan también las existencias en bodegas de la
+    // organización, que el cliente de la tienda no ve y la conversión sí toca.
+    // El producto ya se validó como de esta tienda.
+    const stockReader = bulk ? this.prisma.withoutScope() : this.prisma;
+    const pendingUomConversion = await resolveStockUomChange(stockReader, {
+      product_id: id,
+      existing_stock_uom_id: existingProduct.stock_uom_id,
+      new_stock_uom_id: sanitizedDto.stock_uom_id,
+      stock_uom_conversion: sanitizedDto.stock_uom_conversion,
+      bulk: !!bulk,
+    });
+    // QUI-1410 — en bloque nadie revisa el costo de cada producto (el editor sí
+    // lo muestra y lo reenvía): lo lleva el servidor a la unidad nueva.
+    let costCarry: { units: CostUnits; cost_price?: number } | null = null;
+    // Y con el costo van el precio (su escala) y los mínimos de inventario.
+    const stockCarry =
+      bulk && sanitizedDto.stock_uom_id !== undefined
+        ? await resolveStockUomCarry(this.prisma, {
+            existing_stock_uom_id: existingProduct.stock_uom_id,
+            new_stock_uom_id: effectiveStockUomId,
+            existing_scale: existingProduct.price_unit_quantity,
+            existing_pricing_type: existingProduct.pricing_type,
+            new_pricing_type:
+              sanitizedDto.pricing_type ?? existingProduct.pricing_type,
+          })
+        : null;
+    const carriesPrice =
+      stockCarry !== null &&
+      principalScale === null &&
+      sanitizedDto.price_unit_quantity === undefined;
+    const becomesWeight = newPricingType === 'weight';
+    if (bulk && (changesUnits || becomesWeight)) {
+      await assertPieceStockNotReinterpreted(stockReader, {
+        product_id: id,
+        existing_stock_uom_id: existingProduct.stock_uom_id,
+        new_stock_uom_id: effectiveStockUomId,
+        becomes_weight: becomesWeight,
+      });
+    }
+    if (bulk && changesUnits) {
+      // Los apartados (también los de variantes) guardan su cantidad en la
+      // unidad vieja y la conversión no los toca: al entregarlos se liberaría
+      // otra cantidad.
+      if (stockCarry !== null && stockCarry.stock_ratio !== 1) {
+        await this.assertNoActiveReservations(this.prisma.withoutScope(), id);
+      }
+      if (carriesPrice) {
+        if (
+          stockCarry.price_scale === null &&
+          (await this.hasOwnPrice(id, sanitizedDto, existingProduct))
+        ) {
+          throw new VendixHttpException(
+            ErrorCodes.PROD_VALIDATE_001,
+            `Su precio no vale por un número entero de ${stockCarry.to.code} (por ejemplo, está puesto por gramo) y quedaría mal cobrado. Cambia la unidad y el precio en la ficha del producto.`,
+          );
+        }
+        principalScale = stockCarry.price_scale ?? 1;
+      }
+    }
+    // El costo, escrito o heredado, siempre por la misma regla: también cuando
+    // el lote no trae unidades.
+    if (bulk && (changesUnits || sanitizedDto.cost_price !== undefined)) {
+      const units = await this.loadCostUnits(
+        id,
+        { ...sanitizedDto, sale_uoms } as UpdateProductDto,
+        existingProduct,
+      );
+      const requested = sanitizedDto.cost_price;
+      costCarry = {
+        units,
+        ...(requested != null && {
+          cost_price: bulk.cost_adjusted
+            ? Number(requested)
+            : writtenCostToStock(Number(requested), units),
+        }),
+      };
+    }
+    // Sin unidad de inventario no hay a qué convertir la compra: con el factor
+    // viejo, 10 piezas de un insumo que se contaba en gramos entrarían como
+    // 10.000.
+    const dropsPurchaseFactor =
+      !!bulk &&
+      sanitizedDto.stock_uom_id === null &&
+      existingProduct.stock_uom_id != null &&
+      existingProduct.purchase_to_stock_factor != null &&
+      sanitizedDto.purchase_to_stock_factor === undefined;
+    // En bloque el factor solo se recalcula si cambia la unidad de compra o lo
+    // que cuenta el inventario: elegir la que ya tenía no lo toca.
+    const purchaseChanges =
+      Number(effectivePurchaseUomId ?? 0) !==
+      Number(existingProduct.purchase_uom_id ?? 0);
+    const keepsPurchaseFactor =
+      !!bulk &&
+      sanitizedDto.purchase_to_stock_factor === undefined &&
+      !purchaseChanges &&
+      (stockCarry === null || stockCarry.stock_ratio === 1);
+    let derivedFactor: number | null | undefined;
+    if (
+      dropsPurchaseFactor ||
+      (bulk &&
+        purchaseChanges &&
+        effectivePurchaseUomId == null &&
+        existingProduct.purchase_to_stock_factor != null)
+    ) {
+      derivedFactor = null;
+    } else if (uomFkTouched && !keepsPurchaseFactor) {
+      derivedFactor = await this.derivePurchaseToStockFactor(
+        effectiveStockUomId,
+        effectivePurchaseUomId,
+        sanitizedDto.purchase_to_stock_factor,
+      );
+    }
+    const thresholds: Partial<
+      Record<(typeof STOCK_THRESHOLD_FIELDS)[number], number>
+    > = {};
+    const ratio = stockCarry?.stock_ratio;
+    if (ratio != null && ratio !== 1) {
+      for (const field of STOCK_THRESHOLD_FIELDS) {
+        const current = Number(existingProduct[field] ?? 0);
+        // Uno escrito en el mismo cambio ya viene en la unidad nueva.
+        if (sanitizedDto[field] !== undefined || !(current > 0)) continue;
+        // Hacia arriba: 500 g en kilos avisa con 1, no deja de avisar con 0.
+        thresholds[field] = Math.ceil(Number((current * ratio).toFixed(6)));
+      }
+    }
+    return {
+      principalScale,
+      pendingUomConversion,
+      derivedFactor,
+      costCarry,
+      stockCarry,
+      carriesPrice,
+      thresholds,
+    };
+  }
+
+  /** Un apartado activo, también de una variante, impide cambiar la unidad. */
+  private async assertNoActiveReservations(
+    reader: Pick<Prisma.TransactionClient, 'stock_reservations'>,
+    product_id: number,
+  ): Promise<void> {
+    const reservation = await reader.stock_reservations.findFirst({
+      where: { product_id, status: 'active' },
+      select: { id: true },
+    });
+    if (reservation) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_HAS_RESERVATIONS_001,
+        RESERVED_INVENTORY_CHANGE_MESSAGE,
+        { reserved_inventory_fields: ['stock_uom_id'] },
+      );
+    }
+  }
+
+  /** ¿Tiene algún precio que cambiaría de significado? Un insumo no lo tiene. */
+  private async hasOwnPrice(
+    id: number,
+    dto: UpdateProductDto,
+    existing: products,
+  ): Promise<boolean> {
+    if (
+      Number(dto.base_price ?? existing.base_price ?? 0) > 0 ||
+      Number(dto.sale_price ?? existing.sale_price ?? 0) > 0
+    ) {
+      return true;
+    }
+    const pricedVariants = await this.prisma.product_variants.count({
+      where: { product_id: id, price_override: { gt: 0 } },
+    });
+    if (pricedVariants > 0) return true;
+    // Una tarifa con precio fijo cobra aunque el precio base sea 0.
+    const fixedTierPrices = await this.prisma.product_price_tier_overrides.count({
+      where: { product_id: id, override_price: { gt: 0 } },
+    });
+    return fixedTierPrices > 0;
+  }
+
+  /**
+   * QUI-1410 — ensayo de `update()` para la vista previa de la edición masiva:
+   * corre las MISMAS reglas (servicio, estación, plan, producción, impuestos y
+   * unidades) y devuelve el cambio tal como quedaría. No escribe nada; si
+   * `update()` rechazaría el cambio, lanza el mismo error.
+   */
+  async rehearseConfigUpdate(
+    existingProduct: products,
+    changes: UpdateProductDto,
+    bulk: BulkUomOptions = {},
+  ): Promise<{
+    payload: UpdateProductDto;
+    converts_stock: boolean;
+    /** Por qué unidad se vende, y se lee el costo, antes y después. */
+    cost_units: CostUnits;
+    /** Costos de variantes que cambian con la unidad de inventario. */
+    variant_costs: Array<{ name: string; current: number; next: number }>;
+    /** Mínimos que no se pueden convertir (pieza → kg): quedan como están. */
+    stale_thresholds: boolean;
+    /** El inventario pasa a contarse distinto: lo que trae una caja no se convierte. */
+    stock_unit_changes: boolean;
+  }> {
+    let dto: UpdateProductDto = { ...changes };
+    const id = existingProduct.id;
+    await this.applyServiceConfigRules(id, dto, existingProduct);
+    if (
+      (dto.product_type !== undefined &&
+        dto.product_type !== existingProduct.product_type) ||
+      (dto.state !== undefined && dto.state !== existingProduct.state)
+    ) {
+      await this.assertNotLodgingNightProduct(id);
+    }
+    dto = await this.applyProductionSite(
+      dto,
+      existingProduct.store_id,
+      existingProduct,
+    );
+    if (
+      dto.fiscal_category_code &&
+      dto.fiscal_category_code !== existingProduct.fiscal_category_code
+    ) {
+      await this.assertFiscalCategoryExists(dto.fiscal_category_code);
+    }
+    const iva_excluded = await this.resolveIvaExcluded({
+      requested: dto.iva_excluded,
+      current: existingProduct.iva_excluded === true,
+      tax_category_ids: dto.tax_category_ids,
+      product_id: id,
+    });
+    if (iva_excluded !== undefined) dto.iva_excluded = iva_excluded;
+    if (dto.is_recurring === false) dto.recurrence_interval_days = null;
+    // Como `update()`: un insumo que no se vende no tiene unidades de venta.
+    dto = this.sanitizeIngredientPayload(dto);
+    dto = await this.applyBulkUnitDefaults(id, dto, existingProduct);
+
+    const uom = await this.resolveUomConfig(
+      id,
+      dto,
+      existingProduct,
+      dto.sale_uoms,
+      bulk,
+    );
+    if (uom.pendingUomConversion) {
+      await this.stockLevelManager.planStockUomConversion({
+        product_id: id,
+        from_uom_id: uom.pendingUomConversion.from,
+        to_uom_id: uom.pendingUomConversion.to,
+        tx: this.prisma.withoutScope(),
+      });
+    }
+    const cost_units =
+      uom.costCarry?.units ??
+      (await this.loadCostUnits(id, dto, existingProduct));
+    if (uom.principalScale !== null) {
+      dto.price_unit_quantity = uom.principalScale;
+    }
+    if (uom.derivedFactor !== undefined) {
+      // `null` lo vacía (columna opcional); el DTO solo declara números.
+      dto.purchase_to_stock_factor = uom.derivedFactor as number;
+    }
+    Object.assign(dto, uom.thresholds);
+    const multiplier = uom.costCarry?.units.multiplier ?? 1;
+    if (uom.costCarry?.cost_price !== undefined) {
+      dto.cost_price = uom.costCarry.cost_price;
+    } else if (multiplier !== 1 && existingProduct.cost_price != null) {
+      dto.cost_price = roundUomMoney(
+        Number(existingProduct.cost_price) * multiplier,
+      );
+    }
+    const variants =
+      multiplier === 1
+        ? []
+        : await this.prisma.product_variants.findMany({
+            where: { product_id: id, cost_price: { not: null } },
+            select: { name: true, sku: true, cost_price: true },
+            orderBy: { id: 'asc' },
+          });
+    return {
+      payload: dto,
+      converts_stock: uom.pendingUomConversion !== null,
+      cost_units,
+      variant_costs: variants.map((variant) => ({
+        name: variant.name || variant.sku,
+        current: Number(variant.cost_price),
+        next: roundUomMoney(Number(variant.cost_price) * multiplier),
+      })),
+      stale_thresholds:
+        uom.stockCarry !== null &&
+        uom.stockCarry.stock_ratio === null &&
+        STOCK_THRESHOLD_FIELDS.some(
+          (field) =>
+            changes[field] === undefined &&
+            Number(existingProduct[field] ?? 0) > 0,
+        ),
+      // De «Pieza» a «Unidad» no cambia nada: 1 pieza es 1 unidad.
+      stock_unit_changes:
+        uom.stockCarry !== null && uom.stockCarry.stock_ratio !== 1,
+    };
+  }
+
+  /**
    * Actualiza un producto aplicando todas las reglas cruzadas del dominio.
    *
    * @param options.lean cuando es `true` devuelve solo `{ id, name, sku }` en
@@ -4712,6 +5381,8 @@ export class ProductsService {
       skip_embedding_event?: boolean;
       /** Hotelería edits its own "Noche – {type}" product (H0.2). */
       from_lodging?: boolean;
+      /** QUI-1413: a station keeps its own booking service up to date. */
+      from_station?: boolean;
       /**
        * Optimistic guard (bulk relative price adjustments, QUI-754): the
        * values the caller based its write on. Checked atomically inside the
@@ -4732,6 +5403,12 @@ export class ProductsService {
        * ella el cambio se registra igual, como `manual`.
        */
       tax_change?: ProductTaxChangeOptions;
+      /**
+       * QUI-1410 — cambio de costo o de unidades en bloque: el costo escrito
+       * vale por la unidad en que se vende, el guardado se lleva a la unidad
+       * nueva y se rechazan las piezas que pasarían a leerse como gramos.
+       */
+      bulk_uom?: BulkUomOptions;
     },
   ): Promise<any> {
     // Fase 1: pure-ingredient sanitization. Idempotent.
@@ -4752,6 +5429,9 @@ export class ProductsService {
         // QUI-1097: un archivado (eliminado) no se edita ni se reactiva.
         return await this.throwProductMissing(id);
       }
+      if (!options?.from_station) {
+        await assertNotStationProduct(this.prisma, existingProduct);
+      }
 
       // QUI-1097: archivar solo por `remove()` (baja de inventario, reservas y
       // auditoría). Ni Editar, ni edición masiva, ni carga masiva, ni Vex.
@@ -4759,70 +5439,7 @@ export class ProductsService {
         throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
       }
 
-      const effectiveProductType =
-        sanitizedDto.product_type ?? existingProduct.product_type;
-      const effectiveRequiresStation =
-        sanitizedDto.requires_station ?? existingProduct.requires_station;
-      if (effectiveRequiresStation && effectiveProductType !== ProductType.SERVICE) {
-        throw new BadRequestException(
-          'Solo los productos de tipo servicio pueden requerir una estación',
-        );
-      }
-      const isStationService =
-        effectiveProductType === ProductType.SERVICE && !!effectiveRequiresStation;
-      this.assertRentalPricingMode(sanitizedDto.rental_pricing_mode, isStationService);
-      this.normalizePlanDurationDays(sanitizedDto, existingProduct);
-      this.defaultPlanPriceMode(sanitizedDto, existingProduct);
-      this.assertPlanFields(sanitizedDto, existingProduct);
-      await this.assertPlanDurationChange(id, sanitizedDto, existingProduct);
-      // A product that stops being a station service cannot keep a rental mode.
-      if (!isStationService && sanitizedDto.rental_pricing_mode === undefined) {
-        sanitizedDto.rental_pricing_mode = null;
-      }
-      // A product that becomes station_rate (or clears its mode) without a booking
-      // mode gets free booking; a plain edit never rewrites the stored mode.
-      const becomesStationRate =
-        isStationService &&
-        sanitizedDto.rental_pricing_mode === 'station_rate' &&
-        existingProduct.rental_pricing_mode !== 'station_rate';
-      if (
-        isStationService &&
-        sanitizedDto.rental_pricing_mode === 'station_rate' &&
-        (sanitizedDto.booking_mode === null ||
-          (sanitizedDto.booking_mode === undefined && becomesStationRate))
-      ) {
-        sanitizedDto.booking_mode = BookingMode.FREE_BOOKING;
-      }
-      // The duration of a station-rate service must be a whole number of blocks
-      // for every station it is linked to.
-      const effectiveRentalMode =
-        sanitizedDto.rental_pricing_mode !== undefined
-          ? sanitizedDto.rental_pricing_mode
-          : existingProduct.rental_pricing_mode;
-      // Only a change is checked: the form resends both fields on every save
-      // and a legacy misaligned service must stay editable.
-      if (
-        isStationService &&
-        ((sanitizedDto.service_duration_minutes !== undefined &&
-          sanitizedDto.service_duration_minutes !==
-            existingProduct.service_duration_minutes) ||
-          (sanitizedDto.rental_pricing_mode !== undefined &&
-            sanitizedDto.rental_pricing_mode !==
-              existingProduct.rental_pricing_mode))
-      ) {
-        await assertProductFitsLinkedStations(
-          this.prisma as any,
-          existingProduct.store_id,
-          id,
-          {
-            rental_pricing_mode: effectiveRentalMode,
-            service_duration_minutes:
-              sanitizedDto.service_duration_minutes !== undefined
-                ? sanitizedDto.service_duration_minutes
-                : existingProduct.service_duration_minutes,
-          },
-        );
-      }
+      await this.applyServiceConfigRules(id, sanitizedDto, existingProduct);
       if (
         !options?.from_lodging &&
         ((sanitizedDto.name !== undefined &&
@@ -4847,10 +5464,7 @@ export class ProductsService {
         existingProduct.is_ingredient,
       );
       // Naturaleza de uso (update parcial hereda la del producto existente).
-      sanitizedDto = this.sanitizeIngredientPayload(
-        applyUsageNatureRules(sanitizedDto, existingProduct.usage_nature),
-        existingProduct.is_ingredient,
-      );
+      sanitizedDto = this.applyProductNature(sanitizedDto, existingProduct);
 
       assertProductSaleValid(
         {
@@ -4860,6 +5474,14 @@ export class ProductsService {
         },
         sanitizedDto,
       );
+
+      if (options?.bulk_uom) {
+        sanitizedDto = await this.applyBulkUnitDefaults(
+          id,
+          sanitizedDto,
+          existingProduct,
+        );
+      }
 
       // BLOCK: active stock reservations on the product itself freeze its
       // inventory, not the whole product (QUI-575, decisión 24A): con un
@@ -5162,80 +5784,32 @@ export class ProductsService {
         existingProduct,
       );
 
-      // Derivar purchase_to_stock_factor desde el catálogo de UoM (fuente de
-      // verdad de costeo). PATCH semantics: se usan los FKs efectivos (DTO con
-      // fallback al producto existente) para que cambiar una sola unidad
-      // recalcule el factor contra la contraparte ya persistida. Solo se toca
-      // el factor cuando ambos FKs efectivos están presentes.
-      // `!== undefined`, no `??`: un `null` explícito QUITA la unidad de stock
-      // y debe validarse como tal, no caer a la persistida.
-      const effectiveStockUomId =
-        sanitizedDto.stock_uom_id !== undefined
-          ? sanitizedDto.stock_uom_id
-          : existingProduct.stock_uom_id;
-      const effectivePurchaseUomId =
-        sanitizedDto.purchase_uom_id ?? existingProduct.purchase_uom_id;
-      const uomFkTouched =
-        sanitizedDto.stock_uom_id !== undefined ||
-        sanitizedDto.purchase_uom_id !== undefined;
-      if (sanitizedDto.stock_uom_id !== undefined) {
-        await this.assertStockUomEligible(sanitizedDto.stock_uom_id);
-      }
-
-      // QUI-978 — UoMs de venta contra la unidad de stock efectiva (PATCH:
-      // DTO con fallback al producto existente).
-      let principalScale = await this.assertSaleUomsValid(
+      const {
+        principalScale,
+        pendingUomConversion,
+        derivedFactor,
+        costCarry,
+        stockCarry,
+        carriesPrice,
+        thresholds,
+      } = await this.resolveUomConfig(
+        id,
+        sanitizedDto,
+        existingProduct,
         sale_uoms,
-        effectiveStockUomId,
-        sanitizedDto.pricing_type ?? existingProduct.pricing_type,
+        options?.bulk_uom,
       );
-
-      // QUI-978 — cambiar (o quitar) la unidad de stock sin reenviar
-      // `sale_uoms` no puede dejar unidades de venta que la nueva unidad ya no
-      // admite (otra dimensión, o menores que el stock: "g" con stock en kg).
-      // Se revalidan las persistidas; si no encajan, 400 pidiendo enviarlas.
-      // Lo mismo si solo llega `price_unit_quantity` (edición masiva): la
-      // principal persistida sigue mandando sobre la escala.
-      if (
-        sale_uoms === undefined &&
-        ((sanitizedDto.stock_uom_id !== undefined &&
-          sanitizedDto.stock_uom_id !== existingProduct.stock_uom_id) ||
-          sanitizedDto.price_unit_quantity !== undefined)
-      ) {
-        const persistedSaleUoms = await this.prisma.product_sale_uoms.findMany({
-          where: { product_id: id },
-          select: { uom_id: true, is_principal: true },
-        });
-        principalScale = await this.assertSaleUomsValid(
-          persistedSaleUoms,
-          effectiveStockUomId,
-        );
+      if (costCarry?.cost_price !== undefined) {
+        productData.cost_price = costCarry.cost_price;
       }
+      const costMultiplier = costCarry?.units.multiplier ?? 1;
       // La principal fija la escala del precio (PR #1062, error 1).
       if (principalScale !== null) {
         productData.price_unit_quantity = principalScale;
       }
-
-      // Cambiar la unidad de stock de un producto que YA opera no es renombrar
-      // una etiqueta: existencias, capas de costo, lotes y recetas están
-      // escritos en la unidad vieja. Se exige el flag explícito porque una
-      // conversión silenciosa multiplicaría el inventario por mil sin que
-      // nadie lo pidiera.
-      const pendingUomConversion = await resolveStockUomChange(this.prisma, {
-        product_id: id,
-        existing_stock_uom_id: existingProduct.stock_uom_id,
-        new_stock_uom_id: sanitizedDto.stock_uom_id,
-        stock_uom_conversion: sanitizedDto.stock_uom_conversion,
-      });
+      Object.assign(productData, thresholds);
       delete (sanitizedDto as any).stock_uom_conversion;
       delete (productData as any).stock_uom_conversion;
-      const derivedFactor = uomFkTouched
-        ? await this.derivePurchaseToStockFactor(
-            effectiveStockUomId,
-            effectivePurchaseUomId,
-            sanitizedDto.purchase_to_stock_factor,
-          )
-        : undefined;
 
       // Claves de fotos que el guardado deja sin fila. Sus archivos se borran
       // tras el commit: si el guardado se rechaza, el producto conserva sus fotos.
@@ -5301,6 +5875,35 @@ export class ProductsService {
               })) ?? existingProduct;
           }
 
+          // El factor del costo sale de las unidades leídas antes de la
+          // transacción: si otro guardado las cambió, aplicarlo dos veces
+          // dejaría el costo mil veces mal. Bloquea la fila y compara.
+          // El precio y los mínimos se llevan igual.
+          if (
+            stockCarry !== null ||
+            costMultiplier !== 1 ||
+            costCarry?.cost_price !== undefined ||
+            carriesPrice ||
+            Object.keys(thresholds).length > 0
+          ) {
+            const locked = await prisma.products.updateMany({
+              where: {
+                id,
+                store_id: existingProduct.store_id,
+                stock_uom_id: existingProduct.stock_uom_id,
+                price_unit_quantity: existingProduct.price_unit_quantity,
+                pricing_type: existingProduct.pricing_type,
+              },
+              data: { updated_at: new Date() },
+            });
+            if (locked.count === 0) {
+              throw new VendixHttpException(
+                ErrorCodes.SYS_CONFLICT_001,
+                'Las unidades de este producto cambiaron mientras se aplicaba la edición. Vuelve a previsualizar.',
+              );
+            }
+          }
+
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
           if (pendingUomConversion) {
@@ -5311,6 +5914,25 @@ export class ProductsService {
               user_id: RequestContextService.getUserId(),
               tx: prisma,
             });
+          }
+          if (costMultiplier !== 1) {
+            await prisma.product_variants.updateMany({
+              where: { product_id: id, cost_price: { not: null } },
+              data: { cost_price: { multiply: costMultiplier } },
+            });
+            // `convertStockUom` ya llevó el costo de las existencias. Sin nada
+            // que convertir no corre, y las filas en cero guardan el viejo.
+            if (!pendingUomConversion) {
+              await prisma.stock_levels.updateMany({
+                where: { product_id: id, cost_per_unit: { not: null } },
+                data: { cost_per_unit: { multiply: costMultiplier } },
+              });
+            }
+          }
+          // Un apartado creado después de la primera revisión. Va tras convertir,
+          // con las existencias convertidas ya bloqueadas.
+          if (stockCarry && stockCarry.stock_ratio !== 1) {
+            await this.assertNoActiveReservations(prisma, id);
           }
 
           // Actualizar producto
@@ -5328,6 +5950,9 @@ export class ProductsService {
               ...(normalizedSku !== undefined ? { sku: normalizedSku } : {}),
               ...(derivedFactor !== undefined
                 ? { purchase_to_stock_factor: derivedFactor }
+                : {}),
+              ...(costMultiplier !== 1 && productData.cost_price === undefined
+                ? { cost_price: { multiply: costMultiplier } }
                 : {}),
               ...(onlinePurchaseData ?? {}),
               updated_at: new Date(),
@@ -6195,6 +6820,7 @@ export class ProductsService {
       throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
     }
     await this.assertNotLodgingNightProduct(id);
+    await assertNotStationProduct(this.prisma, existingProduct);
 
     return await this.prisma.products.update({
       where: { id },
@@ -6232,7 +6858,7 @@ export class ProductsService {
     if (unitType) {
       throw new VendixHttpException(
         ErrorCodes.LODGING_UNIT_TYPE_PRODUCT_001,
-        `Este servicio pertenece al tipo de habitación "${unitType.name}"; edítalo desde Hotelería`,
+        lodgingNightProductMessage(unitType.name),
       );
     }
   }
@@ -6255,6 +6881,7 @@ export class ProductsService {
         cost_price: true,
         stock_quantity: true,
         track_inventory: true,
+        requires_station: true,
       },
     });
 
@@ -6574,6 +7201,9 @@ export class ProductsService {
       const product = await this.loadProductForArchive(id);
 
       await this.assertNotLodgingNightProduct(id);
+      if (!options.from_station) {
+        await assertNotStationProduct(this.prisma, product);
+      }
       await this.assertNoActiveReservationsForArchive(id);
 
       const plan = await this.buildArchiveWriteOffPlan(product);
@@ -6891,12 +7521,13 @@ export class ProductsService {
           id: productId,
           state: ProductState.ACTIVE,
         },
-        select: { id: true },
+        select: { id: true, requires_station: true },
       });
 
       if (!product) {
         throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
       }
+      await assertNotStationProduct(tx, product);
 
       // Serializa altas concurrentes sobre el mismo producto
       await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} FOR UPDATE`;
@@ -6931,13 +7562,14 @@ export class ProductsService {
     const existingImage = await this.prisma.product_images.findFirst({
       where: { id: imageId },
       include: {
-        products: { select: { store_id: true } },
+        products: { select: { id: true, store_id: true, requires_station: true } },
       },
     });
 
     if (!existingImage) {
       throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
     }
+    await assertNotStationProduct(this.prisma, existingImage.products);
 
     // Limpiar referencia en variantes que usen esta imagen
     await this.prisma.product_variants.updateMany({
@@ -7035,7 +7667,9 @@ export class ProductsService {
           where: { id: variantId, product_id: productId },
           select: {
             id: true,
-            products: { select: { state: true, store_id: true } },
+            products: {
+              select: { id: true, state: true, store_id: true, requires_station: true },
+            },
           },
         });
         if (!scoped) {
@@ -7044,6 +7678,7 @@ export class ProductsService {
             'Variante no encontrada en este producto.',
           );
         }
+        await assertNotStationProduct(tx, scoped.products);
         productStoreId = scoped.products?.store_id;
 
         if (

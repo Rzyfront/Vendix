@@ -129,6 +129,11 @@ function confidencePercent(value: unknown): string {
     : '';
 }
 
+/** QUI-1419: warnings of a done action (" — El gasto quedó aprobado, pero…"). */
+function warningsText(value: unknown): string {
+  return Array.isArray(value) && value.length > 0 ? ` — ${value.map(text).join(' ')}` : '';
+}
+
 /**
  * Timeline line of an event: the label plus the details of its payload
  * ("Subflujo iniciado: FLU-12", "Vuelta 1 de 3", "Rama completada: TI (2 de 3)").
@@ -160,6 +165,7 @@ export function eventDescription(
     case 'action_failed':
       return `${label}: ${text(p['action'])}${p['error'] ? ' — ' + text(p['error']) : ''}`;
     case 'action_executed':
+      return `${label}: ${text(p['action'])}${warningsText(p['warnings'])}`;
     case 'action_retried':
       return `${label}: ${text(p['action'])}`;
     case 'error_routed':
@@ -183,7 +189,7 @@ export function eventDescription(
     case 'ai_tool_call_started':
       return `${label}: ${capabilityText(p['capability'])}`;
     case 'ai_tool_called':
-      return `${label}: ${capabilityText(p['capability'])}${p['mode'] === 'ask' ? ' (aprobada)' : ''}`;
+      return `${label}: ${capabilityText(p['capability'])}${p['mode'] === 'ask' ? ' (aprobada)' : ''}${warningsText(p['warnings'])}`;
     case 'ai_tool_call_failed': {
       // H2 (review r2): a call that never ran may name no capability (a tool
       // that was not offered): then the tool name the AI asked for.

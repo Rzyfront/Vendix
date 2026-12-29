@@ -3,6 +3,12 @@ import type { KdsDeliveryMode } from '../settings/interfaces/store-settings.inte
 import { normalizeKitchenMode, usesKdsBoard } from './kitchen-mode.util';
 
 /**
+ * QUI-1440 — auditoría de un ticket entregado que volvió a la cocina: sus
+ * productos (`metadata.order_item_ids`) ya los había recibido el cliente.
+ */
+export const DELIVERY_REOPENED_ACTION = 'kitchen_ticket.delivery_reopened';
+
+/**
  * QUI-1278 — regla ÚNICA de «Entrega por KDS»: un producto que no se prepara
  * (agua, gaseosa, cerveza) llega a la pantalla de su estación como «Por
  * entregar». QUI-1366: entra en «Pendientes», la estación lo marca «Listo» y
@@ -140,6 +146,8 @@ export async function loadPendingKdsDeliveryLines(
     onlyScheduled?: boolean;
     /** `store_settings.settings` ya leído por quien llama: ahorra esa consulta. */
     settings?: unknown;
+    /** Recibe los ajustes leídos, también cuando la regla no aplica. */
+    onSettings?: (settings: unknown) => void;
     /** Corre justo antes de leer las líneas (el emisor toma su lock aquí). */
     beforeLinesRead?: () => Promise<void>;
   } = {},
@@ -157,6 +165,7 @@ export async function loadPendingKdsDeliveryLines(
             select: { settings: true },
           })
         )?.settings ?? null);
+  opts.onSettings?.(settings);
   const rawMode = (settings as { restaurant?: { kds_delivery_mode?: unknown } } | null)
     ?.restaurant?.kds_delivery_mode;
   if (normalizeKdsDeliveryMode(rawMode) === 'off') return null;

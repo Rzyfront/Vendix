@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
@@ -9,6 +10,7 @@ import { BankAccountFormModalComponent } from './bank-account-form-modal.compone
 import { ReconciliationListComponent } from './reconciliation-list.component';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { AccountingService } from '../../services/accounting.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../shared/components';
 import {
   BankAccount,
@@ -103,6 +105,7 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
         { provide: AccountingService, useValue: accountingStub },
         { provide: ToastService, useValue: toastStub },
         { provide: DialogService, useValue: dialogStub },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
       ],
     });
   };
@@ -404,5 +407,34 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
     expect(cmp.bankAccountOptions().length).toBe(1);
     cmp.openCreateModal();
     expect(cmp.isCreateModalOpen()).toBeTrue();
+  });
+
+  it('QUI-1461: el formulario lee y guarda la llave Bre-B, y ofrece el texto viejo del banco como titular', () => {
+    setup({
+      fiscal_scope: 'STORE',
+      can_manage_accounts: true,
+      can_manage_organization_accounts: false,
+      current_store_id: 10,
+      stores: [],
+      duplicate_number_warnings: [],
+    });
+    TestBed.overrideComponent(BankAccountFormModalComponent, { set: { template: '', imports: [] } });
+    const fixture = TestBed.createComponent(BankAccountFormModalComponent);
+    fixture.componentRef.setInput('editAccount', makeAccount({ bank_name: 'Persona de Ejemplo', bre_b_key: '@vieja' }));
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    const modal = fixture.componentInstance;
+    expect(modal.form['bre_b_key']).toBe('@vieja');
+    expect(modal.unknownBank()).toBe('Persona de Ejemplo');
+
+    modal.chooseBank({ bank_name: 'Bancolombia', bank_code: null });
+    expect(modal.form['name']).toBe('Bancolombia Principal');
+    modal.useAsHolder('Persona de Ejemplo');
+    modal.form['bre_b_key'] = ' @nueva ';
+    modal.onSave();
+    const [, dto] = reconciliationStub.updateBankAccount.calls.mostRecent().args;
+    expect(dto).toEqual(
+      jasmine.objectContaining({ name: 'Persona de Ejemplo', bank_name: 'Bancolombia', account_number: '123456', bre_b_key: '@nueva' }),
+    );
   });
 });

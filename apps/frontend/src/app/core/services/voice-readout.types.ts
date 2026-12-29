@@ -23,24 +23,28 @@ export interface VoiceModeOption {
   description: string;
 }
 
+/**
+ * QUI-1466 · La voz de siempre en todo Vendix. Las otras dos gastan saldo de IA:
+ * solo suenan si alguien las activó, en la tienda o en su equipo.
+ */
+export const DEFAULT_VOICE_MODE: VoiceReadoutMode = 'device';
+
 export const VOICE_MODE_OPTIONS: readonly VoiceModeOption[] = [
   {
-    id: 'vendix',
-    label: 'Voz Vendix',
-    description:
-      'Más natural e igual en todos los equipos. Usa minutos de voz de tu plan.',
+    id: 'device',
+    label: 'Voz del dispositivo',
+    description: 'Gratis. Es la de siempre: usa la voz que ya trae el equipo.',
   },
   {
-    id: 'device',
-    label: 'Voz de este equipo',
-    description:
-      'Gratuita, usa la voz de tu navegador o equipo. No gasta minutos del plan y puede sonar más robótica.',
+    id: 'vendix',
+    label: 'Voz de Vendix',
+    description: 'Más natural. Gasta el saldo de IA de tu plan.',
   },
   {
     id: 'auto',
     label: 'Automática',
     description:
-      'Usa la voz Vendix y pasa a la de este equipo cuando se acaban los minutos o la de Vendix falla.',
+      'Usa la de Vendix mientras haya saldo y después la del dispositivo. También gasta saldo de IA.',
   },
 ];
 
@@ -50,10 +54,10 @@ export const MAX_DEVICE_VOICE_RATE = 1.5;
 export const DEFAULT_VOICE_VOLUME = 80;
 
 export const NO_SPANISH_VOICE_MESSAGE =
-  'Este equipo no tiene voces en español disponibles. Puedes cambiar a Voz Vendix para oír los avisos.';
+  'Este equipo no tiene una voz en español. Instálala en los ajustes del equipo: los pasos están donde se elige la voz.';
 
 export const UNSUPPORTED_BROWSER_SPEECH_MESSAGE =
-  'Este navegador no tiene lectura en voz propia. Puedes usar la voz Vendix.';
+  'Este navegador no puede leer en voz alta. Abre Vendix en Chrome, Edge o Safari para usar la voz del dispositivo.';
 
 export const ONLINE_VOICE_NOTICE =
   'Esta voz necesita internet y envía el texto a su proveedor.';
@@ -77,7 +81,37 @@ export function clampVoiceVolume(volume: number): number {
 }
 
 export function activeVoiceSourceLabel(source: ActiveVoiceSource): string {
-  return source === 'vendix' ? 'Voz Vendix' : 'Voz de este equipo';
+  return source === 'vendix' ? 'Voz de Vendix' : 'Voz del dispositivo';
+}
+
+/** El nombre de cada opción, igual en todas las pantallas. */
+export function voiceModeLabel(mode: VoiceReadoutMode): string {
+  return VOICE_MODE_OPTIONS.find((option) => option.id === mode)?.label ?? '';
+}
+
+/** Cuál voz se está usando, en una línea: «Voz del dispositivo · gratis». */
+export function voiceInUseLabel(mode: VoiceReadoutMode, source: ActiveVoiceSource): string {
+  // Solo la automática cambia de voz sola; en las otras manda lo elegido.
+  const current = mode === 'auto' ? source : mode;
+  const label = activeVoiceSourceLabel(current);
+  const cost = current === 'vendix' ? 'gasta saldo de IA' : 'gratis';
+  return mode === 'auto' ? `Automática · ${label} · ${cost}` : `${label} · ${cost}`;
+}
+
+/** Dónde se instala una voz en español en este equipo. */
+export function spanishVoiceSteps(userAgent: string, touchPoints = 0): string {
+  // El iPad se presenta como Mac; se reconoce por la pantalla táctil.
+  if (/iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && touchPoints > 1))
+    return 'En el iPhone o iPad: Ajustes › Accesibilidad › Leer y decir › Voces › Español, y descarga una voz.';
+  if (/Android/i.test(userAgent))
+    return 'En Android: Ajustes › Accesibilidad › Salida de texto a voz › Instalar datos de voz › Español.';
+  if (/CrOS/i.test(userAgent))
+    return 'En Chromebook: Configuración › Accesibilidad › Texto a voz, y agrega una voz en español.';
+  if (/Windows/i.test(userAgent))
+    return 'En Windows: Configuración › Hora e idioma › Voz › Administrar voces › Agregar voces › Español.';
+  if (/Macintosh/i.test(userAgent))
+    return 'En Mac: Ajustes del Sistema › Accesibilidad › Contenido leído › Voz del sistema › Administrar voces › Español.';
+  return 'Busca «texto a voz» en los ajustes del equipo y agrega una voz en español.';
 }
 
 /**
@@ -87,8 +121,8 @@ export function activeVoiceSourceLabel(source: ActiveVoiceSource): string {
 export function autoFallbackNotice(reason?: string | null): string {
   const cause = (reason ?? '').trim().replace(/[.\s]+$/, '');
   return cause
-    ? `${cause}. Leyendo con la voz de este equipo.`
-    : 'No se pudo usar la voz Vendix; leyendo con la voz de este equipo.';
+    ? `${cause}. Leyendo con la voz del dispositivo.`
+    : 'No se pudo usar la Voz de Vendix; leyendo con la voz del dispositivo.';
 }
 
 /**

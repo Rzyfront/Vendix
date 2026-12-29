@@ -453,6 +453,15 @@ export class TablesService {
       );
   }
 
+  /** QUI-1458 — «Deshacer» lo recién agregado, con «Entregas automáticas». */
+  undoAddedItems(orderId: number, orderItemIds: number[]): Observable<unknown> {
+    return this.http
+      .post(`${this.apiUrl}/store/orders/${orderId}/flow/items/undo-added`, {
+        order_item_ids: orderItemIds,
+      })
+      .pipe(catchError(this.handleError));
+  }
+
   /**
    * Removes a single order item from the session's draft order
    * (`DELETE /store/table-sessions/:id/items/:orderItemId`). Mirrors

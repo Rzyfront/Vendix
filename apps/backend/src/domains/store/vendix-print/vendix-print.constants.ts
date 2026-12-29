@@ -12,7 +12,55 @@ export const POS_FORMATS = [
   'pos_sale_ticket',
   'pos_electronic_invoice',
 ] as const satisfies readonly print_format_type_enum[];
-export const DIRECT_PRINT_FORMATS = [KITCHEN_FORMAT, ...POS_FORMATS] as const;
+/**
+ * Su papel lo decide la plantilla: rollo u hoja. Salen directo solo por una
+ * impresora de ese mismo papel; si no, desde el navegador.
+ */
+export const TEMPLATE_PAPER_FORMATS = [
+  'dispatch_ticket',
+  'dispatch_note',
+  'cash_session_close',
+  'quotation',
+  'purchase_order',
+  'fiscal_electronic_invoice',
+  'dispatch_route',
+] as const satisfies readonly print_format_type_enum[];
+/** Los que arma el servidor. */
+export const DIRECT_PRINT_FORMATS = [
+  KITCHEN_FORMAT,
+  ...POS_FORMATS,
+  ...TEMPLATE_PAPER_FORMATS,
+] as const;
+/** Certificados de retención: siempre en hoja, y los arma la pantalla. */
+export const CERTIFICATE_FORMATS = [
+  'withholding_practiced',
+  'withholding_suffered',
+  'withholding_employee_certificate',
+] as const satisfies readonly print_format_type_enum[];
+export type CertificateFormat = (typeof CERTIFICATE_FORMATS)[number];
+/** Todo lo que se le puede asignar a una impresora. */
+export const ROUTE_FORMATS = [...DIRECT_PRINT_FORMATS, ...CERTIFICATE_FORMATS] as const;
+/** Los que se asignan por caja. */
+export const CASH_REGISTER_FORMATS: readonly DirectPrintFormat[] = [
+  ...POS_FORMATS,
+  'cash_session_close',
+];
+/**
+ * Documentos que arma la pantalla y no el servidor. Los de rollo salen por la
+ * impresora de tickets de la caja y se guardan como `LOCAL_DOCUMENT_FORMAT`; los
+ * certificados, por la suya y con su propio formato.
+ */
+export const LOCAL_PRINT_DOCUMENTS = [
+  'pre_bill',
+  'split_ticket',
+  'layaway',
+  'reservation',
+  'refund_ticket',
+  ...CERTIFICATE_FORMATS,
+] as const;
+export type LocalPrintDocument = (typeof LOCAL_PRINT_DOCUMENTS)[number];
+export const LOCAL_DOCUMENT_FORMAT = 'pos_sale_ticket' satisfies print_format_type_enum;
+export const LOCAL_DOCUMENT_MAX_CHARS = 2_000_000;
 /** Uno de estos abre hoy un ticket o una factura: los mismos de `POST print-formats/render`. */
 export const POS_DOCUMENT_PERMISSIONS = [
   'store:pos:access',
@@ -20,7 +68,12 @@ export const POS_DOCUMENT_PERMISSIONS = [
   'store:settings:read',
   'invoicing:read',
 ] as const;
-export type DirectPrintFormat = (typeof DIRECT_PRINT_FORMATS)[number];
+/** El mismo que pide `GET withholding-tax/certificates/*`. */
+export const CERTIFICATE_PERMISSION = 'withholding:read';
+export type DirectPrintFormat = (typeof ROUTE_FORMATS)[number];
+
+export const isCertificate = (document: string | null): document is CertificateFormat =>
+  (CERTIFICATE_FORMATS as readonly (string | null)[]).includes(document);
 
 /** Rótulos del tiquete: cuenta sin pagar y factura electrónica que aún no sale. */
 export const PRINT_NOTICES = ['pre_bill', 'fe_pending'] as const;
@@ -40,6 +93,8 @@ export const AGENT_SEEN_THROTTLE_MS = 20 * SECOND;
 export const CLAIM_LEASE_MS = 60 * SECOND;
 /** Reserva mientras imprime. Vencida sin respuesta: «por verificar». */
 export const PRINTING_LEASE_MS = 3 * MINUTE;
+/** Una impresora de hojas saca el documento página por página. */
+export const SHEET_PRINTING_LEASE_MS = 10 * MINUTE;
 /** Un trabajo más viejo que esto no sale solo: pide confirmación. */
 export const JOB_TTL_MS = 30 * MINUTE;
 export const CLAIM_MAX_JOBS = 10;
@@ -52,6 +107,8 @@ export const JOB_IMAGES_FRESH_MS = 11 * 60 * MINUTE;
 /** Una falla sin resolver se cierra (y se borra el documento) a los 7 días. */
 export const UNRESOLVED_JOB_RETENTION_DAYS = 7;
 export const FINISHED_JOB_RETENTION_DAYS = 30;
+/** Una hoja entregada al navegador se guarda este tiempo por si se perdió la respuesta. */
+export const BROWSER_SHEET_RETENTION_DAYS = 1;
 
 /** Por qué un trabajo falló o pide decisión (`print_jobs.error_code`). */
 export const PRINT_JOB_REASONS = {
@@ -59,6 +116,7 @@ export const PRINT_JOB_REASONS = {
   STALE: 'stale',
   AGENT_REVOKED: 'agent_revoked',
   PRINTER_DISABLED: 'printer_disabled',
+  PAPER_CHANGED: 'paper_changed',
   PRINTER_ERROR: 'printer_error',
   ABANDONED: 'abandoned',
 } as const;

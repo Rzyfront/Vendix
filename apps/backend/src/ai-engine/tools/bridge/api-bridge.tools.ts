@@ -11,7 +11,13 @@ import {
   type CatalogField,
   holdsRoutePermission,
 } from './api-catalog.service';
-import { IRREVERSIBLE_DOMAINS } from './capability-registry.service';
+import {
+  changeRiskWarning,
+  IRREVERSIBLE_DOMAINS,
+  missingMethodRefusal,
+  typedToolRefusal,
+} from './capability-registry.service';
+import { AR_PAYMENT_METHOD_LABELS } from '../../../domains/store/accounts-receivable/dto/register-ar-payment.dto';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
 import {
@@ -71,6 +77,9 @@ function requestPath(rawPath: unknown): string {
     .replace(/^\/+/, '')
     .replace(/\/+$/, '');
 }
+
+/** Campos con el número interno de un medio de pago de la tienda. */
+const METHOD_ID_FIELDS = ['store_payment_method_id', 'down_payment_method_id'];
 
 const ARCHIVE_CONSEQUENCE =
   'Dejará de aparecer en listados. Esta acción no se puede deshacer. La información histórica se conserva.';
@@ -240,12 +249,31 @@ function labelOf(field: string): string {
     receipt_url: 'Recibo',
     document_url: 'Documento',
     invoice_url: 'Factura',
+    acknowledge_auto_risk: 'Aceptas el riesgo de la validación automática',
+    auto_max_amount: 'Tope de la validación automática',
+    auto_threshold: 'Puntaje mínimo de la validación automática',
+    ai_enabled: 'Revisar comprobantes con IA',
+    disclaimer_version: 'Aviso de responsabilidad, versión',
+    payment_source: 'De dónde sale la plata',
+    payment_method: 'Medio de pago',
+    store_payment_method_id: 'Medio de pago',
+    down_payment_method_id: 'Medio de pago de la cuota inicial',
   };
 
   if (known[field]) return known[field];
 
   const spaced = field.replace(/_/g, ' ');
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/** Current value of a field; some reads group it («ai_enabled» comes as `ai.enabled`). */
+function currentValue(current: Record<string, unknown>, field: string): unknown {
+  if (current[field] !== undefined) return current[field];
+  const [group, ...rest] = field.split('_');
+  const nested = current[group];
+  return nested && typeof nested === 'object'
+    ? (nested as Record<string, unknown>)[rest.join('_')]
+    : undefined;
 }
 
 /**
@@ -441,6 +469,26 @@ export function createApiBridgeTools({
       if (isAgentAbort(error)) throw error;
       return null;
     }
+  }
+
+  /** El medio de pago como lo ve la persona: el nombre, no el número ni el código. */
+  async function methodName(field: string, value: unknown): Promise<unknown> {
+    if (field === 'payment_method') {
+      return (
+        AR_PAYMENT_METHOD_LABELS[value as keyof typeof AR_PAYMENT_METHOD_LABELS] ??
+        value
+      );
+    }
+    if (!METHOD_ID_FIELDS.includes(field) || !(Number(value) > 0)) return value;
+    const method = await readCurrentState(
+      `store/payment-methods/${Number(value)}`,
+    );
+    const system = method?.['system_payment_method'] as
+      | { display_name?: unknown }
+      | null
+      | undefined;
+    const name = method?.['display_name'] || system?.display_name;
+    return name ? String(name) : `n.º ${value} (no pude leer su nombre)`;
   }
 
   return [
@@ -852,6 +900,9 @@ export function createApiBridgeTools({
           };
         }
 
+        const typed = typedToolRefusal(method, entry.path);
+        if (typed) return { status: 'error' as const, message: typed };
+
         const scopes = callerScopes();
         if (!holdsRoutePermission(entry.requiredPermissions, scopes)) {
           return {
@@ -866,6 +917,9 @@ export function createApiBridgeTools({
         if (invalid) {
           return { status: 'error' as const, message: invalid };
         }
+
+        const no_method = missingMethodRefusal(method, entry.path, body);
+        if (no_method) return { status: 'error' as const, message: no_method };
 
         if (entry.multipart && !args.attachment_id) {
           return {
@@ -922,10 +976,21 @@ export function createApiBridgeTools({
               .map(([field, value]) => ({
                 field,
                 label: labelOf(field),
-                from: current ? (current[field] ?? null) : undefined,
+                from: current ? (currentValue(current, field) ?? null) : undefined,
                 to: typeof value === 'object' ? JSON.stringify(value) : value,
               }))
           : undefined;
+
+        for (const change of changes ?? []) {
+          change.from = (await methodName(
+            change.field,
+            change.from,
+          )) as typeof change.from;
+          change.to = (await methodName(
+            change.field,
+            change.to,
+          )) as typeof change.to;
+        }
 
         // A DELETE has no body, so the card would be empty. Naming the record
         // being archived is the whole content of that decision.
@@ -935,6 +1000,7 @@ export function createApiBridgeTools({
           undefined;
 
         const irreversible = irreversibleWarning(entry.path);
+        const risk = changeRiskWarning(method, entry.path, body, current);
 
         // Named on the card, because approving a change that attaches a document is
         // approving the document too. Best-effort: a handle that no longer resolves
@@ -959,7 +1025,7 @@ export function createApiBridgeTools({
           domain: entry.domain,
           label: summary,
           ...(target ? { target: String(target) } : {}),
-          message: irreversible ?? consequence ?? 'Confírmalo y lo aplico.',
+          message: risk ?? irreversible ?? consequence ?? 'Confírmalo y lo aplico.',
           ...(irreversible ? { irreversible: true } : {}),
           changes,
         } as any;
@@ -994,6 +1060,20 @@ export function createApiBridgeTools({
             error: `No encontré esa operación en el sistema.`,
             next_step: 'Revisa las rutas válidas con list_endpoints.',
           });
+        }
+
+        const typed = typedToolRefusal(method, entry.path);
+        if (typed) {
+          return JSON.stringify({ applied: false, error: typed, next_step: typed });
+        }
+
+        const no_method = missingMethodRefusal(
+          method,
+          entry.path,
+          args.body as Record<string, unknown> | undefined,
+        );
+        if (no_method) {
+          return JSON.stringify({ applied: false, error: no_method, next_step: no_method });
         }
 
         const attachmentId = args.attachment_id

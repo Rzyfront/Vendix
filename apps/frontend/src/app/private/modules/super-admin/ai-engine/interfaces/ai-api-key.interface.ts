@@ -1,5 +1,11 @@
 /** API Keys guardadas (QUI-1479). La clave completa nunca llega al navegador. */
-export type AiApiKeyStatus = 'empty' | 'ok' | 'failed' | 'untested';
+export type AiApiKeyStatus =
+  | 'empty'
+  | 'ok'
+  | 'failed'
+  | 'untested'
+  /** El servidor no puede leerla: ningún modelo la está usando. */
+  | 'unreadable';
 
 export interface AiApiKey {
   id: number;
@@ -65,12 +71,25 @@ export function maskedKey(key: Pick<AiApiKey, 'last4'>): string {
  * `modelKeyProvider` del backend, que es quien valida.
  */
 export function providerOfModel(
-  model: { base_url?: string | null; sdk_type?: string; model_id?: string },
+  model: {
+    provider?: string;
+    base_url?: string | null;
+    sdk_type?: string;
+    model_id?: string;
+  },
   providers: AiApiKeyProvider[],
 ): AiApiKeyProvider | null {
   const baseUrl = model.base_url?.trim();
   if (!baseUrl) {
     const code = model.model_id?.startsWith('typesafe/') ? 'openrouter' : null;
+    // Sin dirección, un modelo «OpenRouter» llama a dos proveedores distintos.
+    if (
+      !code &&
+      model.sdk_type === 'openai_compatible' &&
+      model.provider?.toLowerCase().includes('openrouter')
+    ) {
+      return null;
+    }
     return (
       providers.find((p) =>
         code ? p.code === code : !!p.sdk && p.sdk === model.sdk_type,

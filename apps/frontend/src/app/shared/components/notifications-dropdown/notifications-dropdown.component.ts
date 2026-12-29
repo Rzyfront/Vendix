@@ -63,7 +63,17 @@ import {
               </div>
               <div class="notif-content">
                 <p class="notif-item-title">{{ n.title }}</p>
-                <p class="notif-item-body">{{ n.body }}</p>
+                <p class="notif-item-body" [class.full]="expandedId() === n.id">{{ n.body }}</p>
+                @if (hasLongBody(n)) {
+                  <button
+                    type="button"
+                    class="notif-expand"
+                    [attr.aria-expanded]="expandedId() === n.id"
+                    (click)="toggleBody($event, n)"
+                  >
+                    {{ expandedId() === n.id ? 'Ver menos' : 'Ver completo' }}
+                  </button>
+                }
                 <span class="notif-item-time">{{
                   formatTime(n.created_at)
                 }}</span>
@@ -97,6 +107,8 @@ export class NotificationsDropdownComponent {
   private authFacade = inject(AuthFacade);
 
   readonly isOpen = signal(false);
+  /** Notice whose whole text is shown. */
+  readonly expandedId = signal<number | null>(null);
   private readonly relativeTimeNow = toSignal(
     timer(0, 60_000).pipe(map(() => Date.now())),
     { initialValue: Date.now() },
@@ -126,6 +138,17 @@ export class NotificationsDropdownComponent {
   markAllRead(event: MouseEvent) {
     event.stopPropagation();
     this.notifFacade.markAllRead();
+  }
+
+  /** QUI-1401: this notice lists every pending asset and no screen repeats it. */
+  hasLongBody(n: AppNotification): boolean {
+    return n.data?.alert_type === 'depreciation_pending_closed_month';
+  }
+
+  /** Reads the notice in place, without opening its screen. */
+  toggleBody(event: MouseEvent, n: AppNotification) {
+    event.stopPropagation();
+    this.expandedId.update((id) => (id === n.id ? null : n.id));
   }
 
   onNotificationClick(n: AppNotification) {
@@ -270,6 +293,7 @@ export class NotificationsDropdownComponent {
           : '/admin/orders/rutas';
       // QUI-1197 F4: the backend sends `data.route`; this is the fallback.
       case 'payment_receipt_suspicious':
+      case 'payment_auto_validated':
         return typeof d?.ref === 'string' && /^(order_payment|payment_request):\d+$/.test(d.ref)
           ? `/admin/payments/detail/${d.ref}`
           : '/admin/payments/queue';
@@ -285,6 +309,13 @@ export class NotificationsDropdownComponent {
         return '/admin/invoicing/resolutions';
       case 'onboarding_stale_fiscal':
         return '/admin/invoicing/activation';
+      // Importación inteligente: the backend sends `data.url`; this is the fallback.
+      case 'import_needs_review':
+      case 'import_completed':
+      case 'import_undo_expiring':
+        return typeof d?.public_id === 'string' && d.public_id
+          ? `/admin/settings/imports/${encodeURIComponent(d.public_id)}`
+          : '/admin/settings/imports/history';
       default:
         return null;
     }
@@ -307,6 +338,8 @@ export class NotificationsDropdownComponent {
       layaway_payment_received: 'credit-card',
       // QUI-1197 F4 — «Comprobante sospechoso» (IA del asistente de pagos).
       payment_receipt_suspicious: 'shield-alert',
+      // QUI-1449 — el asistente validó un pago solo.
+      payment_auto_validated: 'shield-check',
       layaway_payment_reminder: 'clock',
       credit_installment_reminder: 'calendar-clock',
       layaway_overdue: 'alert-triangle',
@@ -367,6 +400,10 @@ export class NotificationsDropdownComponent {
       certificate_expiry_fiscal: 'shield-alert',
       resolution_range_low_fiscal: 'list-ordered',
       onboarding_stale_fiscal: 'hourglass',
+      // Importación inteligente (§13.1).
+      import_needs_review: 'help-circle',
+      import_completed: 'check-circle',
+      import_undo_expiring: 'clock',
     };
     return map[type] ?? 'bell';
   }

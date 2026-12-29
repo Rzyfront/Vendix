@@ -7,7 +7,7 @@ import {
 } from '../interfaces/tool.interface';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
-import { readBack } from './read-back';
+import { cautionSummary, readBack } from './read-back';
 import {
   ADVANCE_STATUS_LABELS,
   NOVELTY_STATUS_LABELS,
@@ -35,7 +35,7 @@ import {
 } from '../../../domains/store/payroll/novelties/dto/create-novelty.dto';
 import { QueryNoveltyDto } from '../../../domains/store/payroll/novelties/dto/query-novelty.dto';
 import { QueryAdvanceDto } from '../../../domains/store/payroll/advances/dto/query-advance.dto';
-import { ApproveAdvanceDto } from '../../../domains/store/payroll/advances/dto/approve-advance.dto';
+import { DecideAdvanceDto } from '../../../domains/store/payroll/advances/dto/approve-advance.dto';
 import { CreateSettlementDto } from '../../../domains/store/payroll/settlements/dto/create-settlement.dto';
 import { ApproveSettlementDto } from '../../../domains/store/payroll/settlements/dto/approve-settlement.dto';
 
@@ -329,6 +329,56 @@ function projectNovelty(novelty: NoveltyRow) {
 
 type AdvanceRow = Awaited<ReturnType<AdvancesService['findOne']>>;
 
+/** QUI-1399: de dónde sale el dinero de un anticipo, en palabras. */
+const ADVANCE_MONEY_LABELS = {
+  cash: 'Caja',
+  bank: 'Banco',
+  other: 'Otro medio',
+} as const;
+
+const ADVANCE_MONEY_MISSING = 'Falta de dónde sale el dinero.';
+const ADVANCE_MONEY_HINT =
+  'Pregunta si sale de la caja (cash), del banco (bank) o de otro medio (other) y envíalo en payment_source.';
+
+const advanceMoneyArgs = (args: Record<string, any>) => ({
+  ...(args.payment_source !== undefined && {
+    payment_source: args.payment_source,
+  }),
+  ...(args.bank_account_id !== undefined && {
+    bank_account_id: args.bank_account_id,
+  }),
+});
+
+/**
+ * La cuenta de la que saldría el anticipo, con su nombre. `missing`: la tienda
+ * tiene cuentas y falta elegir una suya (el servidor lo rechazaría después de
+ * aprobar). Sin cuentas no hay nada que nombrar.
+ */
+async function advanceBankAccount(
+  advances: Pick<AdvancesService, 'paymentSources'>,
+  bank_account_id: number | undefined,
+): Promise<{ label?: string; missing?: string }> {
+  const { bank_accounts } = await advances.paymentSources();
+  const name = (account: (typeof bank_accounts)[number]) =>
+    [
+      account.name,
+      account.bank_name,
+      account.last4 && `termina en ${account.last4}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  const chosen = bank_accounts.find(({ id }) => id === bank_account_id);
+  if (chosen) return { label: name(chosen) };
+  if (!bank_accounts.length && !bank_account_id) return {};
+  return {
+    missing: bank_accounts.length
+      ? `Falta la cuenta de la que sale el dinero. Pregunta cuál es y envíala en bank_account_id: ${bank_accounts
+          .map((account) => `${account.id} = ${name(account)}`)
+          .join('; ')}.`
+      : 'Esa cuenta bancaria no es de esta tienda y la tienda no tiene cuentas registradas: propón el anticipo sin bank_account_id.',
+  };
+}
+
 function projectAdvance(advance: AdvanceRow) {
   return {
     id: advance.id,
@@ -358,6 +408,7 @@ function projectSettlement(settlement: SettlementRow) {
     id: settlement.id,
     settlement_number: row.settlement_number ?? null,
     status: row.status ?? null,
+    ...(row.accounting_warnings?.length && { nota: row.accounting_warnings.join(' ') as string }),
     employee_id: row.employee_id ?? null,
     employee_name: row.employee ? employeeDisplayName(row.employee) : null,
     termination_date: toDateOnly(row.termination_date),
@@ -405,6 +456,45 @@ function projectFiscalProfile(profile: Record<string, any>) {
       profile.voluntary_pension_monthly,
     ),
     afc_monthly: toNumberOrNull(profile.afc_monthly),
+  };
+}
+
+/** One line that fits the card (200 characters): what to do and where. */
+const WITHHOLDING_PENDING_SUMMARY =
+  'Antes de pagar, revisa el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y declaraciones → Tipos de retención: falta registrar la retención.';
+/** After DIAN accepts it, paying may or may not retry: the full notice says it. */
+const WITHHOLDING_ON_DIAN_SUMMARY =
+  'La retención de esta nómina no llegó a la declaración: el aviso completo dice qué hacer y si se vuelve a intentar al pagar.';
+const WITHHOLDING_PAID_SUMMARY =
+  'Pide a tu contador que revise la retención de esta nómina antes de presentar la declaración: no quedó confirmada.';
+/** QUI-1419: how `PayrollFlowService` says that the entry waits for a closed month. */
+const CLOSED_MONTH_NOTICE = 'está cerrado en Contabilidad';
+const CLOSED_MONTH_SUMMARY =
+  'El asiento de esta nómina quedó pendiente porque su mes está cerrado en Contabilidad: el aviso completo dice qué hacer.';
+const CLOSED_MONTH_AND_WITHHOLDING_SUMMARY =
+  'Quedaron pendientes la retención de esta nómina y su asiento, porque su mes está cerrado en Contabilidad: el aviso completo dice qué hacer con cada uno.';
+
+/**
+ * QUI-1417: what the operation left undone (the withholding), for the person.
+ * The full notice goes in `accounting_warnings`; once paid nothing retries it.
+ */
+function accountingWarnings(
+  source: { accounting_warnings?: string[] },
+  summary: string,
+) {
+  const warnings = source.accounting_warnings ?? [];
+  if (warnings.length === 0) return {};
+  // QUI-1419: the closed month is another notice; it says nothing about the withholding.
+  const closed = warnings.filter((w) => w.includes(CLOSED_MONTH_NOTICE)).length;
+  return {
+    accounting_warnings: warnings,
+    ...cautionSummary(
+      closed === 0
+        ? summary
+        : closed === warnings.length
+          ? CLOSED_MONTH_SUMMARY
+          : CLOSED_MONTH_AND_WITHHOLDING_SUMMARY,
+    ),
   };
 }
 
@@ -456,6 +546,20 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       };
     }
     return { ok: true, run };
+  };
+
+  /** QUI-1417: what to warn before paying (same flag the run detail shows). */
+  const withholdingsCaution = async (
+    run: PayrollRunDetail,
+  ): Promise<string | null> => {
+    try {
+      const detail = await payrollFlowService.withTransmission(run);
+      return detail.withholdings_pending === true
+        ? 'La retención de esta nómina no está en la declaración y al pagar se intenta registrar por última vez, en la declaración de este mes. Si aún no corriges el concepto «Salarios y pagos laborales», hazlo antes en Contabilidad → Retenciones y declaraciones → Tipos de retención; después tendría que sumarla tu contador.'
+        : null;
+    } catch {
+      return 'No pude comprobar si la retención de esta nómina ya está registrada: míralo en el detalle de la nómina antes de pagar.';
+    }
   };
 
   /** Lo que quedó guardado de la nómina, leído de nuevo. */
@@ -678,6 +782,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ...dian,
               status_code: (raw_response as any)?.status_code,
             },
+            ...accountingWarnings(status, WITHHOLDING_ON_DIAN_SUMMARY),
             ...(args.detail === true &&
               raw_response !== undefined && {
                 respuesta_completa: JSON.stringify(raw_response).slice(0, 4000),
@@ -794,8 +899,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             message: `${gate.message} ${gate.next_step}`,
           };
         }
+        const { notice } = await payrollFlowService.getLegalValuesNotice(runId);
         return {
-          status: 'ok',
+          status: notice ? 'warning' : 'ok',
           target: `Calcular ${runSubject(gate.run)}`,
           changes: [
             { field: 'estado', label: 'Estado', from: 'draft', to: 'calculated' },
@@ -806,8 +912,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               to: 'IBC, salud/pensión/ARL, provisiones y retefuente por empleado',
             },
           ],
-          message:
-            'La nómina está en borrador. Al calcularla quedan guardadas las reglas del año usadas, como soporte.',
+          message: `${notice ? `${notice} ` : ''}La nómina está en borrador. Al calcularla quedan guardadas las reglas del año usadas, como soporte.`,
           domain: 'payroll',
         };
       },
@@ -931,6 +1036,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
+            ...accountingWarnings(updated, WITHHOLDING_PENDING_SUMMARY),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -983,8 +1089,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             message: `${gate.message} ${gate.next_step}`,
           };
         }
+        const caution = await withholdingsCaution(gate.run);
         return {
-          status: 'ok',
+          status: caution ? 'warning' : 'ok',
           target: `Pagar ${runSubject(gate.run)}`,
           changes: [
             {
@@ -1006,8 +1113,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               to: gate.run.payroll_items.length,
             },
           ],
-          message:
-            'La nómina está aprobada o enviada. El pago genera el asiento contable del desembolso.',
+          message: caution
+            ? `${caution} El pago genera el asiento contable del desembolso.`
+            : 'La nómina está aprobada o enviada. El pago genera el asiento contable del desembolso.',
           domain: 'payroll',
         };
       },
@@ -1031,6 +1139,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
+            ...accountingWarnings(updated, WITHHOLDING_PAID_SUMMARY),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1156,6 +1265,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: boolean;
               message?: string;
             };
+            accounting_warnings?: string[];
           };
           return JSON.stringify({
             id: result.payroll_run.id,
@@ -1169,6 +1279,12 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: result.dian_summary.all_success,
               message: result.dian_summary.message ?? null,
             },
+            ...accountingWarnings(
+              result,
+              result.payroll_run.status === 'paid'
+                ? WITHHOLDING_PAID_SUMMARY
+                : WITHHOLDING_ON_DIAN_SUMMARY,
+            ),
             ...(await readSavedRun(runId)),
             next_step:
               'Verifica el estado con get_payroll_dian_status.',
@@ -1746,7 +1862,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Aprueba, rechaza o anula un anticipo de sueldo; al aprobar arma las cuotas que se descuentan en nómina. Úsala para «apruébale el anticipo a Juan en 3 cuotas». No la uses para ver los anticipos (list_employee_advances) ni para registrar una deducción suelta (create_payroll_novelty). Requiere que esté pendiente para aprobar o rechazar; anular sirve si está pendiente, aprobado o en cobro. Las notas solo se guardan al aprobar. Devuelve el anticipo actualizado.',
+        'Aprueba, rechaza o anula un anticipo de sueldo; al aprobar arma las cuotas que se descuentan en nómina. Úsala para «apruébale el anticipo a Juan en 3 cuotas». No la uses para ver los anticipos (list_employee_advances) ni para registrar una deducción suelta (create_payroll_novelty). Requiere que esté pendiente para aprobar o rechazar; anular sirve si está pendiente, aprobado o en cobro. Las notas solo se guardan al aprobar. Para aprobar pregunta antes de dónde sale el dinero: caja, banco u otro medio. Devuelve el anticipo actualizado.',
       parameters: {
         type: 'object',
         properties: {
@@ -1767,6 +1883,16 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           notes: {
             type: 'string',
             description: 'Notas (opcional; solo se guardan al aprobar).',
+          },
+          payment_source: {
+            type: 'string',
+            description:
+              'De dónde sale el dinero, obligatorio al aprobar: cash (caja), bank (banco) u other (otro medio). Pregúntalo, no lo supongas.',
+          },
+          bank_account_id: {
+            type: 'number',
+            description:
+              'ID de la cuenta bancaria de la que sale (solo con bank y si la tienda tiene cuentas).',
           },
         },
         required: ['advance_id', 'action'],
@@ -1794,7 +1920,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               'action inválida: usa approve, reject o cancel. Revisa el anticipo con list_employee_advances.',
           };
         }
-        const validated = toValidatedDto(ApproveAdvanceDto, {
+        const validated = toValidatedDto(DecideAdvanceDto, {
           ...(args.amount_approved !== undefined && {
             amount_approved: args.amount_approved,
           }),
@@ -1802,13 +1928,22 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             installments: args.installments,
           }),
           ...(args.notes !== undefined && { notes: args.notes }),
+          ...advanceMoneyArgs(args),
         });
         if (!validated.ok) {
           return {
             status: 'error',
             target: 'Decidir anticipo',
             changes: [],
-            message: `${validated.message} Revisa amount_approved, installments y notes.`,
+            message: `${validated.message} Revisa amount_approved, installments, notes, payment_source y bank_account_id.`,
+          };
+        }
+        if (args.action === 'approve' && !validated.dto.payment_source) {
+          return {
+            status: 'error',
+            target: 'Decidir anticipo',
+            changes: [],
+            message: `${ADVANCE_MONEY_MISSING} ${ADVANCE_MONEY_HINT}`,
           };
         }
         let advance: AdvanceRow;
@@ -1839,6 +1974,42 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ' Revisa el estado con list_employee_advances.',
           };
         }
+        let moneyFrom: string | undefined;
+        if (args.action === 'approve') {
+          const source = validated.dto.payment_source!;
+          moneyFrom = ADVANCE_MONEY_LABELS[source];
+          if (source === 'bank') {
+            try {
+              const bank = await advanceBankAccount(
+                advancesService,
+                validated.dto.bank_account_id,
+              );
+              if (bank.missing) {
+                return {
+                  status: 'error',
+                  target: 'Decidir anticipo',
+                  changes: [],
+                  message: bank.missing,
+                };
+              }
+              if (bank.label) moneyFrom = `Banco: ${bank.label}`;
+            } catch (error) {
+              return {
+                status: 'error',
+                target: 'Decidir anticipo',
+                changes: [],
+                message: `No pude leer las cuentas bancarias de la tienda: ${describeReadError(error)} Intenta de nuevo.`,
+              };
+            }
+          }
+        }
+        // QUI-1399: anular uno ya entregado mueve dinero; se dice antes de confirmar.
+        const returned =
+          args.action === 'cancel' && advance.status !== 'pending'
+            ? toNumberOrNull(advance.amount_pending)
+            : null;
+        const returnsToCash =
+          'delivered_from_cash' in advance && advance.delivered_from_cash === true;
         const actionLabel =
           args.action === 'approve'
             ? 'Aprobar'
@@ -1878,11 +2049,41 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
                       validated.dto.installments ??
                       (advance as any).installments,
                   },
+                  {
+                    field: 'sale_de',
+                    label: 'El dinero sale de',
+                    from: null,
+                    to: moneyFrom,
+                  },
+                ]
+              : []),
+            ...(returned !== null
+              ? [
+                  {
+                    field: 'pendiente',
+                    label: 'Pendiente del empleado',
+                    from: returned,
+                    to: 0,
+                  },
+                  {
+                    field: 'vuelve_a',
+                    label: 'Ese dinero vuelve a',
+                    from: null,
+                    to: returnsToCash
+                      ? 'La caja de donde salió o, si ya cerró, la que tengas abierta'
+                      : 'Ninguna caja: no salió de una',
+                  },
                 ]
               : []),
           ],
           message:
-            'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
+            returned !== null
+              ? `El anticipo admite esta decisión. Anular da por devuelto todo lo pendiente y no se puede deshacer. ${
+                  returnsToCash
+                    ? 'El dinero vuelve a la caja.'
+                    : 'No entra dinero a ninguna caja; si lo recibiste en la caja, regístralo como pago.'
+                } Confirma solo si el empleado ya lo devolvió.`
+              : 'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
           domain: 'payroll',
         };
       },
@@ -1900,7 +2101,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             'Revisa el anticipo con list_employee_advances.',
           );
         }
-        const validated = toValidatedDto(ApproveAdvanceDto, {
+        const validated = toValidatedDto(DecideAdvanceDto, {
           ...(args.amount_approved !== undefined && {
             amount_approved: args.amount_approved,
           }),
@@ -1908,12 +2109,16 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             installments: args.installments,
           }),
           ...(args.notes !== undefined && { notes: args.notes }),
+          ...advanceMoneyArgs(args),
         });
         if (!validated.ok) {
           return writeToolError(
             validated.message,
-            'Revisa amount_approved, installments y notes.',
+            'Revisa amount_approved, installments, notes, payment_source y bank_account_id.',
           );
+        }
+        if (args.action === 'approve' && !validated.dto.payment_source) {
+          return writeToolError(ADVANCE_MONEY_MISSING, ADVANCE_MONEY_HINT);
         }
         try {
           const advance = await advancesService.findOne(advanceId);
@@ -2214,7 +2419,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               : []),
           ],
           message:
-            'La liquidación está calculada. Pagarla es el paso siguiente.',
+            'La liquidación está calculada. Pagarla es el paso siguiente. El gasto queda el día en que se aprueba; para dejarlo en el mes del retiro o en otra fecha, apruébala en Nómina › Liquidaciones.',
           domain: 'payroll',
         };
       },

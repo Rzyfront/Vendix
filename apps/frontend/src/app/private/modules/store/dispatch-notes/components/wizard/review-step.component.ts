@@ -18,7 +18,7 @@ import {
   WizardTerminalAction,
 } from '../../services/dispatch-note-wizard.service';
 import type { DispatchNote } from '../../interfaces/dispatch-note.interface';
-import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
+import { customerContactLabel, customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 
 /**
  * Review step (ref plan wizard remisión bidireccional — Ola 2, paso 4).
@@ -272,7 +272,7 @@ import { customerDisplayName } from '../../../../../../shared/utils/customer-dis
             class="w-14 h-14 rounded-full bg-[var(--color-success)] flex items-center justify-center shadow-lg"
             style="animation: successScale 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) 0.1s both"
           >
-            <app-icon name="check" [size]="28" color="#fff"></app-icon>
+            <app-icon name="check" [size]="28" color="var(--dark-on-fill, #fff)"></app-icon>
           </div>
         </div>
 
@@ -326,7 +326,7 @@ export class ReviewStepComponent {
   readonly wizardService = inject(DispatchNoteWizardService);
 
   customerName(customer: WizardCustomer): string {
-    return customerDisplayName(customer, '');
+    return customerDisplayName(customer, customerContactLabel(customer));
   }
 
   // Inputs

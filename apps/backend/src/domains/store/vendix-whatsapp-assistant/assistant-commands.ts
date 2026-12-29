@@ -14,6 +14,11 @@ export type AssistantCommand =
   /** Cambio que propuso una IA externa (QUI-1385). */
   | { kind: 'mcp_approve'; id: number }
   | { kind: 'mcp_discard'; id: number }
+  /** «¿Entraron 45 mil?». `amount: null`: falta la foto o el valor. */
+  | { kind: 'payment'; amount: number | null }
+  /** Uno de varios pagos iguales. */
+  | { kind: 'payment_pick'; check_id: number; notice_id: number }
+  | { kind: 'payment_apply'; check_id: number; payment_ref: string }
   | { kind: 'ask'; question: string };
 
 export const CHOICE = {
@@ -27,6 +32,11 @@ export const CHOICE = {
   transfer: (id: number) => `wa:transfer:${id}`,
   approveMcp: (id: number) => `wa:mcp-approve:${id}`,
   discardMcp: (id: number) => `wa:mcp-discard:${id}`,
+  pickPayment: (check_id: number, notice_id: number) => `wa:pay-pick:${check_id}_${notice_id}`,
+  applyPayment: (check_id: number, payment_ref: string) => {
+    const [type, id] = payment_ref.split(':');
+    return `wa:pay-apply:${check_id}_${type === 'payment_request' ? 'r' : 'o'}${id}`;
+  },
 };
 
 const QUERY_KEYS: FixedQueryKey[] = ['sales', 'low_stock', 'cash', 'payments', 'orders'];
@@ -77,7 +87,46 @@ export function readCommand(text: string): AssistantCommand {
   for (const [pattern, command] of WORDS) if (pattern.test(plain)) return command;
   const named = /^(?:cambiar a )?tienda (.+)$/.exec(plain);
   if (named) return { kind: 'stores', page: 1, name: named[1] };
+  const payment = readPaymentQuestion(text);
+  if (payment) return payment;
   return { kind: 'ask', question: text.trim() };
+}
+
+const ARRIVED = /\b(entro|entraron|llego|llegaron|cayo|cayeron|ingreso|ingresaron|se reflejo|se reflejaron)\b/;
+const CHECK_THIS =
+  /^(me )?(confirma|confirmame|confirmas|confirmar|revisa|revisame|revisas|verifica|verificame|verificas) (este|ese|el|un) (pago|comprobante)$/;
+const DID_IT_ARRIVE = /^(ya )?(entro|llego|cayo|se reflejo) (ya )?(el|este|ese|la|esta|esa) (pago|plata|transferencia)( ya)?$/;
+/** Otra pregunta, u otro momento: eso lo entiende Vex. */
+const NOT_THIS_PAYMENT =
+  /\b(cuant[oa]s?|unidades|productos?|pedidos?|orden(?:es)?|facturas?|mesas?|ventas?|clientes?|mercancia|cajas?|hoy|ayer|antier|anoche|manana|tarde|semana|mes|hora|horas|desde|entre|lunes|martes|miercoles|jueves|viernes|sabado|domingo|am|pm|a las?)\b/;
+
+/** Se habla de plata aunque el número venga suelto. */
+const MONEY = /\b(pesos|cop|plata|pagos?|transferencias?|consignacion(es)?)\b/;
+/** «2000 vasos»: tras el número viene lo que se cuenta, no un complemento como «hace un momento». */
+const COUNTED_THINGS =
+  /\d ?(?:mil|lucas|k|millon|millones|palos?)? (?!(?:mil|lucas|k|millon|millones|palos?|hace|ya|ahora|ahorita|recien|de|del|a|al|en|por|para|con|y|o|un|este|ese|si|no|gracias)\b)[a-z]/;
+
+/** «45 mil», «$45.000», «45000 pesos», «1,2 millones». Un pedazo de un número más largo, como un celular, no es un valor. */
+export function readSpokenAmount(text: string): number | null {
+  const words = /(?<![\d.,])(\d+(?:[.,]\d{1,2})?)\s*(mil|lucas|k|millon(?:es)?|millón|palos?)\b(.*)/i.exec(text);
+  if (words) {
+    // «45 mil 500»: mejor preguntar que buscar otro valor.
+    if (/\d/.test(words[3])) return null;
+    const unit = /^(mil|lucas|k)$/i.test(words[2]) ? 1_000 : 1_000_000;
+    return Math.round(Number(words[1].replace(',', '.')) * unit);
+  }
+  const digits = /(?<!\d[\d.,\s-]*)(\d{1,3}(?:[.,]\d{3})+|\d{4,9})(?![\d.,\s-]*\d)/.exec(text);
+  return digits ? Number(digits[1].replace(/\D/g, '')) : null;
+}
+
+/** Solo lo que se entiende sin duda. Lo demás sigue siendo una pregunta para Vex. */
+function readPaymentQuestion(text: string): AssistantCommand | null {
+  const plain = normalizeText(text).replace(/^(hola|oye|vex|por favor) (?=\S)/, '').replace(/ por favor$/, '');
+  if (CHECK_THIS.test(plain) || DID_IT_ARRIVE.test(plain)) return { kind: 'payment', amount: null };
+  if (!ARRIVED.test(plain) || NOT_THIS_PAYMENT.test(plain)) return null;
+  if (!text.includes('$') && !MONEY.test(plain) && COUNTED_THINGS.test(plain)) return null;
+  const amount = readSpokenAmount(text);
+  return amount && amount >= 1_000 ? { kind: 'payment', amount } : null;
 }
 
 /** Con un cambio esperando, esto no es una pregunta: se aprueba con el botón. */
@@ -94,6 +143,16 @@ export const looksLikeAmount = (text: string): boolean => /^\s*\$?[\s\d.,']*\d[\
 export function readChoice(id: string): AssistantCommand | null {
   if (id === CHOICE.menu) return { kind: 'menu' };
   if (id === CHOICE.support) return { kind: 'support' };
+  const pick = /^wa:pay-pick:([1-9]\d{0,8})_([1-9]\d{0,8})$/.exec(id);
+  if (pick) return { kind: 'payment_pick', check_id: Number(pick[1]), notice_id: Number(pick[2]) };
+  const apply = /^wa:pay-apply:([1-9]\d{0,8})_([or])([1-9]\d{0,9})$/.exec(id);
+  if (apply) {
+    return {
+      kind: 'payment_apply',
+      check_id: Number(apply[1]),
+      payment_ref: `${apply[2] === 'r' ? 'payment_request' : 'order_payment'}:${apply[3]}`,
+    };
+  }
   const [, scope, value] = /^wa:(stores|store|query|approve|discard|transfer|mcp-approve|mcp-discard):(\w+)$/.exec(id) ?? [];
   if (scope === 'query') {
     const query = QUERY_KEYS.find((key) => key === value);

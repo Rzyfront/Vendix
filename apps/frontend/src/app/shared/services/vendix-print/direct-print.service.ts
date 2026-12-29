@@ -1,19 +1,36 @@
 import { Injectable, inject } from '@angular/core';
-import { firstValueFrom, retry, throwError, timeout, timer } from 'rxjs';
+import { MonoTypeOperatorFunction, firstValueFrom, pipe, retry, throwError, timeout, timer } from 'rxjs';
 
 import { VendixPrintApiService } from './vendix-print-api.service';
 import { VendixPrintLiveService } from './vendix-print-live.service';
-import { DirectPrintFormat, PrintJob, PrintNotice } from './vendix-print.models';
+import {
+  DirectPrintFormat,
+  LocalPrintDocument,
+  PrintJob,
+  PrintNotice,
+  isCertificate,
+} from './vendix-print.models';
 
 const SEND_TIMEOUT_MS = 12_000;
 const SEND_RETRY_DELAY_MS = 1_000;
 /** Tras un envío sin respuesta, volver a tocar «Imprimir» repite el mismo envío. */
 const UNRESOLVED_MS = 2 * 60_000;
+/** En una masiva: tantas seguidas sin respuesta y el resto ya no se intenta. */
+export const MAX_UNANSWERED_IN_A_ROW = 2;
+/** Dos toques seguidos al mismo botón son la misma impresión. */
+const DOUBLE_TAP_MS = 3_000;
 
 const DIRECT_FORMATS: readonly string[] = [
   'kitchen_ticket',
   'pos_sale_ticket',
   'pos_electronic_invoice',
+  'dispatch_ticket',
+  'dispatch_note',
+  'cash_session_close',
+  'quotation',
+  'purchase_order',
+  'fiscal_electronic_invoice',
+  'dispatch_route',
 ] satisfies DirectPrintFormat[];
 
 export interface DirectPrintRequest {
@@ -23,6 +40,24 @@ export interface DirectPrintRequest {
   notices?: PrintNotice[];
   /** Calla si todo va bien; un equipo desconectado se avisa siempre. */
   quiet?: boolean;
+  /**
+   * Una de varias: no avisa nada, quien las manda avisa al final (`announce`). Si el
+   * servidor rechaza esta, vuelve sin trabajos en vez de `null`: las demás sí van.
+   */
+  silent?: boolean;
+}
+
+/** Un documento que arma la pantalla, ya listo y con las medidas de su papel. */
+export interface LocalPrintRequest {
+  document: LocalPrintDocument;
+  documentId: number | string;
+  orderId?: number;
+  title: string;
+  html: string;
+  copies: number;
+  widthMm: number;
+  printableWidthMm: number;
+  contentWidthMm: number;
 }
 
 export interface DirectPrintResult {
@@ -33,26 +68,63 @@ export interface DirectPrintResult {
   announced: boolean;
 }
 
+/** Nadie contestó: la hoja pudo salir. No se imprime por otro lado. */
+export class PrintUnansweredError extends Error {
+  constructor() {
+    super('No sabemos si la impresora recibió el documento. Mira la impresora antes de volver a imprimir.');
+    this.name = 'PrintUnansweredError';
+  }
+}
+
+/** Lo que se le dice a la persona: si nadie contestó, que mire la impresora antes de repetir. */
+export const printFailureMessage = (error: unknown, fallback: string): string =>
+  error instanceof PrintUnansweredError ? error.message : fallback;
+
 /** Sin respuesta clara: la hoja pudo quedar en la cola o no. */
-function isUnanswered(error: unknown): boolean {
+export function isUnanswered(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status !== 'number' || status === 0 || status === 502 || status === 504;
 }
+
+/**
+ * Corta si nadie contesta y repite una vez; un rechazo del servidor no se repite.
+ * `retryError`: con qué error queda si también falla el segundo intento.
+ */
+export const patient = <T>(
+  retryError: (error: unknown) => unknown = (error) => error,
+): MonoTypeOperatorFunction<T> =>
+  pipe(
+    timeout<T>(SEND_TIMEOUT_MS),
+    retry<T>({
+      delay: (error: unknown, attempt: number) => {
+        if (attempt > 1) return throwError(() => retryError(error));
+        return isUnanswered(error) ? timer(SEND_RETRY_DELAY_MS) : throwError(() => error);
+      },
+    }),
+  );
+
+/**
+ * Para mandar una hoja: el primer envío quedó sin respuesta y pudo entrar a la cola,
+ * así que un rechazo del segundo no prueba que no vaya a salir.
+ */
+const patientSend = <T>(): MonoTypeOperatorFunction<T> =>
+  patient<T>(() => new PrintUnansweredError());
 
 /** Manda un documento a Vendix Print, si la tienda le puso impresora. */
 @Injectable({ providedIn: 'root' })
 export class DirectPrintService {
   private readonly api = inject(VendixPrintApiService);
   private readonly live = inject(VendixPrintLiveService);
-  private readonly unresolved = new Map<string, { id: string; at: number }>();
+  /** Impresiones recientes: `until` = hasta cuándo volver a tocar repite la misma. */
+  private readonly recent = new Map<string, { id: string; until: number }>();
 
   /**
    * `null` = imprimir como siempre, con el cuadro del navegador: la tienda no usa
    * Vendix Print, el documento no tiene impresora, la persona no tiene permiso o el
    * servidor rechazó el envío (nada quedó en la cola).
    *
-   * Rechaza si nadie contestó, ni al repetirlo: ahí no se pasa al navegador, porque
-   * la hoja pudo quedar en la cola y saldría dos veces.
+   * Rechaza con `PrintUnansweredError` si nadie contestó, ni al repetirlo: ahí no se
+   * pasa al navegador, porque la hoja pudo quedar en la cola y saldría dos veces.
    */
   async send(request: DirectPrintRequest): Promise<DirectPrintResult | null> {
     const format = request.formatType as DirectPrintFormat;
@@ -60,51 +132,115 @@ export class DirectPrintService {
 
     const trigger = request.automatic ? 'auto' : 'manual';
     const document_id = String(request.documentId);
-    const key = `${trigger}|${format}|${document_id}`;
+    const notices = request.notices ?? [];
+    const key = [trigger, format, document_id, ...notices].join('|');
     // La comanda automática va sin identificador: entra una sola vez aunque la
     // pidan varias pantallas. Cada envío a cocina es un ticket nuevo.
     const request_id =
       request.automatic && format === 'kitchen_ticket' ? undefined : this.requestId(key);
-    try {
-      const { jobs, browser_documents } = await firstValueFrom(
+    const sent = await this.deliver(key, () =>
+      firstValueFrom(
         this.api
           .send({
             format_type: format,
             document_id,
             trigger,
             ...(request_id && { request_id }),
-            ...(request.notices?.length && { notices: request.notices }),
+            ...(notices.length && { notices }),
           })
-          .pipe(
-            timeout(SEND_TIMEOUT_MS),
-            retry({
-              count: 1,
-              delay: (error: unknown) =>
-                isUnanswered(error) ? timer(SEND_RETRY_DELAY_MS) : throwError(() => error),
-            }),
-          ),
-      );
-      this.unresolved.delete(key);
-      if (jobs.length === 0) return null;
-      const announced = await this.live.announceSent(
-        jobs,
-        request.quiet ? null : 'Enviado a la impresora.',
-      );
-      return { jobs, browserDocuments: browser_documents, announced };
-    } catch (error) {
-      if (isUnanswered(error)) throw error;
-      this.unresolved.delete(key);
+          .pipe(patientSend()),
+      ),
+    );
+    if (!sent) {
+      return request.silent
+        ? { jobs: [], browserDocuments: [document_id], announced: false }
+        : null;
+    }
+    const { jobs, browser_documents } = sent;
+    if (format === 'kitchen_ticket' && browser_documents.length > 0) {
+      this.live.announceMissingPrinter();
+    }
+    if (jobs.length === 0) {
+      this.recent.delete(key);
       return null;
+    }
+    const announced =
+      !request.silent &&
+      (await this.announce(jobs, request.quiet ? null : 'Enviado a la impresora.'));
+    return { jobs, browserDocuments: browser_documents, announced };
+  }
+
+  /**
+   * Lo mismo para un documento que arma la pantalla: sale por la impresora de tickets
+   * o, si es un certificado de retención, por la suya.
+   * `null` = la imprime el navegador; rechaza si nadie contestó.
+   */
+  async sendLocal(request: LocalPrintRequest): Promise<DirectPrintResult | null> {
+    const certificate = isCertificate(request.document) ? request.document : null;
+    if (!(await this.live.printsDirect(certificate ?? 'pos_sale_ticket'))) return null;
+    // La hora impresa cambia entre dos toques; lo demás del papel, no.
+    const paper = request.html.replace(/\d{1,2}:\d{2}(:\d{2})?/g, '');
+    const key = [request.document, request.documentId, paper].join('|');
+    const request_id = this.requestId(key);
+    const job = await this.deliver(key, () =>
+      firstValueFrom(
+        this.api
+          .sendLocal({
+            document: request.document,
+            document_id: String(request.documentId),
+            title: request.title.slice(0, 160),
+            html: request.html,
+            copies: request.copies,
+            width_mm: request.widthMm,
+            printable_width_mm: request.printableWidthMm,
+            content_width_mm: request.contentWidthMm,
+            request_id,
+            ...(request.orderId && { order_id: request.orderId }),
+          })
+          .pipe(patientSend()),
+      ),
+    );
+    if (job === undefined) return null;
+    if (!job) {
+      this.recent.delete(key);
+      if (!certificate) this.live.announceMissingRegister();
+      return null;
+    }
+    return { jobs: [job], browserDocuments: [], announced: await this.announce([job]) };
+  }
+
+  /** Dice cómo quedaron los envíos. Con `null` calla si todo va bien. */
+  announce(jobs: PrintJob[], message: string | null = 'Enviado a la impresora.'): Promise<boolean> {
+    return this.live.announceSent(jobs, message);
+  }
+
+  /** `undefined` si el servidor lo rechazó: nada quedó en la cola. */
+  private async deliver<T>(key: string, request: () => Promise<T>): Promise<T | undefined> {
+    try {
+      const answer = await request();
+      const entry = this.recent.get(key);
+      if (entry) entry.until = Date.now() + DOUBLE_TAP_MS;
+      return answer;
+    } catch (error) {
+      // Conserva el identificador dos minutos: volver a tocar repite el mismo envío.
+      if (isUnanswered(error)) {
+        throw error instanceof PrintUnansweredError ? error : new PrintUnansweredError();
+      }
+      this.recent.delete(key);
+      console.error('[DirectPrintService] Vendix Print rechazó el envío:', error);
+      // 403: la persona no puede imprimir directo; para ella todo sigue como siempre.
+      if ((error as { status?: unknown }).status !== 403) this.live.announceRejected();
+      return undefined;
     }
   }
 
   private requestId(key: string): string {
     const now = Date.now();
-    for (const [k, { at }] of this.unresolved) {
-      if (now - at > UNRESOLVED_MS) this.unresolved.delete(k);
+    for (const [k, { until }] of this.recent) {
+      if (now > until) this.recent.delete(k);
     }
-    const id = this.unresolved.get(key)?.id ?? crypto.randomUUID();
-    this.unresolved.set(key, { id, at: now });
+    const id = this.recent.get(key)?.id ?? crypto.randomUUID();
+    this.recent.set(key, { id, until: now + UNRESOLVED_MS });
     return id;
   }
 }

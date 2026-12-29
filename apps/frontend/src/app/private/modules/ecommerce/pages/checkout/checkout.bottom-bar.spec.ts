@@ -117,6 +117,8 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
             cart: signal(cart),
             getCart: () => of(cart),
             getShippingEstimates: () => of(null),
+            guestOrderAtAddi: () => null,
+            forgetGuestOrderAtAddi: () => undefined,
             hasOnlyServices: () =>
               items.every((i) => i.product.product_type === 'service'),
             hasPhysicalItems: () =>

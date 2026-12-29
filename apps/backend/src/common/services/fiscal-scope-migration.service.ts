@@ -6,9 +6,11 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { AutoEntryService } from '../../domains/store/accounting/auto-entries/auto-entry.service';
 import { AuditService } from '../audit/audit.service';
 import {
   ErrorCodes,
@@ -17,6 +19,7 @@ import {
   NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS,
   VendixHttpException,
 } from '../errors';
+import { isPostgresTimeoutError } from '../errors/prisma-busy.util';
 import {
   FiscalScopeService,
   OrganizationFiscalScope,
@@ -24,6 +27,48 @@ import {
 import { FiscalStatusResolverService } from './fiscal-status-resolver.service';
 import { assertNotPlatformOrganizationScopeChange } from './platform-org-scope.guard';
 import type { OrganizationOperatingScope } from './operating-scope.service';
+import {
+  applyFiscalScopeTransfer,
+  hasOpenSupplierAdvances,
+  OPEN_SUPPLIER_ADVANCES_NOTICE,
+  type FiscalScopeTransferOptions,
+  type FiscalScopeTransferPlan,
+  type FiscalScopeTransferSummary,
+  lockFiscalScopeTransfer,
+  lockSupplierReception,
+  moveSupplierReception,
+  planFiscalScopeTransfer,
+} from './fiscal-scope-transfer';
+
+/** Límites de la transacción única, en milisegundos. */
+const FISCAL_SCOPE_TX_LIMITS = {
+  maxWait: 5_000,
+  timeout: 40_000,
+  lockTimeout: 5_000,
+};
+
+/** Avisos que esperan a un origen que puede no estar en la contabilidad. */
+const NOTICES_WAITING_FOR_ORIGIN = ['SKIPPED_ORIGIN_UNPOSTED', 'SKIPPED_SALE_COST_NOT_BOOKED'];
+const NOTICES_CHECKED_AT_ONCE = 10;
+/** Tope por comprobación, para caber en la transacción. Los que pasan de aquí siguen frenando. */
+const NOTICES_CHECKED_MAX = 500;
+
+/**
+ * Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo.
+ * Las retenciones pendientes no están: no se quitan solas y el día 1 lo frenarían.
+ */
+const SCHEDULABLE_BLOCKERS: readonly FiscalScopeBlockerCode[] = [
+  FiscalScopeBlockerCodes.NOT_PERIOD_START,
+  FiscalScopeBlockerCodes.PREVIOUS_PERIODS_OPEN,
+  FiscalScopeBlockerCodes.PENDING_ACCOUNTING_ENTRIES,
+  FiscalScopeBlockerCodes.PENDING_PAYROLL_RUNS,
+  FiscalScopeBlockerCodes.PENDING_PAYROLL_SETTLEMENTS,
+];
+
+export interface FiscalScopeChangeOptions extends FiscalScopeTransferOptions {
+  /** Cambio programado que se está aplicando: se marca en la misma transacción. */
+  scheduled_change_id?: number;
+}
 
 export interface FiscalScopeMigrationPreview {
   organization_id: number;
@@ -38,6 +83,10 @@ export interface FiscalScopeMigrationPreview {
     message: string;
     details?: any;
   }>;
+  /** Qué cambia, qué se conserva y qué falta (solo al pasar a la organización). */
+  transfer?: FiscalScopeTransferSummary;
+  /** Día en que se podría aplicar solo, si hoy no se puede por la fecha. */
+  schedulable_for?: string | null;
 }
 
 export interface FiscalScopeMigrationResult {
@@ -60,6 +109,8 @@ export class FiscalScopeMigrationService {
     private readonly eventEmitter?: EventEmitter2,
     @Optional()
     private readonly fiscalStatusResolver?: FiscalStatusResolverService,
+    @Optional()
+    private readonly moduleRef?: ModuleRef,
   ) {}
 
   async proposeChange(
@@ -67,6 +118,7 @@ export class FiscalScopeMigrationService {
     new_scope: OrganizationFiscalScope,
     _userId: number,
     _reason?: string,
+    options: FiscalScopeTransferOptions = {},
   ): Promise<FiscalScopeMigrationPreview> {
     this.assertScopeValue(new_scope);
 
@@ -115,18 +167,29 @@ export class FiscalScopeMigrationService {
     await this.collectCommonBlockers(preview);
 
     if (preview.direction === 'NOOP') {
-      preview.warnings.push('Target fiscal scope equals current scope (no-op).');
+      preview.warnings.push('La organización ya está en ese modo.');
       preview.can_apply = preview.blockers.length === 0;
       return preview;
     }
 
     if (preview.direction === 'UP') {
-      await this.collectUpBlockers(organization_id, baseClient, preview);
+      await this.collectUpBlockers(organization_id, baseClient, preview, options);
     } else {
       await this.collectDownBlockers(organization_id, baseClient, preview);
+      if (await hasOpenSupplierAdvances(baseClient, organization_id)) {
+        preview.warnings.push(OPEN_SUPPLIER_ADVANCES_NOTICE);
+      }
     }
 
     preview.can_apply = preview.blockers.length === 0;
+    preview.schedulable_for =
+      preview.direction === 'UP' &&
+      preview.blockers.some(
+        (b) => b.code === FiscalScopeBlockerCodes.NOT_PERIOD_START,
+      ) &&
+      preview.blockers.every((b) => SCHEDULABLE_BLOCKERS.includes(b.code))
+        ? startOfNextMonthBogota(new Date())
+        : null;
     return preview;
   }
 
@@ -136,7 +199,8 @@ export class FiscalScopeMigrationService {
     userId: number,
     reason?: string,
     force = false,
-  ): Promise<FiscalScopeMigrationResult & { forced: boolean }> {
+    options: FiscalScopeChangeOptions = {},
+  ): Promise<FiscalScopeMigrationResult & { forced: boolean; noop: boolean }> {
     this.assertScopeValue(new_scope);
     if (!userId || !Number.isFinite(userId)) {
       throw new BadRequestException('userId is required to apply a fiscal scope change');
@@ -149,7 +213,17 @@ export class FiscalScopeMigrationService {
       );
     }
 
+    const going_up = new_scope === 'ORGANIZATION';
     const result = await this.globalPrisma.$transaction(async (tx: any) => {
+      if (going_up) {
+        await tx.$executeRawUnsafe(
+          `SET LOCAL lock_timeout = '${FISCAL_SCOPE_TX_LIMITS.lockTimeout}ms'`,
+        );
+      }
+      await lockSupplierReception(tx, organization_id);
+      // `NO KEY UPDATE` al subir: excluye a otro cambio de modo, pero deja que un
+      // documento que se está numerando termine (su reserva apunta a esta fila) en
+      // vez de esperarse mutuamente.
       const lockedRows = (await tx.$queryRawUnsafe(
         `SELECT id,
                 fiscal_scope::text AS fiscal_scope,
@@ -158,7 +232,7 @@ export class FiscalScopeMigrationService {
                 is_platform
            FROM organizations
           WHERE id = $1
-          FOR UPDATE`,
+          ${going_up ? 'FOR NO KEY UPDATE' : 'FOR UPDATE'}`,
         organization_id,
       )) as Array<{
         id: number;
@@ -195,6 +269,7 @@ export class FiscalScopeMigrationService {
           noop: true,
           forced: false,
           forcedBlockerSnapshot: null as any,
+          pending: [] as string[],
         };
       }
 
@@ -209,9 +284,31 @@ export class FiscalScopeMigrationService {
         blockers: [],
       };
 
+      // La numeración se bloquea ANTES de comprobar: lo que se decide sobre ella
+      // es lo que se traslada.
+      let organization_entity_id: number | null = null;
+      let plan: FiscalScopeTransferPlan | null = null;
       await this.collectCommonBlockers(inTxPreview);
       if (inTxPreview.direction === 'UP') {
-        await this.collectUpBlockers(organization_id, tx, inTxPreview);
+        if (inTxPreview.blockers.length === 0) {
+          const entity =
+            await this.fiscalScope.ensureOrganizationFiscalAccountingEntity(
+              organization_id,
+              tx,
+            );
+          organization_entity_id = entity.id;
+          await lockFiscalScopeTransfer(
+            tx,
+            await planFiscalScopeTransfer(tx, organization_id, options),
+            entity.id,
+          );
+        }
+        plan = await this.collectUpBlockers(
+          organization_id,
+          tx,
+          inTxPreview,
+          options,
+        );
       } else {
         await this.collectDownBlockers(organization_id, tx, inTxPreview);
       }
@@ -222,7 +319,8 @@ export class FiscalScopeMigrationService {
       if (invalidCombination) {
         throw new ConflictException({
           error_code: ErrorCodes.FISCAL_SCOPE_INVALID_COMBINATION.code,
-          message: 'Fiscal scope change blocked by invalid scope combination',
+          message:
+            'Primero cambia la forma de trabajar de las tiendas a modo organización.',
           code: ErrorCodes.FISCAL_SCOPE_INVALID_COMBINATION.code,
           blockers: inTxPreview.blockers,
         });
@@ -240,7 +338,8 @@ export class FiscalScopeMigrationService {
       if (hadBlockers && !canForce) {
         throw new ConflictException({
           error_code: ErrorCodes.FISCAL_SCOPE_CHANGE_BLOCKED.code,
-          message: 'Fiscal scope change blocked by pre-conditions',
+          message:
+            'Todavía no se puede cambiar el modo. Revisa lo que falta y vuelve a intentarlo; no se cambió nada.',
           code: ErrorCodes.FISCAL_SCOPE_CHANGE_BLOCKED.code,
           blockers: inTxPreview.blockers,
         });
@@ -255,7 +354,7 @@ export class FiscalScopeMigrationService {
         : null;
 
       if (inTxPreview.direction === 'UP') {
-        await this.applyUpMutations(organization_id, tx);
+        await applyFiscalScopeTransfer(tx, plan!, organization_entity_id!);
         await this.fiscalStatusResolver?.consolidateFiscalStatusToOrganization(
           organization_id,
           tx,
@@ -284,6 +383,12 @@ export class FiscalScopeMigrationService {
         },
         select: { id: true, changed_at: true },
       });
+      await this.settleScheduledChange(
+        tx,
+        organization_id,
+        audit.id,
+        options.scheduled_change_id,
+      );
 
       return {
         organization_id,
@@ -294,7 +399,15 @@ export class FiscalScopeMigrationService {
         noop: false,
         forced: canForce && hadBlockers,
         forcedBlockerSnapshot,
+        pending: plan?.summary.missing.map((m) => m.message) ?? [],
       };
+    }, {
+      maxWait: FISCAL_SCOPE_TX_LIMITS.maxWait,
+      timeout: FISCAL_SCOPE_TX_LIMITS.timeout,
+    }).catch((error: unknown) => {
+      // La transacción se deshizo entera: nada cambió.
+      if (!isPostgresTimeoutError(error)) throw error;
+      throw new VendixHttpException(ErrorCodes.SYS_BUSY_001);
     });
 
     this.fiscalScope.invalidateFiscalScopeCache(organization_id);
@@ -308,6 +421,8 @@ export class FiscalScopeMigrationService {
         audit_log_id: result.audit_log_id,
         forced: result.forced,
         applied_at: result.applied_at,
+        // Lo que queda por hacer: el programado se aplica sin nadie mirando.
+        pending: result.pending,
       });
 
       try {
@@ -348,7 +463,36 @@ export class FiscalScopeMigrationService {
       audit_log_id: result.audit_log_id,
       applied_at: result.applied_at,
       forced: result.forced,
+      noop: result.noop,
     };
+  }
+
+  /**
+   * El programado que se aplica queda `applied` en esta misma transacción: no
+   * puede aplicarse dos veces. Un cambio hecho a mano deja sin efecto el
+   * pendiente.
+   */
+  private async settleScheduledChange(
+    tx: any,
+    organization_id: number,
+    audit_log_id: number,
+    scheduled_change_id?: number,
+  ): Promise<void> {
+    const now = new Date();
+    if (scheduled_change_id != null) {
+      const { count } = await tx.fiscal_scope_scheduled_changes.updateMany({
+        where: { id: scheduled_change_id, organization_id, status: 'pending' },
+        data: { status: 'applied', applied_at: now, audit_log_id, updated_at: now },
+      });
+      if (count !== 1) {
+        throw new VendixHttpException(ErrorCodes.FISCAL_SCOPE_SCHEDULE_NOT_FOUND);
+      }
+      return;
+    }
+    await tx.fiscal_scope_scheduled_changes.updateMany({
+      where: { organization_id, status: 'pending' },
+      data: { status: 'cancelled', cancelled_at: now, updated_at: now },
+    });
   }
 
   async getRecentAuditLog(organization_id: number, take = 10) {
@@ -377,7 +521,7 @@ export class FiscalScopeMigrationService {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.INVALID_COMBINATION,
         message:
-          'No se permite fiscal_scope=ORGANIZATION cuando operating_scope=STORE. Cambia primero el modo operativo a ORGANIZATION.',
+          'Hoy cada tienda trabaja por separado. Para facturar como una sola empresa, primero cambia la forma de trabajar a modo organización; después sigue este cambio.',
         details: {
           operating_scope: preview.current_operating_scope,
           target_fiscal_scope: preview.target_fiscal_scope,
@@ -391,26 +535,23 @@ export class FiscalScopeMigrationService {
     organization_id: number,
     client: any,
     preview: FiscalScopeMigrationPreview,
-  ) {
-    const dianConfigCount = await client.dian_configurations.count({
-      where: { organization_id, configuration_type: 'invoicing' },
-    });
-    if (dianConfigCount > 1) {
-      preview.warnings.push(
-        `${dianConfigCount} configuraciones DIAN de facturación existen en la organización; al consolidar fiscalmente se usará la entidad fiscal consolidada.`,
-      );
-    }
+    options: FiscalScopeTransferOptions,
+  ): Promise<FiscalScopeTransferPlan> {
+    const plan = await planFiscalScopeTransfer(client, organization_id, options);
+    preview.blockers.push(...plan.blockers);
+    preview.warnings.push(...plan.warnings);
+    preview.transfer = plan.summary;
 
     await this.collectPendingPayrollBlockers(organization_id, client, preview);
     await this.collectPendingWithholdingBlockers(organization_id, client, preview);
     await this.collectPeriodStartBlockers(organization_id, client, preview);
 
-    // F8 (F8-P2 = B): en modo organización ninguna tienda emite factura,
-    // documento soporte ni POS sin una resolución asignada explícitamente; el
-    // cambio no asigna nada por su cuenta.
+    // F8 (F8-P2 = B): en modo organización ninguna tienda emite sin una
+    // numeración propia. Las que ya la tienen la conservan (QUI-1451).
     preview.warnings.push(
-      'En modo organización, cada tienda factura solo con la resolución que la organización le asigne en Facturación → Resoluciones. Hasta asignarla, la tienda no podrá emitir factura, documento soporte ni documento equivalente POS.',
+      'Cada tienda factura solo con su propia numeración. Una tienda sin numeración no puede facturar hasta que la organización le asigne una en Facturación → Resoluciones.',
     );
+    return plan;
   }
 
   /**
@@ -426,49 +567,171 @@ export class FiscalScopeMigrationService {
   ) {
     const month_start = startOfCurrentMonthBogota(new Date());
 
+    const going_up = preview.direction === 'UP';
+    const can_wait = !preview.blockers.some(
+      (b) => b.code === FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
+    );
     const documentsThisMonth = await client.invoices.count({
       where: {
         organization_id,
         status: { not: 'draft' },
-        issue_date: { gte: month_start },
+        OR: [
+          { issue_date: { gte: month_start } },
+          // Fecha sin hora: se guarda a medianoche UTC, que en Colombia todavía
+          // es el día anterior. El documento es del día 1.
+          { issue_date: startOfCurrentMonthDate(month_start) },
+        ],
       },
     });
     if (documentsThisMonth > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.NOT_PERIOD_START,
-        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. Programa el cambio para el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.`,
-        details: { count: documentsThisMonth },
+        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. ${going_up && can_wait ? 'Déjalo programado para el primer día del próximo mes, o vuelve a hacerlo ese día antes de emitir.' : 'Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.'}`,
+        details: { count: documentsThisMonth, action: 'schedule' },
       });
     }
 
+    const previous_open_where = {
+      organization_id,
+      status: { in: ['open', 'closing'] },
+      end_date: { lt: month_start },
+      // Un cobro viejo puede abrir un mes en el libro que hoy no es el vigente.
+      // Ese mes se ve y se cierra después del cambio, no antes. Los periodos sin
+      // libro propio cuentan siempre.
+      NOT: { accounting_entity: { store_id: going_up ? null : { not: null } } },
+    };
     const previousOpen = await client.fiscal_periods.count({
-      where: {
-        organization_id,
-        status: { in: ['open', 'closing'] },
-        end_date: { lt: month_start },
-      },
+      where: previous_open_where,
     });
     if (previousOpen > 0) {
+      const store_names = going_up
+        ? await this.storesWithOpenPeriods(previous_open_where, client)
+        : [];
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PREVIOUS_PERIODS_OPEN,
-        message: `Hay ${previousOpen} periodos fiscales de meses anteriores sin cerrar. Ciérralos antes de cambiar de modo.`,
+        message: `Hay ${previousOpen} ${previousOpen === 1 ? 'mes anterior' : 'meses anteriores'} sin cerrar en la contabilidad${store_names.length > 0 ? ` de ${store_names.map((name) => `«${name}»`).join(', ')}` : ''}. ${previousOpen === 1 ? 'Ciérralo' : 'Ciérralos'} antes de cambiar de modo.`,
         details: {
           count: previousOpen,
+          store_names,
           remediation_link: '/admin/accounting/fiscal-periods',
         },
       });
     }
 
+    const pending_where = {
+      organization_id,
+      resolved_at: null,
+      // Su asiento ya existe: no hay nada por registrar.
+      NOT: { error_message: { startsWith: 'DETECTED_' } },
+      id: { notIn: await this.noticesWithoutEntry(organization_id, client) },
+    };
     const pendingEntries = await client.accounting_entry_failures.count({
-      where: { organization_id, resolved_at: null },
+      where: pending_where,
     });
     if (pendingEntries > 0) {
+      const store_names = await this.storesWithPendingEntries(
+        organization_id,
+        pending_where,
+        client,
+      );
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PENDING_ACCOUNTING_ENTRIES,
-        message: `Hay ${pendingEntries} asientos contables pendientes en la cola. Resuélvelos antes de cambiar de modo.`,
-        details: { count: pendingEntries },
+        message: `Hay ${pendingEntries} asientos contables pendientes${store_names.length > 0 ? ` en ${store_names.map((name) => `«${name}»`).join(', ')}` : ''}. Entra a la contabilidad de ${store_names.length === 1 ? 'esa tienda' : 'cada tienda'}, resuélvelos y vuelve aquí.`,
+        details: {
+          count: pendingEntries,
+          store_names,
+          remediation_link: '/admin/stores',
+        },
       });
     }
+  }
+
+  /**
+   * Avisos abiertos de los que hoy se comprueba que no hay asiento por hacer: su origen no
+   * está en la contabilidad ni pendiente de entrar. Si no se puede comprobar, no está aquí.
+   */
+  private async noticesWithoutEntry(
+    organization_id: number,
+    client: any,
+  ): Promise<number[]> {
+    if (!this.moduleRef) return [];
+    const notices: Array<{
+      id: number;
+      organization_id: number;
+      source_type: string | null;
+      error_message: string;
+      event_payload: unknown;
+    }> = await client.accounting_entry_failures.findMany({
+      where: {
+        organization_id,
+        resolved_at: null,
+        OR: NOTICES_WAITING_FOR_ORIGIN.map((cause) => ({
+          error_message: { startsWith: cause },
+        })),
+      },
+      select: {
+        id: true,
+        organization_id: true,
+        source_type: true,
+        error_message: true,
+        event_payload: true,
+      },
+      orderBy: { id: 'asc' },
+      take: NOTICES_CHECKED_MAX,
+    });
+    const ids: number[] = [];
+    for (let i = 0; i < notices.length; i += NOTICES_CHECKED_AT_ONCE) {
+      await Promise.all(
+        notices.slice(i, i + NOTICES_CHECKED_AT_ONCE).map(async (notice) => {
+          try {
+            const entries = this.moduleRef!.get(AutoEntryService, { strict: false });
+            if (!(await entries.noticeCanPost(notice))) ids.push(notice.id);
+          } catch (error) {
+            this.logger.warn(
+              `Accounting notice #${notice.id} could not be checked, it still counts: ${(error as Error).message}`,
+            );
+          }
+        }),
+      );
+    }
+    return ids;
+  }
+
+  /** Tiendas con meses anteriores abiertos, para no buscarlas una por una. */
+  private async storesWithOpenPeriods(
+    where: object,
+    client: any,
+  ): Promise<string[]> {
+    const rows: Array<{
+      accounting_entity: { store: { name: string } | null } | null;
+    }> = await client.fiscal_periods.findMany({
+      where,
+      distinct: ['accounting_entity_id'],
+      select: { accounting_entity: { select: { store: { select: { name: true } } } } },
+      orderBy: { accounting_entity_id: 'asc' },
+    });
+    return rows.flatMap((row) => row.accounting_entity?.store?.name ?? []);
+  }
+
+  /** Para nombrar las tiendas: la persona sabe a cuál entrar. */
+  private async storesWithPendingEntries(
+    organization_id: number,
+    where: object,
+    client: any,
+  ): Promise<string[]> {
+    const rows: Array<{ store_id: number | null }> =
+      await client.accounting_entry_failures.findMany({
+        where: { ...where, store_id: { not: null } },
+        distinct: ['store_id'],
+        select: { store_id: true },
+      });
+    if (rows.length === 0) return [];
+    const stores: Array<{ name: string }> = await client.stores.findMany({
+      where: { organization_id, id: { in: rows.map((r) => r.store_id) } },
+      select: { name: true },
+      orderBy: { id: 'asc' },
+    });
+    return stores.map((s) => s.name);
   }
 
   private async collectDownBlockers(
@@ -569,11 +832,11 @@ export class FiscalScopeMigrationService {
     if (missingTaxStores.length > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.MISSING_TAX_ID,
-        message: `${missingTaxStores.length} tiendas activas no tienen tax_id/NIT propio.`,
+        message: `${missingTaxStores.length} tiendas activas no tienen su propio NIT.`,
         details: {
           count: missingTaxStores.length,
           store_ids: missingTaxStores.map((s: any) => s.id),
-          remediation_link: '/admin/settings/fiscal-activation',
+          remediation_link: '/admin/stores',
         },
       });
     }
@@ -584,9 +847,13 @@ export class FiscalScopeMigrationService {
         status: { in: ['draft', 'in_progress'] },
       },
     });
+    // QUI-1400: the balance of a stock transfer belongs to no consolidation
+    // session, so nothing there can close it; it is a normal debt between two
+    // stores with separate books and does not stop the change.
     const openIntercompany = await client.intercompany_transactions.count({
       where: {
         organization_id,
+        origin: { not: 'stock_transfer' },
         OR: [{ status: 'open' }, { eliminated: false }],
       },
     });
@@ -594,7 +861,7 @@ export class FiscalScopeMigrationService {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.OPEN_INTERCOMPANY,
         message:
-          'Hay sesiones de consolidación o transacciones intercompany abiertas antes del cambio fiscal.',
+          'Hay cuentas abiertas entre tus tiendas o una consolidación sin terminar. Ciérralas antes de cambiar de modo.',
         details: {
           open_consolidation_sessions: openConsolidations,
           open_intercompany_transactions: openIntercompany,
@@ -653,13 +920,6 @@ export class FiscalScopeMigrationService {
     }
   }
 
-  private async applyUpMutations(organization_id: number, tx: any) {
-    await this.fiscalScope.ensureOrganizationFiscalAccountingEntity(
-      organization_id,
-      tx,
-    );
-  }
-
   private async applyDownMutations(organization_id: number, tx: any) {
     const stores = await tx.stores.findMany({
       where: { organization_id, is_active: true },
@@ -700,6 +960,21 @@ export class FiscalScopeMigrationService {
         skipDuplicates: true,
       });
     }
+
+    // Los buzones de facturas de proveedores vuelven con su tienda.
+    const entities = await tx.accounting_entities.findMany({
+      where: {
+        organization_id,
+        scope: 'STORE',
+        fiscal_scope: 'STORE',
+        store_id: { in: storeIds },
+        is_active: true,
+      },
+      select: { id: true, store_id: true },
+    });
+    for (const entity of entities) {
+      await moveSupplierReception(tx, organization_id, entity.id, entity.store_id);
+    }
   }
 
   private async collectPendingPayrollBlockers(
@@ -716,10 +991,10 @@ export class FiscalScopeMigrationService {
     if (pendingPayrollRuns > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PENDING_PAYROLL_RUNS,
-        message: `${pendingPayrollRuns} corridas de nómina están pendientes de cierre o pago.`,
+        message: `Hay ${pendingPayrollRuns} nóminas sin cerrar o sin pagar. Termínalas o anúlalas antes de cambiar de modo.`,
         details: {
           count: pendingPayrollRuns,
-          remediation_link: '/admin/payroll/runs',
+          remediation_link: '/admin/payroll/nominas',
         },
       });
     }
@@ -733,15 +1008,20 @@ export class FiscalScopeMigrationService {
     if (pendingPayrollSettlements > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PENDING_PAYROLL_SETTLEMENTS,
-        message: `${pendingPayrollSettlements} liquidaciones de nómina están pendientes de cierre o pago.`,
+        message: `Hay ${pendingPayrollSettlements} liquidaciones de empleados sin cerrar o sin pagar. Termínalas o anúlalas antes de cambiar de modo.`,
         details: {
           count: pendingPayrollSettlements,
-          remediation_link: '/admin/payroll/settlements',
+          remediation_link: '/admin/payroll',
         },
       });
     }
   }
 
+  /**
+   * Las retenciones de nómina no cuentan: nunca llevan factura y su asiento es el
+   * de la nómina, que ya bloquea si está sin pagar o si su asiento quedó pendiente.
+   * `IS DISTINCT FROM`: una fila sin tipo de tercero sigue contando.
+   */
   private async collectPendingWithholdingBlockers(
     organization_id: number,
     client: any,
@@ -752,6 +1032,7 @@ export class FiscalScopeMigrationService {
         SELECT COUNT(*)::int AS count
         FROM withholding_calculations wc
         WHERE wc.organization_id = $1
+          AND wc.counterparty_type IS DISTINCT FROM 'employee'
           AND (
             wc.accounting_entity_id IS NULL
             OR wc.invoice_id IS NULL
@@ -771,7 +1052,7 @@ export class FiscalScopeMigrationService {
     if (pendingWithholdings > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
-        message: `${pendingWithholdings} cálculos de retención están pendientes de aplicar contablemente.`,
+        message: `Hay ${pendingWithholdings} retenciones sin registrar en la contabilidad. ${preview.direction === 'UP' ? 'Mientras sigan así no se puede cambiar de modo, ni hoy ni dejándolo programado.' : 'Regístralas antes de cambiar de modo.'}`,
         details: {
           count: pendingWithholdings,
           remediation_link: '/admin/accounting/withholding-tax',
@@ -800,4 +1081,19 @@ export function startOfCurrentMonthBogota(now: Date): Date {
   return new Date(
     Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) + BOGOTA_OFFSET_MS,
   );
+}
+
+/** El día 1 de ese mes como fecha sin hora: medianoche UTC. */
+function startOfCurrentMonthDate(month_start: Date): Date {
+  return new Date(`${month_start.toISOString().slice(0, 10)}T00:00:00.000Z`);
+}
+
+/** Primer día del mes siguiente en Colombia, `AAAA-MM-DD`. */
+export function startOfNextMonthBogota(now: Date): string {
+  const current = startOfCurrentMonthBogota(now);
+  return new Date(
+    Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1),
+  )
+    .toISOString()
+    .slice(0, 10);
 }

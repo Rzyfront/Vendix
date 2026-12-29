@@ -33,6 +33,16 @@ const EXPECTED: Record<string, string[]> = {
     'store:pos:access',
     'store:cash_registers:open_session',
   ],
+  'GET purchase-notice/:purchaseOrderId': [
+    'withholding:read',
+    'store:orders:purchase_orders:pay',
+    'store:accounts_payable:payment',
+  ],
+  'GET support-document-notice/:invoiceId': [
+    'withholding:read',
+    'store:orders:purchase_orders:pay',
+    'store:accounts_payable:payment',
+  ],
   'POST apply/:invoiceId': ['withholding:write'],
   // R9 · DT-76 — retención tardía: ver y decidir.
   'GET late': ['withholding:read'],

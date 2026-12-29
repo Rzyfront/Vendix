@@ -17,9 +17,7 @@ import { map } from 'rxjs';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../shared/components/modal/modal.component';
-import { VoiceModeSelectorComponent } from '../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
-import { PanelVoicePreferencesService } from '../../../../core/services/panel-voice-preferences.service';
-import { PanelVoiceTestService } from '../../../../core/services/panel-voice-test.service';
+import { PanelVoiceSelectorComponent } from '../../../../shared/components/panel-voice-selector/panel-voice-selector.component';
 import { VexChatsSidebarComponent } from './components/vex-chats-sidebar/vex-chats-sidebar.component';
 import { VexLogSidebarComponent } from './components/vex-log-sidebar/vex-log-sidebar.component';
 import { VexComposerComponent } from './components/vex-composer/vex-composer.component';
@@ -58,7 +56,7 @@ function isDesktop(): boolean {
     ButtonComponent,
     IconComponent,
     ModalComponent,
-    VoiceModeSelectorComponent,
+    PanelVoiceSelectorComponent,
     VexChatsSidebarComponent,
     VexLogSidebarComponent,
     VexComposerComponent,
@@ -274,21 +272,7 @@ function isDesktop(): boolean {
         Elige cómo quieres escuchar las respuestas de Vex y Vexi en este navegador.
         Esta preferencia es tuya y se guarda solo en este equipo.
       </p>
-      <app-voice-mode-selector
-        ariaLabel="Modo de voz de lectura en Vex"
-        [mode]="panelVoice.mode()"
-        [voiceURI]="panelVoice.voiceURI()"
-        [rate]="panelVoice.rate()"
-        [volume]="panelVoice.volume()"
-        [testing]="panelVoiceTest.testing()"
-        [activeSource]="panelVoice.activeSource()"
-        [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
-        (modeChange)="panelVoice.setMode($event)"
-        (voiceURIChange)="panelVoice.setVoiceURI($event)"
-        (rateChange)="panelVoice.setRate($event)"
-        (volumeChange)="panelVoice.setVolume($event)"
-        (testRequested)="panelVoiceTest.test('vex')"
-      />
+      <app-panel-voice-selector ariaLabel="Modo de voz de lectura en Vex" />
       <app-button slot="footer" variant="primary" (clicked)="voice_settings_open.set(false)">
         Listo
       </app-button>
@@ -304,8 +288,6 @@ export class VexPageComponent {
   protected readonly copy = VEX_COPY.page;
   protected readonly helpCopy = VEX_COPY.help;
   protected readonly tourConfig = VEX_TOUR_CONFIG;
-  protected readonly panelVoice = inject(PanelVoicePreferencesService);
-  protected readonly panelVoiceTest = inject(PanelVoiceTestService);
   /** Selector de voz de lectura de Vex/Vexi en este equipo (QUI-1298). */
   readonly voice_settings_open = signal(false);
   /** «¿Cómo funciona Vex?» */
@@ -349,6 +331,10 @@ export class VexPageComponent {
     inject(ReadingPreferencesService).applyWhile(inject(DestroyRef));
     // QUI-1374: Vex vive fuera del layout de tienda, pero es parte del mismo camino.
     this.panelHistory.attach('store', inject(DestroyRef));
+
+    // QUI-1447: another screen can open Vex with a question already written.
+    const draft: unknown = this.router.getCurrentNavigation()?.extras.state?.['vexDraft'];
+    if (typeof draft === 'string' && draft) afterNextRender(() => this.composer()?.prefill(draft));
 
     // First visit only: completing or skipping it is remembered per user.
     afterNextRender(() => {

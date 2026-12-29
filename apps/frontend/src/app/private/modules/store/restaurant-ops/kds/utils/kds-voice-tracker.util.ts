@@ -53,6 +53,7 @@ export class KdsVoiceTracker {
     businessDate: string,
     now: number,
     closed?: ReadonlyMap<number, KdsClosedTicketRef>,
+    autoDelivery = false,
   ): KdsVoiceEvent[] {
     if (!this.known) {
       this.known = new Map(tickets.map((t) => [t.id, this.remember(t, isPastPrepTime(t, now))]));
@@ -84,10 +85,19 @@ export class KdsVoiceTracker {
       if (before?.status !== ticket.status) {
         const wentBack =
           before && STATUS_ORDER.indexOf(ticket.status) < STATUS_ORDER.indexOf(before.status);
+        // QUI-1458 — con entregas automáticas «Listo» entrega en el acto: si el
+        // tablero no alcanzó a ver el «Listo» (modo manual), se dice «listo».
+        const missedReady =
+          autoDelivery &&
+          ticket.status === 'delivered' &&
+          ticket.ready_at != null &&
+          before != null &&
+          isCooking(before.status);
         // QUI-1278 — un ticket nuevo con líneas «Por entregar» nace listo, pero
         // se anuncia como nuevo; y uno de puras entregas no «prepara» ni «se lista».
-        const kind =
-          !before && hasDeliveryLines(ticket) && isLive(ticket.status)
+        const kind = missedReady
+          ? 'ready'
+          : !before && hasDeliveryLines(ticket) && isLive(ticket.status)
             ? 'new'
             : wentBack
               ? 'reverted'

@@ -34,6 +34,8 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   get_payroll_dian_status:
     'queries the DIAN provider with the stored CUNE and syncs the payroll state',
   get_payment_status: 'may query the payment gateway for the live state of a payment',
+  get_protected_payments:
+    'the answer names people and sales of several stores; it is told as is, not scripted',
   semantic_search: 'calls the AI embedding model to vectorize the query',
   quote_shipping: 'geocoding and routing providers are consulted to price the shipment',
   list_shipping_config:
@@ -87,6 +89,10 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
     'lists the store gallery for the print-template draft bound to an active «Diseñar con Vex» conversation',
   vex_email_read:
     'reads the ephemeral email-designer draft bound to an active «Diseñar con Vex» conversation',
+  import_status:
+    'reads the draft of an import and the live AI balance, and opens by delivery phase (permissionCheck), which this allowlist does not evaluate',
+  check_payment:
+    'reads a chat attachment, may charge the receipt reading, stores the query and draws its card',
   // Vex bulk-import F3: read chat attachments and stage ephemeral Redis dry-run sessions
   bulk_products:
     'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',

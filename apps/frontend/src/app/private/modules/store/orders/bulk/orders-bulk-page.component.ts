@@ -51,7 +51,7 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { catchError, forkJoin, of } from 'rxjs';
+import { Subscription, catchError, finalize, forkJoin, from, of } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
@@ -75,13 +75,7 @@ import type {
   FilterValues,
 } from '../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { CustomersService } from '../../customers/services/customers.service';
-import {
-  Order,
-  OrderQuery,
-  OrderState,
-  OrderChannel,
-  PaymentStatus,
-} from '../interfaces/order.interface';
+import { Order, OrderQuery } from '../interfaces/order.interface';
 import { StoreOrdersService } from '../services/store-orders.service';
 import { OrdersBulkService } from './orders-bulk.service';
 import {
@@ -90,14 +84,32 @@ import {
 } from './orders-bulk-print.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { customerDisplayName } from '../../../../../shared/utils/customer-display-name.util';
+import { ReportDownloadService } from '../../../../../shared/services/report-download.service';
+import { OrdersBulkDocumentsService } from './orders-bulk-documents.service';
+import { OrdersBulkEditModalComponent } from './orders-bulk-edit-modal.component';
+import { OrdersBulkSavedFiltersComponent } from './orders-bulk-saved-filters.component';
 import {
+  MAX_FILTER_VALUES,
+  bulkOrderFilterConfigs,
+  bulkOrderFilterQuery,
+  hasInvertedTotals,
+  overfilledFilter,
+} from './orders-bulk-filters.util';
+import {
+  EMPTY_BULK_ORDER_OPTIONS,
   MAX_BULK_ORDERS_IDS,
+  MAX_BULK_ORDERS_SELECTION,
+  type BulkOrderDocument,
+  type BulkOrderEditAction,
+  type BulkOrderEditChange,
+  type BulkOrderOptions,
   type BulkOrderTransitionTarget,
   type BulkOrdersResult,
   type BulkPrintOutcome,
 } from './orders-bulk.interface';
 import { PlanillasRutasService } from '../../planillas-rutas/services/planillas-rutas.service';
 import type { DispatchRoute } from '../../planillas-rutas/interfaces/planilla.interface';
+import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
@@ -109,6 +121,11 @@ import { initialPageSize } from '../../../../../shared/utils/panel-reading.util'
  * hidratadas vía `getOrderById` pueden no traerlo y el stack degrada a 'N/A'.
  */
 type OrderWithCustomer = Order & { customer_name?: string };
+
+/** Lo que el stack muestra de una orden seleccionada. */
+type SelectedOrderCard = Pick<Order, 'id' | 'order_number' | 'state'> & {
+  customer_name?: string;
+};
 
 /** Tamaño de página del panel de resultados. */
 const PAGE_SIZE = 20;
@@ -125,7 +142,39 @@ type BulkActionId =
   | 'cancelled'
   | 'assign-route'
   | 'print'
-  | 'invoice';
+  | 'invoice'
+  | 'seller'
+  | 'carrier'
+  | 'schedule'
+  | 'note'
+  | 'dispatch-notes'
+  | 'dispatch-tickets'
+  | 'kitchen-tickets'
+  | 'excel';
+
+/** QUI-1412 — acciones que cambian un dato de la orden (piden cuál primero). */
+const EDIT_ACTIONS: Partial<Record<BulkActionId, BulkOrderEditAction>> = {
+  seller: 'seller',
+  carrier: 'carrier',
+  schedule: 'schedule',
+  note: 'note',
+};
+
+/** QUI-1412 — acciones que imprimen documentos que la orden ya tiene. */
+const DOCUMENT_ACTIONS: Partial<Record<BulkActionId, BulkOrderDocument>> = {
+  'dispatch-notes': 'dispatch_note',
+  'dispatch-tickets': 'dispatch_ticket',
+  'kitchen-tickets': 'kitchen_ticket',
+};
+
+/** Imprimir y facturar van de a una tanda; lo demás se envía por lotes. */
+const SINGLE_RUN_ACTIONS: ReadonlySet<BulkActionId> = new Set([
+  'print',
+  'invoice',
+  'dispatch-notes',
+  'dispatch-tickets',
+  'kitchen-tickets',
+] satisfies BulkActionId[]);
 
 /**
  * Grupo al que pertenece una acción. Gobierna en qué `<section>` del panel se
@@ -133,7 +182,7 @@ type BulkActionId =
  * panel a lo ancho, con secciones tituladas y una fila por operación.
  * `danger` recibe tratamiento aparte y va SIEMPRE al final.
  */
-type BulkActionGroupKey = 'state' | 'dispatch' | 'documents' | 'danger';
+type BulkActionGroupKey = 'state' | 'data' | 'dispatch' | 'documents' | 'danger';
 
 interface BulkActionDef {
   id: BulkActionId;
@@ -150,7 +199,10 @@ interface BulkActionDef {
   permission:
     | 'store:orders:bulk_update'
     | 'store:orders:bulk_print'
+    | 'store:orders:read'
     | 'invoicing:write';
+  /** El permiso que esa misma acción pide de una en una; se exigen los dos. */
+  also?: string[];
   /** Confirmación reforzada antes de disparar. */
   confirm: boolean;
   confirmTitle: string;
@@ -260,6 +312,122 @@ const BULK_ACTIONS: BulkActionDef[] = [
     confirmMessage: '',
   },
   {
+    id: 'seller',
+    group: 'data',
+    label: 'Asignar vendedor',
+    description:
+      'Deja a la misma persona como vendedor de las órdenes que elegiste.',
+    cta: 'Elegir vendedor',
+    icon: 'user-check',
+    variant: 'outline',
+    permission: 'store:orders:bulk_update',
+    also: ['store:orders:seller:update'],
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
+    id: 'schedule',
+    group: 'data',
+    label: 'Cambiar la fecha programada',
+    description:
+      'Mueve los pedidos programados a otro día y franja, sin pasar el cupo de la tienda.',
+    cta: 'Elegir fecha',
+    icon: 'calendar-clock',
+    variant: 'outline',
+    permission: 'store:orders:bulk_update',
+    also: ['store:scheduled_orders:reschedule', 'store:scheduled_orders:read'],
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
+    id: 'note',
+    group: 'data',
+    label: 'Agregar una nota interna',
+    description:
+      'Suma la nota a cada orden sin borrar la que ya tenga. El cliente no la ve.',
+    cta: 'Escribir nota',
+    icon: 'sticky-note',
+    variant: 'outline',
+    permission: 'store:orders:bulk_update',
+    also: ['store:orders:update'],
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
+    id: 'carrier',
+    group: 'dispatch',
+    label: 'Asignar mensajero',
+    description:
+      'Pone las órdenes a domicilio en una ruta nueva a cargo del mensajero que elijas.',
+    cta: 'Elegir mensajero',
+    icon: 'bike',
+    variant: 'outline',
+    permission: 'store:orders:bulk_update',
+    also: ['store:dispatch_routes:create'],
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
+    id: 'dispatch-notes',
+    group: 'documents',
+    label: 'Imprimir remisiones',
+    description:
+      'Imprime la remisión de las órdenes que ya la tienen. No crea ninguna.',
+    cta: 'Imprimir',
+    icon: 'package',
+    variant: 'outline',
+    permission: 'store:orders:bulk_print',
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
+    id: 'dispatch-tickets',
+    group: 'documents',
+    label: 'Imprimir tiquetes de despacho',
+    description:
+      'Imprime el tiquete de despacho de cada orden.',
+    cta: 'Imprimir',
+    icon: 'package-check',
+    variant: 'outline',
+    permission: 'store:orders:bulk_print',
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
+    id: 'kitchen-tickets',
+    group: 'documents',
+    label: 'Imprimir comandas',
+    description:
+      'Vuelve a imprimir las comandas de cocina que ya existen.',
+    cta: 'Imprimir',
+    icon: 'utensils',
+    variant: 'outline',
+    permission: 'store:orders:bulk_print',
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
+    id: 'excel',
+    group: 'documents',
+    label: 'Descargar en Excel',
+    description:
+      'Descarga solo las órdenes seleccionadas, con las mismas columnas del listado.',
+    cta: 'Descargar',
+    icon: 'file-spreadsheet',
+    variant: 'outline',
+    permission: 'store:orders:read',
+    confirm: false,
+    confirmTitle: '',
+    confirmMessage: '',
+  },
+  {
     id: 'cancelled',
     group: 'danger',
     label: 'Cancelar órdenes',
@@ -288,6 +456,12 @@ const GROUP_META: Array<Omit<BulkActionGroup, 'actions'>> = [
     hint: 'Cada orden ejecuta su cadena completa de efectos, igual que si la transicionaras una por una.',
   },
   {
+    key: 'data',
+    label: 'Datos de la orden',
+    icon: 'edit',
+    hint: 'Primero eliges el cambio y luego ves qué órdenes lo aceptan y cuáles no. Nada se guarda hasta que confirmes.',
+  },
+  {
     key: 'dispatch',
     label: 'Despacho',
     icon: 'truck',
@@ -297,7 +471,7 @@ const GROUP_META: Array<Omit<BulkActionGroup, 'actions'>> = [
     key: 'documents',
     label: 'Documentos',
     icon: 'printer',
-    hint: 'Imprime o factura electrónicamente la selección. La facturación muestra antes el titular de cada factura.',
+    hint: 'Imprime, descarga o factura electrónicamente la selección. La facturación muestra antes el titular de cada factura.',
   },
 ];
 
@@ -311,6 +485,8 @@ const GROUP_META: Array<Omit<BulkActionGroup, 'actions'>> = [
     StickyHeaderComponent,
     OrdersBulkConfirmModalComponent,
     OrdersBulkInvoiceModalComponent,
+    OrdersBulkEditModalComponent,
+    OrdersBulkSavedFiltersComponent,
     OptionsDropdownComponent,
   ],
   templateUrl: './orders-bulk-page.component.html',
@@ -321,6 +497,9 @@ export class OrdersBulkPageComponent {
   private readonly ordersService = inject(StoreOrdersService);
   private readonly bulkService = inject(OrdersBulkService);
   private readonly bulkPrintService = inject(OrdersBulkPrintService);
+  private readonly bulkDocuments = inject(OrdersBulkDocumentsService);
+  private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
+  private readonly reportDownload = inject(ReportDownloadService);
   private readonly customersService = inject(CustomersService);
   private readonly routesService = inject(PlanillasRutasService);
   private readonly currencyService = inject(CurrencyFormatService);
@@ -345,86 +524,20 @@ export class OrdersBulkPageComponent {
   /** Values of `app-options-dropdown` (multi-select → string[], select → string). */
   readonly filterValues = signal<FilterValues>({});
 
+  /** Listas de la tienda para los filtros y las acciones (QUI-1412). */
+  readonly options = signal<BulkOrderOptions>(EMPTY_BULK_ORDER_OPTIONS);
+
   /** Server-side filters; each one maps to a query param of the orders list. */
-  readonly filterConfigs: FilterConfig[] = [
-    {
-      key: 'status',
-      label: 'Estado',
-      type: 'multi-select',
-      placeholder: 'Todos los estados',
-      options: [
-        { value: 'draft', label: 'Borrador' },
-        { value: 'created', label: 'Creada' },
-        { value: 'pending_payment', label: 'Pago pendiente' },
-        { value: 'processing', label: 'Procesando' },
-        { value: 'shipped', label: 'Enviada' },
-        { value: 'delivered', label: 'Entregada' },
-        { value: 'cancelled', label: 'Cancelada' },
-        { value: 'refunded', label: 'Reembolsada' },
-        { value: 'finished', label: 'Finalizada' },
-      ],
-    },
-    {
-      key: 'channel',
-      label: 'Canal',
-      type: 'multi-select',
-      placeholder: 'Todos los canales',
-      options: [
-        { value: 'pos', label: 'POS' },
-        { value: 'ecommerce', label: 'Online' },
-        { value: 'agent', label: 'IA' },
-        { value: 'whatsapp', label: 'WhatsApp' },
-        { value: 'marketplace', label: 'Marketplace' },
-      ],
-    },
-    {
-      key: 'payment_status',
-      label: 'Estado de pago',
-      type: 'multi-select',
-      placeholder: 'Todos',
-      options: [
-        { value: 'pending', label: 'Pendiente' },
-        { value: 'succeeded', label: 'Pagado' },
-        { value: 'authorized', label: 'Autorizado' },
-        { value: 'captured', label: 'Capturado' },
-        { value: 'failed', label: 'Fallido' },
-        { value: 'partially_refunded', label: 'Reembolso parcial' },
-        { value: 'refunded', label: 'Reembolsado' },
-        { value: 'cancelled', label: 'Cancelado' },
-      ],
-    },
-    {
-      key: 'invoice_status',
-      label: 'Factura',
-      type: 'select',
-      placeholder: 'Todas',
-      options: [
-        { value: 'none', label: 'Sin factura' },
-        { value: 'invoiced', label: 'Facturada' },
-        { value: 'rejected', label: 'Rechazada' },
-      ],
-    },
-    {
-      key: 'has_customer',
-      label: 'Cliente',
-      type: 'select',
-      placeholder: 'Todos',
-      options: [
-        { value: 'true', label: 'Con cliente' },
-        { value: 'false', label: 'Sin cliente (Consumidor final)' },
-      ],
-    },
-    {
-      key: 'date',
-      label: 'Fecha',
-      type: 'date-range',
-      calendar: true,
-      withTime: true,
-      emptyWhenUnset: true,
-      startKey: 'date_from',
-      endKey: 'date_to',
-    },
-  ];
+  readonly filterConfigs = computed<FilterConfig[]>(() =>
+    bulkOrderFilterConfigs(this.options()),
+  );
+
+  /** Cargando «Seleccionar todas las del filtro». */
+  readonly selectingFilter = signal<boolean>(false);
+
+  /** Página en curso: una nueva la cancela, y así no pinta resultados viejos. */
+  private pageRequest = new Subscription();
+  private selectionRequest = new Subscription();
 
   // ───────────────────────────────────────────────────────────────────────────
   // Selección
@@ -432,11 +545,13 @@ export class OrdersBulkPageComponent {
 
   readonly selectedIds = signal<Set<number>>(new Set<number>());
   readonly running = signal<boolean>(false);
-  readonly maxIds = MAX_BULK_ORDERS_IDS;
+  readonly maxIds = MAX_BULK_ORDERS_SELECTION;
+  /** Tope por tanda de imprimir y facturar. */
+  readonly maxPerRun = MAX_BULK_ORDERS_IDS;
 
-  /** `id → OrderWithCustomer`. Solo crece: es lo que hace que el stack no pierda fichas. */
-  private readonly orderCache = signal<Map<number, OrderWithCustomer>>(
-    new Map<number, OrderWithCustomer>(),
+  /** `id → ficha`. Solo crece: es lo que hace que el stack no pierda fichas. */
+  private readonly orderCache = signal<Map<number, SelectedOrderCard>>(
+    new Map<number, SelectedOrderCard>(),
   );
 
   readonly selectedIdList = computed<number[]>(() =>
@@ -541,6 +656,10 @@ export class OrdersBulkPageComponent {
   readonly confirmRequest = signal<BulkOrdersConfirmRequest | null>(null);
   readonly confirmOpen = signal<boolean>(false);
 
+  /** QUI-1412 — acción cuyo dato se está eligiendo, antes de la vista previa. */
+  readonly editAction = signal<BulkOrderEditAction | null>(null);
+  readonly editOpen = signal<boolean>(false);
+
   // ───────────────────────────────────────────────────────────────────────────
   // Facturación electrónica masiva
   // ───────────────────────────────────────────────────────────────────────────
@@ -585,23 +704,43 @@ export class OrdersBulkPageComponent {
   readonly canInvoice = computed<boolean>(() =>
     this.authFacade.hasPermission('invoicing:write'),
   );
+  readonly invertedTotals = computed<boolean>(() =>
+    hasInvertedTotals(this.filterValues()),
+  );
+  readonly canCreateNotes = computed<boolean>(() =>
+    this.authFacade.hasPermission('store:dispatch_notes:create'),
+  );
 
   /**
    * Operaciones que este usuario puede ver, ya filtradas por permiso. Es la
    * base de la que se derivan las secciones y la zona peligrosa.
    */
   readonly allowedActions = computed<BulkActionDef[]>(() =>
-    BULK_ACTIONS.filter((a) => {
-      switch (a.permission) {
-        case 'store:orders:bulk_print':
-          return this.canBulkPrint();
-        case 'invoicing:write':
-          return this.canInvoice();
-        default:
-          return this.canBulkUpdate();
-      }
-    }),
+    BULK_ACTIONS.filter(
+      (a) =>
+        [a.permission, ...(a.also ?? [])].every((permission) =>
+          this.authFacade.hasPermission(permission),
+        ) && this.isOffered(a.id),
+    ),
   );
+
+  /** Acciones que dependen de cómo trabaja la tienda. */
+  private isOffered(id: BulkActionId): boolean {
+    switch (id) {
+      case 'seller':
+        return this.options().can_set_seller;
+      case 'schedule':
+        return this.options().can_schedule;
+      case 'kitchen-tickets':
+        // Como en el detalle de la orden: la cocina virtual no usa papel.
+        return (
+          this.authFacade.storeIndustries().includes('restaurant') &&
+          this.kitchenTicketPrint.canPrintTickets()
+        );
+      default:
+        return true;
+    }
+  }
 
   /**
    * Secciones no destructivas, en el orden de `GROUP_META`. Los grupos que
@@ -681,6 +820,7 @@ export class OrdersBulkPageComponent {
   constructor() {
     this.fetchPage();
     this.loadRoutes();
+    this.loadOptions();
 
     // Hidratación del stack. Se dispara SOLO cuando cambia la selección.
     effect(() => {
@@ -701,38 +841,31 @@ export class OrdersBulkPageComponent {
       sort_order: 'desc',
     };
     if (this.searchTerm()) query.search = this.searchTerm();
-    const values = this.filterValues();
-    const multi = (key: string): string[] => {
-      const v = values[key];
-      return Array.isArray(v) ? v : v ? [v] : [];
-    };
-    const single = (key: string): string => {
-      const v = values[key];
-      return typeof v === 'string' ? v : '';
-    };
-
-    const status = multi('status');
-    if (status.length) query.status = status as OrderState[];
-    const channel = multi('channel');
-    if (channel.length) query.channel = channel as OrderChannel[];
-    const paymentStatus = multi('payment_status');
-    if (paymentStatus.length)
-      query.payment_status = paymentStatus as PaymentStatus[];
-    const invoiceStatus = single('invoice_status');
-    if (invoiceStatus)
-      query.invoice_status = invoiceStatus as OrderQuery['invoice_status'];
-    const hasCustomer = single('has_customer');
-    if (hasCustomer) query.has_customer = hasCustomer === 'true';
-    const dateFrom = single('date_from');
-    const dateTo = single('date_to');
-    if (dateFrom) query.date_from = dateFrom;
-    if (dateTo) query.date_to = dateTo;
-    return query;
+    return { ...query, ...bulkOrderFilterQuery(this.filterValues()) };
   }
 
   private fetchPage(): void {
+    this.pageRequest.unsubscribe();
+    this.pageRequest = new Subscription();
+    // Un filtro nuevo deja sin efecto la selección que se estaba pidiendo.
+    this.selectionRequest.unsubscribe();
+
+    const overfilled = overfilledFilter(
+      this.filterValues(),
+      this.filterConfigs(),
+    );
+    if (overfilled) {
+      this.toastService.warning(
+        `Elige máximo ${MAX_FILTER_VALUES} opciones en «${overfilled}».`,
+      );
+      this.orders.set([]);
+      this.totalItems.set(0);
+      this.fetching.set(false);
+      return;
+    }
+
     this.fetching.set(true);
-    this.ordersService
+    const request = this.ordersService
       .getOrders(this.buildQuery())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -759,7 +892,7 @@ export class OrdersBulkPageComponent {
             ),
           ];
           if (customerIds.length > 0) {
-            forkJoin(
+            const names = forkJoin(
               // F-210: un `customer_id` irresoluble — cliente borrado, fuera
               // del alcance de la tienda, o usuario sin fila en `store_users`
               // (404 `CUST_FIND_001`) — tumbaba el `forkJoin` COMPLETO y
@@ -804,6 +937,7 @@ export class OrdersBulkPageComponent {
                   this.fetching.set(false);
                 },
               });
+            this.pageRequest.add(names);
           } else {
             this.orders.set(
               normalizedOrders.map((order: any) => ({
@@ -817,8 +951,25 @@ export class OrdersBulkPageComponent {
         },
         error: (err: unknown) => {
           this.toastService.error(extractApiErrorMessage(err));
+          this.orders.set([]);
+          this.totalItems.set(0);
           this.fetching.set(false);
         },
+      });
+    this.pageRequest.add(request);
+  }
+
+  /** Sin las listas, los filtros de siempre siguen funcionando. */
+  private loadOptions(): void {
+    this.bulkService
+      .options()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (options) => this.options.set(options),
+        error: (err: unknown) =>
+          this.toastService.warning(
+            `No cargaron todas las opciones de filtros y acciones. ${extractApiErrorMessage(err)}`,
+          ),
       });
   }
 
@@ -851,7 +1002,7 @@ export class OrdersBulkPageComponent {
   }
 
   /** Publica SIEMPRE un `Map` nuevo: mutarlo no notificaría a la señal. */
-  private mergeIntoCache(orders: readonly OrderWithCustomer[]): void {
+  private mergeIntoCache(orders: readonly SelectedOrderCard[]): void {
     if (orders.length === 0) return;
     this.orderCache.update((prev) => {
       const next = new Map(prev);
@@ -882,6 +1033,51 @@ export class OrdersBulkPageComponent {
     this.filterValues.set({});
     this.page.set(1);
     this.fetchPage();
+  }
+
+  /**
+   * Reemplaza la selección por exactamente las órdenes del filtro, no solo las
+   * de la página. Si no caben, no selecciona una parte: lo dice.
+   */
+  selectAllFiltered(): void {
+    if (this.selectingFilter() || this.actionsLocked()) return;
+    this.selectingFilter.set(true);
+    this.selectionRequest = this.ordersService
+      .getFilterSelection(this.buildQuery())
+      .pipe(
+        finalize(() => this.selectingFilter.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ total, max, orders }) => {
+          if (total > max) {
+            this.toastService.warning(
+              `El filtro trae ${total} órdenes y el máximo es ${max}. Agrega otro filtro para reducirlas.`,
+            );
+            return;
+          }
+          // Primero las fichas: así el stack no pide las órdenes una por una.
+          this.mergeIntoCache(
+            orders.map((order) => ({
+              id: order.id,
+              order_number: order.order_number,
+              state: order.state,
+              customer_name: order.customer_name ?? 'Consumidor Final',
+            })),
+          );
+          const next = new Set(orders.map((order) => order.id));
+          const replaced = [...this.selectedIds()].some((id) => !next.has(id));
+          this.selectedIds.set(next);
+          this.toastService.success(
+            (total === 1
+              ? 'Quedó seleccionada la orden del filtro'
+              : `Quedaron seleccionadas las ${total} órdenes del filtro`) +
+              (replaced ? ', en lugar de las que tenías' : ''),
+          );
+        },
+        error: (err: unknown) =>
+          this.toastService.error(extractApiErrorMessage(err)),
+      });
   }
 
   onPageChanged(page: number): void {
@@ -1019,7 +1215,41 @@ export class OrdersBulkPageComponent {
       return;
     }
     if (this.actionsLocked()) {
-      this.toastService.warning(this.invoiceLockReason);
+      this.toastService.warning(
+        this.invoiceRunning()
+          ? this.invoiceLockReason
+          : 'Espera a que termine la operación en curso',
+      );
+      return;
+    }
+
+    if (
+      SINGLE_RUN_ACTIONS.has(action.id) &&
+      this.selectedCount() > this.maxPerRun
+    ) {
+      this.toastService.warning(
+        `«${action.label}» va de a ${this.maxPerRun} órdenes como máximo. Tienes ${this.selectedCount()} seleccionadas.`,
+      );
+      return;
+    }
+
+    const edit = EDIT_ACTIONS[action.id];
+    if (edit) {
+      this.editAction.set(edit);
+      this.editOpen.set(true);
+      return;
+    }
+    const document = DOCUMENT_ACTIONS[action.id];
+    if (document) {
+      this.printDocuments(document);
+      return;
+    }
+    if (action.id === 'excel') {
+      this.reportDownload.download(
+        this.bulkService.exportSelection(this.selectedIdList()),
+        { base: 'ordenes' },
+        this.running,
+      );
       return;
     }
 
@@ -1061,6 +1291,30 @@ export class OrdersBulkPageComponent {
     this.confirmOpen.set(true);
   }
 
+  /** Ya se eligió el dato: ahora la vista previa, que es la que guarda. */
+  onEditChosen(change: BulkOrderEditChange): void {
+    const action = BULK_ACTIONS.find((a) => a.id === change.action);
+    this.confirmRequest.set({
+      kind: 'edit',
+      change,
+      title: action?.label ?? 'Cambiar órdenes',
+      subtitle: 'Revisa qué órdenes cambian antes de guardar',
+      confirmVerb: 'Cambiar',
+      danger: false,
+    });
+    this.confirmOpen.set(true);
+  }
+
+  private printDocuments(document: BulkOrderDocument): void {
+    this.running.set(true);
+    from(this.bulkDocuments.print(this.selectedIdList(), document))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.running.set(false),
+        error: (err: unknown) => this.onOperationError(err),
+      });
+  }
+
   /** The invoice modal was closed after a run: refresh and clear the selection. */
   onInvoiceCompleted(summary: BulkInvoiceRunSummary): void {
     this.invoiceRunning.set(false);
@@ -1083,6 +1337,9 @@ export class OrdersBulkPageComponent {
   onBulkApplied(result: BulkOrdersResult): void {
     this.onOperationDone(result, this.confirmRequest()?.confirmVerb ?? 'operación');
     this.selectedIds.set(new Set<number>());
+    // Un mensajero nuevo crea una ruta: que aparezca en filtros y en el selector.
+    this.loadRoutes();
+    this.loadOptions();
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1107,9 +1364,9 @@ export class OrdersBulkPageComponent {
       this.toastService.error('No tienes permiso para imprimir órdenes en lote');
       return;
     }
-    if (this.overLimit()) {
+    if (this.selectedCount() > this.maxPerRun) {
       this.toastService.warning(
-        `Máximo ${this.maxIds} órdenes por impresión. Tienes ${this.selectedCount()} seleccionadas.`,
+        `Máximo ${this.maxPerRun} órdenes por impresión. Tienes ${this.selectedCount()} seleccionadas.`,
       );
       return;
     }

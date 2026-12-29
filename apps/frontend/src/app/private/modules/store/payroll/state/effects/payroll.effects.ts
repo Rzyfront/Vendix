@@ -1,8 +1,9 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { Store } from '@ngrx/store';
+import { Action, Store } from '@ngrx/store';
 import { of, timer, merge } from 'rxjs';
 import {
+  groupBy,
   map,
   switchMap,
   exhaustMap,
@@ -237,18 +238,24 @@ export class PayrollEffects {
   loadPayrollRun$ = createEffect(() =>
     this.actions$.pipe(
       ofType(PayrollActions.loadPayrollRun),
-      switchMap(({ id }) =>
-        this.payrollService.getPayrollRun(id).pipe(
-          map((response) =>
-            PayrollActions.loadPayrollRunSuccess({ payrollRun: response.data })
-          ),
-          catchError((error) =>
-            of(PayrollActions.loadPayrollRunFailure({
-              error: parseApiError(error).userMessage
-            }))
+      // Only a newer load of the SAME run replaces it: refreshing one run (DIAN)
+      // must not cancel the detail of another that was just opened.
+      groupBy(({ id }) => id),
+      mergeMap((loads$) => loads$.pipe(
+        switchMap(({ id }) =>
+          this.payrollService.getPayrollRun(id).pipe(
+            map((response) =>
+              PayrollActions.loadPayrollRunSuccess({ payrollRun: response.data })
+            ),
+            catchError((error) =>
+              of(PayrollActions.loadPayrollRunFailure({
+                error: parseApiError(error).userMessage,
+                id,
+              }))
+            )
           )
         )
-      )
+      ))
     )
   );
 
@@ -429,11 +436,9 @@ export class PayrollEffects {
         this.toastService.success(messages[action.type] || 'Operación exitosa');
         // FQ3 r1 · P2-1: an accounting step that did not complete is shown,
         // never swallowed.
-        const warnings = (action as { payrollRun?: { accounting_warnings?: string[] } })
-          .payrollRun?.accounting_warnings ?? [];
-        for (const warning of warnings) {
-          this.toastService.warning(warning, 'Revisa la contabilidad', 12000);
-        }
+        this.showAccountingWarnings(
+          (action as { payrollRun?: { accounting_warnings?: string[] } }).payrollRun,
+        );
       }),
     ), { dispatch: false }
   );
@@ -719,10 +724,52 @@ export class PayrollEffects {
           '[Payroll] Send Adjustment Success': 'Nota de ajuste enviada a la DIAN',
           '[Payroll] Export ACH Success': 'Archivo bancario (ACH) generado',
         };
+        const warning = this.dianWarning(action);
+        if (warning) {
+          this.toastService.warning(warning);
+          return;
+        }
         this.toastService.success(messages[action.type] || 'Operación exitosa');
       }),
     ), { dispatch: false }
   );
+
+  /** QUI-1417: the withholding the DIAN acceptance could not record. */
+  dianAccountingWarningsToast$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(PayrollActions.sendToDianSuccess, PayrollActions.loadDianStatusSuccess),
+      tap((action) =>
+        this.showAccountingWarnings('result' in action ? action.result : action.status),
+      ),
+    ), { dispatch: false }
+  );
+
+  private showAccountingWarnings(source?: { accounting_warnings?: string[] } | null): void {
+    for (const warning of source?.accounting_warnings ?? []) {
+      this.toastService.warning(warning, 'Revisa la contabilidad', 12000);
+    }
+  }
+
+  /** Lo que la DIAN no aceptó todavía no se anuncia como enviado. */
+  private dianWarning(action: Action): string | null {
+    if (action.type === PayrollActions.sendToDianSuccess.type) {
+      const { dian_summary } = (
+        action as ReturnType<typeof PayrollActions.sendToDianSuccess>
+      ).result;
+      return dian_summary.all_success
+        ? null
+        : `La DIAN aceptó ${dian_summary.sent} de ${dian_summary.total_items} documentos. Revisa el detalle de cada empleado.`;
+    }
+    if (action.type === PayrollActions.sendAdjustmentSuccess.type) {
+      const { adjustment_result } = (
+        action as ReturnType<typeof PayrollActions.sendAdjustmentSuccess>
+      ).result;
+      return adjustment_result.success
+        ? null
+        : adjustment_result.message || 'La DIAN no aceptó la nota de ajuste.';
+    }
+    return null;
+  }
 
   dianFailureToast$ = createEffect(() =>
     this.actions$.pipe(

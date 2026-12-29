@@ -32,6 +32,7 @@ import {
   OfficialConceptsApi,
   OfficialConceptsModalComponent,
 } from '../../../../store/withholding-tax/components/official-concepts-modal.component';
+import { APPLIES_TO_OPTIONS } from '../../../../../../shared/official-fiscal/official-fiscal.model';
 import { UvtValuesModalComponent } from '../../../../store/withholding-tax/components/uvt-values-modal.component';
 import {
   CalculationsLoader,
@@ -324,8 +325,8 @@ export class OrgWithholdingTaxComponent {
       key: 'applies_to',
       label: 'Aplica a',
       priority: 3,
-      cellClass: () => 'capitalize',
       defaultValue: '—',
+      transform: (value) => this.appliesToLabel(value),
     },
     {
       key: 'is_active',
@@ -371,7 +372,7 @@ export class OrgWithholdingTaxComponent {
       { key: 'withholding_type', label: 'Tipo', icon: 'tag', transform: (value) => this.withholdingTypeLabel(value) },
       { key: 'min_uvt_threshold', label: 'Umbral UVT', icon: 'calculator', transform: (value, item?: OrgWithholdingConcept) => String(item?.official?.min_uvt_threshold ?? value ?? 0) },
       { key: 'official_code', label: 'Origen', icon: 'landmark', defaultValue: 'Propio', transform: (_code, item?: OrgWithholdingConcept) => this.originLabel(item) },
-      { key: 'applies_to', label: 'Aplica a', icon: 'tag', transform: (value) => String(value || '—') },
+      { key: 'applies_to', label: 'Aplica a', icon: 'tag', transform: (value) => this.appliesToLabel(value) },
     ],
   };
 
@@ -513,6 +514,11 @@ export class OrgWithholdingTaxComponent {
   /** Solo corre con `official_code`: sin él la tabla muestra «Propio». */
   originLabel(item?: OrgWithholdingConcept): string {
     return item?.official ? 'Tabla oficial' : 'Propio (el oficial ya no está vigente)';
+  }
+
+  /** Same names as the form's «Aplica a». */
+  appliesToLabel(value: unknown): string {
+    return APPLIES_TO_OPTIONS.find((o) => o.value === value)?.label ?? String(value || '—');
   }
 
   withholdingTypeLabel(value: unknown): string {

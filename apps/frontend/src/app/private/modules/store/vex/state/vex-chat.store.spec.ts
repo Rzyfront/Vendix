@@ -290,6 +290,7 @@ describe('VexChatStore', () => {
     });
     store = TestBed.inject(VexChatStore);
     panelVoice = TestBed.inject(PanelVoicePreferencesService);
+    panelVoice.setMode('vendix');
     await settle();
   });
 
@@ -1330,7 +1331,7 @@ describe('VexChatStore', () => {
         'Segundo mensaje de prueba.',
       ]);
       expect(toast_info).toEqual([
-        'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+        'Se acabó la lectura en voz de este mes. Leyendo con la voz del dispositivo.',
       ]);
     });
 

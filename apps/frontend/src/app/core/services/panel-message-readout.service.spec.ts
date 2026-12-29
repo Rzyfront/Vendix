@@ -106,7 +106,7 @@ describe('PanelMessageReadoutService (QUI-1298 M2 + m1)', () => {
     expect(pipeline.speakWithDevice).toHaveBeenCalledTimes(2);
     expect(prefs.activeSource()).toBe('device');
     expect(notices).toEqual([
-      'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+      'Se acabó la lectura en voz de este mes. Leyendo con la voz del dispositivo.',
     ]);
   });
 
@@ -132,7 +132,7 @@ describe('PanelMessageReadoutService (QUI-1298 M2 + m1)', () => {
     });
 
     expect(notices).toEqual([
-      'Tu plan no incluye la lectura en voz de Vex. Leyendo con la voz de este equipo.',
+      'Tu plan no incluye la lectura en voz de Vex. Leyendo con la voz del dispositivo.',
     ]);
   });
 

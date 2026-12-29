@@ -2,8 +2,10 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { type Action, Store } from '@ngrx/store';
 import { BrowserSpeechService } from '../../../../../../core/services/browser-speech.service';
 import { NotificationSoundPlayerService } from '../../../../../../core/services/notification-sound-player.service';
+import { authReducer, initialAuthState } from '../../../../../../core/store/auth/auth.reducer';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type { KitchenTicket } from '../interfaces';
 import { KdsVoicePlayerService } from './kds-voice-player.service';
@@ -18,6 +20,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
   let voice: KdsVoiceService;
   let preferences: KdsVoicePreferencesService;
   let settings: ReturnType<typeof signal<any>>;
+  let storeVoice: ReturnType<typeof signal<unknown>>;
   let player: { isSupported: jasmine.Spy; unlock: jasmine.Spy; play: jasmine.Spy; stop: jasmine.Spy; release: jasmine.Spy };
   let browserSpeech: {
     supported: ReturnType<typeof signal<boolean>>;
@@ -81,10 +84,10 @@ describe('KdsVoiceService (QUI-1272)', () => {
   };
 
   /** Responde (o falla, sin valor) la lectura del interruptor al entrar. */
-  const answerSwitch = (enabled?: boolean) => {
+  const answerSwitch = (enabled?: boolean, mode?: string) => {
     const req = http.expectOne((r) => r.method === 'GET' && r.url.endsWith('/store/kds/voice/status'));
     if (enabled === undefined) req.flush(null, { status: 500, statusText: 'x' });
-    else req.flush({ data: { enabled } });
+    else req.flush({ data: { enabled, mode } });
   };
 
   const finish = async () => {
@@ -94,8 +97,10 @@ describe('KdsVoiceService (QUI-1272)', () => {
 
   beforeEach(() => {
     localStorage.removeItem(KdsVoicePreferencesService.STORAGE_KEY);
+    localStorage.removeItem(KdsVoicePreferencesService.LEGACY_STORAGE_KEY);
     finishPlaying = null;
     settings = signal<any>({ restaurant: { kds_voice_enabled: true } });
+    storeVoice = signal<unknown>(null);
     player = {
       isSupported: jasmine.createSpy().and.returnValue(true),
       unlock: jasmine.createSpy().and.resolveTo(true),
@@ -130,6 +135,17 @@ describe('KdsVoiceService (QUI-1272)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: StoreSettingsFacade, useValue: { settings } },
+        {
+          provide: Store,
+          useValue: {
+            selectSignal: () => storeVoice,
+            dispatch: (action: Action) =>
+              storeVoice.update(
+                (store_settings) =>
+                  authReducer({ ...initialAuthState, store_settings }, action).store_settings,
+              ),
+          },
+        },
         { provide: KdsVoicePlayerService, useValue: player },
         { provide: BrowserSpeechService, useValue: browserSpeech },
         { provide: NotificationSoundPlayerService, useValue: sounds },
@@ -149,6 +165,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     http.verify();
     voice.leave();
     localStorage.removeItem(KdsVoicePreferencesService.STORAGE_KEY);
+    localStorage.removeItem(KdsVoicePreferencesService.LEGACY_STORAGE_KEY);
   });
 
   it('apagada por defecto, con los cinco avisos de fábrica', () => {
@@ -303,6 +320,31 @@ describe('KdsVoiceService (QUI-1272)', () => {
       expect(player.play).not.toHaveBeenCalled();
     });
 
+    it('el dueño volvió a la voz gratis desde otro equipo: el tablero deja de gastar (QUI-1466)', async () => {
+      storeVoice.set({ voice: { default_mode: 'vendix' } });
+      voice.useStoreMode();
+      expect(voice.activeSource()).toBe('vendix');
+
+      voice.enter(0);
+      answerSwitch(true, 'device');
+      expect(preferences.mode()).toBe('device');
+      expect(voice.activeSource()).toBe('device');
+      observe([]);
+      observe([ticket(1)]);
+      await settle();
+      http.expectNone((r) => r.method === 'POST');
+      expect(browserSpeech.speak).toHaveBeenCalledTimes(1);
+    });
+
+    it('la voz propia de la pantalla no cambia con la de la tienda (QUI-1466)', () => {
+      storeVoice.set({ voice: { default_mode: 'device' } });
+      voice.setMode('device');
+      voice.enter(0);
+      answerSwitch(true, 'vendix');
+      expect(preferences.storeMode()).toBe('vendix');
+      expect(preferences.mode()).toBe('device');
+    });
+
     it('si la lectura falla queda lo que decía la sesión, sin avisos', () => {
       voice.enter(0);
       answerSwitch();
@@ -399,7 +441,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       .expectOne((r) => r.url.endsWith('/store/kds/voice'))
       .flush({ error_code: 'KDS_VOICE_QUOTA_EXHAUSTED' }, { status: 429, statusText: 'x' });
     await settle();
-    expect(voice.notice()?.message).toContain('cupo');
+    expect(voice.notice()?.message).toContain('sin saldo de IA');
 
     observe([ticket(1), ticket(2), ticket(3)]);
     expect(await answer()).toBe('Nuevo pedido para la mesa 3');
@@ -428,24 +470,49 @@ describe('KdsVoiceService (QUI-1272)', () => {
   });
 
   describe('modos de voz en KDS (QUI-1298)', () => {
-    it('pantalla nueva arranca en «voz de este equipo»; pantalla ya encendida sin modo conserva «Voz Vendix»', () => {
+    it('pantalla nueva arranca en «voz de este equipo»; la que hablaba con Vendix sin elegirla pasa a ella y se avisa una vez (QUI-1466)', () => {
       localStorage.removeItem(KdsVoicePreferencesService.STORAGE_KEY);
       const fresh = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
       expect(fresh.mode()).toBe('device');
 
       localStorage.setItem(
-        KdsVoicePreferencesService.STORAGE_KEY,
+        KdsVoicePreferencesService.LEGACY_STORAGE_KEY,
         JSON.stringify({ enabled: true, kinds: ['new'], volume: 90 }),
       );
       const legacyOn = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
-      expect(legacyOn.mode()).toBe('vendix');
+      expect(legacyOn.mode()).toBe('device');
+      expect(legacyOn.enabled()).toBeTrue();
+      expect(legacyOn.moved()).toBeTrue();
 
       localStorage.setItem(
-        KdsVoicePreferencesService.STORAGE_KEY,
+        KdsVoicePreferencesService.LEGACY_STORAGE_KEY,
         JSON.stringify({ enabled: false, kinds: ['new'], volume: 90 }),
       );
       const legacyOff = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
       expect(legacyOff.mode()).toBe('device');
+      expect(legacyOff.moved()).toBeFalse();
+
+      localStorage.setItem(
+        KdsVoicePreferencesService.LEGACY_STORAGE_KEY,
+        JSON.stringify({ enabled: true, mode: 'auto' }),
+      );
+      const chosen = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
+      expect(chosen.mode()).toBe('auto');
+      expect(chosen.moved()).toBeFalse();
+    });
+
+    it('al volver a la voz de la tienda dice de una vez cuál suena (QUI-1466)', () => {
+      storeVoice.set({ voice: { default_mode: 'auto' } });
+      voice.setMode('device');
+      expect(voice.activeSource()).toBe('device');
+
+      voice.useStoreMode();
+      expect(preferences.mode()).toBe('auto');
+      expect(voice.activeSource()).toBe('vendix');
+
+      // La tienda cambia la suya: la pantalla que la hereda también lo dice.
+      storeVoice.set({ voice: { default_mode: 'device' } });
+      expect(voice.activeSource()).toBe('device');
     });
 
     it('en modo «este equipo» no llama a POST /store/kds/voice y lee varios tickets en orden', async () => {
@@ -508,7 +575,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       await settle();
 
       expect(voice.notice()?.kind).toBe('problem');
-      expect(voice.notice()?.message).toContain('voces en español');
+      expect(voice.notice()?.message).toContain('no tiene una voz en español');
       expect(browserSpeech.speak).not.toHaveBeenCalled();
       http.expectNone((r) => r.url.endsWith('/store/kds/voice'));
     });
@@ -526,7 +593,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       expect(browserSpeech.speak.calls.argsFor(0)[0]).toBe('Nuevo pedido para la mesa 1');
       expect(voice.activeSource()).toBe('device');
       expect(voice.notice()?.kind).toBe('info');
-      expect(voice.notice()?.message).toContain('voz de este equipo');
+      expect(voice.notice()?.message).toContain('voz del dispositivo');
 
       // El siguiente ticket va directo a la voz del equipo sin volver a golpear el servidor.
       observe([ticket(1), ticket(2)]);

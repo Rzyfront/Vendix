@@ -14,6 +14,7 @@ import { SETTING_QUERY_PARAM } from '../../settings/center/settings-link';
 import { ChannelsComponent } from '../channels/channels.component';
 import { MessagingChannelCardsComponent } from '../channels/messaging-channels/messaging-channel-cards.component';
 import { McpPanelComponent } from '../mcp/mcp-panel.component';
+import { PaymentConnectorsPanelComponent } from '../payments/payment-connectors-panel.component';
 import {
   CONNECTION_STATE_VIEW,
   CONNECTOR_QUERY_PARAM,
@@ -40,6 +41,7 @@ import {
     IconComponent,
     McpPanelComponent,
     MessagingChannelCardsComponent,
+    PaymentConnectorsPanelComponent,
     StickyHeaderComponent,
   ],
   template: `
@@ -99,6 +101,11 @@ import {
           <app-messaging-channel-cards [show]="active() === 'correo' ? 'email' : 'sms'" />
         </div>
       }
+      @if (allowed('pagos')) {
+        <div [class.hidden]="active() !== 'pagos'" data-testid="panel-pagos">
+          <app-payment-connectors-panel />
+        </div>
+      }
       @if (allowed('ia')) {
         <div [class.hidden]="active() !== 'ia'" data-testid="panel-ia">
           <app-mcp-panel />
@@ -120,6 +127,7 @@ export class ConnectorsComponent {
 
   private readonly whatsapp = viewChild(ChannelsComponent);
   private readonly messaging = viewChild(MessagingChannelCardsComponent);
+  private readonly payments = viewChild(PaymentConnectorsPanelComponent);
   private readonly mcp = viewChild(McpPanelComponent);
 
   protected readonly active = computed(() =>
@@ -134,6 +142,7 @@ export class ConnectorsComponent {
     whatsapp: this.whatsapp()?.connection() ?? 'unknown',
     mensajes: this.messaging()?.smsConnection() ?? 'unknown',
     correo: this.messaging()?.emailConnection() ?? 'unknown',
+    pagos: this.payments()?.connection() ?? 'unknown',
     ia: this.mcp()?.connection() ?? 'unknown',
   }));
 
@@ -174,6 +183,9 @@ export class ConnectorsComponent {
     switch (this.active()) {
       case 'whatsapp':
         void this.whatsapp()?.loadState();
+        break;
+      case 'pagos':
+        this.payments()?.load();
         break;
       case 'ia':
         this.mcp()?.load();

@@ -2337,7 +2337,7 @@ export class PosProductSelectionComponent implements OnInit {
   getAddButtonClass(product: any): string {
     void product;
     // Stitch paso 11 — fondo success-700 (contraste no-texto ≥3:1); primary fallaba.
-    return 'add-fab absolute bottom-2 right-2 z-[2] w-8 h-8 rounded-full flex items-center justify-center bg-[var(--color-success-700)] text-[var(--color-text-on-primary)] hover:brightness-110';
+    return 'add-fab absolute bottom-2 right-2 z-[2] w-8 h-8 rounded-full flex items-center justify-center bg-[var(--color-success-700)] text-[color:var(--dark-on-fill,var(--color-text-on-primary))] hover:brightness-110';
   }
 
   /**

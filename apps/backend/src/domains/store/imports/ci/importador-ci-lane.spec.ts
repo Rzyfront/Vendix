@@ -37,6 +37,8 @@ const CHARACTERIZATION_SPECS = [
   'src/domains/store/bulk-import/handlers/memberships-bulk-import.handler.spec.ts',
   'src/domains/store/bulk-import/handlers/menu-items-bulk-import.handler.spec.ts',
   'src/domains/store/accounting/journal-entries/journal-entries.import-entries.spec.ts',
+  'src/domains/store/accounting/journal-entries/journal-entries.import-entries-options.spec.ts',
+  'src/domains/store/accounting/chart-of-accounts/chart-of-accounts.import-for-entity.spec.ts',
   'src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts',
 ];
 
@@ -367,7 +369,7 @@ describe('CI · carril «Importador» (u0-07)', () => {
 
   it('includes the settings/imports Karma glob in the list the Frontend job runs', () => {
     expect(fs.readFileSync(FRONTEND_LIST, 'utf8').split('\n')).toContain('**/settings/imports/**/*.spec.ts');
-    expect(stepRun(jobBlock(ci, 'frontend'), '- name: Karma zoneless (.github/ci-specs/frontend.txt)')).toContain(
+    expect(stepRun(jobBlock(ci, 'frontend-karma'), '- name: Karma zoneless (.github/ci-specs/frontend.txt)')).toContain(
       'specs.cjs lista frontend',
     );
   });

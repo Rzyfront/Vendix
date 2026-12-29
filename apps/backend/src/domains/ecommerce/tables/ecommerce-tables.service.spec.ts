@@ -229,7 +229,8 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
   describe('QUI-1343: regreso del comensal desde Wompi', () => {
     const wompiPayment = (state: string) => ({
       id: 8, order_id: ORDER_ID, amount: 59500, state, gateway_reference: 'vendix_100_901_1', transaction_id: null,
-      store_payment_method: { system_payment_method: { type: 'wompi' } },
+      // Turned off while the diner was paying: it is confirmed all the same (QUI-1405).
+      store_payment_method: { state: 'disabled', custom_config: { a: 1 }, system_payment_method: { type: 'wompi' } },
     });
     const arrange = (state: string) => {
       jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({
@@ -241,7 +242,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         findUnique: jest.fn().mockResolvedValue({ state: 'succeeded' }),
         update: jest.fn(),
       };
-      prismaMock.store_payment_methods = { findFirst: jest.fn().mockResolvedValue({ custom_config: { a: 1 } }) };
+      prismaMock.store_payment_methods = { findFirst: jest.fn().mockResolvedValue(null) };
       (service as any).paymentEncryptionService = { decryptConfig: () => ({}) };
       (service as any).wompiClientFactory = {
         getClient: () => ({ getTransactionsByReference: async () => ({ data: [txn] }) }),
@@ -254,7 +255,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     it('aplica el pago por el mismo camino del webhook, que asienta y actualiza el saldo', async () => {
       const apply = arrange('pending');
       await expect(service.confirmWompiTablePayment(TOKEN, 8)).resolves.toMatchObject({ state: 'succeeded' });
-      expect(apply).toHaveBeenCalledWith(txn);
+      expect(apply).toHaveBeenCalledWith(txn, STORE_ID);
       expect(prismaMock.payments.update).not.toHaveBeenCalled();
       // Las pantallas las avisa el evento del webhook, una sola vez.
       expect(sseService.push).not.toHaveBeenCalled();
@@ -566,6 +567,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       prismaMock.payments = {
         findMany: jest.fn().mockResolvedValue(pending),
         create: jest.fn().mockResolvedValue({ id: 9 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       };
       const client = {
         generateIntegritySignature: jest.fn(() => 'firma'),
@@ -593,6 +595,9 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       const client = arrange(50000, [opened]);
       const result = await pay();
       expect(result).toMatchObject({ payment_id: 8, wompi_data: { reference: 'ref-50', amount_in_cents: 5000000 } });
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledWith({
+        where: { id: 8, state: 'pending' }, data: { updated_at: expect.any(Date) },
+      });
       expect(prismaMock.payments.create).not.toHaveBeenCalled();
       expect(client.getTransactionsByReference).not.toHaveBeenCalled();
     });
@@ -608,6 +613,79 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
       await expect(pay()).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
       expect(prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    describe('la tienda cambió de cuenta de Wompi después del intento (QUI-1405)', () => {
+      const before = { ...opened, created_at: new Date('2026-12-26T08:00:00Z') };
+      const after = { ...opened, created_at: new Date('2026-12-26T10:00:00Z') };
+      const change = (pending: any, txns: any[] = []) => {
+        const client = arrange(50000, [pending], txns);
+        const method = {
+          id: 1, state: 'enabled', system_payment_method: { type: 'wompi' },
+          custom_config: { a: 1, previous_keys: [{ a: 0, replaced_at: '2026-12-26T09:00:00Z' }] },
+        };
+        prismaMock.store_payment_methods.findFirst.mockResolvedValue(method);
+        (service as any).storePaymentMethodsService.findOne.mockResolvedValue(method);
+        return client;
+      };
+
+      const during = { ...opened, created_at: new Date('2026-12-26T09:00:03Z') };
+
+      it.each([
+        ['PENDING', 'antes del cambio', before],
+        ['APPROVED', 'antes del cambio', before],
+        ['PENDING', 'mientras se cambiaban las llaves', during],
+      ])('con el mismo monto %s en la anterior, creado %s, no cobra otra vez', async (status, _when, pending) => {
+        change(pending, [{ id: 'w', status, amount_in_cents: 5000000 }]);
+        await expect(pay()).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
+        expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['no responde', undefined, 'Vuelve a intentar'],
+        ['ya no acepta sus llaves', 401, 'ya no acepta las llaves'],
+      ])('si la anterior %s, no cobra y dice qué hacer', async (_how, statusCode, message) => {
+        change(before).getTransactionsByReference.mockRejectedValue(
+          Object.assign(new Error('no'), { statusCode }),
+        );
+        await expect(pay()).rejects.toMatchObject({
+          errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001', message: expect.stringContaining(message),
+        });
+        expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('si no llegó a pagarse, cobra en la nueva con otra referencia', async () => {
+        change(before);
+        const result = await pay();
+        expect(result.payment_id).toBe(9);
+        expect(result.wompi_data.reference).not.toBe('ref-50');
+      });
+
+      it('un intento ya hecho en la nueva se reutiliza', async () => {
+        const client = change(after);
+        await expect(pay()).resolves.toMatchObject({ payment_id: 8, wompi_data: { reference: 'ref-50' } });
+        expect(client.getTransactionsByReference).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['cerrado sin pagar', []],
+        ['rechazado', [{ id: 'w', status: 'DECLINED', amount_in_cents: 5000000 }]],
+      ])('un intento %s en la nueva no estorba aunque la anterior ya no acepte sus llaves', async (_how, txns) => {
+        const current = change(after, txns);
+        prismaMock.orders.findFirst.mockResolvedValue({
+          id: ORDER_ID, grand_total: 60000, total_paid: 0, currency: 'COP', active_financial_split_id: null,
+        });
+        const previous = {
+          getTransactionsByReference: jest.fn().mockRejectedValue(
+            Object.assign(new Error('unauthorized'), { statusCode: 401 }),
+          ),
+        };
+        (service as any).wompiClientFactory = {
+          getClient: (key: string) => (key.includes('previous') ? previous : current),
+        };
+        await expect(pay()).resolves.toMatchObject({ payment_id: 9, wompi_data: { amount_in_cents: 6000000 } });
+        expect(previous.getTransactionsByReference).not.toHaveBeenCalled();
+      });
     });
 
     it('un intento rechazado en Wompi no estorba', async () => {
@@ -649,6 +727,23 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 0, balance_due: TOTAL });
       await pay();
       expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(TOTAL);
+    });
+
+    it.each([
+      ['bank_transfer', 6000],
+      ['cash', undefined],
+    ])('QUI-1449: %s guarda la propina que vio el comensal (%s), sin cobrarla', async (type, tip) => {
+      arrange({
+        subtotal_amount: TOTAL, tax_amount: 0,
+        stores: { store_settings: { settings: { pos: { tips: { suggested_enabled: true, suggested_type: 'percentage', suggested_value: 10 } } } } },
+      });
+      tableSessionsService.findOne.mockResolvedValue({ order: { grand_total: TOTAL, subtotal_amount: TOTAL, tax_amount: 0 } });
+      (service as any).storePaymentMethodsService.findOne.mockResolvedValue({ id: 1, state: 'enabled', system_payment_method: { type } });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ suggested_tip: { amount: 6000, total_with_tip: TOTAL + 6000 } });
+      await pay();
+      const { data } = prismaMock.payments.create.mock.calls[0][0];
+      expect(data.amount).toBe(TOTAL);
+      expect(data.gateway_response.suggested_tip).toBe(tip);
     });
 
     it('pago parcial en línea: solo puede pagar lo que falta', async () => {

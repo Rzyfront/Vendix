@@ -12,6 +12,7 @@ import {
   resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
 import type { Prisma } from '@prisma/client';
+import { isLaborWithholdingConcept } from '../../withholding-tax/labor-withholding-concept.util';
 import { claimEffectStep } from '../utils/route-effects.util';
 import { stopPaymentLines } from '../utils/stop-payment-breakdown';
 import type { DispatchCodPaymentResult } from '../../orders/order-flow/order-flow.service';
@@ -568,7 +569,7 @@ export class CashSettlementService {
       if (!(amount > 0)) continue;
 
       // Resolve an active concept for this org + withholding_type (FK is NOT NULL).
-      const concept = await this.prisma.withholding_concepts.findFirst({
+      const concepts = await this.prisma.withholding_concepts.findMany({
         where: {
           organization_id,
           withholding_type: type,
@@ -576,6 +577,11 @@ export class CashSettlementService {
         },
         orderBy: { id: 'asc' },
       });
+      // QUI-1417: the payroll concept names salaries, not what a customer
+      // withheld. Used only when there is no other: the amount is not lost.
+      const concept =
+        concepts.find((item) => !isLaborWithholdingConcept(item)) ??
+        concepts[0];
       if (!concept) {
         this.logger.warn(
           `[emitWithholding] No active withholding_concepts for org ${organization_id} type '${type}' — row skipped (stop ${input.stop_id}, amount ${amount})`,

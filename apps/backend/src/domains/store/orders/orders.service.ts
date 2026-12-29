@@ -1,3 +1,4 @@
+import { REFUND_INTEREST_SELECT } from './shared/credit-interest-return.util';
 import { ORDER_LINK_EVENTS, continuesInNewOrder, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
@@ -13,6 +14,8 @@ import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { activeSellerOrNull, findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
+import { DELIVERED_STOCK_COST_KEY } from '../inventory/shared/helpers/delivered-stock-cost.helper';
+import { loadScheduledLinesDeliveredOnSend } from '../kitchen-fire/auto-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { suggestProductionDisposition } from '../production/production-disposition.util';
 import {
@@ -24,7 +27,12 @@ import { loadSessionIntakeAnswers } from '../service-sessions/utils/session-inta
 import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { CrmSegmentQueryService } from '../customers/crm/segments/crm-segment-query.service';
+import { bulkOrderFilterConditions } from './utils/orders-list-filters.util';
+import { tableZoneKey } from '../tables/utils/table-order.util';
+import type { OrderSelectionRow } from './dto/bulk-edit-orders.dto';
 import {
   assertOrderNotInvoiceLocked,
   findReopenInvoiceBlock,
@@ -163,6 +171,7 @@ import {
   isPreDeliveryRefundState,
   isCreditSaleWithAbono,
   orderOverpaidAfterRemoving,
+  ordinaryCharge,
   canReactivateAsRole,
   canFastTrack,
   canCreditPayment,
@@ -170,6 +179,7 @@ import {
   canEditOrder,
   pushEmptiedOrderExits,
   canDispatchOrder,
+  canSendFromList,
   canManualShip,
   canReadyForPickupBeforePayment,
   canDirectDeliver,
@@ -180,7 +190,7 @@ import {
   canFinishZeroTotalOrder,
   OrderActionSnapshot,
 } from './order-flow/order-action-policy.util';
-import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.util';
+import { liveDepositAdvanceIds } from './order-flow/utils/deposit-advance-guard.util';
 import { findZeroTotalDraftOwner } from './order-flow/utils/zero-total-draft-owner.util';
 import {
   computeOrderPendingBalance,
@@ -198,6 +208,7 @@ import { PromotionEngineService } from '../promotions/promotion-engine/promotion
 import { CouponsService } from '../coupons/coupons.service';
 import {
   applyGrossDiscountRetax,
+  preDiscountTaxAmounts,
   distributeAmount,
   resolveGrossDiscountByLine,
   type GrossDiscountableLine,
@@ -208,6 +219,7 @@ import { AuditService, AuditAction, AuditResource } from '@common/audit/audit.se
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
+import { termsBelongTo, termsPricingMode, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
 // Release-853 paso 10 — propagación del titular al borrador de factura.
 import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
@@ -239,7 +251,11 @@ import {
   matchLineBookingsToOrderItems,
   pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
-import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
+import {
+  ORDER_PROMOTION_CODE_SELECT,
+  keptOrderPromotionIds,
+  syncOrderPromotionUsage,
+} from '../promotions/promotion-usage.util';
 import {
   type DepositRow,
   type DepositSummary,
@@ -426,6 +442,15 @@ interface LodgingDepositProjection {
   created_at: Date | string | null;
 }
 
+/** QUI-1458 — el costo de lo entregado es dato interno: no sale en el historial. */
+const withoutStockCost = <T>(payload: T): T | Record<string, unknown> | null => {
+  if (payload == null || typeof payload !== 'object' || !(DELIVERED_STOCK_COST_KEY in payload)) {
+    return payload;
+  }
+  const { [DELIVERED_STOCK_COST_KEY]: _cost, ...rest } = payload as Record<string, unknown>;
+  return Object.keys(rest).length > 0 ? rest : null;
+};
+
 /** Anticipos de una reserva, solo los de la tienda: los leen `findOne` y el historial. */
 const lodgingDepositsArgs = (store_id: number | undefined) =>
   ({
@@ -572,6 +597,8 @@ export class OrdersService {
     // QUI-1089 — reservas de las líneas agendadas en el POS, creadas en la
     // transacción que persiste las líneas (`PUT /:id/items`).
     @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
+    // QUI-1412 — motor de segmentos del CRM, solo para filtrar por segmento.
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
@@ -1053,7 +1080,7 @@ export class OrdersService {
     const stationProducts = lineProductIds.length
       ? await this.prisma.products.findMany({ where: { id: { in: lineProductIds }, store_id }, select: { id: true, requires_station: true, rental_pricing_mode: true } })
       : [];
-    const stationProductIds = new Set(stationProducts.filter((product) => product.requires_station).map((product) => product.id));
+    const stationProductIds = new Set<number>(stationProducts.filter((product) => product.requires_station).map((product) => product.id));
     const stationRateProductIds = new Set<number>(
       stationProducts.filter((product) => product.rental_pricing_mode === 'station_rate').map((product) => product.id),
     );
@@ -1105,6 +1132,7 @@ export class OrdersService {
     presentationShelf.forEach((price, index) => shelfByIndex.set(index, price));
     const stationRentalRatesByIndex = await this.resolveStationRentalLineRates(
       createOrderDto.items,
+      stationProductIds,
       stationRateProductIds,
       store_id,
     );
@@ -1535,7 +1563,6 @@ export class OrdersService {
       // `status && !dispatchable` que evita que ambos spreads pisen la
       // misma clave `state` del `where`.
       dispatchable,
-      invoice_status,
       has_customer,
       pending_balance,
     } = query;
@@ -1555,11 +1582,19 @@ export class OrdersService {
         // the users-relation predicates can only match orders of this store.
         OR: [
           { order_number: { contains: search, mode: 'insensitive' } },
-          { users: { first_name: { contains: search, mode: 'insensitive' } } },
-          { users: { last_name: { contains: search, mode: 'insensitive' } } },
-          { users: { email: { contains: search, mode: 'insensitive' } } },
-          { users: { legal_name: { contains: search, mode: 'insensitive' } } },
-          { users: { phone: { contains: search, mode: 'insensitive' } } },
+          // QUI-1439: un solo `users`. Con uno por campo la base unía la tabla
+          // de clientes cinco veces, y otra vez para contar.
+          {
+            users: {
+              OR: [
+                { first_name: { contains: search, mode: 'insensitive' } },
+                { last_name: { contains: search, mode: 'insensitive' } },
+                { email: { contains: search, mode: 'insensitive' } },
+                { legal_name: { contains: search, mode: 'insensitive' } },
+                { phone: { contains: search, mode: 'insensitive' } },
+              ],
+            },
+          },
           { customer_alias: { contains: search, mode: 'insensitive' } },
         ],
       }),
@@ -1658,29 +1693,15 @@ export class OrdersService {
       ...(createdAt && { created_at: createdAt }),
     };
 
-    // Filtro «factura» (operaciones masivas). «Documento de venta» = mismo
-    // criterio que `assertOrderNotInvoiceLocked`: sales_invoice, export_invoice
-    // o pos_equivalent_document de la orden (no de una cuenta del reparto).
-    if (invoice_status) {
-      const saleDoc = (statuses: string[]): Prisma.ordersWhereInput => ({
-        invoices: {
-          some: {
-            invoice_type: {
-              in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
-            },
-            financial_account_id: null,
-            status: { in: statuses as any },
-          },
-        },
-      });
-      const live = ['validated', 'sent', 'accepted'];
-      const extra: Prisma.ordersWhereInput[] =
-        invoice_status === 'none'
-          ? [{ NOT: saleDoc([...live, 'rejected']) }]
-          : invoice_status === 'invoiced'
-            ? [saleDoc(live)]
-            : // rejected: el rechazado no fue reemplazado por uno vigente.
-              [saleDoc(['rejected']), { NOT: saleDoc(live) }];
+    // QUI-1412 — filtros de la edición masiva (incluida «Factura»): todos se
+    // suman en `AND` para no pisar los de arriba.
+    const extra = bulkOrderFilterConditions(
+      query,
+      RequestContextService.getContext()?.store_id,
+      await this.segmentCustomerIds(query.customer_segment_ids),
+      await this.zoneTableIds(query.table_zones),
+    );
+    if (extra.length) {
       const current = where.AND;
       where.AND = [
         ...(Array.isArray(current) ? current : current ? [current] : []),
@@ -1699,6 +1720,91 @@ export class OrdersService {
     }
 
     return where;
+  }
+
+  /**
+   * Clientes de estos segmentos, con la MISMA evaluación que el listado de
+   * clientes y las campañas. `undefined` = no se filtra por segmento; un
+   * segmento de otra tienda se ignora y deja el filtro sin nadie.
+   */
+  private async segmentCustomerIds(
+    segmentIds: number[] | undefined,
+  ): Promise<number[] | undefined> {
+    if (!segmentIds?.length) return undefined;
+    // `strict: false`: el motor vive en el módulo del CRM; importarlo aquí
+    // abriría un ciclo de módulos por un filtro.
+    const segments = this.moduleRef?.get(CrmSegmentQueryService, {
+      strict: false,
+    });
+    if (!segments) throw new VendixHttpException(ErrorCodes.SYS_INTERNAL_001);
+    const saved = await this.prisma.crm_segments.findMany({
+      where: { id: { in: segmentIds } },
+      select: { id: true, filter: true, is_dynamic: true },
+    });
+    const now = new Date();
+    const ids = new Set<number>();
+    for (const segment of saved) {
+      const resolved = await segments.resolveSaved(segment, now);
+      for (const id of await segments.memberIds(resolved)) ids.add(id);
+    }
+    return [...ids];
+  }
+
+  /** Mesas de estas zonas: «Terraza » y «Terraza» son la misma zona. */
+  private async zoneTableIds(
+    zones: string[] | undefined,
+  ): Promise<number[] | undefined> {
+    if (!zones?.length) return undefined;
+    const wanted = new Set(zones.map((zone) => tableZoneKey(zone)));
+    const tables: Array<{ id: number; zone: string | null }> =
+      await this.prisma.tables.findMany({
+        where: { zone: { not: null } },
+        select: { id: true, zone: true },
+      });
+    return tables
+      .filter((table) => wanted.has(tableZoneKey(table.zone)))
+      .map((table) => table.id);
+  }
+
+  /**
+   * «Seleccionar las N del filtro»: exactamente las órdenes del listado, sin
+   * paginar. Si pasan del tope de una selección no se recorta: va solo el total
+   * y la pantalla pide acotar el filtro.
+   */
+  async listSelection(
+    query: OrderQueryDto,
+    max: number,
+  ): Promise<{ total: number; max: number; orders: OrderSelectionRow[] }> {
+    const where = await this.listWhere(query);
+    const total = await this.prisma.orders.count({ where });
+    if (total > max) return { total, max, orders: [] };
+    const rows = await this.prisma.orders.findMany({
+      where,
+      orderBy: [this.listOrderBy(query), { id: 'desc' }],
+      take: max,
+      select: {
+        id: true,
+        order_number: true,
+        state: true,
+        customer_id: true,
+        customer_alias: true,
+        grand_total: true,
+        users: { select: { first_name: true, last_name: true, legal_name: true } },
+      },
+    });
+    return {
+      total: rows.length,
+      max,
+      orders: rows.map(({ users, customer_alias, grand_total, ...row }) => ({
+        ...row,
+        grand_total: Number(grand_total),
+        customer_name:
+          users?.legal_name?.trim() ||
+          (users && personName(users)) ||
+          customer_alias?.trim() ||
+          'Consumidor Final',
+      })),
+    };
   }
 
   /** Order of the list and of its Excel: the chosen column or newest first. */
@@ -1743,11 +1849,15 @@ export class OrdersService {
   /**
    * Excel of the filtered list: every order of the filters, not only the page.
    * Above {@link MAX_ORDERS_EXPORT_ROWS} it refuses instead of truncating.
+   * With `ids` it only holds those orders (bulk selection).
    */
   async exportReport(
     query: OrderQueryDto,
+    ids?: number[],
   ): Promise<{ buffer: Buffer; filename: string }> {
-    const where = await this.listWhere(query);
+    const where: Prisma.ordersWhereInput = ids
+      ? { id: { in: ids } }
+      : await this.listWhere(query);
     const total = await this.prisma.orders.count({ where });
     if (total === 0) throw new VendixHttpException(ErrorCodes.REPORT_EXPORT_EMPTY);
     if (total > MAX_ORDERS_EXPORT_ROWS) {
@@ -1790,7 +1900,7 @@ export class OrdersService {
         take: limit,
         orderBy,
         include: {
-          stores: { select: { id: true, name: true, store_code: true } },
+          stores: { select: { id: true, name: true, store_code: true, industries: true } },
           order_items: {
             select: {
               id: true,
@@ -1844,6 +1954,9 @@ export class OrdersService {
               id: true,
               first_name: true,
               last_name: true,
+              // Un cliente sin nombre se identifica por teléfono o correo (QUI-1445).
+              phone: true,
+              email: true,
               legal_name: true,
               document_type: true,
               document_number: true,
@@ -1902,18 +2015,23 @@ export class OrdersService {
         // the list contract. Project only the aggregate read model.
         const { payments: _policyPayments, refunds: _completedRefunds, ...listOrder } = order;
         const facts = emptiedFacts.get(order.id);
-        const wompiMoney = (order.payments ?? [])
-          .filter(
-            (p) =>
-              (p.state === 'succeeded' || p.state === 'captured') &&
-              p.store_payment_method?.system_payment_method?.type === 'wompi',
-          )
-          .reduce((sum, p) => sum.plus(p.amount ?? 0), new Prisma.Decimal(0));
+        const moneyIn = (gateway: string) =>
+          (order.payments ?? [])
+            .filter(
+              (p) =>
+                (p.state === 'succeeded' || p.state === 'captured') &&
+                p.store_payment_method?.system_payment_method?.type === gateway,
+            )
+            .reduce((sum, p) => sum.plus(p.amount ?? 0), new Prisma.Decimal(0));
+        const wompiMoney = moneyIn('wompi');
+        const addiMoney = moneyIn('addi');
         return {
           ...listOrder,
           cancellation_policy,
-          // Lo que «Cancelar» le pedirá devolver a Wompi.
+          can_send: this.canSendOrder(order),
+          // Lo que «Cancelar» le pedirá devolver a Wompi o a Addi.
           ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
+          ...(addiMoney.gt(0) ? { addi_money: addiMoney.toNumber() } : {}),
           // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
           ...(facts
             ? { retained_money: retainedMoney({ ...order, ...facts }).toNumber() }
@@ -1947,7 +2065,9 @@ export class OrdersService {
     const [refunds, notes, folios, payments] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: { in: ids } },
-        select: { order_id: true, state: true, amount: true, payment_id: true, notes: true },
+        select: {
+          order_id: true, state: true, amount: true, interest_refund: true, payment_id: true, notes: true,
+        },
       }),
       this.prisma.dispatch_notes.findMany({
         where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: { in: ids } },
@@ -1989,6 +2109,21 @@ export class OrdersService {
     const policy = getOrderCancellationPolicy(snapshot);
     const blocker = getEmptiedCancelBlocker(snapshot);
     return blocker ? { ...policy, can_cancel: false, reason_code: blocker } : policy;
+  }
+
+  /** QUI-1460 — ¿la orden ofrece «Enviar»? Una sin productos activos, no. */
+  private canSendOrder(
+    order: Parameters<typeof canSendFromList>[0] &
+      Parameters<typeof isEmptiedOrder>[0] & { stores?: { industries?: unknown } | null },
+  ): boolean {
+    return (
+      !isEmptiedOrder(order) &&
+      canSendFromList(order, {
+        isRestaurant: storeIsRestaurant(
+          order.stores?.industries as Parameters<typeof storeIsRestaurant>[0],
+        ),
+      })
+    );
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */
@@ -2197,7 +2332,15 @@ export class OrdersService {
     ).order_items.count({
       where: kitchenPendingItemsWhere(order.id, store_id),
     });
-    order.scheduled_kitchen = { schedule_id: schedule.id, pending_item_count };
+    // QUI-1458 — sin platos, enviarlo confirma y entrega lo que no se prepara.
+    const delivered_on_send =
+      pending_item_count === 0
+        ? await loadScheduledLinesDeliveredOnSend(this.prisma, store_id, order.id)
+        : [];
+    order.scheduled_kitchen = {
+      schedule_id: schedule.id,
+      pending_item_count: pending_item_count + delivered_on_send.length,
+    };
   }
 
   async findOne(id: number) {
@@ -2326,6 +2469,7 @@ export class OrdersService {
         payments: {
           include: {
             store_payment_method: {
+              omit: { custom_config: true },
               include: { system_payment_method: true },
             },
             // QUI-728 (E.2) — cuenta de destino de la transferencia, para que
@@ -2360,6 +2504,7 @@ export class OrdersService {
             // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
             refund_method: true,
             withholding_reversed: true,
+            ...REFUND_INTEREST_SELECT,
             notes: true,
           },
         },
@@ -2466,6 +2611,8 @@ export class OrdersService {
                 type: true,
                 scope: true,
                 value: true,
+                is_auto_apply: true,
+                rule_type: true,
               },
             },
           },
@@ -2614,7 +2761,7 @@ export class OrdersService {
       ratesByProductId,
       promotionLabels,
       invoiceFacts,
-      hasLiveAdvance,
+      liveAdvanceIds,
       emptiedReads,
       uncredited_invoices,
       sellerIsActive,
@@ -2633,9 +2780,10 @@ export class OrdersService {
       canSeePrices ? this.loadLineTaxRates(order.order_items) : null,
       canSeePrices ? this.loadOrderPromotionLabels(order) : null,
       this.loadOrderInvoiceFacts(order),
-      REFUNDABLE_ORDER_STATES.includes(order.state)
-        ? hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
-        : false,
+      // QUI-1440 — también en la cuenta abierta (`draft`): el anticipo sin consumir no la paga.
+      order.state === 'draft' || REFUNDABLE_ORDER_STATES.includes(order.state)
+        ? liveDepositAdvanceIds(this.prisma, id, order.payments ?? [])
+        : [],
       isEmptiedOrder(order) ? this.loadEmptiedOrderFacts(order) : null,
       // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
       isEmptiedOrder(order)
@@ -2788,6 +2936,9 @@ export class OrdersService {
     // include added above) — no extra queries.
     const refundInvoiceLocked =
       isPreDeliveryRefundState(order.state) && invoiceFacts.invoiceLocked;
+    // Las acciones de la orden solo lo miran en los estados que admiten reembolso.
+    const hasLiveAdvance =
+      REFUNDABLE_ORDER_STATES.includes(order.state) && liveAdvanceIds.length > 0;
     const links = readOrderLinks(order.order_events);
     // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
     // QUI-1341 — una venta reemplazada por otra no se reactiva.
@@ -2804,6 +2955,14 @@ export class OrdersService {
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
+    // La ventana de cobro no pide lo que la ruta condonó.
+    const written_off_amount = (order.order_events ?? [])
+      .filter((event) => event.event_type === 'balance_adjusted')
+      .reduce((sum, event) => sum + Number(event.amount ?? 0), 0);
+    // QUI-1440 — con saldo por pagar, lo entregado se cancela; si no, se reembolsa.
+    const orderChargedInFull =
+      orderHasSettledPayment &&
+      ordinaryCharge(order as any, liveAdvanceIds, written_off_amount > 0).charged_in_full;
     // Same statuses `assertOrderNotInvoiceLocked` rejects on.
     const invoiceLocked = ['validated', 'sent', 'accepted', 'rejected'].includes(
       activeTitularInvoice?.status ?? '',
@@ -2823,6 +2982,7 @@ export class OrdersService {
         cancelled_at: item.cancelled_at,
         latestKitchenStatus: item.kitchen_ticket_items?.[0]?.status,
         orderHasSettledPayment,
+        orderChargedInFull,
         // QUI-1210 S3.3 — with a partial payment the order detail still
         // cancels the line while what was paid fits in what remains.
         cancelLeavesOrderOverpaid:
@@ -2832,6 +2992,7 @@ export class OrdersService {
             Number(item.total_price ?? 0) + resolveOrderLineTaxTotal(item),
           ),
         creditSaleWithAbono: isCreditSaleWithAbono(order as any),
+        lodging_folio: order.lodging_folio,
         kitchen_mode: kitchenMode,
         invoiceLocked,
       }),
@@ -2861,10 +3022,7 @@ export class OrdersService {
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
-      // La ventana de cobro no pide lo que la ruta condonó.
-      written_off_amount: (order.order_events ?? [])
-        .filter((event) => event.event_type === 'balance_adjusted')
-        .reduce((sum, event) => sum + Number(event.amount ?? 0), 0),
+      written_off_amount,
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.
@@ -6338,19 +6496,22 @@ export class OrdersService {
             unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0),
             quantity: Number(item.quantity || 0),
             applied_price_tier_id: item.applied_price_tier_id ?? null,
-            stock_units_consumed: null,
+            // Con empaque lo escribe el servidor; una lista de cliente va en `null`.
+            stock_units_consumed:
+              tierSnapshots[index]?.stock_units_consumed ?? null,
+            weight: item.weight ?? null,
           })),
       };
-      // Las promociones que la orden ya tenía (p. ej. una aplicada por código
-      // antes) se conservan como manuales al re-cotizar.
+      // Las promociones que la orden ya tenía se conservan como manuales al
+      // re-cotizar, menos la de un código que el cajero quitó o cambió.
       const ownPromotionRows = await this.prisma.order_promotions.findMany({
         where: { order_id: orderId, discount_amount: { gt: 0 } },
-        select: { promotion_id: true },
+        select: ORDER_PROMOTION_CODE_SELECT,
       });
       promotionInput.manual_promotion_ids = Array.from(
         new Set([
           ...promotionInput.manual_promotion_ids,
-          ...ownPromotionRows.map((r) => Number(r.promotion_id)),
+          ...keptOrderPromotionIds(ownPromotionRows, dto),
         ]),
       );
       const promotionQuote =
@@ -6514,16 +6675,15 @@ export class OrdersService {
           this.grossOfPlannedLines(plannedEditorLines) - promotionDiscount,
         );
         const cartItems = dto.items
-          .filter((item) => item.product_id)
-          .map((item) => ({
+          .map((item, index) => ({ item, line: plannedEditorLines[index] }))
+          .filter(({ item }) => item.product_id)
+          .map(({ item, line }) => ({
             product_id: item.product_id as number,
             category_id: null,
             category_ids:
               editorCategoryMap.get(Number(item.product_id)) ?? null,
-            line_total: roundMoney(
-              Number(item.final_unit_price ?? item.unit_price ?? 0) *
-                Number(item.quantity || 0),
-            ),
+            // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
+            line_total: this.grossOfPlannedLines([line]),
           }));
         const validation = await this.couponsService.validate(
           {
@@ -7181,7 +7341,7 @@ export class OrdersService {
                 order_id: orderId,
                 store_id: storeId,
               },
-              select: { id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, start_time: true, end_time: true },
+              select: { id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, end_date: true, start_time: true, end_time: true },
             });
             if (!existing) {
               throw new VendixHttpException(
@@ -7252,7 +7412,12 @@ export class OrdersService {
                 date: b.date ?? existing.date.toISOString().split('T')[0],
                 startTime: b.start_time ?? existing.start_time,
                 endTime: editorSlot ? slot.end_time : (b.end_time ?? existing.end_time),
-                ...(editorSlot ? { endDate: editorSlot.endDate } : {}),
+                // QUI-1413: a booking that is not moved keeps its stored end day (2 days are not taken as 1).
+                ...(editorSlot
+                  ? { endDate: editorSlot.endDate }
+                  : !slotChanged && existing.end_date && slot.end_time === existing.end_time
+                    ? { endDate: existing.end_date.toISOString().split('T')[0] }
+                    : {}),
                 excludeBookingId: existing.id,
               });
             }
@@ -7787,6 +7952,7 @@ export class OrdersService {
           payments: {
             include: {
               store_payment_method: {
+                omit: { custom_config: true },
                 include: { system_payment_method: true },
               },
               // QUI-728 (E.2) — ver la nota de `findOne`: proyección mínima de
@@ -7848,6 +8014,8 @@ export class OrdersService {
                   type: true,
                   scope: true,
                   value: true,
+                  is_auto_apply: true,
+                  rule_type: true,
                 },
               },
             },
@@ -8261,6 +8429,7 @@ export class OrdersService {
         payments: {
           include: {
             store_payment_method: {
+              omit: { custom_config: true },
               include: { system_payment_method: true },
             },
             // QUI-728 (E.2) — cuenta de destino de la transferencia, para que
@@ -8552,70 +8721,40 @@ export class OrdersService {
   }
 
   async getStats(): Promise<OrderStatsDto> {
-    // Auto-scoped
-    const where: Prisma.ordersWhereInput = {};
+    // Auto-scoped. QUI-1439: una sola lectura por estado; antes eran cinco
+    // conteos y una suma que recorrían las mismas órdenes de la tienda.
+    const [byState, ordersGrowthRate] = await Promise.all([
+      this.prisma.orders.groupBy({
+        by: ['state'],
+        _count: { _all: true },
+        _sum: { grand_total: true },
+      }),
+      this.ordersMonthGrowth(),
+    ]);
+    const rowsOf = (...states: order_state_enum[]) =>
+      byState.filter((row) => states.includes(row.state));
+    const countOf = (...states: order_state_enum[]) =>
+      rowsOf(...states).reduce((total, row) => total + row._count._all, 0);
 
-    const [
-      totalOrders,
-      totalRevenue,
-      pendingOrders,
-      completedOrders,
-      cancelledOrders,
-      refundedOrders,
-      ordersGrowthRate,
-    ] =
-      await Promise.all([
-        this.prisma.orders.count({ where }),
-        this.prisma.orders.aggregate({
-          where: {
-            ...where,
-            state: {
-              in: ['shipped', 'delivered', 'finished'] as order_state_enum[],
-            },
-          },
-          _sum: { grand_total: true },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: {
-              in: [
-                'created',
-                'pending_payment',
-                'processing',
-              ] as order_state_enum[],
-            },
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: {
-              in: ['delivered', 'finished'] as order_state_enum[],
-            },
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: 'cancelled' as order_state_enum,
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: 'refunded' as order_state_enum,
-          },
-        }),
-        this.ordersMonthGrowth(),
-      ]);
-
+    const totalOrders = byState.reduce((total, row) => total + row._count._all, 0);
+    const pendingOrders = countOf('created', 'pending_payment', 'processing');
+    const completedOrders = countOf('delivered', 'finished');
+    const cancelledOrders = countOf('cancelled');
+    const refundedOrders = countOf('refunded');
+    const revenueRows = rowsOf('shipped', 'delivered', 'finished');
+    // Sin órdenes vendidas responde 0 (número), como antes.
+    const totalRevenue: any = revenueRows.length
+      ? revenueRows.reduce(
+          (total, row) => total.plus(row._sum.grand_total ?? 0),
+          new Prisma.Decimal(0),
+        )
+      : 0;
     const averageOrderValue =
-      totalOrders > 0 ? (totalRevenue._sum.grand_total || 0) / totalOrders : 0;
+      totalOrders > 0 ? totalRevenue / totalOrders : 0;
 
     return {
       total_orders: totalOrders,
-      total_revenue: totalRevenue._sum.grand_total || 0,
+      total_revenue: totalRevenue,
       pending_orders: pendingOrders,
       completed_orders: completedOrders,
       cancelled_orders: cancelledOrders,
@@ -8702,6 +8841,12 @@ export class OrdersService {
    * quién lo cambió, el anterior y el nuevo. No toca quién cobró ni los pagos.
    */
   async updateSeller(orderId: number, sellerUserId: number) {
+    await this.changeSeller(orderId, sellerUserId);
+    return this.findOne(orderId);
+  }
+
+  /** {@link updateSeller} sin releer la orden: lo usa también la edición masiva. */
+  async changeSeller(orderId: number, sellerUserId: number): Promise<void> {
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     const policy = readSellerCodePolicy(await this.settingsService.getSettings());
@@ -8741,7 +8886,6 @@ export class OrdersService {
         },
       });
     });
-    return this.findOne(orderId);
   }
 
   /**
@@ -8896,7 +9040,7 @@ export class OrdersService {
                 ...((evt.payload as Record<string, unknown> | null) ?? {}),
                 lodging_deposit_applied: { reservation_number: reservationNumber },
               }
-            : evt.payload,
+            : withoutStockCost(evt.payload),
           created_at: evt.created_at,
         };
       });
@@ -9252,9 +9396,11 @@ export class OrdersService {
    * gross of that tax (`RentalQuoteService`), so the rows are resolved as inside it: the line total is
    * exactly the quote whether the station tax is inclusive or exclusive. Keyed by line index; an empty list
    * means the station charges no tax. A line whose booking has no live station keeps the ordinary sources.
+   * QUI-1413: a booking with frozen terms keeps the charge mode and the tax it was quoted with.
    */
   private async resolveStationRentalLineRates(
     items: Array<{ product_id?: number | null; booking_id?: number | null }>,
+    stationProductIds: Set<number>,
     stationRateProductIds: Set<number>,
     storeId: number,
   ): Promise<Map<number, ResolvedLineTax[]>> {
@@ -9264,7 +9410,7 @@ export class OrdersService {
       .filter(
         (line): line is { index: number; product_id: number; booking_id: number } =>
           line.product_id != null &&
-          stationRateProductIds.has(line.product_id) &&
+          (stationProductIds.has(line.product_id) || stationRateProductIds.has(line.product_id)) &&
           typeof line.booking_id === 'number',
       );
     if (lines.length === 0) return byIndex;
@@ -9275,23 +9421,29 @@ export class OrdersService {
         booking_id: { in: lines.map((line) => line.booking_id) },
         state: { in: ['held', 'payment_pending', 'confirmed'] },
       },
-      select: { booking_id: true, station_id: true },
+      select: { booking_id: true, station_id: true, station_terms: true },
     });
-    const stationByBooking = new Map<number, number>();
-    for (const allocation of allocations) {
-      if (allocation.booking_id != null && allocation.station_id != null) {
-        stationByBooking.set(allocation.booking_id, allocation.station_id);
-      }
-    }
-    const stationIds = [...new Set(stationByBooking.values())];
-    if (stationIds.length === 0) return byIndex;
+    const allocationByBooking = new Map<number, { station_id: number; station_terms: unknown }>();
+    for (const allocation of allocations) allocationByBooking.set(allocation.booking_id, allocation);
+    const rated = lines.flatMap((line) => {
+      const allocation = allocationByBooking.get(line.booking_id);
+      if (!allocation) return [];
+      const terms = termsBelongTo(allocation.station_terms, line.product_id) ? allocation.station_terms : null;
+      const byStationRate = terms ? termsPricingMode(terms) === 'station_rate' : stationRateProductIds.has(line.product_id);
+      return byStationRate ? [{ index: line.index, stationId: allocation.station_id, terms }] : [];
+    });
+    if (rated.length === 0) return byIndex;
 
     const stations = await this.prisma.service_stations.findMany({
-      where: { id: { in: stationIds }, store_id: storeId },
+      where: { id: { in: [...new Set(rated.map((line) => line.stationId))] }, store_id: storeId },
       select: { id: true, rental_tax_category_id: true, rental_tax_is_inclusive: true },
     });
-    const rowsByStation = new Map<number, ResolvedLineTax[]>();
-    for (const station of stations) {
+    const stationById = new Map<number, { rental_tax_category_id: number | null; rental_tax_is_inclusive: boolean }>();
+    for (const station of stations) stationById.set(station.id, station);
+    for (const line of rated) {
+      const live = stationById.get(line.stationId);
+      if (!live) continue;
+      const station = withStationTerms(live, line.terms);
       const rows = this.shippingTaxService
         ? await this.shippingTaxService.taxRowsForCategory(null, {
             tax_category_id: station.rental_tax_category_id ?? null,
@@ -9299,8 +9451,8 @@ export class OrdersService {
             store_id: storeId,
           })
         : [];
-      rowsByStation.set(
-        station.id,
+      byIndex.set(
+        line.index,
         rows.map((row) => ({
           id: row.tax_rate_id,
           name: row.name,
@@ -9312,12 +9464,6 @@ export class OrdersService {
           stored_is_inclusive: row.is_inclusive,
         })),
       );
-    }
-
-    for (const line of lines) {
-      const stationId = stationByBooking.get(line.booking_id);
-      const rows = stationId != null ? rowsByStation.get(stationId) : undefined;
-      if (rows) byIndex.set(line.index, rows);
     }
     return byIndex;
   }
@@ -9943,18 +10089,15 @@ export class OrdersService {
     return shelfByIndex;
   }
 
-  /** Impuesto PRE-descuento de una línea planificada: `tax_rate × base`. */
+  /**
+   * Impuesto PRE-descuento de una línea planificada, con los centavos de la
+   * venta nueva (`preDiscountTaxAmounts`).
+   */
   private plannedLinePreDiscountTax(line: PlannedOrderLine): number {
     if (line.taxes.length === 0) return roundMoney(line.line_tax_total);
-    return line.taxes.reduce((sum, t) => {
-      const rate = Number(t.tax_rate || 0);
-      return (
-        sum +
-        (rate > 0
-          ? roundMoney(rate * Number(line.total_price))
-          : Number(t.tax_amount || 0))
-      );
-    }, 0);
+    return roundMoney(
+      preDiscountTaxAmounts(line, line.taxes).reduce((sum, v) => sum + v, 0),
+    );
   }
 
   /** Bruto (base + impuesto pre-descuento) de un plan de líneas. */
@@ -9975,8 +10118,8 @@ export class OrdersService {
    * proporcional al bruto de cada línea. Descuento
    * trasladado a la BASE e impuesto recalculado sobre la base descontada.
    * Devuelve líneas nuevas (no muta), el descuento de base por línea, el
-   * impuesto total y el descuento de base total. Sin descuento reconstruye el
-   * impuesto desde la tarifa (restituye líneas antes descontadas).
+   * impuesto total y el descuento de base total. Sin descuento restituye el
+   * impuesto completo de cada línea, también de las antes descontadas.
    */
   applyGrossDiscountToPlannedLines(
     lines: PlannedOrderLine[],
@@ -10032,7 +10175,10 @@ export class OrdersService {
               grossDiscount,
               discountable.map((l) => l.grossOriginal),
             );
-    const retax = applyGrossDiscountRetax(discountable, grossByLine);
+    const retax =
+      grossDiscount > 0
+        ? applyGrossDiscountRetax(discountable, grossByLine)
+        : this.undiscountedPlannedLines(lines);
     const out = lines.map((line, i) => {
       const result = retax.lines[i];
       // `tax_amount_item` es el impuesto de UNA unidad de precio: el
@@ -10059,6 +10205,20 @@ export class OrdersService {
       discountByLine: retax.lines.map((l) => l.baseDiscount),
       tax: retax.totalTax,
       baseDiscount: retax.totalBaseDiscount,
+    };
+  }
+
+  /** El plan sin descuento: base íntegra e impuesto completo por fila. */
+  private undiscountedPlannedLines(lines: PlannedOrderLine[]) {
+    const out = lines.map((line) => ({
+      baseDiscount: 0,
+      taxes: preDiscountTaxAmounts(line, line.taxes).map((amount) => ({ amount })),
+      taxTotal: this.plannedLinePreDiscountTax(line),
+    }));
+    return {
+      lines: out,
+      totalTax: roundMoney(out.reduce((sum, line) => sum + line.taxTotal, 0)),
+      totalBaseDiscount: 0,
     };
   }
 

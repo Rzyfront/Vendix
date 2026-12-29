@@ -208,6 +208,34 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(notices[0].textContent).toContain(charged);
   });
 
+  it('QUI-1440: lo entregado con saldo por pagar se cancela con permiso; sin él, dice que lo hace un encargado', () => {
+    const delivered = line({ id: 9, quantity: 3, delivered_at: '2026-12-26T15:00:00Z', remove_blocked_reason: 'Ya se entregó' });
+    fixture.componentRef.setInput('account', { grand_total: 80000, delivered_cancel: 'available' });
+    let el = render([delivered]);
+    expect(q(el, 'cancel-delivered-9')!.querySelector('button')!.disabled).toBeTrue();
+    expect(q(el, 'cancel-delivered-9')!.querySelector('button')!.getAttribute('aria-label')).toContain('lo cancela un encargado');
+
+    fixture.componentRef.setInput('mayCancelDelivered', true);
+    fixture.detectChanges();
+    el = fixture.nativeElement;
+    expect(q(el, 'cancel-delivered-9')!.querySelector('button')!.disabled).toBeFalse();
+    fixture.componentInstance.requestCancelDelivered(delivered);
+    expect(fixture.componentInstance.deliveredCancellation()).toEqual(
+      jasmine.objectContaining({ orderId: 200, itemId: 9, maxUnits: 3, currentTotal: 80000, serverPreview: false }),
+    );
+    fixture.componentInstance.deliveredCancellation.set(null);
+    // One unit: the window asks the server how the account ends up before confirming.
+    fixture.componentInstance.requestCancelDelivered({ ...delivered, quantity: 1 });
+    expect(fixture.componentInstance.deliveredCancellation()).toEqual(
+      jasmine.objectContaining({ itemId: 9, maxUnits: 1, serverPreview: true }),
+    );
+    fixture.componentInstance.deliveredCancellation.set(null);
+
+    fixture.componentRef.setInput('account', { grand_total: 80000, delivered_cancel: 'charged' });
+    fixture.detectChanges();
+    expect(q(el, 'cancel-delivered-9')).toBeNull();
+  });
+
   it('la papelera muestra el motivo que da la API (p. ej. ya producida) y no quita la línea (revisiones r8-r10)', () => {
     const removed: number[] = [];
     fixture.componentInstance.removeRequested.subscribe((id) => removed.push(id));

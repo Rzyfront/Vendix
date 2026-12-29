@@ -101,6 +101,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     notes?: string | null;
     order_effect?: string | null;
     order_discount_amount?: Prisma.Decimal | number | string | null;
+    interest_kept_owed?: Prisma.Decimal | number | string | null;
     refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
@@ -965,7 +966,7 @@ export function requiresPaymentRegistration(order: ManualRegistrationSnapshot): 
     if (!payment || payment.state !== 'pending') return false;
     const system = payment.store_payment_method?.system_payment_method;
     if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-    return !['wallet', 'wompi'].includes(system.type ?? '');
+    return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
   });
 }
 
@@ -1124,6 +1125,28 @@ export function canDispatchOrder(order: DispatchFlowSnapshot): OrderActionResult
   return { enabled: canOfferDispatchFlow(order) && canGenerateRemisionFlow(order) };
 }
 
+/**
+ * QUI-1460 — «Enviar» del listado: la misma regla de `dispatch_order`, y además
+ * que quede algo por enviar (`createFromOrder` rechaza una orden ya remitida
+ * por completo). La hoja la calcula de la fila: ninguna consulta extra.
+ */
+export function canSendFromList(
+  order: Omit<DispatchFlowSnapshot, 'isKitchenOrder' | 'hasPendingKitchen'> & {
+    dispatch_fulfillment?: string | null;
+    order_items?: ReadonlyArray<KitchenHandoffLine> | null;
+  },
+  ctx: KitchenHandoffContext,
+): boolean {
+  if (order.dispatch_fulfillment === 'full') return false;
+  const items = order.order_items ?? [];
+  return canDispatchOrder({
+    state: order.state,
+    delivery_type: order.delivery_type,
+    isKitchenOrder: items.some((item) => (item.kitchen_ticket_items ?? []).length > 0),
+    hasPendingKitchen: hasKitchenLinesAwaitingHandoff(items, ctx),
+  }).enabled;
+}
+
 /** `manual_ship` — `pending_payment` only: a shipping/direct-delivery/other
  * order that can offer dispatch but cannot generate a remisión (a kitchen
  * order not going home) ships directly instead of through the wizard. */
@@ -1218,6 +1241,10 @@ export interface OrderItemActionSnapshot {
   /** Whether the order has ANY settled payment — mirrors
    * `cancelOrderItem`'s `TABLE_SESSION_ITEM_NOT_REMOVABLE` guard. */
   orderHasSettledPayment?: boolean;
+  /** QUI-1440 — resolved with `ordinaryCharge`: `false` = the account still has a
+   * balance, so a delivered line is cancelled despite deposits or partial
+   * payments. Unresolved means `true` (any payment blocks). */
+  orderChargedInFull?: boolean;
   /** QUI-1210 — resolved by the caller: cancelling this line would leave the
    * net paid amount above the order total that remains. Only an order-detail
    * cancel tolerates a partial payment, and only while this is `false`.
@@ -1227,6 +1254,9 @@ export interface OrderItemActionSnapshot {
    * sale with an abono is neither cancelled nor has its delivery reversed
    * (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
   creditSaleWithAbono?: boolean;
+  /** QUI-1440 — open account of a hotel guest: its delivered lines are managed
+   * from Hotelería (`assertNotLodgingFolioOrder`). */
+  lodging_folio?: { id: number } | null;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
    * Defaults to `true` (historic behavior) when unresolved. */
@@ -1334,11 +1364,45 @@ export function orderOverpaidAfterRemoving(
   return netPaid.toNumber() > remaining + 0.01;
 }
 
+/**
+ * QUI-1440 — lo que ya se cobró de los productos. Un anticipo de reserva o de
+ * estación sin aplicar (`liveAdvanceIds`) sigue siendo del cliente: no los paga.
+ * `charged_in_full` = lo que sale se devuelve con Reembolso, no se cancela.
+ * `routeWriteOff`: una ruta quitó del saldo lo que no entregó (`ROUTE_WRITE_OFF_WHERE`).
+ * El total no bajó, así que ya no dice cuánto se debe y recalcular desde las líneas
+ * revive esa deuda: con dinero recibido, lo entregado se reembolsa.
+ */
+export function ordinaryCharge(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'payments' | 'refunds'>,
+  liveAdvanceIds: ReadonlyArray<number> = [],
+  routeWriteOff = false,
+): { paid: number; charged_in_full: boolean } {
+  const live = new Set(liveAdvanceIds);
+  const payments = (order.payments ?? []).filter((p) => p.id == null || !live.has(p.id));
+  const paid = getPaidTowardSale(toSettlementSnapshot({ ...order, payments })).toNumber();
+  return {
+    paid,
+    charged_in_full:
+      order.grand_total == null ||
+      (hasSettledPayment({ payments }) &&
+        (routeWriteOff || paid >= Number(order.grand_total) - 0.01)),
+  };
+}
+
+/** QUI-1440 — lo que una ruta condonó por no entregado, para contarlo dentro de la lectura de la orden. */
+export const ROUTE_WRITE_OFF_WHERE = {
+  event_type: 'balance_adjusted',
+  amount: { gt: 0 },
+} satisfies Prisma.order_eventsWhereInput;
+
 /** `reverse_delivered` (item) — mirrors
  * `OrderFlowService.cancelDeliveredOrderItem`. */
 export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderActionResult {
   if (['cancelled', 'refunded', 'finished'].includes(item.order_state)) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_STATE_001' };
+  }
+  if (item.lodging_folio && item.order_state === 'draft') {
+    return { enabled: false, reason: 'ORD_RESERVATION_LOCKED_001' };
   }
   if (item.cancelled_at) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
@@ -1346,7 +1410,7 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
   if (item.creditSaleWithAbono) {
     return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
   }
-  if (item.orderHasSettledPayment) {
+  if (item.orderHasSettledPayment && item.orderChargedInFull !== false) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' };
   }
   if (item.invoiceLocked) {

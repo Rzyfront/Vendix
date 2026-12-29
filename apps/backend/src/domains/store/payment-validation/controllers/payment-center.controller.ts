@@ -11,6 +11,7 @@ import {
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
+import { ApiOperation } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -24,6 +25,7 @@ import {
   PaymentNoticesQueryDto,
 } from '../dto/payment-center-query.dto';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
+import { NoticeSourceQueryDto } from '../dto/notice-sources.dto';
 
 /**
  * Módulo Pagos (QUI-1197): lectura del centro de pagos, bandeja de avisos y
@@ -132,27 +134,28 @@ export class PaymentCenterController {
 
   @Get('assistant/settings')
   @Permissions('store:payments:view')
-  async getSettings() {
+  async getSettings(@Query() { source_id }: NoticeSourceQueryDto) {
     return this.responseService.success(
-      await this.settings.get(),
+      await this.settings.get(source_id),
       'Configuración del asistente obtenida',
     );
   }
 
   @Patch('assistant/settings')
+  @ApiOperation({ summary: 'Cambiar el asistente de pagos' })
   @Permissions('store:payments:validate')
-  async updateSettings(@Body() dto: UpdateAssistantSettingsDto) {
+  async updateSettings(@Body() dto: UpdateAssistantSettingsDto, @Query() { source_id }: NoticeSourceQueryDto) {
     return this.responseService.success(
-      await this.settings.update(dto),
+      await this.settings.update(dto, source_id),
       'Configuración del asistente actualizada',
     );
   }
 
   @Post('assistant/mailbox/rotate')
   @Permissions('store:payments:validate')
-  async rotateMailbox() {
+  async rotateMailbox(@Query() { source_id }: NoticeSourceQueryDto) {
     return this.responseService.success(
-      await this.settings.rotateMailbox(),
+      await this.settings.rotateMailbox(source_id),
       'Dirección de avisos renovada',
     );
   }
@@ -160,9 +163,9 @@ export class PaymentCenterController {
   /** Revela un secreto de un solo uso: exige el permiso de validar. */
   @Get('assistant/gmail-code')
   @Permissions('store:payments:validate')
-  async gmailCode() {
+  async gmailCode(@Query() { source_id }: NoticeSourceQueryDto) {
     return this.responseService.success(
-      await this.settings.gmailCode(),
+      await this.settings.gmailCode(source_id),
       'Código de confirmación de Gmail',
     );
   }

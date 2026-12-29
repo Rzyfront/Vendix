@@ -12,7 +12,48 @@ export const VENDIX_PRINT_PERMISSIONS = {
   PRINT: 'store:vendix_print:print',
 } as const;
 
-export type DirectPrintFormat = 'kitchen_ticket' | 'pos_sale_ticket' | 'pos_electronic_invoice';
+export type DirectPrintFormat =
+  | 'kitchen_ticket'
+  | 'pos_sale_ticket'
+  | 'pos_electronic_invoice'
+  | 'dispatch_ticket'
+  | 'dispatch_note'
+  | 'cash_session_close'
+  | 'quotation'
+  | 'purchase_order'
+  | 'fiscal_electronic_invoice'
+  | 'dispatch_route'
+  | CertificateFormat;
+
+/** Certificados de retención: los arma la pantalla y van siempre en hoja. */
+export const CERTIFICATE_FORMATS = [
+  'withholding_practiced',
+  'withholding_suffered',
+  'withholding_employee_certificate',
+] as const;
+export type CertificateFormat = (typeof CERTIFICATE_FORMATS)[number];
+export const isCertificate = (document: string): document is CertificateFormat =>
+  (CERTIFICATE_FORMATS as readonly string[]).includes(document);
+
+/** Rollo de tickets u hoja (carta, media carta, A4). */
+export type PaperKind = 'roll' | 'sheet';
+/** Papel de una impresora de hojas. El tamaño exacto lo pone la plantilla. */
+export const SHEET_PAPER_MM = 216;
+/** El rollo más ancho; de ahí en adelante es de hojas. Igual que en el servidor. */
+export const paperKindOf = (paperWidthMm: number): PaperKind =>
+  paperWidthMm > 120 ? 'sheet' : 'roll';
+
+/**
+ * Documentos que arma la pantalla. Los de rollo salen por la impresora de tickets de
+ * la caja; un certificado, por la suya.
+ */
+export type LocalPrintDocument =
+  | 'pre_bill'
+  | 'split_ticket'
+  | 'layaway'
+  | 'reservation'
+  | 'refund_ticket'
+  | CertificateFormat;
 
 export type PrintJobStatus =
   | 'pending'
@@ -29,6 +70,8 @@ export interface PrintPrinter {
   printer_key: string;
   connection: 'windows' | 'network';
   paper_width_mm: number;
+  /** Puntos por pulgada del cabezal. `null` = la app decide. */
+  dpi: number | null;
   is_active: boolean;
   is_available: boolean;
   status_message: string | null;
@@ -69,11 +112,15 @@ export interface SavePrintRoute {
 export interface PrintScope {
   id: number;
   name: string;
+  /** `false` = área apagada que todavía recibe platos. */
+  is_active?: boolean;
 }
 
 export interface PrintRouteScopes {
   stations: PrintScope[];
   cash_registers: PrintScope[];
+  /** Papel de cada documento, según su plantilla. */
+  papers?: Partial<Record<DirectPrintFormat, PaperKind>>;
 }
 
 export interface PrintJob {
@@ -87,7 +134,9 @@ export interface PrintJob {
   error_message: string | null;
   created_at: string;
   printed_at: string | null;
-  printer: { id: number; name: string; agent_id: number };
+  /** Papel con el que se armó. Solo viene en la lista de trabajos. */
+  paper?: PaperKind;
+  printer: { id: number; name: string; agent_id: number; paper_width_mm: number };
 }
 
 /** Rótulos del tiquete: cuenta sin pagar y factura electrónica que aún no sale. */
@@ -102,6 +151,19 @@ export interface SendPrint {
   notices?: PrintNotice[];
 }
 
+export interface SendLocalPrint {
+  document: LocalPrintDocument;
+  document_id: string;
+  title: string;
+  html: string;
+  copies: number;
+  width_mm: number;
+  printable_width_mm: number;
+  content_width_mm: number;
+  request_id: string;
+  order_id?: number;
+}
+
 export interface SentPrint {
   /** Salen directo en su impresora. */
   jobs: PrintJob[];
@@ -112,6 +174,7 @@ export interface SentPrint {
 export interface PrintSummaryPrinter {
   id: number;
   name: string;
+  paper_width_mm: number;
   agent_name: string;
   is_available: boolean;
   is_online: boolean;

@@ -103,6 +103,14 @@ export interface CashSessionSummary {
   /** El número que gobierna el arqueo. */
   expected_cash_total: number;
   non_cash_total: number;
+  /** QUI-1463: transferencias confirmadas y por confirmar; ausente en backend viejo. */
+  transfers?: CashSessionTransfers | null;
+}
+
+/** Transferencias del turno (QUI-1463). Informativo: no entra al arqueo. */
+export interface CashSessionTransfers {
+  confirmed: { count: number; total: number };
+  missing: { count: number; total: number };
 }
 
 export interface CashSessionPendingOrder {
@@ -188,6 +196,7 @@ export interface CashSessionCloseReport {
     difference: number | null;
   };
   payment_methods: { method: string; count: number; total: number }[];
+  transfers?: CashSessionTransfers | null;
   sales: {
     orders_count: number;
     payments_count: number;

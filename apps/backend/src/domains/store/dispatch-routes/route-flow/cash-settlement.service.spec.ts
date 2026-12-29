@@ -396,7 +396,7 @@ describe('CashSettlementService.emitWithholding — año de la retención (QUI-1
         store_settings: {
           findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone } }),
         },
-        withholding_concepts: { findFirst: jest.fn().mockResolvedValue({ id: 4 }) },
+        withholding_concepts: { findMany: jest.fn().mockResolvedValue([{ id: 4, code: 'RTE_COMPRAS', name: 'Compras' }]) },
         withholding_calculations: { create },
       } as any,
       { emit: jest.fn() } as any,
@@ -418,6 +418,42 @@ describe('CashSettlementService.emitWithholding — año de la retención (QUI-1
 
     expect(create.mock.calls[0][0].data).toMatchObject({
       year,
+      withholding_amount: 2500,
+    });
+  });
+
+  const salaries = { id: 1, code: 'NOM-01', name: 'Salarios y pagos laborales' };
+  it.each([
+    ['usa otro concepto aunque el de salarios sea el primero', [salaries, { id: 4, code: 'RTE_COMPRAS', name: 'Compras' }], 4],
+    ['si solo existe el de salarios, el monto no se pierde', [salaries], 1],
+  ])('QUI-1417: %s', async (_name, concepts, concept_id) => {
+    const create = jest.fn().mockResolvedValue({ id: 1 });
+    const service = new CashSettlementService(
+      {
+        store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+        withholding_concepts: { findMany: jest.fn().mockResolvedValue(concepts) },
+        withholding_calculations: { create },
+      } as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+
+    await service.emitWithholding({
+      store_id: 12,
+      organization_id: 3,
+      route_id: 3,
+      stop_id: 5,
+      dispatch_note_id: 6,
+      customer_id: 8,
+      sales_order_id: null,
+      net_amount: 100000,
+      breakdown: { retefuente: 2500 },
+      user_id: 7,
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].data).toMatchObject({
+      concept_id,
       withholding_amount: 2500,
     });
   });

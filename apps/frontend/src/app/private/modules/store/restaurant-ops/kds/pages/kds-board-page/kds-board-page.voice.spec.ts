@@ -49,10 +49,12 @@ describe('KdsBoardPageComponent · voz (QUI-1272)', () => {
           useValue: {
             tickets,
             closed: signal(new Map()),
+            confirmStatusChange: signal(null),
             snapshotVersion,
             connectionState: signal('open'),
             lastReconnect: signal(null),
             lastError: signal(null),
+            autoDelivered: signal(new Set<number>()),
             mode: signal('live'),
             consecutiveFailures: signal(0),
             hasSnapshot: signal(true),

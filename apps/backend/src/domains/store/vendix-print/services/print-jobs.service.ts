@@ -9,14 +9,27 @@ import {
   DirectPrintFormat,
   JOB_IMAGES_FRESH_MS,
   JOB_TTL_MS,
+  LOCAL_DOCUMENT_FORMAT,
   PRINT_JOB_REASONS,
   PrintNotice,
+  TEMPLATE_PAPER_FORMATS,
+  isCertificate,
 } from '../vendix-print.constants';
-import { CreatePrintJobDto, ListPrintJobsQueryDto } from '../dto/vendix-print.dto';
+import {
+  CreateLocalPrintJobDto,
+  CreatePrintJobDto,
+  ListPrintJobsQueryDto,
+} from '../dto/vendix-print.dto';
 import { PrintAgentHubService } from './print-agent-hub.service';
 import { PrintDestination, PrintDestinationsService, PrintTarget } from './print-destinations.service';
 import { assertCanPrint, visibleJobs } from '../utils/print-access.util';
-import { finishSheet, noticesFor } from '../utils/print-sheet.util';
+import { PaperKind, SheetPage, isSheetPaper, sheetPageOf } from '../utils/print-paper.util';
+import {
+  finishSheet,
+  isSafeLocalSheet,
+  keepRowsWhole,
+  noticesFor,
+} from '../utils/print-sheet.util';
 import { USABLE_PRINTER } from './print-routes.service';
 
 /** Nunca incluye el documento ni la reserva: el panel no los necesita. */
@@ -32,7 +45,7 @@ export const JOB_VIEW = {
   error_message: true,
   created_at: true,
   printed_at: true,
-  printer: { select: { id: true, name: true, agent_id: true } },
+  printer: { select: { id: true, name: true, agent_id: true, paper_width_mm: true } },
 } as const satisfies Prisma.print_jobsSelect;
 
 export type PrintJobView = Prisma.print_jobsGetPayload<{ select: typeof JOB_VIEW }>;
@@ -83,6 +96,7 @@ export class PrintJobsService {
     const known = new Set(existing.map((job) => job.dedupe_key));
 
     // Se arma todo antes de guardar: si una hoja falla no queda media comanda.
+    const byTemplate = (TEMPLATE_PAPER_FORMATS as readonly string[]).includes(dto.format_type);
     const rows: Prisma.print_jobsCreateManyInput[] = [];
     for (const sheet of routed) {
       const dedupe_key = keyOf(sheet);
@@ -94,6 +108,13 @@ export class PrintJobsService {
         paper_width_mm,
         dto.notices,
       );
+      const sheetPrinter = isSheetPaper(paper_width_mm);
+      if (
+        sheetPrinter ? !content.content_meta.page : byTemplate && !content.content_meta.is_roll
+      ) {
+        // La plantilla cambió de papel y su impresora no lo tiene: como hoy.
+        return { jobs: [], browser_documents: [dto.document_id] };
+      }
       rows.push({
         store_id: storeId,
         ...printer,
@@ -122,6 +143,55 @@ export class PrintJobsService {
     };
   }
 
+  /**
+   * Manda un documento que armó la pantalla (la pre-cuenta de un carrito no existe
+   * en el servidor). `job: null` = sin impresora: la imprime el navegador.
+   */
+  async enqueueLocal(dto: CreateLocalPrintJobDto): Promise<{ job: PrintJobView | null }> {
+    const storeId = this.requireStoreId();
+    const certificate = isCertificate(dto.document) ? dto.document : null;
+    const format_type = certificate ?? LOCAL_DOCUMENT_FORMAT;
+    assertCanPrint(format_type);
+    const { target, cash_register_id } = certificate
+      ? { target: await this.destinations.resolveCertificate(certificate), cash_register_id: null }
+      : await this.destinations.resolveLocal(dto.order_id ?? null);
+    if (!target || isSheetPaper(target.paper_width_mm) !== !!certificate) return { job: null };
+    const page = certificate && sheetPageOf(dto.html);
+    if (!isSafeLocalSheet(dto.html) || (certificate && !page)) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_SHEET_INVALID_001);
+    }
+    const { paper_width_mm: _, copies, ...printer } = target;
+    const dedupe_key = `manual|${dto.document}|${dto.document_id}|${dto.request_id}`;
+    await this.insert([
+      {
+        store_id: storeId,
+        ...printer,
+        copies: copies ?? dto.copies,
+        format_type,
+        document_id: `${dto.document}:${dto.document_id}`,
+        cash_register_id,
+        title: dto.title,
+        dedupe_key,
+        content_html: page ? keepRowsWhole(dto.html) : dto.html,
+        // `local`: no hay de dónde volver a armarla, un reintento imprime lo guardado.
+        content_meta: page
+          ? { ...sheetMeta(page), local: true }
+          : {
+              width_mm: dto.width_mm,
+              printable_width_mm: dto.printable_width_mm,
+              content_width_mm: dto.content_width_mm,
+              is_roll: true,
+              local: true,
+            },
+        expires_at: new Date(Date.now() + JOB_TTL_MS),
+        created_by: RequestContextService.getUserId() ?? null,
+      },
+    ]);
+    return {
+      job: await this.prisma.print_jobs.findFirst({ where: { dedupe_key }, select: JOB_VIEW }),
+    };
+  }
+
   /** Arma la hoja con la plantilla de la tienda, al ancho de la impresora. */
   private async build(
     format: DirectPrintFormat,
@@ -141,9 +211,10 @@ export class PrintJobsService {
       );
     // Una hoja vacía nunca entra en la cola: sin documento, imprime el navegador.
     if (!html) throw new VendixHttpException(ErrorCodes.PRINT_GATEWAY_RENDER_FAILED_001);
+    const page = isSheetPaper(paperWidthMm) && !is_roll ? sheetPageOf(html) : null;
     return {
       template_copies: copies,
-      content_html: finishSheet(html, notices),
+      content_html: finishSheet(page ? keepRowsWhole(html) : html, notices),
       content_meta: {
         width_mm,
         printable_width_mm,
@@ -152,6 +223,7 @@ export class PrintJobsService {
         items_key,
         // Para que un reintento que rearma la hoja conserve sus rótulos.
         ...(notices.length > 0 && { notices }),
+        ...(page && { page: { ...page } }),
       },
     };
   }
@@ -203,11 +275,17 @@ export class PrintJobsService {
         orderBy: { id: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
-        select: JOB_VIEW,
+        select: { ...JOB_VIEW, content_meta: true },
       }),
       this.prisma.print_jobs.count({ where }),
     ]);
-    return { data, total, page, limit };
+    return {
+      // El papel de la hoja, no el de su impresora: a esa le pudieron cambiar el papel.
+      data: data.map(({ content_meta, ...job }) => ({ ...job, paper: paperOf(content_meta) })),
+      total,
+      page,
+      limit,
+    };
   }
 
   /**
@@ -225,6 +303,7 @@ export class PrintJobsService {
         select: {
           id: true,
           name: true,
+          paper_width_mm: true,
           is_available: true,
           agent: { select: { name: true, last_seen_at: true } },
         },
@@ -253,6 +332,7 @@ export class PrintJobsService {
       printers: printers.map((p) => ({
         id: p.id,
         name: p.name,
+        paper_width_mm: p.paper_width_mm,
         agent_name: p.agent.name,
         is_available: p.is_available,
         is_online: p.agent.last_seen_at !== null && p.agent.last_seen_at > onlineSince,
@@ -302,10 +382,20 @@ export class PrintJobsService {
       width_mm?: number;
       items_key?: string;
       notices?: PrintNotice[];
+      local?: boolean;
+      page?: SheetPage;
     } | null;
+    const sheetPrinter = isSheetPaper(paperWidthMm);
+    if (sheetPrinter !== (paperOf(job.content_meta) === 'sheet')) {
+      // La hoja de prueba sirve en cualquiera; lo demás, solo en su papel.
+      if (job.format_type === null && !saved?.local) return testSheet(paperWidthMm);
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PAPER_MISMATCH_001);
+    }
+    if (saved?.local) return {};
     const builtFor = saved?.width_mm ?? 0;
     const isStale = Date.now() - job.created_at.getTime() > JOB_IMAGES_FRESH_MS;
-    if (builtFor <= paperWidthMm && !isStale) return {};
+    // Una hoja no se arma al ancho de la impresora: la app la acomoda en su papel.
+    if ((sheetPrinter || builtFor <= paperWidthMm) && !isStale) return {};
     if (job.format_type === null) return testSheet(paperWidthMm);
     try {
       const { content_html, content_meta } = await this.build(
@@ -314,7 +404,9 @@ export class PrintJobsService {
         paperWidthMm,
         saved?.notices,
       );
-      return content_meta.items_key === saved?.items_key ? { content_html, content_meta } : {};
+      const same =
+        content_meta.items_key === saved?.items_key && !!content_meta.page === !!saved?.page;
+      return same ? { content_html, content_meta } : {};
     } catch (error) {
       this.logger.warn(
         `Trabajo ${job.id}: no se pudo volver a armar, sale el guardado: ${error instanceof Error ? error.message : error}`,
@@ -328,6 +420,23 @@ export class PrintJobsService {
     await this.ownJob(id);
     await this.decide(id, { status: 'cancelled', claim_id: null, content_html: null });
     return this.publish(id);
+  }
+
+  /**
+   * «Imprimir desde el navegador»: primero se saca de la cola y después se entrega
+   * la hoja. Si la app ya la reclamó, no: saldría dos veces. La hoja se conserva un
+   * día por si la respuesta se pierde: solo se repite a quien la pidió (`requestId`).
+   */
+  async takeForBrowser(id: number, requestId: string): Promise<{ html: string; copies: number }> {
+    const { content_html, copies, status, claim_id } = await this.ownJob(id);
+    if (content_html === null) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_STATE_001);
+    }
+    if (status !== 'cancelled' || claim_id !== requestId) {
+      await this.decide(id, { status: 'cancelled', claim_id: requestId });
+      await this.publish(id);
+    }
+    return { html: content_html, copies };
   }
 
   /** «Sí salió»: respuesta a un trabajo por verificar. */
@@ -356,6 +465,9 @@ export class PrintJobsService {
         format_type: true,
         document_id: true,
         printer_id: true,
+        copies: true,
+        status: true,
+        claim_id: true,
         content_html: true,
         content_meta: true,
         created_at: true,
@@ -486,7 +598,31 @@ export class PrintJobsService {
   }
 }
 
+/** Papel con el que se armó un trabajo: solo una hoja guarda su página. */
+const paperOf = (contentMeta: Prisma.JsonValue): PaperKind =>
+  (contentMeta as { page?: SheetPage } | null)?.page ? 'sheet' : 'roll';
+
+const sheetMeta = (page: SheetPage) => ({
+  width_mm: page.width_mm,
+  is_roll: false,
+  page: { ...page },
+});
+
+const TEST_PAGE: SheetPage = {
+  width_mm: 215.9,
+  height_mm: 279.4,
+  margins: { top: 15, right: 15, bottom: 15, left: 15 },
+};
+
 function testSheet(widthMm: number) {
+  if (isSheetPaper(widthMm)) {
+    const content_html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Hoja de prueba</title><style>
+@page{size:${TEST_PAGE.width_mm}mm ${TEST_PAGE.height_mm}mm;margin:${TEST_PAGE.margins.top}mm}
+body{margin:0;font:14px Arial,sans-serif;color:#000}
+h1{font-size:24px;margin:0 0 4mm}p{margin:0 0 3mm}.marco{border:1px solid #000;padding:8mm}
+</style></head><body><div class="marco"><h1>Vendix Print</h1><p>La impresora de hojas funciona.</p><p>áéíóú ÁÉÍÓÚ ñ Ñ ü ¿? ¡! $ 12.500</p><p>El recuadro debe verse completo por los cuatro lados.</p></div></body></html>`;
+    return { content_html, content_meta: sheetMeta(TEST_PAGE) };
+  }
   const content_html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Hoja de prueba</title><style>
 @page{size:${widthMm}mm auto;margin:0}
 body{margin:0 auto;padding:2mm 4mm;width:${widthMm - 8}mm;box-sizing:border-box;font:12px Arial,sans-serif;color:#000;text-align:center}

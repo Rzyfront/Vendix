@@ -23,6 +23,10 @@ import {
 } from '../kitchen-fire/addon-consumption';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
+import {
+  loadScheduledLinesDeliveredOnSend,
+  requestAutoDelivery,
+} from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { ScheduledOrdersService, kitchenPendingItemsWhere } from './scheduled-orders.service';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
@@ -230,7 +234,7 @@ export class ScheduledOrderProductionService implements OnModuleInit {
           }
         },
       });
-      if (!delivered) throw new VendixHttpException(ErrorCodes.SCHED_NOTHING_TO_SEND);
+      if (!delivered) return this.confirmWithoutKitchen(schedule, store_id);
       return { schedule: deliveryUpdated ?? schedule, fired: delivered };
     }
 
@@ -255,6 +259,33 @@ export class ScheduledOrderProductionService implements OnModuleInit {
       },
     );
     return { schedule: updated, fired };
+  }
+
+  /**
+   * QUI-1458 — pedido programado sin nada para cocina ni para una estación (solo
+   * bebidas): con «Entregas automáticas», enviarlo lo confirma y lo entrega.
+   */
+  private async confirmWithoutKitchen(
+    schedule: { id: number; order_id: number; status: string },
+    store_id: number,
+  ) {
+    const order_item_ids = await loadScheduledLinesDeliveredOnSend(
+      this.prisma,
+      store_id,
+      schedule.order_id,
+    );
+    if (!order_item_ids.length) throw new VendixHttpException(ErrorCodes.SCHED_NOTHING_TO_SEND);
+    const updated =
+      schedule.status === 'scheduled'
+        ? await this.scheduledOrders.transition(schedule.id, 'in_production', 'Enviado a cocina')
+        : schedule;
+    requestAutoDelivery(this.eventEmitter, {
+      store_id,
+      order_id: schedule.order_id,
+      order_item_ids,
+      trigger: 'sent',
+    });
+    return { schedule: updated, fired: null };
   }
 
   /**

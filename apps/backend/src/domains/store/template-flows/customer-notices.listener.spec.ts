@@ -192,6 +192,51 @@ describe('CustomerNoticesListener · pedidos y pagos', () => {
     expect(noToken.notices.notify).not.toHaveBeenCalled();
   });
 
+  describe('QUI-1458: pedido para recoger que se entregó solo', () => {
+    const pickup = (shipping: object = { delivery_type: 'pickup', shipping_method: null }) => {
+      const t = build();
+      t.prisma.orders.findFirst.mockResolvedValue({ id: 31, order_number: 'ORD-31', customer_id: 5, ...shipping });
+      return t;
+    };
+    const delivered = { store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'processing', new_state: 'delivered' };
+
+    it('con el «Listo» de cocina avisa que puede pasar por él y no pide la opinión', async () => {
+      const t = pickup();
+      await t.listener.onOrderStatusChanged({ ...delivered, auto_delivery: 'ready' });
+      expect(lastCall(t.notices)).toMatchObject({ flow_key: 'order_ready_for_pickup', recipient: { customer_id: 5 } });
+      expect(t.flowPolicy.resolveFlow).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['sent', 'added'] as const)('al enviar o agregar (%s) todavía no hay nada que recoger: no avisa', async (auto_delivery) => {
+      const t = pickup();
+      await t.listener.onOrderStatusChanged({ ...delivered, auto_delivery });
+      expect(t.notices.notify).not.toHaveBeenCalled();
+    });
+
+    it('la opinión se pide al finalizar el pedido', async () => {
+      const t = pickup();
+      await t.listener.onOrderStatusChanged({ ...delivered, old_state: 'delivered', new_state: 'finished' });
+      expect(lastCall(t.notices)).toMatchObject({ flow_key: 'review_request' });
+    });
+
+    it('entregado a mano, o en el local, todo sigue como siempre', async () => {
+      const byHand = pickup();
+      await byHand.listener.onOrderStatusChanged(delivered);
+      expect(lastCall(byHand.notices)).toMatchObject({ flow_key: 'review_request' });
+
+      const inPlace = pickup({ delivery_type: 'direct_delivery', shipping_method: null });
+      await inPlace.listener.onOrderStatusChanged({ ...delivered, auto_delivery: 'ready' });
+      expect(lastCall(inPlace.notices)).toMatchObject({ flow_key: 'review_request' });
+    });
+
+    it('con los avisos apagados no envía nada', async () => {
+      const t = build({ off: true });
+      t.prisma.orders.findFirst.mockResolvedValue({ id: 31, order_number: 'ORD-31', customer_id: 5, delivery_type: 'pickup', shipping_method: null });
+      await t.listener.onOrderStatusChanged({ ...delivered, auto_delivery: 'ready' });
+      expect(t.notices.notify).not.toHaveBeenCalled();
+    });
+  });
+
   it('otros estados o la misma transición no envían nada', async () => {
     const { listener, notices } = build();
     await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'A', old_state: 'created', new_state: 'created' });

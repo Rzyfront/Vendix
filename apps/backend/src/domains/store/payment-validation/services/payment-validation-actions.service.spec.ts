@@ -129,6 +129,8 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
     loadMatchablePayment: jest.fn().mockResolvedValue(opts.payment ?? loaded()),
     noticeFitsPayment: jest.fn().mockResolvedValue(true),
     manualLinkWarnings: jest.fn().mockResolvedValue([]),
+    declaredAccount: jest.fn().mockResolvedValue(null),
+    withProvenAccount: jest.fn(async (notices: any[]) => notices),
     candidatesForPayment: jest.fn().mockResolvedValue({
       assistant_enabled: true,
       candidates: [
@@ -141,14 +143,17 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
     }),
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const events = { emit: jest.fn() };
   const service = new PaymentValidationActionsService(
     prisma,
     orderFlow as any,
     requests as any,
     matching as any,
     audit as any,
+    undefined,
+    events as any,
   );
-  return { service, prisma, state, orderFlow, requests, matching, audit };
+  return { service, prisma, state, orderFlow, requests, matching, audit, events };
 }
 
 beforeEach(() => {
@@ -197,6 +202,37 @@ describe('PaymentValidationActionsService.validate', () => {
         resourceId: 10,
       }),
     );
+  });
+
+  // QUI-1465: la caja lo dice en voz alta.
+  it('avisa el pago confirmado una vez, después de guardarlo y sin datos del cliente', async () => {
+    const { service, state, events } = build();
+    events.emit.mockImplementation(() => expect(state.records).toHaveLength(1));
+    await service.validate('order_payment:10', { notice_id: 1 });
+    expect(events.emit).toHaveBeenCalledTimes(1);
+    expect(events.emit).toHaveBeenCalledWith('payment_validation.confirmed', {
+      event_id: 'confirmed:order_payment:10:1',
+      store_id: 100,
+      payment_ref: 'order_payment:10',
+      amount: 100000,
+      currency: 'COP',
+      source: 'manual',
+      notice_id: 1,
+      occurred_at: expect.any(String),
+    });
+  });
+
+  it('si el aviso falla, el pago queda validado igual; si el cobro falla, no se avisa', async () => {
+    const ok = build();
+    ok.events.emit.mockImplementation(() => {
+      throw new Error('bus down');
+    });
+    await expect(ok.service.validate('order_payment:10')).resolves.toMatchObject({ status: 'validated' });
+
+    const failed = build();
+    failed.orderFlow.confirmPayment.mockRejectedValue(new Error('boom'));
+    await expect(failed.service.validate('order_payment:10')).rejects.toThrow('boom');
+    expect(failed.events.emit).not.toHaveBeenCalled();
   });
 
   it('anticipo: confirma con PaymentRequestsService.confirm', async () => {
@@ -573,6 +609,23 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     expect(state.uses).toHaveLength(0);
     expect(state.notices[1].status).toBe('unassigned');
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1450: el historial no suma una cuenta Nequi que ya no está comprobada', async () => {
+    const notice = noticeRow({ bank: 'nequi' });
+    const { service, matching, state } = build({ notices: { 1: notice }, payment: loaded({ bank_account_id: 5 }) });
+    matching.candidatesForPayment.mockResolvedValue({ assistant_enabled: true, candidates: [] });
+    matching.declaredAccount.mockResolvedValue({ last4: '1234', bank: 'Nequi' });
+    matching.withProvenAccount.mockImplementation(async (rows: any[]) =>
+      rows.map((row) => ({ ...row, destination_account_last4: null })),
+    );
+
+    const result = await service.validate('order_payment:10', { notice_id: 1, acknowledge_warnings: true });
+
+    // 40 valor + 25 hora + 10 único + 15 nombre; sin los 25 de la cuenta.
+    expect(result.score).toBe(90);
+    expect(state.records[0].score).toBe(90);
+    expect(result.explanation).not.toContain('cuenta de destino coincide');
   });
 
   it('ronda 3 P2-1: aviso fuera de la ventana o de una cuenta no configurada exige confirmación, sin consumirlo', async () => {

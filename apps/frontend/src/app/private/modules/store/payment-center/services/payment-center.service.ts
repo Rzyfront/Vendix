@@ -2,6 +2,8 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { catchError, map, Observable, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import type { BankAccountOption } from '../../../../../shared/components/payment-collector/payment-collector.model';
+import type { BankAccountChanges } from '../../../../../shared/utils/bank-account-changes.util';
 import {
   Acknowledgements,
   BankNotice,
@@ -115,6 +117,24 @@ export class PaymentCenterService {
     return this.http
       .get<Envelope<StoreBankAccount[]>>(`${this.base}/bank-accounts`)
       .pipe(map((r) => (Array.isArray(r?.data) ? r.data : [])));
+  }
+
+  /** Alta de una cuenta de la tienda (mismo servicio que la configuración de pagos; si ya existe, la devuelve). */
+  createBankAccount(account: BankAccountOption): Observable<BankAccountOption & { id: number }> {
+    return this.http
+      .post<Envelope<BankAccountOption & { id: number }>>(`${environment.apiUrl}/store/payments/bank-accounts`, account)
+      .pipe(map((r) => r.data));
+  }
+
+  /** Las cuentas con todos sus datos, para corregirlas (QUI-1461). Pide permiso de configurar pagos. */
+  editableBankAccounts(): Observable<BankAccountOption[]> {
+    return this.http
+      .get<Envelope<BankAccountOption[]>>(`${environment.apiUrl}/store/payments/bank-accounts`)
+      .pipe(map((r) => (Array.isArray(r?.data) ? r.data.filter((account) => account.can_edit !== false) : [])));
+  }
+
+  updateBankAccount(id: number, changes: BankAccountChanges): Observable<unknown> {
+    return this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${id}`, changes);
   }
 
   /**

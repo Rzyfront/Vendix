@@ -13,6 +13,18 @@ import {
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
+import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import {
+  addReturnedCost,
+  addReturnedCosts,
+  returnedTotal,
+  type CostExit,
+} from '../../shared/cost-exit';
+import { returnedLeafCost, returnedParts, saleExit } from '../../shared/returned-parts.util';
+import {
+  REFUND_RESTOCK_COST_EVENT,
+  type RefundRestockCostEvent,
+} from '../../shared/refund-restock-cost.event';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
   Injectable,
@@ -42,12 +54,14 @@ import {
   RefundCalculationResult,
   REFUND_LEDGER_STATES,
   type CalculateRefundParams,
+  type RefundInterest,
 } from './refund-calculation.service';
+import { formatMoneyEs } from '../../../service-stations/station-booking-charge.util';
 import { RefundCoverageService } from './refund-coverage.service';
 import { cashCancellationNotes } from '../../shared/emptied-order.util';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { resolveRefundStockUnits } from '../../../products/services/packaging.util';
-import { CreateRefundDto } from '../dto/create-refund.dto';
+import { CreateRefundDto, PreviewRefundDto } from '../dto/create-refund.dto';
 import { RefundPayoutChannel } from '../dto/resolve-refund.dto';
 import { lockOrderLifecycle } from '../order-lifecycle-lock.util';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -90,6 +104,7 @@ import {
   lockRefundAndReadVoidNotice,
   minutesUntil,
   readVoidNoticedAt,
+  usedAddiRefund,
   voidedPaymentsStillHeld,
   waitText,
   CANCELLATION_UNRETURNED_EVENT,
@@ -150,7 +165,14 @@ import {
 } from '../../shared/refund-cancelled-lines.util';
 import { refundTipCents } from '../utils/refund-tip.util';
 import { decidedNotRefunded, decidedUnitsBack } from '../utils/return-decision.util';
+import {
+  dishPartCosts,
+  dishPartExits,
+  leafUnits,
+  type DishRefundPart,
+} from '../utils/dish-refund-cost.util';
 import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
+import { forgiveCreditInterest, interestRefundCents } from '../../shared/credit-interest-return.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -198,13 +220,18 @@ export interface DishRefundPostCommit {
   cancelledTicketIds: number[];
   /** Tickets partially cancelled in-tx → `emitTicketUpdatedEvent` each. */
   updatedTicketIds: number[];
-  /** One reclass per fully-covered dish line with known cost > 0. */
+  /** QUI-1419 — one per refunded dish line: the cost of what that refund moved. */
   reclassJobs: Array<{
+    refund_item_id: number;
     order_item_id: number;
     organization_id: number;
     disposition: 'reuse' | 'waste';
     total_cost: number;
+    /** QUI-1419 — en `reuse`, de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
   }>;
+  /** QUI-1419 — costo de lo que volvió a la bodega, por la salida que lo sacó (sin platos). */
+  restockedExits: CostExit[];
 }
 
 /** Fields of a returned line that decide its stock movement. */
@@ -245,6 +272,61 @@ interface OpenGatewayRefund {
   late_void_until?: string;
   /** When the store was told that the gateway returned it (`recordGatewayVoid`). */
   void_noticed_at?: string;
+}
+
+const interestAnswersOf = (
+  dto: Pick<CreateRefundDto, 'interest_owed' | 'interest_paid'>,
+): Pick<CalculateRefundParams, 'interest_answers'> =>
+  dto.interest_owed || dto.interest_paid
+    ? { interest_answers: { interest_owed: dto.interest_owed, interest_paid: dto.interest_paid } }
+    : {};
+
+/**
+ * QUI-1398 — nadie decide por la persona: sin respuesta para los intereses que hay, o
+ * con otros valores que los que vio, no se devuelve nada.
+ */
+export function assertInterestAnswered(
+  interest: RefundInterest | undefined,
+  dto: Pick<CreateRefundDto, 'interest_owed' | 'interest_paid' | 'interest_seen'>,
+): void {
+  const owed = interest?.owed ?? 0;
+  const paid = interest?.paid ?? 0;
+  const seen = dto.interest_seen;
+  if (seen && (toCents(seen.owed) !== toCents(owed) || toCents(seen.paid) !== toCents(paid))) {
+    throw new VendixHttpException(ErrorCodes.REFUND_INTEREST_CHANGED_001, undefined, { owed, paid });
+  }
+  const missing = [
+    ...(owed > 0 && !dto.interest_owed
+      ? [`los que aún debe (${formatMoneyEs(toCents(owed))}): quitarlos o que los siga debiendo`]
+      : []),
+    ...(paid > 0 && !dto.interest_paid
+      ? [`los que ya pagó (${formatMoneyEs(toCents(paid))}): devolverlos o que la tienda los conserve`]
+      : []),
+  ];
+  if (missing.length === 0) return;
+  throw new VendixHttpException(
+    ErrorCodes.REFUND_INTEREST_DECISION_001,
+    `Esta venta a crédito tiene intereses. Elige qué hacemos con ${missing.join(' y con ')}.`,
+    { owed, paid },
+  );
+}
+
+/** Aparta `total` de los tramos, en su orden: lo que queda es lo que sigue. */
+export function splitTramos<T extends { amount: number }>(
+  tramos: readonly T[],
+  total: number,
+): { first: T[]; rest: T[] } {
+  let left = toCents(total);
+  const first: T[] = [];
+  const rest: T[] = [];
+  for (const tramo of tramos) {
+    const cents = toCents(tramo.amount);
+    const part = Math.min(cents, left);
+    left -= part;
+    if (part > 0) first.push({ ...tramo, amount: fromCents(part) });
+    if (cents > part) rest.push({ ...tramo, amount: fromCents(cents - part) });
+  }
+  return { first, rest };
 }
 
 /** What a payment settled of the sale, in cents: its money plus what was withheld. */
@@ -300,6 +382,8 @@ export interface CancellationPendingLeg {
   /** La devolución se le pedirá a la pasarela tras el commit: el reembolso nace
    * reservado (`gatewayRefundClaim`), por si el proceso muere sin respuesta. */
   asks_gateway?: boolean;
+  /** QUI-1406 — la pasarela ya dijo que no la devuelve: la hace y la cierra una persona. */
+  manual_payout?: boolean;
   /** QUI-1360 — abono hecho con saldo a favor (`SURPLUS_ABONO_REFERENCE`): no entró
    * por ningún medio de esta venta, así que lo devuelve y lo cierra una persona. */
   customer_credit?: boolean;
@@ -325,11 +409,29 @@ export type CancellationLegRefundResult = Awaited<
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+interface DishLedgerRow {
+  id: number;
+  refund_id: number;
+  quantity: number;
+  inventory_action: string | null;
+}
+
+type DishPartToBook = Pick<DishRefundPart, 'refund_item_id' | 'destination' | 'replaced_exits'> & {
+  cost: number;
+};
+
+/** QUI-1419 — refunds from before each part had its own entry: `costs` goes by position. */
+const unbookedParts = (parts: readonly DishRefundPart[], costs: readonly number[]): DishPartToBook[] =>
+  parts.flatMap((part, index) =>
+    part.booked_cost == null && costs[index] > 0 ? [{ ...part, cost: costs[index] }] : [],
+  );
+
 /** Drops what a rolled back transaction had collected. */
 function clearDishPostCommit(postCommit: DishRefundPostCommit): void {
   postCommit.cancelledTicketIds.length = 0;
   postCommit.updatedTicketIds.length = 0;
   postCommit.reclassJobs.length = 0;
+  postCommit.restockedExits.length = 0;
 }
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
@@ -368,7 +470,8 @@ export function selectRefundableLegs<T extends RefundLeg>(
 ): T[] {
   const received = (payments ?? []).some((p) => CHANNEL_PAYMENT_STATES.includes(p.state));
   const isOpenOnlineCharge = (p: T) =>
-    p.state === 'pending' && p.store_payment_method?.system_payment_method?.type === 'wompi';
+    p.state === 'pending' &&
+    ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? '');
   return (payments ?? [])
     .filter(
       (p) =>
@@ -448,7 +551,7 @@ export async function onlinePaymentBlocksOriginalRefund(
     .map(
       (p) =>
         !isDepositAdvancePayment(p.transaction_id) &&
-        p.store_payment_method?.system_payment_method?.type === 'wompi',
+        ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? ''),
     );
   if (!isOnline.includes(true)) return false;
   if (isOnline.includes(false)) return true;
@@ -955,6 +1058,7 @@ export class RefundFlowService {
           gateway_response: {
             ...cancellationSnapshot(breakdown, leg),
             ...(leg.asks_gateway ? gatewayRefundClaim() : {}),
+            ...(leg.manual_payout ? { manual_payout_required: true, gateway_cannot_return: true } : {}),
             ...(leg.customer_credit
               ? { manual_payout_required: true, gateway_cannot_return: true, customer_credit: true }
               : {}),
@@ -1161,7 +1265,8 @@ export class RefundFlowService {
   ): Promise<GatewayReversalOutcome> {
     // Wompi solo sabe anular el cobro completo: si se devuelve una parte, también
     // saldría el resto (p. ej. un sobrante que ya es saldo a favor del cliente).
-    if (toCents(amount) + 1 < toCents(payment.amount)) {
+    // Addi sí devuelve una parte.
+    if (methodType !== 'addi' && toCents(amount) + 1 < toCents(payment.amount)) {
       return {
         status: 'failed', message: 'La pasarela solo devuelve el pago completo.', cannotReturn: true,
       };
@@ -1697,7 +1802,7 @@ export class RefundFlowService {
 
   async previewRefund(
     orderId: number,
-    dto: CreateRefundDto,
+    dto: PreviewRefundDto,
   ): Promise<RefundPreviewResult> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
@@ -1767,6 +1872,8 @@ export class RefundFlowService {
       ...(paymentType === 'wompi'
         ? { whole_payment: dto.refund_method === 'original_payment' ? 'settle' as const : 'check' as const }
         : {}),
+      ...interestAnswersOf(dto),
+      ...(dto.refunded_before?.length ? { refunded_before: dto.refunded_before } : {}),
     });
     const quote = await this.withRouteReturnQuestion(order, calculated);
     const voided = voidedPaymentsStillHeld(order.payments, order.refunds);
@@ -1778,7 +1885,7 @@ export class RefundFlowService {
         message: ErrorCodes.REFUND_PAYMENT_VOIDED_001.devMessage,
       },
     };
-    if (paymentType !== 'wompi') return calculation;
+    if (paymentType !== 'wompi' && paymentType !== 'addi') return calculation;
     // QUI-1359 — se avisa en el resumen, no después de enviar.
     const returned = new Set(dto.items.map((item) => item.order_item_id));
     const undelivered =
@@ -1786,7 +1893,9 @@ export class RefundFlowService {
       order.order_items.some((line) => returned.has(line.id) && line.delivered_at == null);
     const block = undelivered
       ? ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001
-      : this.gatewayReturnBlock(channelPayments, paymentType, calculation);
+      : calculation.interest
+      ? ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001
+      : this.gatewayReturnBlock(channelPayments, paymentType, calculation, order.refunds);
     return block
       ? { ...calculation, original_payment_block: { code: block.code, message: block.devMessage } }
       : calculation;
@@ -1892,6 +2001,7 @@ export class RefundFlowService {
       ...(dto.refund_method === 'original_payment' && paymentType === 'wompi'
         ? { whole_payment: 'settle' as const }
         : {}),
+      ...interestAnswersOf(dto),
     };
     let calculation = await this.calculationService.calculate(calculationParams);
     // QUI-1300 — sin productos, el reembolso solo existe para devolver la
@@ -1906,6 +2016,12 @@ export class RefundFlowService {
         'Elige al menos un producto o una propina por devolver.',
       );
     }
+    // QUI-1398 — sin la clave de la ventana «Devolver», repetir la solicitud devolvería
+    // los intereses otra vez: por aquí no se decide, se dice dónde.
+    if (calculation.interest && !onRecorded) {
+      throw new VendixHttpException(ErrorCodes.REFUND_INTEREST_USE_RETURNS_001);
+    }
+    assertInterestAnswered(calculation.interest, dto);
     // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
     // devuelto menos la retención sufrida reversada. Sin retención (o un
     // resultado sin el campo) es exactamente `total_refund`.
@@ -1968,6 +2084,7 @@ export class RefundFlowService {
       cancellationType?: OrderItemCancellationType;
       refundAmount?: number;
       reservationReleased?: boolean;
+      stockHandled?: boolean;
     }> = [];
     const stockByCancelCore = new Set<number>();
     if (preDelivery) {
@@ -1990,6 +2107,7 @@ export class RefundFlowService {
         undeliveredCancels.push({
           orderItemId: orderItem.id,
           refundAmount: Number(item.refund_amount),
+          stockHandled: refundOwnsStock,
           ...(firedDish
             ? {
                 cancellationType:
@@ -2039,8 +2157,12 @@ export class RefundFlowService {
     if (undeliveredCancels.length > 0 && awaitsReversal) {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
     }
+    // La pasarela devuelve el cobro tal cual y lo cierra sola: no lleva una decisión.
+    if (awaitsReversal && calculation.interest) {
+      throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
+    }
     if (awaitsReversal) {
-      this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
+      this.assertGatewayCanReturn(channelPayments, paymentType, calculation, order.refunds);
       await this.assertSerialsCanReturn(
         order,
         calculation.items.map((item) => ({
@@ -2084,12 +2206,19 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
+      restockedExits: [],
     };
 
     // B25 — tramos (pago + método + monto) calculados DENTRO de la tx: si el monto
     // no se puede asignar a los pagos, el refund se aborta antes del commit.
     let movementTramos: { payment_id: number | null; amount: number; method: string }[] = [];
     let walletCreditError: HttpException | null = null;
+    /** «Pago original» con billetera de por medio: cada parte vuelve por su canal. */
+    const paysBackToWallet =
+      dto.refund_method === 'original_payment' &&
+      channelPayments.some((p) => refundPaymentType(p) === 'wallet');
+    // QUI-1398 — asiento de los intereses, guardado con la devolución.
+    let interestDeliveryId: number | null = null;
 
     // QUI-1359 — a gateway refund runs this same transaction twice, with the
     // call to the gateway in between and no transaction open:
@@ -2200,6 +2329,14 @@ export class RefundFlowService {
               'El saldo disponible de la orden cambió mientras se procesaba el reembolso. Vuelve a calcular el resumen e intenta de nuevo.',
             );
           }
+          // QUI-1398 — un abono o una devolución que entró antes cambia los intereses.
+          assertInterestAnswered(txCalculation.interest, {
+            ...dto,
+            interest_seen: {
+              owed: calculation.interest?.owed ?? 0,
+              paid: calculation.interest?.paid ?? 0,
+            },
+          });
           calculation = {
             ...txCalculation,
             items: calculation.items,
@@ -2215,6 +2352,7 @@ export class RefundFlowService {
               })),
               paymentType,
               calculation,
+              fresh.refunds,
             );
           }
         }
@@ -2247,6 +2385,15 @@ export class RefundFlowService {
             subtotal_refund: calculation.subtotal_refund,
             tax_refund: calculation.tax_refund,
             shipping_refund: calculation.shipping_refund,
+            // QUI-1398 — aparte de `amount`, que es solo venta.
+            ...(calculation.interest
+              ? {
+                  interest_refund: calculation.interest.refunded,
+                  interest_forgiven: calculation.interest.forgiven,
+                  interest_kept_owed: calculation.interest.kept_owed,
+                  interest_kept_paid: calculation.interest.kept_paid,
+                }
+              : {}),
             reason: dto.reason,
             notes: dto.notes,
             refund_method: dto.refund_method,
@@ -2278,6 +2425,17 @@ export class RefundFlowService {
             refund_id: refund.id,
             refund_method: dto.refund_method,
             is_full_refund: calculation.is_full_refund,
+            ...(calculation.interest
+              ? {
+                  interest: {
+                    refunded: calculation.interest.refunded,
+                    forgiven: calculation.interest.forgiven,
+                    kept_owed: calculation.interest.kept_owed,
+                    kept_paid: calculation.interest.kept_paid,
+                    balance_after: calculation.interest.balance_after,
+                  },
+                }
+              : {}),
             ...(voidedPayments.length > 0 ? { voided_payment_confirmed: true } : {}),
           },
         });
@@ -2443,6 +2601,13 @@ export class RefundFlowService {
           });
         }
 
+        // QUI-1398 — lo que deja de deber sale de la orden, las cuotas y Cartera aquí mismo.
+        await forgiveCreditInterest(
+          tx,
+          { id: orderId, store_id: order.store_id },
+          toCents(calculation.interest?.forgiven),
+        );
+
         // 6. Mark the refund `completed`: the money already left.
         const completedRefund = await tx.refunds.update({
           where: { id: refund.id },
@@ -2494,12 +2659,23 @@ export class RefundFlowService {
             // QUI-576 (P0-2) — sale el dinero NETO: la retención sufrida
             // reversada no se le devuelve al cliente (vuelve a 1355xx en el
             // asiento). Sin retención `cash_refund === total_refund`.
-            total: cashRefund,
+            // QUI-1398 — con los intereses que se le devuelven.
+            total: fromCents(toCents(cashRefund) + interestRefundCents(completedRefund)),
             refundId: completedRefund.id,
             orderId,
           },
           tx,
         );
+        interestDeliveryId = await this.queueInterestEntry(tx, {
+          order,
+          refund: completedRefund,
+          user_id: userId ?? null,
+          payouts:
+            (paysBackToWallet
+              ? splitWalletPayouts(splitTramos(movementTramos, cashRefund).rest, effectiveChannel)
+              : null) ??
+            [{ effective_channel: effectiveChannel, amount: Number(completedRefund.interest_refund ?? 0) }],
+        });
 
         // QUI-457 — `store_credit`: el saldo vuelve a la billetera del cliente. Vía
         // `creditForRefund` (fila durable con reference refund; sin emisión
@@ -2509,7 +2685,7 @@ export class RefundFlowService {
         // transacción: la siguiente devolución de la orden ya ve este abono.
         const walletRefund =
           dto.refund_method === 'store_credit'
-            ? cashRefund
+            ? fromCents(toCents(cashRefund) + interestRefundCents(completedRefund))
             : dto.refund_method === 'original_payment'
               ? fromCents(
                   movementTramos
@@ -2627,9 +2803,8 @@ export class RefundFlowService {
           const refund_tax_total =
             Math.round(product_tax_refund * 100 + shipping_tax_refund * 100) / 100;
           const payouts =
-            dto.refund_method === 'original_payment' &&
-            channelPayments.some((p) => refundPaymentType(p) === 'wallet')
-              ? splitWalletPayouts(movementTramos, effectiveChannel)
+            paysBackToWallet
+              ? splitWalletPayouts(splitTramos(movementTramos, cashRefund).first, effectiveChannel)
               : null;
 
           this.eventEmitter.emit('refund.completed', {
@@ -2690,13 +2865,28 @@ export class RefundFlowService {
           );
         }
 
+        // Guardado con la devolución: si falla, la cola lo reintenta.
+        if (interestDeliveryId != null) {
+          await this.manualRefundDelivery.deliver(interestDeliveryId).catch((error: unknown) =>
+            this.logger.error(
+              `Refund #${completedRefund.id}: interest entry pending: ${errorText(error)}`,
+            ),
+          );
+        }
+
         // Paso 6 — dish post-commit drain: KDS SSE + COGS reclass collected
         // in-tx by `processDishRefundLine`. Best-effort per job (the refund
         // already committed): each failure is logged with the refund id for
         // operator reconciliation, never thrown. Guarded no-op for refunds
         // without dish lines.
         await this.drainDishPostCommit(dishPostCommit, {
-          orderId, storeId: order.store_id, refundId: completedRefund.id, userId,
+          orderId,
+          orderNumber: order.order_number,
+          organizationId: order.stores?.organization_id,
+          storeId: order.store_id,
+          refundId: completedRefund.id,
+          restockedAt: completedRefund.processed_at,
+          userId,
         });
 
         this.logger.log(
@@ -2800,6 +2990,52 @@ export class RefundFlowService {
   }
 
   /**
+   * QUI-1398 — deja pendiente, en la misma transacción, el asiento de los intereses que
+   * se quitaron o se devolvieron. `null`: no hay nada que asentar.
+   */
+  private async queueInterestEntry(
+    tx: Prisma.TransactionClient,
+    input: {
+      order: { id: number; store_id: number; stores?: { organization_id: number } | null };
+      refund: { id: number; interest_refund?: unknown; interest_forgiven?: unknown };
+      user_id: number | null;
+      payouts: { effective_channel: EffectiveRefundChannel; amount: number }[];
+    },
+  ): Promise<number | null> {
+    const { order, refund } = input;
+    const refunded = interestRefundCents(refund);
+    const forgiven = toCents(refund.interest_forgiven);
+    if (refunded + forgiven <= 0 || !order.stores) return null;
+    const payload: ManualRefundDeliveryPayload = {
+      version: 1,
+      refund_id: refund.id,
+      order_id: order.id,
+      store_id: order.store_id,
+      organization_id: order.stores.organization_id,
+      user_id: input.user_id,
+      payout_channel: input.payouts[0].effective_channel,
+      prior_refund_ids: [],
+      interest: {
+        refunded: fromCents(refunded),
+        payouts: refunded > 0 ? input.payouts : [],
+      },
+    };
+    const row = await tx.accounting_entry_failures.create({
+      data: {
+        organization_id: payload.organization_id,
+        store_id: payload.store_id,
+        handler_key: MANUAL_REFUND_DELIVERY_KEY,
+        source_type: MANUAL_REFUND_DELIVERY_SOURCE,
+        source_id: refund.id,
+        event_payload: payload as unknown as Prisma.InputJsonValue,
+        error_message: 'PENDING_DELIVERY: interest of a returned credit sale not yet posted',
+      },
+      select: { id: true },
+    });
+    return row.id;
+  }
+
+  /**
    * Stock step of a refund, in-tx and under the order lock: restock, write-off
    * or dish disposition of every returned line. Runs once per refund, when it is
    * completed: from `createRefund`, or from `manuallyResolveRefund` for a gateway
@@ -2883,11 +3119,15 @@ export class RefundFlowService {
     for (const item of items) {
       // QUI-1210 S4 — the cancel core below owns this line's stock.
       if (stockByCancelCore.has(item.order_item_id)) continue;
-      if (item.inventory_action === 'no_return') continue;
-
       const orderItem = orderItems.find(
         (oi) => oi.id === item.order_item_id,
       );
+      if (item.inventory_action === 'no_return') {
+        if (orderItem?.products?.product_type === 'prepared' && orderItem.skip_kds !== true) {
+          await this.queueEarlierDishParts(tx, { line: orderItem, refundId, organizationId, postCommit });
+        }
+        continue;
+      }
       if (!orderItem?.products) continue;
 
       // Paso 6 — dish branch: restock / write_off / no_return for fired
@@ -2908,6 +3148,7 @@ export class RefundFlowService {
           refundId,
           orderReason: reason,
           item,
+          line: orderItem,
           soldQuantity: Number(orderItem.quantity ?? 0),
           fired:
             firedByOrderItem.get(item.order_item_id) ??
@@ -2950,20 +3191,21 @@ export class RefundFlowService {
           : Math.round((refundedStockUnits * units) / item.quantity);
 
       if (item.inventory_action === 'restock' && item.location_id) {
-        if (units > 0) await this.stockLevelManager.updateStock(
-          {
+        const unitsBack = Number(item.quantity) - back.discarded;
+        const parts = await returnedParts(tx, orderItem, units > 0 ? units : unitsBack, refundId);
+        if (units > 0) {
+          const { costs } = await restockAtSoldCost(tx, this.stockLevelManager, parts, {
             product_id: orderItem.products.id,
             variant_id: orderItem.product_variants?.id,
             location_id: item.location_id,
             quantity_change: stockUnits,
-            movement_type: 'return',
             reason: `Refund #${refundId}: ${reason}`,
             user_id: userId,
             order_item_id: orderItem.id,
             create_movement: true,
-          },
-          tx,
-        );
+          });
+          addReturnedCosts(postCommit.restockedExits, parts.map((part) => part.exit), costs);
+        }
 
         // Con el producto vuelven las adiciones que salieron con él. Las
         // unidades devueltas antes son las de reembolsos vigentes que
@@ -2978,11 +3220,12 @@ export class RefundFlowService {
         });
         await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItem.id,
-          units: Number(item.quantity) - back.discarded,
+          units: unitsBack,
           units_before: returnedBefore,
           reason: `reembolso #${refundId}`,
           source_module: 'refund_addons',
           user_id: userId,
+          returned: { parts, exits: postCommit.restockedExits },
         });
 
         // QUI-431 — serialized product returning to sellable stock: move
@@ -3286,12 +3529,41 @@ export class RefundFlowService {
     );
   }
 
-  /** Best-effort KDS events and COGS reclass collected by `moveRefundStock`. */
+  /** Best-effort KDS events and costs collected by `moveRefundStock`. */
   private async drainDishPostCommit(
     postCommit: DishRefundPostCommit,
-    ctx: { orderId: number; storeId: number; refundId: number; userId: number | null | undefined },
+    ctx: {
+      orderId: number;
+      orderNumber: string;
+      organizationId: number | null | undefined;
+      storeId: number;
+      refundId: number;
+      restockedAt: Date | null | undefined;
+      userId: number | null | undefined;
+    },
   ): Promise<void> {
     const { orderId, storeId, refundId, userId } = ctx;
+    const restockedCost = returnedTotal(postCommit.restockedExits);
+    if (restockedCost > 0 && ctx.organizationId) {
+      const event: RefundRestockCostEvent = {
+        refund_id: refundId,
+        order_id: orderId,
+        order_number: ctx.orderNumber,
+        organization_id: ctx.organizationId,
+        store_id: storeId,
+        total_cost: restockedCost,
+        cost_exits: postCommit.restockedExits,
+        restocked_at: ctx.restockedAt ?? new Date(),
+        user_id: userId ?? undefined,
+      };
+      try {
+        this.eventEmitter.emit(REFUND_RESTOCK_COST_EVENT, event);
+      } catch (error) {
+        this.logger.error(
+          `Refund #${refundId}: restocked cost ${event.total_cost} could not be announced: ${errorText(error)}`,
+        );
+      }
+    }
     const kds = this.kitchenFireService;
     for (const ticketId of postCommit.cancelledTicketIds) {
       try {
@@ -3324,11 +3596,14 @@ export class RefundFlowService {
         await this.autoEntryService.onPreparedDishDisposition({
           order_id: orderId,
           order_item_id: job.order_item_id,
+          refund_item_id: job.refund_item_id,
           organization_id: job.organization_id,
           store_id: storeId,
           disposition: job.disposition,
           total_cost: job.total_cost,
+          disposed_at: ctx.restockedAt ?? new Date(),
           user_id: userId ?? undefined,
+          ...(job.cost_exits ? { cost_exits: job.cost_exits } : {}),
         });
       } catch (error) {
         this.logger.error(
@@ -3473,6 +3748,7 @@ export class RefundFlowService {
    */
   private gatewayReturnBlock(
     payments: ReadonlyArray<{
+      id: number;
       state: string;
       transaction_id?: string | null;
       gateway_reference?: string | null;
@@ -3481,6 +3757,7 @@ export class RefundFlowService {
     }>,
     paymentType: string | null,
     calculation: RefundCalculationResult,
+    refunds: Parameters<typeof usedAddiRefund>[1],
   ) {
     const transactionId =
       paymentType === 'wompi'
@@ -3494,7 +3771,16 @@ export class RefundFlowService {
       }
     }
     // `reversePaymentWithProcessor` only takes a payment that is still whole.
-    if (payments[0].state !== 'succeeded') return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    // QUI-1406 — except Addi's: what went back another way does not use its only refund.
+    if (paymentType === 'addi' && usedAddiRefund(payments[0].id, refunds)) {
+      return ErrorCodes.REFUND_ADDI_ONCE_001;
+    }
+    if (
+      payments[0].state !== 'succeeded' &&
+      !(paymentType === 'addi' && payments[0].state === 'partially_refunded')
+    ) {
+      return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    }
     return null;
   }
 
@@ -3930,10 +4216,10 @@ export class RefundFlowService {
    *     lines on the same ticket keep cooking); SSE (`ticket.cancelled` /
    *     `ticket.updated`) and the COGS reclass (`onPreparedDishDisposition`,
    *     existing lane, no new mapping keys) run post-commit via `postCommit`.
-   *     The reclass posts only when the line is FULLY covered, because the
-   *     lane's idempotency key is the order_item (a second post would be
-   *     skipped as duplicate): stock converges in-tx per partial, the single
-   *     reclass lands when the line closes.
+   *     QUI-1419 — each refund posts the cost of what IT moved, keyed by its
+   *     own `refund_items.id`; the parts add up exactly to the line's cost.
+   *     Parts refunded before that rule have no entry: they are posted, each
+   *     with its own destination, when the line closes.
    *
    * Never touches the anti-double-discount invariant: no flag is flipped
    * here, so a later payment still skips fired lines (`flag=true`) and
@@ -3948,6 +4234,7 @@ export class RefundFlowService {
       refundId: number;
       orderReason: string;
       item: RefundStockItem;
+      line: RefundStockOrderItem;
       soldQuantity: number;
       fired: boolean;
       userId: number | null | undefined;
@@ -3955,7 +4242,7 @@ export class RefundFlowService {
     },
   ): Promise<void> {
     const {
-      orderId, storeId, organizationId, refundId, item, soldQuantity, fired,
+      orderId, storeId, organizationId, refundId, item, line, soldQuantity, fired,
       userId, postCommit,
     } = input;
     const orderItemId = item.order_item_id;
@@ -3988,36 +4275,7 @@ export class RefundFlowService {
     // 2. Recorded consumption for this line (fire leaves, or the own-stock
     // sale for non-restaurant/legacy paths). Empty for recipe-less fires
     // and never-consumed lines: both correctly reverse to nothing.
-    const consumedRows = await tx.inventory_transactions.findMany({
-      where: { order_item_id: orderItemId, quantity_change: { lt: 0 } },
-      select: {
-        product_id: true,
-        product_variant_id: true,
-        quantity_change: true,
-        unit_cost: true,
-        total_cost: true,
-      },
-    });
-    // QUI-1333 — unidades canceladas antes (cancelación parcial) ya
-    // reutilizaron o mermaron su parte: lo consumido que corresponde a las
-    // unidades que quedan en la línea (`soldQuantity`) es el neto.
-    const partialAudits = consumedRows.length > 0 && tx.audit_logs?.findMany
-      ? await tx.audit_logs.findMany({
-          where: {
-            // r3 MAJOR-2 — `resource` primero: el índice es
-            // `[resource, resource_id, created_at]`.
-            resource: AuditResource.ORDERS,
-            resource_id: orderId,
-            action: PARTIAL_DISPOSITION_ACTION,
-            metadata: { path: ['order_item_id'], equals: orderItemId },
-          },
-          select: { metadata: true },
-        })
-      : [];
-    const consumed = netConsumedOfPartialDispositions(
-      consumedRows,
-      disposedLeavesFromAudits(partialAudits ?? []),
-    );
+    const consumed = await this.dishConsumption(tx, orderId, orderItemId);
     const fullConsumedCost = consumed.reduce(
       (sum, ct) => sum + Math.abs(Number(ct.total_cost ?? 0)),
       0,
@@ -4028,29 +4286,10 @@ export class RefundFlowService {
     // Release-853 (paso 7): filtrado por `REFUND_LEDGER_STATES` — sin el
     // filtro, un refund `failed` previo inflaba `cumAfter` y el prorrateo
     // reponía insumos de más (o encolaba un reclass indebido).
-    let cumAfter = refundQty;
-    let decidedUnits = 0;
-    if (soldQuantity > 0 && refundQty > 0) {
-      const ledger = await tx.refund_items.findMany({
-        where: {
-          order_item_id: orderItemId,
-          refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
-        },
-        select: { quantity: true, inventory_action: true },
-      });
-      cumAfter = ledger.reduce(
-        (sum, row) => sum + Number(row.quantity ?? 0),
-        0,
-      );
-      // QUI-1402 — los insumos de estas unidades ya volvieron por una decisión, a su costo.
-      decidedUnits = Math.min(
-        Math.max(0, soldQuantity - cumAfter),
-        decidedNotRefunded(
-          await restockedDecisionUnits(tx, orderItemId, REFUND_LEDGER_STATES), ledger,
-        ),
-      );
-      cumAfter += decidedUnits;
-    }
+    const { ledger, cumAfter } =
+      soldQuantity > 0 && refundQty > 0
+        ? await this.dishCoverage(tx, orderItemId, soldQuantity, refundId)
+        : { ledger: [] as DishLedgerRow[], cumAfter: refundQty };
     const cumBefore = Math.max(0, cumAfter - refundQty);
     const fullCovered = soldQuantity > 0 && cumAfter >= soldQuantity;
 
@@ -4063,17 +4302,26 @@ export class RefundFlowService {
       quantity: number;
       unit_cost: number;
     }> = [];
-    if (disposition === 'reuse' && soldQuantity > 0 && refundQty > 0) {
+    // QUI-1419 — los insumos de una unidad repuesta vuelven al costo de su reposición.
+    const replacedExits: CostExit[] = [];
+    let replacedSaleCost = 0;
+    if (disposition === 'reuse' && soldQuantity > 0 && refundQty > 0 && consumed.length > 0) {
+      const parts = await returnedParts(tx, line, refundQty, refundId);
+      const replacedShare =
+        parts.reduce((sum, part) => sum + (part.is_sale ? 0 : part.units), 0) / refundQty;
       for (const ct of consumed) {
         const consumedQty = Math.abs(ct.quantity_change);
-        const targetNow = Math.round((consumedQty * cumAfter) / soldQuantity);
-        const targetBefore = Math.round((consumedQty * cumBefore) / soldQuantity);
-        const reverseQty = Math.max(0, targetNow - targetBefore);
+        const reverseQty = leafUnits(consumedQty, cumBefore, cumAfter, soldQuantity);
         if (reverseQty <= 0) continue;
         const historicalTotal = Math.abs(Number(ct.total_cost ?? 0));
-        const unitCost = Number(
+        const saleUnitCost = Number(
           ct.unit_cost ?? (consumedQty > 0 ? historicalTotal / consumedQty : 0),
         );
+        const { unit_cost: unitCost, by_part } = await returnedLeafCost(tx, parts, ct, saleUnitCost);
+        parts.forEach((part, index) => {
+          if (!part.is_sale) addReturnedCost(replacedExits, part.exit, by_part[index] * reverseQty);
+        });
+        replacedSaleCost += saleUnitCost * reverseQty * replacedShare;
         const locationId =
           await this.stockLevelManager.getDefaultLocationForProduct(
             ct.product_id,
@@ -4132,6 +4380,28 @@ export class RefundFlowService {
       }
     }
 
+    // QUI-1419 — the cost of what this refund moved, after what the earlier ones did.
+    const refundItemId = ledger.find((row) => row.refund_id === refundId)?.id;
+    const earlier =
+      consumed.length > 0 && refundItemId != null
+        ? await this.earlierDishParts(tx, line, ledger, refundId)
+        : [];
+    const costs =
+      refundItemId != null
+        ? dishPartCosts(consumed, soldQuantity, [
+            ...earlier,
+            {
+              refund_item_id: refundItemId,
+              destination: disposition,
+              refunded_qty: refundQty,
+              cumulative_refunded_qty: cumAfter,
+              replaced_exits: replacedExits,
+              replaced_sale_cost: replacedSaleCost,
+            },
+          ])
+        : [];
+    const bookedCost = costs.at(-1) ?? 0;
+
     // 6. Audit (same family as cancelOrderItem's prepared_disposition).
     const requestId = RequestContextService.getRequestId();
     await tx.audit_logs.create({
@@ -4154,19 +4424,175 @@ export class RefundFlowService {
           cumulative_refunded_qty: cumAfter,
           consumed_cost: fullConsumedCost,
           reversed_leaves: reversedLeaves,
-        } as Prisma.InputJsonValue,
+          booked_cost: bookedCost,
+          ...(replacedExits.length > 0
+            ? { replaced_exits: replacedExits, replaced_sale_cost: replacedSaleCost }
+            : {}),
+        } as unknown as Prisma.InputJsonValue,
       },
     });
 
-    // 7. COGS reclass on full line coverage (reuse: DR 1435 / CR 6135
-    // symmetric reversal; waste: DR 5295 / CR 6135, COGS a pérdida).
-    if (fullCovered && fullConsumedCost > 0) {
-      postCommit.reclassJobs.push({
+    // 7. COGS reclass of this part (reuse: DR 1435 / CR 6135 symmetric
+    // reversal; waste: DR 5295 / CR 6135, COGS a pérdida) and, when the line
+    // closes, of the earlier parts that never had one.
+    if (refundItemId == null) {
+      this.logger.error(
+        `Refund #${refundId}: no refund line for item #${orderItemId}, its dish cost was not booked`,
+      );
+      return;
+    }
+    const parts = fullCovered ? unbookedParts(earlier, costs) : [];
+    if (bookedCost > 0) {
+      parts.push({
+        refund_item_id: refundItemId, destination: disposition,
+        cost: bookedCost, replaced_exits: replacedExits,
+      });
+    }
+    await this.queueDishParts(tx, { line, organizationId, parts, postCommit });
+  }
+
+  /** What the line consumed, without what partial cancellations already settled. */
+  private async dishConsumption(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    orderItemId: number,
+  ) {
+    const consumedRows = await tx.inventory_transactions.findMany({
+      where: { order_item_id: orderItemId, quantity_change: { lt: 0 } },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        quantity_change: true,
+        unit_cost: true,
+        total_cost: true,
+      },
+    });
+    // QUI-1333 — unidades canceladas antes (cancelación parcial) ya
+    // reutilizaron o mermaron su parte: lo consumido que corresponde a las
+    // unidades que quedan en la línea es el neto.
+    const partialAudits = consumedRows.length > 0 && tx.audit_logs?.findMany
+      ? await tx.audit_logs.findMany({
+          where: {
+            // r3 MAJOR-2 — `resource` primero: el índice es
+            // `[resource, resource_id, created_at]`.
+            resource: AuditResource.ORDERS,
+            resource_id: orderId,
+            action: PARTIAL_DISPOSITION_ACTION,
+            metadata: { path: ['order_item_id'], equals: orderItemId },
+          },
+          select: { metadata: true },
+        })
+      : [];
+    return netConsumedOfPartialDispositions(
+      consumedRows,
+      disposedLeavesFromAudits(partialAudits ?? []),
+    );
+  }
+
+  /**
+   * Units of the line already returned, this refund included. A refund registered later
+   * (it may still wait for its gateway) takes its place after this one, so two refunds
+   * never count the same units.
+   */
+  private async dishCoverage(
+    tx: Prisma.TransactionClient,
+    orderItemId: number,
+    soldQuantity: number,
+    refundId: number,
+  ): Promise<{ ledger: DishLedgerRow[]; cumAfter: number }> {
+    const ledger = await tx.refund_items.findMany({
+      where: {
         order_item_id: orderItemId,
+        refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+      },
+      select: { id: true, refund_id: true, quantity: true, inventory_action: true },
+    });
+    const upToThis = ledger.filter((row) => row.refund_id <= refundId);
+    const refunded = upToThis.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0);
+    // QUI-1402 — los insumos de estas unidades ya volvieron por una decisión, a su costo.
+    const decidedUnits = Math.min(
+      Math.max(0, soldQuantity - refunded),
+      decidedNotRefunded(
+        await restockedDecisionUnits(tx, orderItemId, REFUND_LEDGER_STATES), upToThis,
+      ),
+    );
+    return { ledger, cumAfter: refunded + decidedUnits };
+  }
+
+  /** QUI-1419 — what the other valid refunds of the line moved, in the order they did. */
+  private async earlierDishParts(
+    tx: Prisma.TransactionClient,
+    line: Pick<RefundStockOrderItem, 'id' | 'order_id'>,
+    ledger: readonly DishLedgerRow[],
+    refundId: number,
+  ): Promise<DishRefundPart[]> {
+    const audits =
+      (await tx.audit_logs.findMany?.({
+        where: {
+          resource: AuditResource.ORDERS,
+          resource_id: line.order_id,
+          action: 'order_item.refund_dish_disposition',
+          metadata: { path: ['order_item_id'], equals: line.id },
+        },
+        select: { metadata: true },
+        orderBy: { id: 'asc' },
+      })) ?? [];
+    return audits.flatMap(({ metadata }) => {
+      const part = metadata as unknown as
+        | (Omit<DishRefundPart, 'refund_item_id'> & { refund_id: number })
+        | null;
+      const row = ledger.find(({ refund_id }) => refund_id === part?.refund_id);
+      return part && row && row.refund_id !== refundId ? [{ ...part, refund_item_id: row.id }] : [];
+    });
+  }
+
+  /**
+   * QUI-1419 — a refund whose goods do not come back moves no cost, but it may close the
+   * line: the earlier parts without an entry are posted then.
+   */
+  private async queueEarlierDishParts(
+    tx: Prisma.TransactionClient,
+    input: {
+      line: RefundStockOrderItem;
+      refundId: number;
+      organizationId: number | null | undefined;
+      postCommit: DishRefundPostCommit;
+    },
+  ): Promise<void> {
+    const { line, refundId, organizationId, postCommit } = input;
+    const sold = Number(line.quantity ?? 0);
+    if (organizationId == null || !(sold > 0) || !tx.audit_logs?.findMany) return;
+    const { ledger, cumAfter } = await this.dishCoverage(tx, line.id, sold, refundId);
+    if (cumAfter < sold) return;
+    const earlier = await this.earlierDishParts(tx, line, ledger, refundId);
+    if (earlier.every((part) => part.booked_cost != null)) return;
+    const consumed = await this.dishConsumption(tx, line.order_id, line.id);
+    const parts = unbookedParts(earlier, dishPartCosts(consumed, sold, earlier));
+    await this.queueDishParts(tx, { line, organizationId, parts, postCommit });
+  }
+
+  private async queueDishParts(
+    tx: Prisma.TransactionClient,
+    input: {
+      line: RefundStockOrderItem;
+      organizationId: number;
+      parts: readonly DishPartToBook[];
+      postCommit: DishRefundPostCommit;
+    },
+  ): Promise<void> {
+    const { line, organizationId, parts, postCommit } = input;
+    // Lo que vuelve regresa el costo de la salida que lo sacó; lo repuesto, el de su reposición.
+    const sale = parts.some((part) => part.destination === 'reuse') ? await saleExit(tx, line) : null;
+    for (const { refund_item_id, destination, cost, replaced_exits } of parts) {
+      postCommit.reclassJobs.push({
+        refund_item_id,
+        order_item_id: line.id,
         organization_id: organizationId,
-        disposition,
-        total_cost:
-          Math.round(((fullConsumedCost * (soldQuantity - decidedUnits)) / soldQuantity) * 100) / 100,
+        disposition: destination,
+        total_cost: cost,
+        ...(destination === 'reuse'
+          ? { cost_exits: dishPartExits(cost, sale?.exit ?? null, replaced_exits) }
+          : {}),
       });
     }
   }
@@ -4582,7 +5008,7 @@ export class RefundFlowService {
       where: { order_id: input.orderId, payment_id: { in: payments.map((p) => p.id) } },
       select: {
         id: true, payment_id: true, state: true, refund_method: true, amount: true,
-        withholding_reversed: true,
+        withholding_reversed: true, interest_refund: true,
       },
     });
     if (!refunds.length) return;
@@ -4617,7 +5043,9 @@ export class RefundFlowService {
     const earlier = refunds
       .filter((row) => row.id !== input.refundId && row.state === 'completed')
       .reduce(
-        (sum, row) => sum + toCents(row.amount ?? 0) - toCents(row.withholding_reversed ?? 0),
+        (sum, row) =>
+          sum + toCents(row.amount ?? 0) - toCents(row.withholding_reversed ?? 0) +
+          interestRefundCents(row),
         0,
       );
     const known = payments.reduce((sum, p) => sum + toCents(alreadyRefunded.get(p.id) ?? 0), 0);
@@ -5150,6 +5578,7 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
+      restockedExits: [],
     };
     if (
       targetState === 'completed' &&
@@ -5499,7 +5928,13 @@ export class RefundFlowService {
       throw error;
     }
     await this.drainDishPostCommit(dishPostCommit, {
-      orderId, storeId: order.store_id, refundId, userId,
+      orderId,
+      orderNumber: order.order_number,
+      organizationId: order.stores.organization_id,
+      storeId: order.store_id,
+      refundId,
+      restockedAt: processedAt,
+      userId,
     });
     if (targetState === 'failed') this.emitRefundFailed(order, refundId);
     // QUI-1361 — al cancelar el crédito, la reversa dejó esta parte para el

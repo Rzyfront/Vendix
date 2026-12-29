@@ -165,6 +165,8 @@ describe('VexDesignChatPanelComponent (F4)', () => {
         { provide: AppMediaService, useValue: appMedia },
       ],
     }).compileComponents();
+    // La Voz de Vendix se activa a mano (QUI-1466); aquí ya está activada.
+    TestBed.inject(PanelVoicePreferencesService).setMode('vendix');
 
     fixture = TestBed.createComponent(VexDesignChatPanelComponent) as ComponentFixture<VexDesignChatPanelComponent>;
     fixture.componentRef.setInput('kind', 'product_page');
@@ -627,7 +629,7 @@ describe('VexDesignChatPanelComponent (F4)', () => {
       expect(pipeline.speakWithDevice).toHaveBeenCalledTimes(1);
       expect(panelVoice.activeSource()).toBe('device');
       expect(fixture.componentInstance.voiceNotice()).toBe(
-        'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+        'Se acabó la lectura en voz de este mes. Leyendo con la voz del dispositivo.',
       );
       panelVoice.setMode('vendix');
     });

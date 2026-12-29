@@ -17,6 +17,10 @@ import {
   type GatewayVoidNoticedEvent,
 } from '../payments/utils/gateway-refund-claim.util';
 import {
+  ONLINE_MONEY_ATTENTION_EVENT,
+  type OnlineMoneyAttentionEvent,
+} from '../payments/utils/addi-attempt.util';
+import {
   formatStoreDate,
   formatStoreTime,
   resolveTimezoneCascade,
@@ -46,6 +50,15 @@ const money = (value: unknown): string => {
   if (!Number.isFinite(amount)) return '$0';
   return `$${amount.toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
 };
+
+interface TransferShortageEvent {
+  transfer_id: number;
+  transfer_number?: string | null;
+  from_store_id?: number;
+  to_store_id?: number;
+  /** Tienda desde la que se registró; vacía si fue desde la organización. */
+  actor_store_id?: number;
+}
 
 /**
  * Staff notices of the operational flows added by QUI-1196 (S8.1): payments,
@@ -193,6 +206,26 @@ export class OperationalNoticesListener {
     });
   }
 
+  /** QUI-1406: dinero en línea que no quedó aplicado a ninguna venta, o que hay que revisar. */
+  @OnEvent(ONLINE_MONEY_ATTENTION_EVENT)
+  async handleOnlineMoneyAttention(event: OnlineMoneyAttentionEvent): Promise<void> {
+    await this.safely(ONLINE_MONEY_ATTENTION_EVENT, async () => {
+      await this.notify(event.store_id, 'payment_received', event.title, event.body, {
+        order_id: event.order_id ?? null,
+        payment_id: event.payment_id ?? null,
+        payment_request_id: event.payment_request_id ?? null,
+        amount: event.amount,
+        reason: event.reason,
+        flow_variant: 'late_payment',
+        ...(event.order_id
+          ? { route: `/admin/orders/sales/${event.order_id}` }
+          : event.payment_request_id
+            ? { route: '/admin/reservations/payment-requests' }
+            : {}),
+      });
+    });
+  }
+
   /** Se canceló una venta y la pasarela no devolvió, o no confirmó, su pago. */
   @OnEvent(CANCELLATION_UNRETURNED_EVENT)
   async handleCancellationUnreturned(event: CancellationUnreturnedEvent): Promise<void> {
@@ -289,6 +322,80 @@ export class OperationalNoticesListener {
           transfer_number: event.transfer_number ?? null,
           from_store_id: event.from_store_id ?? null,
           to_location_id: event.to_location_id ?? null,
+          route: '/admin/inventory/transfers',
+        },
+        flow,
+      );
+    });
+  }
+
+  /** QUI-1452 — el destino pide de nuevo lo que faltó: le toca al origen. */
+  @OnEvent('stock_transfer.resend_requested')
+  handleStockTransferResendRequested(
+    event: TransferShortageEvent & { quantity: number },
+  ): Promise<void> {
+    return this.notifyTransferShortage(
+      'stock_transfer.resend_requested',
+      event,
+      event.from_store_id,
+      'Te piden enviar lo que faltó',
+      (label) =>
+        `En el traslado ${label} faltaron ${event.quantity} unidad(es) y la otra tienda pide que las envíes de nuevo.`,
+    );
+  }
+
+  @OnEvent('stock_transfer.resent')
+  handleStockTransferResent(
+    event: TransferShortageEvent & { quantity: number },
+  ): Promise<void> {
+    return this.notifyTransferShortage(
+      'stock_transfer.resent',
+      event,
+      event.to_store_id,
+      'Viene en camino lo que faltaba',
+      (label) =>
+        `Te enviaron ${event.quantity} unidad(es) que faltaban del traslado ${label}. Confírmalas cuando lleguen.`,
+    );
+  }
+
+  /** A quien le cargan una pérdida que registró otra persona. */
+  @OnEvent('stock_transfer.loss_declared')
+  handleStockTransferLossDeclared(
+    event: TransferShortageEvent & {
+      loss_bearer: 'sender' | 'receiver';
+      amount: number;
+    },
+  ): Promise<void> {
+    return this.notifyTransferShortage(
+      'stock_transfer.loss_declared',
+      event,
+      event.loss_bearer === 'sender' ? event.from_store_id : event.to_store_id,
+      'Pérdida en un traslado a cargo de tu tienda',
+      (label) =>
+        `En el traslado ${label} se registró una pérdida de ${money(event.amount)} que asume tu tienda.`,
+    );
+  }
+
+  private notifyTransferShortage(
+    name: string,
+    event: TransferShortageEvent,
+    store_id: number | undefined,
+    title: string,
+    body: (label: string) => string,
+  ): Promise<void> {
+    return this.safely(name, async () => {
+      // Quien lo registró ya lo sabe.
+      if (!store_id || store_id === event.actor_store_id) return;
+      const flow = await this.flowFor(store_id, 'stock_transfer_shortage');
+      if (!flow) return;
+      await this.notify(
+        store_id,
+        'stock_transfer_shortage',
+        title,
+        body(event.transfer_number ?? `#${event.transfer_id}`),
+        {
+          transfer_id: event.transfer_id,
+          transfer_number: event.transfer_number ?? null,
           route: '/admin/inventory/transfers',
         },
         flow,
@@ -743,38 +850,6 @@ export class OperationalNoticesListener {
           tokens_cap: event.tokens_cap,
           resets_at: event.resets_at ?? null,
           route: '/admin/subscription',
-        },
-      );
-    });
-  }
-
-  @OnEvent('agent_voice.threshold_reached')
-  async handleVoiceQuotaWarning(event: {
-    store_id: number;
-    threshold: 80;
-    used_seconds: number;
-    cap_seconds: number;
-    period: string;
-  }): Promise<void> {
-    await this.safely('agent_voice.threshold_reached', async () => {
-      const usedMinutes = Math.round(event.used_seconds / 60);
-      const capMinutes = Math.round(event.cap_seconds / 60);
-      // Own flow (`ai_voice_quota_low`, on by default): the AI balance flow
-      // that shares this type starts off and would silence the warning.
-      await this.notifications.createForStoreAdmins(
-        event.store_id,
-        'ai_balance_low',
-        'Cupo mensual de voz al 80 %',
-        `Tu tienda lleva ${usedMinutes} de ${capMinutes} minutos de voz incluidos este mes. Al llegar al tope, Vex y Vexi siguen respondiendo por escrito y puedes usar la voz de tu equipo.`,
-        {
-          flow_variant: 'voice_quota',
-          threshold: event.threshold,
-          used_seconds: event.used_seconds,
-          cap_seconds: event.cap_seconds,
-          used_minutes: usedMinutes,
-          cap_minutes: capMinutes,
-          period: event.period,
-          route: '/admin/settings/ai-agents',
         },
       );
     });

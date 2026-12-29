@@ -45,7 +45,7 @@ const AUTOSAVE_DELAY_MS = 600;
         <app-alert-banner variant="info" icon="info" data-testid="rnt-missing-notice">
           Aún no registras el Registro Nacional de Turismo (RNT). El hotel opera
           igual; mientras falte, no se aplica la exención de IVA a extranjeros y el
-          número no sale en la confirmación de la reserva ni en la factura.
+          número no sale en la confirmación de la reserva, los tickets ni las facturas.
         </app-alert-banner>
       }
 
@@ -102,8 +102,12 @@ export class HospitalitySettingsPage {
   }
 
   /** U17 — autosave: the form emits only its valid fields; they merge over the saved block. */
-  protected queueSave(patch: Partial<HospitalitySettings>): void {
+  protected queueSave({ rnt_number, ...patch }: Partial<HospitalitySettings>): void {
     this.pending = { ...this.pending, ...patch };
+    // QUI-1441 — the form repeats every field, and Datos fiscales edits the RNT too:
+    // only one typed here is sent, so a tab left open does not bring the old one back.
+    if (rnt_number === (this.hospitality().rnt_number ?? '').trim()) delete this.pending.rnt_number;
+    else if (rnt_number !== undefined) this.pending.rnt_number = rnt_number;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.flushSave(), AUTOSAVE_DELAY_MS);
   }
@@ -112,9 +116,18 @@ export class HospitalitySettingsPage {
     if (!this.saveTimer) return;
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
-    const value = { ...this.hospitality(), ...this.pending };
+    const value: HospitalitySettings = { ...this.hospitality(), ...this.pending };
+    const sent: Partial<HospitalitySettings> = { ...value };
+    if (this.pending.rnt_number === undefined) delete sent.rnt_number;
     this.pending = {};
-    this.store.saveSectionNow('hospitality', value);
+    this.store.saveSectionNow('hospitality', value, sent, (saved) => {
+      // Shows the RNT changed elsewhere, unless there is something newer on this screen.
+      const rnt = saved.hospitality?.rnt_number;
+      if (this.saveTimer || this.store.settings().hospitality !== value) return;
+      if (rnt !== undefined && rnt !== value.rnt_number) {
+        this.store.syncPersistedSetting('hospitality.rnt_number', rnt);
+      }
+    });
   }
 
   /** `#section-ical` from the old Canales URL; the router has no anchor scrolling. */

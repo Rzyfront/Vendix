@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, input, computed } from '@angular/core';
+import { Component, OnInit, OnDestroy, input, computed, signal } from '@angular/core';
 
 import { RouterModule } from '@angular/router';
 
@@ -50,7 +50,9 @@ export class DynamicHeroCarouselComponent implements OnInit, OnDestroy {
     grabCursor: true,
   };
 
-  currentSlideIndex = 0;
+  readonly currentSlideIndex = signal(0);
+  /** Fotos ya pedidas: la primera al abrir; las demás, al mostrarse. */
+  readonly requested = signal<ReadonlySet<number>>(new Set([0]));
   private autoplayInterval: any;
 
   constructor() {}
@@ -69,18 +71,22 @@ export class DynamicHeroCarouselComponent implements OnInit, OnDestroy {
 
   nextSlide() {
     if (!this.slides.length) return;
-    this.currentSlideIndex = (this.currentSlideIndex + 1) % this.slides.length;
+    this.show((this.currentSlideIndex() + 1) % this.slides.length);
   }
 
   previousSlide() {
     if (!this.slides.length) return;
-    this.currentSlideIndex =
-      (this.currentSlideIndex - 1 + this.slides.length) % this.slides.length;
+    this.show((this.currentSlideIndex() - 1 + this.slides.length) % this.slides.length);
   }
 
   goToSlide(index: number) {
-    this.currentSlideIndex = index;
+    this.show(index);
     this.resetAutoplay();
+  }
+
+  private show(index: number) {
+    this.requested.update((requested) => new Set(requested).add(index));
+    this.currentSlideIndex.set(index);
   }
 
   private startAutoplay() {

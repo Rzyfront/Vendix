@@ -7,7 +7,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
@@ -20,24 +19,18 @@ import {
   TransferFlowNote,
   TransferFlowView,
   buildDispatchBody,
-  canCloseWithLoss,
   canDispatch,
-  deliveryDeadlinePassed,
   hasExitAlert,
   isAdvancedTransfer,
   receiptStoreBlock,
   supportDocumentLabel,
-  totalPending,
   transportSummary,
 } from './transfer-advanced';
+import type { TransferShortageRequest } from './transfer-shortage';
+import { TransferShortagePanelComponent } from './transfer-shortage-panel.component';
 
 export interface TransferDispatchRequest {
   items: Array<{ id: number; quantity_dispatched: number; batch_id?: number }>;
-  notes?: string;
-}
-
-export interface TransferCloseWithLossRequest {
-  reason: string;
   notes?: string;
 }
 
@@ -46,8 +39,8 @@ export interface TransferCloseWithLossRequest {
  * modales de tienda y de organización: datos de la orden (modo, destino
  * externo, transporte, remisiones), alerta de salida sin soporte (D8),
  * despacho con conteo de salida (D3), aviso de la tienda donde se siguen
- * registrando las entregas (R3-2) y cierre del pendiente como pérdida, que solo
- * aparece cuando venció la fecha límite (D4).
+ * registrando las entregas (R3-2) y lo que falta: qué pasó con ello, el envío de
+ * ajuste y su historia (QUI-1452).
  *
  * La recepción (enviado vs recibido) sigue en la tabla de cada modal.
  */
@@ -55,11 +48,11 @@ export interface TransferCloseWithLossRequest {
   selector: 'app-transfer-flow-panel',
   standalone: true,
   imports: [
-    DatePipe,
     FormsModule,
     ButtonComponent,
     IconComponent,
     CurrencyPipe,
+    TransferShortagePanelComponent,
   ],
   template: `
     @if (transfer(); as t) {
@@ -155,7 +148,7 @@ export interface TransferCloseWithLossRequest {
               }
             </div>
           }
-          @if (t.loss_reason) {
+          @if (t.loss_reason && t.status === 'closed_with_loss') {
             <div class="flex flex-wrap gap-x-4 gap-y-1">
               <span class="text-text-secondary">Motivo de la pérdida:</span>
               <span class="text-text-primary">{{ t.loss_reason }}</span>
@@ -278,71 +271,16 @@ export interface TransferCloseWithLossRequest {
         </div>
       }
 
-      <!-- Cierre del pendiente como pérdida (D4) -->
-      @if (lossOpen()) {
-        <div
-          class="mb-4 p-3 rounded-xl border border-error/30 bg-error/5"
-          data-testid="flow-loss-form"
-        >
-          <h4 class="text-sm font-semibold text-text-primary mb-1">
-            Cerrar pendiente como pérdida
-          </h4>
-          <p class="text-xs text-text-secondary mb-2">
-            Se darán de baja {{ pending() }} unidad(es) que no llegaron y la
-            transferencia quedará cerrada. Esta acción no se puede deshacer.
-          </p>
-          <textarea
-            rows="2"
-            maxlength="500"
-            class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface focus:border-primary outline-none"
-            placeholder="Motivo de la pérdida (obligatorio)"
-            data-testid="flow-loss-reason"
-            [ngModel]="lossReason()"
-            (ngModelChange)="lossReason.set($event)"
-          ></textarea>
-          @if (lossError()) {
-            <p class="text-xs text-error mt-1">{{ lossError() }}</p>
-          }
-          <div class="flex justify-end gap-2 mt-3">
-            <app-button
-              variant="outline"
-              size="sm"
-              (clicked)="lossOpen.set(false)"
-              >Volver</app-button
-            >
-            <app-button
-              variant="danger"
-              size="sm"
-              [loading]="isProcessing()"
-              data-testid="flow-loss-confirm"
-              (clicked)="confirmLoss()"
-            >
-              Cerrar como pérdida
-            </app-button>
-          </div>
-        </div>
-      } @else if (showCloseWithLoss()) {
-        <div class="mb-4 flex justify-end">
-          <app-button
-            variant="outline"
-            size="sm"
-            customClasses="!text-error !border-error hover:!bg-error/5"
-            data-testid="flow-loss-open"
-            (clicked)="lossOpen.set(true)"
-          >
-            <app-icon slot="icon" name="alert-triangle" [size]="14" />
-            Cerrar pendiente como pérdida
-          </app-button>
-        </div>
-      } @else if (lossHintDate()) {
-        <p
-          class="mb-4 text-xs text-text-secondary"
-          data-testid="flow-loss-hint"
-        >
-          Si lo pendiente no llega, podrás cerrarlo como pérdida después del
-          {{ lossHintDate() | date: 'dd/MM/yyyy' : 'UTC' }}.
-        </p>
-      }
+      <!-- Faltantes: decidir, reenviar e historia (QUI-1452) -->
+      <app-transfer-shortage-panel
+        [transfer]="t"
+        [surface]="surface()"
+        [currentStoreId]="currentStoreId()"
+        [isProcessing]="isProcessing()"
+        [allowDecide]="allowShortage()"
+        [allowResend]="allowDispatch()"
+        (request)="shortage.emit($event)"
+      />
     }
   `,
 })
@@ -353,12 +291,11 @@ export class TransferFlowPanelComponent {
   readonly isProcessing = input(false);
   /** Permisos de la superficie (organización los separa por acción). */
   readonly allowDispatch = input(true);
-  readonly allowCloseWithLoss = input(true);
-  /** Reloj inyectable para los specs. */
-  readonly now = input<Date | null>(null);
+  /** Recibir y decidir qué pasa con lo que falta. */
+  readonly allowShortage = input(true);
 
   readonly dispatch = output<TransferDispatchRequest>();
-  readonly closeWithLoss = output<TransferCloseWithLossRequest>();
+  readonly shortage = output<TransferShortageRequest>();
   readonly openNote = output<TransferFlowNote>();
 
   readonly dispatchOpen = signal(false);
@@ -366,26 +303,11 @@ export class TransferFlowPanelComponent {
   readonly dispatchNotes = signal('');
   readonly dispatchError = signal<string | null>(null);
 
-  readonly lossOpen = signal(false);
-  readonly lossReason = signal('');
-  readonly lossError = signal<string | null>(null);
-
-  private readonly clock = computed(() => this.now() ?? new Date());
-
   readonly advanced = computed(() => isAdvancedTransfer(this.transfer()));
   readonly alert = computed(() => hasExitAlert(this.transfer()));
   readonly showDispatch = computed(
     () => this.allowDispatch() && canDispatch(this.transfer()),
   );
-  readonly showCloseWithLoss = computed(
-    () =>
-      this.allowCloseWithLoss() &&
-      canCloseWithLoss(this.transfer(), this.clock()),
-  );
-  readonly pending = computed(() => {
-    const t = this.transfer();
-    return t ? totalPending(t) : 0;
-  });
   readonly receiptBlockStore = computed(() =>
     receiptStoreBlock(this.transfer(), this.surface(), this.currentStoreId()),
   );
@@ -416,20 +338,6 @@ export class TransferFlowPanelComponent {
     }
     return 'Cuenta lo que sale. Al confirmar, el inventario sale del origen y se emite la remisión de salida; el destino lo suma al recibir.';
   });
-  /**
-   * Pista de cuándo podrá cerrarse como pérdida: en camino, con pendiente y
-   * fecha límite todavía vigente.
-   */
-  readonly lossHintDate = computed(() => {
-    const t = this.transfer();
-    if (!t?.expected_date || t.is_external_destination) return null;
-    if (t.status !== 'in_transit' && t.status !== 'partially_received')
-      return null;
-    if (this.pending() <= 0) return null;
-    if (deliveryDeadlinePassed(t.expected_date, this.clock())) return null;
-    return t.expected_date;
-  });
-
   constructor() {
     // Otra transferencia (o la misma recargada tras una acción): formularios
     // cerrados y conteos limpios.
@@ -471,25 +379,10 @@ export class TransferFlowPanelComponent {
     if (body) this.dispatch.emit(body);
   }
 
-  confirmLoss(): void {
-    const reason = this.lossReason().trim();
-    if (reason.length < 3) {
-      this.lossError.set(
-        'Escribe el motivo de la pérdida (al menos 3 letras).',
-      );
-      return;
-    }
-    this.lossError.set(null);
-    this.closeWithLoss.emit({ reason });
-  }
-
   private reset(): void {
     this.dispatchOpen.set(false);
     this.dispatchQty.set({});
     this.dispatchNotes.set('');
     this.dispatchError.set(null);
-    this.lossOpen.set(false);
-    this.lossReason.set('');
-    this.lossError.set(null);
   }
 }

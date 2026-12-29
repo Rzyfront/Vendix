@@ -88,9 +88,9 @@
 
 // La misma idea sobre fondo oscuro.
 @mixin ramp-dark {
-  --cell-ink: color-mix(in srgb, var(--cell-glow) 78%, #fff);
-  --cell-ink-icon: var(--cell-glow);
-  --cell-soft-text: color-mix(in srgb, var(--color-text-primary) 84%, transparent);
+  --cell-ink: color-mix(in srgb, var(--cell-glow) var(--dark-glow-share, 78%), #fff);
+  --cell-ink-icon: color-mix(in srgb, var(--cell-glow) var(--dark-glow-share, 100%), #fff);
+  --cell-soft-text: color-mix(in srgb, var(--color-text-primary) 90%, transparent);
   --cell-fade: color-mix(in srgb, var(--cell-color) 26%, var(--color-surface));
   --cell-button: color-mix(in srgb, var(--cell-color) 34%, var(--color-surface));
   --cell-shadow:

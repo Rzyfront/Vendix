@@ -1,0 +1,322 @@
+<div class="flex w-full flex-col gap-4 p-2 md:p-4">
+  <header class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+    <div>
+      <h1 class="text-xl font-bold text-text-primary md:text-3xl">Plata protegida</h1>
+      <p class="mt-1 text-sm text-text-secondary md:text-base">Pagos por transferencia confirmados y frenados</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <vendix-date-range-filter
+        class="w-full sm:w-auto"
+        [value]="range()"
+        [calendar]="true"
+        [requireBothEnds]="true"
+        (valueChange)="onRange($event)"
+      />
+      @if (storeOptions().length > 2) {
+        <app-selector
+          class="min-w-0 flex-1 sm:w-52 sm:flex-none"
+          ariaLabel="Sede"
+          size="sm"
+          [options]="storeOptions()"
+          [value]="store()"
+          (valueChange)="onStore($event)"
+        />
+      }
+      <app-button variant="outline" size="sm" [loading]="exporting()" [showTextWhileLoading]="true" (clicked)="export()">
+        <app-icon slot="icon" name="download" [size]="16" />
+        Exportar
+      </app-button>
+    </div>
+  </header>
+
+  @if (loadError(); as message) {
+    <app-empty-state
+      mode="error"
+      icon="alert-triangle"
+      title="No pudimos cargar el panel"
+      [description]="message"
+      [showActionButton]="false"
+    />
+    <app-button class="self-center" variant="outline" (clicked)="load()">Reintentar</app-button>
+  } @else if (data(); as panel) {
+    <div class="flex flex-col gap-4 transition-opacity" [class.opacity-60]="loading()" [attr.aria-busy]="loading()">
+      <section class="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-5" aria-label="Totales">
+        <button
+          type="button"
+          data-testid="card-confirmed"
+          class="col-span-2 rounded-2xl bg-primary p-4 text-left text-on-primary shadow-sm transition-transform active:scale-95 md:p-5"
+          (click)="openList('Pagos confirmados', { kind: 'confirmed' })"
+        >
+          <span class="block text-sm font-semibold opacity-90">Confirmado</span>
+          <span class="mt-1 block break-words text-2xl font-extrabold tabular-nums md:text-3xl">{{ money(panel.confirmed.amount) }}</span>
+          <span class="mt-1 block text-sm opacity-90">
+            {{ count(panel.confirmed.count, 'pago', 'pagos') }}@if (growth()) { · {{ growth() }}}
+          </span>
+          @if (panel.confirmed.refunded_count) {
+            <span class="mt-1 block text-sm opacity-90" data-testid="confirmed-refunded">
+              Incluye {{ count(panel.confirmed.refunded_count, 'pago con devolución', 'pagos con devolución') }}
+            </span>
+          }
+        </button>
+        <button
+          type="button"
+          data-testid="card-blocked"
+          class="rounded-2xl bg-surface p-4 text-left shadow-sm transition-transform active:scale-95 md:p-5"
+          (click)="openList('Pagos frenados', { kind: 'blocked' })"
+        >
+          <span class="block text-sm font-semibold text-text-secondary">Frenado</span>
+          <span class="mt-1 block break-words text-xl font-extrabold tabular-nums text-amber-700 md:text-3xl">{{ money(panel.blocked.amount) }}</span>
+          <span class="mt-1 block text-sm text-text-secondary">{{ count(panel.blocked.count, 'intento', 'intentos') }}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="card-pending"
+          class="rounded-2xl bg-surface p-4 text-left shadow-sm transition-transform active:scale-95 md:p-5 lg:order-last"
+          (click)="openList('Pagos por revisar', { kind: 'pending' })"
+        >
+          <span class="block text-sm font-semibold text-text-secondary">Por revisar</span>
+          <span class="mt-1 block text-xl font-extrabold tabular-nums text-text-primary md:text-3xl">{{ panel.pending.count }}</span>
+          <span class="mt-1 block text-sm text-text-secondary">
+            {{ money(panel.pending.amount) }}@if (oldest()) { · {{ oldest() }}}
+          </span>
+        </button>
+        <div class="col-span-2 rounded-2xl bg-surface p-4 shadow-sm md:p-5 lg:col-span-1">
+          <span class="block text-sm font-semibold text-text-secondary">Tiempo en confirmar</span>
+          <span class="mt-1 block text-xl font-extrabold tabular-nums text-text-primary md:text-3xl">{{ average() }}</span>
+          <span class="mt-1 block text-sm text-text-secondary">Promedio desde el comprobante</span>
+        </div>
+      </section>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="flex min-w-0 flex-col gap-6 rounded-2xl bg-surface p-4 shadow-sm md:p-5">
+          <section>
+            <h2 class="mb-2 text-lg font-bold text-text-primary">Por qué se frenó</h2>
+            @if (reasonsOverlap()) {
+              <p class="mb-1 text-xs text-text-secondary" data-testid="reasons-overlap">Un pago puede tener más de un motivo.</p>
+            }
+            @for (row of reasons(); track row.reason) {
+              <button
+                type="button"
+                class="grid w-full grid-cols-2 items-center gap-x-3 gap-y-1 rounded-xl py-2 text-left text-sm hover:bg-primary/5 sm:grid-cols-4"
+                [disabled]="!row.count"
+                [attr.data-testid]="'reason-' + row.reason"
+                (click)="openList(REASON_LABELS[row.reason], { kind: 'blocked', reason: row.reason })"
+              >
+                <span class="text-text-primary">{{ REASON_LABELS[row.reason] }}</span>
+                <span class="order-last col-span-2 h-3 overflow-hidden rounded-full bg-gray-100 sm:order-none">
+                  <span class="block h-full rounded-full bg-amber-500" [style.width.%]="row.width"></span>
+                </span>
+                <span class="text-right text-text-secondary">
+                  <b class="tabular-nums text-text-primary">{{ money(row.amount) }}</b> · {{ row.count }}
+                </span>
+              </button>
+            }
+          </section>
+
+          <section>
+            <h2 class="mb-2 text-lg font-bold text-text-primary">Confirmado por banco</h2>
+            @for (row of banks(); track row.key) {
+              <button
+                type="button"
+                class="grid w-full grid-cols-2 items-center gap-x-3 gap-y-1 rounded-xl py-2 text-left text-sm hover:bg-primary/5 sm:grid-cols-4"
+                data-testid="bank-row"
+                (click)="openList('Confirmado · ' + row.name, { kind: 'confirmed', bank: row.key })"
+              >
+                <span class="truncate text-text-primary">{{ row.name }}</span>
+                <span class="order-last col-span-2 h-3 overflow-hidden rounded-full bg-gray-100 sm:order-none">
+                  <span class="block h-full rounded-full bg-green-600" [style.width.%]="row.width"></span>
+                </span>
+                <span class="text-right text-text-secondary">
+                  <b class="tabular-nums text-text-primary">{{ money(row.amount) }}</b> · {{ row.count }}
+                </span>
+              </button>
+            } @empty {
+              <p class="py-2 text-sm text-text-secondary">Aún no hay pagos confirmados en estas fechas.</p>
+            }
+          </section>
+
+          @if (stores().length > 1) {
+            <section>
+              <h2 class="mb-2 text-lg font-bold text-text-primary">Por sede</h2>
+              @for (row of stores(); track row.store_id) {
+                <div class="flex flex-wrap items-center justify-between gap-x-3 border-t border-border py-2 text-sm">
+                  <span class="min-w-0 truncate text-text-primary">{{ row.name }}</span>
+                  <span class="flex gap-4">
+                    <button
+                      type="button"
+                      class="min-h-10 font-bold tabular-nums text-text-primary hover:underline"
+                      [attr.aria-label]="'Confirmado en ' + row.name"
+                      (click)="openList('Confirmado · ' + row.name, { kind: 'confirmed', store_id: row.store_id })"
+                    >{{ money(row.confirmed.amount) }}</button>
+                    <button
+                      type="button"
+                      class="min-h-10 tabular-nums text-amber-700 hover:underline"
+                      (click)="openList('Frenado · ' + row.name, { kind: 'blocked', store_id: row.store_id })"
+                    >{{ count(row.blocked.count, 'frenado', 'frenados') }}</button>
+                  </span>
+                </div>
+              }
+            </section>
+          }
+
+          @if (cashiers().length) {
+            <section>
+              <h2 class="mb-2 text-lg font-bold text-text-primary">Por cajero</h2>
+              @for (row of cashiers(); track row.user_id) {
+                <div class="flex flex-wrap items-center justify-between gap-x-3 border-t border-border py-2 text-sm">
+                  <span class="min-w-0 truncate text-text-primary">{{ row.name }}</span>
+                  <span class="flex gap-4">
+                    <button
+                      type="button"
+                      class="min-h-10 font-bold tabular-nums text-text-primary hover:underline"
+                      [attr.aria-label]="'Confirmado por ' + row.name"
+                      (click)="openList('Confirmado · ' + row.name, { kind: 'confirmed', cashier_id: row.user_id })"
+                    >{{ money(row.confirmed.amount) }}</button>
+                    <button
+                      type="button"
+                      class="min-h-10 tabular-nums text-amber-700 hover:underline"
+                      (click)="openList('Frenado · ' + row.name, { kind: 'blocked', cashier_id: row.user_id })"
+                    >{{ count(row.blocked.count, 'frenado', 'frenados') }}</button>
+                  </span>
+                </div>
+              }
+              @if (hiddenCashiers() > 0) {
+                <button
+                  type="button"
+                  class="min-h-10 text-sm font-semibold text-primary"
+                  data-testid="all-cashiers"
+                  (click)="allCashiers.set(true)"
+                >Ver todos ({{ panel.cashiers.length }})</button>
+              }
+            </section>
+          }
+        </div>
+
+        <div class="flex min-w-0 flex-col gap-6 rounded-2xl bg-surface p-4 shadow-sm md:p-5">
+          <section>
+            <h2 class="mb-2 text-lg font-bold text-text-primary">Últimos intentos frenados</h2>
+            @if (panel.recent_blocked.length) {
+              <div class="hidden grid-cols-4 gap-3 pb-2 text-xs font-semibold text-text-secondary md:grid" aria-hidden="true">
+                <span>Cuándo</span><span>Valor</span><span>Motivo</span><span>Sede y caja</span>
+              </div>
+            }
+            @for (item of panel.recent_blocked; track item.key) {
+              <button
+                type="button"
+                data-testid="recent-row"
+                class="grid w-full grid-cols-2 items-center gap-x-3 gap-y-1 border-t border-border py-3 text-left text-sm hover:bg-primary/5 md:grid-cols-4"
+                (click)="openAttempt(item)"
+              >
+                <span class="text-text-secondary md:text-text-primary">{{ when(item.at) }}</span>
+                <b class="text-right tabular-nums text-text-primary md:text-left">{{ money(item.amount) }}</b>
+                <span>
+                  <span class="inline-block rounded-full px-3 py-1 text-xs font-bold" [class]="pill(item).classes">{{ pill(item).text }}</span>
+                </span>
+                <span class="text-right text-text-secondary md:text-left md:text-text-primary">{{ place(item) }}</span>
+              </button>
+            } @empty {
+              <p class="py-2 text-sm text-text-secondary">No se frenó ningún pago en estas fechas.</p>
+            }
+          </section>
+
+          @if (hours().length) {
+            <section>
+              <h2 class="mb-3 text-lg font-bold text-text-primary">A qué hora pasan</h2>
+              <div class="flex h-40 items-stretch gap-1 overflow-x-auto sm:gap-2">
+                @for (hour of hours(); track hour.hour) {
+                  <button
+                    type="button"
+                    class="flex min-w-7 flex-1 flex-col text-center text-xs text-text-secondary"
+                    [attr.aria-label]="hourLabel(hour.hour) + ': ' + count(hour.count, 'intento', 'intentos')"
+                    [title]="hourLabel(hour.hour) + ' · ' + count(hour.count, 'intento', 'intentos') + ' · ' + money(hour.amount)"
+                    (click)="openList('Frenado a la(s) ' + hourLabel(hour.hour), { kind: 'blocked', hour: hour.hour })"
+                  >
+                    <span class="flex min-h-0 flex-1 items-end">
+                      <span
+                        class="mx-auto block w-full max-w-12 rounded-t-lg"
+                        [class]="hour.peak ? 'bg-amber-500' : 'bg-green-200'"
+                        [style.height.%]="hour.height"
+                      ></span>
+                    </span>
+                    <span class="mt-1">{{ hour.hour % 12 || 12 }}{{ hour.hour < 12 ? 'a' : 'p' }}</span>
+                  </button>
+                }
+              </div>
+            </section>
+          }
+        </div>
+      </div>
+    </div>
+  } @else {
+    <div class="grid grid-cols-2 gap-3 lg:grid-cols-5" aria-busy="true" aria-label="Cargando el panel">
+      <div class="col-span-2 h-28 animate-pulse rounded-2xl bg-surface"></div>
+      <div class="h-28 animate-pulse rounded-2xl bg-surface"></div>
+      <div class="h-28 animate-pulse rounded-2xl bg-surface"></div>
+      <div class="col-span-2 h-28 animate-pulse rounded-2xl bg-surface lg:col-span-1"></div>
+    </div>
+  }
+</div>
+
+<app-modal [(isOpen)]="listOpen" [title]="listTitle()" size="lg" [fullScreenOnMobile]="true">
+  <div class="flex flex-col">
+    @if (itemsTotal()) {
+      <p class="pb-2 text-sm text-text-secondary">{{ count(itemsTotal(), 'pago', 'pagos') }}</p>
+    }
+    @for (item of items(); track item.key) {
+      <article class="border-t border-border py-3 text-sm" data-testid="insight-item">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="font-semibold text-text-primary">{{ item.sale?.label ?? 'Sin venta' }}</p>
+            <p class="text-text-secondary">{{ when(item.at) }} · {{ place(item) }}</p>
+            @if (item.customer || item.bank) {
+              <p class="text-text-secondary">{{ item.customer }}{{ item.customer && item.bank ? ' · ' : '' }}{{ item.bank }}</p>
+            }
+          </div>
+          <b class="shrink-0 tabular-nums text-text-primary">{{ money(item.amount) }}</b>
+        </div>
+        @if (item.kind === 'blocked') {
+          <span class="mt-2 inline-block rounded-full px-3 py-1 text-xs font-bold" [class]="pill(item).classes">{{ pill(item).text }}</span>
+          @if (alsoLabel(item); as also) {
+            <p class="mt-1 text-xs text-text-secondary" data-testid="also-reasons">También: {{ also }}</p>
+          }
+          <div class="mt-2 grid gap-2 sm:grid-cols-2">
+            @if (item.sale; as sale) {
+              <div class="rounded-xl bg-background p-3" data-testid="sale-tried">
+                <p class="text-xs text-text-secondary">Se intentó usar en</p>
+                <p class="font-semibold text-text-primary">{{ sale.label }} · {{ money(sale.amount) }}</p>
+                @if (sale.order_number) { <p class="text-xs text-text-secondary">Orden {{ sale.order_number }}</p> }
+                @if (item.can_open) {
+                  <button type="button" class="min-h-10 text-sm font-semibold text-primary" (click)="openPayment(sale.ref)">Ver pago</button>
+                }
+              </div>
+            }
+            @if (item.used_in; as used) {
+              <div class="rounded-xl bg-background p-3" data-testid="sale-used">
+                <p class="text-xs text-text-secondary">Ya se había usado en</p>
+                <p class="font-semibold text-text-primary">{{ used.label }} · {{ money(used.amount) }}</p>
+                @if (used.order_number) { <p class="text-xs text-text-secondary">Orden {{ used.order_number }}</p> }
+                @if (item.can_open) {
+                  <button type="button" class="min-h-10 text-sm font-semibold text-primary" (click)="openPayment(used.ref)">Ver pago</button>
+                }
+              </div>
+            }
+          </div>
+        } @else if (item.can_open && item.sale) {
+          <button type="button" class="min-h-10 text-sm font-semibold text-primary" (click)="openPayment(item.sale.ref)">Ver pago</button>
+        }
+      </article>
+    }
+    @if (itemsError(); as message) {
+      <div class="flex flex-col items-center gap-3 py-6 text-center" role="alert">
+        <p class="text-sm text-text-secondary">{{ message }}</p>
+        <app-button variant="outline" size="sm" (clicked)="loadItems()">Reintentar</app-button>
+      </div>
+    } @else if (itemsLoading()) {
+      <p class="py-6 text-center text-sm text-text-secondary" role="status">Cargando pagos…</p>
+    } @else if (!items().length) {
+      <p class="py-6 text-center text-sm text-text-secondary">No hay pagos para mostrar.</p>
+    } @else if (items().length < itemsTotal()) {
+      <app-button class="self-center pt-2" variant="outline" size="sm" (clicked)="loadMore()">Ver más</app-button>
+    }
+  </div>
+</app-modal>

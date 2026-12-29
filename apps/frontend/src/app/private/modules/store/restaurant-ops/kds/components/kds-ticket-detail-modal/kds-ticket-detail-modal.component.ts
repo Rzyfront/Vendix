@@ -174,6 +174,8 @@ export class KdsTicketDetailModalComponent {
    * `KitchenTicketsService.revert`.
    */
   readonly revertClicked = output<KitchenTicket>();
+  /** QUI-1458 — «Entregas automáticas» encendida. */
+  readonly autoDelivery = input<boolean>(false);
   /**
    * QUI-1301 — «Reimprimir comanda» (cocina híbrida o física). Manual: siempre
    * imprime en este equipo, sin tocar la marca de impresión automática.
@@ -374,7 +376,7 @@ export class KdsTicketDetailModalComponent {
   }
 
   canToggleItem(item: KitchenTicketItem): boolean {
-    return canToggleDish(this.ticketDisplay(), item);
+    return canToggleDish(this.ticketDisplay(), item, this.autoDelivery());
   }
 
   isItemBusy(item: KitchenTicketItem): boolean {
@@ -428,7 +430,7 @@ export class KdsTicketDetailModalComponent {
    * Etiqueta legible del estado DESTINO al revertir (paso anterior).
    *  - in_preparation → 'Pendiente'
    *  - ready          → 'En preparación' ('Pendiente' si no hay nada que preparar)
-   *  - delivered      → 'Listo'
+   *  - delivered      → 'Listo' (con «Entregas automáticas», como `ready`)
    *  - cancelled      → 'Listo'
    */
   readonly previousStateLabel = computed(() => {
@@ -439,7 +441,9 @@ export class KdsTicketDetailModalComponent {
       case 'ready':
         return this.isDeliveryOnlyTicket() ? 'Pendiente' : 'En preparación';
       case 'delivered':
-        return 'Listo';
+        // QUI-1458: en «Listo» se volvería a entregar solo; vuelve a prepararse.
+        if (!this.autoDelivery()) return 'Listo';
+        return this.isDeliveryOnlyTicket() ? 'Pendiente' : 'En preparación';
       case 'cancelled':
         return 'Listo';
       default:

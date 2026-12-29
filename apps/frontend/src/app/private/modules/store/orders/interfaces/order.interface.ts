@@ -176,6 +176,8 @@ export interface Order {
   retained_money?: number;
   /** Solo en el listado: lo que cancelar le pedirá devolver a Wompi. */
   wompi_money?: number;
+  /** Igual, para lo pagado con Addi. */
+  addi_money?: number;
   /** QUI-578 — detail only; null when the order was never forced. */
   forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
@@ -205,6 +207,10 @@ export interface Order {
    * (respuesta vieja) = no pintar botones, nunca un fallback local.
    */
   available_actions?: OrderAvailableAction[];
+  /** QUI-1460 — fila del listado: el servidor dice si admite «Enviar». */
+  can_send?: boolean;
+  /** Cuánto de la orden ya salió en remisiones. */
+  dispatch_fulfillment?: 'none' | 'partial' | 'full';
   /**
    * QUI-1278 — líneas con entrega por KDS (productos que no se preparan) que
    * aún no llegan a su estación. «Enviar a cocina» también las envía.
@@ -302,6 +308,10 @@ export interface Order {
     payment_id?: number | null;
     refund_method?: string | null;
     withholding_reversed?: number | string | null;
+    /** QUI-1398 — intereses devueltos y conservados, aparte de `amount`. */
+    interest_refund?: number | string | null;
+    interest_kept_owed?: number | string | null;
+    interest_kept_paid?: number | string | null;
     notes?: string | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
@@ -913,6 +923,10 @@ export interface Payment {
     credit_payment_leg?: boolean;
     /** QUI-1359 — cuándo avisó Wompi que anuló este pago. */
     void_noticed_at?: string;
+    /** QUI-1406 — solicitud a Addi; `review`: aprobó otro valor. */
+    addi?: { review?: boolean; message?: string | null };
+    /** QUI-1406 — Addi aprobó algo ya cerrado: qué se hizo con ese dinero. */
+    late_return?: { status: string; message?: string };
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;
@@ -1015,6 +1029,9 @@ export type OrderState =
   // Bug 7: estado intermedio para órdenes con envío a domicilio + platos.
   | 'pending_delivery';
 
+/** QUI-1406 — cómo quedó una compra tardía: Addi la canceló, o se la pagó a la tienda. */
+export type AddiLateAnswer = 'returned' | 'paid';
+
 export type PaymentStatus =
   | 'pending'
   | 'succeeded'
@@ -1025,8 +1042,44 @@ export type PaymentStatus =
   | 'partially_refunded'
   | 'cancelled';
 
+export type OrderInvoiceFilter = 'none' | 'invoiced' | 'rejected';
+
+/** QUI-1412 — filtros de la edición masiva; espejo de `OrderQueryDto`. */
+export interface OrderBulkFilterQuery {
+  delivery_type?: string[];
+  payment_method_ids?: number[];
+  /** Quien vendió o cobró. */
+  staff_ids?: number[];
+  table_ids?: number[];
+  table_zones?: string[];
+  /** Nombre o SKU de un producto que contiene. */
+  product?: string;
+  category_ids?: number[];
+  min_total?: number;
+  max_total?: number;
+  route_ids?: number[];
+  shipping_zone_ids?: number[];
+  credit_balance?: boolean;
+  customer_segment_ids?: number[];
+  customer_tag_ids?: number[];
+}
+
+/** QUI-1412 — todas las órdenes de un filtro; `orders` va vacío si pasan de `max`. */
+export interface OrderFilterSelection {
+  total: number;
+  max: number;
+  orders: Array<{
+    id: number;
+    order_number: string;
+    state: OrderState;
+    customer_id: number | null;
+    customer_name: string | null;
+    grand_total: number;
+  }>;
+}
+
 // Query and response interfaces
-export interface OrderQuery {
+export interface OrderQuery extends OrderBulkFilterQuery {
   // Búsqueda
   search?: string;
 
@@ -1046,7 +1099,7 @@ export interface OrderQuery {
   payment_method_id?: number;
   date_range?: string;
   /** Electronic invoice state of the order (bulk module filter). */
-  invoice_status?: 'none' | 'invoiced' | 'rejected';
+  invoice_status?: OrderInvoiceFilter | OrderInvoiceFilter[];
   /** true = orders with a customer; false = without customer (Consumidor final). */
   has_customer?: boolean;
 
@@ -1528,7 +1581,12 @@ export type OrderEventType =
   | 'seller_changed'
   // QUI-1366 — la barra lo dejó listo para el mesero: payload {station_name, product_name}.
   | 'item_ready'
+  // QUI-1458 — payload {automatic: true} si la hizo «Entregas automáticas».
   | 'item_delivered'
+  // QUI-1458 — no se pudo entregar solo: payload {product_name, reason}.
+  | 'item_auto_delivery_failed'
+  // QUI-1458 — aún no se entrega solo: payload {product_name, waits_for: confirmation|sent|payment}.
+  | 'item_awaiting_confirmation'
   | 'item_cancelled'
   // QUI-1378 — qué pasó con un producto entregado y cancelado: payload {product_name, quantity, outcome, note}.
   | 'item_outcome_explained'
@@ -1681,8 +1739,36 @@ export interface CreateRefundRequest {
   reason: string;
   /** QUI-1359 — confirma devolver por otro medio aunque Wompi ya anuló un pago. */
   confirm_voided_payment?: boolean;
+  /** QUI-1398 — intereses de una venta a crédito: lo que eligió la persona. */
+  interest_owed?: InterestOwedAnswer;
+  interest_paid?: InterestPaidAnswer;
+  /** Productos de la misma devolución que salen antes, en otro reembolso. */
+  refunded_before?: { order_item_id: number; quantity: number }[];
   notes?: string;
   bank_account_id?: number;
+}
+
+/** Intereses que el cliente aún debe: quitarlos o que los siga debiendo. */
+export type InterestOwedAnswer = 'forgive' | 'keep';
+/** Intereses que ya pagó: devolverlos o que la tienda los conserve. */
+export type InterestPaidAnswer = 'refund' | 'keep';
+/** Montos que vio la persona al responder. */
+export interface InterestSeen {
+  owed: number;
+  paid: number;
+}
+
+/** QUI-1398 — intereses de lo que se devuelve; todo lo calcula el servidor. */
+export interface RefundInterest extends InterestSeen {
+  forgiven: number;
+  kept_owed: number;
+  refunded: number;
+  kept_paid: number;
+  /** Lo que el cliente debe de la venta antes y después de la devolución. */
+  balance: number;
+  balance_after: number;
+  /** Todo lo que recibe: productos e intereses. */
+  customer_refund: number;
 }
 
 export interface RefundItemCalculation {
@@ -1742,12 +1828,20 @@ export interface RefundCalculationResult {
   voided_payment?: { amount: number; code: string; message: string };
   /** QUI-1383 — lo que la nota de una entrega parcial ya bajó de la deuda. */
   debt_covered?: number;
+  /** QUI-1398 — solo si lo que se devuelve trae intereses por decidir. */
+  interest?: RefundInterest;
 }
 
 export interface RefundTicketResponse {
   html: string;
   copies: number;
   paper_format: string;
+  geometry?: {
+    paper_width_mm: number;
+    printable_width_mm: number;
+    content_width_mm: number;
+    is_roll: boolean;
+  };
 }
 
 export interface RefundRecord {
@@ -1761,6 +1855,11 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
+  /** QUI-1398 — qué se decidió con los intereses de lo devuelto. */
+  interest_refund?: number | string | null;
+  interest_forgiven?: number | string | null;
+  interest_kept_owed?: number | string | null;
+  interest_kept_paid?: number | string | null;
   /** QUI-1397 — lo que eligió la persona; `null` = nadie eligió. */
   order_effect?: 'owed' | 'discount' | null;
   /** Parte que bajó el valor del pedido. */
@@ -1930,6 +2029,11 @@ export interface CreateReturnDecisionRequest {
     tip_amount?: number;
     confirm_voided_payment?: boolean;
     bank_account_id?: number;
+    interest_owed?: InterestOwedAnswer;
+    interest_paid?: InterestPaidAnswer;
+    interest_seen?: InterestSeen;
+    /** Los de los productos que quedan como saldo a favor. */
+    credit_interest_seen?: InterestSeen;
   };
   partial?: Omit<CreateMoneyRefundRequest, 'reason'>;
 }

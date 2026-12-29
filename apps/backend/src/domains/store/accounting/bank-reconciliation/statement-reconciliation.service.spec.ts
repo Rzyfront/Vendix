@@ -34,21 +34,48 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   describe('interruptor y base de comparación', () => {
-    it('apagado sin clave, con otro valor, sin tienda o si no se puede leer', async () => {
-      const read = (settings: unknown) => {
-        world.prisma.store_settings.findFirst = async () => ({ settings });
-        return world.access.isEnabled();
-      };
-      expect(await read(null)).toBe(false);
-      expect(await read({})).toBe(false);
-      expect(await read({ bank_reconciliation: { enabled: 'true' } })).toBe(
-        false,
-      );
-      expect(await read({ bank_reconciliation: { enabled: true } })).toBe(true);
+    const stored = (row: unknown) => {
+      world.prisma.store_settings.findFirst = async () => row;
+      return world.access.isEnabled();
+    };
+
+    it('encendida en la tienda nueva, sin ajustes o sin la clave (QUI-1438)', async () => {
+      expect(await stored(null)).toBe(true);
+      expect(await stored({ settings: null })).toBe(true);
+      expect(await stored({ settings: {} })).toBe(true);
+      expect(
+        await stored({
+          settings: { bank_reconciliation: { allow_reopen: false } },
+        }),
+      ).toBe(true);
+      expect(
+        await stored({ settings: { bank_reconciliation: { enabled: true } } }),
+      ).toBe(true);
+    });
+
+    it('la tienda que la apagó sigue apagada', async () => {
+      expect(
+        await stored({ settings: { bank_reconciliation: { enabled: false } } }),
+      ).toBe(false);
+    });
+
+    it('si no se puede leer el ajuste avisa, no elige un flujo', async () => {
       world.prisma.store_settings.findFirst = async () => {
         throw new Error('db');
       };
-      expect(await world.access.isEnabled()).toBe(false);
+      const unreadable = code(
+        ErrorCodes.BANK_RECONCILIATION_SETTINGS_UNREADABLE,
+      );
+      await expect(world.access.isEnabled()).rejects.toMatchObject(unreadable);
+      await expect(world.statement.capabilities()).rejects.toMatchObject(
+        unreadable,
+      );
+      await expect(world.reconciliations.findAll({})).rejects.toMatchObject(
+        unreadable,
+      );
+    });
+
+    it('sin tienda en la sesión no hay interruptor que leer', async () => {
       as({ store_id: undefined });
       expect(await world.access.isEnabled()).toBe(false);
     });
@@ -784,6 +811,23 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       await expect(world.reconciliations.complete(1)).rejects.toMatchObject(
         code(ErrorCodes.BANK_RECONCILIATION_PENDING_ITEMS),
       );
+    });
+
+    it('un gasto que dice este banco cruza con seguridad y, sin su movimiento, queda pendiente', async () => {
+      world.reconciliation({ statement_balance: -30 });
+      world.expense(1, '2026-11-12', 30, {
+        payment_source: 'bank',
+        bank_account_id: 100,
+      });
+      expect(await findOne()).toMatchObject({
+        can_complete: false,
+        supports: [{ id: 1, required: true, unassigned: false }],
+      });
+      world.line(1, '2026-11-12', 30, 'debit');
+      const { details } = await world.matching.autoMatch(1);
+      expect(details).toMatchObject([{ expense_id: 1 }]);
+      expect(JSON.stringify(details)).not.toContain('no dice de qué banco');
+      expect(await findOne()).toMatchObject({ can_complete: true });
     });
 
     it('una venta cruzada en otra conciliación abierta sigue pendiente aquí', async () => {

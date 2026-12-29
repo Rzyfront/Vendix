@@ -31,6 +31,7 @@ describe('SettlementDetailComponent', () => {
     status: string,
     calculation_detail: unknown,
     response: Observable<unknown> = of({}),
+    saved: Partial<PayrollSettlement> = {},
   ) => {
     const service = {
       approveSettlement: jasmine.createSpy('approve').and.returnValue(response),
@@ -39,11 +40,12 @@ describe('SettlementDetailComponent', () => {
         .and.returnValue(response),
     };
     const show = jasmine.createSpy('show');
+    const warning = jasmine.createSpy('warning');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         { provide: PayrollService, useValue: service },
-        { provide: ToastService, useValue: { show } },
+        { provide: ToastService, useValue: { show, warning } },
         {
           provide: CurrencyFormatService,
           useValue: { format: (value: number) => `$${value}` },
@@ -62,6 +64,7 @@ describe('SettlementDetailComponent', () => {
       hire_date: '2024-01-01',
       termination_date: '2026-06-30',
       calculation_detail,
+      ...saved,
     } as unknown as PayrollSettlement);
     await fixture.whenStable();
     const host: HTMLElement = fixture.nativeElement;
@@ -76,6 +79,7 @@ describe('SettlementDetailComponent', () => {
       buttons,
       service,
       show,
+      warning,
       updated,
     };
   };
@@ -117,13 +121,43 @@ describe('SettlementDetailComponent', () => {
       detail(2),
       response,
     );
-    component.onApprove();
-    expect(service.approveSettlement).toHaveBeenCalledOnceWith(9);
+    const expense = { expense_month: 'termination', expense_date: '2026-06-30' } as const;
+    component.choosingExpense.set(true);
+    component.onApprove(expense);
+    expect(service.approveSettlement).toHaveBeenCalledOnceWith(9, expense);
     expect(component.actionLoading()).toBeTrue();
     expect(updated).not.toHaveBeenCalled();
     response.next({});
     expect(component.actionLoading()).toBeFalse();
+    expect(component.choosingExpense()).toBeFalse();
     expect(updated).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1419 · aprobar con el mes del retiro cerrado: muestra que el asiento quedó pendiente', async () => {
+    const notice = 'La liquidación quedó aprobada, pero noviembre de 2026 está cerrado en Contabilidad.';
+    const { component, warning, updated } = await setup(
+      'calculated',
+      detail(2),
+      of({ data: { accounting_warnings: [notice] } }),
+    );
+    component.onApprove();
+    expect(warning).toHaveBeenCalledOnceWith(notice, 'Revisa la contabilidad', 12000);
+    expect(updated).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1454 · aprobada con mes elegido: muestra la fecha del gasto y quién la eligió', async () => {
+    const { text } = await setup('approved', detail(2), of({}), {
+      expense_month: 'termination',
+      expense_date: '2026-06-30T00:00:00.000Z',
+      approved_by_user: { first_name: 'Laura', last_name: 'Prueba' },
+    });
+    expect(text).toContain('En el mes del retiro: 30 de junio de 2026');
+    expect(text).toContain('Lo eligió Laura Prueba al aprobar.');
+  });
+
+  it('QUI-1454 · aprobada sin elección: no inventa un mes del gasto', async () => {
+    const { text } = await setup('approved', detail(2));
+    expect(text).not.toContain('Mes del gasto');
   });
 
   it('recalcular con error: muestra el motivo del servidor y desbloquea', async () => {

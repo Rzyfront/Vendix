@@ -20,6 +20,7 @@ import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { AuthModule } from '../../auth/auth.module';
 import { S3Module } from '../../../common/services/s3.module';
+import { PayrollTestSetModule } from './dian-test-set/payroll-test-set.module';
 import { PayrollProviderModule } from './providers/payroll-provider.module';
 import { EmployeesController } from './employees/employees.controller';
 import { EmployeesService } from './employees/employees.service';
@@ -37,6 +38,8 @@ import { PaystubService } from './paystubs/paystub.service';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { AdvancesController } from './advances/advances.controller';
 import { AdvancesService } from './advances/advances.service';
+import { ExpensesModule } from '../expenses/expenses.module';
+import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { NoveltiesController } from './novelties/novelties.controller';
 import { NoveltiesService } from './novelties/novelties.service';
 import { SettlementsController } from './settlements/settlements.controller';
@@ -54,10 +57,15 @@ import { createSettlementListTools } from '../../../ai-engine/tools/domains/stor
 @Module({
   imports: [
     ResponseModule,
+    // QUI-1399: un anticipo sale de la caja o del banco como el pago de un gasto.
+    ExpensesModule,
+    CashRegistersModule,
     BulkUploadsModule,
     PrismaModule,
     S3Module,
     PayrollProviderModule.register(),
+    // Electronic payroll test set and activation (QUI-1427).
+    PayrollTestSetModule,
     // FV3 · TV3: Vex reads/writes the minimal settings and exports the same
     // payroll reports. Neither module imports this one: no DI cycle.
     StorePayrollSettingsModule,

@@ -11,6 +11,12 @@ import { ErrorCodes } from '../../../../common/errors/error-codes';
 
 export const ACCOUNTING_ENTRY_RETRY_QUEUE = 'accounting-entry-retry';
 
+/**
+ * QUI-1419 — inicio del mensaje de un asiento que espera a otro (el pago de un gasto,
+ * a su aprobación). No se reintenta solo: se reintenta cuando entra el que espera.
+ */
+export const WAITS_FOR_ENTRY = 'WAITS_FOR_ENTRY';
+
 export interface AccountingEntryRetryJob {
   failure_id: number;
 }
@@ -94,19 +100,38 @@ export interface AccountingEntryRetryJob {
  *                              con un asiento manual. Sin reintento.
  * - `DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH` H1 r10 — histórico (filas viejas);
  *                              ya no se emite.
+ * - `SKIPPED_ORIGIN_UNPOSTED` u3-21 (Q23 = B) — abono registrado en Cartera
+ *                              sobre una CxC cuyo débito a la cartera no está
+ *                              en contabilidad (venta a crédito sin
+ *                              `credit_sale.created` ni factura, u origen que
+ *                              no se puede comprobar). El abono quedó
+ *                              registrado; asentarlo acreditaría una cartera
+ *                              nunca debitada. Sin reintento automático.
+ *                              QUI-1399: también el pago o la cancelación de
+ *                              un anticipo cuya entrega se omitió.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'
   | 'SKIPPED_FLOW_DISABLED'
   | 'SKIPPED_AREA_INACTIVE'
   | 'SKIPPED_MISSING_MAPPING'
+  | 'SKIPPED_SALE_COST_NOT_BOOKED'
   | 'SKIPPED_PARTIAL_COVERAGE_UNSCALABLE'
   | 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED'
+  | 'SKIPPED_ORIGIN_UNPOSTED'
   | 'DETECTED_TAX_MISMATCH'
   | 'DETECTED_ENTITY_ACCOUNT_FALLBACK'
   | 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH'
   | 'DETECTED_DEFAULT_EQUIVALENT'
   | 'DETECTED_ACCOUNT_SUSPENSE';
+
+/** QUI-1440 — un documento con un asiento por libro tiene una fila por libro. */
+function sameBook(event: unknown): Prisma.accounting_entry_failuresWhereInput {
+  const { one_per_book, accounting_entity_id } = (event ?? {}) as Partial<AutoEntryEventData>;
+  return one_per_book && accounting_entity_id
+    ? { event_payload: { path: ['accounting_entity_id'], equals: accounting_entity_id } }
+    : {};
+}
 
 /** Contexto mínimo para dejar rastro de una omisión sin asiento. */
 export interface AutoEntrySkipRecord {
@@ -188,6 +213,7 @@ export class AccountingEntryFailureService {
       // corren fuera de una petición; el tenant viaja en `event_data`.
       const db = this.prisma.withoutScope();
       const is_closed_period = this.isClosedPeriodError(error);
+      const waits_for_entry = (error?.message ?? '').startsWith(WAITS_FOR_ENTRY);
       // Dedup: si ya hay un fallo NO resuelto para el mismo origen, solo se
       // incrementa el contador de intentos (no se apila otro job/fila).
       const existing = event_data.source_id
@@ -196,13 +222,22 @@ export class AccountingEntryFailureService {
               organization_id: event_data.organization_id,
               source_type: event_data.source_type,
               source_id: event_data.source_id,
+              // QUI-1451 — un asiento por tienda del mismo documento.
+              ...(event_data.one_per_store && {
+                store_id: event_data.store_id ?? null,
+              }),
+              ...sameBook(event_data),
               resolved_at: null,
             },
-            select: { id: true },
+            select: { id: true, event_payload: true },
           })
         : null;
+      // QUI-1399: la fila apartada de un asiento en camino pasa a ser este fallo.
+      const is_reserved =
+        (existing?.event_payload as { reserved?: boolean } | null | undefined)
+          ?.reserved === true;
 
-      if (existing) {
+      if (existing && !is_reserved) {
         await db.accounting_entry_failures.update({
           where: { id: existing.id },
           data: {
@@ -222,26 +257,38 @@ export class AccountingEntryFailureService {
         return;
       }
 
-      const row = await db.accounting_entry_failures.create({
-        data: {
-          organization_id: event_data.organization_id,
-          store_id: event_data.store_id ?? null,
-          handler_key: event_data.source_type,
-          source_type: event_data.source_type,
-          source_id: event_data.source_id ?? null,
-          event_payload: {
-            ...event_data,
-            accounts_validated: true,
-          } as unknown as Prisma.InputJsonValue,
-          error_message: error.message ?? String(error),
-        },
-      });
+      const failure = {
+        event_payload: {
+          ...event_data,
+          accounts_validated: true,
+        } as unknown as Prisma.InputJsonValue,
+        error_message: error.message ?? String(error),
+      };
+      const row = existing
+        ? await db.accounting_entry_failures.update({
+            where: { id: existing.id },
+            data: failure,
+          })
+        : await db.accounting_entry_failures.create({
+            data: {
+              organization_id: event_data.organization_id,
+              store_id: event_data.store_id ?? null,
+              handler_key: event_data.source_type,
+              source_type: event_data.source_type,
+              source_id: event_data.source_id ?? null,
+              ...failure,
+            },
+          });
       if (is_closed_period) {
         // C2: NO encolar reintento. La fila queda como bitácora de auditoría.
         this.logger.warn(
           `Recorded auto-entry failure #${row.id} for ${event_data.source_type}` +
             `#${event_data.source_id ?? '?'} — FISCAL_PERIOD_CLOSED, no retry queued.`,
         );
+        return;
+      }
+      if (waits_for_entry) {
+        this.logger.warn(`Recorded auto-entry #${row.id}: ${error.message}`);
         return;
       }
       await this.enqueueRetry(row.id);
@@ -256,6 +303,53 @@ export class AccountingEntryFailureService {
           `#${event_data.source_id ?? '?'}: ${persistError.message}`,
       );
     }
+  }
+
+  /**
+   * QUI-1399 — aparta la fila de un asiento que se hará al terminar la
+   * transacción. Si el servidor se detiene antes, queda en la bandeja para
+   * reintentarla. Se escribe dentro de `transaction` y lanza si no puede.
+   * `releaseReserved` la cierra al asentar; un fallo o una omisión la reemplaza.
+   */
+  async reserve(
+    event_data: AutoEntryEventData,
+    transaction: Prisma.TransactionClient,
+  ): Promise<void> {
+    await transaction.accounting_entry_failures.create({
+      data: {
+        organization_id: event_data.organization_id,
+        store_id: event_data.store_id ?? null,
+        handler_key: event_data.source_type,
+        source_type: event_data.source_type,
+        source_id: event_data.source_id ?? null,
+        event_payload: {
+          ...event_data,
+          accounts_validated: true,
+          reserved: true,
+        } as unknown as Prisma.InputJsonValue,
+        error_message:
+          `${event_data.description}: su asiento se está registrando. ` +
+          'Si sigue aquí después de unos minutos, reinténtalo.',
+      },
+    });
+  }
+
+  /** El asiento ya quedó: cierra la fila que se había apartado para él. */
+  async releaseReserved(source: {
+    organization_id: number;
+    source_type: string;
+    source_id: number;
+  }): Promise<void> {
+    await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+      where: {
+        organization_id: source.organization_id,
+        source_type: source.source_type,
+        source_id: source.source_id,
+        resolved_at: null,
+        event_payload: { path: ['reserved'], equals: true },
+      },
+      data: { resolved_at: new Date() },
+    });
   }
 
   /**
@@ -318,6 +412,9 @@ export class AccountingEntryFailureService {
                 organization_id: skip.organization_id,
                 source_type: skip.source_type,
                 source_id: skip.source_id,
+                ...((skip.event_payload as { one_per_store?: true } | null)
+                  ?.one_per_store && { store_id: skip.store_id ?? null }),
+                ...sameBook(skip.event_payload),
                 resolved_at: null,
               },
               select: { id: true },
@@ -366,6 +463,26 @@ export class AccountingEntryFailureService {
     }
   }
 
+  /** QUI-1419 — reintenta lo que esperaba a un asiento que ya entró. */
+  async retryWaiting(where: {
+    organization_id: number;
+    source_id: number;
+    source_types: string[];
+  }): Promise<void> {
+    const rows = await this.prisma.withoutScope().accounting_entry_failures.findMany({
+      where: {
+        organization_id: where.organization_id,
+        source_id: where.source_id,
+        source_type: { in: where.source_types },
+        resolved_at: null,
+        error_message: { startsWith: WAITS_FOR_ENTRY },
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    for (const row of rows) await this.enqueueRetry(row.id);
+  }
+
   async enqueueRetry(
     failure_id: number,
     source: JobOriginSource = 'system:asientos-automaticos',
@@ -380,6 +497,37 @@ export class AccountingEntryFailureService {
         removeOnFail: { count: 500 },
       },
     );
+  }
+
+  /**
+   * Vuelve a encolar los asientos que fallaron para esos documentos y siguen
+   * sin resolver. Las omisiones y los avisos (`SKIPPED_*`, `DETECTED_*`) no se
+   * tocan: no son fallos. Devuelve cuántos encoló.
+   */
+  async retryFailedSources(
+    organization_id: number,
+    source_type: string,
+    source_ids: number[],
+    source: JobOriginSource,
+  ): Promise<number> {
+    if (source_ids.length === 0) return 0;
+    const failures = await this.prisma
+      .withoutScope()
+      .accounting_entry_failures.findMany({
+        where: {
+          organization_id,
+          source_type,
+          source_id: { in: source_ids },
+          resolved_at: null,
+          NOT: [
+            { error_message: { startsWith: 'SKIPPED_' } },
+            { error_message: { startsWith: 'DETECTED_' } },
+          ],
+        },
+        select: { id: true },
+      });
+    for (const failure of failures) await this.enqueueRetry(failure.id, source);
+    return failures.length;
   }
 
   /**

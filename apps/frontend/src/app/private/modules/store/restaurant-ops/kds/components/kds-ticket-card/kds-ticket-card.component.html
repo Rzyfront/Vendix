@@ -13,6 +13,7 @@
   [class.kds-card--delivered]="ticket().status === 'delivered'"
   [class.kds-card--cancelled]="ticket().status === 'cancelled'"
   [class.kds-card--mutating]="isMutating()"
+  [class.kds-card--auto-delivered]="autoDelivered()"
 >
   <!-- Header -->
   <header class="kds-card__header">
@@ -221,6 +222,12 @@
 
   <!-- Actions (stopPropagation so clicking a button here does NOT
        open the detail modal; the click is meant for the action). -->
+  @if (autoDelivered()) {
+    <p class="kds-card__auto-delivered" role="status" data-testid="kds-auto-delivered">
+      <app-icon name="circle-check" [size]="18" />
+      Entregado automáticamente
+    </p>
+  } @else {
   <footer class="kds-card__actions" [class.kds-card__actions--stack]="isDeliveryOnlyTicket()" (click)="$event.stopPropagation()">
     @if (isDeliveryOnlyTicket() && (ticket().status === 'pending' || ticket().status === 'in_preparation' || ticket().status === 'ready')) {
       <!-- QUI-1278 — solo entregas: sin «Iniciar». QUI-1366: la estación las marca
@@ -339,6 +346,7 @@
       </span>
     }
   </footer>
+  }
 </div>
 
 <!-- Renglón del plato: cantidad, nombre, rótulos y variante. -->

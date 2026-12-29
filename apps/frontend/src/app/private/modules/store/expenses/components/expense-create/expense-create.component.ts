@@ -1,11 +1,11 @@
-import {Component, ViewChild, inject, signal, input, output, DestroyRef} from '@angular/core';
+import {Component, ViewChild, inject, signal, input, linkedSignal, output, DestroyRef} from '@angular/core';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule, FormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { map } from 'rxjs';
 import {toSignal, takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import { clearFilters, loadExpenseCategories } from '../../state/actions/expenses.actions';
 import { selectActiveExpenseCategories } from '../../state/selectors/expenses.selectors';
-import { ExpenseCategory } from '../../interfaces/expense.interface';
+import { ExpenseCategory, PayExpenseDto } from '../../interfaces/expense.interface';
 import { ExpensesService } from '../../services/expenses.service';
 import {
   ModalComponent,
@@ -23,11 +23,14 @@ import {
 import {
   EXPENSE_SAVED_TOAST_MS,
   ExpenseTargetState,
+  EXPENSE_NOT_PAID_PENDING_ENTRY,
   describeExpenseError,
   expenseNotApprovedMessage,
   expenseSavedMessage,
+  warnPendingEntry,
 } from '../../utils/expense-feedback.util';
 import { ExpenseCategoryQuickCreateComponent } from '../expense-category-quick-create.component';
+import { ExpensePaymentSourceComponent } from '../expense-payment-source/expense-payment-source.component';
 import { ExpenseReceiptCardComponent } from '../expense-receipt/expense-receipt-card.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
@@ -58,6 +61,7 @@ export const EXPENSE_CREATE_FILLABLE_FIELDS = [
     SelectorComponent,
     TextareaComponent,
     FileUploadDropzoneComponent,
+    ExpensePaymentSourceComponent,
     IconComponent,
     StepsLineComponent,
     ExpenseCategoryQuickCreateComponent,
@@ -252,6 +256,9 @@ export const EXPENSE_CREATE_FILLABLE_FIELDS = [
                 </p>
               </div>
             </label>
+            @if (confirmPay()) {
+              <vendix-expense-payment-source [(value)]="paymentSource" />
+            }
           }
         </div>
       }
@@ -320,7 +327,7 @@ export const EXPENSE_CREATE_FILLABLE_FIELDS = [
                 type="button"
                 (clicked)="onSubmit('paid')"
                 [loading]="submitting()"
-                [disabled]="submitting()"
+                [disabled]="submitting() || !paymentSource()"
                 customClasses="!rounded-xl font-bold shadow-md shadow-primary-200 active:scale-95 transition-all"
               >
                 <app-icon name="check-circle" [size]="14" class="mr-1.5" slot="icon" ></app-icon>
@@ -362,6 +369,13 @@ export class ExpenseCreateComponent {
 
   // Steps
   readonly currentStep = signal(1);
+
+  /** De dónde salió el dinero; se vuelve a preguntar si la pregunta se cierra. */
+  readonly paymentSource = linkedSignal<boolean, PayExpenseDto | null>({
+    source: () =>
+      this.confirmApprove() && this.confirmPay() && this.currentStep() === 2,
+    computation: () => null,
+  });
   steps: StepsLineItem[] = [
     { label: 'PREPARAR', completed: false },
     { label: 'CONFIRMAR', completed: false },
@@ -429,6 +443,11 @@ export class ExpenseCreateComponent {
       this.expenseForm.markAllAsTouched();
       return;
     }
+    const payment = this.paymentSource();
+    if (targetState === 'paid' && !payment) {
+      this.toastService.warning('Elige de dónde salió el dinero.');
+      return;
+    }
 
     this.submitting.set(true);
 
@@ -457,10 +476,16 @@ export class ExpenseCreateComponent {
 
           // Approve first (required for both 'approved' and 'paid')
           this.expensesService.approveExpense(expenseId, { ownGateNotice: true }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-            next: () => {
-              if (targetState === 'paid') {
-                this.expensesService.payExpense(expenseId).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-                  next: () => this.finishSubmit('paid'),
+            next: (approved) => {
+              const entryPending = warnPendingEntry(this.toastService, approved.data);
+              if (targetState === 'paid' && entryPending) {
+                this.finishSubmit('approved', EXPENSE_NOT_PAID_PENDING_ENTRY);
+              } else if (targetState === 'paid' && payment) {
+                this.expensesService.payExpense(expenseId, payment).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+                  next: (paid) => {
+                    warnPendingEntry(this.toastService, paid.data);
+                    this.finishSubmit('paid');
+                  },
                   error: (err) =>
                     this.finishSubmit(
                       'approved',

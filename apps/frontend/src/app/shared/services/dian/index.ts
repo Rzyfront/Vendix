@@ -19,4 +19,9 @@ export type {
   DianNumberingRangeLocalOnly,
   DianNumberingRangeStatus,
   DianNumberingRangesResponse,
+  PayrollTestSetDocument,
+  PayrollTestSetSettings,
+  PayrollTestSetView,
+  NotePrefixCheck,
 } from './dian-config-api.service';
+export type * from './fiscal-establishments.interface';

@@ -81,6 +81,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   },
   'expense.paid.accounts_payable': { code: '220505', description: 'Proveedores' },
   'expense.paid.cash': { code: '110505', description: 'Caja/Banco' },
+  // QUI-1423: paid with something that is neither the drawer nor a bank account
+  // (own money, credit card…): the clearing account to be legalised.
+  'expense.paid.other': {
+    code: '138095',
+    description: 'Otros Deudores Varios, cuenta puente (gasto pagado por otro medio)',
+  },
   'expense.refunded.accounts_payable': {
     code: '220505',
     description: 'Proveedores (Reversión)',
@@ -287,6 +293,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     description:
       'Utilidades Acumuladas, saldo de apertura (carga inicial de inventario)',
   },
+  // The one opening equity account (importer, u3-10): canonical of the group
+  // `opening_equity`, which `inventory.initial_load.equity` follows.
+  'opening_balance.equity': {
+    code: '370505',
+    description: 'Apertura: patrimonio',
+  },
   'inventory.adjusted.shrinkage': {
     code: '529505',
     description: 'Faltantes de Inventario',
@@ -353,6 +365,11 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   'credit_sale.created.revenue': {
     code: '413505',
     description: 'Ingresos por Ventas (venta a crédito)',
+  },
+  // QUI-1398: intereses pactados en la venta, aparte del valor de la venta.
+  'credit_sale.created.interest_income': {
+    code: '421005',
+    description: 'Ingreso por Intereses (venta a crédito)',
   },
   'credit_sale.created.vat_payable': {
     code: '240802',
@@ -1322,6 +1339,8 @@ export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string
  *   `*.iva_deductible` / `*.vat_deductible` keys do the same with the
  *   deductible VAT (`vat.declaration.settled.iva_deductible`). INC and ICA
  *   payable are created and reversed by the same sale events.
+ * - `opening_balance.equity` is the counterpart of every opening (balance,
+ *   receivables, payables); `inventory.initial_load.equity` follows it.
  * - `depreciation.monthly.accumulated_depreciation` accrues the accumulated
  *   depreciation that `disposal.fixed_asset.accumulated_depreciation` drains.
  *
@@ -1487,6 +1506,17 @@ export const MAPPING_BALANCE_GROUPS: ReadonlyArray<MappingBalanceGroup> = [
     }),
     noun: 'cuentas de depreciación acumulada',
     verbs: 'se causan y se dan de baja',
+  },
+  {
+    // One opening account for the whole shop (Perla, 2026-12-23): the opening
+    // balance, the opening receivables/payables and the initial stock load.
+    id: 'opening_equity',
+    canonical_key: 'opening_balance.equity',
+    member_keys: groupMembers('opening_balance.equity', {
+      explicit: ['inventory.initial_load.equity'],
+    }),
+    noun: 'cuentas de patrimonio de apertura',
+    verbs: 'se abren y se cuadran',
   },
 ];
 

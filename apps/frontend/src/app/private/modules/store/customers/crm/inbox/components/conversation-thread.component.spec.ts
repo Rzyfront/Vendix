@@ -506,19 +506,27 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     );
     await settle();
     const frame = () => new Promise((resolve) => setTimeout(resolve, 80));
-    await frame();
+    // The scroll event of a programmatic scroll arrives on the next painted frame.
+    // Resizing before it arrives reads as «was not at the end», so wait for real
+    // frames: 80 ms may hold none on a busy machine.
+    const painted = () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    await painted();
     const list = host.querySelector('[aria-label="Mensajes"]') as HTMLElement;
     const fromEnd = () => list.scrollHeight - list.scrollTop - list.clientHeight;
     expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
     expect(fromEnd()).toBeLessThan(2);
     host.style.height = '350px';
-    await frame();
+    // The resize is told on the next painted frame, which a busy machine delays.
+    for (let i = 0; i < 25 && fromEnd() >= 2; i++) await frame();
     expect(fromEnd()).toBeLessThan(2);
     // Whoever reads older messages is not moved.
     list.scrollTop = 0;
-    await frame();
+    await painted();
     host.style.height = '300px';
-    await frame();
+    await painted();
     expect(list.scrollTop).toBe(0);
   });
 

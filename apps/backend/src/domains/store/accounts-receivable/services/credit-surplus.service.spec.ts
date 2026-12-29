@@ -339,7 +339,11 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       const attempted: string[] = [];
       const entries = new Map<string, any>();
       const auto = new AutoEntryService(
-        { store_payment_methods: { findUnique: jest.fn(async () => ({ system_payment_method: { name: 'wompi' } })) } } as any,
+        {
+          store_payment_methods: { findUnique: jest.fn(async () => ({ system_payment_method: { name: 'wompi' } })) },
+          // Sin cambio de modo: el sobrante no está en otro libro.
+          withoutScope: () => ({ accounting_entries: { findFirst: async () => null } }),
+        } as any,
         {} as any, {} as any, {} as any, {} as any,
       );
       jest.spyOn(auto as any, 'resolveAccountLine').mockImplementation(
@@ -395,6 +399,21 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       const books = await post(h.events(), failing);
       expect(books.attempted).toEqual(['installment_payment.unapplied', 'credit_surplus.returned']);
       expect(books.types).toEqual([kept]);
+    });
+
+    // PERLA-C2 — el abono que hace el sobrante a Cartera ya tiene su asiento
+    // (`credit_surplus.applied`): `registerPaymentInTx` nunca emite
+    // `ar.payment_registered`, o la CxC se acreditaría dos veces.
+    it('aplicar a una CxC: un solo asiento del abono (credit_surplus.applied) y ningún ar.payment_registered', async () => {
+      const h = build();
+      await h.service.applyToReceivable(77, { amount: 20000, accounts_receivable_id: 92 }, 33);
+      const emitted = h.emitter.emit.mock.calls.map((call: any[]) => call[0]);
+      expect(emitted).not.toContain('ar.payment_registered');
+      expect(emitted).toEqual([CREDIT_SURPLUS_RESOLVED_EVENT]);
+      const books = await post(h.events());
+      // `installment_payment.unapplied` es la entrada del sobrante, no el abono.
+      expect(books.types).toEqual(['installment_payment.unapplied', 'credit_surplus.applied']);
+      expect(books.balance('130505')).toBe(-20000);
     });
 
     it('aplicar una parte y devolver el resto: el saldo a favor queda en cero', async () => {

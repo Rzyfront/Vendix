@@ -54,6 +54,7 @@ import {
   CrmBoardStage,
   CrmOpportunity,
   CrmOpportunitySource,
+  CrmCustomer,
   CrmPerson,
   CrmSegmentOrigin,
   CRM_DEFAULT_LOST_REASONS,
@@ -81,6 +82,12 @@ import {
 import { OpportunityTagsModalComponent } from './opportunity-tags-modal.component';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
+import { SegmentFormModalComponent } from '../segments/segment-form-modal.component';
+import {
+  SegmentPreset,
+  pipelineSegmentPreset,
+  stageSegmentPreset,
+} from '../segments/segment-conditions.utils';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
 import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
@@ -168,6 +175,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     TaskFormModalComponent,
     CrmCustomerSegmentsComponent,
     StageSegmentRuleModalComponent,
+    SegmentFormModalComponent,
     CardPressDirective,
   ],
   styles: [
@@ -241,6 +249,18 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
           @if (current.pipeline.is_default) {
             <app-badge class="hidden shrink-0 lg:block" variant="info" size="xs">Predeterminado</app-badge>
           }
+        }
+        @if (canCreateSegments() && board()) {
+          <button
+            type="button"
+            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-[var(--color-background)]"
+            aria-label="Crear segmento con los clientes de este pipeline"
+            title="Crear segmento con los clientes de este pipeline"
+            data-test="pipeline-segment"
+            (click)="createPipelineSegment()"
+          >
+            <app-icon name="pie-chart" [size]="16"></app-icon>
+          </button>
         }
         @if (canConfigure()) {
           <a
@@ -379,6 +399,18 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                       }
                     </div>
                   </div>
+                  @if (canCreateSegments()) {
+                    <button
+                      type="button"
+                      class="-mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface)]"
+                      [attr.aria-label]="'Crear segmento con los clientes de ' + stage.name"
+                      title="Crear segmento con los clientes de esta etapa"
+                      data-test="stage-segment"
+                      (click)="createStageSegment(stage)"
+                    >
+                      <app-icon name="pie-chart" [size]="14"></app-icon>
+                    </button>
+                  }
                   @if (canConfigure()) {
                     <button
                       type="button"
@@ -681,6 +713,16 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         (saved)="load()"
       ></app-crm-stage-segment-rule-modal>
 
+      @if (canCreateSegments()) {
+        @defer (when segmentOpen()) {
+          <app-crm-segment-form-modal
+            [isOpen]="segmentOpen()"
+            (isOpenChange)="segmentOpen.set($event)"
+            [preset]="segmentPreset()"
+          ></app-crm-segment-form-modal>
+        }
+      }
+
       <app-crm-opportunity-detail-modal
         [(isOpen)]="detailOpen"
         [opportunity]="detailCard()"
@@ -835,7 +877,7 @@ export class PipelineComponent {
   private readonly detailId = signal<number | null>(null);
   protected readonly toDelete = signal<CrmOpportunity | null>(null);
   protected readonly taskFormOpen = signal(false);
-  protected readonly taskCustomer = signal<CrmPerson | null>(null);
+  protected readonly taskCustomer = signal<CrmCustomer | null>(null);
   protected readonly taskOpportunityId = signal<number | null>(null);
   /** True while a card is being dragged, so the trailing click opens nothing. */
   protected dragging = false;
@@ -895,6 +937,12 @@ export class PipelineComponent {
   protected readonly stageRule = signal<CrmBoardStage | null>(null);
   /** Only owner/admin (see-all) with manage permission configure stage templates. */
   protected readonly canConfigure = computed(() => this.canSeeAll() && this.canManage());
+  /** QUI-1480: segment form opened from a pipeline or a stage; saving is up to the user. */
+  protected readonly segmentOpen = signal(false);
+  protected readonly segmentPreset = signal<SegmentPreset | null>(null);
+  protected readonly canCreateSegments = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:crm_segments:manage'),
+  );
   protected readonly detailCard = computed(
     () => this.allCards().find((card) => card.id === this.detailId()) ?? null,
   );
@@ -1307,6 +1355,21 @@ export class PipelineComponent {
   openSegments(card: CrmOpportunity): void {
     if (this.dragging) return;
     this.segmentsCard.set(card);
+  }
+
+  createPipelineSegment(): void {
+    const pipeline = this.board()?.pipeline;
+    if (pipeline) this.openSegment(pipelineSegmentPreset(pipeline));
+  }
+
+  createStageSegment(stage: CrmBoardStage): void {
+    const pipeline = this.board()?.pipeline;
+    if (pipeline) this.openSegment(stageSegmentPreset(pipeline, stage));
+  }
+
+  private openSegment(preset: SegmentPreset): void {
+    this.segmentPreset.set(preset);
+    this.segmentOpen.set(true);
   }
 
   openStageRule(stage: CrmBoardStage): void {

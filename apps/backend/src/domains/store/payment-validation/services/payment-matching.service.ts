@@ -10,6 +10,7 @@ import {
   DEFAULT_ASSISTANT_SETTINGS,
   formatPaymentRef,
   MatchablePayment,
+  neverSendsAccount,
   NoticeCandidate,
   parseValidatableRef,
   ReceiptReading,
@@ -23,12 +24,18 @@ import {
 } from '../ai/payment-ai-signals';
 import {
   amountMatches,
+  noticeBankAgrees,
+  receiptAmountNote,
   ScorableNotice,
   ScoreAiSignals,
   ScorablePayment,
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
+import { rowsOfReceipt } from '../auto/payment-auto-rules';
+import { onlyAccountOfBank, SourceAccounts } from './recipient-account.util';
+import { sourceAccounts, storeSources } from '../sources/notice-source.store';
+import { findAccountBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
 
 /** Pago cargado para cruzarlo o validarlo (origen validable). */
 export interface LoadedPayment extends ScorablePayment {
@@ -44,6 +51,14 @@ export interface LoadedPayment extends ScorablePayment {
   resubmitted_at: Date | null;
 }
 
+/** Cuenta de la tienda que recibe pagos: últimos dígitos y banco escrito por la tienda. */
+interface DestinationAccount {
+  last4: string;
+  bank: string | null;
+  /** `otro`: la tienda dijo que no es ninguno de la lista; no se compara (QUI-1461). */
+  bank_code: string | null;
+}
+
 interface NoticeRow {
   id: number;
   status: string;
@@ -54,6 +69,10 @@ interface NoticeRow {
   destination_account_last4: string | null;
   payer_name: string | null;
   reference: string | null;
+  bank?: string | null;
+  payer_bank?: string | null;
+  /** Correo por el que entró (QUI-1467); solo se trae para los bancos que no dicen la cuenta. */
+  source_id?: number | null;
 }
 
 /** QUI-1197 F4 (H4): lo último que la IA dejó de un pago (lectura, veredicto y reutilización). */
@@ -147,6 +166,7 @@ export class PaymentMatchingService {
       amount_tolerance_pct: Number(row.amount_tolerance_pct),
       auto_threshold: Number(row.auto_threshold),
       auto_max_amount: Number(row.auto_max_amount),
+      auto_enabled_at: row.auto_enabled_at ?? null,
       mailbox_local_part: row.mailbox_local_part ?? null,
       mailbox_domain: row.mailbox_domain ?? null,
       authorized_forwarder_email: row.authorized_forwarder_email ?? null,
@@ -201,11 +221,10 @@ export class PaymentMatchingService {
     if (!settings.enabled) return { assistant_enabled: false, candidates: [] };
     const payment = await this.loadMatchablePayment(ref);
     const accounts = await this.destinationAccounts(settings);
-    const last4s = [...new Set(accounts.values())];
-    if (!last4s.length) return { assistant_enabled: true, candidates: [] };
+    if (!accounts.size) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange([payment], settings);
-    const notices = await this.eligibleNotices(last4s, range, settings.ai_enabled);
+    const notices = await this.eligibleNotices(accounts, range, settings);
     const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
@@ -215,7 +234,7 @@ export class PaymentMatchingService {
       const competing = this.countMatchingPayments(notice, pending, settings, payment, accounts);
       const ambiguous = matching.length >= 2 || competing >= 2;
       return scoreCandidate({
-        payment,
+        payment: this.withAccount(payment, accounts),
         notice: this.toScorableNotice(notice),
         ambiguous,
         settings,
@@ -229,14 +248,15 @@ export class PaymentMatchingService {
   async candidatesForNotice(
     noticeId: number,
   ): Promise<{ assistant_enabled: boolean; candidates: NoticeCandidate[] }> {
-    const notice = await this.prisma.bank_payment_notices.findFirst({
+    const stored = await this.prisma.bank_payment_notices.findFirst({
       where: { id: noticeId },
       include: { use: { select: { id: true } } },
     });
-    if (!notice) throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_NOT_FOUND);
+    if (!stored) throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_NOT_FOUND);
     const settings = await this.getSettings();
     if (!settings.enabled) return { assistant_enabled: false, candidates: [] };
 
+    const [notice] = await this.withProvenAccount([stored], settings);
     const usable =
       ['unassigned', 'untrusted'].includes(notice.status) &&
       !notice.use &&
@@ -248,8 +268,7 @@ export class PaymentMatchingService {
       (notice.parse_status !== 'ai' || settings.ai_enabled);
     if (!usable) return { assistant_enabled: true, candidates: [] };
     const accounts = await this.destinationAccounts(settings);
-    const last4s = [...new Set(accounts.values())];
-    if (!last4s.length || !last4s.includes(String(notice.destination_account_last4 ?? ''))) {
+    if (!this.reachesDestination(notice, accounts)) {
       return { assistant_enabled: true, candidates: [] };
     }
 
@@ -258,7 +277,7 @@ export class PaymentMatchingService {
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange(matching, settings);
-    const allNotices = await this.eligibleNotices(last4s, range, settings.ai_enabled);
+    const allNotices = await this.eligibleNotices(accounts, range, settings);
     const aiState = await this.loadAiState(settings, matching);
     const candidates = matching.map((payment) => {
       const competingNotices = allNotices.filter((other) =>
@@ -266,7 +285,7 @@ export class PaymentMatchingService {
       ).length;
       const ambiguous = matching.length >= 2 || competingNotices >= 2;
       return scoreCandidate({
-        payment,
+        payment: this.withAccount(payment, accounts),
         notice: this.toScorableNotice(notice),
         ambiguous,
         settings,
@@ -289,10 +308,9 @@ export class PaymentMatchingService {
     const settings = await this.getSettings();
     if (!settings.enabled) return result;
     const accounts = await this.destinationAccounts(settings);
-    const last4s = [...new Set(accounts.values())];
-    if (!last4s.length) return result;
+    if (!accounts.size) return result;
 
-    const notices = await this.eligibleNotices(last4s, this.windowRange(payments, settings), settings.ai_enabled);
+    const notices = await this.eligibleNotices(accounts, this.windowRange(payments, settings), settings);
     if (!notices.length) return result;
     const pending = await this.loadPendingPayments();
     const aiState = await this.loadAiState(settings, payments);
@@ -303,7 +321,7 @@ export class PaymentMatchingService {
       const candidates = matching.map((notice) => {
         const competing = this.countMatchingPayments(notice, pending, settings, payment, accounts);
         return scoreCandidate({
-          payment: payment as ScorablePayment,
+          payment: this.withAccount(payment, accounts),
           notice: this.toScorableNotice(notice),
           ambiguous: matching.length >= 2 || competing >= 2,
           settings,
@@ -369,6 +387,7 @@ export class PaymentMatchingService {
       order_id: payment.order_id ?? order?.id ?? null,
       pending_basis: order?.state === 'pending_payment' && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
+      receipt_key: payment.receipt_s3_key ?? null,
     };
   }
 
@@ -386,22 +405,44 @@ export class PaymentMatchingService {
       order_id: null,
       pending_basis: request.status === 'awaiting_confirmation',
       resubmitted_at: request.transfer_submitted_at ?? null,
+      receipt_key: request.transfer_receipt_s3_key ?? null,
     };
   }
 
   /** Últimos dígitos de cada cuenta de destino configurada (id → dígitos). */
-  private async destinationAccounts(settings: ResolvedAssistantSettings): Promise<Map<number, string>> {
-    const byAccount = new Map<number, string>();
+  private async destinationAccounts(settings: ResolvedAssistantSettings): Promise<Map<number, DestinationAccount>> {
+    const byAccount = new Map<number, DestinationAccount>();
     if (!settings.destination_bank_account_ids.length) return byAccount;
     const accounts = await this.prisma.bank_accounts.findMany({
       where: { id: { in: settings.destination_bank_account_ids } },
-      select: { id: true, account_number: true },
+      select: { id: true, account_number: true, bank_name: true, bank_code: true },
     });
     for (const account of accounts) {
       const digits = lastDigits(account.account_number);
-      if (digits) byAccount.set(account.id, digits);
+      if (digits) {
+        byAccount.set(account.id, { last4: digits, bank: account.bank_name ?? null, bank_code: account.bank_code ?? null });
+      }
     }
     return byAccount;
+  }
+
+  /** Cuenta que declara el pago, para puntuar un enlace manual (`scoreCandidate`). */
+  async declaredAccount(
+    payment: Pick<MatchablePayment, 'bank_account_id'>,
+  ): Promise<ScorablePayment['destination_account']> {
+    if (payment.bank_account_id == null) return null;
+    const account = await this.prisma.bank_accounts.findFirst({
+      where: { id: payment.bank_account_id },
+      select: { account_number: true, bank_name: true, bank_code: true },
+    });
+    return account
+      ? { last4: lastDigits(account.account_number), bank: account.bank_name ?? null, bank_code: account.bank_code ?? null }
+      : null;
+  }
+
+  private withAccount<T extends MatchablePayment>(payment: T, accounts: Map<number, DestinationAccount>): T & ScorablePayment {
+    const account = payment.bank_account_id == null ? null : (accounts.get(payment.bank_account_id) ?? null);
+    return { ...payment, destination_account: account };
   }
 
   /**
@@ -412,12 +453,20 @@ export class PaymentMatchingService {
    */
   async noticeFitsPayment(
     payment: MatchablePayment,
-    notice: { amount: unknown; destination_account_last4: string | null },
+    received: { amount: unknown; destination_account_last4: string | null; bank?: string | null; source_id?: number | null },
   ): Promise<boolean> {
-    if (notice.amount == null) return false;
+    if (received.amount == null) return false;
     const settings = await this.getSettings();
-    if (!amountMatches(payment.amount, Number(notice.amount), settings)) return false;
-    if (payment.bank_account_id == null || !notice.destination_account_last4) return true;
+    if (!amountMatches(payment.amount, Number(received.amount), settings)) return false;
+    if (payment.bank_account_id == null) return true;
+    // La misma cuenta que ven las sugerencias: la guardada puede ya no estar comprobada.
+    const [notice] = await this.withProvenAccount([received], settings);
+    if (!notice.destination_account_last4) {
+      // El aviso no dice la cuenta, pero sí el banco: no sirve para una cuenta de otro (QUI-1450).
+      if (!neverSendsAccount(notice.bank)) return true;
+      const declared = await this.declaredAccount(payment);
+      return noticeBankAgrees(notice.bank, declared?.bank, declared?.bank_code) !== false;
+    }
     const account = await this.prisma.bank_accounts.findFirst({
       where: { id: payment.bank_account_id },
       select: { account_number: true },
@@ -434,22 +483,39 @@ export class PaymentMatchingService {
    * - `outside_window`: el aviso no cae en la ventana del pago (antes o después).
    * - `account_not_configured`: el pago no declara cuenta y el aviso llegó a
    *   una cuenta que no es de destino configurada (o sin cuenta legible).
+   * - `account_unproven`: el banco no dice a qué cuenta llegó el dinero y no se
+   *   pudo comprobar (Nequi, QUI-1450).
    */
   async manualLinkWarnings(
     payment: MatchablePayment,
-    notice: { occurred_at: Date | string | null; destination_account_last4: string | null },
-  ): Promise<Array<'outside_window' | 'account_not_configured'>> {
+    received: { occurred_at: Date | string | null; destination_account_last4: string | null; bank?: string | null; source_id?: number | null },
+  ): Promise<Array<'outside_window' | 'account_not_configured' | 'account_unproven'>> {
     const settings = await this.getSettings();
-    const warnings: Array<'outside_window' | 'account_not_configured'> = [];
+    const [notice] = await this.withProvenAccount([received], settings);
+    const warnings: Array<'outside_window' | 'account_not_configured' | 'account_unproven'> = [];
     const occurredAt = notice.occurred_at ? new Date(notice.occurred_at) : null;
     if (!occurredAt || !withinWindow(payment, occurredAt, settings)) warnings.push('outside_window');
-    if (payment.bank_account_id == null) {
-      const configured = new Set((await this.destinationAccounts(settings)).values());
+    if (neverSendsAccount(notice.bank) && !notice.destination_account_last4) {
+      warnings.push('account_unproven');
+    } else if (payment.bank_account_id == null) {
+      const configured = new Set([...(await this.destinationAccounts(settings)).values()].map((account) => account.last4));
       if (!notice.destination_account_last4 || !configured.has(notice.destination_account_last4)) {
         warnings.push('account_not_configured');
       }
     }
     return warnings;
+  }
+
+  /** De esas ventas, las que guardan un comprobante leído con otro valor que el del aviso. Solo advierte. */
+  async receiptAmountNotes(payments: LoadedPayment[], noticeAmount: number): Promise<Map<string, string>> {
+    const notes = new Map<string, string>();
+    if (!payments.length) return notes;
+    const state = await this.loadAiState(await this.getSettings(), payments);
+    for (const [ref, { reading }] of state) {
+      const note = receiptAmountNote(reading?.amount, noticeAmount);
+      if (note) notes.set(ref, note);
+    }
+    return notes;
   }
 
   /** Rango [from, to] que cubre las ventanas de todos los pagos dados. */
@@ -471,9 +537,73 @@ export class PaymentMatchingService {
 
   /** Filtro duro de la base (D11): estado, plantilla, valor, sin uso, cuenta y rango. */
   private async eligibleNotices(
-    last4s: string[],
+    accounts: Map<number, DestinationAccount>,
     range: { from: Date; to: Date },
-    includeAiNotices = false,
+    settings: ResolvedAssistantSettings,
+  ): Promise<NoticeRow[]> {
+    const last4s = [...new Set([...accounts.values()].map((account) => account.last4))];
+    const rows = await this.findNotices({ destination_account_last4: { in: last4s } }, range, settings.ai_enabled);
+    // QUI-1450: los avisos que nunca dicen la cuenta (Nequi) entran por su banco,
+    // solo si la tienda recibe en una cuenta de ese banco.
+    const banks = [...new Set([...accounts.values()].map((account) => findAccountBank({ bank_name: account.bank, bank_code: account.bank_code })?.code ?? ''))].filter(neverSendsAccount);
+    if (!banks.length) return rows;
+    const byBank = await this.findNotices({ bank: { in: banks } }, range, settings.ai_enabled, { payer_bank: true, source_id: true });
+    // Los de `byBank` pisan a los repetidos: traen además el banco de origen.
+    const all = new Map([...rows, ...byBank].map((notice) => [notice.id, notice]));
+    return (await this.withProvenAccount([...all.values()], settings)).filter((notice) =>
+      this.reachesDestination(notice, accounts),
+    );
+  }
+
+  /**
+   * La cuenta de un aviso de Nequi se comprobó al recibirlo; aquí se confirma
+   * que siga siendo la única del correo por el que entró (o de la tienda, si el
+   * aviso es de antes de tener varios correos). Un correo de varias tiendas
+   * cuenta las de todas. Si ya no lo es, queda sin cuenta.
+   */
+  async withProvenAccount<
+    T extends { bank?: string | null; destination_account_last4: string | null; source_id?: number | null },
+  >(notices: T[], settings: ResolvedAssistantSettings): Promise<T[]> {
+    const claimed = (notice: T) => neverSendsAccount(notice.bank) && !!notice.destination_account_last4;
+    const key = (notice: T) => `${notice.bank}:${notice.source_id ?? ''}`;
+    const byKey = new Map(notices.filter(claimed).map((notice) => [key(notice), notice]));
+    if (!byKey.size) return notices;
+    const storeId = RequestContextService.getStoreId();
+    const sources =
+      storeId && [...byKey.values()].some((notice) => notice.source_id != null)
+        ? await storeSources(this.prisma, storeId)
+        : [];
+    const proven = new Map<string, string | null>();
+    for (const [id, notice] of byKey) {
+      const source: SourceAccounts | undefined =
+        notice.source_id != null ? await sourceAccounts(this.prisma, sources, notice.source_id) : undefined;
+      proven.set(
+        id,
+        await onlyAccountOfBank(this.prisma, notice.bank as string, settings.destination_bank_account_ids, source),
+      );
+    }
+    return notices.map((notice) =>
+      claimed(notice) && proven.get(key(notice)) !== notice.destination_account_last4
+        ? { ...notice, destination_account_last4: null }
+        : notice,
+    );
+  }
+
+  /** El aviso llegó a una cuenta de destino o, si nunca dice la cuenta, a un banco donde la tienda recibe. */
+  private reachesDestination(
+    notice: { bank?: string | null; destination_account_last4: string | null },
+    accounts: Map<number, DestinationAccount>,
+  ): boolean {
+    const all = [...accounts.values()];
+    if (notice.destination_account_last4) return all.some((account) => account.last4 === notice.destination_account_last4);
+    return neverSendsAccount(notice.bank) && all.some((account) => noticeBankAgrees(notice.bank, account.bank, account.bank_code) === true);
+  }
+
+  private async findNotices(
+    reach: Record<string, unknown>,
+    range: { from: Date; to: Date },
+    includeAiNotices: boolean,
+    extraSelect: { payer_bank?: true; source_id?: true } = {},
   ): Promise<NoticeRow[]> {
     return (await this.prisma.bank_payment_notices.findMany({
       where: {
@@ -483,7 +613,7 @@ export class PaymentMatchingService {
         parse_status: includeAiNotices ? { in: ['template', 'ai'] } : 'template',
         amount: { not: null },
         use: { is: null },
-        destination_account_last4: { in: last4s },
+        ...reach,
         occurred_at: { gte: range.from, lte: range.to },
       },
       orderBy: { occurred_at: 'asc' },
@@ -495,21 +625,25 @@ export class PaymentMatchingService {
         destination_account_last4: true,
         payer_name: true,
         reference: true,
+        bank: true,
+        ...extraSelect,
         ...(includeAiNotices ? { parse_status: true } : {}),
       },
     })) as unknown as NoticeRow[];
   }
 
   /**
-   * H4: lo último que la IA dejó de cada pago, en UNA consulta. Solo con el
-   * interruptor encendido y una lectura `done`; apagado no toca la tabla.
+   * H4: lo último que la IA dejó de cada pago, en UNA consulta. Con el
+   * interruptor apagado solo se miran los pagos con comprobante: de una lectura
+   * ya hecha cuenta el valor, y nada más (QUI-1464).
    */
   private async loadAiState(
     settings: ResolvedAssistantSettings,
-    payments: Array<Pick<MatchablePayment, 'ref' | 'source_type' | 'source_id'>>,
+    candidates: Array<Pick<MatchablePayment, 'ref' | 'source_type' | 'source_id' | 'resubmitted_at' | 'receipt_key'>>,
   ): Promise<Map<string, PaymentAiState>> {
     const state = new Map<string, PaymentAiState>();
-    if (!settings.ai_enabled || !payments.length) return state;
+    const payments = settings.ai_enabled ? candidates : candidates.filter((p) => p.resubmitted_at);
+    if (!payments.length) return state;
     const byType = (type: string) => payments.filter((p) => p.source_type === type).map((p) => p.source_id);
     const rows = (await this.prisma.payment_ai_analyses.findMany({
       where: {
@@ -521,7 +655,7 @@ export class PaymentMatchingService {
           { source_type: 'payment_request', source_id: { in: byType('payment_request') } },
         ],
       },
-      select: { kind: true, status: true, source_type: true, source_id: true, result: true, verdict: true, created_at: true },
+      select: { kind: true, status: true, source_type: true, source_id: true, result: true, verdict: true, receipt_sha256: true, created_at: true },
       orderBy: { id: 'desc' },
     })) as Array<{
       kind: string;
@@ -530,23 +664,22 @@ export class PaymentMatchingService {
       source_id: number;
       result: unknown;
       verdict: string | null;
+      receipt_sha256: string | null;
       created_at: Date;
     }>;
 
     // Solo cuenta lo hecho para el comprobante ACTUAL: si el cliente subió otro
-    // después, las señales del anterior no aplican (verificación, A2).
-    const uploadedAt = new Map<string, number>();
-    for (const p of payments) {
-      const at = (p as { resubmitted_at?: Date | null }).resubmitted_at;
-      if (at) uploadedAt.set(p.ref, new Date(at).getTime());
-    }
+    // después, las señales del anterior no aplican (verificación, A2). Si subió
+    // el mismo archivo, su lectura sí (`rowsOfReceipt`).
+    const current = payments.flatMap((p) => {
+      const own = rows.filter((row) => row.source_type === p.source_type && row.source_id === p.source_id);
+      return p.resubmitted_at ? rowsOfReceipt(own, p.receipt_key ?? '', new Date(p.resubmitted_at)) : own;
+    });
     const reads = new Map<string, { reading: ReceiptReading; reuse: ReuseSummary }>();
     const unreadReuse = new Map<string, ReuseSummary>();
     const verdicts = new Map<string, AiVerdict>();
-    for (const row of rows) {
+    for (const row of current) {
       const ref = `${row.source_type}:${row.source_id}`;
-      const since = uploadedAt.get(ref);
-      if (since != null && new Date(row.created_at).getTime() < since) continue;
       if (row.kind === 'receipt_read' && row.result && typeof row.result === 'object') {
         const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
         if (row.status === 'done' && !reads.has(ref)) {
@@ -592,9 +725,15 @@ export class PaymentMatchingService {
     payment: MatchablePayment,
     notice: Pick<NoticeRow, 'amount' | 'occurred_at' | 'destination_account_last4' | 'payer_name' | 'reference' | 'parse_status'>,
   ): ScoreAiSignals | undefined {
-    if (!settings.ai_enabled) return undefined;
-    const aiRead = notice.parse_status === 'ai';
     const ai = state.get(payment.ref);
+    const receiptAmount = ai?.reading?.amount ?? null;
+    if (!settings.ai_enabled) {
+      // Apagada no aporta señales, pero un valor ya leído tiene que ser el del aviso.
+      return receiptAmount == null
+        ? undefined
+        : { receipt_coherent: false, receipt_reference: null, receipt_amount: receiptAmount, fraud: false, reused: false, scheduled: false };
+    }
+    const aiRead = notice.parse_status === 'ai';
     if (!ai && !aiRead) return undefined;
     const coherent = ai?.reading
       ? compareReceipt(
@@ -618,13 +757,16 @@ export class PaymentMatchingService {
           ai.tz,
         ).coherent_with_notice
       : false;
-    return buildScoreSignals({
-      reading: ai?.reading ?? null,
-      verdict: ai?.verdict ?? null,
-      reuse: ai?.reuse ?? null,
-      coherent_with_notice: coherent,
-      ai_read_notice: aiRead,
-    });
+    return {
+      ...buildScoreSignals({
+        reading: ai?.reading ?? null,
+        verdict: ai?.verdict ?? null,
+        reuse: ai?.reuse ?? null,
+        coherent_with_notice: coherent,
+        ai_read_notice: aiRead,
+      }),
+      receipt_amount: receiptAmount,
+    };
   }
 
   /**
@@ -634,14 +776,19 @@ export class PaymentMatchingService {
    */
   private noticeMatches(
     payment: MatchablePayment,
-    notice: Pick<NoticeRow, 'amount' | 'occurred_at' | 'destination_account_last4'>,
+    notice: Pick<NoticeRow, 'amount' | 'occurred_at' | 'destination_account_last4' | 'bank'>,
     settings: ResolvedAssistantSettings,
-    accounts: Map<number, string>,
+    accounts: Map<number, DestinationAccount>,
   ): boolean {
     if (notice.amount == null || !notice.occurred_at) return false;
     if (payment.bank_account_id != null) {
       const expected = accounts.get(payment.bank_account_id);
-      if (!expected || expected !== notice.destination_account_last4) return false;
+      if (!expected) return false;
+      const sameAccount =
+        !notice.destination_account_last4 && neverSendsAccount(notice.bank)
+          ? noticeBankAgrees(notice.bank, expected.bank, expected.bank_code) === true
+          : expected.last4 === notice.destination_account_last4;
+      if (!sameAccount) return false;
     }
     return (
       withinWindow(payment, notice.occurred_at, settings) &&
@@ -655,7 +802,7 @@ export class PaymentMatchingService {
     pending: MatchablePayment[],
     settings: ResolvedAssistantSettings,
     current: MatchablePayment,
-    accounts: Map<number, string>,
+    accounts: Map<number, DestinationAccount>,
   ): number {
     const others = pending.filter(
       (payment) => payment.ref !== current.ref && this.noticeMatches(payment, notice, settings, accounts),
@@ -670,6 +817,9 @@ export class PaymentMatchingService {
       occurred_at: notice.occurred_at as Date,
       payer_name: notice.payer_name ?? null,
       reference: notice.reference ?? null,
+      bank: notice.bank ?? null,
+      payer_bank: notice.payer_bank ?? null,
+      destination_account_last4: notice.destination_account_last4 ?? null,
       trusted: notice.status === 'unassigned',
     };
   }

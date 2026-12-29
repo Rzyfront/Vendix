@@ -105,6 +105,8 @@ const AI_AGENTS = '/admin/settings/ai-agents';
 const TEMPLATES = '/admin/settings/templates';
 const TAX_SETUP = '/admin/invoicing/resolutions';
 
+/** Same id and name as the group «Datos de la tienda», which leads the tab. */
+const STORE_DATA_TAB: SettingsTabDef = { id: 'datos', label: 'Datos de la tienda' };
 const TAXES_TAB: SettingsTabDef = { id: 'impuestos-numeracion', label: 'Impuestos y numeración' };
 const RESTAURANT_TAB: SettingsTabDef = { id: 'restaurante', label: 'Restaurante' };
 const HOSPITALITY_TAB: SettingsTabDef = { id: 'hoteleria', label: 'Hotelería' };
@@ -155,6 +157,20 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Departamento / Provincia', 'Código Postal',
             ],
           },
+        ],
+      },
+      {
+        // QUI-1441: the RNT is of the store even when its fiscal identity is of the
+        // organization, and then «Datos fiscales» is not in its menu.
+        id: 'rnt',
+        label: 'RNT',
+        tab: STORE_DATA_TAB,
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/negocio/datos`,
+        permissionAnyOf: ['store:settings:fiscal_data:read'],
+        settings: [
+          { id: 'rnt', name: 'RNT (Registro Nacional de Turismo)', hint: 'Sale debajo del NIT en tickets y facturas', keywords: 'turístico agencia' },
         ],
       },
       {
@@ -694,7 +710,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         permissionAnyOf: ['store:settings:fiscal_data:read'],
         former: ['Operación fiscal › Identidad fiscal', 'Asistente fiscal'],
         settings: [
-          { id: 'datos-fiscales', name: 'Datos fiscales', hint: 'NIT, régimen y responsabilidades', keywords: 'rut razón social iva municipio ciiu' },
+          { id: 'datos-fiscales', name: 'Datos fiscales', hint: 'NIT, régimen, responsabilidades y RNT', keywords: 'rut razón social iva municipio ciiu turismo' },
         ],
       },
       {
@@ -863,6 +879,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           {
             id: 'costeo-inventario', name: 'Costeo del inventario', hint: 'Cómo se valora lo que tienes', keywords: 'método promedio fifo peps costo',
             labels: ['Método de costeo', 'Valoración de inventario'],
+          },
+        ],
+      },
+      {
+        id: 'compras',
+        label: 'Compras',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/inventario/compras`,
+        settings: [
+          {
+            id: 'vencimiento-compras', name: '¿Cuándo vence una compra a cuotas?', hint: 'Próxima cuota, última o a los días que digas',
+            keywords: 'vencimiento cuentas por pagar proveedor plazo fecha 30 días crédito',
           },
         ],
       },
@@ -1072,10 +1101,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Mesas'],
         settings: [
           {
-            id: 'mesas-cobro', name: 'Mesas y cobro', hint: 'Cierre, pago y categorías', keywords: 'cuenta',
+            id: 'mesas-cobro', name: 'Mesas y cobro', hint: 'Cierre, pago y entregas', keywords: 'cuenta categorías entregar',
             labels: [
               'Habilitar cobro desde la mesa', 'No permitir cerrar mesa sin pago',
-              'Enviar a cocina al agregar productos', 'Buscar productos por categorías',
+              'Enviar a cocina al agregar productos', 'Entregas automáticas',
+              'Buscar productos por categorías',
             ],
           },
           {
@@ -1135,6 +1165,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
               'Qué anunciar', 'Enviar al KDS productos que no se preparan', 'Estaciones que imprimen',
               'Usar voz en el KDS de esta tienda', 'Esta pantalla',
+              'Pedir confirmación al cambiar el estado de un ticket',
             ],
           },
         ],
@@ -1345,7 +1376,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'conectores',
     label: 'Conectores',
-    hint: 'WhatsApp, mensajes y correo',
+    hint: 'WhatsApp, mensajes, correo y pagos',
     icon: 'plug',
     groups: [
       {
@@ -1369,6 +1400,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           {
             id: 'conector-correo', name: 'Correo de la tienda', hint: 'Remitente y a dónde te responden', keywords: 'email',
             labels: ['Activar correo', 'Nombre del remitente (opcional)', 'Responder a (opcional)'],
+          },
+        ],
+      },
+      {
+        // QUI-1405: same screen as «Conexiones», with the permission of Métodos de pago.
+        id: 'conexion-pagos',
+        label: 'Pasarelas de pago',
+        tab: { id: 'conexiones', label: 'Conexiones' },
+        hosted: true,
+        menu: '/admin/integrations/connectors',
+        route: '/admin/integrations/connectors',
+        permissionAnyOf: ['store:payment_methods:manage'],
+        settings: [
+          {
+            id: 'conector-pagos', name: 'Pasarelas de pago', hint: 'Conecta Wompi para cobrar en línea',
+            keywords: 'wompi nequi pse conectar pagos en línea',
           },
         ],
       },
@@ -1468,7 +1515,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'ia',
     label: 'Inteligencia artificial',
-    hint: 'Vex, memoria y uso',
+    hint: 'Vex, voz, memoria y uso',
     icon: 'sparkles',
     groups: [
       {
@@ -1490,6 +1537,21 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           { id: 'uso-ia', name: 'Uso e historial', hint: 'Consumo y conversaciones' },
         ],
       },
+      {
+        id: 'voz',
+        label: 'Voz',
+        hosted: true,
+        menu: AI_AGENTS,
+        route: AI_AGENTS,
+        settings: [
+          {
+            id: 'voz-tienda', name: 'Voz de toda la tienda', hint: 'La que usan todos los equipos',
+            keywords: 'hablar leer escuchar dispositivo vendix automática gratis saldo',
+          },
+          { id: 'voz-equipo', name: 'Voz de este equipo', hint: 'Solo en este navegador', keywords: 'hablar leer escuchar velocidad volumen español' },
+          { id: 'uso-voz', name: 'Voz gastada este mes', hint: 'Minutos de la Voz de Vendix', keywords: 'consumo saldo minutos' },
+        ],
+      },
     ],
   },
   {
@@ -1499,13 +1561,29 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
     icon: 'database',
     groups: [
       {
+        // Importación inteligente (u5-05): the sidebar entry now opens its single
+        // history, which this tab hosts; the old address still comes here.
         id: 'cargas',
         label: 'Historial de cargas',
         hosted: true,
-        menu: '/admin/settings/bulk-uploads',
+        menu: '/admin/settings/imports/history',
         route: '/admin/settings/bulk-uploads',
         settings: [
           { id: 'historial-cargas', name: 'Historial de cargas', hint: 'Archivos que has subido', keywords: 'importaciones excel masivas' },
+        ],
+      },
+      {
+        id: 'importacion',
+        label: 'Importación inteligente',
+        menu: '/admin/settings/imports/new',
+        route: '/admin/settings/imports/new',
+        settings: [
+          {
+            id: 'importacion-inteligente',
+            name: 'Importación inteligente',
+            hint: 'Trae tus datos de un archivo',
+            keywords: 'importar excel csv productos clientes proveedores existencias',
+          },
         ],
       },
     ],

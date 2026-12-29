@@ -24,6 +24,9 @@ Selector multiple con dropdown, chips de seleccion y busqueda integrada.
 | `size`         | `MultiSelectorSize`     | `md`               | Tamanio: `sm`, `md`, `lg`    |
 | `styleVariant` | `FormStyleVariant`      | `modern`           | Estilo: `modern` o `classic` |
 | `options`      | `MultiSelectorOption[]` | `[]`               | Lista de opciones            |
+| `ariaLabel`    | `string`                | `''`               | Nombre accesible sin `label` |
+| `searchPlaceholder` | `string`           | `'Buscar...'`      | Texto del buscador           |
+| `maxSelected`  | `number`                | `0`                | Tope de elegidas (0 = sin tope) |
 
 ## MultiSelectorOption
 
@@ -33,6 +36,8 @@ interface MultiSelectorOption {
   label: string;
   disabled?: boolean;
   description?: string;
+  detail?: string; // segunda línea, también buscable
+  chipLabel?: string; // texto del chip si `label` no basta
   icon?: string;
 }
 ```
@@ -42,6 +47,7 @@ interface MultiSelectorOption {
 | Output        | Tipo                                 | Descripcion                          |
 | ------------- | ------------------------------------ | ------------------------------------ |
 | `valueChange` | `EventEmitter<(string \| number)[]>` | Emite array de valores seleccionados |
+| `searchChange` | `string`                             | Texto buscado, para completar `options` desde el servidor |
 
 ## Importante
 
@@ -50,3 +56,4 @@ interface MultiSelectorOption {
 - Incluye input de busqueda con filtro en tiempo real
 - Las chips muestran las opciones seleccionadas y permiten eliminarlas individualmente
 - La búsqueda ignora tildes y mayúsculas. Las listas largas se pintan de a 100 opciones y crecen al desplazarse.
+- Teclado: al abrir, el foco va al buscador; flechas para moverse, Enter para marcar o quitar, Esc cierra solo el panel.

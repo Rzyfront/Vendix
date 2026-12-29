@@ -280,6 +280,11 @@ export interface AIStreamChunk {
       cap: number | null;
     }>;
   };
+  /**
+   * QUI-1473: present on the chat `done` frame when a window of the store's AI
+   * pool is close to its cap or just filled. The client shows each `key` once.
+   */
+  ai_pool_notice?: { key: string; message: string };
   /** Transport cursor is observational and grants no execution authority. */
   replay?: {
     stream_id: string;
@@ -306,6 +311,7 @@ export interface AIStreamChunk {
       | 'timeline'
       | 'list'
       | 'write_batch'
+      | 'payment_check'
       | 'help_article'
       | 'video'
       | 'learning_path';
@@ -360,6 +366,12 @@ export interface AIStreamChunk {
     failed?: boolean;
     /** D0 receipt is separate from the truncated display summary. */
     execution?: ToolExecutionReceipt;
+    /**
+     * Internal, only on a `tool_result` whose `tool_call` was never emitted:
+     * what was asked and which fields the schema rejected. The execution
+     * contract reads it and strips it; it never reaches a client.
+     */
+    asked?: { arguments?: Record<string, any>; rejected_fields?: string[] };
     /**
      * Only on `tool_call`, only when the tool is deprecated (T5): warns the
      * model — and the visible trace — that the name has a sunset. Spanish,

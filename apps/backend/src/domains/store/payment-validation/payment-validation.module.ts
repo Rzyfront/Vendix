@@ -29,6 +29,8 @@ import { PaymentCenterLookupController } from './controllers/payment-center-look
 import { PaymentCenterLookupService } from './services/payment-center-lookup.service';
 import { PaymentAssistantTestController } from './controllers/payment-assistant-test.controller';
 import { PaymentAssistantTestService } from './services/payment-assistant-test.service';
+import { PaymentBankGuideController } from './controllers/payment-bank-guide.controller';
+import { PaymentBankGuideService } from './services/payment-bank-guide.service';
 import {
   PAYMENT_AI_QUEUE,
   PAYMENT_CLASSIFIER,
@@ -45,7 +47,22 @@ import { PaymentAiQueueService } from './ai/payment-ai-queue.service';
 import { PaymentAiQueryService } from './ai/payment-ai-query.service';
 import { PaymentAiController } from './ai/payment-ai.controller';
 import { PaymentReceiptReuseService } from './ai/payment-receipt-reuse.service';
+import { PaymentAutoValidationService } from './auto/payment-auto-validation.service';
+import { PaymentAutoValidationJob } from './auto/payment-auto-validation.job';
+import { PaymentNoticeSourcesController } from './controllers/payment-notice-sources.controller';
+import { PaymentNoticeSourcesService } from './sources/payment-notice-sources.service';
+import { PaymentNoticeHoldsService } from './sources/payment-notice-holds.service';
+import { PaymentNoticeHoldsJob } from './sources/payment-notice-holds.job';
 import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service';
+import { PaymentDisclaimerController } from './disclaimer/payment-disclaimer.controller';
+import { PaymentDisclaimerService } from './disclaimer/payment-disclaimer.service';
+import { ReceiptReadService } from './ai/receipt-read.service';
+import { BlockedAttemptRecorder } from './blocked/blocked-attempt.recorder';
+import { PaymentCheckController } from './check/payment-check.controller';
+import { PaymentCheckFollowUpProcessor } from './check/payment-check-follow-up.processor';
+import { PAYMENT_CHECK_QUEUE, PaymentCheckFollowUpQueue } from './check/payment-check-follow-up.queue';
+import { PaymentCheckService } from './check/payment-check.service';
+import { PaymentInsightsModule } from './insights/payment-insights.module';
 
 /**
  * QUI-1197 — módulo Pagos + asistente de validación de pagos.
@@ -74,6 +91,8 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     OrderHistoryModule,
     // El root BullMQ (Redis) es @Global vía QueueModule: aquí solo la cola local.
     BullModule.registerQueue({ name: PAYMENT_AI_QUEUE }),
+    BullModule.registerQueue({ name: PAYMENT_CHECK_QUEUE }),
+    PaymentInsightsModule,
   ],
   controllers: [
     PaymentCenterController,
@@ -81,8 +100,12 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentCenterRevertController,
     PaymentCenterLookupController,
     PaymentAssistantTestController,
+    PaymentBankGuideController,
     PaymentAiController,
     PaymentReceiptUploadController,
+    PaymentDisclaimerController,
+    PaymentNoticeSourcesController,
+    PaymentCheckController,
   ],
   providers: [
     EncryptionService,
@@ -94,6 +117,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentValidationRevertService,
     PaymentCenterLookupService,
     PaymentAssistantTestService,
+    PaymentBankGuideService,
     PaymentCenterQueryService,
     PaymentNoticesQueryService,
     PaymentNoticeRawService,
@@ -114,7 +138,26 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentAiQueryService,
     PaymentAiProcessor,
     PaymentAiSweeperJob,
+    // QUI-1449: validación automática (en pruebas, apagada por defecto).
+    PaymentAutoValidationService,
+    PaymentAutoValidationJob,
+    PaymentDisclaimerService,
+    // QUI-1467: varios correos, cada uno con sus cuentas.
+    PaymentNoticeSourcesService,
+    PaymentNoticeHoldsService,
+    PaymentNoticeHoldsJob,
+    // QUI-1462: «¿entró este pago?» desde Vex y WhatsApp.
+    ReceiptReadService,
+    BlockedAttemptRecorder,
+    PaymentCheckFollowUpQueue,
+    PaymentCheckFollowUpProcessor,
+    PaymentCheckService,
   ],
-  exports: [PAYMENT_NOTICE_RECEIVER, PaymentValidationActionsService, PaymentReceiptUploadService],
+  exports: [
+    PAYMENT_NOTICE_RECEIVER,
+    PaymentValidationActionsService,
+    PaymentReceiptUploadService,
+    PaymentCheckService,
+  ],
 })
 export class PaymentValidationModule {}

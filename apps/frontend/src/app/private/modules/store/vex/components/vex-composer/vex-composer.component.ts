@@ -12,6 +12,8 @@ import {
   viewChild,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { AiUsageStatusService } from '../../../../../../core/services/ai-usage-status.service';
+import { mainAiWindow } from '../../../../../../shared/components/ai-usage/ai-usage.util';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -28,6 +30,7 @@ import { VexPresenceStore } from '../../state/vex-presence.store';
 import { vexAvatarEndsThread } from '../../state/vex-presence.state';
 import { VEX_COPY } from '../../vex-copy';
 import { VexPresenceComponent } from '../vex-presence/vex-presence.component';
+import { VexUsageBarComponent } from '../vex-usage-bar/vex-usage-bar.component';
 
 const MAX_LINES = 8;
 /** How long the floating notice above the box stays up. */
@@ -55,22 +58,29 @@ interface StagedFile {
 @Component({
   selector: 'vendix-vex-composer',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, VexPresenceComponent],
+  imports: [ButtonComponent, IconComponent, VexPresenceComponent, VexUsageBarComponent],
   template: `
     <div class="w-full">
-      <!-- ONE status line: what Vex is doing on the left, context use on the
-           right. The Vex avatar is drawn here only when the thread does not
+      <!-- ONE status line: what Vex is doing on the left, context use and
+           the store's AI usage on the right. The Vex avatar is drawn here only when the thread does not
            already end with it (one avatar on screen, never two). -->
       <div
         class="mb-2 px-2 min-h-8 flex items-center justify-between gap-3"
         data-testid="vex-composer-status"
       >
-        <div class="flex-1 min-w-0 flex items-center">
+        <div class="flex-1 min-w-0 flex items-center gap-2">
           <vendix-vex-presence
             variant="chip"
             [live]="true"
             [mark]="!avatar_in_thread()"
           />
+          @if (store.voice_mode()) {
+            <span
+              class="min-w-0 truncate text-xs text-text-secondary"
+              data-testid="vex-composer-voice"
+              >{{ store.voice_in_use() }}</span
+            >
+          }
         </div>
         @let pct = store.context_percent();
         @if (pct !== null) {
@@ -109,10 +119,16 @@ interface StagedFile {
                   [attr.stroke-dasharray]="ringDash(pct)"
                 />
               </svg>
-              {{ copy.context_label(pct) }}
+              <!-- Near the AI cap the usage bar needs the room: phones keep the ring. -->
+              <span
+                [class]="usage_alert() ? 'hidden sm:inline' : ''"
+                data-testid="vex-composer-context-text"
+                >{{ copy.context_label(pct) }}</span
+              >
             </span>
           </div>
         }
+        <vendix-vex-usage-bar />
       </div>
       @if (staged().length > 0) {
         <div class="flex flex-wrap gap-2 mb-2" [attr.aria-label]="copy.attachments_label">
@@ -461,6 +477,11 @@ export class VexComposerComponent {
 
   readonly store = inject(VexChatStore);
   private readonly presence = inject(VexPresenceStore);
+  private readonly usage = inject(AiUsageStatusService);
+  /** The usage bar also says when the AI renews, so the line gets tight. */
+  protected readonly usage_alert = computed(
+    () => (mainAiWindow(this.usage.pool())?.level ?? 'ok') !== 'ok',
+  );
   /** The thread ends with a Vex message: its avatar is already on screen. */
   protected readonly avatar_in_thread = computed(() =>
     vexAvatarEndsThread(this.store.active_conversation()?.messages ?? []),
@@ -500,6 +521,13 @@ export class VexComposerComponent {
     this.text.set(value);
     if (value.length > 0) this.presence.noteTyping();
     else this.presence.clearTyping();
+    this.resize();
+  }
+
+  /** Leaves a question written, ready to review and send. */
+  prefill(text: string): void {
+    this.text.set(text);
+    this.input().nativeElement.value = text;
     this.resize();
   }
 

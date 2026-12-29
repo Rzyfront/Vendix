@@ -3116,7 +3116,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Vuelve a poner en cola el asiento automático que falló; no recalcula nada, solo reintenta. Úsala para «reintenta la contabilidad de esa venta». No la uses para crear un asiento a mano (create_journal_entry) ni para ver los fallos (list_entry_failures). Requiere el failure_ref que entrega list_entry_failures (uso interno, no lo muestres); si el error era periodo cerrado o cuenta inexistente, resuélvelo primero. Devuelve que quedó en cola; si vuelve a fallar reaparece en la lista.',
+        'Vuelve a poner en cola el asiento automático que falló; no recalcula nada, solo reintenta, salvo en un traslado entre empresas, donde vuelve a leer costo y cuentas. Úsala para «reintenta la contabilidad de esa venta». No la uses para crear un asiento a mano (create_journal_entry) ni para ver los fallos (list_entry_failures). Requiere el failure_ref que entrega list_entry_failures (uso interno, no lo muestres); si el error era periodo cerrado o cuenta inexistente, resuélvelo primero. Devuelve que quedó en cola; si vuelve a fallar reaparece en la lista.',
       parameters: {
         type: 'object',
         properties: {

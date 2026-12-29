@@ -33,6 +33,24 @@ export const noticesFor = (
 ): PrintNotice[] =>
   format === 'pos_sale_ticket' ? NOTICE_ORDER.filter((n) => notices.includes(n)) : [];
 
+/**
+ * Reparto en páginas: ningún renglón, firma ni total queda partido, el encabezado
+ * de la tabla se repite y un título no queda solo al final de la hoja.
+ */
+const PAGES_STYLE =
+  '<style data-vx-print-pages>' +
+  'thead{display:table-header-group;break-inside:avoid;}' +
+  'tr,img,.section-totals,.totals-table,.section-signatures,.section-qr-fiscal{break-inside:avoid;}' +
+  '.section-label,h1,h2,h3{break-after:avoid;}' +
+  'p,li{orphans:2;widows:2;}' +
+  '</style>';
+
+/** Una hoja carta, media carta o A4 que puede ocupar varias páginas. */
+export const keepRowsWhole = (html: string): string =>
+  /<\/head\s*>/i.test(html)
+    ? html.replace(/<\/head\s*>/i, (head) => `${PAGES_STYLE}${head}`)
+    : `${PAGES_STYLE}${html}`;
+
 export function finishSheet(html: string, notices: readonly PrintNotice[]): string {
   const marks = notices.map((n) => NOTICE_HTML[n]).join('');
   const marked = !marks
@@ -44,3 +62,11 @@ export function finishSheet(html: string, notices: readonly PrintNotice[]): stri
     ? marked.replace(/<\/head\s*>/i, (head) => `${GUARD_STYLE}${head}`)
     : marked;
 }
+
+/**
+ * Una hoja armada por la pantalla solo lleva texto, estilos e imágenes. La app y
+ * el navegador la abren sin permiso de ejecutar código; esto además evita guardar
+ * algo que lo intente o que lea archivos del equipo.
+ */
+export const isSafeLocalSheet = (html: string): boolean =>
+  !/<\s*(script|iframe|frame|object|embed|link|base|form)\b|http-equiv\s*=|["'(=]\s*(javascript|file):/i.test(html);

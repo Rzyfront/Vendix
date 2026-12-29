@@ -131,6 +131,7 @@ model users {
   stock_transfers_cancelled  stock_transfers[]            @relation("stock_transfers_cancelled_by")
   stock_transfers_driver     stock_transfers[]            @relation("stock_transfers_driver")
   stock_transfers_loss_closed stock_transfers[]           @relation("stock_transfers_loss_closed")
+  stock_transfer_events_created stock_transfer_events[]   @relation("stock_transfer_events_created_by")
   store_users                store_users[]                @relation("store_users_user")
   user_roles                 user_roles[]
   user_sessions              user_sessions[]
@@ -308,6 +309,8 @@ model users {
   // Operating scope audit trail (Phase 4 wizard)
   operating_scope_audit_changes    operating_scope_audit_log[] @relation("operating_scope_audit_changed_by")
   fiscal_scope_audit_changes       fiscal_scope_audit_log[]    @relation("fiscal_scope_audit_changed_by")
+  fiscal_scope_scheduled_requested fiscal_scope_scheduled_changes[] @relation("fiscal_scope_scheduled_requested_by")
+  fiscal_scope_scheduled_cancelled fiscal_scope_scheduled_changes[] @relation("fiscal_scope_scheduled_cancelled_by")
   fiscal_status_audit_changes      fiscal_status_audit_log[]   @relation("fiscal_status_audit_changed_by")
   fiscal_obligations_assigned      fiscal_obligations[]        @relation("fiscal_obligations_assigned_to")
   fiscal_obligations_approved      fiscal_obligations[]        @relation("fiscal_obligations_approved_by")
@@ -739,9 +742,12 @@ model order_events {
 
   @@index([order_id, created_at])
   @@index([store_id, created_at])
+  @@index([payment_id])
 }
 
 model organizations {
+  payment_notice_sources payment_notice_sources[]
+  payment_notice_holds payment_notice_holds[]
   import_runs          import_runs[]
   cost_centers         cost_centers[]
   platform_crm_links   platform_crm_links[]
@@ -917,6 +923,7 @@ model organizations {
   // Operating scope audit trail (configurability — Phase 4 wizard)
   operating_scope_audit_log operating_scope_audit_log[]
   fiscal_scope_audit_log    fiscal_scope_audit_log[]
+  fiscal_scope_scheduled_changes fiscal_scope_scheduled_changes[]
   fiscal_status_audit_log   fiscal_status_audit_log[]
 
   // Inbound vendor support documents (platform-org side, step 5 of Módulo Fiscal Unificado)
@@ -970,6 +977,42 @@ model fiscal_scope_audit_log {
 
   @@index([organization_id, changed_at(sort: Desc)])
   @@map("fiscal_scope_audit_log")
+}
+
+/// QUI-1451 · Cambio de modo fiscal programado para el primer día de un mes. El
+/// índice único parcial `fiscal_scope_scheduled_changes_one_pending_uidx` (un solo
+/// pendiente por organización) vive solo en SQL: Prisma no admite parciales.
+model fiscal_scope_scheduled_changes {
+  id                   Int               @id @default(autoincrement())
+  organization_id      Int
+  target_scope         fiscal_scope_enum
+  /// Primer día del mes en que se aplica (fecha de Colombia).
+  scheduled_for        DateTime          @db.Date
+  /// pending | applied | cancelled | failed (CHECK en SQL).
+  status               String            @default("pending") @db.VarChar(20)
+  principal_store_id   Int?
+  nit                  String?           @db.VarChar(20)
+  reason               String?           @db.Text
+  requested_by_user_id Int
+  reminder_sent_at     DateTime?         @db.Timestamp(6)
+  blocked_notified_at  DateTime?         @db.Timestamp(6)
+  last_attempt_at      DateTime?         @db.Timestamp(6)
+  last_blockers        Json?
+  applied_at           DateTime?         @db.Timestamp(6)
+  audit_log_id         Int?
+  failed_at            DateTime?         @db.Timestamp(6)
+  cancelled_at         DateTime?         @db.Timestamp(6)
+  cancelled_by_user_id Int?
+  created_at           DateTime          @default(now()) @db.Timestamp(6)
+  updated_at           DateTime          @default(now()) @db.Timestamp(6)
+
+  organization    organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_organization_fkey")
+  principal_store stores?       @relation(fields: [principal_store_id], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_principal_store_fkey")
+  requested_by    users         @relation("fiscal_scope_scheduled_requested_by", fields: [requested_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_requested_by_fkey")
+  cancelled_by    users?        @relation("fiscal_scope_scheduled_cancelled_by", fields: [cancelled_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_cancelled_by_fkey")
+
+  @@index([status, scheduled_for], map: "fiscal_scope_scheduled_changes_status_date_idx")
+  @@index([organization_id, created_at(sort: Desc)], map: "fiscal_scope_scheduled_changes_org_created_idx")
 }
 
 /// Historial append-only del onboarding fiscal (QUI-1081, hijo de QUI-680).
@@ -1432,6 +1475,7 @@ model stores {
   ai_topups                     store_ai_topups[]
   inventory_valuation_snapshots inventory_valuation_snapshots[]
   fiscal_status_audit_log       fiscal_status_audit_log[]
+  fiscal_scope_scheduled_principal fiscal_scope_scheduled_changes[]
 
   // Multi-tarifa (Phase 1: price tiers)
   price_tiers                    price_tiers[]
@@ -1559,13 +1603,18 @@ model stores {
   // QUI-1197 — módulo Pagos / asistente de validación
   payment_assistant_settings             payment_assistant_settings?
   payment_assistant_destination_accounts payment_assistant_destination_accounts[]
+  payment_disclaimer_acceptances         payment_disclaimer_acceptances[]
   bank_payment_notices                   bank_payment_notices[]
   bank_payment_notice_uses               bank_payment_notice_uses[]
+  payment_notice_sources                 payment_notice_sources[]
+  payment_notice_source_stores           payment_notice_source_stores[]
   payment_validation_records             payment_validation_records[]
   payment_validation_events              payment_validation_events[]
   payment_assistant_ai_usage             payment_assistant_ai_usage[]
   payment_ai_analyses                    payment_ai_analyses[]
   payment_receipt_fingerprints           payment_receipt_fingerprints[]
+  payment_checks                         payment_checks[]
+  payment_blocked_attempts               payment_blocked_attempts[]
   invoice_number_recycles invoice_number_recycles[]
   invoice_number_reservations invoice_number_reservations[]
 }
@@ -2398,6 +2447,7 @@ model orders {
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
   @@index([store_id, created_at])
+  // Además, solo en SQL: orders_store_pos_sequence_idx, el último número POS (QUI-1439).
 }
 
 model order_installments {
@@ -2916,6 +2966,7 @@ model products {
   /// `store_id_sku` / `store_id_slug` / `store_id_barcode` / `store_id_scale_code` como where-unique;
   /// usa findFirst con `state: { not: 'archived' }`.
   service_station_services_product_fkey service_station_services[] @relation("service_station_services_product_fkey")
+  service_stations_booking_product_fkey service_stations[] @relation("service_stations_booking_product_fkey")
   service_sessions_product_fkey service_sessions[] @relation("service_sessions_product_fkey")
   booking_series_product_fkey booking_series[] @relation("booking_series_product_fkey")
   service_plan_departures_product_fkey service_plan_departures[] @relation("service_plan_departures_product_fkey")
@@ -3083,6 +3134,9 @@ model import_runs {
   vex_row_reservation       Json?
   // Aviso D-1 `import_undo_expiring` ya enviado (u3-13): una sola vez.
   undo_expiring_notified_at DateTime?            @db.Timestamptz(6)
+  // Recuento por tabla y total (§18.1, u6-21): { tables: [...], total }, solo
+  // ids y cifras. Se guarda al salir de `applying` y al continuar. No se purga.
+  tally                     Json?
   created_at                DateTime             @default(now()) @db.Timestamptz(6)
   updated_at                DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
   store                     stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -3097,6 +3151,7 @@ model import_runs {
   items                     import_run_items[]
   effects                   import_run_effects[]
   reverts                   import_reverts[]
+  row_outcomes              import_row_outcomes[]
 
   // Destino de la FK compuesta de las hijas.
   @@unique([id, store_id])
@@ -3136,6 +3191,15 @@ model import_sources {
   chat_attachment_kept    String?         @db.VarChar(8)
   // Claves S3 del adjunto de Vex pendientes de borrar (§10.2).
   chat_attachment_s3_keys Json?
+  // Original conservado (D21, §18.2): copia en imports-archive/ hecha al
+  // confirmar. archive_key sin archived_at = copia sin verificar. Los hijos de
+  // «Reintentar» y los hermanos de «Dividir» comparten la clave.
+  archive_key             String?         @db.VarChar(512)
+  archive_version_id      String?         @db.VarChar(255)
+  archived_at             DateTime?       @db.Timestamptz(6)
+  // Lo eliminó el dueño: vale para todas las fuentes con esa clave.
+  archive_deleted_at      DateTime?       @db.Timestamptz(6)
+  archive_deleted_by      Int?
   row_count_estimate      Int?
   pages_total             Int?
   pages_done              Int?
@@ -3149,6 +3213,7 @@ model import_sources {
   updated_at              DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
   run                     import_runs     @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   tables                  import_tables[]
+  row_outcomes            import_row_outcomes[]
 
   @@unique([id, run_id])
   @@index([run_id])
@@ -3158,6 +3223,7 @@ model import_sources {
   // De la F0: barrido de ImportCleanupService (deleted_at null + created_at).
   @@index([deleted_at, created_at])
   @@index([split_group_id])
+  @@index([store_id, archive_key])
   @@map("import_sources")
 }
 
@@ -3183,6 +3249,9 @@ model import_tables {
   status             String                @default("pending") @db.VarChar(16)
   deferred_kind      String?               @db.VarChar(32)
   unsupported_kind   String?               @db.VarChar(32)
+  // Hoja oculta con encabezados de empleados o nómina: descargar el original
+  // exige ese permiso (§18.2, u6-21a).
+  is_payroll         Boolean               @default(false)
   is_manual          Boolean               @default(false)
   // grid | raw
   layout             String?               @db.VarChar(8)
@@ -3192,9 +3261,17 @@ model import_tables {
   classifier_payload Json?
   // page | table (D9)
   atomicity          String?               @db.VarChar(8)
+  // Filas del staging. Las que trajo el archivo están en row_ledger.
   row_count          Int                   @default(0)
+  // { received, first_row, last_row, discarded: [{ from, to, reason }] }, sin
+  // valores (§18.1, u6-21a). No se purga.
+  row_ledger         Json?
   apply_order        Int?
   apply_cursor       Json?
+  // Página que un escritor confirma fuera de la transacción del runner: se
+  // guarda antes de escribirla y se quita en su commit. { last_row_id, at:
+  // [hora], missing: [id de fila], keyless: [id de fila] }, sin valores (§13.4).
+  page_mark          Json?
   created_at         DateTime              @default(now()) @db.Timestamptz(6)
   updated_at         DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
   run                import_runs           @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
@@ -3257,6 +3334,10 @@ model import_staging_rows {
   action                String        @db.VarChar(8)
   status                String        @db.VarChar(10)
   existing_id           Int?
+  // Dato que coincide con un registro (§18.4.1): sku | barcode | document | email | code | nit | name | other_store.
+  matched_by            String?       @db.VarChar(16)
+  // keep | update | replace | create_separate; B1 solo deja `keep`.
+  existing_choice       String        @default("keep") @db.VarChar(16)
   errors                Json          @default("[]")
   edited                Boolean       @default(false)
   excluded              Boolean       @default(false)
@@ -3321,6 +3402,37 @@ model import_run_items {
   @@index([run_id, table_id])
   @@index([run_id, revert_status])
   @@map("import_run_items")
+}
+
+// Qué pasó con cada fila que trajo el archivo (§18.1, u6-21): una por fila
+// recibida. Sin nombres, documentos ni valores, así que D15 no la purga.
+// `entity_id` va sin FK, como en import_run_items.
+model import_row_outcomes {
+  id              BigInt         @id @default(autoincrement())
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  source_id       Int
+  table_key       String         @db.VarChar(64)
+  // Fila física del archivo, 1 = la primera.
+  row_number      Int
+  // created | updated | unchanged | existing | excluded | error | pending |
+  // out_of_scope | discarded
+  outcome         String         @db.VarChar(12)
+  // Código del motivo (duplicate_in_file, stock_not_loaded, blank…), nunca un texto.
+  failure_code    String?        @db.VarChar(64)
+  // Dato que coincidió con un registro (import_staging_rows.matched_by).
+  matched_by      String?        @db.VarChar(16)
+  entity          String?        @db.VarChar(40)
+  entity_id       Int?
+  created_at      DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  source          import_sources @relation(fields: [source_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([run_id, source_id, table_key, row_number])
+  @@index([store_id, run_id, outcome])
+  @@map("import_row_outcomes")
 }
 
 // Sin FK a tablas de negocio, a propósito (§4.2 regla 5): la integridad se
@@ -4485,6 +4597,15 @@ model refunds {
   order_effect_reason     String?
   order_effect_by_user_id Int?
   order_effect_at         DateTime? @db.Timestamp(6)
+  /// QUI-1398 — intereses de una venta a crédito, según lo que se eligió en esta
+  /// devolución. NO van en `amount`: `interest_refund` es dinero que salió aparte.
+  interest_refund         Decimal   @default(0) @db.Decimal(12, 2)
+  /// Dejaron de deberse.
+  interest_forgiven       Decimal   @default(0) @db.Decimal(12, 2)
+  /// El cliente los sigue debiendo.
+  interest_kept_owed      Decimal   @default(0) @db.Decimal(12, 2)
+  /// Ya estaban pagados y la tienda los conserva.
+  interest_kept_paid      Decimal   @default(0) @db.Decimal(12, 2)
   refund_items          refund_items[]
   /// CP-REFUND-FLOW-REDESIGN paso 7 — NCs vinculadas a este refund
   /// (`invoices.refund_id`). Back-relation, sin columna propia.
@@ -4984,9 +5105,15 @@ model expenses {
   refunded_at         DateTime?           @db.Timestamp(6)
   refunded_by_user_id Int?
   refund_reason       String?             @db.VarChar(500)
+  /// QUI-1423: de dónde salió el dinero al pagarlo: cash | bank | other.
+  /// NULL = pagado antes de que se preguntara (o por un flujo automático).
+  payment_source      String?             @db.VarChar(20)
+  /// QUI-1423: cuenta bancaria de la que salió (solo con payment_source = bank).
+  bank_account_id     Int?
   created_at          DateTime?           @default(now()) @db.Timestamp(6)
   updated_at          DateTime?           @default(now()) @db.Timestamp(6)
 
+  bank_account       bank_accounts?      @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   stores             stores              @relation(fields: [store_id], references: [id], onDelete: Cascade)
   organizations      organizations       @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   expense_categories expense_categories? @relation(fields: [category_id], references: [id])
@@ -5134,6 +5261,14 @@ model purchase_orders {
   /// NULL en órdenes anteriores al ticket, que se comportan como el checkbox
   /// binario `ackPay` que existía antes.
   payment_plan            String?                            @db.VarChar(20)
+  /// QUI-1453 — cuándo vence si se paga a cuotas: `next_installment` |
+  /// `last_installment` | `days`. NULL = la de siempre, 30 días. Se guarda al
+  /// crear la compra; una fecha escogida (`payment_due_date`) manda sobre ella.
+  payment_due_rule        String?                            @db.VarChar(20)
+  /// Días desde que nace la deuda; solo con la regla `days`.
+  payment_due_days        Int?
+  /// La regla se cambió solo para esta compra: la configuración no la toca.
+  payment_due_rule_custom Boolean                            @default(false)
   /// Monto abonado en el acto cuando `payment_plan = 'partial'`.
   down_payment_amount     Decimal?                           @default(0.00) @db.Decimal(12, 2)
   /// F1 IVA lifecycle: dominant tax mode for the whole invoice. When true,
@@ -5550,6 +5685,7 @@ model stock_transfers {
   created_at            DateTime?              @default(now()) @db.Timestamp(6)
   updated_at            DateTime?              @default(now()) @db.Timestamp(6)
   stock_transfer_items  stock_transfer_items[]
+  stock_transfer_events stock_transfer_events[]
   users                 users?                 @relation("stock_transfers_approved_by", fields: [approved_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   users1                users?                 @relation("stock_transfers_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   dispatcher            users?                 @relation("stock_transfers_dispatched_by", fields: [dispatched_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
@@ -5589,16 +5725,58 @@ model stock_transfer_items {
   quantity_dispatched Int?
   /// Unidades del saldo pendiente dadas de baja en un cierre con pérdida (D4).
   quantity_lost      Int               @default(0)
+  /// QUI-1452 — unidades que nunca salieron y volvieron al inventario del origen.
+  quantity_returned  Int               @default(0)
+  /// Parte de lo pendiente que el destino pidió de nuevo y el origen no ha reenviado.
+  quantity_resend_requested Int        @default(0)
+  /// Unidades enviadas otra vez dentro del mismo traslado.
+  quantity_resent    Int               @default(0)
+  /// Unidades perdidas que el origen repuso con otras; también suman en
+  /// `quantity_dispatched`, por eso no dejan el traslado incompleto.
+  quantity_replaced  Int               @default(0)
+  /// Unidades dadas por perdidas que llegaron después: ya están en
+  /// `quantity_received` y tienen su propio asiento.
+  quantity_recovered Int               @default(0)
   notes              String?
   created_at         DateTime?         @default(now()) @db.Timestamp(6)
   products           products          @relation(fields: [product_id], references: [id], onDelete: Cascade)
   product_variants   product_variants? @relation(fields: [product_variant_id], references: [id], onDelete: Cascade)
   stock_transfers    stock_transfers   @relation(fields: [stock_transfer_id], references: [id], onDelete: Cascade)
   inventory_batches  inventory_batches? @relation(fields: [batch_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  stock_transfer_events stock_transfer_events[]
 
   @@index([stock_transfer_id])
   @@index([product_id, stock_transfer_id])
   @@index([batch_id])
+}
+
+/// QUI-1452 — historia de un traslado: qué llegó, qué se pidió de nuevo, qué se
+/// reenvió, qué volvió al origen y qué se perdió, con fecha, persona y costo.
+model stock_transfer_events {
+  id                     Int                       @id @default(autoincrement())
+  stock_transfer_id      Int
+  stock_transfer_item_id Int?
+  event_type             transfer_event_type_enum
+  quantity               Int
+  unit_cost              Decimal                   @default(0) @db.Decimal(18, 6)
+  loss_bearer            transfer_loss_bearer_enum?
+  reason                 String?
+  serial_numbers         String[]                  @default([])
+  /// Solo en `lost`: unidades de esta pérdida que llegaron después.
+  quantity_recovered     Int                       @default(0)
+  recovers_event_id      Int?
+  dispatch_note_id       Int?
+  created_by_user_id     Int?
+  created_at             DateTime                  @default(now()) @db.Timestamp(6)
+  stock_transfers        stock_transfers           @relation(fields: [stock_transfer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  stock_transfer_items   stock_transfer_items?     @relation(fields: [stock_transfer_item_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  recovers_event         stock_transfer_events?    @relation("stock_transfer_events_recovery", fields: [recovers_event_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  recoveries             stock_transfer_events[]   @relation("stock_transfer_events_recovery")
+  dispatch_note          dispatch_notes?           @relation("stock_transfer_events_dispatch_note", fields: [dispatch_note_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  created_by             users?                    @relation("stock_transfer_events_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([stock_transfer_id, created_at])
+  @@index([stock_transfer_item_id])
 }
 
 model return_orders {
@@ -6292,6 +6470,7 @@ enum notification_type_enum {
   out_of_stock
   batch_expiring
   stock_transfer_received
+  stock_transfer_shortage
   purchase_order_created
   purchase_order_received
   invoice_dian_rejected
@@ -6312,6 +6491,8 @@ enum notification_type_enum {
   /// QUI-1380 — la tienda llegó al tope mensual de avisos por el WhatsApp de
   /// Vendix; siguen correo y campana.
   vendix_whatsapp_limit_reached
+  /// QUI-1449 — el asistente validó un pago solo (validación automática, en pruebas).
+  payment_auto_validated
 }
 
 model notifications {
@@ -6339,6 +6520,9 @@ model notifications {
   @@index([store_id])
   @@index([store_id, is_read])
   @@index([store_id, created_at(sort: Desc)])
+  @@index([store_id, type, created_at(sort: Desc)])
+  // Además, solo en SQL (Prisma no los expresa): notifications_store_broadcast_idx
+  // y notifications_store_target_user_idx, que cuentan los avisos (QUI-1439).
   @@index([store_id, severity, is_read])
   @@index([created_at(sort: Desc)])
   @@index([scope, is_read])
@@ -6890,6 +7074,7 @@ enum payment_methods_type_enum {
   wompi
   wallet
   cash_on_delivery
+  addi
 }
 
 enum fee_type_enum {
@@ -7753,6 +7938,21 @@ enum sales_order_status_enum {
   shipped
   invoiced
   cancelled
+}
+
+enum transfer_event_type_enum {
+  received
+  resend_requested
+  resent
+  returned
+  lost
+  recovered
+}
+
+/// Quién asume lo que se perdió en un traslado.
+enum transfer_loss_bearer_enum {
+  sender
+  receiver
 }
 
 enum transfer_status_enum {
@@ -10033,6 +10233,9 @@ model invoice_resolutions {
   /// plataforma. Contra la columna cifrada esa igualdad nunca coincide y su
   /// vacío se lee como «no hay contaminación».
   technical_key_fingerprint String?                   @db.VarChar(64)
+  /// Numeración de PRUEBAS de un set DIAN: nunca se activa ni numera un
+  /// documento real, aunque no se haya usado.
+  is_test_numbering         Boolean                   @default(false)
   created_at                DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at                DateTime?                 @default(now()) @db.Timestamp(6)
   /// Archivado lógico (nunca hay borrado físico). `null` = no archivada. Una fila
@@ -12148,6 +12351,7 @@ model cash_register_movements {
   @@index([session_id, type])
   @@index([store_id])
   @@index([order_id])
+  @@index([payment_id])
 }
 
 // ===== KDS (ESTACIONES DE PREPARACIÓN) =====
@@ -12531,6 +12735,8 @@ model bank_accounts {
   account_number   String                   @db.VarChar(50)
   bank_name        String                   @db.VarChar(100)
   bank_code        String?                  @db.VarChar(20)
+  // QUI-1461 — llave Bre-B opcional. No reemplaza el número ni se compara al validar.
+  bre_b_key        String?                  @db.VarChar(100)
   // QUI-728 — S3 key del logo/imagen 21:9 de la cuenta. Nullable: las
   // cuentas existentes y las que no requieren imagen siguen siendo válidas.
   // La URL firmada se genera en lectura vía `S3Service.getPresignedUrl`.
@@ -12561,8 +12767,12 @@ model bank_accounts {
   payments             payments[]
   // QUI-1195 — anticipos de estación recibidos por transferencia a esta cuenta (FK Restrict)
   service_deposits     service_deposits[]
+  // QUI-1423 — gastos pagados desde esta cuenta (FK Restrict)
+  expenses             expenses[]
   // QUI-1197 — cuentas de destino del asistente de validación de pagos
   payment_assistant_destination_accounts payment_assistant_destination_accounts[]
+  // QUI-1467 — correos que avisan de esta cuenta
+  payment_notice_source_accounts         payment_notice_source_accounts[]
 
   // QUI-1061 — unicidad según el scope fiscal de la organización:
   // - cuentas de tienda: única por (organización, tienda, número);
@@ -13065,6 +13275,11 @@ model payroll_settlements {
   notes               String?   @db.Text
   created_at          DateTime? @default(now()) @db.Timestamp(6)
   updated_at          DateTime? @default(now()) @db.Timestamp(6)
+
+  /// QUI-1454: mes del gasto que eligió quien aprobó (termination | approval | custom).
+  /// NULL = sin elección: el gasto queda el día de la aprobación.
+  expense_month String?   @db.VarChar(20)
+  expense_date  DateTime? @db.Date
 
   organization      organizations        @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   store             stores?              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -13643,6 +13858,7 @@ model bookings {
   @@unique([store_id, id])
   @@index([store_id, date])
   @@index([store_id, status])
+  @@index([date, status])
   @@index([store_id, product_id, product_variant_id, date])
   @@index([customer_id])
   @@index([provider_id])
@@ -13865,6 +14081,7 @@ model dispatch_notes {
   return_manual_notes  dispatch_return_manual_notes[]
   stock_transfers_dispatch stock_transfers[]  @relation("stock_transfers_dispatch_note")
   stock_transfers_receipt  stock_transfers[]  @relation("stock_transfers_receipt_note")
+  stock_transfer_events stock_transfer_events[] @relation("stock_transfer_events_dispatch_note")
 
   @@unique([store_id, dispatch_number])
   @@index([store_id, status])
@@ -14938,6 +15155,8 @@ model print_printers {
   name           String    @db.VarChar(120)
   connection     String    @default("windows") @db.VarChar(20)
   paper_width_mm Int       @default(80)
+  /// Puntos por pulgada del cabezal (180 o 203). null = lo decide la app.
+  dpi            Int?
   /// La tienda la usa (interruptor en Vendix).
   is_active      Boolean   @default(true)
   /// El PC la ve hoy (lo reporta la app).
@@ -15304,7 +15523,7 @@ model subscription_plans {
   max_concurrent_sessions Int?
   /// AI pool (cuotas-ia-planes F1): one AI token allowance per store shared
   /// by every AI use of the store. Tier = badge ('esencial' | 'potenciada' |
-  /// 'turbo'); tokens per billing month. Week (35 %) and 5 h (10 %) are
+  /// 'turbo'); tokens per billing month. Week (45 %) and 5 h (20 %) are
   /// derived in code, rounded down. Defaults = Esencial. 0 = no AI.
   ai_tier                 String                          @default("esencial") @db.VarChar(16)
   ai_monthly_tokens       Int                             @default(50000000)
@@ -16520,6 +16739,7 @@ model kitchen_tickets {
   @@unique([store_id, kds_id, business_date, daily_number])
   @@index([store_id, status])
   @@index([store_id, order_id])
+  @@index([order_id])
   @@index([store_id, fired_at])
   @@index([store_id, business_date])
   @@index([kds_id, status])
@@ -17882,11 +18102,17 @@ model service_stations {
   provider_optional Boolean @default(false)
   intake_template_id Int?
   intake_template data_collection_templates? @relation("station_intake_template", fields: [intake_template_id], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  /// QUI-1413: true = la estación se reserva con su servicio automático (`booking_product_id`). false = estaciones anteriores y las que no se reservan.
+  is_bookable Boolean @default(false)
+  /// QUI-1413: servicio automático que vende la reserva. Lo mantiene la estación y está bloqueado en Productos. Las estaciones iguales comparten el mismo.
+  booking_product_id Int?
   public_id  String   @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores @relation("service_stations_store_fkey", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_store_fkey")
+
+  booking_product products? @relation("service_stations_booking_product_fkey", fields: [store_id, booking_product_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_booking_product_fkey")
 
   service_station_services_station_fkey service_station_services[] @relation("service_station_services_station_fkey")
   service_station_providers_station_fkey service_station_providers[] @relation("service_station_providers_station_fkey")
@@ -17902,6 +18128,7 @@ model service_stations {
   @@unique([store_id, name], map: "service_stations_store_name_key")
   @@unique([store_id, id])
   @@index([store_id, status], map: "service_stations_store_status_idx")
+  @@index([store_id, booking_product_id], map: "service_stations_store_booking_product_idx")
   @@index([intake_template_id])
   @@index([rental_tax_category_id])
   @@index([reservation_fee_tax_category_id])
@@ -17992,6 +18219,8 @@ model service_allocations {
   state       String   @default("held") @db.VarChar(24)
   /// QUI-1168: the provider attends simultaneous services; excluded from the SQL provider no-overlap constraint.
   provider_concurrent Boolean @default(false)
+  /// QUI-1413: condiciones de la estación al reservar su servicio automático (anticipo, cancelación, tarifa). La reserva las conserva aunque la estación cambie. NULL = se leen de la estación.
+  station_terms Json?
   /// SQL-only CHECK: exactly one allocation owner (booking XOR session).
   created_at  DateTime @default(now()) @db.Timestamptz(6)
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)
@@ -21646,7 +21875,7 @@ enum payment_validation_status_enum {
   rejected
 }
 
-/// Modo del asistente. PR1 solo admite `indicator` (D12).
+/// Modo del asistente. `auto` está en pruebas y nace apagado (QUI-1449).
 enum payment_assistant_mode_enum {
   indicator
   auto
@@ -21668,6 +21897,10 @@ model payment_assistant_settings {
   amount_tolerance_pct         Decimal                     @default(0) @db.Decimal(5, 2)
   auto_threshold               Int                         @default(80)
   auto_max_amount              Decimal                     @default(2000000) @db.Decimal(14, 2)
+  /// QUI-1449: desde cuándo y quién activó la validación automática. Solo valida
+  /// pagos registrados desde ese momento.
+  auto_enabled_at              DateTime?                   @db.Timestamptz(6)
+  auto_enabled_by_user_id      Int?
   /// Parte local opaca `pagos-<hex32>` (sin nombre ni NIT); rotable.
   mailbox_local_part           String?                     @unique @db.VarChar(64)
   mailbox_domain               String?                     @db.VarChar(255)
@@ -21679,6 +21912,8 @@ model payment_assistant_settings {
   gmail_code_encrypted         String?                     @db.Text
   gmail_code_received_at       DateTime?                   @db.Timestamptz(6)
   gmail_code_expires_at        DateTime?                   @db.Timestamptz(6)
+  /// Avance del paso a paso «Conectar mi banco» (QUI-1447). Solo guía la pantalla.
+  connection_guide             Json?                       @db.JsonB
   updated_by_user_id           Int?
   created_at                   DateTime                    @default(now()) @db.Timestamptz(6)
   updated_at                   DateTime                    @default(now()) @updatedAt @db.Timestamptz(6)
@@ -21706,6 +21941,23 @@ model payment_assistant_destination_accounts {
   @@map("payment_assistant_destination_accounts")
 }
 
+/// QUI-1464: quién aceptó el aviso de responsabilidad del asistente, cuándo y
+/// qué versión. La primera aceptación de cada versión; no se edita ni se borra.
+model payment_disclaimer_acceptances {
+  id                  Int      @id @default(autoincrement())
+  store_id            Int
+  version             Int
+  /// Texto tal como se aceptó.
+  text                String   @db.Text
+  accepted_by_user_id Int
+  accepted_at         DateTime @default(now()) @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, version])
+  @@map("payment_disclaimer_acceptances")
+}
+
 /// Aviso bancario recibido (o descartado) por el buzón del asistente.
 /// Un aviso `discarded` por no ser bancario no guarda remitente, asunto ni
 /// datos (se descarta sin procesarse).
@@ -21720,6 +21972,8 @@ model bank_payment_notices {
   occurred_at               DateTime?                       @db.Timestamptz(6)
   destination_account_last4 String?                         @db.VarChar(8)
   payer_name                String?                         @db.VarChar(200)
+  /// Banco desde el que pagaron, si el aviso lo dice (QUI-1450). Solo informa.
+  payer_bank                String?                         @db.VarChar(80)
   reference                 String?                         @db.VarChar(120)
   /// `template` (lectura completa) | `partial` (valor y fecha leídos, cuenta
   /// ausente o dudosa: «Sin leer / revisar», D18) | `unrecognized` (formato
@@ -21744,16 +21998,27 @@ model bank_payment_notices {
   received_at               DateTime                        @db.Timestamptz(6)
   discarded_by_user_id      Int?
   discarded_at              DateTime?                       @db.Timestamptz(6)
+  /// QUI-1467: correo por el que entró. NULL = llegó antes de tener varios correos.
+  source_id                 Int?
+  /// El mismo pago ya había llegado por otro correo (`status_reason = duplicate_source`).
+  duplicate_of_notice_id    Int?
+  /// Correo que reenvió un aviso auténtico sin estar en la lista: se ofrece agregarlo.
+  unlisted_forwarder_email  String?                         @db.VarChar(255)
   created_at                DateTime                        @default(now()) @db.Timestamptz(6)
   updated_at                DateTime                        @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores                     @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   use   bank_payment_notice_uses?
+  source       payment_notice_sources? @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  duplicate_of bank_payment_notices?   @relation("bank_payment_notice_copies", fields: [duplicate_of_notice_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  copies       bank_payment_notices[]  @relation("bank_payment_notice_copies")
 
   @@unique([store_id, ses_message_id])
   @@unique([store_id, content_hash])
   @@index([store_id, status, received_at])
   @@index([store_id, amount, occurred_at])
+  @@index([source_id, received_at])
+  @@index([duplicate_of_notice_id])
   @@map("bank_payment_notices")
 }
 
@@ -21767,7 +22032,7 @@ model bank_payment_notice_uses {
   source_type      String   @db.VarChar(30)
   source_id        Int
   used_by_user_id  Int?
-  /// `manual` | `suggested`
+  /// `manual` | `suggested` | `auto` (QUI-1449)
   method           String   @db.VarChar(20)
   used_at          DateTime @default(now()) @db.Timestamptz(6)
 
@@ -21776,6 +22041,115 @@ model bank_payment_notice_uses {
 
   @@unique([store_id, source_type, source_id])
   @@map("bank_payment_notice_uses")
+}
+
+/// QUI-1467 — un correo que avisa. Cada uno tiene su propia dirección de Vendix:
+/// la confianza sale de esa dirección más ese correo en el sobre. Se quita con
+/// `status`, nunca se borra: los pagos ya validados siguen diciendo por dónde entraron.
+model payment_notice_sources {
+  id                     Int       @id @default(autoincrement())
+  organization_id        Int
+  /// `store` | `organization`
+  scope                  String    @default("store") @db.VarChar(20)
+  /// Tienda dueña; NULL si es de la organización.
+  store_id               Int?
+  name                   String    @db.VarChar(80)
+  /// Correo autorizado. NULL mientras no se termina de conectar.
+  email                  String?   @db.VarChar(255)
+  /// `pending` | `active` | `paused` | `removed`
+  status                 String    @default("pending") @db.VarChar(20)
+  /// El primero de la tienda: los avisos sin `source_id` llegaron por él.
+  is_primary             Boolean   @default(false)
+  mailbox_local_part     String    @unique @db.VarChar(64)
+  mailbox_domain         String    @db.VarChar(255)
+  mailbox_rotated_at     DateTime? @db.Timestamptz(6)
+  /// Cuándo llegó su primer aviso auténtico: confirma el correo.
+  confirmed_at           DateTime? @db.Timestamptz(6)
+  last_notice_at         DateTime? @db.Timestamptz(6)
+  gmail_code_encrypted   String?   @db.Text
+  gmail_code_received_at DateTime? @db.Timestamptz(6)
+  gmail_code_expires_at  DateTime? @db.Timestamptz(6)
+  connection_guide       Json?     @db.JsonB
+  created_by_user_id     Int?
+  updated_by_user_id     Int?
+  removed_at             DateTime? @db.Timestamptz(6)
+  created_at             DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization organizations                    @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store        stores?                          @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  stores       payment_notice_source_stores[]
+  accounts     payment_notice_source_accounts[]
+  notices      bank_payment_notices[]
+  holds        payment_notice_holds[]
+
+  @@index([organization_id, status])
+  @@index([store_id])
+  @@map("payment_notice_sources")
+}
+
+/// Tiendas a las que sirve un correo. Un correo de tienda también tiene su fila.
+model payment_notice_source_stores {
+  id         Int      @id @default(autoincrement())
+  source_id  Int
+  store_id   Int
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  source payment_notice_sources @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store  stores                 @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([source_id, store_id])
+  @@index([store_id])
+  @@map("payment_notice_source_stores")
+}
+
+/// Cuentas que avisan a un correo. La misma cuenta puede avisar a varios.
+model payment_notice_source_accounts {
+  id              Int      @id @default(autoincrement())
+  source_id       Int
+  bank_account_id Int
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  source       payment_notice_sources @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  bank_account bank_accounts          @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([source_id, bank_account_id])
+  @@index([bank_account_id])
+  @@map("payment_notice_source_accounts")
+}
+
+/// Aviso de un correo de la organización que no se sabe de qué tienda es:
+/// ninguna tienda lo usa hasta que una persona elige.
+model payment_notice_holds {
+  id                  Int       @id @default(autoincrement())
+  organization_id     Int
+  source_id           Int
+  /// `pending` | `assigned` | `discarded` | `duplicate` (copia de otro en espera: `notice.copy_of`)
+  status              String    @default("pending") @db.VarChar(20)
+  /// `no_sale` | `several_stores` | `several_accounts` | `unreadable`
+  reason              String    @db.VarChar(30)
+  candidate_store_ids Int[]
+  occurred_at         DateTime? @db.Timestamptz(6)
+  received_at         DateTime  @db.Timestamptz(6)
+  /// Lo leído del aviso, listo para guardarlo en la tienda elegida.
+  notice              Json      @db.JsonB
+  ses_message_id      String    @db.VarChar(255)
+  content_hash        String    @db.VarChar(64)
+  resolved_store_id   Int?
+  resolved_notice_id  Int?
+  resolved_by_user_id Int?
+  resolved_at         DateTime? @db.Timestamptz(6)
+  created_at          DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization organizations          @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  source       payment_notice_sources @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([source_id, ses_message_id])
+  @@unique([source_id, content_hash])
+  @@index([organization_id, status])
+  @@index([status, reason, occurred_at])
+  @@map("payment_notice_holds")
 }
 
 /// Estado de validación de un pago recibido, por origen. Sin fila = pendiente
@@ -21787,7 +22161,7 @@ model payment_validation_records {
   source_type          String                         @db.VarChar(30)
   source_id            Int
   status               payment_validation_status_enum @default(pending)
-  /// `manual` | `assistant` (solo indicador en PR1)
+  /// `manual` | `assistant` (validación automática, QUI-1449)
   validation_source    String?                        @db.VarChar(20)
   notice_id            Int?
   score                Int?
@@ -21813,7 +22187,7 @@ model payment_validation_events {
   id            Int      @id @default(autoincrement())
   store_id      Int
   record_id     Int
-  /// `validated` | `rejected` | `notice_linked` | `notice_released`
+  /// `validated` | `auto_validated` | `rejected` | `notice_linked` | `notice_released`
   action        String   @db.VarChar(30)
   actor_user_id Int?
   reason        String?  @db.VarChar(500)
@@ -21924,6 +22298,75 @@ model payment_receipt_fingerprints {
   @@index([store_id, receipt_sha256])
   @@index([store_id, reference_norm, amount])
   @@map("payment_receipt_fingerprints")
+}
+
+/// QUI-1462 — «¿entró este pago?»: quién preguntó, por dónde y qué se le
+/// respondió. Nunca guarda la imagen ni otros movimientos del banco.
+model payment_checks {
+  id                  Int       @id @default(autoincrement())
+  store_id            Int
+  user_id             Int
+  /// `vex` | `whatsapp` | `screen`
+  channel             String    @db.VarChar(20)
+  attachment_id       String?   @db.VarChar(100)
+  receipt_sha256      String?   @db.VarChar(64)
+  /// Fila de `payment_ai_analyses` con lo leído de la foto.
+  analysis_id         Int?
+  /// Venta indicada al preguntar (`order_payment:<id>`).
+  payment_ref         String?   @db.VarChar(60)
+  /// NULL si no se supo el valor.
+  amount              Decimal?  @db.Decimal(14, 2)
+  /// Hora leída o preguntada.
+  asked_at            DateTime? @db.Timestamptz(6)
+  window_from         DateTime? @db.Timestamptz(6)
+  window_to           DateTime? @db.Timestamptz(6)
+  /// `confirmed` | `pending` | `already_used` | `mismatch`, o por qué no hubo respuesta.
+  status              String    @db.VarChar(20)
+  answer              Json
+  notice_id           Int?
+  follow_up_until     DateTime? @db.Timestamptz(6)
+  settled_at          DateTime? @db.Timestamptz(6)
+  applied_payment_ref String?   @db.VarChar(60)
+  applied_at          DateTime? @db.Timestamptz(6)
+  created_at          DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, created_at])
+  @@index([store_id, receipt_sha256])
+  @@map("payment_checks")
+}
+
+/// QUI-1462 — intento frenado: se quiso usar un pago que no correspondía.
+model payment_blocked_attempts {
+  id                      Int       @id @default(autoincrement())
+  store_id                Int
+  /// `already_used` | `no_bank_notice` | `amount_mismatch` | `edit_signals`
+  reason                  String    @db.VarChar(30)
+  /// `open` | `resolved` (el aviso llegó después)
+  status                  String    @default("open") @db.VarChar(20)
+  /// `vex` | `whatsapp` | `screen`
+  channel                 String    @db.VarChar(20)
+  amount                  Decimal?  @db.Decimal(14, 2)
+  notice_amount           Decimal?  @db.Decimal(14, 2)
+  payment_ref             String?   @db.VarChar(60)
+  conflicting_payment_ref String?   @db.VarChar(60)
+  notice_id               Int?
+  check_id                Int?
+  receipt_sha256          String?   @db.VarChar(64)
+  user_id                 Int?
+  cash_session_id         Int?
+  occurred_at             DateTime  @default(now()) @db.Timestamptz(6)
+  resolved_at             DateTime? @db.Timestamptz(6)
+  /// `<reason>:<payment_ref | sha256 | check_id>`
+  dedup_key               String    @db.VarChar(120)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, dedup_key])
+  @@index([store_id, status, occurred_at])
+  @@map("payment_blocked_attempts")
 }
 
 /// Copias públicas (varios anchos en WebP) de imágenes de la tienda. Solo hay

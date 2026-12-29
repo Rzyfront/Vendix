@@ -56,11 +56,11 @@ import { describePriceTierRule } from '../../utils/price-tier-rule.util';
           (click)="toggle()"
           [attr.aria-expanded]="isOpen()"
           [attr.aria-haspopup]="'listbox'"
-          [title]="selectedTier()?.name || 'Tarifa default'"
+          [title]="selectedTier()?.name || 'Precio normal'"
         >
           <app-icon name="tag" [size]="12"></app-icon>
           <span class="truncate max-w-[110px]">{{
-            selectedTier()?.name || 'Default'
+            selectedTier()?.name || 'Precio normal'
           }}</span>
           @if (isPackageUnit()) {
             <span class="tier-chip__pkg">× {{ unitsPerPackage() }}</span>
@@ -79,7 +79,7 @@ import { describePriceTierRule } from '../../utils/price-tier-rule.util';
             [class.tier-menu__item--selected]="selectedTierId() === null"
             (click)="select(null)"
           >
-            <span class="font-medium">Default (sin tarifa)</span>
+            <span class="font-medium">Precio normal</span>
           </button>
           @for (tier of visibleTiers(); track tier.id) {
             <button
@@ -161,7 +161,7 @@ import { describePriceTierRule } from '../../utils/price-tier-rule.util';
       .tier-chip__pkg {
         font-size: 9px;
         color: color-mix(in srgb, var(--color-primary) 80%, var(--color-text-primary));
-        background: rgba(255, 255, 255, 0.4);
+        background: var(--dark-paper-soft, rgba(255, 255, 255, 0.4));
         padding: 0 4px;
         border-radius: 4px;
       }

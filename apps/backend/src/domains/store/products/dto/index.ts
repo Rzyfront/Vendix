@@ -29,6 +29,16 @@ import {
 import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
+import {
+  CATALOG_CHANNELS,
+  CATALOG_KDS_DELIVERY,
+  CATALOG_PRODUCT_TYPES,
+  CATALOG_STATES,
+  CATALOG_USES,
+  type CatalogChannel,
+  type CatalogKdsDelivery,
+  type CatalogUse,
+} from '../services/product-catalog-filters.util';
 
 // Los 6 enums espejo del catálogo se declaran en `./product-enums` (módulo hoja).
 // Se importan aquí para que las clases de este archivo los usen en `@IsEnum(...)`,
@@ -47,6 +57,10 @@ import {
 } from './product-enums';
 
 export * from './product-enums';
+
+// Módulo hoja: también lo usa el DTO de edición masiva (mismo ciclo de swc).
+import { SaleUomDto } from './sale-uom.dto';
+export * from './sale-uom.dto';
 
 // El normalizador del mapa vive en el módulo hoja de bulk-edit (NO importar
 // valores desde este barrel: ver la cabecera de `product-enums.ts` y de
@@ -241,23 +255,6 @@ export class SetVariantImageDto {
   @MaxLength(500)
   image_url!: string;
 }
-
-/**
- * QUI-978 — una UoM en la que se puede vender el producto.
- */
-export class SaleUomDto {
-  @ApiPropertyOptional({ description: 'Id en el catálogo units_of_measure.' })
-  @IsInt()
-  @Type(() => Number)
-  uom_id!: number;
-
-  @ApiPropertyOptional({ description: 'La principal: pide el peso en ella y el precio está expresado en ella. Exactamente una por producto.' })
-  @IsOptional()
-  @IsBoolean()
-  @Type(() => Boolean)
-  is_principal?: boolean;
-}
-
 
 /**
  * QUI-432 — one product included in a combo, edited from the product form.
@@ -1691,6 +1688,22 @@ export class UpdateProductDto {
 }
 
 /**
+ * Lista en la query (`?x=1,2` o `x` repetido). Vacío → `undefined` (sin
+ * filtro). Lee `obj`, no `value`: la conversión implícita del pipe global ya
+ * habría tocado el valor.
+ */
+const QueryList = (kind: 'number' | 'string') =>
+  Transform(({ obj, key }) => {
+    const raw = obj?.[key];
+    if (raw === undefined || raw === null) return undefined;
+    const parsed = (Array.isArray(raw) ? raw : String(raw).split(','))
+      .map((item: unknown) => String(item).trim())
+      .filter((item: string) => item !== '')
+      .map((item: string) => (kind === 'number' ? Number(item) : item));
+    return parsed.length === 0 ? undefined : parsed;
+  });
+
+/**
  * Query de `GET /store/products` y `GET /store/products/ids`. Todo booleano de
  * este DTO usa `@QueryBoolean()`, nunca `@Type(() => Boolean)`: con la
  * conversión implícita del pipe global, `?campo=false` llegaba como `true`
@@ -1995,6 +2008,105 @@ export class ProductQueryDto {
   @IsInt({ each: true })
   @Type(() => Number)
   ids?: number[];
+
+  // QUI-1410 — filtros de varios valores de la edición masiva. Dentro de un
+  // filtro los valores se unen; entre filtros se combinan. Cómo se traducen:
+  // `services/product-catalog-filters.util.ts`.
+  /** Con `without_brand=true` suma además los productos sin marca. */
+  @IsOptional()
+  @QueryList('number')
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  brand_ids?: number[];
+
+  @IsOptional()
+  @QueryList('string')
+  @IsArray()
+  @IsIn(CATALOG_PRODUCT_TYPES, { each: true })
+  product_types?: string[];
+
+  /** Solo activo/inactivo: «Archivado» = eliminado (QUI-1097). */
+  @IsOptional()
+  @QueryList('string')
+  @IsArray()
+  @IsIn(CATALOG_STATES, { each: true })
+  states?: string[];
+
+  @IsOptional()
+  @QueryList('string')
+  @IsArray()
+  @IsIn(CATALOG_CHANNELS, { each: true })
+  channels?: CatalogChannel[];
+
+  @IsOptional()
+  @QueryList('number')
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  tax_category_ids?: number[];
+
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  without_tax?: boolean;
+
+  @IsOptional()
+  @QueryList('number')
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  price_tier_ids?: number[];
+
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  without_price_tier?: boolean;
+
+  @IsOptional()
+  @QueryList('number')
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  kds_ids?: number[];
+
+  /** Sin estación propia: usa la estación por defecto de la tienda. */
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  without_kds?: boolean;
+
+  @IsOptional()
+  @QueryList('string')
+  @IsArray()
+  @IsIn(CATALOG_KDS_DELIVERY, { each: true })
+  kds_delivery_modes?: CatalogKdsDelivery[];
+
+  @IsOptional()
+  @QueryList('string')
+  @IsArray()
+  @IsIn(CATALOG_USES, { each: true })
+  uses?: CatalogUse[];
+
+  /** `false` = agotado: lleva inventario y no tiene unidades disponibles. */
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  has_stock?: boolean;
+
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  is_on_sale?: boolean;
+
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  has_image?: boolean;
 }
 
 // Product Variants DTOs

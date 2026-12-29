@@ -34,6 +34,13 @@ import {
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
+import {
+  type WompiLookup,
+  startedInPreviousAccount,
+  wompiAccounts,
+  wompiLookup,
+} from '../../store/payments/processors/wompi/wompi-accounts';
+import { refusedByGateway } from '../../store/payments/connectors/payment-gateways';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
 import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
@@ -41,6 +48,7 @@ import { S3Service } from '@common/services/s3.service';
 import {
   resolveTip,
   resolveTipPolicy,
+  type TipsSettingsLike,
 } from '../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { AddItemsToTableSessionDto } from '../../store/tables/dto';
@@ -282,6 +290,36 @@ const DINER_PAID_SELECT = {
     },
   },
 } satisfies Prisma.ordersSelect;
+
+/**
+ * Propina sugerida que ve el comensal, sobre los productos brutos. `null` si la
+ * tienda no la sugiere o la orden ya tiene propina.
+ */
+function suggestedTipFor(
+  order: {
+    tip_amount?: unknown;
+    subtotal_amount?: unknown;
+    tax_amount?: unknown;
+    stores?: { store_settings?: { settings?: unknown } | null } | null;
+  },
+  payable: number,
+): BillView['suggested_tip'] {
+  if (Number(order.tip_amount ?? 0) > 0) return null;
+  const settings = order.stores?.store_settings?.settings as { pos?: { tips?: TipsSettingsLike } } | null | undefined;
+  const { suggested } = resolveTipPolicy(settings?.pos?.tips, true);
+  if (!suggested) return null;
+  const round2 = (v: number) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
+  const grossBase = round2(Number(order.subtotal_amount ?? 0) + Number(order.tax_amount ?? 0));
+  const { amount } = resolveTip({ tip_type: suggested.type, tip_value: suggested.value }, grossBase, round2);
+  if (!(amount > 0)) return null;
+  return {
+    label: suggested.type === 'percentage' ? `Propina sugerida (${suggested.value}%)` : 'Propina sugerida',
+    type: suggested.type,
+    value: suggested.value,
+    amount,
+    total_with_tip: round2(payable + amount),
+  };
+}
 
 /**
  * QUI-1343 — what the diner already paid, from the settled payments, as the
@@ -1230,44 +1268,15 @@ export class EcommerceTablesService {
     );
 
     // Propina sugerida (informativa). Base = productos brutos del bill.
-    let suggestedTip: BillView['suggested_tip'] = null;
-    const existingTip = Number((orderRow as any)?.tip_amount ?? 0);
-    if (!(existingTip > 0)) {
-      const policy = resolveTipPolicy(
-        (orderRow?.stores?.store_settings?.settings as any)?.pos?.tips,
-        true,
-      );
-      if (policy.suggested) {
-        const round2 = (v: number) =>
-          Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
-        const grossBase = round2(
-          Number(order?.subtotal_amount ?? 0) +
-            Number((order as any)?.tax_amount ?? 0),
-        );
-        const amount = resolveTip(
-          {
-            tip_type: policy.suggested.type,
-            tip_value: policy.suggested.value,
-          },
-          grossBase,
-          round2,
-        ).amount;
-        if (amount > 0) {
-          suggestedTip = {
-            label:
-              policy.suggested.type === 'percentage'
-                ? `Propina sugerida (${policy.suggested.value}%)`
-                : 'Propina sugerida',
-            type: policy.suggested.type,
-            value: policy.suggested.value,
-            amount,
-            total_with_tip: round2(
-              (balanceDue > 0 ? balanceDue : grandTotal) + amount,
-            ),
-          };
-        }
-      }
-    }
+    const suggestedTip = suggestedTipFor(
+      {
+        tip_amount: orderRow?.tip_amount,
+        subtotal_amount: order?.subtotal_amount,
+        tax_amount: (order as any)?.tax_amount,
+        stores: orderRow?.stores,
+      },
+      balanceDue > 0 ? balanceDue : grandTotal,
+    );
 
     return {
       table: { id: table.id, name: table.name },
@@ -1569,6 +1578,9 @@ export class EcommerceTablesService {
       select: {
         currency: true,
         ...DINER_PAID_SELECT,
+        subtotal_amount: true,
+        tax_amount: true,
+        stores: { select: { store_settings: { select: { settings: true } } } },
       },
     });
     if (!order) {
@@ -1620,6 +1632,10 @@ export class EcommerceTablesService {
     // do NOT close the session and do NOT touch cash registers /
     // accounting; the staff will reconcile in their own flow.
     if (methodType === 'cash' || methodType === 'bank_transfer') {
+      // QUI-1449 — el comensal ve «Total con propina» y puede transferir ese
+      // valor, aunque el pago se registre sin ella. La validación automática lo
+      // usa para no tomar ese dinero como el de otro cliente.
+      const suggestedTip = methodType === 'bank_transfer' ? suggestedTipFor(order, amount) : null;
       const payment = await this.prisma.payments.create({
         data: {
           order_id: session.order_id,
@@ -1636,6 +1652,7 @@ export class EcommerceTablesService {
             table_id: table.id,
             method_type: methodType,
             diner_user_id: userId ?? null,
+            ...(suggestedTip ? { suggested_tip: suggestedTip.amount } : {}),
           },
         },
       });
@@ -1734,14 +1751,21 @@ export class EcommerceTablesService {
           gateway_reference: { not: null },
           store_payment_method: { system_payment_method: { type: 'wompi' } },
         },
-        select: { id: true, amount: true, gateway_reference: true },
+        select: { id: true, amount: true, gateway_reference: true, created_at: true },
         orderBy: { created_at: 'desc' },
       });
+      const accounts = wompiAccounts(wompiMethod.custom_config, this.paymentEncryptionService);
+      // The new account does not know a reference of the previous one: the diner
+      // could pay it in both (QUI-1405).
       const reusable = pendingOnline.find(
-        (p) => Math.round(Number(p.amount) * 100) === Math.round(amount * 100),
+        (p) =>
+          Math.round(Number(p.amount) * 100) === Math.round(amount * 100) &&
+          !startedInPreviousAccount(accounts, p.created_at),
       );
       await this.assertNoOverlappingWompiCharge(
-        client,
+        // The earlier attempt may be in the account the store had before.
+        (startedAt) =>
+          wompiLookup(this.wompiClientFactory, `store-${store_id}`, accounts, startedAt),
         pendingOnline.filter((p) => p.id !== reusable?.id),
         amount,
         balanceDue,
@@ -1752,6 +1776,11 @@ export class EcommerceTablesService {
       if (reusable?.gateway_reference) {
         reference = reusable.gateway_reference;
         paymentId = reusable.id;
+        // Conectores keeps the keys by the last attempt (QUI-1405).
+        await this.prisma.payments.updateMany({
+          where: { id: reusable.id, state: 'pending' },
+          data: { updated_at: new Date() },
+        });
       } else {
         reference = `vendix_${store_id}_${session.order_id}_${Date.now()}`;
         const created = await this.prisma.payments.create({
@@ -1911,17 +1940,25 @@ export class EcommerceTablesService {
    * would pay twice. An attempt that never reached Wompi blocks nothing.
    */
   private async assertNoOverlappingWompiCharge(
-    client: WompiClient,
-    others: Array<{ id: number; amount: unknown; gateway_reference: string | null }>,
+    lookupFor: (startedAt: Date | null) => WompiLookup,
+    others: Array<{
+      id: number;
+      amount: unknown;
+      gateway_reference: string | null;
+      created_at: Date | null;
+    }>,
     amount: number,
     balanceDue: number,
     currency: string,
   ): Promise<void> {
     let inProgress = 0;
     let unverified = false;
+    let refused = false;
     for (const other of others) {
       try {
-        const found = await client.getTransactionsByReference(other.gateway_reference!);
+        const found = await lookupFor(other.created_at).getTransactionsByReference(
+          other.gateway_reference!,
+        );
         const live = (found?.data ?? []).find((t) =>
           ['PENDING', 'APPROVED'].includes(String(t.status)),
         );
@@ -1930,6 +1967,7 @@ export class EcommerceTablesService {
         // Unknown is not «free»: counting it avoids charging the diner twice.
         inProgress += Number(other.amount);
         unverified = true;
+        refused ||= refusedByGateway(err);
         this.logger.warn(
           `payTable: could not check Wompi payment ${other.id}: ${(err as Error).message}`,
         );
@@ -1938,9 +1976,11 @@ export class EcommerceTablesService {
     if (inProgress > 0 && amount + inProgress > balanceDue + 0.01) {
       throw new VendixHttpException(
         ErrorCodes.POS_TABLE_CHARGE_IN_PROGRESS_001,
-        unverified
-          ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
-          : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
+        refused
+          ? 'No pudimos verificar tu pago en línea anterior: Wompi ya no acepta las llaves de la cuenta donde empezó. Pídele al mesero que confirme en Wompi que ese pago no se hizo antes de cobrar.'
+          : unverified
+            ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
+            : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
       );
     }
   }
@@ -2039,35 +2079,20 @@ export class EcommerceTablesService {
       };
     }
 
-    // Resolve Wompi client (same shape as `payTable`).
-    const wompiMethod = await this.prisma.store_payment_methods.findFirst({
-      where: {
-        state: 'enabled',
-        system_payment_method: { type: 'wompi' },
-      },
-      include: { system_payment_method: true },
-    });
-    if (!wompiMethod?.custom_config) {
+    // The keys of the payment's own method, even if it was turned off or
+    // disconnected meanwhile: the diner already paid (QUI-1405).
+    const customConfig = payment.store_payment_method?.custom_config;
+    if (!customConfig) {
       throw new VendixHttpException(
         ErrorCodes.PAY_METHOD_DISABLED_001,
         'Wompi no está configurado para esta tienda',
       );
     }
-    const cfg = this.paymentEncryptionService.decryptConfig(
-      wompiMethod.custom_config as Record<string, any>,
-      'wompi',
-    );
-    const wompiConfig = {
-      public_key: cfg.public_key,
-      private_key: cfg.private_key,
-      events_secret: cfg.events_secret || '',
-      integrity_secret: cfg.integrity_secret || '',
-      environment:
-        (cfg.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-    const client: WompiClient = this.wompiClientFactory.getClient(
+    const client = wompiLookup(
+      this.wompiClientFactory,
       `store-${store_id}`,
-      wompiConfig,
+      wompiAccounts(customConfig, this.paymentEncryptionService),
+      payment.created_at,
     );
 
     // Lookup priority: real Wompi id first, then Vendix reference.
@@ -2122,7 +2147,7 @@ export class EcommerceTablesService {
 
     // Same path as the webhook (QUI-1343): one place moves the payment, books the
     // sale and updates the order balance, whoever arrives first.
-    await this.webhookHandler.applyWompiTransaction(txn);
+    await this.webhookHandler.applyWompiTransaction(txn, store_id);
     const finalPayment = await this.prisma.payments.findUnique({
       where: { id: payment.id },
       select: { state: true, transaction_id: true, amount: true },

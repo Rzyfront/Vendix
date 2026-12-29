@@ -7,8 +7,10 @@ import {
   CLAIM_MAX_JOBS,
   PRINT_JOB_REASONS,
   PRINTING_LEASE_MS,
+  SHEET_PRINTING_LEASE_MS,
 } from '../vendix-print.constants';
 import { PrintJobResultDto } from '../dto/print-agent.dto';
+import { isSheetPaper } from '../utils/print-paper.util';
 import { PrintJobsService } from './print-jobs.service';
 
 /**
@@ -44,7 +46,7 @@ export class PrintAgentJobsService {
         content_html: true,
         content_meta: true,
         created_at: true,
-        printer: { select: { printer_key: true, paper_width_mm: true } },
+        printer: { select: { printer_key: true, paper_width_mm: true, dpi: true } },
       },
     });
 
@@ -58,18 +60,24 @@ export class PrintAgentJobsService {
         data: { status: 'sent', claim_id, lease_expires_at, attempts: { increment: 1 } },
       });
       if (count === 0) continue;
-      const { items_key: _, notices: __, ...layout } = (content_meta ?? {}) as Record<
-        string,
-        unknown
-      >;
+      const {
+        items_key: _,
+        notices: __,
+        local: ___,
+        page,
+        ...layout
+      } = (content_meta ?? {}) as Record<string, unknown>;
       claimed.push({
         ...job,
         claim_id,
         lease_expires_at,
         printer_key: printer.printer_key,
         paper_width_mm: printer.paper_width_mm,
+        dpi: printer.dpi,
         html: content_html,
         layout,
+        // Hojas: tamaño y márgenes de la plantilla. En un rollo no hay página.
+        page: page ?? null,
       });
     }
     return claimed;
@@ -80,6 +88,12 @@ export class PrintAgentJobsService {
    * con la reserva vencida o el trabajo movido a otra impresora, no.
    */
   async start(agentId: number, id: number, claimId: string): Promise<{ can_print: boolean }> {
+    const job = await this.prisma.print_jobs.findFirst({
+      where: { id, agent_id: agentId },
+      select: { printer: { select: { paper_width_mm: true } } },
+    });
+    const lease =
+      job && isSheetPaper(job.printer.paper_width_mm) ? SHEET_PRINTING_LEASE_MS : PRINTING_LEASE_MS;
     const now = new Date();
     const { count } = await this.prisma.print_jobs.updateMany({
       where: {
@@ -91,7 +105,7 @@ export class PrintAgentJobsService {
       },
       data: {
         printing_started_at: now,
-        lease_expires_at: new Date(now.getTime() + PRINTING_LEASE_MS),
+        lease_expires_at: new Date(now.getTime() + lease),
       },
     });
     return { can_print: count === 1 };

@@ -951,6 +951,17 @@ describe('TableSessionPageComponent waiter delivery', () => {
     });
   });
 
+  it('QUI-1458: lo que va a producción no muestra «Entregando…»; lo demás sí', () => {
+    settings.set({ restaurant: { auto_delivery: true } });
+    toast.show = jasmine.createSpy('show').and.returnValue('aviso');
+    const line = (id: number, fulfillment_destination: string) =>
+      ({ id, item_type: 'physical', fulfillment_destination, cancelled_at: null }) as TableSessionOrderItem;
+    component.session.set(session([]));
+    api.addItems.and.returnValue(of(session([line(1, 'stock'), line(2, 'production')])));
+    component.onAddItems([{ product_id: 1, quantity: 1 } as TableSessionAddItem]);
+    expect([...component['autoDelivery'].waiting()]).toEqual([1]);
+  });
+
   /**
    * Sin sobreventa — `INV_STOCK_INSUFFICIENT_LINES` / `INV_STOCK_002`.
    *
@@ -1117,6 +1128,35 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.canRemoveItem(unfired)).toBeFalse();
       expect(component.removeDisabledReason(unfired)).toBeNull();
       expect(component.chargedLineText).toBe(CHARGED);
+    });
+
+    it('QUI-1440: con abono y saldo, lo entregado se cancela según el permiso; lo demás dice dónde', () => {
+      const delivered = { ...unfired, delivered_at: '2026-09-23T12:30:00Z' };
+      const base = session([delivered]);
+      component.session.set({
+        ...base,
+        order: { ...base.order!, has_settled_payment: true, delivered_cancel: 'available' },
+      });
+      expect(component.lineRemove(delivered)?.disabledReason).toBe('Ya se entregó: lo cancela un encargado');
+      expect(component.removeDisabledReason(unfired)).toBe(component.partlyPaidLineText);
+      component.onRemoveItem(delivered);
+      expect(component.deliveredCancellation()).toBeNull();
+
+      permissions.set(['store:orders:order_flow:cancel_delivered']);
+      expect(component.lineRemove(delivered)?.disabledReason).toBeUndefined();
+      component.onRemoveItem(delivered);
+      expect(component.deliveredCancellation()?.itemId).toBe(delivered.id);
+      component.deliveredCancellation.set(null);
+    });
+
+    it('QUI-1440: con factura emitida, lo entregado no se cancela y dice que va con nota crédito', () => {
+      const delivered = { ...unfired, delivered_at: '2026-09-23T12:30:00Z' };
+      const base = session([delivered]);
+      permissions.set(['store:orders:order_flow:cancel_delivered']);
+      component.session.set({ ...base, order: { ...base.order!, delivered_cancel: 'invoiced' } });
+      expect(component.removeDisabledReason(delivered)).toBe(component.invoicedLineText);
+      component.onRemoveItem(delivered);
+      expect(component.deliveredCancellation()).toBeNull();
     });
 
     it('con la sesión pagada también cuenta como cobrada', () => {

@@ -53,21 +53,23 @@
       @if (showQuantity() && !cancelsAll()) {
         Se cancelarán {{ quantity() }} de {{ maxQuantity() }} unidades; el resto sigue en la cuenta (y en cocina) y el motivo quedará registrado.
       } @else {
-      Este plato se excluirá de la cuenta y el motivo quedará registrado.
+      {{ delivered() ? 'Este producto' : 'Este plato' }} se excluirá de la cuenta y el motivo quedará registrado.
       }
-      @if (showDestination()) {
+      @if (delivered()) {
+        También se registrará si volvió al inventario o se desperdició.
+      } @else if (showDestination()) {
         También se registrará si decidiste desechar o reutilizar sus insumos.
       }
     </p>
     @if (showDestination()) {
     <fieldset class="space-y-2">
-      <legend class="text-sm font-semibold text-gray-900 mb-2">¿Qué sucede con el plato?</legend>
+      <legend class="text-sm font-semibold text-gray-900 mb-2">{{ delivered() ? '¿Qué pasó con el producto?' : '¿Qué sucede con el plato?' }}</legend>
       <label class="flex gap-3 rounded-lg border border-border p-3 cursor-pointer">
         <input type="radio" name="item-cancellation-destination" value="waste"
           [checked]="destination() === 'waste'"
           [disabled]="inFlight()"
           (change)="destination.set('waste')" />
-        <span><strong>Desechar / registrar merma</strong><br />
+        <span><strong>{{ delivered() ? 'Se desperdició' : 'Desechar / registrar merma' }}</strong><br />
           <span class="text-sm text-text-secondary">No se devuelve al inventario lo que ya se consumió.</span>
         </span>
       </label>
@@ -78,9 +80,11 @@
           [checked]="destination() === 'reuse'"
           [disabled]="!canReuse() || inFlight()"
           (change)="destination.set('reuse')" />
-        <span><strong>Reutilizar / devolver a stock</strong><br />
+        <span><strong>{{ delivered() ? 'Vuelve al inventario' : 'Reutilizar / devolver a stock' }}</strong><br />
           <span class="text-sm text-text-secondary">
-            @if (canReuse()) {
+            @if (delivered()) {
+              Se devuelve al inventario lo que se descontó al entregarlo.
+            } @else if (canReuse()) {
               Devuelve los insumos aprovechables al inventario.
             } @else {
               No hay insumos disparados que reutilizar.
@@ -108,6 +112,7 @@
       [disabled]="inFlight()"
       [value]="reason()"
       (input)="reason.set(reasonInput.value)"></textarea>
+    <ng-content select="[cancellationExtra]" />
     @if (error()) {
       <p role="alert" class="text-sm text-red-700">{{ error() }}</p>
     }
@@ -145,12 +150,12 @@
       </p>
     }
   </div>
-  <div slot="footer" class="flex justify-end gap-2">
+  <div slot="footer" class="flex flex-wrap justify-end gap-2">
     <app-button variant="outline" [disabled]="inFlight()"
       (clicked)="close()">Volver sin cancelar</app-button>
     <app-button variant="outline-danger"
       [loading]="inFlight()"
-      [disabled]="inFlight() || reason().trim().length < 3 || reason().trim().length > 500"
-      (clicked)="onConfirm()">Confirmar cancelación</app-button>
+      [disabled]="inFlight() || confirmBlocked() || reason().trim().length < 3 || reason().trim().length > 500"
+      (clicked)="onConfirm()">{{ confirmLabel() }}</app-button>
   </div>
 </app-modal>

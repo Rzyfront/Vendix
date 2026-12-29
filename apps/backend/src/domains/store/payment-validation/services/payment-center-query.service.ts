@@ -1,5 +1,5 @@
 import { RECEIPT_EVENTS, receiptUploaderFrom } from '../../payments/utils/payment-receipt-uploader.util';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '@common/services/s3.service';
@@ -21,7 +21,11 @@ import {
   formatPaymentRef,
   parsePaymentRef,
 } from '../payment-validation.types';
-import { PaymentMatchingService } from './payment-matching.service';
+import { lastDigits, PaymentMatchingService } from './payment-matching.service';
+import { noticeBankAgrees } from './payment-scoring';
+import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
+import { DISCLAIMER_PENDING } from '../auto/payment-auto-rules';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentCenterQueryDto } from '../dto/payment-center-query.dto';
 
 const DEFAULT_LIMIT = 20;
@@ -61,6 +65,8 @@ export interface PaymentCenterItem {
   currency: string | null;
   state: string;
   validation_state: PaymentValidationState;
+  /** Quién lo validó (`assistant` = validación automática); null si no está validado. */
+  validation_source: 'manual' | 'assistant' | null;
   has_receipt: boolean;
   channel: string | null;
   created_at: string | null;
@@ -98,10 +104,14 @@ const last4 = (v: unknown): string | null => {
  */
 @Injectable()
 export class PaymentCenterQueryService {
+  private readonly logger = new Logger(PaymentCenterQueryService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly matching: PaymentMatchingService,
     private readonly s3: S3Service,
+    private readonly auto: PaymentAutoValidationService,
+    private readonly disclaimer: PaymentDisclaimerService,
   ) {}
 
   /** Solo para `$queryRaw` (no pasa por el scope): el `store_id` va explícito en el SQL. */
@@ -117,8 +127,11 @@ export class PaymentCenterQueryService {
 
   // ==================== SQL ====================
 
-  /** Un SELECT por origen con las mismas columnas y el scope de tienda explícito. */
-  private static unionSql(storeId: number): Prisma.Sql {
+  /**
+   * Un SELECT por origen con las mismas columnas y el scope de tienda explícito.
+   * Público: el panel «Plata protegida» (QUI-1463) suma de esta misma fuente.
+   */
+  static unionSql(storeId: number): Prisma.Sql {
     const orderPayments = Prisma.sql`
       SELECT
         'order_payment'::text AS source_type, p.id AS source_id,
@@ -154,7 +167,8 @@ export class PaymentCenterQueryService {
         o.state::text AS order_state,
         p.created_at AS created_at, p.paid_at AS paid_at, p.created_at AS registered_at,
         (r.validated_at AT TIME ZONE 'UTC') AS validated_at,
-        (r.rejected_at AT TIME ZONE 'UTC') AS rejected_at
+        (r.rejected_at AT TIME ZONE 'UTC') AS rejected_at,
+        CASE WHEN r.status::text = 'validated' THEN r.validation_source::text END AS validation_source
       FROM payments p
       JOIN orders o ON o.id = p.order_id
       LEFT JOIN users u ON u.id = o.customer_id
@@ -202,7 +216,8 @@ export class PaymentCenterQueryService {
         NULL::text,
         (pr.created_at AT TIME ZONE 'UTC'), (pr.paid_at AT TIME ZONE 'UTC'),
         (COALESCE(pr.transfer_submitted_at, pr.created_at) AT TIME ZONE 'UTC'),
-        (r.validated_at AT TIME ZONE 'UTC'), (r.rejected_at AT TIME ZONE 'UTC')
+        (r.validated_at AT TIME ZONE 'UTC'), (r.rejected_at AT TIME ZONE 'UTC'),
+        CASE WHEN r.status::text = 'validated' THEN r.validation_source::text END
       FROM payment_requests pr
       LEFT JOIN service_deposits sd ON sd.payment_request_id = pr.id AND sd.store_id = ${storeId}
       LEFT JOIN users u ON u.id = sd.customer_id
@@ -232,7 +247,7 @@ export class PaymentCenterQueryService {
         COALESCE(lp.transaction_id, '')::text,
         NULL::text,
         lp.created_at, lp.paid_at, lp.created_at,
-        NULL::timestamp, NULL::timestamp
+        NULL::timestamp, NULL::timestamp, NULL::text
       FROM layaway_payments lp
       JOIN layaway_plans pl ON pl.id = lp.layaway_plan_id
       LEFT JOIN users u ON u.id = pl.customer_id
@@ -264,7 +279,7 @@ export class PaymentCenterQueryService {
         COALESCE(lp.transaction_id, '')::text,
         NULL::text,
         lp.created_at, lp.paid_at, lp.created_at,
-        NULL::timestamp, NULL::timestamp
+        NULL::timestamp, NULL::timestamp, NULL::text
       FROM lodging_reservation_payments lp
       JOIN lodging_reservations lr ON lr.id = lp.reservation_id
       LEFT JOIN users u ON u.id = lr.customer_id
@@ -305,6 +320,9 @@ export class PaymentCenterQueryService {
     if (query.state?.length) c.push(Prisma.sql`u.state IN (${Prisma.join(query.state)})`);
     if (query.validation_state?.length) {
       c.push(Prisma.sql`u.validation_state IN (${Prisma.join(query.validation_state)})`);
+    }
+    if (query.validation_source?.length) {
+      c.push(Prisma.sql`u.validation_source IN (${Prisma.join(query.validation_source)})`);
     }
     if (query.method_type?.length) c.push(Prisma.sql`u.method_type IN (${Prisma.join(query.method_type)})`);
     if (query.bank_account_id?.length) {
@@ -383,6 +401,7 @@ export class PaymentCenterQueryService {
       currency: r.currency ?? null,
       state: r.state,
       validation_state: r.validation_state,
+      validation_source: r.validation_source ?? null,
       has_receipt: !!r.has_receipt,
       channel: r.channel ?? null,
       created_at: toIso(r.created_at),
@@ -443,6 +462,8 @@ export class PaymentCenterQueryService {
       channel: r.channel ?? null,
       customer_name: r.customer_name ?? null,
       bank_account_id: r.bank_account_id != null ? Number(r.bank_account_id) : null,
+      resubmitted_at: r.receipt_uploaded_at ?? null,
+      receipt_key: r.receipt_s3_key ?? null,
     }));
     const matches = await this.matching.summarize(matchable);
     for (const { item } of picked) item.match = matches.get(item.ref) ?? null;
@@ -503,7 +524,7 @@ export class PaymentCenterQueryService {
       Prisma.sql`u.validation_state = 'pending'`,
       Prisma.sql`u.source_type IN (${Prisma.join([...VALIDATABLE_SOURCES])})`,
       ...this.buildFilters(
-        { ...query, validation_state: undefined, state: undefined, source: undefined },
+        { ...query, validation_state: undefined, validation_source: undefined, state: undefined, source: undefined },
         this.resolveRange(query, tz),
       ),
     ];
@@ -561,10 +582,12 @@ export class PaymentCenterQueryService {
           where: { id: use.notice_id, store_id: storeId },
           select: {
             id: true, bank: true, amount: true, currency: true, occurred_at: true,
-            payer_name: true, destination_account_last4: true, reference: true,
+            payer_name: true, payer_bank: true, destination_account_last4: true, reference: true,
+            source: { select: { name: true, email: true } },
           },
         })
       : null;
+    const noticeAccount = notice ? await this.accountOfNotice(notice) : null;
     const request =
       ref.source_type === 'payment_request'
         ? await this.prisma.payment_requests.findFirst({
@@ -688,6 +711,8 @@ export class PaymentCenterQueryService {
         score: record?.score ?? null,
         explanation: record?.explanation ?? null,
       },
+      // QUI-1449: por qué no se validó solo; null con la validación automática apagada.
+      auto_validation: item.validation_state === 'pending' ? await this.explainAuto(item.ref) : null,
       matched_notice: notice
         ? {
             id: notice.id,
@@ -696,13 +721,46 @@ export class PaymentCenterQueryService {
             currency: notice.currency,
             occurred_at: toIso(notice.occurred_at),
             payer_name: notice.payer_name,
+            payer_bank: notice.payer_bank ?? null,
             destination_account_last4: notice.destination_account_last4,
             reference: notice.reference,
+            // QUI-1467: por qué correo y a qué cuenta entró.
+            source: notice.source ?? null,
+            destination_account_name: noticeAccount,
             used_at: toIso(use.used_at),
             method: use.method,
           }
         : null,
       history,
     };
+  }
+
+  /** Nombre de la cuenta a la que entró, si solo una de las que cruza la tienda termina así y es de ese banco. */
+  private async accountOfNotice(notice: { bank: string | null; destination_account_last4: string | null }): Promise<string | null> {
+    if (!notice.destination_account_last4) return null;
+    const chosen: Array<{
+      bank_account: { name: string; account_number: string; bank_name: string; bank_code: string | null };
+    }> = await this.prisma.payment_assistant_destination_accounts.findMany({
+      select: { bank_account: { select: { name: true, account_number: true, bank_name: true, bank_code: true } } },
+    });
+    const same = chosen
+      .map((row) => row.bank_account)
+      .filter(
+        (account) =>
+          lastDigits(account.account_number) === notice.destination_account_last4 &&
+          noticeBankAgrees(notice.bank, account.bank_name, account.bank_code) !== false,
+      );
+    return same.length === 1 ? same[0].name : null;
+  }
+
+  /** El detalle se muestra igual si no se puede calcular el motivo. */
+  private async explainAuto(ref: string) {
+    try {
+      const decision = await this.auto.explain(ref);
+      return decision && !(await this.disclaimer.isAccepted()) ? DISCLAIMER_PENDING : decision;
+    } catch (error) {
+      this.logger.warn(`[detail] ${ref}: sin motivo de validación automática: ${(error as Error).message}`);
+      return null;
+    }
   }
 }

@@ -3,10 +3,11 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { isStoreCustomer, resolveCrmViewer } from '../shared/crm-access';
-import { CrmSegmentQueryService, SavedSegmentRef } from './crm-segment-query.service';
-
-/** How a customer belongs to a segment. */
-export type SegmentMembershipVia = 'rule' | 'manual' | 'both';
+import {
+  CrmSegmentQueryService,
+  SavedSegmentRef,
+  SegmentMembershipVia,
+} from './crm-segment-query.service';
 
 export interface CustomerSegmentMembership {
   id: number;
@@ -58,6 +59,16 @@ export interface ImportMembersResult extends Omit<BulkAddResult, 'not_found'> {
   matched: number;
   /** Identifiers of the file without a customer of this store. */
   not_found: string[];
+}
+
+/** Customers of the store behind a list of identifiers. */
+export interface MatchIdentifiersResult {
+  /** Identifier (trimmed, as given) → customer id. */
+  matched: Map<string, number>;
+  /** Identifiers without a customer of this store. */
+  not_found: string[];
+  /** Matched identifiers several customers share → all of them. */
+  shared: Map<string, number[]>;
 }
 
 /** Customers added or removed in one request. */
@@ -365,6 +376,63 @@ export class CrmSegmentMembersService {
     };
   }
 
+  /**
+   * QUI-1411 — manual change of ONE customer in several segments inside the
+   * caller's transaction (bulk edit), with its history. The caller refreshes
+   * the counts once at the end ({@link refreshCounts}).
+   */
+  async changeInTransaction(
+    tx: Prisma.TransactionClient,
+    action: 'added' | 'removed',
+    customerId: number,
+    segments: Array<{ id: number; name: string }>,
+  ): Promise<void> {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_CUSTOMER_001);
+    for (const segment of segments) {
+      const { count } =
+        action === 'added'
+          ? await tx.crm_segment_members.createMany({
+              data: [
+                {
+                  store_id: viewer.store_id,
+                  segment_id: segment.id,
+                  customer_id: customerId,
+                  created_by_user_id: viewer.user_id,
+                },
+              ],
+              skipDuplicates: true,
+            })
+          : await tx.crm_segment_members.deleteMany({
+              where: {
+                store_id: viewer.store_id,
+                segment_id: segment.id,
+                customer_id: customerId,
+              },
+            });
+      if (!count) continue;
+      await tx.crm_segment_member_events.create({
+        data: {
+          store_id: viewer.store_id,
+          segment_id: segment.id,
+          segment_name: segment.name,
+          customer_id: customerId,
+          action,
+          source: MANUAL_ORIGIN.source,
+          created_by_user_id: viewer.user_id,
+        },
+      });
+    }
+  }
+
+  async refreshCounts(segmentIds: number[]): Promise<void> {
+    if (!segmentIds.length) return;
+    const segments = await this.prisma.crm_segments.findMany({
+      where: { id: { in: segmentIds } },
+      select: { id: true, name: true, filter: true, is_dynamic: true },
+    });
+    for (const segment of segments) await this.refreshCount(segment);
+  }
+
   /** Removes the manual rows of several customers; rules are not touched. */
   async removeMany(segmentId: number, customerIds: number[]) {
     const segment = await this.assertSegment(segmentId);
@@ -406,15 +474,11 @@ export class CrmSegmentMembersService {
   }
 
   /**
-   * Adds the customers of an imported file: each identifier is an email, a
-   * document number or a phone of a customer of this store (case, spaces,
-   * dots and the country prefix do not matter).
+   * Finds the customer of this store behind each identifier: an email, a
+   * document number or a phone (case, spaces, dots and the country prefix do
+   * not matter). Only reads; the universal importer uses it row by row.
    */
-  async importIdentifiers(
-    segmentId: number,
-    identifiers: string[],
-  ): Promise<ImportMembersResult> {
-    await this.assertSegment(segmentId);
+  async matchIdentifiers(identifiers: string[]): Promise<MatchIdentifiersResult> {
     const values = [
       ...new Set(identifiers.map((value) => String(value ?? '').trim()).filter(Boolean)),
     ];
@@ -446,24 +510,44 @@ export class CrmSegmentMembersService {
               )`)
         : [];
 
-    const byEmail = new Map<string, number>();
-    const byDocument = new Map<string, number>();
-    const byPhone = new Map<string, number>();
+    const byEmail = new Map<string, number[]>();
+    const byDocument = new Map<string, number[]>();
+    const byPhone = new Map<string, number[]>();
+    const keep = (index: Map<string, number[]>, key: string | null, id: number): void => {
+      if (key) index.set(key, [...(index.get(key) ?? []), id]);
+    };
     for (const row of rows) {
       const id = Number(row.id);
-      if (row.email) byEmail.set(row.email, id);
-      if (row.document) byDocument.set(row.document, id);
-      if (row.phone) byPhone.set(row.phone, id);
+      keep(byEmail, row.email, id);
+      keep(byDocument, row.document, id);
+      keep(byPhone, row.phone, id);
     }
-    const matched = new Set<number>();
+    const matched = new Map<string, number>();
+    const shared = new Map<string, number[]>();
     const notFound: string[] = [];
     for (const value of values) {
-      const id = value.includes('@')
+      const ids = value.includes('@')
         ? byEmail.get(value.toLowerCase())
         : (byDocument.get(digitsOf(value)) ?? byPhone.get(phoneKey(value)));
-      if (id === undefined) notFound.push(value);
-      else matched.add(id);
+      if (!ids) {
+        notFound.push(value);
+        continue;
+      }
+      // The last one, as always; who needs to tell them apart reads `shared`.
+      matched.set(value, ids[ids.length - 1]);
+      if (ids.length > 1) shared.set(value, ids);
     }
+    return { matched, not_found: notFound, shared };
+  }
+
+  /** Adds the customers of an imported file ({@link matchIdentifiers}). */
+  async importIdentifiers(
+    segmentId: number,
+    identifiers: string[],
+  ): Promise<ImportMembersResult> {
+    await this.assertSegment(segmentId);
+    const { matched: byIdentifier, not_found: notFound } = await this.matchIdentifiers(identifiers);
+    const matched = new Set(byIdentifier.values());
     const result = matched.size
       ? await this.addMany(segmentId, [...matched])
       : { added: 0, already: 0, total: null };

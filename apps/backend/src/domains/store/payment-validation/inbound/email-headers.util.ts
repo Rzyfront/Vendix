@@ -113,10 +113,30 @@ export function addressDomain(headerValue: string): string | null {
   return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(domain) ? domain : null;
 }
 
+/** Lowercased address of a header that holds exactly ONE address; `null` with several or none. */
+export function singleAddressOf(headerValue: string): string | null {
+  const unfolded = headerValue.replace(/\r\n(?=[ \t])/g, '').trim();
+  const angles = [...unfolded.matchAll(/<([^<>]*)>/g)];
+  if (angles.length > 1) return null;
+  // Any other `@` outside the brackets may be a second recipient: not safe.
+  if (angles.length === 1 && unfolded.replace(angles[0][0], '').includes('@')) return null;
+  const candidate = (angles.length ? angles[0][1] : unfolded).trim().toLowerCase();
+  return /^[^\s@<>,;:"]+@[^\s@<>,;:"]+$/.test(candidate) ? candidate : null;
+}
+
 /** Lowercased address of a header value (`Name <a@b>` or `a@b`), or `null`. */
 export function addressOf(headerValue: string): string | null {
   const unfolded = headerValue.replace(/\r\n(?=[ \t])/g, '');
   const angle = /<([^<>]{1,320})>/.exec(unfolded);
   const candidate = (angle ? angle[1] : unfolded.split(',')[0]).trim().toLowerCase();
   return /^[^\s@<>,;]+@[^\s@<>,;]+$/.test(candidate) ? candidate : null;
+}
+
+/** Lowercase address without the `+tag` of its local part (`user+caf_=x@gmail.com` -> `user@gmail.com`). */
+export function normalizeForwarder(address: string | null | undefined): string | null {
+  const addr = address ? addressOf(address) : null;
+  if (!addr) return null;
+  const at = addr.lastIndexOf('@');
+  const local = addr.slice(0, at).split('+')[0];
+  return local ? `${local}@${addr.slice(at + 1)}` : null;
 }

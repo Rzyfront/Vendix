@@ -17,6 +17,7 @@ import { parseOrderDateRange } from '../utils/order-date-range.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   Order,
+  OrderFilterSelection,
   OrderQuery,
   PaginatedOrdersResponse,
   OrderStats,
@@ -27,6 +28,7 @@ import {
   PayOrderDto,
   PayOrderResponse,
   OnlineAbonoStatus,
+  AddiLateAnswer,
   ShipOrderDto,
   DeliverOrderDto,
   CancelOrderDto,
@@ -450,6 +452,16 @@ export class StoreOrdersService {
     );
   }
 
+  /** QUI-1412 — exactamente las órdenes del filtro, sin paginar. */
+  getFilterSelection(query: OrderQuery): Observable<OrderFilterSelection> {
+    const params = this.buildQueryParams(query);
+    return this.http
+      .get<{ data: OrderFilterSelection }>(
+        `${this.apiUrl}/store/orders/bulk/selection?${params.toString()}`,
+      )
+      .pipe(map((res) => res.data));
+  }
+
   /**
    * Excel de las órdenes con los mismos filtros de la lista. El error llega sin
    * traducir: `ReportDownloadService` lee el motivo del archivo de respuesta.
@@ -583,6 +595,19 @@ export class StoreOrdersService {
   /** QUI-1287 — descarta el pago en línea pendiente de un abono y libera su monto. */
   discardOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
     return this.postOnlineAbono('discard-wompi-payment', paymentId);
+  }
+
+  /** QUI-1406 — cómo quedó una compra que Addi aprobó tarde y no confirmó haber cancelado. */
+  answerAddiLatePayment(
+    paymentId: number,
+    answer: AddiLateAnswer,
+  ): Observable<{ status: string; message: string }> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/payments/addi/late-payment/${paymentId}`, { answer })
+      .pipe(
+        map((response: any) => response.data || response),
+        catchError((error) => throwError(() => this.buildApiError(error))),
+      );
   }
 
   private postOnlineAbono(action: string, paymentId: number): Observable<OnlineAbonoStatus> {

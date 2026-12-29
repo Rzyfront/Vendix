@@ -37,6 +37,10 @@ import { CreateDianConfigDto } from './dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from './dto/update-dian-config.dto';
 import { ApplyNumberingRangesDto } from './dto/apply-numbering-range.dto';
 import { QueryNumberingRangeDto } from './dto/query-numbering-range.dto';
+import {
+  CreateSupportTestNumberingDto,
+  RunSupportTestSetDto,
+} from './dto/support-test-set.dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { ManualCertificateIssuerAdapter } from './certificates/manual-certificate-issuer.adapter';
 import { buildDianCertificateS3Key } from './certificates/certificate-s3-key.util';
@@ -363,7 +367,8 @@ export class DianConfigController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: ApplyNumberingRangesDto,
   ) {
-    const result = await this.dian_numbering_range_service.applyRanges(id, dto);
+    const result =
+      await this.dian_numbering_range_service.applyRangesFromStore(id, dto);
     return this.response_service.updated(result);
   }
 
@@ -415,6 +420,46 @@ export class DianConfigController {
     await this.dian_config_service.getConfigById(id);
     const result = await this.dian_test_service.getTestSetJobStatus(job_id, id);
     return this.response_service.success(result);
+  }
+
+  /** Envía el set de documento soporte con las cantidades del portal de la DIAN. */
+  @Post(':id/support-test-set')
+  @Permissions('invoicing:write')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async runSupportTestSet(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RunSupportTestSetDto,
+  ) {
+    await this.assertStoreOwned(id);
+    const { resolution_id, ...support_composition } = dto;
+    const result = await this.dian_test_service.enqueueTestSet(
+      id,
+      resolution_id,
+      { support_composition },
+    );
+    return this.response_service.success(result);
+  }
+
+  /** Registra la numeración de pruebas del set, sin salir de la pantalla. */
+  @Post(':id/support-test-set/numbering')
+  @Permissions('invoicing:write')
+  async createSupportTestNumbering(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateSupportTestNumberingDto,
+  ) {
+    await this.assertStoreOwned(id);
+    const result = await this.dian_test_service.createTestNumbering(id, dto);
+    return this.response_service.success(result);
+  }
+
+  /** Como en nómina: la configuración que lleva la organización no se cambia desde una tienda. */
+  private async assertStoreOwned(id: number): Promise<void> {
+    const config = await this.dian_config_service.getConfigById(id);
+    if (config.store_id !== null) return;
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      'El NIT de esta tienda lo lleva la organización. El documento soporte se administra desde el panel de la organización.',
+    );
   }
 
   @Get(':id/test-results')

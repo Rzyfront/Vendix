@@ -13,6 +13,7 @@ import {
   PrintRouteScopes,
   PrintSummary,
   SavePrintRoute,
+  SendLocalPrint,
   SendPrint,
   SentPrint,
 } from './vendix-print.models';
@@ -52,7 +53,7 @@ export class VendixPrintApiService {
 
   updatePrinter(
     id: number,
-    changes: Partial<Pick<PrintPrinter, 'name' | 'paper_width_mm' | 'is_active'>>,
+    changes: Partial<Pick<PrintPrinter, 'name' | 'paper_width_mm' | 'dpi' | 'is_active'>>,
   ): Observable<unknown> {
     return this.http.patch(`${this.baseUrl}/printers/${id}`, changes);
   }
@@ -90,6 +91,25 @@ export class VendixPrintApiService {
 
   send(print: SendPrint): Observable<SentPrint> {
     return this.http.post<{ data: SentPrint }>(`${this.baseUrl}/jobs`, print).pipe(data());
+  }
+
+  /** `null` = sin impresora: la hoja se imprime desde el navegador. */
+  sendLocal(print: SendLocalPrint): Observable<PrintJob | null> {
+    return this.http
+      .post<{ data: { job: PrintJob | null } }>(`${this.baseUrl}/documents`, print)
+      .pipe(map((response) => response.data.job));
+  }
+
+  /**
+   * La saca de la cola y devuelve la hoja para el navegador. Con el mismo
+   * `requestId` la vuelve a entregar: sirve si se perdió la respuesta.
+   */
+  takeForBrowser(id: number, requestId: string): Observable<{ html: string; copies: number }> {
+    return this.http
+      .post<{ data: { html: string; copies: number } }>(`${this.baseUrl}/jobs/${id}/browser`, {
+        request_id: requestId,
+      })
+      .pipe(data());
   }
 
   /** «Reintentar» o, con `printerId`, «Usar otra impresora». */

@@ -173,7 +173,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
-    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda.',
+    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda. Si es una venta a crédito ya devuelta en la que conservaste intereses, ese dinero es el que impide cancelarla: puede quedar así, con los productos devueltos y los intereses cobrados.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
     'Esta orden tiene una factura electrónica aceptada por la DIAN. Emite primero la nota crédito correspondiente y luego cancela la orden.',
   ORD_FISCAL_NOTE_IN_PROGRESS_001:
@@ -610,6 +610,24 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Ese envío del set de pruebas ya no está disponible: pudo expirar o pertenecer a otra configuración fiscal. Vuelve a consultar el estado desde Facturación → Configuración DIAN.',
   DIAN_TEST_SET_008:
     'Hay dos resoluciones activas con el mismo número y rango, y no se puede saber cuál numera. Desactiva la duplicada en Facturación → Impuestos y numeración (en la organización, Resoluciones) antes de emitir: si ambas siguen activas, la que quede atrás repetirá consecutivos ya enviados y la DIAN rechazará todo lo que emita con ellos.',
+  DIAN_TEST_SET_ALREADY_APPROVED:
+    'La DIAN ya aprobó este set de pruebas para tu NIT y software, así que no se envió nada. Usa «Heredar habilitación» en la configuración DIAN de la tienda en lugar de repetirlo.',
+  DIAN_TEST_SET_011:
+    'Vendix todavía no puede enviar el set de pruebas de este tipo de documento. No se envió nada a la DIAN ni se gastó numeración.',
+  DIAN_TEST_SET_012:
+    'El set de pruebas solo usa numeración de pruebas del mismo tipo de documento. No se envió nada a la DIAN ni se gastó numeración; elige la numeración de pruebas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_001:
+    'El set de documento soporte necesita al menos un documento, y no puede exigir más aceptados que enviados. Escribe las cantidades que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_002:
+    'El set de documento soporte se envía completo; la prueba de un solo documento es solo para facturas.',
+  DIAN_SUPPORT_SET_003:
+    'Las notas de ajuste esperan a que la DIAN acepte sus documentos soporte. Consulta el resultado e inténtalo de nuevo.',
+  DIAN_SUPPORT_SET_004:
+    'Revisa la numeración de pruebas: copia la resolución, el prefijo, el rango y las fechas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_005:
+    'Este identificador del set de pruebas también está en otro documento electrónico de la empresa. Compáralos con el portal de la DIAN y corrige el equivocado.',
+  DIAN_SUPPORT_SET_006:
+    'Esta numeración es solo de pruebas y no sirve para documentos reales. Registra la numeración real que autorizó la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
   DIAN_EVENT_001:
@@ -953,6 +971,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Esa combinación de alcance operativo y alcance fiscal no es válida. Revisa cómo opera la organización antes de cambiar el manejo fiscal.',
   FISCAL_SCOPE_CHANGE_BLOCKED:
     'No se puede cambiar el alcance fiscal todavía: hay condiciones previas sin resolver. Revisa los motivos señalados y corrígelos antes de reintentar.',
+  FISCAL_SCOPE_SCHEDULE_UNAVAILABLE:
+    'El cambio no se puede programar todavía. Revisa lo que falta e inténtalo de nuevo.',
+  FISCAL_SCOPE_SCHEDULE_NOT_FOUND:
+    'No hay ningún cambio programado. Actualiza la página para ver el estado actual.',
   FISCAL_SCOPE_FORCE_REASON_REQUIRED:
     'Forzar el cambio de alcance fiscal exige escribir el motivo. Explícalo antes de continuar: queda registrado en la auditoría fiscal.',
   FISCAL_SCOPE_ACCOUNTING_ENTITY_NOT_FOUND:
@@ -1184,7 +1206,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   AI_TOPUP_003:
     'El estado del plan no permite usar IA, así que no se puede comprar la recarga.',
   DUNNING_001: 'No hay una factura pendiente para reintentar el cobro.',
-  FISCAL_NIT_DUPLICATE: 'Ese NIT ya está en otra tienda de la organización.',
+  FISCAL_NIT_DUPLICATE:
+    'Ese NIT ya lo usa otra tienda de la organización. Ante la DIAN un NIT es una sola empresa y las tiendas son sus establecimientos: se configura una sola vez, en la organización.',
   CASH_SESSION_BLIND_CLOSE_001:
     'La tienda usa cierre a ciegas: el resumen se ve después de contar y cerrar.',
   CASH_SESSION_PENDING_001:

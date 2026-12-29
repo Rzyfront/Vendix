@@ -22,13 +22,16 @@ import {
   detectStoreSlugChange,
 } from '../../../../../../shared/utils/store-slug-change-confirm';
 import { STORE_SLUG_EDITOR_ROLES, storeSlugFormatValidator } from '../../../../../../shared/utils/store-slug.util';
+import { StoreRntCardComponent } from '../../../../fiscal-operations/components/store-rnt-card.component';
 import { StoreSettingsService } from '../../general/services/store-settings.service';
 import type { SettingChoiceOption } from '../components/setting-choice.component';
 import { SettingFieldsComponent } from '../components/setting-fields.component';
 import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
+import { SettingsGroupComponent } from '../components/settings-group.component';
 import { SettingsEditorStore } from '../settings-editor.store';
 import type { SettingField } from '../settings-fields';
+import { openGroupIds } from '../settings-open-groups';
 import { OrganizationUpgradeSetting } from './organization-upgrade.setting';
 
 const SLUG = 'general.slug';
@@ -76,6 +79,8 @@ function withCurrent(options: readonly SettingChoiceOption[], current: string): 
     SettingFieldsComponent,
     SettingRowComponent,
     SettingsEditorComponent,
+    SettingsGroupComponent,
+    StoreRntCardComponent,
   ],
   template: `
     <app-settings-editor label="Datos de la tienda">
@@ -111,6 +116,18 @@ function withCurrent(options: readonly SettingChoiceOption[], current: string): 
         <app-setting-fields [fields]="placeFields()" />
       </ng-template>
     </app-settings-editor>
+    @if (openGroups().has('rnt')) {
+      <app-settings-group class="mt-4" label="RNT (Registro Nacional de Turismo)" [titled]="false">
+        <app-setting-row
+          settingId="rnt"
+          name="RNT (Registro Nacional de Turismo)"
+          hint="Sale debajo del NIT en tickets y facturas"
+          layout="field"
+        >
+          <app-store-rnt-card class="w-full" />
+        </app-setting-row>
+      </app-settings-group>
+    }
     <app-organization-upgrade-setting />
   `,
 })
@@ -121,6 +138,7 @@ export class StoreDataEditor {
   private readonly api = inject(StoreSettingsService);
   private readonly currencyApi = inject(CurrencyService);
 
+  protected readonly openGroups = openGroupIds();
   protected readonly nameFields: readonly SettingField[] = [
     { kind: 'text', setting: 'nombre-tienda', path: 'general.name', fallback: '', placeholder: 'Mi Tienda' },
   ];

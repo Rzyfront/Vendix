@@ -18,10 +18,16 @@ import { TransferCreateModalComponent } from './components/transfer-create-modal
 import { TransferDetailModalComponent } from './components/transfer-detail-modal.component';
 import { TransferQuickMoveModalComponent } from './quick-move/transfer-quick-move-modal.component';
 import type {
-  TransferCloseWithLossRequest,
   TransferDispatchRequest,
 } from './advanced/transfer-flow-panel.component';
 import type { TransferFlowNote } from './advanced/transfer-advanced';
+import {
+  isTransferConflict,
+  receiveSuccessMessage,
+  SHORTAGE_SUCCESS,
+  transferMoved,
+  type TransferShortageRequest,
+} from './advanced/transfer-shortage';
 import type {
   TransferPayload,
   TransferPickerRow,
@@ -34,7 +40,7 @@ import {
   TransferStats,
   TransferQuery,
   CreateTransferRequest,
-  CompleteTransferItem} from './interfaces';
+  ReceiveTransferRequest} from './interfaces';
 import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../shared/services/list-url-state.service';
 
 const LIST_URL: ListUrlConfig = {
@@ -162,7 +168,7 @@ const LIST_URL: ListUrlConfig = {
           (cancelTransfer)="onCancel($event)"
           (completeTransfer)="onComplete($event)"
           (dispatchTransfer)="onDispatch($event)"
-          (closeWithLoss)="onCloseWithLoss($event)"
+          (shortage)="onShortage($event)"
           (openNote)="onOpenNote($event)"
         ></app-transfer-detail-modal>
       }
@@ -353,15 +359,16 @@ loadStats(): void {
    * El listado no trae remisiones ni lotes: el detalle se completa con
    * `GET :id` (mismo shape que devuelven despachar/recibir).
    */
-  private reloadSelected(id: number): void {
+  private reloadSelected(id: number, only_if_moved = false): void {
     this.transfersService
       .getById(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (full) => {
-          if (full && this.selectedTransfer()?.id === id) {
-            this.selectedTransfer.set(full);
-          }
+          const shown = this.selectedTransfer();
+          if (!full || shown?.id !== id) return;
+          if (only_if_moved && !transferMoved(shown, full)) return;
+          this.selectedTransfer.set(full);
         },
         error: () => {
           /* el detalle del listado sigue sirviendo */
@@ -395,24 +402,26 @@ loadStats(): void {
       });
   }
 
-  /** D4 — cierra el pendiente como pérdida (solo tras la fecha límite). */
-  onCloseWithLoss(body: TransferCloseWithLossRequest): void {
+  /** Decidir lo que falta, envío de ajuste o llegada de algo perdido (QUI-1452). */
+  onShortage(request: TransferShortageRequest): void {
     const transfer = this.selectedTransfer();
     if (!transfer || this.isSubmitting()) return;
     this.isSubmitting.set(true);
     this.transfersService
-      .closeWithLoss(transfer.id, body)
+      .shortage(transfer.id, request)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updated) => {
           this.isSubmitting.set(false);
-          this.toastService.success('Pendiente cerrado como pérdida.');
+          this.toastService.success(SHORTAGE_SUCCESS[request.path]);
           if (updated) this.selectedTransfer.set(updated);
           this.refresh();
         },
         error: (err) => {
           this.isSubmitting.set(false);
-          this.toastService.error(extractApiError(err).message ?? 'Error al cerrar como pérdida');
+          this.toastService.error(extractApiError(err).message ?? 'No se pudo registrar lo que faltaba');
+          // Otra persona registró algo: la ventana muestra lo que de verdad falta.
+          if (isTransferConflict(err)) this.reloadSelected(transfer.id, true);
         },
       });
   }
@@ -494,22 +503,17 @@ loadStats(): void {
     this.onViewDetail(transfer);
   }
 
-  onComplete(items: CompleteTransferItem[]): void {
+  onComplete(body: ReceiveTransferRequest): void {
     const transfer = this.selectedTransfer();
     if (!transfer) return;
 
     this.isSubmitting.set(true);
     this.transfersService
-      .complete(transfer.id, items)
+      .receive(transfer.id, body)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updated) => {
-          // D4 — una recepción parcial deja la transferencia abierta.
-          this.toastService.success(
-            updated?.status === 'partially_received'
-              ? 'Recepción registrada. Quedan productos por llegar.'
-              : 'Transferencia recibida',
-          );
+          this.toastService.success(receiveSuccessMessage(updated?.status));
           this.showDetailModal.set(false);
           this.isSubmitting.set(false);
           this.refresh();
@@ -517,6 +521,7 @@ loadStats(): void {
         error: (err) => {
           this.toastService.error(extractApiError(err).message ?? 'Error al completar');
           this.isSubmitting.set(false);
+          if (isTransferConflict(err)) this.reloadSelected(transfer.id, true);
         }});
   }
 

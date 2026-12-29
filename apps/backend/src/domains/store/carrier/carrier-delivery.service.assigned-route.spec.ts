@@ -400,5 +400,29 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       );
       expect(where).not.toHaveProperty('id');
     });
+
+    it('un pedido sin remisión se remite por lo pendiente, sin pedir líneas a mano', async () => {
+      prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+      prisma.dispatch_routes.findFirst.mockResolvedValue({
+        id: 400,
+        is_carrier_route: true,
+        stops: [],
+      });
+      prisma.dispatch_notes = { findFirst: jest.fn().mockResolvedValue(null) };
+      prisma.dispatch_route_stops.findFirst.mockResolvedValue({ id: 9 });
+      dispatchNotes.createFromOrder = jest.fn().mockResolvedValue({ id: 91 });
+
+      await expect(service.claim(55)).resolves.toEqual({
+        route_id: 400,
+        stop_id: 9,
+        order_id: 55,
+      });
+      // Sin líneas, `createFromOrder` deja fuera lo cancelado.
+      expect(dispatchNotes.createFromOrder).toHaveBeenCalledWith(55, {
+        target_status: 'confirmed',
+        items: [],
+        route_assignment: { mode: 'existing', route_id: 400 },
+      });
+    });
   });
 });

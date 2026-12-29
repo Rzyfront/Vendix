@@ -45,6 +45,7 @@ import {
 import {
   type OrderEffect,
   applyOrderEffect,
+  assertNoCreditInterestToDecide,
   leavesNothing,
   orderEffectData,
   orderEffectToSave,
@@ -379,6 +380,13 @@ export class PaymentGatewayService {
               ...(methodType === 'wallet' ? { wallet_id: input.wallet_id } : {}) },
             updated_at: new Date() },
         });
+      } else if (isPending && methodType === 'wompi') {
+        // Before asking Wompi, which may charge without answering: Conectores
+        // keeps the keys by the last attempt (QUI-1405).
+        await tx.payments.updateMany({
+          where: { id: payment.id, state: 'pending' },
+          data: { updated_at: new Date() },
+        });
       }
       return { payment, methodType, ref };
     });
@@ -420,6 +428,15 @@ export class PaymentGatewayService {
     const processor = this.getProcessor(methodType);
     if (!processor.isEnabled()) {
       throw new PaymentError(PaymentErrorCodes.PAYMENT_METHOD_DISABLED, 'Payment method is disabled');
+    }
+    // `payment` was read before reserving: with a reference, this is a retry.
+    if (methodType === 'wompi' && payment.gateway_reference) {
+      await (processor as WompiProcessor).assertRetryable({
+        store_id: storeId,
+        gateway_reference: payment.gateway_reference,
+        created_at: payment.created_at,
+        custom_config: payment.store_payment_method!.custom_config,
+      });
     }
     const result = await processor.processPayment(data);
     // A Wompi callback can win while the HTTP provider call is in flight.
@@ -587,7 +604,7 @@ export class PaymentGatewayService {
     }
     const claimed = await this.prisma.payments.updateMany({
       where: { id: payment.id, state: 'pending', financial_account_id: account.id, gateway_reference: null },
-      data: { gateway_reference: reference },
+      data: { gateway_reference: reference, updated_at: new Date() },
     });
     if (!claimed.count) {
       return { success: true, status: 'pending', transactionId: payment.transaction_id ?? undefined,
@@ -762,6 +779,9 @@ export class PaymentGatewayService {
     const reversible =
       payment.state === 'succeeded' ||
       payment.state === 'captured' ||
+      // Addi takes one refund: what went back another way does not use it.
+      (payment.state === 'partially_refunded' &&
+        payment.store_payment_method?.system_payment_method?.type === 'addi') ||
       (options.cancelledSale === true &&
         (payment.state === 'cancelled' || payment.state === 'refunded'));
     if (!reversible) {
@@ -1323,7 +1343,23 @@ export class PaymentGatewayService {
         select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
       });
       const fresh = payments.find((row) => row.id === payment.id);
-      if (!fresh || (fresh.state !== 'succeeded' && fresh.state !== 'captured')) {
+      const methodType = payment.store_payment_method?.system_payment_method?.type;
+      if (methodType === 'addi' && fresh) {
+        // Addi takes one refund per purchase: the next one is handled with it.
+        const earlier = await tx.refunds.count({
+          where: {
+            payment_id: payment.id,
+            refund_method: 'original_payment',
+            state: refunds_state_enum.completed,
+          },
+        });
+        if (earlier > 0) throw new VendixHttpException(ErrorCodes.REFUND_ADDI_ONCE_001);
+      }
+      const refundable =
+        fresh?.state === 'succeeded' ||
+        fresh?.state === 'captured' ||
+        (methodType === 'addi' && fresh?.state === 'partially_refunded');
+      if (!fresh || !refundable) {
         throw new PaymentError(PaymentErrorCodes.VALIDATION_FAILED, 'Payment cannot be refunded');
       }
       // QUI-1360 — its surplus already left (returned or applied to a sale): the
@@ -1336,7 +1372,9 @@ export class PaymentGatewayService {
           order_id,
           state: { in: [refunds_state_enum.completed, ...OPEN_GATEWAY_REFUND_STATES] },
         },
-        select: { state: true, amount: true, payment_id: true, refund_method: true },
+        select: {
+          state: true, amount: true, interest_refund: true, payment_id: true, refund_method: true,
+        },
       });
       if (
         refunds.some(
@@ -1351,14 +1389,17 @@ export class PaymentGatewayService {
       const paid_cents = toCents(fresh.amount);
       const cash_cents = amount == null ? paid_cents : toCents(amount);
       const whole = cash_cents === paid_cents;
-      if (payment.store_payment_method?.system_payment_method?.type === 'wompi' && !whole) {
+      if (methodType === 'wompi' && !whole) {
         throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
       }
       const withheld_cents = whole ? toCents(fresh.withheld_amount) : 0;
       const settled = (row: { amount: unknown; withheld_amount?: unknown }) =>
         toCents(row.amount) + toCents(row.withheld_amount);
-      const sum = (rows: { amount: unknown }[]) =>
-        rows.reduce((total, row) => total + toCents(row.amount), 0);
+      const sum = (rows: { amount: unknown; interest_refund?: unknown }[]) =>
+        rows.reduce(
+          (total, row) => total + toCents(row.amount) + toCents(row.interest_refund),
+          0,
+        );
       const refunded_cents = sum(refunds);
       if (refunded_cents > 0) {
         const receivable = await tx.ar_payments.findMany({
@@ -1385,8 +1426,17 @@ export class PaymentGatewayService {
       }
 
       // QUI-1397 — se revisa antes de pedirle el dinero a la pasarela.
-      const sale = order_effect ? await readReturnedMoneyOrder(tx, order_id) : null;
+      const effect_chosen = !!order_effect;
+      const sale = effect_chosen ? await readReturnedMoneyOrder(tx, order_id) : null;
       const document_cents = cash_cents + withheld_cents;
+      // QUI-1398 — sin elegir, devolver lo último que queda de un crédito ya pagado lo cierra
+      // como reembolsado, y con él decidiría por la persona qué pasa con sus intereses.
+      if (!effect_chosen) {
+        const left_cents = payments
+          .filter((row) => row.state !== 'refunded')
+          .reduce((total, row) => total + toCents(row.amount), 0) - refunded_cents - cash_cents;
+        if (left_cents <= 0) await assertNoCreditInterestToDecide(tx, order_id);
+      }
       const effect = sale && orderEffectToSave(
         sale,
         order_effect,

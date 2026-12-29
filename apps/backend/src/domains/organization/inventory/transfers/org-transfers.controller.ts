@@ -26,6 +26,11 @@ import { CompleteOrgTransferDto } from './dto/complete-org-transfer.dto';
 import { CancelOrgTransferDto } from './dto/cancel-org-transfer.dto';
 import { DispatchOrgTransferDto } from './dto/dispatch-org-transfer.dto';
 import { CloseTransferWithLossDto } from '../../../store/orders/stock-transfers/dto/transfer-advanced.dto';
+import {
+  RecoverLossDto,
+  ResendShortageDto,
+  ResolveShortagesDto,
+} from '../../../store/orders/stock-transfers/dto/transfer-shortage.dto';
 
 /**
  * `/api/organization/inventory/transfers` — org-level stock transfer
@@ -256,6 +261,39 @@ export class OrgTransfersController {
       data,
       'Saldo pendiente cerrado como pérdida',
     );
+  }
+
+  /** QUI-1452 — decidir qué pasa con lo que falta, sin recibir nada más. */
+  @Post(':id/shortages')
+  @Permissions('organization:inventory:transfers:complete')
+  async resolveShortage(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ResolveShortagesDto,
+  ) {
+    const data = await this.transfers.resolveShortage(id, dto.shortages);
+    return this.responseService.success(data, 'Faltante registrado');
+  }
+
+  /** Envío de ajuste: el origen manda de nuevo lo que faltó. */
+  @Post(':id/resend')
+  @Permissions('organization:inventory:transfers:dispatch')
+  async resendShortage(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ResendShortageDto,
+  ) {
+    const data = await this.transfers.resendShortage(id, dto.items);
+    return this.responseService.success(data, 'Envío de ajuste registrado');
+  }
+
+  /** Llegó algo que se había dado por perdido. */
+  @Post(':id/recover-loss')
+  @Permissions('organization:inventory:transfers:complete')
+  async recoverLoss(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RecoverLossDto,
+  ) {
+    const data = await this.transfers.recoverLoss(id, dto.items);
+    return this.responseService.success(data, 'Llegada registrada');
   }
 
   @Post(':id/cancel')

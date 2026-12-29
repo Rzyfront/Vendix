@@ -18,6 +18,8 @@ import { IsString } from 'class-validator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { SavePanelOrderDto } from '../../auth/dto/save-panel-order.dto';
 import { UpdateStoreFiscalDataDto } from './dto/update-store-fiscal-data.dto';
+import { SaveStoreRntDto } from './dto/save-store-rnt.dto';
+import { FiscalNitCheckQueryDto } from '@common/dto/fiscal-nit-check-query.dto';
 import { StoreSlugAvailabilityQueryDto } from '@common/dto/store-slug-availability-query.dto';
 
 export class ApplyTemplateDto {
@@ -157,6 +159,36 @@ export class SettingsController {
   async getFiscalData() {
     const fiscalData = await this.settingsService.getFiscalData();
     return this.responseService.success({ fiscal_data: fiscalData });
+  }
+
+  /**
+   * QUI-1441 — el RNT es de la tienda aunque la identidad fiscal sea de la
+   * organización: por eso tiene entrada propia y no viaja en `fiscal_data`.
+   */
+  @Get('rnt')
+  @Permissions('store:settings:fiscal_data:read')
+  @ApiOperation({ summary: 'Get the tourism registry number (RNT) of the store' })
+  async getRnt() {
+    return this.responseService.success(await this.settingsService.getRnt());
+  }
+
+  @Put('rnt')
+  @Permissions('store:settings:fiscal_data:write')
+  @ApiOperation({ summary: 'Set the tourism registry number (RNT) of the store' })
+  async saveRnt(@Body() dto: SaveStoreRntDto) {
+    const rnt_number = await this.settingsService.saveRnt(dto.rnt_number);
+    return this.responseService.success({ rnt_number }, 'RNT guardado');
+  }
+
+  @Get('fiscal-data/nit-check')
+  @Permissions('store:settings:fiscal_data:read')
+  @ApiOperation({
+    summary: 'Whether another store of the same organization already uses this NIT',
+  })
+  async checkFiscalNit(@Query() query: FiscalNitCheckQueryDto) {
+    return this.responseService.success(
+      await this.settingsService.checkFiscalNit(query.nit),
+    );
   }
 
   @Post('reset')

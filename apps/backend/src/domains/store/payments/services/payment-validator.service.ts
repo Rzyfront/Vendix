@@ -349,6 +349,11 @@ export class PaymentValidatorService {
         return false;
       }
 
+      // QUI-1406: Addi charges only in its own page (`AddiPaymentsService`).
+      if (paymentMethod.system_payment_method.type === 'addi') {
+        return false;
+      }
+
       return true;
     } catch (error) {
       return false;

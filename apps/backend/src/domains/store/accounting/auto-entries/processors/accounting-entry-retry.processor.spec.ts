@@ -1,6 +1,7 @@
 import { RequestContextService } from '../../../../../common/context/request-context.service';
 import { AccountingEntryRetryProcessor } from './accounting-entry-retry.processor';
 import { REFUND_CASH_MOVEMENT_KEY } from '../../../cash-registers/movements/movements.service';
+import { AutoEntryService } from '../auto-entry.service';
 import { MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 
 /**
@@ -14,12 +15,23 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
   const FAILURE_ID = 777;
 
   const createProcessor = () => {
-    const auto_entry_service = {
+    const auto_entry_service: Record<string, jest.Mock> = {
       postAutoEntry: jest.fn(),
       reconcilePurchaseVatContributionEntry: jest.fn(),
       voidRetriedCreditSale: jest.fn(),
+      creditSaleBook: jest.fn(),
       settleSupportDocumentEntry: jest.fn(),
+      carryAfterRetry: jest.fn(),
+      retryIntercompanyTransfer: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
+      retryHoldReason: jest.fn().mockResolvedValue(null),
+      postRetriedEntry: jest.fn((payload: object): unknown => auto_entry_service.postAutoEntry(payload)),
+      withDocumentDate: jest.fn(async (payload: object) => payload),
+      refreshExpenseRefund: jest.fn(async (payload: object) => payload),
+      cancelRetriedExpense: jest.fn(),
+      retryEntriesWaitingFor: jest.fn(),
+      retryEmployeeAdvance: jest.fn(),
+      replayArPaymentRegistered: jest.fn(),
     };
     const failure_service = {
       findOne: jest.fn(),
@@ -183,6 +195,25 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
     expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
   });
 
+  it('QUI-1399: el paso de un anticipo que falló sin asiento se repite entero y solo se cierra si quedó completo', async () => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    const event = { advance_id: 3, organization_id: 3, store_id: 10, amount: 300000 };
+    failure_service.findOne.mockResolvedValue({
+      id: FAILURE_ID, handler_key: 'employee_advance.delivered', resolved_at: null,
+      event_payload: {
+        source_type: 'employee_advance.delivered', source_id: 3, organization_id: 3, store_id: 10, lines: [],
+        employee_advance: { step: 'delivered', event },
+      },
+    });
+    auto_entry_service.retryEmployeeAdvance.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(failure_service.markResolved).not.toHaveBeenCalled();
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(auto_entry_service.retryEmployeeAdvance).toHaveBeenCalledWith('delivered', event);
+    expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+    expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
+  });
+
   describe('venta a crédito cuyo asiento había fallado (QUI-1361)', () => {
     const saleFailure = {
       id: FAILURE_ID,
@@ -200,6 +231,28 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
     });
 
+    it('al entrar los intereses, también los ajusta si la venta ya se canceló (QUI-1398)', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      failure_service.findOne.mockResolvedValue({
+        ...saleFailure,
+        event_payload: { ...saleFailure.event_payload, source_type: 'credit_sale.interest' },
+      });
+      auto_entry_service.postAutoEntry.mockResolvedValue({ id: 502 });
+      await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+      expect(auto_entry_service.voidRetriedCreditSale).toHaveBeenCalledWith({ order_id: 70, organization_id: 3, user_id: 7 });
+    });
+
+    it('QUI-1451: va al libro donde ya está la otra parte de la venta', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      failure_service.findOne.mockResolvedValue(saleFailure);
+      auto_entry_service.creditSaleBook.mockResolvedValue(70);
+      auto_entry_service.postAutoEntry.mockResolvedValue({ id: 503 });
+      await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+      expect(auto_entry_service.postAutoEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ accounting_entity_id: 70 }),
+      );
+    });
+
     it('sin asiento de venta no reversa nada; si la reversa falla, el reintento sigue abierto', async () => {
       const { processor, auto_entry_service, failure_service } = createProcessor();
       failure_service.findOne.mockResolvedValue(saleFailure);
@@ -209,6 +262,105 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       auto_entry_service.voidRetriedCreditSale.mockRejectedValue(new Error('boom'));
       await expect(processor.process({ data: { failure_id: FAILURE_ID } } as any)).rejects.toThrow('boom');
       expect(failure_service.markResolved).not.toHaveBeenCalled();
+    });
+  });
+
+  it('QUI-1451: tras el asiento repite el traslado entre libros; si falla, la fila sigue abierta', async () => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    const event_payload = {
+      source_type: 'payment.received',
+      source_id: 70,
+      organization_id: 3,
+      store_id: 10,
+      lines: [],
+      paid_advance: { payment_id: 70 },
+    };
+    failure_service.findOne.mockResolvedValue({ id: FAILURE_ID, handler_key: 'payment.received', resolved_at: null, event_payload });
+    const entry = { id: 501, accounting_entity_id: 90 };
+    const retry = () => processor.process({ data: { failure_id: FAILURE_ID } } as any);
+
+    auto_entry_service.postAutoEntry.mockResolvedValueOnce(null).mockResolvedValue(entry);
+    await retry();
+    expect(auto_entry_service.carryAfterRetry).not.toHaveBeenCalled();
+
+    auto_entry_service.carryAfterRetry.mockRejectedValueOnce(new Error('boom'));
+    await expect(retry()).rejects.toThrow('boom');
+    expect(failure_service.markResolved).not.toHaveBeenCalled();
+
+    await retry();
+    expect(auto_entry_service.carryAfterRetry).toHaveBeenLastCalledWith(
+      expect.objectContaining({ paid_advance: { payment_id: 70 } }),
+      entry,
+    );
+    expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+  });
+
+  describe('abono de Cartera sin asiento (u3-21)', () => {
+    const event = { ar_id: 50, ar_payment_id: 900, organization_id: 3, store_id: 10, user_id: 7, amount: 300000 };
+    const persist = (failure_service: any, event_payload: unknown) =>
+      failure_service.findOne.mockResolvedValue({
+        id: FAILURE_ID, handler_key: 'ar_payment', resolved_at: null, event_payload,
+      });
+    const skipped = { [AutoEntryService.AR_PAYMENT_REPLAY_KEY]: event, skip_cause: 'SKIPPED_ORIGIN_UNPOSTED' };
+    const run = (processor: any) => processor.process({ data: { failure_id: FAILURE_ID } } as any);
+
+    it('repite el evento en el contexto de su tienda, sin dejarlo como tenant de respaldo', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      persist(failure_service, skipped);
+      let inside: any;
+      auto_entry_service.replayArPaymentRegistered.mockImplementation(async () => {
+        inside = RequestContextService.getContext();
+        return { id: 501 };
+      });
+      const before = RequestContextService.getContext();
+
+      await run(processor);
+
+      expect(auto_entry_service.replayArPaymentRegistered).toHaveBeenCalledWith(event);
+      expect(inside).toMatchObject({ store_id: 10, organization_id: 3, user_id: 7 });
+      expect(inside).not.toBe(before);
+      // Fuera del reintento, el contexto es el mismo de antes (`runIsolated`).
+      expect(RequestContextService.getContext()).toBe(before);
+      expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
+      expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+    });
+
+    it('sin asiento, la fila sigue abierta', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      persist(failure_service, skipped);
+      auto_entry_service.replayArPaymentRegistered.mockResolvedValue(null);
+
+      await run(processor);
+
+      expect(failure_service.markResolved).not.toHaveBeenCalled();
+      expect(failure_service.recordAttempt).not.toHaveBeenCalled();
+      expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
+    });
+
+    it('si falla, registra el intento y relanza para el backoff de la cola', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      persist(failure_service, skipped);
+      const error = new Error('FISCAL_PERIOD_CLOSED');
+      auto_entry_service.replayArPaymentRegistered.mockRejectedValue(error);
+
+      await expect(run(processor)).rejects.toBe(error);
+
+      expect(failure_service.recordAttempt).toHaveBeenCalledWith(FAILURE_ID, error);
+      expect(failure_service.markResolved).not.toHaveBeenCalled();
+    });
+
+    it('la falla con el asiento ya armado (periodo cerrado) sigue por postAutoEntry', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      persist(failure_service, { source_type: 'ar_payment', source_id: 900, organization_id: 3, store_id: 10, lines: [] });
+      auto_entry_service.postAutoEntry.mockResolvedValue({ id: 501 });
+
+      await run(processor);
+
+      expect(auto_entry_service.replayArPaymentRegistered).not.toHaveBeenCalled();
+      expect(auto_entry_service.postAutoEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ source_type: 'ar_payment', source_id: 900 }),
+      );
+      expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
     });
   });
 
@@ -227,6 +379,28 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       expect.objectContaining(event_payload),
     );
     expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+  });
+
+  it.each([
+    [{ id: 501 }, 1],
+    [null, 0],
+  ])('QUI-1400: un traslado entre tiendas se vuelve a armar (asiento %j)', async (entry, resolved) => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    const event_payload = {
+      source_type: 'intercompany_transfer.received',
+      source_id: 7,
+      organization_id: 1,
+      store_id: 4,
+      lines: [],
+    };
+    failure_service.findOne.mockResolvedValue({ id: FAILURE_ID, resolved_at: null, event_payload });
+    auto_entry_service.retryIntercompanyTransfer.mockResolvedValue(entry);
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(auto_entry_service.retryIntercompanyTransfer).toHaveBeenCalledWith(
+      expect.objectContaining(event_payload),
+    );
+    expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
+    expect(failure_service.markResolved).toHaveBeenCalledTimes(resolved);
   });
 
   describe('purchase_vat_contribution retry reconciliation', () => {

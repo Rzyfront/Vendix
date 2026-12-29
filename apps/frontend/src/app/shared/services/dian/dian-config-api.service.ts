@@ -1,3 +1,7 @@
+import type {
+  FiscalEstablishmentsResponse,
+  StoreEstablishmentResponse,
+} from './fiscal-establishments.interface';
 import { HttpClient } from '@angular/common/http';
 import { Injectable, InjectionToken, inject } from '@angular/core';
 import { Observable } from 'rxjs';
@@ -8,7 +12,70 @@ import {
   DianEmissionStatus,
   InvoiceResolution,
 } from '../../../private/modules/store/invoicing/interfaces/invoice.interface';
+import type {
+  SupportTestNumbering,
+  SupportTestNumberingDraft,
+  SupportTestSetComposition,
+} from '../../components/dian/dian-support-test-set-panel/support-test-set.interface';
 import type { ResolutionsInUseResponse } from '../../components/dian/resolutions-in-use.util';
+
+/** Lo que el portal de la DIAN le pide a la empresa, más su numeración de prueba. */
+export interface PayrollTestSetSettings {
+  required_payrolls: number;
+  required_adjustments: number;
+  payroll_prefix: string;
+  adjustment_prefix: string;
+  start_number?: number;
+}
+
+export interface PayrollTestSetDocument {
+  number: string;
+  kind: 'payroll' | 'adjustment';
+  adjustment: 'replace' | 'delete' | null;
+  predecessor: string | null;
+  status: 'sending' | 'pending' | 'accepted' | 'rejected' | 'send_error';
+  sent_at: string | null;
+  messages: string[];
+}
+
+/** Estado del set de pruebas de nómina electrónica (`payroll-test-set`). */
+export interface PayrollTestSetView {
+  dian_configuration_id: number;
+  environment: 'test' | 'production';
+  enablement_status: string;
+  /** Lo que falta en los datos antes de poder enviar. */
+  requirements: Array<{ key: string; label: string; detail?: string }>;
+  defaults: Required<PayrollTestSetSettings>;
+  running: boolean;
+  run:
+    | (Omit<PayrollTestSetSettings, 'start_number'> & {
+        /** Se guardó otro TestSetId después de enviar estos documentos. */
+        outdated: boolean;
+        next_number: number;
+        accepted_payrolls: number;
+        accepted_adjustments: number;
+        rejected: number;
+        pending: number;
+        waiting: boolean;
+        set_verdict: 'accepted' | 'rejected' | null;
+        /** Solo falta confirmar que el portal muestra «Habilitado». */
+        awaiting_portal: boolean;
+        stop_reason: string | null;
+        executed_at: string | null;
+        checked_at: string | null;
+        documents: PayrollTestSetDocument[];
+      })
+    | null;
+  activation: {
+    passed: boolean;
+    enabled: boolean;
+    missing: Array<{ key: string; label: string }>;
+    /** Aprobada por confirmación de una persona: se puede reabrir. */
+    confirmed_by_person: boolean;
+    /** Otra configuración la heredó: reabrir no la desactiva allí. */
+    inherited_by_others: boolean;
+  };
+}
 
 /**
  * Qué puede escribir el host que monta el wizard de habilitación.
@@ -73,6 +140,11 @@ export interface DianApiContext {
   requiresNumberingStore?: () => boolean;
   /** Stores the user can pick when `requiresNumberingStore()` is true. */
   loadNumberingStores?: () => Observable<Array<{ id: number; name: string }>>;
+  /**
+   * El riel pone por su cuenta NIT, nombre y tipo de la configuración, y
+   * rechaza que se los manden (la plataforma, con su propia identidad).
+   */
+  readonly issuerManaged?: boolean;
 }
 
 // ── Rangos de numeración: la verdad de la DIAN vs. lo guardado ────────────
@@ -120,6 +192,8 @@ export interface DianNumberingRangeLocal {
   document_type: string;
   /** ISO; no nulo cuando la resolución local fue archivada (solo lectura). */
   archived_at?: string | null;
+  /** Tiendas que usan esta numeración. Solo en el panel de la organización. */
+  stores?: Array<{ id: number; name: string }>;
 }
 
 export type DianNumberingRangeStatus = 'in_sync' | 'differs' | 'missing_local';
@@ -177,6 +251,19 @@ export interface DianNumberingRange {
    * Esta bandera es la única señal que existe para distinguirlas.
    */
   is_habilitation_numbering: boolean;
+  /**
+   * Tipo de documento con el que queda guardada al sincronizar. Lo decide el
+   * backend. `null` cuando no se puede sincronizar desde esta configuración; el
+   * motivo viene en `blocked_reason`.
+   */
+  document_type?: string | null;
+  blocked_reason?: string | null;
+  /** El prefijo ya está registrado con el mismo NIT en otra cuenta. */
+  registered_elsewhere?: {
+    ranges: Array<{ document_type: string; from: number; to: number }>;
+    /** Los números se cruzan: el backend rechazará registrarla aquí. */
+    blocks_sync: boolean;
+  } | null;
 }
 
 /** Resolución guardada que la DIAN no reporta. Nunca se borra: se señala. */
@@ -242,6 +329,8 @@ export interface DianNumberingRangesResponse {
 export interface DianNumberingRangeApplyItem {
   resolution_number: string;
   prefix: string;
+  /** Tienda que recibe ESTE rango; gana sobre la del lote. */
+  store_id?: number;
 }
 
 /**
@@ -280,6 +369,14 @@ export interface DianNumberingRangeApplyReport {
   applied: number;
   failed: number;
   results: DianNumberingRangeApplyResult[];
+}
+
+/** QUI-1431 · Respuesta de `{rail}/resolutions/note-prefix`. */
+export interface NotePrefixCheck {
+  /** Otra cuenta con el mismo NIT ya usa el prefijo en ese tipo de nota. */
+  used_elsewhere: boolean;
+  /** Prefijo libre para proponer en su lugar. */
+  suggested_prefix: string | null;
 }
 
 /** Tope que acepta el backend en una sola petición. */
@@ -334,6 +431,31 @@ export class DianConfigApiService {
   getResolutionsInUse(): Observable<ApiResponse<ResolutionsInUseResponse>> {
     return this.http.get<ApiResponse<ResolutionsInUseResponse>>(
       this.getApiUrl('resolutions/in-use'),
+    );
+  }
+
+  /** QUI-1451 · Los tres documentos y cada tienda (solo organización). */
+  getEstablishments(): Observable<ApiResponse<FiscalEstablishmentsResponse>> {
+    return this.http.get<ApiResponse<FiscalEstablishmentsResponse>>(
+      this.getApiUrl('establishments'),
+    );
+  }
+
+  /** QUI-1451 · Lo mismo para la tienda del contexto, en solo lectura. */
+  getOwnEstablishment(): Observable<ApiResponse<StoreEstablishmentResponse>> {
+    return this.http.get<ApiResponse<StoreEstablishmentResponse>>(
+      this.getApiUrl('establishment'),
+    );
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el mismo NIT ya usa ese prefijo de notas? */
+  checkNotePrefix(
+    documentType: string,
+    prefix: string,
+  ): Observable<ApiResponse<NotePrefixCheck>> {
+    return this.http.get<ApiResponse<NotePrefixCheck>>(
+      this.getApiUrl('resolutions/note-prefix'),
+      { params: { document_type: documentType, prefix } },
     );
   }
 
@@ -443,6 +565,37 @@ export class DianConfigApiService {
     return this.http.post(this.getApiUrl(`dian-config/${config_id}/run-test-set`), { resolution_id });
   }
 
+  /** Encola el set de documento soporte. Responde `job_id`, como el de facturas. */
+  runSupportTestSet(
+    config_id: number,
+    payload: SupportTestSetComposition & { resolution_id: number },
+  ): Observable<ApiResponse<{ job_id: string }>> {
+    return this.http.post<ApiResponse<{ job_id: string }>>(
+      this.getApiUrl(`dian-config/${config_id}/support-test-set`),
+      payload,
+    );
+  }
+
+  /** Registra la numeración de pruebas del portal; nunca queda activa. */
+  createSupportTestNumbering(
+    config_id: number,
+    payload: SupportTestNumberingDraft,
+  ): Observable<ApiResponse<SupportTestNumbering>> {
+    return this.http.post<ApiResponse<SupportTestNumbering>>(
+      this.getApiUrl(`dian-config/${config_id}/support-test-set/numbering`),
+      payload,
+    );
+  }
+
+  /** Envía las notas del set que esperaban la aprobación de su documento. */
+  transmitDeferredNotes(
+    config_id: number,
+  ): Observable<ApiResponse<{ still_deferred: number; message: string }>> {
+    return this.http.post<
+      ApiResponse<{ still_deferred: number; message: string }>
+    >(this.getApiUrl(`dian-config/${config_id}/transmit-deferred-notes`), {});
+  }
+
   getDianTestSetJob(config_id: number, job_id: string): Observable<any> {
     return this.http.get(
       this.getApiUrl(`dian-config/${config_id}/run-test-set/${job_id}`),
@@ -509,6 +662,68 @@ export class DianConfigApiService {
   promoteDianToProduction(config_id: number): Observable<any> {
     return this.http.post(
       this.getApiUrl(`dian-config/${config_id}/promote-to-production`),
+      {},
+    );
+  }
+
+  // ── Nómina electrónica ──────────────────────────────────
+
+  /** `true` si el riel ya sabe con qué NIT crear la configuración. */
+  readonly issuerManaged = this.context.issuerManaged ?? false;
+
+  createPayrollDianConfig(
+    nit: string,
+    data: { software_id: string; software_pin?: string; test_set_id: string },
+  ): Observable<unknown> {
+    return this.createDianConfig(
+      this.issuerManaged
+        ? data
+        : {
+            ...data,
+            nit,
+            name: 'Nómina electrónica',
+            configuration_type: 'payroll',
+            environment: 'test',
+          },
+    );
+  }
+
+  getPayrollTestSet(config_id: number): Observable<ApiResponse<PayrollTestSetView>> {
+    return this.http.get<ApiResponse<PayrollTestSetView>>(
+      this.getApiUrl(`dian-config/${config_id}/payroll-test-set`),
+    );
+  }
+
+  sendPayrollTestSet(
+    config_id: number,
+    settings: PayrollTestSetSettings,
+  ): Observable<ApiResponse<PayrollTestSetView>> {
+    return this.http.post<ApiResponse<PayrollTestSetView>>(
+      this.getApiUrl(`dian-config/${config_id}/payroll-test-set`),
+      settings,
+    );
+  }
+
+  /** Vuelve a preguntarle a la DIAN; no envía documentos. */
+  checkPayrollTestSet(config_id: number): Observable<ApiResponse<PayrollTestSetView>> {
+    return this.http.post<ApiResponse<PayrollTestSetView>>(
+      this.getApiUrl(`dian-config/${config_id}/payroll-test-set/check`),
+      {},
+    );
+  }
+
+  /** La persona confirma que el portal de la DIAN ya muestra «Habilitado». */
+  confirmPayrollTestSet(config_id: number): Observable<ApiResponse<PayrollTestSetView>> {
+    return this.http.post<ApiResponse<PayrollTestSetView>>(
+      this.getApiUrl(`dian-config/${config_id}/payroll-test-set/confirm`),
+      {},
+    );
+  }
+
+  /** Deshace esa confirmación. */
+  reopenPayrollTestSet(config_id: number): Observable<ApiResponse<PayrollTestSetView>> {
+    return this.http.post<ApiResponse<PayrollTestSetView>>(
+      this.getApiUrl(`dian-config/${config_id}/payroll-test-set/reopen`),
       {},
     );
   }

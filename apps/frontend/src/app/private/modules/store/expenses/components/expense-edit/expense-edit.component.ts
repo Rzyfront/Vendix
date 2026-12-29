@@ -1,4 +1,4 @@
-import {Component, inject, signal, effect, input, linkedSignal, output, DestroyRef} from '@angular/core';
+import {Component, computed, inject, signal, effect, input, linkedSignal, output, DestroyRef} from '@angular/core';
 import {
   FormBuilder,
   FormGroup,
@@ -25,7 +25,12 @@ import {
   selectActiveExpenseCategories,
   selectExpensesLoading,
 } from '../../state/selectors/expenses.selectors';
-import { Expense, ExpenseCategory } from '../../interfaces/expense.interface';
+import {
+  Expense,
+  ExpenseCategory,
+  PayExpenseDto,
+  cashSessionOption,
+} from '../../interfaces/expense.interface';
 import { toUTCDateString } from '../../../../../../shared/utils/date.util';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -36,6 +41,7 @@ import {
 } from '../../../../../../shared/components/selector/selector.component';
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { FileUploadDropzoneComponent } from '../../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
+import { ExpensePaymentSourceComponent } from '../expense-payment-source/expense-payment-source.component';
 import { ExpenseReceiptModalComponent } from '../expense-receipt/expense-receipt-modal.component';
 import { ExpenseReceiptSectionComponent } from '../expense-receipt/expense-receipt-section.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
@@ -57,6 +63,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
     FileUploadDropzoneComponent,
     ExpenseReceiptModalComponent,
     ExpenseReceiptSectionComponent,
+    ExpensePaymentSourceComponent,
     WorkflowEntityLinkComponent,
 ],
   template: `
@@ -109,6 +116,12 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           </div>
         }
     
+        @if (paidFrom(); as origin) {
+          <p class="mb-4 text-sm text-text-secondary">
+            <strong class="text-text-primary">Se pagó con:</strong> {{ origin }}
+          </p>
+        }
+
         <form
           [formGroup]="expenseForm"
           (ngSubmit)="onSubmit()"
@@ -258,8 +271,9 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                       variant="success"
                       size="sm"
                       [fullWidth]="true"
-                      (clicked)="onPay()"
+                      (clicked)="showPay.set(true)"
                       [loading]="loading() || false"
+                      [disabled]="showPay()"
                       >
                       Marcar Pagado
                     </app-button>
@@ -273,6 +287,23 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                       Cancelar
                     </app-button>
                   </div>
+                  @if (showPay()) {
+                    <vendix-expense-payment-source [(value)]="paymentSource" />
+                    <div class="flex justify-end gap-2">
+                      <app-button variant="outline" size="sm" (clicked)="showPay.set(false)">
+                        Volver
+                      </app-button>
+                      <app-button
+                        variant="primary"
+                        size="sm"
+                        (clicked)="onPay()"
+                        [disabled]="!paymentSource()"
+                        [loading]="loading() || false"
+                        >
+                        Confirmar pago
+                      </app-button>
+                    </div>
+                  }
                 }
                 <!-- Rejected: Delete only -->
                 @if (expense()!.state === 'rejected') {
@@ -293,7 +324,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                     <app-button
                       variant="outline-warning"
                       size="sm"
-                      (clicked)="showRefundModal.set(true)"
+                      (clicked)="openRefund()"
                       [loading]="loading() || false"
                       >
                       Reembolsar
@@ -308,6 +339,24 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                     <p class="text-sm text-orange-800 mb-2">
                       Confirme el motivo del reembolso:
                     </p>
+                    @if (expense()!.payment_source === 'cash') {
+                      <p class="text-xs text-orange-700 mb-2">
+                        El dinero vuelve a la caja. Si la tienda usa cajas, debe haber una abierta.
+                      </p>
+                      @if (refundSessions().length > 0) {
+                        <div class="mb-2">
+                          <app-selector
+                            label="Caja que recibe el dinero"
+                            placeholder="La misma de la que salió"
+                            helpText="Si esa caja ya cerró, elige otra."
+                            [options]="refundSessions()"
+                            [ngModel]="refundSessionId()"
+                            (ngModelChange)="refundSessionId.set($event ? +$event : null)"
+                            [ngModelOptions]="{ standalone: true }"
+                          ></app-selector>
+                        </div>
+                      }
+                    }
                     <textarea
                       [ngModel]="refundReason()"
                       (ngModelChange)="refundReason.set($event)"
@@ -407,6 +456,32 @@ export class ExpenseEditComponent {
   readonly submitting = signal(false);
   readonly showRefundModal = signal(false);
   readonly refundReason = signal('');
+  /** Cajas para elegir: solo si hay varias abiertas y ninguna es de la persona. */
+  readonly refundSessions = signal<SelectorOption[]>([]);
+  readonly refundSessionId = signal<number | null>(null);
+  /** Pregunta «¿De dónde salió el dinero?»; se cierra con el detalle o al cambiar de gasto. */
+  readonly showPay = linkedSignal({
+    source: () => `${this.isOpen()}-${this.expense()?.id}`,
+    computation: () => false,
+  });
+  readonly paymentSource = linkedSignal<boolean, PayExpenseDto | null>({
+    source: this.showPay,
+    computation: () => null,
+  });
+  /** De dónde salió el dinero de un gasto ya pagado; vacío si no se preguntó. */
+  readonly paidFrom = computed(() => {
+    const expense = this.expense();
+    switch (expense?.payment_source) {
+      case 'cash':
+        return 'Dinero de la caja';
+      case 'bank':
+        return expense.bank_account ? `Banco (${expense.bank_account.name})` : 'Banco';
+      case 'other':
+        return 'Otro medio';
+      default:
+        return null;
+    }
+  });
 
   expenseForm: FormGroup = this.fb.group({
     description: ['', [Validators.required, Validators.minLength(3)]],
@@ -528,8 +603,9 @@ export class ExpenseEditComponent {
 
   onPay(): void {
     const expense = this.expense();
-    if (expense) {
-      this.store.dispatch(payExpense({ id: expense.id }));
+    const payment = this.paymentSource();
+    if (expense && payment) {
+      this.store.dispatch(payExpense({ id: expense.id, payment }));
       this.onClose();
     }
   }
@@ -550,14 +626,37 @@ export class ExpenseEditComponent {
     }
   }
 
+  openRefund(): void {
+    this.refundSessions.set([]);
+    this.refundSessionId.set(null);
+    this.showRefundModal.set(true);
+    if (this.expense()?.payment_source !== 'cash') return;
+    this.expensesService
+      .getPaymentSources()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data: { cash } }) => {
+          const choose =
+            cash.sessions.length > 1 && !cash.sessions.some((s) => s.is_own);
+          this.refundSessions.set(
+            choose ? cash.sessions.map(cashSessionOption) : [],
+          );
+        },
+        // Sin la lista se reembolsa igual: el servidor decide la caja o avisa.
+        error: () => this.refundSessions.set([]),
+      });
+  }
+
   onRefund(): void {
     const expense = this.expense();
+    const cash_session_id = this.refundSessionId();
     const reason = this.refundReason().trim();
     if (expense && reason) {
       this.store.dispatch(
         refundExpense({
           id: expense.id,
           reason,
+          ...(cash_session_id && { cash_session_id }),
         }),
       );
       this.showRefundModal.set(false);

@@ -77,6 +77,12 @@
       (actionClick)="onActionClick($event)"
     />
 
+    <app-import-module-notice
+      target="memberships"
+      [canImport]="importEntry.visible()"
+      (launch)="importEntry.open()"
+    />
+
     @if (isLoading()) {
       <div class="p-4 md:p-6 text-center">
         <div

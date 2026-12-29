@@ -13,7 +13,7 @@ import {
   ReportFilterLabelsService,
   type ReportFilterKey,
 } from './services/report-filter-labels.service';
-import { truncationNotice } from './utils/report-export.helpers';
+import { REFUND_NOTES, noteFilter, truncationNotice } from './utils/report-export.helpers';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -79,6 +79,7 @@ export class PaymentsAnalyticsController {
     tz: string,
     query: PaymentsAnalyticsQueryDto,
     rowCount: number,
+    note?: string,
   ) {
     const filters = await this.report_filter_labels_service.describe(
       query,
@@ -88,6 +89,7 @@ export class PaymentsAnalyticsController {
     if (rowCount >= PAYMENTS_EXPORT_CAP) {
       filters.push(truncationNotice(rowCount));
     }
+    if (note) filters.push(noteFilter(note));
     return { title, tz, range: query, filters };
   }
 
@@ -202,7 +204,7 @@ export class PaymentsAnalyticsController {
           informative: true,
         },
       ],
-      await this.context('Pagos', tz, query, rows.length),
+      await this.context('Pagos', tz, query, rows.length, REFUND_NOTES.payments),
     );
   }
 

@@ -16,8 +16,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, Router } from '@angular/router';
-import { catchError, filter, finalize } from 'rxjs/operators';
-import { forkJoin, of } from 'rxjs';
+import { catchError, concatMap, filter, finalize, takeUntil } from 'rxjs/operators';
+import { concat, EMPTY, forkJoin, from, merge, Observable, of, Subject, timer } from 'rxjs';
 import {
   DialogService,
   StickyHeaderComponent,
@@ -37,14 +37,11 @@ import {
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { RecipesService } from '../../../recipes/services/recipes.service';
 import type {
-  FireConfirmPayload,
-  FirePreview,
-  FireItemExclusion,
   KdsConsumptionSummary,
   KdsConsumptionHistoryRow,
   KdsUnattributedConsumption,
 } from '../../interfaces';
-import { KitchenConfirmModalComponent } from '../../components/kitchen-confirm-modal/kitchen-confirm-modal.component';
+import { KdsStatusConfirmModalComponent } from '../../components/kds-status-confirm-modal/kds-status-confirm-modal.component';
 import { KdsVoiceBarComponent } from '../../components/kds-voice-bar/kds-voice-bar.component';
 import { KdsSessionStatusBarComponent } from '../../components/kds-session-status-bar/kds-session-status-bar.component';
 import {
@@ -83,6 +80,7 @@ import {
 } from '../../utils/kds-closed-tickets.util';
 import { isDeliveryOnlyTicket, ticketDeliveryRank } from '../../utils/kds-item-progress.util';
 import { applyTouch, KdsPendingTouch, KdsTouch } from '../../utils/kds-touch.util';
+import { KdsConfirmAction, KdsStatusConfirmation } from '../../utils/kds-status-confirm.util';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 import { UpdateNoticeComponent } from '../../../../../../../shared/components/update-notice/update-notice.component';
 import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
@@ -140,7 +138,7 @@ interface TapPoint {
     ModalComponent,
     ButtonComponent,
     ReasonChipsComponent,
-    KitchenConfirmModalComponent,
+    KdsStatusConfirmModalComponent,
     KdsSessionStatusBarComponent,
     KdsVoiceBarComponent,
     UpdateNoticeComponent,
@@ -309,6 +307,14 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       ),
   );
 
+  /** QUI-1458 — «Entregas automáticas» encendida en la tienda. */
+  readonly autoDelivery = computed(
+    () => this.storeSettings.settings()?.restaurant?.auto_delivery === true,
+  );
+
+  /** Tickets que se acaban de entregar solos y siguen unos segundos en «Listos». */
+  readonly autoDeliveredIds = this.kdsSse.autoDelivered;
+
   /** El ticket como se dibuja: el confirmado más los toques que van en camino. */
   private withTouches(ticket: KitchenTicket): KitchenTicket {
     return this.pendingTouches()
@@ -322,7 +328,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    */
   readonly boardTickets = computed<KitchenTicket[]>(() => {
     const mode = this.viewFilter();
-    const all = this.visibleTickets().map((t) => this.withTouches(t));
+    const autoDelivered = this.autoDeliveredIds();
+    const all = this.visibleTickets().map((t) =>
+      autoDelivered.has(t.id) && t.status === 'delivered'
+        ? { ...t, status: 'ready' as const }
+        : this.withTouches(t),
+    );
     if (mode === 'all') return all;
     if (mode === 'prepare') {
       return all.filter((t) => (t.items ?? []).some((it) => !it.is_delivery_only));
@@ -846,6 +857,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         businessDate: this.currentBusinessDate(),
         now: this.voiceNow(),
         available: this.voice.available(),
+        autoDelivery: this.autoDelivery(),
       };
       untracked(() => this.voice.observe(view));
     });
@@ -895,6 +907,15 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
           }
         }
       });
+    });
+
+    // QUI-1457 — el ticket ya llegó al paso confirmado aquí, aunque la respuesta
+    // se haya perdido: la ventana cumplió.
+    effect(() => {
+      const open = this.statusConfirm();
+      if (open && this.confirmSentTarget() && this.reachedStatus(open.ticketId, open.action)) {
+        untracked(() => this.closeStatusConfirm());
+      }
     });
 
     // Day rollover: when `currentBusinessDate` flips (the clock crossed
@@ -1055,6 +1076,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.kdsSse.disconnect();
+    // Desconectado no se entera de cambios: al volver no puede mandar lo viejo.
+    this.kdsSse.confirmStatusChange.set(null);
     this.voice.leave();
     this.clock.stop();
     // Limpia los timeouts de seguridad de mutaciones que quedaron en vuelo.
@@ -1236,37 +1259,207 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   // ─── ticket mutations ──────────────────────────────────────────────
 
   /**
-   * QUI-655 — cocinar exige CONFIRMAR el ticket primero.
-   *
-   * El cocinero ve cada platillo con su receta y sus insumos, con lo que quien tomo
-   * el pedido quito ya TACHADO, y puede quitar mas antes de empezar. El gate de
-   * turno sigue aplicando: se evalua en `runMutation`, al confirmar.
+   * «Iniciar»: con la confirmación encendida abre la ventana (QUI-1457); apagada,
+   * cambia de un toque. El servidor exige lo mismo en los dos casos.
    */
   startTicket(ticket: KitchenTicket): void {
-    // HOTFIX 18-dic (Rafael): «Iniciar» cambia el estado al instante, sin abrir
-    // el modal de confirmación de recetas. El gate del servidor sigue igual
-    // (receta activa, turno abierto, etc.). El modal de recetas sigue disponible
-    // para otros flujos que lo usen.
     this.lastTap = { ticketId: ticket.id, at: Date.now() };
+    if (this.confirmsStatusChange()) {
+      this.openStatusConfirm(ticket.id, 'start');
+      return;
+    }
     this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id), { kind: 'start' });
   }
 
-  /** Estado del modal de confirmacion de cocina en el tablero. */
-  readonly cookConfirmOpen = signal(false);
-  readonly cookPreview = signal<FirePreview | null>(null);
-  readonly cookPreviewLoading = signal(false);
-  readonly cookSeed = signal<Map<number, number[]> | null>(null);
-  private readonly cookTicketId = signal<number | null>(null);
+  // ─── QUI-1457 — ventana para confirmar «Iniciar» y «Listo» ──────────
 
-  onCookConfirmed(_event: FireConfirmPayload | FireItemExclusion[]): void {
-    const ticketId = this.cookTicketId();
-    this.cookConfirmOpen.set(false);
-    if (ticketId == null) return;
-    // NOTA: hoy el inventario ya se consumio en el fire, asi que estas exclusiones
-    // aun no cambian el descuento — se registran y se muestran. Mover el consumo a
-    // este punto es la fase siguiente, y este confirm es su disparador.
-    this.runMutation(ticketId, () => this.ticketsService.start(ticketId), { kind: 'start' });
-    this.cookTicketId.set(null);
+  /** Ajuste de la tienda: encendido salvo que lo hayan apagado. */
+  private readonly confirmsStatusChange = computed(
+    () =>
+      this.kdsSse.confirmStatusChange() ??
+      this.storeSettings.settings()?.restaurant?.kds_confirm_status_change !== false,
+  );
+  readonly statusConfirm = signal<{ ticketId: number; action: KdsConfirmAction } | null>(null);
+  readonly confirmSaving = signal(false);
+  readonly confirmProblem = signal<string | null>(null);
+  /** Estado que debe tener el ticket cuando llegue lo que se confirmó entero. */
+  private readonly confirmSentTarget = signal<KitchenTicket['status'] | null>(null);
+  /** Numera los envíos: uno nuevo, o cerrar, deja sin efecto lo que faltaba del anterior. */
+  private confirmAttempt = 0;
+  /** Envíos de esta ventana que siguen sin respuesta. */
+  private readonly confirmSends = new Set<Subject<never>>();
+  /** Se corrigió una marca después de enviar. */
+  private confirmEdited = false;
+
+  /** El ticket de la ventana, en vivo. Si sale de memoria queda el último, ya cerrado. */
+  readonly confirmTicket = linkedSignal<
+    { id: number | null; live: KitchenTicket | null; closed?: KdsClosedTicketRef },
+    KitchenTicket | null
+  >({
+    source: () => {
+      const id = this.statusConfirm()?.ticketId ?? null;
+      const ticket = this.tickets().find((t) => t.id === id);
+      return {
+        id,
+        live: ticket ? this.withTouches(ticket) : null,
+        closed: id == null ? undefined : this.kdsSse.closed().get(id),
+      };
+    },
+    computation: ({ id, live, closed }, previous) => {
+      if (id == null || live) return live;
+      const last = previous?.value?.id === id ? previous.value : null;
+      return last && closed ? { ...last, status: closed.status } : last;
+    },
+  });
+
+  private openStatusConfirm(ticketId: number, action: KdsConfirmAction): void {
+    if (!this.stationsService.canManageTickets()) {
+      this.sessionGateOpen.set(true);
+      return;
+    }
+    if (this.isMutating(ticketId)) return;
+    // El segundo toque de un doble toque no puede caer en la ventana recién abierta.
+    this.sentPoint = this.currentPoint;
+    this.confirmSaving.set(false);
+    this.confirmProblem.set(null);
+    this.confirmSentTarget.set(null);
+    this.statusConfirm.set({ ticketId, action });
+  }
+
+  closeStatusConfirm(): void {
+    this.confirmAttempt += 1;
+    // Ni en la tarjeta que queda detrás.
+    this.sentPoint = this.currentPoint;
+    this.confirmSaving.set(false);
+    this.confirmSentTarget.set(null);
+    this.statusConfirm.set(null);
+  }
+
+  /**
+   * Cambió una marca después de «Sin confirmar»: lo que faltaba del envío anterior ya
+   * no sale y su respuesta no cierra la ventana. El ticket que traiga sí se aplica.
+   */
+  onConfirmEdited(): void {
+    if (this.confirmSaving()) return;
+    this.confirmAttempt += 1;
+    this.confirmEdited = true;
+    this.confirmSentTarget.set(null);
+  }
+
+  /**
+   * Usa las mismas rutas que un toque: el ticket entero con `start` / `markReady`,
+   * o cada plato con `setItemReady`. La ventana sigue abierta hasta que el servidor
+   * responde, para no perder lo marcado si no se guardó.
+   */
+  confirmStatusChange(confirmation: KdsStatusConfirmation): void {
+    const open = this.statusConfirm();
+    if (!open || this.confirmSaving()) return;
+    if (!this.stationsService.canManageTickets()) {
+      this.sessionGateOpen.set(true);
+      return;
+    }
+    const { ticketId, action } = open;
+    const requests: Array<() => Observable<KitchenTicket>> =
+      confirmation.kind === 'items'
+        ? confirmation.changes.map(
+            ({ itemId, ready }) => () => this.ticketsService.setItemReady(itemId, ready),
+          )
+        : [
+            () =>
+              action === 'start'
+                ? this.ticketsService.start(ticketId)
+                : this.ticketsService.markReady(ticketId),
+          ];
+
+    const attempt = ++this.confirmAttempt;
+    const isCurrent = () => attempt === this.confirmAttempt;
+    this.sentPoint = this.currentPoint;
+    this.lastTap = { ticketId, at: Date.now() };
+    this.confirmProblem.set(null);
+    this.confirmSaving.set(true);
+    this.confirmSentTarget.set(
+      confirmation.kind === 'items' ? null : action === 'start' ? 'in_preparation' : 'ready',
+    );
+    this.beginMutation(ticketId);
+    let saved = 0;
+
+    // Sin respuesta a tiempo se avisa y se puede reintentar. La petición no se
+    // corta: si llega, trae el ticket y la comanda por imprimir.
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    const waitForServer = () => {
+      clearTimeout(slow);
+      slow = setTimeout(() => {
+        if (!isCurrent()) return;
+        this.confirmSaving.set(false);
+        this.confirmProblem.set(
+          'Sin confirmar, revisa la conexión. Lo que marcaste sigue aquí: inténtalo de nuevo.',
+        );
+      }, KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS);
+    };
+
+    // Una corrección sale cuando el servidor respondió lo anterior: si llegaran al
+    // revés, la marca vieja le ganaría. Sin respuesta en ese tiempo, sale igual.
+    const earlier = this.confirmEdited ? [...this.confirmSends] : [];
+    this.confirmEdited = false;
+    const answered = new Subject<never>();
+    this.confirmSends.add(answered);
+    const earlierAnswered = earlier.length
+      ? merge(...earlier).pipe(takeUntil(timer(KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS)))
+      : EMPTY;
+
+    concat(earlierAnswered, from(requests))
+      .pipe(
+        concatMap((send) => {
+          if (!isCurrent()) return EMPTY;
+          waitForServer();
+          return send();
+        }),
+        finalize(() => {
+          clearTimeout(slow);
+          this.confirmSends.delete(answered);
+          answered.complete();
+          this.finishMutation(ticketId);
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (confirmedTicket) => {
+          saved += 1;
+          if (confirmedTicket?.id !== ticketId) return;
+          this.kdsSse.reconcileConfirmedTicket(confirmedTicket);
+          this.printIfClaimed(confirmedTicket);
+        },
+        error: (err: unknown) => {
+          if (!isCurrent()) {
+            // Ya se cerró porque el ticket llegó a su paso, o ya se reintentó.
+            if (this.statusConfirm() || this.reachedStatus(ticketId, action)) return;
+            this.onMutationError(err, this.touchErrorTitle(ticketId, { kind: action }));
+            return;
+          }
+          if (this.isNoRecipeError(err)) {
+            this.closeStatusConfirm();
+            this.showNoRecipeDialog();
+            return;
+          }
+          this.confirmSaving.set(false);
+          // Los platos van uno tras otro: los que alcanzaron a guardarse, quedaron.
+          const outcome =
+            saved > 0
+              ? `Se ${saved === 1 ? 'guardó' : 'guardaron'} ${saved} de ${requests.length} cambios; falta el resto.`
+              : 'No se guardó el cambio.';
+          this.confirmProblem.set(`${outcome} ${this.mutationErrorText(err)}`);
+        },
+        complete: () => {
+          if (isCurrent()) this.closeStatusConfirm();
+        },
+      });
+  }
+
+  private reachedStatus(ticketId: number, action: KdsConfirmAction): boolean {
+    const status = this.tickets().find((t) => t.id === ticketId)?.status;
+    if (action === 'start') return status === 'in_preparation';
+    // QUI-1458: con «Entregas automáticas» un «Listo» llega ya entregado.
+    return status === 'ready' || (status === 'delivered' && this.autoDelivery());
   }
 
   /** Pestañas del sticky header. El tablero y su configuración son secciones del
@@ -1477,16 +1670,14 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.loadingUnattributed.set(false);
   }
 
-  onCookCancelled(): void {
-    this.cookConfirmOpen.set(false);
-    this.cookPreview.set(null);
-    this.cookTicketId.set(null);
-  }
-
   markTicketReady(ticket: KitchenTicket): void {
     // En el detalle, «Listo» aparece donde estaba «Iniciar». Tras marcar un plato sí responde ya.
     if (this.lastTap?.itemId === undefined && this.isDoubleTap(ticket.id)) return;
     this.lastTap = { ticketId: ticket.id, at: Date.now() };
+    if (this.confirmsStatusChange()) {
+      this.openStatusConfirm(ticket.id, 'ready');
+      return;
+    }
     this.runMutation(ticket.id, () => this.ticketsService.markReady(ticket.id), { kind: 'ready' });
   }
 
@@ -1526,7 +1717,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     const ticketId = item.kitchen_ticket_id;
     const ticket = this.tickets().find((t) => t.id === ticketId);
     const status = ticket?.status;
-    const ready = item.status !== 'ready';
+    // QUI-1458: un plato ya entregado solo también se desmarca (vuelve a preparación).
+    const ready = item.status !== 'ready' && item.status !== 'delivered';
     const request = () => this.ticketsService.setItemReady(item.id, ready);
     const touch: KdsTouch = { kind: 'item', itemId: item.id, ready };
     // El segundo toque de un doble toque no deshace el primero.
@@ -1925,32 +2117,28 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * the generic devMessage. Unknown errors fall back to a plain toast.
    */
   private onMutationError(err: unknown, title?: string): void {
+    if (this.isNoRecipeError(err)) {
+      this.showNoRecipeDialog();
+      return;
+    }
+    this.toastService.error(this.mutationErrorText(err), title);
+  }
+
+  private isNoRecipeError(err: unknown): boolean {
+    return (err as Partial<KitchenMutationError> | null)?.code === 'KITCHEN_TICKET_NO_RECIPE';
+  }
+
+  private mutationErrorText(err: unknown): string {
     const structured =
       typeof err === 'object' && err !== null
         ? (err as Partial<KitchenMutationError>)
         : null;
-    if (structured?.code === 'KITCHEN_TICKET_NO_RECIPE') {
-      this.showNoRecipeDialog();
-      return;
-    }
-    if (structured?.code) {
-      const { userMessage } = parseApiError({
-        error: { error_code: structured.code },
-      });
-      this.toastService.error(
-        withApiErrorReference(userMessage, readApiErrorRequestId(err)),
-        title,
-      );
-      return;
-    }
-    const message =
-      typeof err === 'string'
+    const message = structured?.code
+      ? parseApiError({ error: { error_code: structured.code } }).userMessage
+      : typeof err === 'string'
         ? err
         : (structured?.message ?? 'Error al actualizar el ticket');
-    this.toastService.error(
-      withApiErrorReference(message, readApiErrorRequestId(err)),
-      title,
-    );
+    return withApiErrorReference(message, readApiErrorRequestId(err));
   }
 
   /**

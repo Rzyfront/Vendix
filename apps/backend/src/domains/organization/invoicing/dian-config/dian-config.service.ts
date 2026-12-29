@@ -21,6 +21,8 @@ import { CertificateValidationResult } from '../../../store/invoicing/dian-confi
 import { certificateNitMatches,
   certificateOtherNitMessage } from '../../../store/invoicing/dian-config/certificates/nit-match.util';
 import { findInheritableCertificate } from '../../../store/invoicing/dian-config/certificates/inheritance.util';
+import { findCertificateSiblings } from '../../../store/invoicing/dian-config/certificates/certificate-siblings.util';
+import { clearsTestSetId } from '../../../store/invoicing/dian-config/test-set/test-set-id.guard';
 import { redactDianConfigForHttp } from '../../../store/invoicing/dian-config/dian-config-redaction.util';
 
 /**
@@ -244,6 +246,7 @@ export class OrgDianConfigService {
       accounting_entity_id: accounting_entity.id,
       nit: identity.nit,
       nit_dv: identity.nit_dv,
+      include_not_started: resolved_store_id === null,
     });
 
     const config = await this.prisma
@@ -450,6 +453,9 @@ export class OrgDianConfigService {
     if (dto.environment !== undefined) update_data.environment = dto.environment;
     // Same as `software_id`: empty means "not yet", never a silent wipe.
     if (dto.test_set_id) update_data.test_set_id = dto.test_set_id;
+    else if (clearsTestSetId(config, dto.test_set_id)) {
+      update_data.test_set_id = null;
+    }
     // Same contract as the store-level service: '' withdraws the key and returns
     // the configuration to in-process custody. With `fiscal_scope=ORGANIZATION`
     // this is the ONLY path that can register the ARN, since store-level creation
@@ -535,23 +541,37 @@ export class OrgDianConfigService {
       });
     }
 
-    const updated = await this.prisma
-      .withoutScope()
-      .dian_configurations.update({
+    const certificate_data = {
+      certificate_s3_key: s3_key,
+      certificate_password_encrypted: this.encryption.encrypt(password),
+      certificate_expiry: expiry,
+      certificate_fingerprint: certificate_info?.fingerprint,
+      certificate_subject: certificate_info?.subject,
+      certificate_issuer: certificate_info?.issuer,
+      certificate_serial_number: certificate_info?.serial_number,
+      certificate_nit: certificate_info?.tax_id,
+      certificate_source: 'manual_upload_validated' as const,
+      certificate_uploaded_at: new Date(),
+    };
+    const client = this.prisma.withoutScope();
+    const siblings = await findCertificateSiblings(client, config, s3_key);
+    // Una sola operación: si falla, ninguna fila queda con el archivo nuevo y
+    // la contraseña vieja.
+    const [updated] = await client.$transaction([
+      client.dian_configurations.update({
         where: { id },
-        data: {
-          certificate_s3_key: s3_key,
-          certificate_password_encrypted: this.encryption.encrypt(password),
-          certificate_expiry: expiry,
-          certificate_fingerprint: certificate_info?.fingerprint,
-          certificate_subject: certificate_info?.subject,
-          certificate_issuer: certificate_info?.issuer,
-          certificate_serial_number: certificate_info?.serial_number,
-          certificate_nit: certificate_info?.tax_id,
-          certificate_source: 'manual_upload_validated',
-          certificate_uploaded_at: new Date(),
-        },
-      });
+        data: certificate_data,
+      }),
+      ...siblings.map((sibling) =>
+        client.dian_configurations.update({
+          where: { id: sibling.id },
+          data: {
+            ...certificate_data,
+            inherited_from_dian_configuration_id: id,
+          },
+        }),
+      ),
+    ]);
 
     this.logger.log(`Certificate updated for DIAN config ${id} (org ${organization_id})`);
     emitFiscalOnboardingTransition(this.events, {
@@ -566,6 +586,20 @@ export class OrgDianConfigService {
         replaced_previous: Boolean(config.certificate_s3_key),
       },
     });
+    for (const sibling of siblings) {
+      emitFiscalOnboardingTransition(this.events, {
+        event_type: 'certificate_uploaded',
+        organization_id: sibling.organization_id,
+        store_id: sibling.store_id,
+        accounting_entity_id: sibling.accounting_entity_id,
+        dian_configuration_id: sibling.id,
+        configuration_type: sibling.configuration_type,
+        payload: {
+          certificate_source: 'inherited',
+          inherited_from_dian_configuration_id: id,
+        },
+      });
+    }
 
     return this.maskSensitiveFields(updated);
   }

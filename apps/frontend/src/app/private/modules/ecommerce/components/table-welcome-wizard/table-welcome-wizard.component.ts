@@ -21,6 +21,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
 import { ImageSizes, LOGO_WIDTH } from '../../../../../shared/utils/image-sizes.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { VendixWebpPipe } from '../../../../../shared/pipes/vendix-webp.pipe';
 
 /**
  * Full-screen branded welcome wizard shown to a diner who arrives via a
@@ -53,7 +54,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 @Component({
   selector: 'app-table-welcome-wizard',
   standalone: true,
-  imports: [AppImageDirective, ButtonComponent, IconComponent, GuestCheckoutDataModalComponent],
+  imports: [VendixWebpPipe, AppImageDirective, ButtonComponent, IconComponent, GuestCheckoutDataModalComponent],
   template: `
     <div
       class="tw-overlay fixed inset-0 z-[9990] overflow-y-auto"
@@ -74,20 +75,23 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
         >
           <!-- Logo / branded fallback -->
           @if (storeLogo(); as logo) {
-            <img
-              [appImage]="logo"
-              [imageSizes]="storeLogoSizes()"
-              [fixedWidth]="logoWidth"
-              [eager]="true"
-              [alt]="storeName()"
-              class="mx-auto mb-6 h-16 w-auto max-w-[70%] rounded-xl object-contain drop-shadow"
-            />
+            <picture class="contents">
+              <source type="image/webp" [attr.srcset]="logo | vendixWebp" />
+              <img
+                [appImage]="logo"
+                [imageSizes]="storeLogoSizes()"
+                [fixedWidth]="logoWidth"
+                [eager]="true"
+                [alt]="storeName()"
+                class="mx-auto mb-6 h-16 w-auto max-w-[70%] rounded-xl object-contain drop-shadow"
+              />
+            </picture>
           } @else {
             <div
               class="mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-2xl shadow-lg"
               style="background: var(--color-primary, #4f46e5);"
             >
-              <app-icon name="utensils" [size]="32" class="text-white" />
+              <app-icon name="utensils" [size]="32" class="text-white vx-on-primary" />
             </div>
           }
 
@@ -342,12 +346,12 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
     }
     .tw-option-desc {
       font-size: 0.8rem;
-      color: rgba(255, 255, 255, 0.72);
+      color: var(--dark-on-strong, rgba(255, 255, 255, 0.72));
     }
 
     .tw-option-chevron {
       flex: 0 0 auto;
-      color: rgba(255, 255, 255, 0.55);
+      color: var(--dark-on-strong, rgba(255, 255, 255, 0.55));
     }
 
     .tw-badge {

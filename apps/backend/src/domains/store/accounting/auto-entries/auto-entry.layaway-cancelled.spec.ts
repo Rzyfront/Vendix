@@ -14,7 +14,7 @@ describe('AutoEntryService.onLayawayCancelled — credit follows the refund meth
       }),
     };
     const service = new AutoEntryService(
-      {} as any,
+      { withoutScope: () => ({ layaway_payments: { findMany: async () => [] } }) } as any,
       mapping as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {

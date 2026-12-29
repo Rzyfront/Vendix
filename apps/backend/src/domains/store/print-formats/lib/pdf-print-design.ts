@@ -39,7 +39,8 @@ import {
   type PrintImageSource,
   type PrintWatermarkPosition,
 } from './print-image';
-import { resolveExactLogoWidthMm } from './print-logo-size';
+import { resolveExactLogoWidthMm, resolveLogoMaxHeightMm } from './print-logo-size';
+import { isRntTurnedOff } from './print-rnt';
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, CJS runtime exports the function
 
@@ -76,11 +77,15 @@ export interface PdfPrintWatermarkPlan {
 export interface PdfPrintDesignPlan {
   /** Exact logo width in mm (`logo.sizing: 'exact'`); absent = legacy logo box. */
   logo_width_mm?: number;
+  /** Height cap in mm of a `sizing: 'fit'` logo (QUI-1442). */
+  logo_max_height_mm?: number;
   /** `logo.position` of an exact logo (r2 H4); absent = the paper's default. */
   logo_position?: PdfLogoPosition;
   before: PdfPrintImagePlan[];
   after: PdfPrintImagePlan[];
   watermark?: PdfPrintWatermarkPlan;
+  /** QUI-1441 — the template turned the RNT line off. */
+  hide_rnt?: true;
 }
 
 /** A planned image with its bytes; `buffer` absent = the store logo. */
@@ -90,10 +95,14 @@ export type PdfPrintWatermark = PdfPrintWatermarkPlan & { buffer?: Buffer };
 /** What a pdfkit builder receives (`InvoicePdfData.print_design`, `DispatchNotePdfData.print_design`). */
 export interface PdfPrintDesign {
   logo_width_mm?: number;
+  /** Height cap in mm of a `sizing: 'fit'` logo (QUI-1442). */
+  logo_max_height_mm?: number;
   logo_position?: PdfLogoPosition;
   images_before: PdfPrintImage[];
   images_after: PdfPrintImage[];
   watermark?: PdfPrintWatermark;
+  /** QUI-1441 — the template turned the RNT line off. */
+  hide_rnt?: true;
 }
 
 interface PlannableSection {
@@ -116,8 +125,11 @@ export function planPdfPrintDesign(
   if (!definition) return null;
   const logo_width_mm = resolveExactLogoWidthMm(definition.logo, PRINT_IMAGE_MAX_WIDTH_MM) ?? undefined;
   const plan: PdfPrintDesignPlan = { before: [], after: [] };
+  if (isRntTurnedOff(definition)) plan.hide_rnt = true;
   if (logo_width_mm !== undefined) {
     plan.logo_width_mm = logo_width_mm;
+    const max_height = resolveLogoMaxHeightMm(definition.logo, PRINT_IMAGE_MAX_WIDTH_MM);
+    if (max_height !== null) plan.logo_max_height_mm = max_height;
     const position = definition.logo?.position;
     if (position === 'left' || position === 'center' || position === 'right' || position === 'full') {
       plan.logo_position = position;
@@ -182,7 +194,13 @@ export function planPdfPrintDesign(
     else if (!options.fiscal) plan.after.push(image);
   });
 
-  if (plan.logo_width_mm === undefined && plan.before.length === 0 && plan.after.length === 0 && !plan.watermark) {
+  if (
+    plan.logo_width_mm === undefined &&
+    plan.before.length === 0 &&
+    plan.after.length === 0 &&
+    !plan.watermark &&
+    !plan.hide_rnt
+  ) {
     return null;
   }
   return plan;
@@ -231,7 +249,9 @@ export function attachPdfPrintDesignMedia(
     images_after: plan.after.map(withBytes).filter((image): image is PdfPrintImage => !!image),
   };
   if (plan.logo_width_mm !== undefined) design.logo_width_mm = plan.logo_width_mm;
+  if (plan.logo_max_height_mm !== undefined) design.logo_max_height_mm = plan.logo_max_height_mm;
   if (plan.logo_position !== undefined) design.logo_position = plan.logo_position;
+  if (plan.hide_rnt) design.hide_rnt = true;
   const watermark = plan.watermark ? withBytes(plan.watermark) : null;
   if (watermark) design.watermark = watermark;
   return design;
@@ -309,7 +329,9 @@ export async function withPdfPrintDesign<
   T extends {
     company_logo_buffer?: Buffer;
     company_logo_width_mm?: number;
+    company_logo_max_height_mm?: number;
     company_logo_position?: PdfLogoPosition;
+    company_rnt?: string;
     print_design?: PdfPrintDesign;
   },
 >(data: T, design: PdfPrintDesign | undefined, roll: boolean): Promise<T> {
@@ -330,7 +352,9 @@ export async function withPdfPrintDesign<
     ...data,
     ...(logo && logo !== data.company_logo_buffer ? { company_logo_buffer: logo } : {}),
     ...(prepared.logo_width_mm !== undefined ? { company_logo_width_mm: prepared.logo_width_mm } : {}),
+    ...(prepared.logo_max_height_mm !== undefined ? { company_logo_max_height_mm: prepared.logo_max_height_mm } : {}),
     ...(prepared.logo_position !== undefined ? { company_logo_position: prepared.logo_position } : {}),
+    ...(prepared.hide_rnt ? { company_rnt: undefined } : {}),
     print_design,
   };
 }

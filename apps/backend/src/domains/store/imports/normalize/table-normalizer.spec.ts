@@ -5,10 +5,12 @@ import {
   WORLD_OFFICE_BALANCE,
 } from './normalize.fixtures-spec';
 import type {
+  NormalizeInput,
   NormalizedRow,
   NormalizedRowBatch,
   NormalizedTable,
 } from './normalize.types';
+import { isWholeLedger, rowLedgerOf, rowsWithValueOf } from './row-ledger';
 import { TableNormalizer } from './table-normalizer';
 import {
   parseDateCell,
@@ -403,8 +405,10 @@ describe('TableNormalizer · layout', () => {
       { row_number: 2, reason: 'title' },
       { row_number: 3, reason: 'title' },
       { row_number: 4, reason: 'title' },
+      { row_number: 12, reason: 'blank' },
       { row_number: 13, reason: 'total' },
-      { row_number: 15, reason: 'title' },
+      { row_number: 14, reason: 'blank' },
+      { row_number: 15, reason: 'footer' },
     ]);
   });
 
@@ -591,6 +595,7 @@ describe('TableNormalizer · review 1 fixes', () => {
     expect(table.rows[0].cells[column(table, 'precio').index]).toEqual({
       raw: '0.125',
       value: 0.125,
+      native: 0.125,
     });
     // Native numbers say nothing about the decimal separator.
     expect(column(table, 'peso').decimal_ambiguous).toBeUndefined();
@@ -771,11 +776,8 @@ describe('TableNormalizer · review 2 fixes', () => {
       rows: XLSX_RENDERED,
     });
     expect(values(plain, 'Fecha')[0]).toBe('2026-04-03');
-    expect(values(plain, 'Peso')).toEqual([
-      parseMoneyCell('0.125'),
-      parseMoneyCell('2.375'),
-      1,
-    ]);
+    // «0.125» is never thousands: it says how the rest of the column reads.
+    expect(values(plain, 'Peso')).toEqual([0.125, 2.375, 1]);
     expect(column(plain, 'Costo').decimal_separator).toBeUndefined();
 
     // Cells typed as text in the local convention: one «1.234,56» decides.
@@ -1212,13 +1214,14 @@ describe('TableNormalizer · review 4 fixes', () => {
     expect(read('2030-06-01')).toEqual(['2028-01-01', '1965-03-04']);
   });
 
-  it('flags «1,234.56» next to «0.125» as decimal-ambiguous without the SheetJS hint', () => {
+  it('reads «1,234.56» next to «0.125» with the point as decimal without the SheetJS hint', () => {
     const [table] = normalizer.normalize({
       table_key: 's1',
       locator: 'Hoja1',
       rows: [['Precio'], ['1,234.56'], ['0.125'], ['2,000.00']],
     });
-    expect(column(table, 'Precio').decimal_ambiguous).toBe(true);
+    expect(column(table, 'Precio').decimal_ambiguous).toBeUndefined();
+    expect(values(table, 'Precio')).toEqual([1234.56, 0.125, 2000]);
     const [local] = normalizer.normalize({
       table_key: 's1',
       locator: 'Hoja1',
@@ -1285,5 +1288,184 @@ describe('TableNormalizer · review 4 fixes', () => {
       text_rendering: 'sheetjs',
     });
     expect(column(short, 'Fecha').date_order).toBe('mdy');
+  });
+});
+
+/**
+ * u6-21a · which rows a table brought and which ones are not records (§18.1).
+ * Every figure is written by hand from the rows of the case.
+ */
+describe('TableNormalizer · row ledger (u6-21a)', () => {
+  const ledgers = (rows: unknown[][], extra: Partial<NormalizeInput> = {}) =>
+    normalizer
+      .normalize({ table_key: 's1', locator: 'Hoja1', rows, ...extra })
+      .map((table) =>
+        rowLedgerOf(table, {
+          count: table.rows.length,
+          first: table.rows[0]?.row_number ?? 0,
+          last: table.rows[table.rows.length - 1]?.row_number ?? 0,
+        }),
+      );
+  const HEADER = ['Código', 'Producto', 'Precio'];
+
+  it('counts inner blanks, repeated headers, totals and footers; not titles, the header nor the blanks at the end', () => {
+    const [ledger, ...rest] = ledgers([
+      ['Inventario de Ana Ruiz'], // 1 · title
+      [], // 2 · before the header
+      HEADER, // 3
+      [], // 4 · blank
+      ['A1', 'Gaseosa', '2.500'], // 5
+      [], // 6 · blank
+      [], // 7 · blank
+      ['A2', 'Agua', '1.800'], // 8
+      HEADER, // 9 · repeated header
+      ['A3', 'Jabón', '3.200'], // 10
+      [], // 11 · blank before the total
+      ['Total', '', '7.500'], // 12 · total
+      [], // 13 · blank before the footer
+      ['Generado por Ana Ruiz'], // 14 · footer
+      [], // 15 · blank between two footers
+      ['Página 1 de 1'], // 16 · footer
+      [], // 17 · end
+      [], // 18 · end
+    ]);
+    expect(rest).toEqual([]);
+    expect(ledger).toEqual({
+      received: 13,
+      first_row: 4,
+      last_row: 16,
+      discarded: [
+        { from: 4, to: 4, reason: 'blank' },
+        { from: 6, to: 7, reason: 'blank' },
+        { from: 9, to: 9, reason: 'repeated_header' },
+        { from: 11, to: 11, reason: 'blank' },
+        { from: 12, to: 12, reason: 'total' },
+        { from: 13, to: 13, reason: 'blank' },
+        { from: 14, to: 14, reason: 'footer' },
+        { from: 15, to: 15, reason: 'blank' },
+        { from: 16, to: 16, reason: 'footer' },
+      ],
+    });
+    expect(isWholeLedger(ledger)).toBe(true);
+  });
+
+  it('one-cell rows right after the total are footers if the table ends there, and records if it goes on', () => {
+    const rows = [
+      HEADER, // 1
+      ['A1', 'Gaseosa', '2.500'], // 2
+      ['Total', '', '2.500'], // 3
+      ['Generado por Ana Ruiz'], // 4
+      ['Página 1 de 1'], // 5
+    ];
+    const received = { received: 4, first_row: 2, last_row: 5 };
+    expect(ledgers([...rows, [], []])).toEqual([
+      { ...received, discarded: [{ from: 3, to: 3, reason: 'total' }, { from: 4, to: 5, reason: 'footer' }] },
+    ]);
+    // Another table after them closes the first one too.
+    expect(ledgers([...rows, [], ['Cliente', 'Celular'], ['Ana Gómez', '3109876543'], ['Juan Pérez', '3001234567']])[0]).toEqual({
+      ...received,
+      discarded: [{ from: 3, to: 3, reason: 'total' }, { from: 4, to: 5, reason: 'footer' }],
+    });
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [...rows.slice(0, 4), ['A2', 'Agua', '1.800'], []],
+    });
+    expect(table.rows.map((r) => r.row_number)).toEqual([2, 4, 5]);
+    expect(table.skipped).toEqual([{ row_number: 3, reason: 'total' }]);
+  });
+
+  it('two tables in one sheet: each one with its own rows, the gap between them belongs to none', () => {
+    const [first, second, ...rest] = ledgers([
+      HEADER, // 1
+      ['A1', 'Gaseosa', '2.500'], // 2
+      [], // 3 · blank
+      ['A2', 'Agua', '1.800'], // 4
+      [], // 5 · end of the first table
+      [], // 6
+      ['Cliente', 'Celular'], // 7 · header of the second
+      ['Ana Gómez', '3109876543'], // 8
+      ['Juan Pérez', '3001234567'], // 9
+      [], // 10 · end
+    ]);
+    expect(rest).toEqual([]);
+    expect(first).toEqual({
+      received: 3,
+      first_row: 2,
+      last_row: 4,
+      discarded: [{ from: 3, to: 3, reason: 'blank' }],
+    });
+    expect(second).toEqual({
+      received: 2,
+      first_row: 8,
+      last_row: 9,
+      discarded: [],
+    });
+  });
+
+  it('what closes a report between two tables is a footer of the first one; a title is of the second (u6-21a)', () => {
+    const between = (text: string) =>
+      ledgers([
+        HEADER, // 1
+        ['A1', 'Gaseosa', '2.500'], // 2
+        ['A2', 'Agua', '1.800'], // 3
+        [], // 4 · blank
+        [text], // 5
+        [], // 6
+        ['Cliente', 'Celular'], // 7
+        ['Ana Gómez', '3109876543'], // 8
+        ['Juan Pérez', '3001234567'], // 9
+      ]);
+    const second = { received: 2, first_row: 8, last_row: 9, discarded: [] };
+    for (const footer of ['Generado por Siigo', 'Impreso el 24/12/2026', 'Página 1 de 1', 'Fin del reporte']) {
+      expect(between(footer)).toEqual([
+        {
+          received: 4,
+          first_row: 2,
+          last_row: 5,
+          discarded: [
+            { from: 4, to: 4, reason: 'blank' },
+            { from: 5, to: 5, reason: 'footer' },
+          ],
+        },
+        second,
+      ]);
+    }
+    for (const title of ['Clientes de Bogotá', 'Informe de clientes']) {
+      expect(between(title)).toEqual([{ received: 2, first_row: 2, last_row: 3, discarded: [] }, second]);
+    }
+  });
+
+  it('a sheet without header receives every row; one with only its header, none', () => {
+    expect(
+      ledgers([
+        ['Juan Pérez', 'Bogotá', '3001234567'],
+        ['Ana Gómez', 'Cali', '3109876543'],
+      ]),
+    ).toEqual([{ received: 2, first_row: 1, last_row: 2, discarded: [] }]);
+    const empty = ledgers([HEADER]);
+    expect(empty).toEqual([
+      { received: 0, first_row: null, last_row: null, discarded: [] },
+    ]);
+    expect(isWholeLedger(empty[0])).toBe(true);
+  });
+
+  it('every row with a value is accounted for: titles, band, header, records and discarded', () => {
+    const rows = WORLD_OFFICE_BALANCE;
+    const tables = normalizer.normalize({ table_key: 's1', locator: 'Balance', rows });
+    const accounted = tables.reduce(
+      (sum, t) => sum + rowsWithValueOf(t, { count: t.rows.length }),
+      0,
+    );
+    // 2 titles, the band, the header, 4 accounts and «Sumas iguales»; then
+    // «Saldos por tercero», its header and 3 rows.
+    expect(accounted).toBe(14);
+    expect(rows.filter((r) => r.some((c) => String(c ?? '').trim() !== ''))).toHaveLength(14);
+  });
+
+  it('a gap in the numbers is not a whole ledger', () => {
+    expect(
+      isWholeLedger({ received: 4, first_row: 2, last_row: 6, discarded: [] }),
+    ).toBe(false);
   });
 });

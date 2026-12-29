@@ -76,9 +76,10 @@ export interface PrintLogoBlock {
   /**
    * QUI-1200 D1. `exact`: `size_mm` es el ancho impreso real. Ausente: modo
    * anterior (tope de ~17 mm, defecto 14), para que lo guardado imprima igual.
-   * El editor lo escribe al mover el control de tamaño.
+   * El editor lo escribe al mover el control de tamaño. QUI-1442. `fit`:
+   * `size_mm` es el lado más largo (un logo vertical no pasa de ese alto).
    */
-  sizing?: 'exact';
+  sizing?: 'exact' | 'fit';
 }
 
 /** [print-editor-dsk P1.2] — v2 NEW. Tipos permitidos de campos del bloque de empresa. */
@@ -148,6 +149,8 @@ export interface PrintSectionDefinition {
   style?: PrintSectionStyle;
   /** QUI-1200 (S3): only in sections with `type: "image"`. */
   image?: PrintImageBlock;
+  /** QUI-1443: the kitchen ticket prints with the new design. The editor only keeps it. */
+  layout?: 'sheet';
 }
 
 /** QUI-1200 (S3) — origin of an «Imagen» block. */
@@ -274,6 +277,10 @@ export interface StorePrintFormatDetail {
   definition: PrintFormatDefinition;
   overrides: Record<string, any> | null;
   available_tokens: PrintTokenDefinition[];
+  /** QUI-1443: the store still prints its previous kitchen ticket and may switch to the new one. */
+  new_design_available?: boolean;
+  /** QUI-1441: RNT this format prints; `null` when the store has none or turned it off here. */
+  printed_rnt?: string | null;
 }
 
 export interface PrintTemplate {

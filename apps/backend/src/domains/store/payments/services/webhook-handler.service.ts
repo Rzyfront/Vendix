@@ -1,6 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
+import { addiPaymentState, isLeftUnpaidByAddi, newAddiLateReturn, readAddiAttempt } from '../utils/addi-attempt.util';
 import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, LATE_APPROVAL_REASON, readCreditOnlineLeg, wasCreditOnlineApproved } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
@@ -47,7 +48,9 @@ import {
   GATEWAY_TABLE_PAYMENT_EVENT,
   type GatewayTablePaymentEvent,
 } from '../../tables/gateway-table-payment.event';
+import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
+import { DIGITAL_PAYMENT_SALE_NOTE } from '../../orders/shared/booked-sale-cost.util';
 import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
 import {
   getCompletedRefundAmount,
@@ -174,15 +177,6 @@ export class WebhookHandlerService {
       );
 
       switch (event.processor) {
-        case 'stripe':
-          await this.handleStripeWebhook(event);
-          break;
-        case 'paypal':
-          await this.handlePaypalWebhook(event);
-          break;
-        case 'bank_transfer':
-          await this.handleBankTransferWebhook(event);
-          break;
         case 'wompi':
           await this.handleWompiWebhook(event);
           break;
@@ -241,67 +235,10 @@ export class WebhookHandlerService {
     return null;
   }
 
-  private async handleStripeWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'payment_intent.succeeded':
-        await this.updatePaymentStatus(data.payment_intent, 'succeeded', data);
-        break;
-      case 'payment_intent.payment_failed':
-        await this.updatePaymentStatus(data.payment_intent, 'failed', data);
-        break;
-      case 'payment_intent.canceled':
-        await this.updatePaymentStatus(data.payment_intent, 'cancelled', data);
-        break;
-      case 'charge.dispute.created':
-        await this.handleDispute(data.charge, data);
-        break;
-      default:
-        this.logger.log(`Unhandled Stripe event: ${eventType}`);
-    }
-  }
-
-  private async handlePaypalWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'PAYMENT.CAPTURE.COMPLETED':
-        await this.updatePaymentStatus(data.resource.id, 'captured', data);
-        break;
-      case 'PAYMENT.CAPTURE.DENIED':
-        await this.updatePaymentStatus(data.resource.id, 'failed', data);
-        break;
-      case 'PAYMENT.SALE.COMPLETED':
-        await this.updatePaymentStatus(data.resource.id, 'succeeded', data);
-        break;
-      case 'PAYMENT.SALE.DENIED':
-        await this.updatePaymentStatus(data.resource.id, 'failed', data);
-        break;
-      default:
-        this.logger.log(`Unhandled PayPal event: ${eventType}`);
-    }
-  }
-
-  private async handleBankTransferWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'transfer.confirmed':
-        await this.updatePaymentStatus(data.transactionId, 'succeeded', data);
-        break;
-      case 'transfer.failed':
-        await this.updatePaymentStatus(data.transactionId, 'failed', data);
-        break;
-      default:
-        this.logger.log(`Unhandled bank transfer event: ${eventType}`);
-    }
-  }
-
   /**
-   * Generic, atomic, idempotent payment-state transition. Used by Stripe,
-   * PayPal, bank transfer webhooks AND by the Wompi flow (via
-   * `applyWompiTransaction` -> `handleWompiPaymentLookup`) so the compare-and-swap
+   * Generic, atomic, idempotent payment-state transition. Used by
+   * the Wompi flow (via `applyWompiTransaction` -> `handleWompiPaymentLookup`)
+   * and by Addi, so the compare-and-swap
    * logic lives in exactly one place.
    *
    * Atomicity strategy:
@@ -329,6 +266,8 @@ export class WebhookHandlerService {
       extraUpdate?: Record<string, any>;
       /** What the gateway says it really charged. */
       chargedAmount?: number;
+      /** QUI-1406 — Addi: a late approval is given back (`returnLateApprovals`), never sold. */
+      addi?: boolean;
     },
   ): Promise<WebhookPaymentTransition> {
     const client = this.prisma.withoutScope();
@@ -364,6 +303,12 @@ export class WebhookHandlerService {
         if (!payment) return noChange;
         const base = { ...noChange, paymentId: payment.id, orderId: payment.order_id };
         const prior = payment.gateway_response;
+        // QUI-1406 — Addi approved another amount after this closing read the payment:
+        // it stays open until the store looks at it.
+        if (options?.addi && !approved && readAddiAttempt(prior)?.review &&
+            !readAddiAttempt(gatewayResponse)?.review) {
+          return base;
+        }
         const reservedWompi = payment.gateway_reference ===
           `vendix_${order.store_id}_${order.id}_${payment.id}`;
         const reservedWallet = payment.gateway_reference ===
@@ -379,7 +324,11 @@ export class WebhookHandlerService {
         }
         const lateApproval = approved && (payment.state === 'cancelled' ||
           ['cancelled', 'refunded'].includes(locked.state) ||
-          (posReservedPayment && payment.state === 'failed'));
+          // QUI-1406 — Addi may approve what was closed as failed, with the order open again.
+          ((posReservedPayment || options?.addi) && payment.state === 'failed'));
+        // QUI-1406 — Addi repeats its notices for a day: money that already came in once
+        // (and was given back with the cancelled order) does not come in again.
+        if (options?.addi && lateApproval && payment.paid_at) return base;
         const priorMarker = prior && typeof prior === 'object' && !Array.isArray(prior)
           ? prior as Record<string, unknown> : {};
         // A second approval of a payment whose late reopen was already claimed
@@ -412,10 +361,21 @@ export class WebhookHandlerService {
           if (debit) return base;
         }
         // Claimed under the order lock: only one approval may reopen the order.
+        // With Addi never: the customer keeps the cart and may have paid another order.
         const reopenClaimed = lateApproval && locked.state === 'cancelled' && !posReservedPayment &&
+          !options?.addi &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) &&
           await this.isReopenableBookingOrder(tx, order.store_id, order.id, payment.id);
-        const response = lateApproval ? {
+        // QUI-1406 — nobody knows yet whether Addi pays it or cancels it: it is not money
+        // of the order until `AddiPaymentsService` settles it.
+        const addiLate = options?.addi && lateApproval ? newAddiLateReturn() : null;
+        const response = addiLate ? {
+          ...priorMarker,
+          gateway_event: gatewayResponse,
+          late_return: addiLate,
+          previous_payment_state: payment.state,
+          order_state: locked.state,
+        } : lateApproval ? {
           ...priorMarker,
           gateway_event: gatewayResponse,
           reconciliation_required: true,
@@ -450,7 +410,7 @@ export class WebhookHandlerService {
         const orderClosed = ['cancelled', 'refunded'].includes(locked.state);
         // QUI-1343 — money that enters now, after its charge was voided. A
         // replayed approval of money already received announces nothing.
-        const lateTableMoney = tableSession != null && lateApproval &&
+        const lateTableMoney = tableSession != null && lateApproval && !addiLate &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state);
         const exceededBalance = tableSession != null &&
           (!lateApproval || (lateTableMoney && !orderClosed))
@@ -468,7 +428,8 @@ export class WebhookHandlerService {
         const cas = await tx.payments.updateMany({
           where: { id: payment.id, order_id: order.id,
             state: lateApproval ? payment.state : { notIn: [...PAYMENT_TERMINAL_STATES] } },
-          data: { state: status, gateway_response: finalResponse, updated_at: new Date(),
+          data: { state: addiLate ? addiPaymentState(addiLate, !orderClosed) : status,
+            gateway_response: finalResponse, updated_at: new Date(),
             ...(approved ? { paid_at: new Date() } : {}), ...(options?.extraUpdate ?? {}),
             ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
@@ -568,12 +529,23 @@ export class WebhookHandlerService {
     // A reopened order follows the normal paid flow: nothing to reconcile.
     if (result.tablePayment && !reopened) {
       this.eventEmitter.emit(GATEWAY_TABLE_PAYMENT_EVENT, result.tablePayment);
+      // QUI-1458: an open check paid online from the table QR stays in `draft`, so
+      // no state change tells it was charged (`confirmOrderPaid` tells the rest).
+      if (!result.tablePayment.late && !result.shouldConfirmOrder) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: order.store_id,
+          order_id: order.id,
+          trigger: 'added',
+          whole_order: true,
+          only_if_paid: true,
+        });
+      }
     }
     if (result.orderId && (result.shouldConfirmOrder ||
         (reopened && await this.isOrderFullyPaid(this.prisma.withoutScope() as unknown as Prisma.TransactionClient, result.orderId)))) {
       await this.confirmOrderPaid(result.orderId);
     } else if (result.transitioned && result.orderId && !result.posReservedPayment && ['failed', 'cancelled'].includes(status)) {
-      await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse);
+      await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse, options?.addi);
     }
     // Only the transition that won the CAS announces the failure, so a replayed
     // webhook never repeats it. Fire-and-forget: it must not alter the payment flow.
@@ -583,7 +555,9 @@ export class WebhookHandlerService {
     // Released bookings of a paid order come back (or the admin is alerted).
     // Only the approval that won the payment CAS gets here: a repeated
     // webhook never duplicates bookings, seats or alerts.
-    if (result.transitioned && approved && result.orderId && result.paymentId) {
+    // A late approval of Addi has its own notice, which says what Addi did with the money.
+    const toldByAddi = options?.addi === true && result.reconciliationRequired;
+    if (result.transitioned && approved && result.orderId && result.paymentId && !toldByAddi) {
       await this.announceLatePaymentBookings(result.orderId, result.paymentId, moneyEntersSale);
     } else if (result.staleReopenClaim && result.orderId && result.paymentId) {
       this.logger.warn(`Late payment ${result.paymentId}: reopen of order ${result.orderId} was claimed but never completed`);
@@ -984,12 +958,14 @@ export class WebhookHandlerService {
     orderId: number,
     paymentStatus: string,
     gatewayResponse: any,
+    addi = false,
   ): Promise<void> {
     try {
       const client = this.prisma.withoutScope();
       const order = await client.orders.findUnique({
         where: { id: orderId },
         include: {
+          payments: { select: { state: true, gateway_response: true } },
           order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
         },
       });
@@ -1000,6 +976,10 @@ export class WebhookHandlerService {
       if (!(ORDER_OPEN_STATES as readonly string[]).includes(order.state)) {
         return;
       }
+
+      // QUI-1406 — un abono u otro cobro pendiente: la orden sigue viva y la decide
+      // la tienda. Con la orden bloqueada se mira otra vez.
+      if (addi && !isLeftUnpaidByAddi(order)) return;
 
       // Otro pago ya la cubre: cancelarla le devolvería al cliente un cobro bueno.
       if (await this.isOrderFullyPaid(client as unknown as Prisma.TransactionClient, orderId,
@@ -1014,6 +994,13 @@ export class WebhookHandlerService {
         async () => {
           await this.orderFlowService.cancelOrder(orderId, { reason }, false, {
             autoReleaseReason: `payment_${paymentStatus}`,
+            ...(addi
+              ? {
+                  assertStillCancelable: (fresh: Parameters<typeof isLeftUnpaidByAddi>[0]) => {
+                    if (!isLeftUnpaidByAddi(fresh)) throw new Error('it has another payment now');
+                  },
+                }
+              : {}),
           });
         },
       );
@@ -1501,7 +1488,7 @@ export class WebhookHandlerService {
         blockOnInsufficient: false,
         allowNegativeOnShortfall: allowOversell,
         consumeSerials: true,
-        reason: 'POS Sale (pago digital confirmado)',
+        reason: DIGITAL_PAYMENT_SALE_NOTE,
         onShortfall: (item) => {
           const detail =
             `${item.product_name} (producto ${item.product_id}, variante ${item.product_variant_id ?? 'base'}): ` +
@@ -1698,7 +1685,11 @@ export class WebhookHandlerService {
           return;
         }
 
-        await this.applyWompiTransaction(txn, data);
+        if (!event.storeId) {
+          this.logger.warn(`Wompi notice ${txn.id} without its store: nothing applied`);
+          return;
+        }
+        await this.applyWompiTransaction(txn, event.storeId, data);
         break;
       }
       default:
@@ -1714,6 +1705,9 @@ export class WebhookHandlerService {
    *   2. Frontend-driven force-confirm flow (`CheckoutService.confirmWompiPayment`)
    *      that polls Wompi directly when the user returns from the widget.
    *
+   * `storeId` is the store that received the notice, or the one of the order being
+   * confirmed: only its payments and links are looked up. Without it nothing is applied.
+   *
    * `gatewayResponse` defaults to `{ transaction: txn }` so callers from a
    * polled flow don't need to fabricate an event envelope.
    *
@@ -1723,10 +1717,15 @@ export class WebhookHandlerService {
    */
   async applyWompiTransaction(
     txn: any,
+    storeId: number,
     gatewayResponse?: any,
   ): Promise<string | null> {
     if (!txn?.id) {
       this.logger.warn('applyWompiTransaction called without txn.id');
+      return null;
+    }
+    if (!Number.isInteger(storeId) || storeId <= 0) {
+      this.logger.warn(`Wompi transaction ${txn.id} without its store: nothing applied`);
       return null;
     }
 
@@ -1755,16 +1754,22 @@ export class WebhookHandlerService {
     //
     // Delegating to `updatePaymentStatus` (the unified atomic CAS path) means
     // Wompi shares the exact same atomic state machine + post-commit
-    // confirm/cancel orchestration as Stripe / PayPal / bank transfer.
-    await this.handleWompiPaymentLookup(txn, mappedStatus, payload);
+    // confirm/cancel orchestration as the other gateways.
+    await this.handleWompiPaymentLookup(txn, storeId, mappedStatus, payload);
 
-    // Check if this transaction is linked to a payment link.
+    // Check if this transaction is linked to a payment link. The code comes in the
+    // notice: anything but a non-empty text is ignored before reading the database.
     const paymentLinkId = txn.payment_link_id;
-    if (paymentLinkId && mappedStatus === 'succeeded') {
+    if (
+      typeof paymentLinkId === 'string' &&
+      paymentLinkId.trim() !== '' &&
+      mappedStatus === 'succeeded'
+    ) {
       try {
         await this.paymentLinksService?.handlePaymentCompleted(
           paymentLinkId,
           txn,
+          storeId,
         );
       } catch (error) {
         this.logger.warn(`Failed to update payment link: ${error.message}`);
@@ -1772,6 +1777,50 @@ export class WebhookHandlerService {
     }
 
     return mappedStatus;
+  }
+
+  /**
+   * QUI-1406: what Addi decided about a payment (`AddiPaymentsService` already
+   * checked who says it and how much). Same atomic path as the other gateways: a
+   * repeated notice changes nothing.
+   */
+  async applyAddiPayment(
+    paymentId: number,
+    status: 'succeeded' | 'failed' | 'cancelled',
+    gatewayResponse: Record<string, unknown>,
+    transactionId?: string,
+  ): Promise<void> {
+    const payment = await this.prisma
+      .withoutScope()
+      .payments.findUnique({ where: { id: paymentId } });
+    if (!payment) return;
+    await this.updatePaymentStatus(`addi-${paymentId}`, status, gatewayResponse, {
+      matchedPayment: payment,
+      addi: true,
+      ...(transactionId ? { extraUpdate: { transaction_id: transactionId } } : {}),
+    });
+  }
+
+  /** QUI-1406: a late approval that ended up paying its order is income like any other. */
+  async bookKeptAddiPayment(paymentId: number): Promise<void> {
+    await this.emitPaymentReceivedAccounting(paymentId);
+  }
+
+  /** QUI-1406: Addi paid a purchase whose order is cancelled; its refund is left pending. */
+  async recordLateAddiRefund(
+    tx: Prisma.TransactionClient,
+    input: { order_id: number; payment_id: number; amount: Prisma.Decimal },
+  ): Promise<void> {
+    await this.orderFlowService.recordLateMoneyRefund(tx, { ...input, method_type: 'addi' });
+  }
+
+  /** QUI-1406: again, the cancellation that failed after closing its Addi payment. */
+  async cancelUnpaidAddiOrder(
+    orderId: number,
+    status: 'failed' | 'cancelled',
+    gatewayResponse: unknown,
+  ): Promise<void> {
+    await this.cancelOrderIfOpen(orderId, status, gatewayResponse, true);
   }
 
   /**
@@ -1817,27 +1866,32 @@ export class WebhookHandlerService {
    *   1. PRIMARY: gateway_reference == txn.reference  (the canonical match)
    *   2. FALLBACK: transaction_id == txn.id           (real Wompi id, set on prior webhook)
    *   3. LAST RESORT: transaction_id == txn.reference (legacy rows pre-gateway_reference)
+   * Always among the Wompi payments of the store (same rule as the reconciliation).
    */
-  private async findWompiPayment(txn: any): Promise<any | null> {
+  private async findWompiPayment(txn: any, storeId: number): Promise<any | null> {
     const client = this.prisma.withoutScope();
+    const ofStore = {
+      orders: { store_id: storeId },
+      store_payment_method: { system_payment_method: { type: 'wompi' } },
+    } satisfies Prisma.paymentsWhereInput;
 
     if (txn?.reference) {
       const byRef = await client.payments.findFirst({
-        where: { gateway_reference: String(txn.reference) },
+        where: { ...ofStore, gateway_reference: String(txn.reference) },
       });
       if (byRef) return byRef;
     }
 
     if (txn?.id) {
       const byId = await client.payments.findFirst({
-        where: { transaction_id: String(txn.id) },
+        where: { ...ofStore, transaction_id: String(txn.id) },
       });
       if (byId) return byId;
     }
 
     if (txn?.reference) {
       const legacyByRef = await client.payments.findFirst({
-        where: { transaction_id: String(txn.reference) },
+        where: { ...ofStore, transaction_id: String(txn.reference) },
       });
       if (legacyByRef) return legacyByRef;
     }
@@ -1854,10 +1908,11 @@ export class WebhookHandlerService {
    */
   private async handleWompiPaymentLookup(
     txn: any,
+    storeId: number,
     status: string,
     gatewayResponse: any,
   ): Promise<void> {
-    const payment = await this.findWompiPayment(txn);
+    const payment = await this.findWompiPayment(txn, storeId);
     if (!payment) {
       this.logger.warn(
         `Wompi payment not found. reference=${txn?.reference} id=${txn?.id}`,
@@ -1961,34 +2016,5 @@ export class WebhookHandlerService {
       },
     });
     return row?.store_payment_method?.system_payment_method?.type === 'wompi';
-  }
-
-  private async handleDispute(
-    chargeId: string,
-    disputeData: any,
-  ): Promise<void> {
-    try {
-      // Use unscoped client because this is called from webhook context
-      const client = this.prisma.withoutScope();
-      const payment = await client.payments.findFirst({
-        where: {
-          gateway_response: {
-            path: ['charge'],
-            equals: chargeId,
-          },
-        },
-      });
-
-      if (payment) {
-        this.logger.warn(
-          `Dispute created for payment ${payment.id}: ${chargeId}`,
-        );
-      }
-    } catch (error) {
-      this.logger.error(
-        `Error handling dispute: ${error.message}`,
-        error.stack,
-      );
-    }
   }
 }

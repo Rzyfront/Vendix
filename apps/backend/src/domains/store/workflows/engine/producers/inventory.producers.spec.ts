@@ -32,7 +32,14 @@ describe('Flujos P1.1 producers: inventory.transferred', () => {
       updateStock: jest.fn().mockResolvedValue({ cost_snapshot: { unit_cost: 5 } }),
       releaseReservationsByReference: jest.fn().mockResolvedValue(undefined),
     };
-    const prisma = { $transaction: transactionOf(tx) };
+    // El valor del traslado se lee después de la transacción (QUI-1400).
+    const prisma = {
+      $transaction: transactionOf(tx),
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
+      stock_levels: {
+        findFirst: jest.fn().mockResolvedValue({ cost_per_unit: 5 }),
+      },
+    };
     const service = new StockTransfersService(
       prisma as never,
       stockLevelManager as never,
@@ -46,12 +53,6 @@ describe('Flujos P1.1 producers: inventory.transferred', () => {
         'validateTransferScope',
       )
       .mockResolvedValue({ store_id: 11 });
-    jest
-      .spyOn(
-        service as unknown as { calculateTransferTotalCost: () => Promise<number> },
-        'calculateTransferTotalCost',
-      )
-      .mockResolvedValue(10);
     return { service, emitter };
   };
 
@@ -79,8 +80,10 @@ describe('Flujos P1.1 producers: inventory.transferred', () => {
           update: jest.fn().mockResolvedValue({}),
           findMany: jest.fn().mockImplementation(async () => lines),
         },
+        stock_transfer_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },
         // Costo de origen que `receive` lee antes de mover el stock.
         $queryRaw: jest.fn().mockResolvedValue([]),
+        inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
         stock_levels: {
           findFirst: jest.fn().mockResolvedValue({ cost_per_unit: 5 }),
         },

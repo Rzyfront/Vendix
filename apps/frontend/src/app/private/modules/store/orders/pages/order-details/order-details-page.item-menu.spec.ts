@@ -65,7 +65,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       canUseReverseDelivered: () => o.canReverse ?? true,
       // Mismos textos que el componente (campos de instancia, no del prototipo).
       resendDisabledReason: 'Solo un encargado puede reenviar platos a cocina',
-      reverseDisabledReason: 'Solo un encargado puede reversar entregas',
+      reverseDisabledReason: 'Ya se entregó: lo cancela un encargado',
       splitLockedReason:
         'Cuenta dividida: los productos y montos están fijados. Para cambiarlos, quita la división.',
       deliveringItemId: () => null,
@@ -175,7 +175,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       expect(entry(self, item, 'deliver')!.disabled).toBeFalse();
     });
 
-    it('entregado: sin Entregar; Reversar entrega; sin permiso queda deshabilitado con motivo', () => {
+    it('entregado: sin Entregar; Cancelar; sin permiso queda deshabilitado con motivo', () => {
       const item = directItem({
         delivered_at: '2026-12-01T10:00:00Z',
         available_actions: enabled('deliver', 'reverse_delivered'),
@@ -183,7 +183,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       expect(codes(page({ items: [item] }), item)).toEqual(['note', 'reverse_delivered']);
       const rev = entry(page({ items: [item], canReverse: false }), item, 'reverse_delivered')!;
       expect(rev.disabled).toBeTrue();
-      expect(rev.reason).toBe('Solo un encargado puede reversar entregas');
+      expect(rev.reason).toBe('Ya se entregó: lo cancela un encargado');
     });
 
     it('QUI-1210: orden en curso con abono que cabe (Cancelar habilitado): solo Cancelar, sin Reembolso', () => {
@@ -216,13 +216,14 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       expect(codes(self, item)).toContain('refund');
     });
 
-    it('cobrada y entregada sin canCancel: Reembolso sí, Cancelar no (develop no lo mostraba)', () => {
+    it('QUI-1440: entregada con abono y saldo por pagar: Cancelar, sin Reembolso', () => {
       const item = directItem({
         delivered_at: '2026-12-01T10:00:00Z',
         available_actions: enabled('reverse_delivered'),
       });
       const self = page({ items: [item], paid: true });
-      expect(codes(self, item)).toEqual(['note', 'refund', 'reverse_delivered']);
+      expect(codes(self, item)).toEqual(['note', 'reverse_delivered']);
+      expect(entry(self, item, 'reverse_delivered')!.label).toBe('Cancelar ítem');
     });
 
     it('reembolsada por completo: ya no ofrece Reembolso', () => {
@@ -780,18 +781,13 @@ describe('QUI-1210 S3.3 — cancelar con abono no desvía a Reembolso', () => {
 
   it('con Cancelar habilitado por el servidor, cancela (no abre el reembolso)', () => {
     const self = build(true);
-    expect(proto.cancellationBlockedByPayment.call(self, { item, mode: 'cancel' })).toBeFalse();
+    expect(proto.cancellationBlockedByPayment.call(self, { item })).toBeFalse();
     expect(self.openRefundModal).not.toHaveBeenCalled();
   });
 
   it('sin Cancelar habilitado, desvía a Reembolso como antes', () => {
     const self = build(false);
-    expect(proto.cancellationBlockedByPayment.call(self, { item, mode: 'cancel' })).toBeTrue();
+    expect(proto.cancellationBlockedByPayment.call(self, { item })).toBeTrue();
     expect(self.openRefundModal).toHaveBeenCalled();
-  });
-
-  it('la reversa de una entrega con pago sigue desviando a Reembolso', () => {
-    const self = build(true);
-    expect(proto.cancellationBlockedByPayment.call(self, { item, mode: 'reverse' })).toBeTrue();
   });
 });

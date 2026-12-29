@@ -30,6 +30,7 @@ import { UserRole } from '../../auth/enums/user-role.enum';
 import { CreateResolutionDto } from '../../store/invoicing/resolutions/dto/create-resolution.dto';
 import { UpdateResolutionDto } from '../../store/invoicing/resolutions/dto/update-resolution.dto';
 import { ArchiveResolutionDto } from '../../store/invoicing/resolutions/dto/archive-resolution.dto';
+import { CheckNotePrefixQueryDto } from '../../store/invoicing/resolutions/dto/check-note-prefix-query.dto';
 import { ListResolutionsQueryDto } from '../../store/invoicing/resolutions/dto/list-resolutions-query.dto';
 import { ResolutionsService } from '../../store/invoicing/resolutions/resolutions.service';
 
@@ -122,6 +123,25 @@ export class TenantResolutionsController {
       data,
       'Resoluciones en uso del tenant obtenidas',
     );
+  }
+
+  @Get('note-prefix')
+  @Permissions('superadmin:tenants:resolutions:read')
+  @ApiOperation({
+    summary: 'Si otra cuenta con el mismo NIT ya usa ese prefijo de notas',
+  })
+  async checkNotePrefix(
+    @Param('scope') scope: TenantScopeSegment,
+    @Param('tenantId', ParseIntPipe) tenantId: number,
+    @Query() query: CheckNotePrefixQueryDto,
+  ) {
+    const data = await this.runner.runAsTenant(
+      toTenantTarget(scope, tenantId),
+      this.opciones(PERMISOS_LECTURA),
+      () => this.resolutions.checkNotePrefix(query),
+    );
+
+    return this.response.success(data, 'Prefijo de notas revisado');
   }
 
   @Get(':resolutionId')

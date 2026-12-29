@@ -9,6 +9,9 @@ import { StorePaymentMethodsController } from './controllers/store-payment-metho
 import { OrganizationPaymentPoliciesController } from './controllers/organization-payment-policies.controller';
 import { WompiController } from './controllers/wompi.controller';
 import { BankAccountsController } from './controllers/bank-accounts.controller';
+import { AddiLateController } from './controllers/addi-late.controller';
+import { PaymentConnectorsController } from './connectors/payment-connectors.controller';
+import { PaymentConnectorsService } from './connectors/payment-connectors.service';
 import { PaymentsService } from './payments.service';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
@@ -52,6 +55,8 @@ import { PaypalProcessor } from './processors/paypal/paypal.processor';
 import { BankTransferProcessor } from './processors/bank-transfer/bank-transfer.processor';
 import { WompiProcessor } from './processors/wompi/wompi.processor';
 import { VoucherPaymentProcessor } from './processors/voucher/voucher.processor';
+import { AddiProcessor } from './processors/addi/addi.processor';
+import { AddiPaymentsService } from './services/addi-payments.service';
 import { WalletModule } from '../wallet/wallet.module';
 import { WalletPaymentProcessor } from '../wallet/services/wallet-payment.processor';
 import { PaymentLinksModule } from '../payment-links/payment-links.module';
@@ -124,12 +129,14 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     // El POST sí funcionaba, así que el defecto solo mataba la lista que el
     // selector de cuentas del cajero necesita (E.1). No mover de lugar.
     BankAccountsController,
+    AddiLateController,
     PaymentsController,
     WebhookController,
     SystemPaymentMethodsController,
     StorePaymentMethodsController,
     OrganizationPaymentPoliciesController,
     WompiController,
+    PaymentConnectorsController,
   ],
   providers: [
     PaymentsService,
@@ -148,11 +155,14 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     InventoryTransactionsService,
     SystemPaymentMethodsService,
     StorePaymentMethodsService,
+    PaymentConnectorsService,
     OrganizationPaymentPoliciesService,
     BankAccountsService,
     PaymentEncryptionService,
     WompiWebhookValidatorService,
     WompiReconciliationService,
+    AddiProcessor,
+    AddiPaymentsService,
     PriceResolverService,
   ],
   exports: [
@@ -167,6 +177,7 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     BankAccountsService,
     PaymentEncryptionService,
     WompiReconciliationService,
+    AddiPaymentsService,
   ],
 })
 export class PaymentsModule implements OnModuleInit {
@@ -184,6 +195,7 @@ export class PaymentsModule implements OnModuleInit {
     private walletProcessor: WalletPaymentProcessor,
     private voucherProcessor: VoucherPaymentProcessor,
     private sessionsService: SessionsService,
+    private addiProcessor: AddiProcessor,
   ) {}
 
   onModuleInit() {
@@ -201,6 +213,7 @@ export class PaymentsModule implements OnModuleInit {
     this.paymentGateway.registerProcessor('wompi', this.wompiProcessor);
     this.paymentGateway.registerProcessor('wallet', this.walletProcessor);
     this.paymentGateway.registerProcessor('voucher', this.voucherProcessor);
+    this.paymentGateway.registerProcessor('addi', this.addiProcessor);
 
     // O-30..O-32: cobro POS y reembolsos vía `PaymentsService`. Registro
     // descentralizado: vive aquí (módulo dueño) y no en `AIEngineModule`

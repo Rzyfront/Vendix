@@ -57,6 +57,7 @@ import {
   linkedRefundIds,
 } from './session-refunds.util';
 import { SessionReversalsService } from './session-reversals.service';
+import { readSessionTransfers, type CashSessionTransfers } from './session-transfers.util';
 import type { MoneyOutMovement } from './cash-session-reversals.util';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -1391,7 +1392,9 @@ export class SessionsService {
    * sobre sesiones abiertas y cerradas: sobre una sesión cerrada devuelve el
    * mismo desglose que gobernó su arqueo.
    */
-  async getCashSummary(session_id: number): Promise<CashSummary> {
+  async getCashSummary(
+    session_id: number,
+  ): Promise<CashSummary & { transfers: CashSessionTransfers | null }> {
     const session = await this.prisma.cash_register_sessions.findFirst({
       where: { id: session_id },
     });
@@ -1403,7 +1406,25 @@ export class SessionsService {
       where: { session_id },
     });
 
-    return this.computeCashSummary(session, movements);
+    return {
+      ...this.computeCashSummary(session, movements),
+      transfers: await this.sessionTransfers(session),
+    };
+  }
+
+  /** QUI-1463 — informativo: si no se puede leer, el cierre sale igual. */
+  private async sessionTransfers(session: {
+    id: number;
+    store_id: number;
+  }): Promise<CashSessionTransfers | null> {
+    try {
+      return await readSessionTransfers(this.prisma, session);
+    } catch (error) {
+      this.logger.warn(
+        `No se leyeron las transferencias del turno ${session.id}: ${(error as Error)?.message}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -1471,6 +1492,7 @@ export class SessionsService {
       currency_code,
       products_sold,
       reversals,
+      transfers,
     ] = await Promise.all([
       snap.outflows
         ? []
@@ -1508,6 +1530,7 @@ export class SessionsService {
           id: true,
           order_id: true,
           amount: true,
+          interest_refund: true,
           tax_refund: true,
           refund_method: true,
           order_effect: true,
@@ -1535,6 +1558,7 @@ export class SessionsService {
       ),
       // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra.
       this.session_reversals?.closeBlock(session, moneyOutMovements(movements)),
+      this.sessionTransfers(session),
     ]);
     const consolidated: CashConsolidated =
       snap.consolidated ?? summary.consolidated;
@@ -1628,6 +1652,7 @@ export class SessionsService {
             shipping_tax_amount: true,
             tip_amount: true,
             grand_total: true,
+            coupon_id: true,
             coupon_code: true,
             order_number: true,
             state: true,
@@ -1711,7 +1736,7 @@ export class SessionsService {
             select: {
               order_id: true,
               discount_amount: true,
-              promotions: { select: { name: true } },
+              promotions: { select: { name: true, code: true } },
             },
           }),
           this.prisma.coupon_uses.findMany({
@@ -1727,6 +1752,10 @@ export class SessionsService {
 
     const promo_map = new Map<string, { count: number; total: number }>();
     const explained = new Set<number>();
+    // QUI-1435 — la orden guarda en `coupon_code` también un código de promoción.
+    const code_key = (order_id: number, code?: string | null) =>
+      `${order_id}:${(code ?? '').trim().toUpperCase()}`;
+    const promo_codes = new Set<string>();
     let promos_total = 0;
     for (const p of order_promos as any[]) {
       const name = p.promotions?.name ?? 'Promoción';
@@ -1736,10 +1765,12 @@ export class SessionsService {
       promo_map.set(name, b);
       promos_total += Number(p.discount_amount);
       explained.add(p.order_id);
+      promo_codes.add(code_key(p.order_id, p.promotions?.code));
     }
 
     // Cupones: monto real desde coupon_uses. Si la orden trae `coupon_code` sin
-    // coupon_use, se cuenta con monto 0 (no se inventa un monto).
+    // coupon_use, se cuenta con monto 0 (no se inventa un monto), salvo que el
+    // código sea el de una de sus promociones: esa ya se contó arriba.
     const coupon_map = new Map<string, { count: number; total: number }>();
     const with_use = new Set<number>();
     let coupons_total = 0;
@@ -1754,7 +1785,9 @@ export class SessionsService {
       explained.add(c.order_id);
     }
     for (const o of discounted) {
-      if (o.coupon_code && !with_use.has(o.id)) {
+      const is_promo_code =
+        o.coupon_id == null && promo_codes.has(code_key(o.id, o.coupon_code));
+      if (o.coupon_code && !with_use.has(o.id) && !is_promo_code) {
         const b = coupon_map.get(o.coupon_code) ?? { count: 0, total: 0 };
         b.count++;
         coupon_map.set(o.coupon_code, b);
@@ -1770,9 +1803,11 @@ export class SessionsService {
       const method = rf.refund_method || 'unknown';
       const b = refund_map.get(method) ?? { count: 0, total: 0 };
       b.count++;
-      b.total += Number(rf.amount);
+      // Los intereses devueltos salieron de la caja, pero nunca fueron venta (QUI-1398).
+      const given = Number(rf.amount) + Number(rf.interest_refund ?? 0);
+      b.total += given;
       refund_map.set(method, b);
-      refunds_total += Number(rf.amount);
+      refunds_total += given;
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
     // QUI-1397 — lo que el cliente quedó debiendo no baja la venta: es saldo por cobrar.
@@ -1962,6 +1997,7 @@ export class SessionsService {
         count: m.count,
         total: r2(m.total),
       })),
+      transfers,
       sales: {
         orders_count: orders.length,
         payments_count: sale_movements.length,

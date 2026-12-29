@@ -80,7 +80,7 @@ import { IconComponent } from '../icon/icon.component';
               class="mx-auto mb-7 flex h-16 w-16 items-center justify-center rounded-2xl shadow-lg"
               style="background: var(--color-primary, #4f46e5);"
             >
-              <app-icon name="store" [size]="34" class="text-white" />
+              <app-icon name="store" [size]="34" class="text-white vx-on-primary" />
             </div>
           }
 

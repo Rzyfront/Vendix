@@ -1062,7 +1062,7 @@
                             option.method_name
                           }}</span>
                           @if (option.postal_code_match) {
-                            <span style="font-size: 0.6875rem; font-weight: 500; padding: 0.125rem 0.5rem; border-radius: 9999px; background: rgba(59, 130, 246, 0.12); color: #2563eb;">
+                            <span style="font-size: 0.6875rem; font-weight: 500; padding: 0.125rem 0.5rem; border-radius: 9999px; background: rgba(59, 130, 246, 0.12); color: var(--dark-ink-info, #2563eb);">
                               Tu código postal
                             </span>
                           }
@@ -1187,6 +1187,11 @@
                   }
                   <div class="payment-info">
                     <span class="payment-name">{{ method.name }}</span>
+                    @if (method.type === 'addi') {
+                      <span class="payment-subtitle" data-testid="checkout-addi-notice">{{
+                        addiNotice() ?? 'Compra ahora y paga después en cuotas. Terminas en la página de Addi.'
+                      }}</span>
+                    }
                     @if (method.type === 'cash') {
                       <span class="payment-subtitle">Pagas al retirar en el local</span>
                     }
@@ -1222,6 +1227,15 @@
                 </div>
               }
             </div>
+
+            @if (isAddiPayment()) {
+              <div class="wompi-info-panel" data-guide="addi">
+                <app-addi-customer-form
+                  [(draft)]="addiCustomer"
+                  [showErrors]="addiCustomerErrorsVisible()"
+                />
+              </div>
+            }
 
             <!-- Wompi Info Panel -->
             @if (isWompiPayment()) {

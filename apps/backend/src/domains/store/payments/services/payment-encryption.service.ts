@@ -15,6 +15,7 @@ const SENSITIVE_CONFIG_KEYS: Record<string, string[]> = {
   wompi: ['private_key', 'events_secret', 'integrity_secret'],
   stripe: ['secret_key', 'webhook_secret'],
   paypal: ['client_secret'],
+  addi: ['client_secret', 'callback_password'],
 };
 
 /**

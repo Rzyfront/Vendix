@@ -1,3 +1,4 @@
+import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
@@ -97,6 +98,19 @@ describe('QuotationDetailComponent — destination gates and trace', () => {
       expect(orderPrint.printOrder).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 501, order_number: 'ORD-0501' }));
       expect(quotationPrint.printQuotation).not.toHaveBeenCalled();
       expect(toast.error).not.toHaveBeenCalled();
+      fixture.destroy();
+    });
+
+    it('asks to check the printer when Vendix Print did not answer', async () => {
+      orderPrint.printOrder.and.rejectWith(new PrintUnansweredError());
+      quotations.getQuotationById.and.returnValue(of(quote({
+        destination: 'sale', status: 'converted', converted_order_id: 501, converted_order: convertedOrder,
+      })));
+      const fixture = create();
+
+      await fixture.componentInstance.printDocument();
+
+      expect(toast.error).toHaveBeenCalledOnceWith(jasmine.stringMatching(/Mira la impresora/));
       fixture.destroy();
     });
 

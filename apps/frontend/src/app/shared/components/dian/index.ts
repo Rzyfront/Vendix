@@ -37,6 +37,13 @@ export type {
   FiscalResolutionDraft,
 } from './fiscal-document-requirements';
 
+// Qué tipos tienen set de pruebas y qué numeración sirve para cada uno
+export {
+  testSetBlockedReason,
+  testSetNumberings,
+  testSetNumberingMissingMessage,
+} from './dian-test-set-rules';
+
 // Agregado de estado fiscal (espejo del backend)
 export {
   isBlockingCheck,
@@ -44,6 +51,7 @@ export {
   CERTIFICATE_EXPIRY_ALERT_DAYS,
   RESOLUTION_RANGE_WARNING_PERCENT,
   DIAN_ENABLEMENT_STATUS_LABELS,
+  dianAxisStatusLabel,
   DIAN_ENVIRONMENT_LABELS,
 } from './fiscal-readiness.interface';
 export type {
@@ -72,7 +80,12 @@ export type { ReadinessSummary } from './readiness-summary.util';
 export { DianDocumentTypeCardComponent } from './dian-document-type-card/dian-document-type-card.component';
 export { DianCertificatePanelComponent } from './dian-certificate-panel/dian-certificate-panel.component';
 export { DianTestSetPanelComponent } from './dian-test-set-panel/dian-test-set-panel.component';
-export { DianEnablementInheritancePanelComponent } from './dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
+export { DianPayrollEnablementComponent } from './dian-payroll-enablement/dian-payroll-enablement.component';
+export { DianSupportTestSetPanelComponent } from './dian-support-test-set-panel/dian-support-test-set-panel.component';
+export {
+  DianEnablementInheritancePanelComponent,
+  INHERITANCE_CONFIGURATION_TYPES,
+} from './dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
 export { DianNumberingRangePanelComponent } from './dian-numbering-range-panel/dian-numbering-range-panel.component';
 export { DianResolutionFormComponent } from './dian-resolution-form/dian-resolution-form.component';
 export type { DianResolutionFormValue } from './dian-resolution-form/dian-resolution-form.component';
@@ -92,6 +105,11 @@ export type {
   ResolutionsInUseResponse,
   NoteSeriesRow,
 } from './resolutions-in-use.util';
+export { NotePrefixNoticeComponent } from './note-prefix-notice/note-prefix-notice.component';
+export type {
+  NotePrefixLookup,
+  NotePrefixTaken,
+} from './note-prefix-notice/note-prefix-notice.component';
 export { ResolutionsInUseCardComponent } from './resolutions-in-use-card/resolutions-in-use-card.component';
 export {
   ResolutionArchiveModalComponent,

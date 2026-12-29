@@ -24,11 +24,13 @@ import { ConfigFacade } from '../../../core/store/config';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { VexTurnActivityService } from '../../../core/services/vex-turn-activity.service';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
+import { VendixWebpPipe } from '../../pipes/vendix-webp.pipe';
 
 @Component({
   selector: 'app-header',
   standalone: true,
   imports: [
+    VendixWebpPipe,
     RouterModule,
     IconComponent,
     BadgeComponent,
@@ -62,11 +64,14 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
           >
             <div class="mobile-logo-container" data-ui-fixed>
               @if (storeLogo()) {
-                <img
-                  [src]="storeLogo()"
-                  [alt]="storeName() || 'Logo'"
-                  class="mobile-logo"
-                />
+                <picture class="contents">
+                  <source type="image/webp" [attr.srcset]="storeLogo() | vendixWebp" />
+                  <img
+                    [src]="storeLogo()"
+                    [alt]="storeName() || 'Logo'"
+                    class="mobile-logo"
+                  />
+                </picture>
               } @else {
                 <div class="mobile-logo-placeholder">
                   <app-icon name="store" [size]="18"></app-icon>
@@ -388,7 +393,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
           var(--color-primary) 0%,
           var(--color-primary-dark, var(--color-primary)) 100%
         );
-        color: white;
+        color: var(--dark-on-primary, white);
       }
     `,
   ],

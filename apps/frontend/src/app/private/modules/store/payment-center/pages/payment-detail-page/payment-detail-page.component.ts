@@ -25,20 +25,23 @@ import {
   PAYMENTS_VALIDATE_PERMISSION,
   PaymentCenterDetail,
   PaymentHistoryItem,
-  VALIDATION_LABELS,
+  ScoreItemState,
+  UNTRUSTED_WHY,
   VALIDATION_VARIANTS,
   bankLabel,
   historyLabel,
   originLabel,
   orderStateLabel,
   originRoute,
+  scorePointsText,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { ReceiptViewerComponent } from '../../components/receipt-viewer/receipt-viewer.component';
 import { PaymentReceiptUploadComponent } from '../../components/payment-receipt-upload/payment-receipt-upload.component';
+import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
 import { ReceiptAiReadingComponent } from '../../components/receipt-ai-reading/receipt-ai-reading.component';
-import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant } from '../../utils/payment-center-view.util';
+import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant, validationLabel } from '../../utils/payment-center-view.util';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
@@ -51,7 +54,7 @@ interface CandidateView {
 const REVERT_ROLES = ['owner', 'admin', 'OWNER', 'ADMIN'];
 
 /** Tabs of the module a detail can return to. */
-const BACK_ROUTES = ['/admin/payments/list', '/admin/payments/queue', '/admin/payments/notices'];
+const BACK_ROUTES = ['/admin/payments/list', '/admin/payments/queue', '/admin/payments/notices', '/admin/payments/protected'];
 
 /** `history.state.from` set by the tab that opened the detail; anything else goes to the list. */
 export function backRouteFromState(state: unknown): string {
@@ -94,6 +97,7 @@ export function isRevertible(paymentState: string, orderState: string | null | u
     ReceiptViewerComponent,
     ReceiptAiReadingComponent,
     PaymentReceiptUploadComponent,
+    PaymentDisclaimerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './payment-detail-page.component.html',
@@ -166,7 +170,7 @@ export class PaymentDetailPageComponent implements OnInit {
   });
   readonly validationLabel = computed(() => {
     const d = this.detail();
-    return d ? VALIDATION_LABELS[d.validation_state] : '';
+    return d ? validationLabel(d) : '';
   });
   readonly validationVariant = computed(() => {
     const d = this.detail();
@@ -323,6 +327,44 @@ export class PaymentDetailPageComponent implements OnInit {
       default:
         return 'circle-minus';
     }
+  }
+
+  readonly scorePoints = scorePointsText;
+
+  /** Fraud is subtracted after the 100 cap, so the list may add up to more than the score. */
+  hasFraud(why: NonNullable<NoticeCandidate['breakdown']>): boolean {
+    return why.items.some((item) => item.key === 'fraud');
+  }
+
+  scoreIcon(state: ScoreItemState): string {
+    switch (state) {
+      case 'ok':
+        return 'check-circle';
+      case 'against':
+        return 'x-circle';
+      case 'neutral':
+        return 'minus';
+      default:
+        return 'alert-circle';
+    }
+  }
+
+  scoreClass(state: ScoreItemState): string {
+    switch (state) {
+      case 'ok':
+        return 'text-success';
+      case 'against':
+        return 'text-error';
+      case 'neutral':
+        return 'text-text-secondary';
+      default:
+        return 'text-warning';
+    }
+  }
+
+  /** Plain reason of an untrusted notice; empty when the notice detail did not load. */
+  untrustedWhy(view: CandidateView): string {
+    return UNTRUSTED_WHY[view.notice?.trust?.reason ?? ''] ?? '';
   }
 
   private loadCandidates(detail: PaymentCenterDetail): void {

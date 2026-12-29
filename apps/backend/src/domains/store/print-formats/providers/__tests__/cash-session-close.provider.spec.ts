@@ -212,6 +212,17 @@ describe('CashSessionCloseDataProvider', () => {
     });
 
     // QUI-1288 — resumen opcional de productos.
+    it('QUI-1463: pinta las transferencias confirmadas y las que faltan, solo si las hubo', async () => {
+      expect(await render((cr) => (cr.transfers = null))).not.toContain('Transferencias');
+      const html = await render((cr) => {
+        cr.transfers = { confirmed: { count: 2, total: 150000 }, missing: { count: 1, total: 30000 } };
+      });
+      expect(html).toContain('Transferencias');
+      expect(html).toMatch(/Confirmadas \(2\)<\/td><td class="csr-amt">\$150\.000/);
+      expect(html).toMatch(/Faltan por confirmar \(1\)<\/td><td class="csr-amt">\$30\.000/);
+      expect(html).toContain('Así estaban al generar este reporte. Solo ventas de este turno.');
+    });
+
     it('sin products_sold el cierre no cambia (sin «Productos vendidos»)', async () => {
       const html = await render(() => undefined);
       expect(html).not.toContain('Productos vendidos');

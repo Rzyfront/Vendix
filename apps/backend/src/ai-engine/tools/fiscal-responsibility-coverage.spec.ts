@@ -97,6 +97,9 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/dispatch.tools.ts': 'operation',
   'ai-engine/tools/domains/documents.tools.ts': 'operation',
   'ai-engine/tools/domains/expenses.tools.ts': 'operation',
+  // El Importador desde el chat: `import_confirm` no confirma inventario,
+  // contabilidad ni datos leídos con IA; esos llevan a la pantalla.
+  'ai-engine/tools/domains/import.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory-transfers.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory.tools.ts': 'operation',
   'ai-engine/tools/domains/stock-adjust.tools.ts': 'operation',
@@ -107,6 +110,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/menus.tools.ts': 'operation',
   'ai-engine/tools/domains/notifications.tools.ts': 'operation',
   'ai-engine/tools/domains/orders.tools.ts': 'operation',
+  'ai-engine/tools/domains/payment-check.tools.ts': 'operation',
   'ai-engine/tools/domains/payments.tools.ts': 'operation',
   'ai-engine/tools/domains/pricing.tools.ts': 'operation',
   'ai-engine/tools/domains/products.tools.ts': 'operation',

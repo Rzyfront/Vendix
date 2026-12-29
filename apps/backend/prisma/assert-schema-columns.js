@@ -39,6 +39,15 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1461 llave Bre-B de la cuenta (20270614100000) ---
+  // Prisma la nombra en cada lectura de cuentas: sin la migración, cobrar por transferencia da 500.
+  'bank_accounts.bre_b_key',
+  // --- QUI-1398 intereses decididos en cada devolución (20270610110000) ---
+  // Prisma las nombra en cada lectura de reembolsos: sin la migración dan 500.
+  'refunds.interest_refund',
+  'refunds.interest_forgiven',
+  'refunds.interest_kept_owed',
+  'refunds.interest_kept_paid',
   // --- API Keys guardadas del motor de IA (20270621090000, QUI-1479) ---
   // El motor las lee al arrancar: sin la migración no carga ningún modelo.
   'ai_engine_configs.api_key_id',
@@ -111,6 +120,12 @@ const REQUIRED_COLUMNS = [
   'print_templates.store_id',
   'crm_message_templates.is_active',
   'crm_message_templates.edited_at',
+  // --- Servicio automático de la estación (20270609130000, QUI-1413) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // estaciones, reservar y abrir una atención dan 500.
+  'service_stations.is_bookable',
+  'service_stations.booking_product_id',
+  'service_allocations.station_terms',
   // --- Paquete estaciones (20270302090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // estaciones y abrir una atención dan 500.
@@ -274,6 +289,12 @@ const REQUIRED_COLUMNS = [
   'stock_transfer_items.quantity_dispatched',
   'stock_transfer_items.quantity_lost',
   'stock_transfer_items.batch_id',
+  // QUI-1452 (20270612145200): lo que falta de un traslado y su historia.
+  'stock_transfer_items.quantity_returned',
+  'stock_transfer_items.quantity_resend_requested',
+  'stock_transfer_items.quantity_resent',
+  'stock_transfer_items.quantity_replaced',
+  'stock_transfer_items.quantity_recovered',
   // --- CRM: origen por anuncio de Meta (20270317090000, QUI-1216) ---
   // Toda lectura de crm_conversations (buzón, webhook entrante) y de
   // store_users (clientes, segmentos) trae estas columnas: sin la migración el
@@ -374,6 +395,7 @@ const REQUIRED_COLUMNS = [
   // `TechnicalKeyVaultService.sealForWrite`, o sea CADA alta o edición de
   // resolución en los tres carriles (tienda, organización, super admin).
   'invoice_resolutions.technical_key_fingerprint',
+  'invoice_resolutions.is_test_numbering',
 
   // --- Subcuenta contable por producto (migración 20260815130000) ---------
   // Sin ellas, guardar un producto con cuenta PUC propia revienta al escribir,
@@ -610,6 +632,8 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // QUI-1452 (20270612145200): abrir o recibir un traslado lee y escribe aquí.
+  'stock_transfer_events',
   // QUI-1379 (20270504133700): cada cierre de caja y cada estado de WhatsApp
   // sin mensaje en la bandeja las consulta.
   'notice_recipients',
@@ -629,6 +653,8 @@ const REQUIRED_TABLES = [
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',
+  // QUI-1451 (20270613110000): la pantalla de modo fiscal la lee al abrir.
+  'fiscal_scope_scheduled_changes',
   // F8 (migración 20270204100000): sin la tabla, toda emisión de factura,
   // documento soporte o POS en modo ORGANIZATION revienta con 500.
   'invoice_resolution_establishments',
@@ -702,6 +728,8 @@ const REQUIRED_ENUM_TYPES = [
   'transfer_movement_mode_enum',
   'transfer_transport_method_enum',
   'transfer_support_document_type_enum',
+  'transfer_event_type_enum',
+  'transfer_loss_bearer_enum',
   // QUI-1060 — modo Plan (20261229090000).
   'service_plan_departure_mode_enum',
   'service_plan_departure_status_enum',
@@ -733,7 +761,7 @@ const REQUIRED_ENUM_VALUES = {
   product_type_enum: ['manufactured', 'semi_finished'],
   // CRM PR 6: aviso del tope de SMS (20261106100300) y reclamo de la fila
   // antes de enviar (20261106100400).
-  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval'],
+  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval', 'stock_transfer_shortage'],
   // QUI-1380 (20270505090000).
   notification_channel_enum: ['vendix_whatsapp'],
   crm_message_status_enum: ['sending'],

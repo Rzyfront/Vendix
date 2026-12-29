@@ -7,9 +7,9 @@ import type {
   TransferPickerRow,
   TransferPayload,
 } from '../../../store/inventory/transfers/quick-move/transfer-draft';
+import type { TransferShortageRequest } from '../../../store/inventory/transfers/advanced/transfer-shortage';
 import {
   CancelOrgTransferRequest,
-  CloseOrgTransferWithLossRequest,
   CompleteOrgTransferRequest,
   CreateOrgTransferRequest,
   DispatchOrgTransferRequest,
@@ -161,13 +161,13 @@ export class OrgTransfersService {
       );
   }
 
-  /** D4 — cierre del pendiente como pérdida (solo tras la fecha límite). */
-  closeWithLoss(
+  /** Decidir qué pasa con lo que falta, reenviarlo o registrar que llegó. */
+  shortage(
     id: number,
-    body: CloseOrgTransferWithLossRequest,
+    request: TransferShortageRequest,
   ): Observable<OrgTransfer> {
     return this.http
-      .post<ApiResponse<OrgTransfer>>(`${this.baseUrl}/${id}/close-with-loss`, body)
+      .post<ApiResponse<OrgTransfer>>(`${this.baseUrl}/${id}/${request.path}`, request.body)
       .pipe(
         map((r) => r.data),
         tap(() => this.invalidateCache()),
@@ -223,7 +223,12 @@ export class OrgTransfersService {
       error?.error?.error ||
       error?.message ||
       'Error desconocido';
-    if (Array.isArray(msg)) return new Error(msg.join('. '));
-    return new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    const text = Array.isArray(msg)
+      ? msg.join('. ')
+      : typeof msg === 'string'
+        ? msg
+        : JSON.stringify(msg);
+    // Con el estado, la pantalla distingue un cruce con otra persona (409).
+    return Object.assign(new Error(text), { status: error?.status });
   }
 }

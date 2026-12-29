@@ -115,6 +115,34 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAY_INVALID_ORDER_001: 'La orden no es valida o no existe.',
   PAY_INVALID_AMOUNT_001: 'El monto del pago no es válido.',
   PAY_METHOD_DISABLED_001: 'El método de pago está deshabilitado.',
+  PAY_GATEWAY_NOT_FOUND_001: 'Esta pasarela de pago no está disponible.',
+  PAY_GATEWAY_NOT_CONNECTED_001: 'Conecta la pasarela en Conectores antes de activarla.',
+  PAY_GATEWAY_KEYS_001: 'Revisa las llaves de la pasarela.',
+  PAY_GATEWAY_CHARGE_IN_PROGRESS_001:
+    'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+  PAY_ADDI_UNAVAILABLE_001: 'Addi no está disponible en esta tienda. Elige otro medio de pago.',
+  PAY_ADDI_REFUSED_001: 'Addi no pudo recibir la solicitud. Elige otro medio de pago.',
+  PAY_ADDI_UNREACHABLE_001:
+    'No pudimos comunicarnos con Addi. Intenta de nuevo en un momento: no se hará un segundo cobro.',
+  PAY_ADDI_STARTING_001: 'Ya estamos abriendo tu solicitud en Addi. Espera un momento.',
+  PAY_ADDI_EXPIRED_001: 'Esta solicitud de Addi venció. Vuelve al carrito para pagar de nuevo.',
+  PAY_ADDI_CLOSED_001: 'Este pago con Addi ya se cerró. Actualiza la página para ver cómo quedó.',
+  PAY_ADDI_ONLINE_ONLY_001:
+    'Addi solo recibe pagos en la tienda en línea y en los enlaces de pago. Elige otro medio.',
+  PAY_ADDI_APPROVED_001:
+    'Addi acaba de aprobar tu compra anterior. Revisa tus pedidos antes de comprar de nuevo.',
+  PAY_ADDI_REVIEW_001:
+    'Addi aprobó un valor distinto al de la compra y la tienda lo está revisando. No pagues de nuevo.',
+  PAY_ADDI_RETURNING_001:
+    'Se le está pidiendo a Addi que cancele la compra de este pedido. Espera su respuesta e intenta de nuevo en unos minutos.',
+  PAY_ADDI_LATE_RESOLVED_001:
+    'Esta compra de Addi ya se resolvió. Actualiza la página para ver cómo quedó.',
+  PAY_ADDI_LATE_CHARGE_001:
+    'Este pedido tiene otro cobro en curso. Confírmalo o anúlalo antes de registrar el pago de Addi.',
+  PAY_ADDI_WAITING_001:
+    'Hay una solicitud con Addi en curso. Termínala o elige «Pagar de otra forma».',
+  PAY_GATEWAY_UNREACHABLE_001:
+    'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
   PAY_PROCESSOR_001: 'Error en el procesador de pago. Intente más tarde.',
   PAY_DUPLICATE_001: 'Ya se registro un pago para esta orden.',
   PAY_FIND_001: 'Pago no encontrado.',
@@ -398,7 +426,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
-    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda.',
+    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda. Si es una venta a crédito ya devuelta en la que conservaste intereses, ese dinero es el que impide cancelarla: puede quedar así, con los productos devueltos y los intereses cobrados.',
   ORD_CANCEL_OPEN_TABLE_001:
     'Esta cuenta pertenece a una mesa abierta. Cierra o cobra la cuenta desde Mesas antes de cancelar la orden.',
   ORD_EMPTIED_REFUND_PENDING_001:
@@ -471,6 +499,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La factura en borrador todavía incluye productos que ya se reembolsaron o cancelaron. Abre la factura, pulsa «Cancelar» y vuelve a facturar desde la orden: saldrá solo con lo que el cliente conserva. No se usó ningún número nuevo.',
   ORD_ITEM_CANCEL_PAID_001:
     'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
+  ORD_ITEM_CANCEL_SURPLUS_001:
+    'Al cancelar queda un sobrante: elige si se devuelve o queda a favor del cliente.',
+  ORD_ITEM_CANCEL_COUPON_001:
+    'Sin este producto el cupón de la cuenta deja de aplicar: los demás productos pierden ese descuento. Confirma para cancelar de todas formas.',
+  ORD_ITEM_CANCEL_DELIVERED_PERM_001:
+    'Este producto ya se había entregado: lo cancela un encargado.',
   ORD_ITEM_CANCEL_CREDIT_PAID_001:
     'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
   ORD_ITEM_PARTIAL_CANCEL_001:
@@ -487,6 +521,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_FULL_ONLY_001:
     'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  REFUND_ADDI_ONCE_001:
+    'Este pago ya tuvo una devolución y Addi solo recibe una por compra. La siguiente se gestiona directamente con Addi (soporte_aliados@addi.com), o elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_CARD_ONLY_001:
     'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_NOT_FOUND_001:
@@ -719,8 +755,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Los usuarios con rol Cliente no pueden ser vinculados como empleados.',
 
   // Employee Advances - Installments
+  ADV_CHANGED_001:
+    'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  ADV_CANCEL_OTHER_STORE_001:
+    'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  ADV_PAYMENT_OTHER_STORE_001:
+    'El adelanto se entregó en otra tienda con su propia contabilidad. Recibe este efectivo desde esa tienda para que entre a su caja.',
+  PAYROLL_ADVANCE_CHANGED_001:
+    'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
+  ADV_ALREADY_CANCELLED_001:
+    'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
   ADV_INSTALLMENT_001: 'Cuota no encontrada',
   ADV_INSTALLMENT_002: 'Esta cuota ya fue pagada',
+  ADV_INSTALLMENT_003:
+    'Esta cuota está cancelada. Registra el dinero como un pago del adelanto.',
 
   // AI Engine
   AI_CONFIG_001: 'Configuración de IA no encontrada.',
@@ -858,6 +906,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   DSP_ORDER_DELIVERY_001: 'Las entregas en el acto no generan remisión.',
   DSP_ORDER_STATE_001:
     'Esta orden no admite remisión en su estado actual. Revísala antes de despacharla.',
+  DSP_ORDER_CONCURRENT_001:
+    'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
 
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: 'No se encontró tarifa ICA para el municipio.',
@@ -1073,6 +1123,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El set guardado es anterior al registro de claves por documento. Reenvíalo para poder diagnosticarlo factura por factura.',
   DIAN_TEST_SET_006:
     'El set de pruebas debe emitirse contra una resolución de habilitación. La resolución seleccionada es de producción y sus consecutivos son reales.',
+  DIAN_TEST_SET_ALREADY_APPROVED:
+    'La DIAN ya aprobó este set de pruebas para tu NIT y software, así que no se envió nada. Usa «Heredar habilitación» en la configuración DIAN de la tienda en lugar de repetirlo.',
   // 404 deliberadamente ambiguo en el backend (no existe / expiró / es de otra
   // config): distinguirlos permitiría enumerar los lotes de otros tenants. El
   // copy no promete cuál de los tres es, solo qué hacer.
@@ -1170,6 +1222,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esa combinación de alcance operativo y alcance fiscal no es válida. Revisa cómo opera la organización antes de cambiar el manejo fiscal.',
   FISCAL_SCOPE_CHANGE_BLOCKED:
     'No se puede cambiar el alcance fiscal todavía: hay condiciones previas sin resolver. Revisa los motivos señalados y corrígelos antes de reintentar.',
+  FISCAL_SCOPE_SCHEDULE_UNAVAILABLE:
+    'El cambio no se puede programar todavía. Revisa lo que falta e inténtalo de nuevo.',
+  FISCAL_SCOPE_SCHEDULE_NOT_FOUND:
+    'No hay ningún cambio programado. Actualiza la página para ver el estado actual.',
   FISCAL_SCOPE_FORCE_REASON_REQUIRED:
     'Forzar el cambio de alcance fiscal exige escribir el motivo. Explícalo antes de continuar: queda registrado en la auditoría fiscal.',
   FISCAL_SCOPE_ACCOUNTING_ENTITY_NOT_FOUND:
@@ -1611,12 +1667,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KDS_VOICE_NOT_IN_PLAN:
     'Tu plan no incluye voz con IA. El tablero sigue funcionando sin voz.',
   KDS_VOICE_QUOTA_EXHAUSTED:
-    'Se acabó el cupo de voz con IA de este mes. El tablero sigue funcionando sin voz.',
+    'Tu tienda se quedó sin saldo de IA. El tablero sigue funcionando sin voz.',
   KDS_VOICE_UNAVAILABLE:
     'No se pudo generar la voz en este momento. El tablero sigue funcionando.',
   KITCHEN_FIRE_ALL_ALREADY_CONSUMED: 'Este plato ya se envió a cocina.',
   KITCHEN_TICKET_NOT_TAKEAWAY:
     'Este ticket incluye platos de mesa. Entrégalos desde la mesa, no desde cocina.',
+  ORDER_ITEM_UNDO_UNAVAILABLE:
+    'Ya no se puede deshacer. Si fue un error, cancela el producto desde la cuenta.',
   ORDER_ITEM_NOT_DELIVERABLE:
     'Aún no está listo. Podrás entregarlo cuando cocina o la barra lo marque «Listo» en el KDS.',
   KITCHEN_TICKET_NOT_READY:
@@ -1690,6 +1748,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // El backend manda el texto con el monto que falta; este es el respaldo.
   POS_TABLE_BALANCE_CHANGED_001:
     'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar.',
+  // El backend manda el texto con los montos; este es el respaldo.
+  POS_SALE_TOTAL_CHANGED_001:
+    'No se cobró: el total de la venta cambió. Revísalo con el cliente y vuelve a cobrar.',
   POS_TABLE_CHARGE_IN_PROGRESS_001:
     'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar.',
   // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.
@@ -1698,12 +1759,46 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // El backend manda el texto con el monto que falta; este es el respaldo.
   PAYVAL_EXCEEDS_CREDIT_BALANCE:
     'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
+  // QUI-1462 — «¿entró este pago?»
+  PAYVAL_CHECK_NOT_FOUND: 'No encontramos esta consulta de pago.',
+  PAYVAL_CHECK_FORBIDDEN: 'Tu rol no permite consultar si un pago entró. Pídeselo al dueño.',
+  PAYVAL_CHECK_APPLY_FORBIDDEN: 'Tu rol no permite validar pagos. Pídeselo al dueño.',
+  PAYVAL_CHECK_INPUT: 'Envía la foto del comprobante o el valor del pago, no ambos.',
+  PAYVAL_CHECK_NOT_CONFIRMED: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.',
+  PAYVAL_CHECK_SALE_MISMATCH: 'El valor de esta venta no es igual al que llegó al banco.',
+  PAYVAL_CHECK_IN_PROGRESS: 'Este pago se está aplicando a esa venta. Intenta de nuevo en un momento.',
+  PAYVAL_CHECK_RECEIPT_USED: 'Este comprobante ya se usó en otra venta. No lo uses para esta.',
+  PAYVAL_CHECK_NEEDS_REVIEW: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.',
+  PAYVAL_AUTO_ACK_REQUIRED:
+    'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
+  PAYVAL_AUTO_REQUIRES_ASSISTANT:
+    'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_DISCLAIMER_REQUIRED:
+    'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.',
+  PAYVAL_SOURCE_NOT_FOUND:
+    'Ese correo ya no está en tu lista.',
+  PAYVAL_SOURCE_EMAIL_TAKEN:
+    'Ese correo ya está en tu lista. Agrega sus cuentas ahí.',
+  PAYVAL_SOURCE_STORES_FORBIDDEN:
+    'Solo el dueño o un administrador de esas tiendas puede cambiar un correo que sirve a varias.',
+  PAYVAL_SOURCE_STORES_INVALID:
+    'Elige al menos una tienda activa de tu organización.',
+  PAYVAL_SOURCE_STORE_CURRENT:
+    'Para que este correo deje de atender la tienda en la que estás, cámbialo desde otra de sus tiendas.',
+  PAYVAL_SOURCE_NAME_REQUIRED:
+    'Escribe un nombre fácil para el correo.',
+  PAYVAL_HOLD_NOT_FOUND:
+    'Ese aviso ya no está pendiente de ubicar.',
+  PAYVAL_HOLD_ASSISTANT_OFF:
+    'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.',
+  PAYVAL_INSIGHTS_STORE_DENIED: 'No tienes permiso para ver los pagos de esa sede.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:
     'Este pago ya no está pendiente: no necesitas subir el comprobante.',
   PAYVAL_RECEIPT_DINER_LIMIT:
     'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.',
+  PAYVOICE_EVENT_NOT_FOUND: 'Ese anuncio de pago ya no está disponible.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:
@@ -2034,6 +2129,22 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La orden de compra tiene un documento soporte asociado y no se puede eliminar; cancélala si ya no la necesitas.',
   API_V1_XML_NOT_AVAILABLE:
     'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.',
+  DIAN_TEST_SET_011:
+    'Vendix todavía no puede enviar el set de pruebas de este tipo de documento. No se envió nada a la DIAN ni se gastó numeración.',
+  DIAN_TEST_SET_012:
+    'El set de pruebas solo usa numeración de pruebas del mismo tipo de documento. No se envió nada a la DIAN ni se gastó numeración; elige la numeración de pruebas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_001:
+    'El set de documento soporte necesita al menos un documento, y no puede exigir más aceptados que enviados. Escribe las cantidades que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_002:
+    'El set de documento soporte se envía completo; la prueba de un solo documento es solo para facturas.',
+  DIAN_SUPPORT_SET_003:
+    'Las notas de ajuste esperan a que la DIAN acepte sus documentos soporte. Consulta el resultado e inténtalo de nuevo.',
+  DIAN_SUPPORT_SET_004:
+    'Revisa la numeración de pruebas: copia la resolución, el prefijo, el rango y las fechas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_005:
+    'Este identificador del set de pruebas también está en otro documento electrónico de la empresa. Compáralos con el portal de la DIAN y corrige el equivocado.',
+  DIAN_SUPPORT_SET_006:
+    'Esta numeración es solo de pruebas y no sirve para documentos reales. Registra la numeración real que autorizó la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
   DISPATCH_NOTE_VOID_RETURN_CREDITED:
@@ -2078,6 +2189,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
   BANK_RECONCILIATION_PERIOD_CLOSED:
     'Esas fechas ya están conciliadas en esta cuenta. Elige otras.',
+  BANK_RECONCILIATION_SETTINGS_UNREADABLE:
+    'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo en un momento.',
   BANK_STATEMENT_PASSWORD_REQUIRED:
     'El PDF tiene clave. Escríbela para leerlo; no la guardamos.',
   BANK_STATEMENT_PASSWORD_INCORRECT:

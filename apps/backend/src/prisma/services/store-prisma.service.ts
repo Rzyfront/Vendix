@@ -82,6 +82,8 @@ export class StorePrismaService extends BasePrismaService {
     'import_run_effects',
     'import_reverts',
     'import_mapping_cache',
+    // Resultado por fila (§18.1, u6-21): misma regla que las demás hijas del run.
+    'import_row_outcomes',
     // B.1 — perfiles de cotización. `store_id` propio y NO nullable: el
     // invariante «un solo predeterminado por store» se apoya en el índice
     // único PARCIAL `quotation_profiles_store_default_uq`. Su tabla de
@@ -385,14 +387,19 @@ export class StorePrismaService extends BasePrismaService {
     // propio NOT NULL).
     'payment_assistant_settings',
     'payment_assistant_destination_accounts',
+    'payment_disclaimer_acceptances',
     'bank_payment_notices',
     'bank_payment_notice_uses',
+    // QUI-1467 — un correo se lee siempre por sus tiendas: esta fila trae `store_id`.
+    'payment_notice_source_stores',
     'payment_validation_records',
     'payment_validation_events',
     'payment_assistant_ai_usage',
     // QUI-1197 F4 — IA opcional (store_id propio NOT NULL).
     'payment_ai_analyses',
     'payment_receipt_fingerprints',
+    'payment_checks',
+    'payment_blocked_attempts',
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
@@ -593,6 +600,7 @@ export class StorePrismaService extends BasePrismaService {
       'product_images', // Relational
       'stock_transfers', // Org scoped
       'stock_transfer_items', // Relational
+      'stock_transfer_events', // Relational
       'sales_orders', // Org scoped
       'return_orders', // Org scoped
       'sales_order_items', // Relational
@@ -856,6 +864,9 @@ export class StorePrismaService extends BasePrismaService {
       stock_transfer_items: {
         stock_transfers: { organization_id: context.organization_id },
       },
+      stock_transfer_events: {
+        stock_transfers: { organization_id: context.organization_id },
+      },
       payroll_items: {
         payroll_run: { organization_id: context.organization_id },
       },
@@ -1098,12 +1109,16 @@ export class StorePrismaService extends BasePrismaService {
   private async resolveFiscalEntityForContext(context: {
     organization_id?: number | null;
     store_id?: number | null;
+    previous_book_entity_id?: number;
   }): Promise<{
     id: number | null;
     fiscal_scope: 'STORE' | 'ORGANIZATION';
   }> {
     if (!context.organization_id) {
       return { id: null, fiscal_scope: 'STORE' };
+    }
+    if (context.previous_book_entity_id) {
+      return { id: context.previous_book_entity_id, fiscal_scope: 'STORE' };
     }
 
     const fiscal_scope = await this.resolveFiscalScope(context.organization_id);
@@ -1426,6 +1441,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.stock_transfer_items;
   }
 
+  get stock_transfer_events() {
+    return this.scoped_client.stock_transfer_events;
+  }
+
   get sales_orders() {
     return this.scoped_client.sales_orders;
   }
@@ -1472,6 +1491,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get import_reverts() {
     return this.scoped_client.import_reverts;
+  }
+
+  get import_row_outcomes() {
+    return this.scoped_client.import_row_outcomes;
   }
 
   get import_mapping_cache() {
@@ -2721,12 +2744,20 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.payment_assistant_destination_accounts;
   }
 
+  get payment_disclaimer_acceptances() {
+    return this.scoped_client.payment_disclaimer_acceptances;
+  }
+
   get bank_payment_notices() {
     return this.scoped_client.bank_payment_notices;
   }
 
   get bank_payment_notice_uses() {
     return this.scoped_client.bank_payment_notice_uses;
+  }
+
+  get payment_notice_source_stores() {
+    return this.scoped_client.payment_notice_source_stores;
   }
 
   get payment_validation_records() {
@@ -2747,6 +2778,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get payment_receipt_fingerprints() {
     return this.scoped_client.payment_receipt_fingerprints;
+  }
+
+  get payment_checks() {
+    return this.scoped_client.payment_checks;
+  }
+
+  get payment_blocked_attempts() {
+    return this.scoped_client.payment_blocked_attempts;
   }
 
   get crm_notes() {

@@ -30,6 +30,12 @@ import {
 } from '../shared/crm.interface';
 import { crmCanSeeAll, escapeHtml, stageDisplayColor } from '../shared/crm.utils';
 import { StageTemplatesModalComponent } from './stage-templates-modal.component';
+import { SegmentFormModalComponent } from '../segments/segment-form-modal.component';
+import {
+  SegmentPreset,
+  pipelineSegmentPreset,
+  stageSegmentPreset,
+} from '../segments/segment-conditions.utils';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 
 const MAX_LOST_REASONS = 20;
@@ -80,6 +86,7 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
     ToggleComponent,
     StageTemplatesModalComponent,
     StageSegmentRuleModalComponent,
+    SegmentFormModalComponent,
   ],
   template: `
     <section class="w-full">
@@ -156,6 +163,11 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
                   </div>
                   @if (canConfigure() && pipeline.id === selectedId()) {
                     <div class="mt-2 flex flex-wrap gap-1 border-t border-[var(--color-border)] pt-2">
+                      @if (canCreateSegments()) {
+                        <button type="button" class="{{ iconBtn }}" title="Crear segmento" aria-label="Crear segmento" (click)="openSegment(pipelinePreset(pipeline))">
+                          <app-icon name="pie-chart" [size]="15"></app-icon>
+                        </button>
+                      }
                       <button type="button" class="{{ iconBtn }}" title="Editar nombre" aria-label="Editar nombre" (click)="openRename(pipeline)">
                         <app-icon name="pencil" [size]="15"></app-icon>
                       </button>
@@ -248,6 +260,11 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
                     </div>
                     @if (canConfigure() && !pipeline.is_archived) {
                       <div class="flex items-center gap-1">
+                        @if (canCreateSegments()) {
+                          <button type="button" class="{{ iconBtn }}" title="Crear segmento" aria-label="Crear segmento" (click)="openSegment(stagePreset(pipeline, stage))">
+                            <app-icon name="pie-chart" [size]="15"></app-icon>
+                          </button>
+                        }
                         <button type="button" class="{{ iconBtn }}" title="Segmentación automática" aria-label="Segmentación automática" (click)="openSegmentRule(stage)">
                           <app-icon name="users" [size]="15"></app-icon>
                         </button>
@@ -444,6 +461,16 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
       [stage]="segmentRuleStage()"
       (saved)="reload()"
     ></app-crm-stage-segment-rule-modal>
+
+    @if (canCreateSegments()) {
+      @defer (when segmentOpen()) {
+        <app-crm-segment-form-modal
+          [isOpen]="segmentOpen()"
+          (isOpenChange)="segmentOpen.set($event)"
+          [preset]="segmentPreset()"
+        ></app-crm-segment-form-modal>
+      }
+    }
   `,
 })
 export class PipelineManagerComponent {
@@ -474,6 +501,14 @@ export class PipelineManagerComponent {
   );
   /** Only owner/admin (see-all) with manage permission configure pipelines. */
   protected readonly canConfigure = computed(() => this.canSeeAll() && this.canManage());
+  /** QUI-1480: segment form opened from a pipeline or a stage; saving is up to the user. */
+  protected readonly segmentOpen = signal(false);
+  protected readonly segmentPreset = signal<SegmentPreset | null>(null);
+  protected readonly canCreateSegments = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:crm_segments:manage'),
+  );
+  protected readonly pipelinePreset = pipelineSegmentPreset;
+  protected readonly stagePreset = stageSegmentPreset;
 
   protected readonly selected = computed(
     () => this.pipelines().find((p) => p.id === this.selectedId()) ?? null,
@@ -548,6 +583,11 @@ export class PipelineManagerComponent {
       untracked(() => this.stageSearch.set(''));
     });
     void this.load();
+  }
+
+  protected openSegment(preset: SegmentPreset): void {
+    this.segmentPreset.set(preset);
+    this.segmentOpen.set(true);
   }
 
   protected onStageKind(value: string | number | null): void {

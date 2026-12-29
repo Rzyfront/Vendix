@@ -1,12 +1,13 @@
 //! Tamaño de página para la vía «Diseño de Vendix».
 
-use crate::paper::{Roll, printable_mm};
+use crate::paper::{Dpi, Head, Roll, printable_mm};
 use serde::{Deserialize, Serialize};
 
 /// Lo que el controlador de Windows dice de su papel.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DriverPage {
     pub paper_width_mm: f64,
+    pub paper_height_mm: f64,
     pub printable_width_mm: f64,
     pub left_offset_mm: f64,
 }
@@ -45,7 +46,30 @@ pub fn paper_layout(paper_mm: u32, driver: Option<DriverPage>) -> PageLayout {
     }
 }
 
-fn matches_paper(d: DriverPage, paper_mm: u32) -> bool {
+/// El cabezal de la impresora. `chosen` es lo que eligió la persona y manda siempre;
+/// si no eligió, cuenta lo que diga el controlador (`dpi` es su `LOGPIXELSX`) y, si no
+/// dice nada útil, 203. El ancho del controlador solo sirve si es de ese mismo rollo.
+pub fn head(paper_mm: u32, chosen: Option<Dpi>, dpi: u32, driver: Option<DriverPage>) -> Head {
+    let told = Dpi::of(dpi);
+    let head = Head::full(paper_mm, chosen.or(told).unwrap_or_default());
+    match driver.filter(|d| told == Some(head.dpi) && matches_paper(*d, paper_mm)) {
+        Some(d) => head.at_most((d.printable_width_mm / 25.4 * f64::from(dpi)).round()),
+        None => head,
+    }
+}
+
+/// Página para mandar directo: el papel completo, con el contenido dentro del cabezal.
+pub fn direct_layout(paper_mm: u32, head: Head) -> PageLayout {
+    let paper = f64::from(paper_mm);
+    let content = f64::from(printable_mm(paper_mm)).min(head.width_mm());
+    PageLayout {
+        page_width_mm: paper,
+        content_width_mm: content,
+        left_mm: (paper - content) / 2.0,
+    }
+}
+
+pub(crate) fn matches_paper(d: DriverPage, paper_mm: u32) -> bool {
     let printable = f64::from(printable_mm(paper_mm));
     d.paper_width_mm >= printable - 8.0 && d.paper_width_mm <= f64::from(paper_mm) + 4.0 && d.printable_width_mm > 30.0
 }
@@ -76,6 +100,7 @@ mod tests {
     fn driver(paper: f64, printable: f64, left: f64) -> Option<DriverPage> {
         Some(DriverPage {
             paper_width_mm: paper,
+            paper_height_mm: 297.0,
             printable_width_mm: printable,
             left_offset_mm: left,
         })
@@ -99,6 +124,51 @@ mod tests {
     fn narrow_print_head_shrinks_the_content() {
         let l = page_layout(Roll::Mm80, driver(80.0, 64.0, 8.0));
         assert_eq!((l.content_width_mm, l.left_mm), (64.0, 8.0));
+    }
+
+    #[test]
+    fn the_head_comes_from_the_driver_unless_someone_chose() {
+        // La TM-T88V: 512 puntos a 180 dpi son 72,2 mm.
+        let epson = driver(80.0, 72.2, 3.9);
+        assert_eq!(head(80, None, 180, epson), Head::full(80, Dpi::D180));
+        assert_eq!(head(58, None, 180, driver(58.0, 50.8, 3.6)).dots, 360);
+        // Sin tocar nada, las de 203 siguen igual.
+        assert_eq!(head(80, None, 203, driver(80.0, 72.0, 4.0)), Head::full(80, Dpi::D203));
+        // De red, o con un controlador que no dice nada útil.
+        for (dpi, page) in [
+            (0, None),
+            (600, driver(80.0, 72.0, 4.0)),
+            (96, driver(215.9, 203.0, 6.0)),
+        ] {
+            assert_eq!(head(80, None, dpi, page), Head::full(80, Dpi::D203));
+            assert_eq!(head(80, Some(Dpi::D180), dpi, page), Head::full(80, Dpi::D180));
+        }
+        // Lo elegido a mano gana, y el ancho del controlador ya no aplica.
+        assert_eq!(
+            head(80, Some(Dpi::D180), 203, driver(80.0, 64.0, 8.0)),
+            Head::full(80, Dpi::D180)
+        );
+        // Un cabezal angosto de 203, y el mismo con el papel en carta.
+        assert_eq!(head(80, None, 203, driver(80.0, 64.1, 8.0)).dots, 512);
+        assert_eq!(head(80, None, 203, driver(215.9, 203.0, 6.0)).dots, 576);
+    }
+
+    #[test]
+    fn what_goes_direct_fits_the_head_and_measures_the_same() {
+        for paper in [80, 58] {
+            for dpi in [Dpi::D203, Dpi::D180] {
+                let h = Head::full(paper, dpi);
+                let l = direct_layout(paper, h);
+                // La misma hoja que sin controlador: lo que cambia son los puntos.
+                assert_eq!(l, paper_layout(paper, None));
+                // El recorte a los puntos del cabezal no toca el contenido.
+                let cut = f64::from((h.paper_dots() - h.dots) / 2);
+                assert!(l.left_mm * dpi.per_mm() >= cut);
+                assert!((l.left_mm + l.content_width_mm) * dpi.per_mm() <= cut + f64::from(h.dots));
+            }
+        }
+        let narrow = direct_layout(80, Head::full(80, Dpi::D203).at_most(512.0));
+        assert_eq!((narrow.content_width_mm, narrow.left_mm), (64.0, 8.0));
     }
 
     #[test]

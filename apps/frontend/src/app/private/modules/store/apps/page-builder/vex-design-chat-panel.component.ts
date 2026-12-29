@@ -20,10 +20,8 @@ import { filter, map, switchMap } from 'rxjs/operators';
 
 import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
-import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
-import { PanelVoiceTestService } from '../../../../../core/services/panel-voice-test.service';
 import { PanelMessageReadoutService } from '../../../../../core/services/panel-message-readout.service';
-import { VoiceModeSelectorComponent } from '../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
+import { PanelVoiceSelectorComponent } from '../../../../../shared/components/panel-voice-selector/panel-voice-selector.component';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { PLAN_CATALOG_ROUTE } from '../../../../../core/services/menu-filter.service';
 import {
@@ -198,7 +196,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
     AiTopupModalComponent,
     VexDesignAiMeterComponent,
     VexDesignNoBalanceComponent,
-    VoiceModeSelectorComponent,
+    PanelVoiceSelectorComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -272,21 +270,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
           class="max-h-[55%] overflow-y-auto border-b border-[var(--color-border)] bg-[var(--color-background)] px-3 py-3"
           data-testid="vex-design-voice-settings"
         >
-          <app-voice-mode-selector
-            ariaLabel="Modo de voz de lectura en el editor de diseño"
-            [mode]="panelVoice.mode()"
-            [voiceURI]="panelVoice.voiceURI()"
-            [rate]="panelVoice.rate()"
-            [volume]="panelVoice.volume()"
-            [testing]="panelVoiceTest.testing()"
-            [activeSource]="panelVoice.activeSource()"
-            [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
-            (modeChange)="panelVoice.setMode($event)"
-            (voiceURIChange)="panelVoice.setVoiceURI($event)"
-            (rateChange)="panelVoice.setRate($event)"
-            (volumeChange)="panelVoice.setVolume($event)"
-            (testRequested)="panelVoiceTest.test('vex')"
-          />
+          <app-panel-voice-selector ariaLabel="Modo de voz de lectura en el editor de diseño" />
         </div>
       }
 
@@ -726,8 +710,6 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   private readonly injector = inject(Injector);
   private readonly vexPresence = inject(VexPanelPresenceService);
   readonly pipeline = inject(VexiVoicePipelineService);
-  protected readonly panelVoice = inject(PanelVoicePreferencesService);
-  protected readonly panelVoiceTest = inject(PanelVoiceTestService);
   private readonly messageReadout = inject(PanelMessageReadoutService);
   private readonly router = inject(Router);
 

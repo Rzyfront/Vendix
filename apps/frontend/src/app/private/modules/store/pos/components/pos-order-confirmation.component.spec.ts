@@ -357,6 +357,60 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(shipping()).toBeNull();
   });
 
+  describe('V16: cada descuento se ve una sola vez', () => {
+    // Dos camisetas de 119.000 con IVA y cupón del 10 %.
+    const coupon = { coupon_id: 3, code: 'DIEZ', discount_applied: 23800 };
+    const withCoupon = {
+      ...sampleOrder, subtotal: 200000, discount_amount: 20000, tax_amount: 34200,
+      grand_total: 214200, applied_coupons: [coupon],
+    };
+    const rows = (order: object) => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', order);
+      fixture.detectChanges();
+      return Array.from(
+        fixture.nativeElement.querySelectorAll('.confirm-sum-promo, .confirm-sum-discount') as NodeListOf<HTMLElement>,
+        (row) => row.textContent?.replace(/\s+/g, ' ').trim(),
+      );
+    };
+
+    it('el cupón es la única fila de descuento y cuadra con el total', () => {
+      expect(rows(withCoupon)).toEqual([jasmine.stringMatching(/^Cupón DIEZ/)] as never);
+      expect(component.discountRows()).toEqual({ promotions: [], coupons: [20000], other: 0 });
+    });
+
+    it('QUI-1472: con tarifas de IVA distintas, cada promoción dice lo mismo que el carrito', () => {
+      const order = {
+        ...sampleOrder, subtotal: 60000, discount_amount: 6000, tax_amount: 8550, grand_total: 62550,
+        applied_promotions: [
+          { promotion_id: 5, name: 'Jabón', discount_amount: 5950 },
+          { promotion_id: 6, name: 'Pan', discount_amount: 1000 },
+        ],
+        cart_discount_rows: { promotions: { 5: 5000, 6: 1000 }, coupon: null },
+      };
+      expect(rows(order).length).toBe(2);
+      expect(component.discountRows()).toEqual({ promotions: [5000, 1000], coupons: [], other: 0 });
+
+      // Si el servidor guardó otro descuento, manda el guardado.
+      rows({ ...order, discount_amount: 5500 });
+      const saved = component.discountRows();
+      expect(saved.promotions[0] + saved.promotions[1]).toBeCloseTo(5500, 2);
+    });
+
+    it('sin desglose de IVA el cupón se ve con impuesto, como los productos', () => {
+      mockAuthFacade.printsVatBreakdown.set(false);
+      expect(rows(withCoupon).length).toBe(1);
+      expect(component.discountRows().coupons).toEqual([23800]);
+    });
+
+    it('un descuento sin cupón ni promoción conserva su fila', () => {
+      expect(rows({ ...withCoupon, applied_coupons: [] })).toEqual([
+        jasmine.stringMatching(/^Descuento total:/),
+      ] as never);
+      expect(component.discountRows().other).toBe(20000);
+    });
+  });
+
   it('no muestra Despachar para un borrador de domicilio', () => {
     fixture.componentRef.setInput('isOpen', true);
     fixture.componentRef.setInput('orderData', {
@@ -785,6 +839,103 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
 
       component.printReceipt();
       expect(mockTicketService.printTicket.calls.mostRecent().args[0].cashReceived).toBe(50000);
+    });
+  });
+
+  describe('QUI-1436: los renglones visibles suman el total', () => {
+    const open = (order: object) => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', order);
+      fixture.detectChanges();
+    };
+    const money = (el: Element | null | undefined) => Number(el?.textContent?.replace('$', '') ?? NaN);
+    /** Renglones de `.confirm-summary` antes y después del total, por etiqueta. */
+    const summary = () => {
+      const before: Record<string, number> = {};
+      const after: Record<string, number> = {};
+      let total = NaN;
+      for (const row of Array.from(
+        fixture.nativeElement.querySelectorAll('.confirm-summary > div') as NodeListOf<HTMLElement>,
+      )) {
+        const amount = money(row.lastElementChild);
+        if (row.classList.contains('confirm-grand')) total = amount;
+        else (Number.isNaN(total) ? before : after)[row.firstElementChild!.textContent!.trim()] = amount;
+      }
+      return { before, total, after, sum: Object.values(before).reduce((a, b) => a + b, 0) };
+    };
+    // POS-2026-0693: $17.900 de productos y $2.000 de propina.
+    const sale = { ...sampleOrder, subtotal: 16000, tax_amount: 1900, grand_total: '19900', tip_amount: 2000 };
+
+    it('con propina', () => {
+      open(sale);
+      const { before, total, sum } = summary();
+      expect(before).toEqual({ 'Subtotal:': 16000, 'Impuesto:': 1900, 'Propina:': 2000 });
+      expect(total).toBe(19900);
+      expect(sum).toBe(total);
+    });
+
+    it('sin propina no aparece ningún renglón nuevo', () => {
+      open({ ...sale, tip_amount: 0, grand_total: '17900' });
+      const { before, after, sum, total } = summary();
+      expect(before).toEqual({ 'Subtotal:': 16000, 'Impuesto:': 1900 });
+      expect(after).toEqual({});
+      expect(sum).toBe(total);
+    });
+
+    it('con descuento, impuesto, envío y propina', () => {
+      open({ ...sale, discount_amount: 1000, shipping_cost: '7000', grand_total: '25900' });
+      const { before, total, sum } = summary();
+      expect(Object.keys(before)).toEqual(['Subtotal:', 'Descuento total:', 'Impuesto:', 'Envío:', 'Propina:']);
+      expect(before['Descuento total:']).toBe(-1000);
+      expect(sum).toBe(total);
+    });
+
+    it('la tienda que no desglosa el impuesto también ve la propina', () => {
+      mockAuthFacade.printsVatBreakdown.set(false);
+      open(sale);
+      expect(summary().before).toEqual({ 'Propina:': 2000 });
+    });
+
+    it('varios medios de pago: la propina se ve y los pagos suman el total', () => {
+      open({
+        ...sale,
+        payments: [
+          { payment_method: 'Efectivo', amount: 10000 },
+          { payment_method: 'Datáfono', amount: 9900 },
+        ],
+      });
+      expect(summary().before['Propina:']).toBe(2000);
+      expect(component.multiPaymentTotalPaid).toBe(summary().total);
+    });
+
+    // POS-2026-0694: $60.000 + $7.000 de envío, con abono de $62.000.
+    const credit = {
+      ...sampleOrder, state: undefined, payment: undefined, payment_status: 'pending', isShippingSale: true,
+      subtotal: 60000, tax_amount: 0, shipping_cost: '7000', grand_total: '67000',
+      total_paid: '62000', remaining_balance: '5000',
+    };
+
+    it('a crédito con envío y abono: muestra lo abonado y lo pendiente, sin «Cobrar saldo»', () => {
+      open(credit);
+      const { before, total, after, sum } = summary();
+      expect(before).toEqual({ 'Subtotal:': 60000, 'Impuesto:': 0, 'Envío:': 7000 });
+      expect(sum).toBe(total);
+      expect(after).toEqual({ 'Abono:': 62000, 'Saldo pendiente:': 5000 });
+      expect(fixture.nativeElement.textContent).not.toContain('Cobrar saldo');
+    });
+
+    it('a crédito con intereses: total + intereses − abono = pendiente', () => {
+      open({ ...credit, total_paid: '17000', remaining_balance: '55000', total_with_interest: 72000 });
+      expect(summary().after).toEqual({ 'Intereses:': 5000, 'Abono:': 17000, 'Saldo pendiente:': 55000 });
+    });
+
+    it('contra entrega, borrador y venta pagada no muestran saldo de crédito', () => {
+      open({ ...credit, total_paid: '0', remaining_balance: '67000', payment: { method: 'Contra entrega', amount: 67000 } });
+      expect(summary().after).toEqual({});
+      open({ ...credit, isCreateOrder: true });
+      expect(summary().after).toEqual({});
+      open(sale);
+      expect(summary().after).toEqual({});
     });
   });
 

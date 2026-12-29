@@ -22,6 +22,28 @@
     }
 
     @if (state()) {
+      @if (showSameNitGuide) {
+        <app-alert-banner
+          [variant]="current() === 'ORGANIZATION' ? 'success' : 'info'"
+          [icon]="current() === 'ORGANIZATION' ? 'check-circle' : 'info'"
+          data-testid="same-nit-operating-guide"
+        >
+          @if (current() === "ORGANIZATION") {
+            Listo el paso 1. Sigue con el modo fiscal.
+          } @else {
+            Paso 1 de 3 para facturar con un solo NIT: elige «Organización».
+          }
+          <a
+            bannerActions
+            class="inline-flex min-h-11 items-center text-sm font-semibold underline"
+            [routerLink]="fiscalScopeRoute"
+            [queryParams]="guideParams"
+          >
+            {{ current() === "ORGANIZATION" ? "Continuar con el modo fiscal" : "Volver a los pasos" }}
+          </a>
+        </app-alert-banner>
+      }
+
       <!-- Current scope card -->
       <app-card [responsivePadding]="true">
         <div class="space-y-4">

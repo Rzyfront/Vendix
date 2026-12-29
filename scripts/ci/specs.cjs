@@ -16,9 +16,16 @@ const { execFileSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '../..');
 const CI_YML = '.github/workflows/ci.yml';
 const LISTS_DIR = '.github/ci-specs';
-const LISTS = ['backend-guard', 'backend-workflows', 'backend-workflows-postgres', 'pwa', 'frontend'];
+const LISTS = ['backend-guard', 'backend-workflows', 'backend-workflows-postgres', 'importador-postgres', 'pwa', 'frontend'];
 const JOBS = ['frontend', 'mobile', 'backend', 'guard', 'importador', 'pwa', 'workflows'];
 const POSTGRES_SPEC = /[.-]postgres\.integration\.spec\.ts$/;
+/**
+ * Pruebas del Importador contra Postgres: corren en el mismo paso, una por una
+ * y con la base limpia, sin la regla de nombre (sus nombres no se cambian).
+ */
+const IMPORTADOR_POSTGRES = 'importador-postgres';
+/** Nombres de prueba que usan la base: nunca en una lista que corre en paralelo. */
+const DATABASE_SPEC = /[.-](?:postgres|pg)(?:\.integration)?\.spec\.ts$/;
 
 // ── Dependencias que no se ven en los imports ───────────────────────────────
 
@@ -160,8 +167,11 @@ function listErrors(name, entries, files) {
     if (!/^src\/[\w./-]+\.spec\.ts$/.test(entry)) errors.push(`formato no válido (src/…/x.spec.ts): ${entry}`);
     else if (!known.has(`apps/backend/${entry}`)) errors.push(`no existe: apps/backend/${entry}`);
     // Comparten una sola base: van una por una, nunca en paralelo.
+    if (name === IMPORTADOR_POSTGRES) continue;
     if (POSTGRES_SPEC.test(entry) !== (name === 'backend-workflows-postgres')) {
       errors.push(`las pruebas *postgres.integration.spec.ts van solo en backend-workflows-postgres.txt: ${entry}`);
+    } else if (name !== 'backend-workflows-postgres' && DATABASE_SPEC.test(entry)) {
+      errors.push(`las pruebas contra Postgres van solo en backend-workflows-postgres.txt o ${IMPORTADOR_POSTGRES}.txt: ${entry}`);
     }
   }
   return errors;
@@ -221,6 +231,7 @@ function resolveImport(from, spec) {
   let base;
   if (spec.startsWith('.')) base = path.posix.join(path.posix.dirname(from), spec);
   else if (spec === '@money-kernel') base = 'apps/backend/src/common/money-kernel/index';
+  else if (spec === '@colombian-banks') base = 'apps/backend/src/common/banks/colombian-banks';
   else {
     const alias = ALIASES.find(([prefix]) => spec.startsWith(prefix));
     if (!alias) return [];
@@ -299,12 +310,12 @@ function jobDependencies() {
   // Sus pruebas alcanzan dos tercios del backend y varias lo recorren entero:
   // corre con cualquier cambio de backend. Fuera de él, solo lo que leen.
   const flows = closure(
-    [...backendList('backend-workflows'), ...backendList('backend-workflows-postgres')],
+    [...backendList('backend-workflows'), ...backendList('backend-workflows-postgres'), ...backendList(IMPORTADOR_POSTGRES)],
     (info) => /frontend\/|apps\/|libs\/|REPO_ROOT/.test(info.text),
   );
   const workflows = {
     files: flows.files,
-    globs: ['apps/backend/**', listFile('backend-workflows'), listFile('backend-workflows-postgres'), ...flows.globs, ...always(flows.undeclared)],
+    globs: ['apps/backend/**', listFile('backend-workflows'), listFile('backend-workflows-postgres'), listFile(IMPORTADOR_POSTGRES), ...flows.globs, ...always(flows.undeclared)],
     undeclared: flows.undeclared,
   };
 

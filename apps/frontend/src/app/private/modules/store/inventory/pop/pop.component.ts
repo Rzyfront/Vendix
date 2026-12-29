@@ -1,4 +1,4 @@
-import {Component, OnInit, OnDestroy, ViewChild, signal, computed, HostListener, DestroyRef, inject, viewChild, effect} from '@angular/core';
+import {Component, OnInit, OnDestroy, ViewChild, signal, computed, HostListener, DestroyRef, Injector, inject, viewChild, effect} from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
 import { FormsModule } from '@angular/forms';
@@ -68,6 +68,7 @@ import {
   buildReceiptSerialsBody,
   missingSerialsMessage,
   ReceiptSerialsMap,
+  serialUnits,
 } from './utils/receipt-serials.util';
 import { PopPricingOverridesMap } from './components/pop-checkout-shell/steps/pop-receive-step.component';
 import {
@@ -120,6 +121,30 @@ import {
   PopBulkImportSummary,
 } from './components/pop-bulk-data-modal.component';
 import { BulkUploadLogService } from '../../bulk-uploads/services/bulk-upload-log.service';
+import {
+  DOCUMENT_LINES_COPY,
+  DocumentLinesApi,
+  DocumentLinesNotice,
+  ImportDocumentLine,
+  ImportDocumentLineUnmatched,
+  ImportDocumentLinesHandoff,
+  clearDocumentLinesHandoff,
+  documentLineDismissal,
+  documentLineKey,
+  documentLineLabel,
+  documentLineName,
+  documentLinesErrorMessage,
+  documentLinesHandOffWarning,
+  documentLinesNotice,
+  documentLinesNotices,
+  documentLinesRefused,
+  mergeDocumentLines,
+  mixedCostUnits,
+  pendingMixedUnits,
+  readDocumentLinesHandoff,
+} from '../../settings/imports/services/document-lines.api';
+import { AlertBannerComponent } from '../../../../../shared/components/alert-banner/alert-banner.component';
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
@@ -162,6 +187,49 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
 }
 
 /**
+ * u5-20 — a line of «Llevar a la orden de compra» (u3-16) as a cart line of
+ * the catalog product (and variant) the server matched, by its id, like a
+ * product the invoice scanner matched today. Nothing re-resolves it by its
+ * code, so saving the order never creates a product. Without cost (or at 0) it
+ * keeps `cartCost` (the cost of the same product already in the cart, which
+ * the cart would otherwise overwrite when it adds them up), else it enters at
+ * 0 and the screen says so, as a bulk row without «Precio Compra» does today.
+ */
+function documentLineCartRequest(line: ImportDocumentLine, cartCost?: number): AddToPopCartRequest {
+  const unit_cost = line.unit_cost || cartCost || 0;
+  const code = line.sku ?? '';
+  return {
+    product: {
+      id: line.product_id,
+      name: documentLineName(line),
+      code,
+      cost: unit_cost,
+      price: 0,
+      stock: 0,
+      is_active: true,
+    },
+    ...(line.product_variant_id != null ? { variant: { id: line.product_variant_id, sku: code } } : {}),
+    quantity: line.quantity,
+    unit_cost,
+  };
+}
+
+/** The regular line of each product (and variant): the one the cart adds to. */
+function cartLinesByProduct(items: readonly PopCartItem[]): Map<string, PopCartItem> {
+  const lines = new Map<string, PopCartItem>();
+  for (const item of items) {
+    if (item.is_prebulk) continue;
+    const key = documentLineKey(item.product.id, item.variant?.id);
+    if (!lines.has(key)) lines.set(key, item);
+  }
+  return lines;
+}
+
+/** Identity of an import table in the draft that took it. */
+const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
+  `${handoff.public_id}/${handoff.table_id}`;
+
+/**
  * POP (Point of Purchase) Main Component
  * Purchase order creation interface similar to POS
  */
@@ -187,11 +255,43 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
     PopOrderConfirmationModalComponent,
     InvoiceScannerModalComponent,
     PopBulkProgressComponent,
+    AlertBannerComponent,
+    ButtonComponent,
   ],
   template: `
     <div
       class="h-full flex flex-col gap-4 overflow-hidden bg-[var(--color-background)]"
     >
+      <!-- u5-20 — líneas de «Llevar al asistente»: carga y avisos -->
+      @if (importLinesLoading()) {
+        <div class="flex-none flex items-center gap-2" role="status">
+          <div
+            class="w-4 h-4 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin shrink-0"
+          ></div>
+          <span class="text-sm text-[var(--color-text-secondary)]">{{ importLinesCopy.loading }}</span>
+        </div>
+      }
+      <!-- u5-28 — tope común: los avisos se desplazan y el catálogo conserva su espacio -->
+      @if (importLinesNotices().length > 0) {
+        <div class="flex-none max-h-[25vh] overflow-y-auto space-y-2">
+          @for (notice of importLinesNotices(); track notice.kind) {
+            <app-alert-banner variant="warning" tone="token" icon="alert-triangle" [heading]="notice.title">
+              <p>{{ notice.hint }}</p>
+              <ul class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto break-words">
+                @for (label of notice.labels; track $index) {
+                  <li>{{ label }}</li>
+                }
+              </ul>
+              <div bannerActions class="mt-2">
+                <app-button variant="ghost" size="sm" (clicked)="dismissImportLinesNotice(notice)">
+                  {{ importLinesCopy.dismiss }}
+                </app-button>
+              </div>
+            </app-alert-banner>
+          }
+        </div>
+      }
+
       <!-- Main Content Container with Shadow/Card styling like POS -->
       <div
         class="flex-1 flex flex-col bg-surface rounded-card shadow-card border border-border min-h-0 overflow-hidden"
@@ -471,6 +571,36 @@ export class PopComponent implements OnInit, OnDestroy {
   private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
   private askingVat = false;
   private dispatchNotesService = inject(DispatchNotesService);
+  private injector = inject(Injector);
+  readonly importLinesCopy = DOCUMENT_LINES_COPY;
+  /**
+   * u5-20 — avisos de «Llevar al asistente»: «2 líneas sin producto» con su
+   * etiqueta, y las líneas de la importación que en el carrito siguen sin
+   * costo, con el costo de otras o con cantidad decimal (se van al
+   * corregirlas). Salen del borrador: sobreviven a recargar y terminan con él.
+   * Vacío sin importación.
+   */
+  readonly importLinesNotices = computed<DocumentLinesNotice[]>(() => {
+    const cart = this.cartState();
+    const handoff = cart?.import_handoff;
+    if (!cart || !handoff) return [];
+    const ids = new Set(handoff.taken.flatMap((entry) => entry.item_ids));
+    const lines = cart.items
+      .filter((item) => ids.has(item.id))
+      .map((item) => ({
+        key: item.id,
+        name: documentLineLabel(item.product.name, item.variant?.id, item.variant?.sku),
+        quantity: item.quantity,
+        unit_cost: item.unit_cost,
+        uncosted: pendingMixedUnits(handoff.mixed[item.id], item.unit_cost, item.quantity),
+      }));
+    const unmatched = documentLinesNotice(handoff.taken.flatMap((entry) => entry.unmatched));
+    return [
+      ...(unmatched ? [unmatched] : []),
+      ...documentLinesNotices(lines, DOCUMENT_LINES_COPY.unpricedOrderHint, new Set(handoff.dismissed)),
+    ];
+  });
+  readonly importLinesLoading = signal(false);
   /**
    * PASO 1 — Acción diferida. Cuando el usuario dispara guardar/crear/recibir
    * sin proveedor+bodega, la recordamos, abrimos el config modal y la
@@ -963,6 +1093,178 @@ export class PopComponent implements OnInit, OnDestroy {
     if (params['scan'] === 'invoice') {
       this.showInvoiceScanner.set(true);
     }
+
+    // u5-20 — `?import_run&table` llega de «Llevar a la orden de compra» del
+    // Importador. Sin los parámetros, POP es el de hoy (D4).
+    const handoff = readDocumentLinesHandoff(params);
+    if (handoff) {
+      if (this.orderId) {
+        // Una orden existente no las recibe (`handoff_url` siempre apunta a
+        // una orden nueva): se dice y se limpia la URL.
+        void clearDocumentLinesHandoff(this.router, this.route);
+        this.toastService.warning(DOCUMENT_LINES_COPY.existingOrder);
+      } else {
+        this.takeImportedLines(handoff);
+      }
+    }
+  }
+
+  /**
+   * u5-20 — toma las líneas de una importación (u3-16): cada una entra al
+   * carrito como una línea de su producto del catálogo (por su id, con su
+   * variante; las repetidas se suman), las que no tienen producto quedan en el
+   * aviso con su etiqueta y la importación se cierra (`handed-off`, 0
+   * escrituras del Importador). La OC la guarda la persona con el flujo de
+   * hoy. No se anota en el registro de cargas masivas: su rastro es la
+   * importación.
+   */
+  private takeImportedLines(handoff: ImportDocumentLinesHandoff): void {
+    // Se resuelve solo con `?import_run`: sin él POP no crea nada nuevo (D4).
+    const api = this.injector.get(DocumentLinesApi);
+    this.importLinesLoading.set(true);
+    api
+      .lines(handoff)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (view) => {
+          this.importLinesLoading.set(false);
+          if (view.lines.length === 0) {
+            void clearDocumentLinesHandoff(this.router, this.route);
+            if (view.unmatched.length === 0) {
+              this.toastService.warning(DOCUMENT_LINES_COPY.empty);
+            } else {
+              this.noteImportHandoff(handoff, view.unmatched);
+              this.handOffImport(api, handoff);
+            }
+            return;
+          }
+          if (this.importIsInCart(handoff)) {
+            // Quedan líneas suyas en este borrador (el cierre falló y la persona
+            // repitió «Llevar…»): no se suman otra vez, solo se reintenta el
+            // cierre. Si las quitó todas, vuelven a entrar.
+            void clearDocumentLinesHandoff(this.router, this.route);
+            this.toastService.info(DOCUMENT_LINES_COPY.alreadyLoaded);
+            this.handOffImport(api, handoff);
+            return;
+          }
+          const merged = mergeDocumentLines(view.lines);
+          const draft = this.popCartService.currentState.items;
+          const cartLines = cartLinesByProduct(draft);
+          const inCart = (line: ImportDocumentLine): PopCartItem | undefined =>
+            cartLines.get(documentLineKey(line.product_id, line.product_variant_id));
+          const joined = merged.lines.filter((line) => inCart(line)).length;
+          // Alta en lote del carrito (un solo cálculo del resumen); las líneas
+          // regulares se suman a la misma línea del producto, como hoy. Una
+          // línea sin costo no borra el ya capturado en el borrador.
+          this.popCartService
+            .addPrebulkItems(merged.lines.map((line) => documentLineCartRequest(line, inCart(line)?.unit_cost)))
+            .pipe(takeUntilDestroyed(this.destroyRef))
+            .subscribe({
+              next: (state) => {
+                // El carrito persiste: sin los parámetros, recargar no las
+                // repite. Si falla, se quedan para reintentar al recargar.
+                void clearDocumentLinesHandoff(this.router, this.route);
+                this.noteImportHandoff(handoff, view.unmatched, {
+                  ...merged,
+                  before: cartLines,
+                  after: cartLinesByProduct(state.items),
+                });
+                this.toastService.success(
+                  DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined, draft.length > 0),
+                );
+                this.handOffImport(api, handoff);
+              },
+              error: () => this.toastService.error(DOCUMENT_LINES_COPY.placeError),
+            });
+        },
+        error: (err: unknown) => {
+          this.importLinesLoading.set(false);
+          if (!documentLinesRefused(err)) {
+            // Un fallo pasajero deja la URL: recargar lo reintenta.
+            this.toastService.error(DOCUMENT_LINES_COPY.readRetryOrder);
+            return;
+          }
+          void clearDocumentLinesHandoff(this.router, this.route);
+          this.toastService.error(
+            documentLinesErrorMessage(err, DOCUMENT_LINES_COPY.readError),
+          );
+        },
+      });
+  }
+
+  /** Queda en el borrador alguna línea que trajo esta importación. */
+  private importIsInCart(handoff: ImportDocumentLinesHandoff): boolean {
+    const { items, import_handoff } = this.popCartService.currentState;
+    const entry = import_handoff?.taken.find((taken) => taken.key === importHandoffKey(handoff));
+    return !!entry && items.some((item) => entry.item_ids.includes(item.id));
+  }
+
+  /**
+   * Lo anota en el borrador, junto a lo que ya trajo otra importación. Los
+   * avisos cerrados de las líneas que vuelven a llegar se abren otra vez.
+   */
+  private noteImportHandoff(
+    handoff: ImportDocumentLinesHandoff,
+    unmatched: ImportDocumentLineUnmatched[],
+    placed?: {
+      lines: readonly ImportDocumentLine[];
+      uncosted: ReadonlyMap<string, number>;
+      before: ReadonlyMap<string, PopCartItem>;
+      after: ReadonlyMap<string, PopCartItem>;
+    },
+  ): void {
+    const previous = this.popCartService.currentState.import_handoff;
+    const key = importHandoffKey(handoff);
+    const mixed = { ...previous?.mixed };
+    const item_ids: string[] = [];
+    for (const line of placed?.lines ?? []) {
+      const lineKey = documentLineKey(line.product_id, line.product_variant_id);
+      const item = placed?.after.get(lineKey);
+      if (!item) continue;
+      item_ids.push(item.id);
+      const prior = placed?.before.get(lineKey);
+      const units = mixedCostUnits(line, placed?.uncosted.get(lineKey) ?? 0, prior && {
+        quantity: prior.quantity,
+        unit_cost: prior.unit_cost,
+        uncosted: pendingMixedUnits(mixed[prior.id], prior.unit_cost, prior.quantity),
+      });
+      if (units > 0) mixed[item.id] = { units, unit_cost: item.unit_cost };
+      else delete mixed[item.id];
+    }
+    const arrived = new Set(item_ids);
+    this.popCartService.setImportHandoff({
+      taken: [
+        ...(previous?.taken ?? []).filter((entry) => entry.key !== key),
+        { key, item_ids, unmatched },
+      ],
+      mixed,
+      dismissed: (previous?.dismissed ?? []).filter(
+        (closed) => !arrived.has(closed.slice(closed.indexOf('|') + 1)),
+      ),
+    });
+  }
+
+  /** Sin atarlo a la pantalla: salir de POP no debe cancelar el cierre. */
+  private handOffImport(api: DocumentLinesApi, handoff: ImportDocumentLinesHandoff): void {
+    firstValueFrom(api.handedOff(handoff)).catch((err: unknown) =>
+      this.toastService.warning(documentLinesHandOffWarning(err)),
+    );
+  }
+
+  dismissImportLinesNotice(notice: DocumentLinesNotice): void {
+    const handoff = this.popCartService.currentState.import_handoff;
+    if (!handoff) return;
+    this.popCartService.setImportHandoff(
+      notice.kind === 'unmatched'
+        ? { ...handoff, taken: handoff.taken.map((entry) => ({ ...entry, unmatched: [] })) }
+        : {
+            ...handoff,
+            dismissed: [
+              ...handoff.dismissed,
+              ...notice.keys.map((key) => documentLineDismissal(notice.kind, key)),
+            ],
+          },
+    );
   }
 
   @HostListener('window:resize')
@@ -3737,7 +4039,7 @@ export class PopComponent implements OnInit, OnDestroy {
         .filter((item: any) => item.products?.requires_serial_numbers)
         .map((item: any) => ({
           name: item.products.name,
-          needed: Number(item.quantity_ordered) || 0,
+          needed: serialUnits(item.quantity_ordered, item.purchase_factor),
           captured: serials.get(item.id)?.length ?? 0,
         })),
     );
@@ -3761,7 +4063,7 @@ export class PopComponent implements OnInit, OnDestroy {
             this.dispatchNotesService
               .confirm(
                 dn.id,
-                buildReceiptSerialsBody(dn.dispatch_note_items, serials),
+                buildReceiptSerialsBody(dn.dispatch_note_items, serials, orderItems),
               )
               .pipe(map(() => dn)),
           ),

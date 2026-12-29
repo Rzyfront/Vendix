@@ -34,6 +34,11 @@ import {
 } from './dto';
 import { isShippingDispatchNote } from './utils/dispatch-shipping.util';
 import {
+  describeDispatchShortage,
+  dispatchShortage,
+  type DispatchShortageReason,
+} from './utils/dispatch-stock-shortage.util';
+import {
   ScanReceiptResult,
   ScannedReceiptItem,
   RawReceiptScan,
@@ -71,6 +76,12 @@ import {
   withPriceScale,
   type SentLineValue,
 } from './utils/order-line-value.util';
+import {
+  EVERY_LINE_CANCELLED_MESSAGE,
+  dispatchedUnitsByLine,
+  isEveryLineCancelled,
+  pendingOrderLines,
+} from './utils/pending-order-lines.util';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
@@ -95,6 +106,7 @@ import { StockValidatorService } from '../inventory/shared/services/stock-valida
 import { resolvePosStockScope } from '../inventory/shared/helpers/pos-stock-scope.helper';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import { PurchaseOrdersService } from '../orders/purchase-orders/purchase-orders.service';
+import { receiptStockUnits } from '../orders/purchase-orders/purchase-uom-factor.util';
 import {
   VALID_SUBTYPES_BY_DIRECTION,
   VALID_REASONS_BY_SUBTYPE,
@@ -849,7 +861,13 @@ export class DispatchNotesService {
       orderBy: { id: 'asc' },
     });
     if (reservation?.location_id) return reservation.location_id;
+    return this.resolveStoreDispatchLocation(store_id);
+  }
 
+  /** Bodega por defecto de la tienda, o `null` si no está configurada. */
+  private async resolveStoreDispatchLocation(
+    store_id: number,
+  ): Promise<number | null> {
     // Fallback: the store's default location via the POS stock scope helper.
     // `stores` is NOT auto-scoped by StorePrismaService → filter store_id.
     const store = await this.prisma.stores.findFirst({
@@ -970,11 +988,7 @@ export class DispatchNotesService {
       reserved_for_this_order: number;
       reserved_by_others: number;
       available: number;
-      reason:
-        | 'no_stock'
-        | 'reserved_by_others'
-        | 'variant_required'
-        | 'location_unresolved';
+      reason: DispatchShortageReason;
     };
     const insufficient: BlockedItem[] = [];
 
@@ -1063,7 +1077,7 @@ export class DispatchNotesService {
       // producto base, así que el arreglo es corregir la línea de la orden, no
       // comprar ni liberar inventario. Sin este caso el mensaje diría "no hay
       // existencias" frente a un producto visiblemente abastecido.
-      let reason: BlockedItem['reason'] = 'no_stock';
+      let variantsAvailable = 0;
       if (item.product_variant_id == null && onHand <= 0) {
         const variantStock = await this.prisma.stock_levels.aggregate({
           where: {
@@ -1073,21 +1087,21 @@ export class DispatchNotesService {
           },
           _sum: { quantity_available: true },
         });
-        if (Number(variantStock._sum.quantity_available ?? 0) > 0) {
-          reason = 'variant_required';
-        }
-      }
-      // `reserved_by_others`: hay unidades físicas suficientes y lo único que
-      // impide despachar son reservas ajenas a esta orden.
-      if (
-        reason === 'no_stock' &&
-        reservedByOthers > 0 &&
-        onHand - reservedForOrder >= qty
-      ) {
-        reason = 'reserved_by_others';
+        variantsAvailable = Number(variantStock._sum.quantity_available ?? 0);
       }
 
-      if (allowOversell && reason !== 'variant_required') {
+      const reason = dispatchShortage({
+        requested: qty,
+        available: effectiveAvailable,
+        on_hand: onHand,
+        reserved_total: reservedTotal,
+        reserved_for_order: reservedForOrder,
+        is_base_line: item.product_variant_id == null,
+        variants_available: variantsAvailable,
+        allow_oversell: allowOversell,
+      });
+      if (reason === null) continue;
+      if (reason === 'oversold') {
         this.logger.warn(
           `Sobreventa permitida al despachar orden ${order_id}: producto ${item.product_id}, ` +
             `variante ${item.product_variant_id ?? 'base'}, requerido ${qty}, disponible ${effectiveAvailable}`,
@@ -1117,6 +1131,188 @@ export class DispatchNotesService {
         { items: insufficient },
       );
     }
+  }
+
+  /**
+   * QUI-1412 — vista previa en lote de {@link validateDispatchItemsStock}: qué
+   * órdenes rechazaría `createFromOrder` por existencias, y por qué. No escribe
+   * nada y hace un número fijo de consultas, sin importar cuántas órdenes haya.
+   *
+   * Cada orden se mira por separado, igual que al guardar: confirmar la remisión
+   * de una orden no aparta existencias nuevas.
+   */
+  async findStockBlockers(
+    orders: ReadonlyArray<{
+      id: number;
+      lines: ReadonlyArray<{
+        product_id: number;
+        product_variant_id: number | null;
+        quantity: number;
+      }>;
+    }>,
+  ): Promise<Map<number, string>> {
+    const blockers = new Map<number, string>();
+    const lines = orders.flatMap((order) => order.lines);
+    if (lines.length === 0) return blockers;
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+
+    const product_ids = [...new Set(lines.map((line) => line.product_id))];
+    const variant_ids = [
+      ...new Set(lines.flatMap((line) => line.product_variant_id ?? [])),
+    ];
+    const [policy, store_location_id, products, variants, levels, reservations] =
+      await Promise.all([
+        this.stockValidator.resolveInventoryPolicy(store_id),
+        this.resolveStoreDispatchLocation(store_id),
+        this.prisma.products.findMany({
+          where: { id: { in: product_ids } },
+          select: { id: true, name: true, track_inventory: true },
+        }) as Promise<
+          Array<{ id: number; name: string; track_inventory: boolean }>
+        >,
+        this.prisma.product_variants.findMany({
+          where: { id: { in: variant_ids } },
+          select: { id: true, track_inventory_override: true },
+        }) as Promise<
+          Array<{ id: number; track_inventory_override: boolean | null }>
+        >,
+        this.prisma.stock_levels.findMany({
+          where: { product_id: { in: product_ids } },
+          select: {
+            product_id: true,
+            product_variant_id: true,
+            location_id: true,
+            quantity_on_hand: true,
+            quantity_reserved: true,
+            quantity_available: true,
+          },
+          orderBy: { quantity_available: 'desc' },
+        }) as Promise<
+          Array<{
+            product_id: number;
+            product_variant_id: number | null;
+            location_id: number;
+            quantity_on_hand: number;
+            quantity_reserved: number;
+            quantity_available: number;
+          }>
+        >,
+        this.prisma.stock_reservations.findMany({
+          where: {
+            reserved_for_type: 'order',
+            reserved_for_id: { in: orders.map((order) => order.id) },
+            status: 'active',
+          },
+          select: {
+            reserved_for_id: true,
+            product_id: true,
+            product_variant_id: true,
+            location_id: true,
+            quantity: true,
+          },
+          orderBy: { id: 'asc' },
+        }) as Promise<
+          Array<{
+            reserved_for_id: number;
+            product_id: number;
+            product_variant_id: number | null;
+            location_id: number;
+            quantity: number;
+          }>
+        >,
+      ]);
+
+    const productById = new Map(products.map((row) => [row.id, row] as const));
+    const variantById = new Map(variants.map((row) => [row.id, row] as const));
+    const levelsByProduct = new Map<number, typeof levels>();
+    for (const level of levels) {
+      const rows = levelsByProduct.get(level.product_id);
+      if (rows) rows.push(level);
+      else levelsByProduct.set(level.product_id, [level]);
+    }
+    const reservedByOrder = new Map<number, typeof reservations>();
+    for (const row of reservations) {
+      const rows = reservedByOrder.get(row.reserved_for_id);
+      if (rows) rows.push(row);
+      else reservedByOrder.set(row.reserved_for_id, [row]);
+    }
+
+    for (const order of orders) {
+      const orderReserved = reservedByOrder.get(order.id) ?? [];
+      const reasons = new Set<string>();
+      for (const line of order.lines) {
+        const product = productById.get(line.product_id);
+        const variant =
+          line.product_variant_id == null
+            ? undefined
+            : variantById.get(line.product_variant_id);
+        if (
+          line.quantity <= 0 ||
+          !product ||
+          !this.stockValidator.resolveEffectiveTracking(product, variant)
+        ) {
+          continue;
+        }
+        const productLevels = levelsByProduct.get(line.product_id) ?? [];
+        const sameItem = (row: { product_id: number; product_variant_id: number | null }) =>
+          row.product_id === line.product_id &&
+          row.product_variant_id === line.product_variant_id;
+        const reserved = orderReserved.filter(sameItem);
+        const own = productLevels.filter(sameItem);
+        // Misma precedencia que `resolveItemDispatchLocation`.
+        const location_id =
+          reserved[0]?.location_id ??
+          own.find((row) => row.quantity_available > 0)?.location_id ??
+          orderReserved[0]?.location_id ??
+          store_location_id;
+        const report = (reason: DispatchShortageReason, available: number) =>
+          reasons.add(
+            describeDispatchShortage(reason, {
+              product_name: product.name,
+              requested: line.quantity,
+              available,
+            }),
+          );
+        if (location_id == null) {
+          report('location_unresolved', 0);
+          continue;
+        }
+        const level = own.find((row) => row.location_id === location_id);
+        const reserved_for_order = reserved
+          .filter((row) => row.location_id === location_id)
+          .reduce((sum, row) => sum + Number(row.quantity), 0);
+        const available = (level?.quantity_available ?? 0) + reserved_for_order;
+        const reason = dispatchShortage({
+          requested: line.quantity,
+          available,
+          on_hand: level?.quantity_on_hand ?? 0,
+          reserved_total: level?.quantity_reserved ?? 0,
+          reserved_for_order,
+          is_base_line: line.product_variant_id == null,
+          variants_available: productLevels
+            .filter(
+              (row) =>
+                row.product_variant_id !== null &&
+                row.location_id === location_id,
+            )
+            .reduce((sum, row) => sum + row.quantity_available, 0),
+          allow_oversell: policy.allowOversell,
+        });
+        if (reason && reason !== 'oversold') report(reason, available);
+      }
+      if (reasons.size) {
+        const [first] = reasons;
+        const more = reasons.size - 1;
+        blockers.set(
+          order.id,
+          more
+            ? `${first}. Y ${more} ${more === 1 ? 'producto más' : 'productos más'} sin poder despachar`
+            : first,
+        );
+      }
+    }
+    return blockers;
   }
 
   /**
@@ -1496,8 +1692,9 @@ export class DispatchNotesService {
     order_id: number,
     order_item_ids: number[],
     except_note_id?: number,
+    client: Pick<Prisma.TransactionClient, 'dispatch_notes'> = this.prisma,
   ): Promise<Map<number, SentLineValue>> {
-    const notes = await this.prisma.dispatch_notes.findMany({
+    const notes = await client.dispatch_notes.findMany({
       where: {
         order_id,
         status: { not: 'voided' },
@@ -2011,7 +2208,12 @@ export class DispatchNotesService {
         shipping_address_snapshot: true,
         shipping_address_id: true,
         order_items: {
-          select: { id: true, product_name: true, quantity: true },
+          select: {
+            id: true,
+            product_name: true,
+            quantity: true,
+            cancelled_at: true,
+          },
         },
       },
     });
@@ -2052,6 +2254,14 @@ export class DispatchNotesService {
     if (assignment_mode === 'new' && !dto.route_assignment?.new_route) {
       throw new VendixHttpException(ErrorCodes.DSP_ROUTE_ASSIGN_001);
     }
+
+    // QUI-1460 — última remisión ANTES de leer la orden: dentro de la
+    // transacción, otra más nueva significa que alguien despachó a la vez.
+    const last_note = await this.prisma.dispatch_notes.findFirst({
+      where: { order_id },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
 
     // Fetch the order with items (store-scoped via StorePrismaService).
     // Includes the shipping address (snapshot JSON + populated relation) so we
@@ -2196,7 +2406,8 @@ export class DispatchNotesService {
 
     // Resolve which lines to dispatch. Two contracts:
     //  - EXPLICIT: `dto.items` provided → dispatch exactly those lines (unchanged).
-    //  - QUICK-ACCEPT: `dto.items` omitted/empty → dispatch ALL pending units.
+    //  - QUICK-ACCEPT: `dto.items` omitted/empty → dispatch ALL pending units
+    //    of the lines that are not cancelled (`pendingOrderLines`).
     //    Per order line the pending = order_item.quantity − Σ dispatched_quantity
     //    over the NON-VOIDED remisiones matched by `sales_order_item_id` (same
     //    accounting as getByOrder() and recomputeOrderFulfillment). Lines with
@@ -2221,33 +2432,23 @@ export class DispatchNotesService {
           },
         },
       });
-      const dispatchedByItem = new Map<number, number>();
-      for (const note of existingNotes) {
-        for (const it of note.dispatch_note_items) {
-          if (it.sales_order_item_id == null) continue;
-          dispatchedByItem.set(
-            it.sales_order_item_id,
-            (dispatchedByItem.get(it.sales_order_item_id) ?? 0) +
-              Number(it.dispatched_quantity ?? 0),
-          );
-        }
-      }
-      effective_items = [];
-      for (const oi of order.order_items) {
-        const already = dispatchedByItem.get(oi.id) ?? 0;
-        const pending = Number(oi.quantity) - already;
-        if (pending > 0) {
-          effective_items.push({
-            order_item_id: oi.id,
-            dispatched_quantity: pending,
-          } as CreateFromOrderItemDto);
-        }
-      }
+      effective_items = pendingOrderLines(
+        order.order_items,
+        dispatchedUnitsByLine(existingNotes),
+      ).map(
+        (line) =>
+          ({
+            order_item_id: line.id,
+            dispatched_quantity: line.pending,
+          }) as CreateFromOrderItemDto,
+      );
       if (effective_items.length === 0) {
-        // Nothing left to dispatch — order already fully remitida.
+        // Nothing left to dispatch — every line cancelled or already remitida.
         throw new VendixHttpException(
           ErrorCodes.DSP_ORDER_STATE_001,
-          `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
+          isEveryLineCancelled(order.order_items)
+            ? `La orden #${order_id} no se puede remitir. ${EVERY_LINE_CANCELLED_MESSAGE}.`
+            : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
         );
       }
     }
@@ -2407,6 +2608,12 @@ export class DispatchNotesService {
     // its carrier only AFTER the commit (a rolled-back tx emits nothing).
     let attached_route = null as CarrierRouteNoticeRow | null;
     const dispatch_note = await this.prisma.$transaction(async (tx) => {
+      await this.assertNotDispatchedMeanwhile(tx, {
+        order_id,
+        store_id,
+        last_note_id: last_note?.id ?? 0,
+      });
+      await this.assertWithinPending(tx, order, effective_items);
       const dispatch_number =
         await this.dispatchNumberGenerator.generateNextNumber(store_id);
 
@@ -2529,6 +2736,74 @@ export class DispatchNotesService {
     }
 
     return dispatch_note;
+  }
+
+  /**
+   * QUI-1460 — doble toque o dos personas a la vez: una sola remisión. Las
+   * validaciones de `createFromOrder` leen fuera de la transacción; aquí se
+   * bloquea la orden y se comprueba que nadie la despachó mientras tanto. Un
+   * segundo despacho hecho DESPUÉS (entrega parcial) no se toca.
+   */
+  private async assertNotDispatchedMeanwhile(
+    tx: Prisma.TransactionClient,
+    scope: { order_id: number; store_id: number; last_note_id: number },
+  ): Promise<void> {
+    const { order_id, store_id, last_note_id } = scope;
+    const [order] = await tx.$queryRaw<Array<{ state: string }>>`
+      SELECT state::text AS state FROM orders
+      WHERE id = ${order_id} AND store_id = ${store_id}
+      FOR UPDATE
+    `;
+    const newer = await tx.dispatch_notes.findFirst({
+      where: { order_id, id: { gt: last_note_id }, status: { not: 'voided' } },
+      select: { id: true },
+    });
+    if (newer || (order?.state !== 'processing' && order?.state !== 'pending_payment')) {
+      throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
+  }
+
+  /**
+   * QUI-1460 — con la orden ya bloqueada, ninguna línea sale por más de lo que
+   * le falta: una ventana abierta antes de que otra persona despachara todavía
+   * trae las cantidades viejas y haría cobrar dos veces el mismo pedido.
+   */
+  private async assertWithinPending(
+    tx: Prisma.TransactionClient,
+    order: {
+      id: number;
+      order_items: ReadonlyArray<{ id: number; quantity: unknown; product_name: string }>;
+    },
+    items: ReadonlyArray<CreateFromOrderItemDto>,
+  ): Promise<void> {
+    // La misma línea puede venir repartida en varios lotes o bodegas.
+    const requested = new Map<number, number>();
+    for (const item of items) {
+      requested.set(
+        item.order_item_id,
+        (requested.get(item.order_item_id) ?? 0) + Number(item.dispatched_quantity),
+      );
+    }
+    const sent = await this.loadSentLineValues(
+      order.id,
+      [...requested.keys()],
+      undefined,
+      tx,
+    );
+    for (const line of order.order_items) {
+      const units = requested.get(line.id);
+      const ordered = Number(line.quantity);
+      if (units === undefined || !(ordered > 0)) continue;
+      const pending = Math.max(0, ordered - (sent.get(line.id)?.units ?? 0));
+      if (units <= pending) continue;
+      throw new VendixHttpException(
+        ErrorCodes.DSP_VALIDATE_005,
+        pending === 0
+          ? `«${line.product_name}» ya está completo en otra remisión de esta orden. Revísala antes de crear otra.`
+          : `De «${line.product_name}» solo quedan ${pending} por despachar y se pidieron ${units}. Ajusta la cantidad.`,
+        { order_item_id: line.id, pending_quantity: pending, requested_quantity: units },
+      );
+    }
   }
 
   /**
@@ -2664,7 +2939,11 @@ export class DispatchNotesService {
       where: { id: { in: order_ids } },
       select: {
         id: true,
-        order_items: { select: { product_id: true, quantity: true } },
+        order_items: {
+          // Lo cancelado no se despacha: tampoco pide existencias.
+          where: { cancelled_at: null },
+          select: { product_id: true, quantity: true },
+        },
       },
     });
 
@@ -3170,6 +3449,7 @@ export class DispatchNotesService {
     const card_due = await this.loadCardTerminalDue([dispatch_note]);
     return {
       ...dispatch_note,
+      dispatch_note_items: await this.withSerialUnits(dispatch_note),
       card_due_amount: card_due.get(dispatch_note.id) ?? 0,
       customer_name: resolveCustomerSnapshotName(
         dispatch_note.customer_name,
@@ -3177,6 +3457,45 @@ export class DispatchNotesService {
       ),
       pending_collection_amount: resolveCodPendingCollection(dispatch_note),
     };
+  }
+
+  /**
+   * QUI-1424 — una compra sin confirmar dice cuántos números de serie lleva cada
+   * línea (`serial_units`): 1 docena recibida son 12. Las demás no cambian.
+   */
+  private async withSerialUnits<
+    T extends {
+      id: number;
+      product_id: number;
+      dispatched_quantity: number;
+      product?: { requires_serial_numbers?: boolean | null } | null;
+    },
+  >(dispatch_note: {
+    status: string;
+    subtype: string;
+    purchase_order_id: number | null;
+    dispatch_note_items: T[];
+  }): Promise<Array<T & { serial_units?: number }>> {
+    const items = dispatch_note.dispatch_note_items;
+    if (
+      dispatch_note.status !== dispatch_note_status_enum.draft ||
+      dispatch_note.subtype !== dispatch_note_subtype_enum.purchase_receipt ||
+      dispatch_note.purchase_order_id == null
+    ) {
+      return items;
+    }
+    const serialized = items.filter(
+      (item) => item.product?.requires_serial_numbers,
+    );
+    if (serialized.length === 0) return items;
+    const units = await receiptStockUnits(
+      this.prisma,
+      dispatch_note.purchase_order_id,
+      serialized,
+    );
+    return items.map((item) =>
+      units.has(item.id) ? { ...item, serial_units: units.get(item.id) } : item,
+    );
   }
 
   /**

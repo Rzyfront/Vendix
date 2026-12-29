@@ -106,6 +106,8 @@ describe('Saved AI API keys (QUI-1479)', () => {
     prisma = {
       ai_api_keys: table(() => keys, withConfigs),
       ai_engine_configs: table(() => configs),
+      // No model here serves an app that needs no-retention routing.
+      ai_engine_applications: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn((run: any) => run(prisma)),
     };
     audit = { log: jest.fn() };
@@ -209,6 +211,20 @@ describe('Saved AI API keys (QUI-1479)', () => {
     expect(aiEngine.reloadConfigurations).toHaveBeenCalled();
   });
 
+  it('does not say it works when this server cannot read it', async () => {
+    keys[0] = key({
+      value_encrypted: 'v2:00:00:00:00',
+      last4: 'OLD1',
+      last_test_ok: true,
+    });
+    const listed = await service.list();
+    expect(listed.keys[0]).toMatchObject({ status: 'unreadable', last4: 'OLD1' });
+    expect(JSON.stringify(listed)).not.toContain('v2:00');
+
+    keys[0].value_encrypted = encryption.encrypt(OLD_KEY);
+    expect((await service.list()).keys[0].status).toBe('ok');
+  });
+
   it('assigns several models at once and keeps their written key', async () => {
     keys.push(key({ id: 2, name: 'Otra', is_default: false }));
     configs.push(config(3));
@@ -226,6 +242,19 @@ describe('Saved AI API keys (QUI-1479)', () => {
     });
     expect(configs[2].api_key_id).toBeNull();
     expect((await service.listModels(1)).map((m) => m.id)).toEqual([1, 2, 3]);
+  });
+
+  it('asks for the address of a model labelled OpenRouter that has none', async () => {
+    keys.push(key({ id: 2, name: 'OpenAI', provider: 'openai' }));
+    configs.push(config(3, { provider: 'OpenRouter', base_url: null }));
+    for (const id of [1, 2]) {
+      await expect(service.assign(id, [3], 9)).rejects.toMatchObject({
+        errorCode: 'AI_KEY_003',
+        message: expect.stringContaining('no tiene dirección'),
+      });
+      expect((await service.listModels(id)).map((m) => m.id)).not.toContain(3);
+    }
+    expect(configs[2].api_key_id).toBeNull();
   });
 
   it('does not delete a key in use, and names its models', async () => {
@@ -253,6 +282,9 @@ describe('Saved AI API keys (QUI-1479)', () => {
   });
 
   it('tests a key of another provider through one model, without repeating it', async () => {
+    configs = [1, 2].map((id) =>
+      config(id, { api_key_id: 1, base_url: 'https://api.openai.com/v1' }),
+    );
     keys = [
       key({
         provider: 'openai',
@@ -291,6 +323,31 @@ describe('Saved AI API keys (QUI-1479)', () => {
     expect(view.status).toBe('untested');
   });
 
+  it('does not prove a key with a model that does not use it', async () => {
+    keys = [
+      key({
+        provider: 'openai',
+        value_encrypted: encryption.encrypt(OLD_KEY),
+        last4: 'OLD1',
+      }),
+    ];
+    // Connected before its address was required: it answers with its own key.
+    configs = [config(1, { api_key_id: 1, provider: 'OpenRouter', base_url: null })];
+    aiEngine.testProvider.mockResolvedValue({ success: true, message: 'ok' });
+
+    const { key: view, test } = await service.test(1);
+    expect(aiEngine.testProvider).not.toHaveBeenCalled();
+    expect(test?.ok).toBeNull();
+    expect(view.status).toBe('untested');
+
+    // Another connected model that does use it answers for the key.
+    configs.push(
+      config(2, { api_key_id: 1, base_url: 'https://api.openai.com/v1' }),
+    );
+    expect((await service.test(1)).test?.ok).toBe(true);
+    expect(aiEngine.testProvider).toHaveBeenCalledWith(2);
+  });
+
   describe('models', () => {
     const dto = {
       provider: 'Custom',
@@ -313,6 +370,14 @@ describe('Saved AI API keys (QUI-1479)', () => {
       ).toBeNull();
       expect(
         (await models.create({ ...dto, base_url: null })).api_key_id,
+      ).toBeNull();
+    });
+
+    it('gives no default key to a new model labelled OpenRouter without address', async () => {
+      keys.push(key({ id: 2, name: 'OpenAI', provider: 'openai' }));
+      expect(
+        (await models.create({ ...dto, provider: 'OpenRouter', base_url: null }))
+          .api_key_id,
       ).toBeNull();
     });
 

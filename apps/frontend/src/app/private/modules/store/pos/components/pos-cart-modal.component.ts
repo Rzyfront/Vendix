@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {
   asIntegerRatio,
   toStockUnitsByFactor,
@@ -23,7 +24,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { distinctUntilChanged, map } from 'rxjs';
+import { Subscription, distinctUntilChanged, finalize, map } from 'rxjs';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { PosCustomerTierButtonComponent } from './pos-customer-tier-button.component';
@@ -35,6 +36,7 @@ import { TooltipComponent } from '../../../../../shared/components/tooltip/toolt
 import { ModalComponent } from '../../../../../shared/components/modal/modal.component';
 import { ButtonComponent, BadgeComponent } from '../../../../../shared/components';
 import {
+  CartDiscount,
   CartState,
   CartItem,
   FulfillmentChoice,
@@ -52,7 +54,6 @@ import { PosScaleService } from '../services/pos-scale.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { PosCartService } from '../services/pos-cart.service';
 import { PosPreCuentaPrintService } from '../services/pos-pre-cuenta-print.service';
-import { PosApiService } from '../services/pos-api.service';
 import {
   PriceTier,
   ProductPriceTierOverride,
@@ -449,7 +450,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
                       <div class="flex items-center justify-between gap-1 mt-1 text-xs">
                         <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                           <span
-                            class="text-[11px] text-[#5C6672]"
+                            class="text-[11px] text-[color:var(--dark-ink-soft,#5C6672)]"
                             [class]="getOversellDetail(item) ? 'max-w-full truncate leading-tight' : 'leading-none'"
                             data-testid="cart-base-price"
                           >
@@ -802,7 +803,10 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
                       title="Ver o modificar cupón aplicado"
                     >
                       <app-icon name="ticket" [size]="11"></app-icon>
-                      <span class="truncate">Cupón: {{ coupon.coupon_code }}</span>
+                      <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : (couponOutdated() ? 'Cupón sin recalcular: ' : 'Cupón: ') + coupon.coupon_code }}</span>
+                      @if (!couponChecking() && !couponOutdated() && getCouponDiscountAmount() > 0) {
+                        <span class="shrink-0" data-testid="cart-coupon-amount">-{{ formatCurrency(getCouponDiscountAmount()) }}</span>
+                      }
                     </button>
                   } @else {
                     <button
@@ -1114,7 +1118,6 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
               <app-button
                 variant="outline"
                 size="md"
-                [disabled]="couponLoading()"
                 (clicked)="closeCouponModal()"
               >
                 {{ getAppliedCoupon() ? 'Cerrar' : 'Cancelar' }}
@@ -1301,7 +1304,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .clear-btn {
         background: rgba(239, 68, 68, 0.08);
         border-color: rgba(239, 68, 68, 0.2);
-        color: rgb(220, 38, 38);
+        color: var(--dark-ink-error, rgb(220, 38, 38));
       }
 
       .clear-btn:hover:not(:disabled) {
@@ -1349,8 +1352,8 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         justify-content: space-between;
         gap: 10px;
         padding: 8px 12px;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
+        background: var(--dark-paper-soft, #f8fafc);
+        border: 1px solid var(--dark-line, #e2e8f0);
         border-radius: 12px;
       }
 
@@ -1385,7 +1388,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .customer-name {
         font-size: 12px;
         font-weight: 700;
-        color: #1e293b;
+        color: var(--dark-ink, #1e293b);
         margin: 0;
         white-space: nowrap;
         overflow: hidden;
@@ -1395,7 +1398,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .customer-sub {
         font-size: 11px;
         font-weight: 500;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         display: flex;
         align-items: center;
         gap: 4px;
@@ -1421,7 +1424,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         height: 28px;
         border: none;
         background: transparent;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1438,7 +1441,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
 
       .customer-action-icon-btn.remove:hover {
         background: rgba(239, 68, 68, 0.1);
-        color: rgb(220, 38, 38);
+        color: var(--dark-ink-error, rgb(220, 38, 38));
       }
 
       .customer-assign-btn {
@@ -1843,7 +1846,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .summary-section {
         padding: 10px 16px;
         border-top: 1px solid var(--color-border);
-        background: #f8fafc;
+        background: var(--dark-paper-soft, #f8fafc);
         flex-shrink: 0;
       }
 
@@ -1852,32 +1855,32 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         justify-content: space-between;
         align-items: center;
         font-size: 12px;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         padding: 2px 0;
       }
 
       .summary-row.discount {
-        color: #e11d48;
+        color: var(--dark-ink-error, #e11d48);
       }
 
       .discount-amount {
         font-weight: 700;
-        color: #e11d48;
+        color: var(--dark-ink-error, #e11d48);
       }
 
       .summary-row.withholding {
-        color: #b45309;
+        color: var(--dark-ink-warning, #b45309);
       }
 
       .withholding-amount {
         font-weight: 600;
-        color: #b45309;
+        color: var(--dark-ink-warning, #b45309);
       }
 
       .summary-total-block {
         margin-top: 6px;
         padding-top: 6px;
-        border-top: 1px solid #e2e8f0;
+        border-top: 1px solid var(--dark-line, #e2e8f0);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1895,7 +1898,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
         line-height: 1.2;
       }
 
@@ -1931,7 +1934,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .mode-label {
         font-size: 11px;
         font-weight: 500;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         margin-top: 2px;
       }
 
@@ -1992,9 +1995,9 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       }
 
       .save-btn {
-        background: #f8fafc;
-        border: 1px solid #cbd5e1;
-        color: #334155;
+        background: var(--dark-paper-soft, #f8fafc);
+        border: 1px solid var(--dark-line, #cbd5e1);
+        color: var(--dark-ink, #334155);
         font-size: 13px;
         font-weight: 600;
         padding: 0 10px;
@@ -2052,7 +2055,6 @@ export class PosCartModalComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly saleUnitService = inject(PosSaleUnitService);
   private readonly ticketPrint = inject(PosPreCuentaPrintService);
-  private readonly posApiService = inject(PosApiService);
   private readonly dialogService = inject(DialogService);
   private readonly scaleService = inject(PosScaleService);
 
@@ -2122,6 +2124,9 @@ export class PosCartModalComponent {
   readonly isCouponModalOpen = signal(false);
   readonly couponCode = signal('');
   readonly couponLoading = signal(false);
+  readonly couponChecking = this.cartService.couponChecking;
+  readonly couponOutdated = this.cartService.couponOutdated;
+  private couponRequest?: Subscription;
 
   // ─── Imprimir ticket (QUI-1324) ───────────────────────────────────────
   readonly ticketPrinting = signal(false);
@@ -2384,7 +2389,7 @@ export class PosCartModalComponent {
           if (tier) {
             this.toastService.success(`Tarifa "${tier.name}" aplicada`);
           } else {
-            this.toastService.info('Tarifa default restaurada');
+            this.toastService.info('Precio normal restaurado');
           }
         },
         error: (error) =>
@@ -2521,8 +2526,9 @@ export class PosCartModalComponent {
     return Math.max(0, Math.round(perUnit * multiplier * 100) / 100);
   }
 
+  /** IVA que se cobra por la línea, ya con el descuento. */
   getItemTaxAmount(item: CartItem): number {
-    return item.taxAmount;
+    return this.cartService.discountDisplay().lineTax[item.id] ?? item.taxAmount;
   }
 
   updateQuantity(itemId: string, quantity: number): void {
@@ -2997,12 +3003,14 @@ export class PosCartModalComponent {
       return;
     }
     if (this.ticketPrinting()) return;
+    // El papel no puede salir con el descuento de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     this.ticketPrinting.set(true);
     try {
       await this.ticketPrint.printTicket(currentState);
     } catch (error) {
       console.error('Error al imprimir el ticket:', error);
-      this.toastService.error('No se pudo imprimir el ticket');
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el ticket'));
     } finally {
       this.ticketPrinting.set(false);
     }
@@ -3059,7 +3067,9 @@ export class PosCartModalComponent {
     this.isCouponModalOpen.set(true);
   }
 
+  /** Cerrar mientras se valida cancela: el código no se pone después. */
   closeCouponModal(): void {
+    this.couponRequest?.unsubscribe();
     this.isCouponModalOpen.set(false);
   }
 
@@ -3070,90 +3080,22 @@ export class PosCartModalComponent {
 
   applyCoupon(): void {
     const code = this.couponCode().trim().toUpperCase();
-    if (!code) return;
-
-    const currentState = this.cartService.getCurrentState();
-    const subtotal = this.cartService.couponBase();
-    const customerId = currentState.customer?.id;
-    const productIds = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => parseInt(item.product.id))
-      .filter((id) => Number.isFinite(id));
-    const categoryIds = Array.from(
-      new Set(
-        currentState.items.flatMap((item) => {
-          const product = item.product as any;
-          const ids = Array.isArray(product.category_ids)
-            ? product.category_ids
-            : product.category_id
-              ? [product.category_id]
-              : [];
-          return ids
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id));
-        }),
-      ),
-    );
-    const couponItems = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => {
-        const product = item.product as any;
-        const itemCategoryIds = Array.isArray(product.category_ids)
-          ? product.category_ids
-          : product.category_id
-            ? [product.category_id]
-            : [];
-
-        return {
-          product_id: Number(item.product.id),
-          category_ids: itemCategoryIds
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id)),
-          line_total: Number(item.totalPrice || 0),
-          // Si el código resulta ser una promoción, el motor necesita
-          // cantidad y precio unitario (escalas por cantidad).
-          quantity: Number(item.quantity || 0),
-          unit_price: Number(item.finalPrice ?? 0),
-        };
-      })
-      .filter((item) => Number.isFinite(item.product_id));
+    if (!code || this.couponLoading()) return;
 
     this.couponLoading.set(true);
-    this.posApiService
-      .validateCoupon(code, subtotal, customerId, productIds, categoryIds, couponItems)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    this.couponRequest = this.cartService
+      .applyCode(code)
+      .pipe(
+        finalize(() => this.couponLoading.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (response) => {
-          const validation = response?.data || response;
-          if (validation?.valid) {
-            this.cartService
-              .applyCouponDiscount(validation)
-              .pipe(takeUntilDestroyed(this.destroyRef))
-              .subscribe({
-                next: () => {
-                  this.toastService.success(`Código "${code}" aplicado`);
-                  this.couponCode.set('');
-                  this.couponLoading.set(false);
-                  this.closeCouponModal();
-                },
-                error: (error) => {
-                  this.toastService.error(
-                    error.message || 'Error al aplicar cupón',
-                  );
-                  this.couponLoading.set(false);
-                },
-              });
-          } else {
-            this.toastService.error(validation?.message || 'Cupón no válido');
-            this.couponLoading.set(false);
-          }
+        next: () => {
+          this.toastService.success(`Código "${code}" aplicado`);
+          this.couponCode.set('');
+          this.closeCouponModal();
         },
-        error: (error) => {
-          this.toastService.error(
-            error?.error?.message || 'Cupón no válido o expirado',
-          );
-          this.couponLoading.set(false);
-        },
+        error: (error: Error) => this.toastService.error(error.message),
       });
   }
 
@@ -3176,9 +3118,14 @@ export class PosCartModalComponent {
     return this.cartService.getAppliedCoupon();
   }
 
+  /** Descuento sin impuesto: el mismo que suma «Descuento aplicado». */
+  getDiscountAmount(discount: CartDiscount): number {
+    return this.cartService.discountDisplay().amounts[discount.id] ?? discount.amount;
+  }
+
   getCouponDiscountAmount(): number {
     const state = this.cartService.getCurrentState();
     const couponDiscount = state.appliedDiscounts?.find((d) => this.cartService.isCodeDiscount(d));
-    return couponDiscount?.amount || 0;
+    return couponDiscount ? this.getDiscountAmount(couponDiscount) : 0;
   }
 }
