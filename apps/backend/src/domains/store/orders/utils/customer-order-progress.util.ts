@@ -30,6 +30,7 @@ export const PROGRESS_KITCHEN_ROW_SELECT = {
   id: true,
   status: true,
   is_delivery_only: true,
+  kitchen_ticket: { select: { ready_at: true } },
 } satisfies Prisma.kitchen_ticket_itemsSelect;
 
 /** Remisiones que llevan el pedido al cliente (sin anuladas ni reposiciones). */
@@ -43,6 +44,27 @@ export const PROGRESS_DISPATCH_NOTES = {
   select: { status: true },
 } satisfies Prisma.orders$dispatch_notesArgs;
 
+/**
+ * Historial que dice QUIÉN dejó la orden en `delivered` y quién entregó cada
+ * línea. De más reciente a más antiguo.
+ */
+export const PROGRESS_ORDER_EVENTS = {
+  where: {
+    OR: [
+      { event_type: 'state_changed', to_state: 'delivered' },
+      { event_type: { in: ['item_delivered', 'item_delivery_reverted'] } },
+    ],
+  },
+  orderBy: { id: 'desc' },
+  select: {
+    event_type: true,
+    from_state: true,
+    actor_source: true,
+    order_item_id: true,
+    payload: true,
+  },
+} satisfies Prisma.orders$order_eventsArgs;
+
 /** Lectura liviana para recalcular el avance ante un aviso en vivo. */
 export const CUSTOMER_ORDER_PROGRESS_SELECT = {
   state: true,
@@ -53,10 +75,12 @@ export const CUSTOMER_ORDER_PROGRESS_SELECT = {
   dispatch_pool_at: true,
   claimed_by_carrier_user_id: true,
   dispatch_notes: PROGRESS_DISPATCH_NOTES,
+  order_events: PROGRESS_ORDER_EVENTS,
   stores: { select: { industries: true } },
   order_items: {
     where: { cancelled_at: null },
     select: {
+      id: true,
       cancelled_at: true,
       skip_kds: true,
       fulfillment_destination: true,
@@ -70,14 +94,27 @@ export const CUSTOMER_ORDER_PROGRESS_SELECT = {
 } satisfies Prisma.ordersSelect;
 
 interface ProgressLine {
+  id?: number;
   cancelled_at?: Date | null;
   skip_kds?: boolean | null;
   fulfillment_destination?: string | null;
   products?: { product_type?: string | null } | null;
   /** Ordenadas de la más reciente a la más antigua. */
   kitchen_ticket_items?:
-    | { status: string; is_delivery_only?: boolean }[]
+    | {
+        status: string;
+        is_delivery_only?: boolean;
+        kitchen_ticket?: { ready_at: Date | null } | null;
+      }[]
     | null;
+}
+
+interface ProgressEvent {
+  event_type: string;
+  from_state?: string | null;
+  actor_source?: string | null;
+  order_item_id?: number | null;
+  payload?: unknown;
 }
 
 export interface CustomerOrderProgressFacts {
@@ -90,6 +127,8 @@ export interface CustomerOrderProgressFacts {
   claimed_by_carrier_user_id?: number | null;
   dispatch_notes?: { status: string }[] | null;
   order_items?: ProgressLine[] | null;
+  /** Ordenados del más reciente al más antiguo. */
+  order_events?: ProgressEvent[] | null;
 }
 
 const IN_KITCHEN = new Set(['pending', 'in_preparation', 'ready']);
@@ -102,13 +141,46 @@ function kitchenStatus(line: ProgressLine): string | null {
   const rows = (line.kitchen_ticket_items ?? []).filter(
     (row) => !row.is_delivery_only && row.status !== 'cancelled',
   );
-  return (rows.find((row) => IN_KITCHEN.has(row.status)) ?? rows[0])?.status ?? null;
+  const row = rows.find((row) => IN_KITCHEN.has(row.status)) ?? rows[0];
+  // Venció al cierre del día, pero la cocina ya la había terminado.
+  if (row?.status === 'expired' && row.kitchen_ticket?.ready_at) return 'ready';
+  return row?.status ?? null;
 }
 
 function needsKitchen(line: ProgressLine): boolean {
   if (kitchenStatus(line)) return true;
   if (line.fulfillment_destination) return line.fulfillment_destination === 'kds';
   return line.products?.product_type === 'prepared' && !line.skip_kds;
+}
+
+/**
+ * La orden quedó `delivered` solo porque sus platos salieron de cocina (o por
+ * «Entregas automáticas»): el cliente todavía no tiene su pedido.
+ *
+ * `syncOrderDeliveryFromItems` es el único que escribe `processing → delivered`
+ * como `listener`: el despacho pasa por `shipped` y una persona queda como
+ * `http`. Si alguien entregó a mano cada línea desde la orden, sí es la entrega
+ * real; en mesa, salir de cocina es llegar al cliente.
+ */
+function onlyLeftKitchen(
+  order: CustomerOrderProgressFacts,
+  lines: ProgressLine[],
+): boolean {
+  if (order.state !== 'delivered' || order.delivery_type === 'dine_in') return false;
+  const events = order.order_events ?? [];
+  const transition = events.find((event) => event.event_type === 'state_changed');
+  if (transition?.from_state !== 'processing' || transition.actor_source !== 'listener') {
+    return false;
+  }
+  return !lines.every((line) => {
+    const last = events.find(
+      (event) => event.event_type !== 'state_changed' && event.order_item_id === line.id,
+    );
+    return (
+      last?.event_type === 'item_delivered' &&
+      (last.payload as { automatic?: boolean } | null)?.automatic !== true
+    );
+  });
 }
 
 function fulfillmentOf(
@@ -141,8 +213,9 @@ export function customerOrderProgress(
   }
 
   const notes = order.dispatch_notes ?? [];
+  const leftKitchen = onlyLeftKitchen(order, lines);
   if (
-    order.state === 'delivered' ||
+    (order.state === 'delivered' && !leftKitchen) ||
     order.state === 'finished' ||
     (order.dispatch_fulfillment === 'full' &&
       notes.length > 0 &&
@@ -162,6 +235,11 @@ export function customerOrderProgress(
     (!awaitingCarrier && notes.some((note) => NOTE_DISPATCHED.has(note.status)))
   ) {
     return at(fulfillment === 'delivery' ? 'on_the_way' : 'ready');
+  }
+
+  if (leftKitchen) {
+    // A domicilio y sin cocina no existe el paso «Listo».
+    return at(cooked.length > 0 || fulfillment === 'pickup' ? 'ready' : 'preparing');
   }
 
   const statuses = cooked.map(kitchenStatus);

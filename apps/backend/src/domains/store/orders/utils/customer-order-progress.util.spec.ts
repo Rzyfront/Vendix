@@ -107,6 +107,63 @@ describe('customerOrderProgress (QUI-1486)', () => {
     expect(progress({ state: 'shipped', dispatch_notes: notes, dispatch_fulfillment: 'partial' }).stage).toBe('on_the_way');
   });
 
+  describe('«Entregado» en cocina no es la entrega al cliente', () => {
+    const bridge = { event_type: 'state_changed', from_state: 'processing', actor_source: 'listener' };
+    const byHand = (order_item_id: number, payload: unknown = null) => ({
+      event_type: 'item_delivered',
+      order_item_id,
+      payload,
+    });
+    const line = (id: number) => ({ ...dish({ status: 'delivered' }), id });
+    const delivered = (facts: Partial<CustomerOrderProgressFacts>) =>
+      progress({
+        state: 'delivered',
+        delivery_type: 'pickup',
+        order_items: [line(1), line(2)],
+        order_events: [bridge],
+        ...facts,
+      }).stage;
+
+    it('para recoger o por acordar sigue en «Listo» hasta la entrega real o el cierre', () => {
+      expect(delivered({})).toBe('ready');
+      expect(delivered({ delivery_type: 'other', shipping_address_id: 3 })).toBe('ready');
+      expect(delivered({ state: 'finished' })).toBe('completed');
+    });
+
+    it('«Entregas automáticas» tampoco cuenta como entrega al cliente', () => {
+      const order_events = [bridge, byHand(2, { automatic: true }), byHand(1, { automatic: true })];
+      expect(delivered({ order_events })).toBe('ready');
+      const goods = { order_events: [bridge, byHand(1, { automatic: true })], order_items: [{ ...good, id: 1 }] };
+      expect(delivered(goods)).toBe('ready');
+      // A domicilio y sin cocina no hay paso «Listo».
+      expect(delivered({ ...goods, delivery_type: 'other', shipping_address_id: 3 })).toBe('preparing');
+    });
+
+    it('una persona o el despacho sí la entregan', () => {
+      expect(delivered({ order_events: [{ ...bridge, actor_source: 'http' }] })).toBe('completed');
+      expect(delivered({ order_events: [{ ...bridge, from_state: 'shipped' }] })).toBe('completed');
+      expect(delivered({ order_events: [bridge, byHand(2), byHand(1)] })).toBe('completed');
+      // Falta una línea por entregar a mano, o esa entrega se deshizo.
+      expect(delivered({ order_events: [bridge, byHand(1)] })).toBe('ready');
+      const undone = { event_type: 'item_delivery_reverted', order_item_id: 2 };
+      expect(delivered({ order_events: [bridge, undone, byHand(2), byHand(1)] })).toBe('ready');
+    });
+
+    it('en mesa, salir de cocina es llegar al cliente', () => {
+      expect(delivered({ delivery_type: 'dine_in' })).toBe('completed');
+    });
+  });
+
+  it('una comanda terminada que vence al cierre del día sigue en «Listo»', () => {
+    const expired = (ready_at: Date | null) =>
+      progress({
+        state: 'processing',
+        order_items: [{ ...dish(), kitchen_ticket_items: [{ status: 'expired', kitchen_ticket: { ready_at } }] }],
+      }).stage;
+    expect(expired(new Date())).toBe('ready');
+    expect(expired(null)).toBe('preparing');
+  });
+
   it('cancelada o reembolsada manda sobre todo lo demás', () => {
     for (const state of ['cancelled', 'refunded']) {
       expect(progress({ state, order_items: [dish({ status: 'ready' })] }).stage).toBe('cancelled');

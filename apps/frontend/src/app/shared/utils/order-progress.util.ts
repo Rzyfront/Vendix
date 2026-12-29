@@ -1,3 +1,5 @@
+import { Signal, computed, linkedSignal } from '@angular/core';
+
 /**
  * QUI-1486 — avance del pedido que ve el cliente. Lo calcula el servidor
  * (`customer-order-progress.util.ts`); aquí solo se lee y se pinta.
@@ -76,4 +78,23 @@ export function keepOrderProgress(
   return orderStageRank(previous.stage) > orderStageRank(next.stage)
     ? { ...next, stage: previous.stage }
     : next;
+}
+
+/** Avance que se muestra mientras la página siga abierta en la misma orden. */
+export function shownOrderProgress(
+  source: () => { order: string | number; next: OrderProgress } | null,
+): Signal<OrderProgress | null> {
+  const shown = linkedSignal<
+    { order: string | number; next: OrderProgress } | null,
+    { order: string | number; value: OrderProgress | null } | null
+  >({
+    source,
+    computation: (current, previous) => {
+      if (!current) return null;
+      const before =
+        previous?.value?.order === current.order ? previous.value.value : null;
+      return { order: current.order, value: keepOrderProgress(before, current.next) };
+    },
+  });
+  return computed(() => shown()?.value ?? null);
 }

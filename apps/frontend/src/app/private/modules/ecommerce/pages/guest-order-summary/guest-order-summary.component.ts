@@ -6,7 +6,6 @@ import {
   effect,
   inject,
   input,
-  linkedSignal,
   OnInit,
   output,
   signal,
@@ -41,9 +40,9 @@ import { IconName } from '../../../../../shared/components/icon/icons.registry';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   OrderProgress,
-  keepOrderProgress,
   orderProgressFromState,
   orderStageRank,
+  shownOrderProgress,
 } from '../../../../../shared/utils/order-progress.util';
 import { OrderTrackingProgressComponent } from '../../../../../shared/components/order-tracking-progress/order-tracking-progress.component';
 import { GuestOrderPrintService } from '../../services/guest-order-print.service';
@@ -2114,28 +2113,16 @@ export class GuestOrderSummaryComponent implements OnInit {
    * QUI-1486 — avance que ve el cliente. Mientras la página siga abierta no
    * retrocede, salvo cancelación o devolución.
    */
-  private readonly shownProgress = linkedSignal<
-    { order: string | number; next: OrderProgress } | null,
-    { order: string | number; value: OrderProgress | null } | null
-  >({
-    source: () => {
-      const order = this.summary()?.order;
-      if (!order) return null;
-      return {
-        order: order.order_number,
-        next:
-          order.progress ??
-          orderProgressFromState(order.state, order.shipping_address != null),
-      };
-    },
-    computation: (source, previous) => {
-      if (!source) return null;
-      const before =
-        previous?.value?.order === source.order ? previous.value.value : null;
-      return { order: source.order, value: keepOrderProgress(before, source.next) };
-    },
+  readonly progress = shownOrderProgress(() => {
+    const order = this.summary()?.order;
+    if (!order) return null;
+    return {
+      order: order.order_number,
+      next:
+        order.progress ??
+        orderProgressFromState(order.state, order.shipping_address != null),
+    };
   });
-  readonly progress = computed(() => this.shownProgress()?.value ?? null);
   /** QUI-1406: the order waits for Addi's notice, or shows why it was not paid. */
   readonly paidWithAddi = computed(() =>
     (this.summary()?.order.payments ?? []).some((payment) => payment.method_type === 'addi'),

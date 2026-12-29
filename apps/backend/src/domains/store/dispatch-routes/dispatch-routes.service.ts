@@ -428,6 +428,37 @@ export class DispatchRoutesService {
     }
   }
 
+  /** Las órdenes de estas remisiones dejan de ofrecerse a los domiciliarios. */
+  private async takeOrdersOutOfPool(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    notes: { order_id: number | null }[],
+  ): Promise<void> {
+    const order_ids = notes
+      .map((n) => n.order_id)
+      .filter((oid): oid is number => oid != null);
+    if (order_ids.length === 0) return;
+    await tx.orders.updateMany({
+      where: { id: { in: order_ids }, store_id },
+      data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
+    });
+  }
+
+  /**
+   * QUI-1486: una remisión ya confirmada no vuelve a avisar al entrar a una
+   * ruta; sin esto el cliente no ve que un domiciliario tomó su pedido.
+   */
+  private announceRouteAssigned(
+    store_id: number,
+    notes: { order_id: number | null }[],
+  ): void {
+    for (const order_id of new Set(notes.map((n) => n.order_id))) {
+      if (order_id != null) {
+        this.eventEmitter.emit(ORDER_DISPATCH_UPDATED_EVENT, { store_id, order_id });
+      }
+    }
+  }
+
   async create(dto: CreateDispatchRouteDto) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
@@ -605,6 +636,8 @@ export class DispatchRoutesService {
               },
               include: DISPATCH_ROUTE_INCLUDE,
             });
+            // Igual que en `addStops`: ya tiene ruta, deja de ofrecerse.
+            await this.takeOrdersOutOfPool(tx, store_id, existing_notes);
             const confirmedPayloads =
               await this.routeFlow.confirmPlannedNotesInTx(
                 tx,
@@ -616,6 +649,7 @@ export class DispatchRoutesService {
           },
         );
         this.routeFlow.emitConfirmedNotes(confirmedPayloads);
+        this.announceRouteAssigned(store_id, existing_notes);
         // QUI-660: una planilla que nace con un conductor interno le aparece en
         // la app Repartos; avisarle igual que desde la asignación del panel.
         if (!created.is_carrier_route) {
@@ -1080,15 +1114,7 @@ export class DispatchRoutesService {
         // Al asignar remisiones a esta ruta, sus órdenes salen del pool de
         // carriers (misma tx): limpiamos `dispatch_pool_at` y el claim para que
         // dejen de aparecer como disponibles en los streams SSE de repartidores.
-        const pooled_order_ids = new_notes
-          .map((n) => n.order_id)
-          .filter((oid): oid is number => oid != null);
-        if (pooled_order_ids.length > 0) {
-          await tx.orders.updateMany({
-            where: { id: { in: pooled_order_ids }, store_id },
-            data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
-          });
-        }
+        await this.takeOrdersOutOfPool(tx, store_id, new_notes);
         const confirmedPayloads = await this.routeFlow.confirmPlannedNotesInTx(
           tx,
           new_notes,
@@ -1105,13 +1131,7 @@ export class DispatchRoutesService {
     );
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
-    // QUI-1486: una remisión ya confirmada no vuelve a avisar al sumarse a la
-    // ruta; sin esto el cliente no ve que un domiciliario tomó su pedido.
-    for (const order_id of new Set(new_notes.map((n) => n.order_id))) {
-      if (order_id != null) {
-        this.eventEmitter.emit(ORDER_DISPATCH_UPDATED_EVENT, { store_id, order_id });
-      }
-    }
+    this.announceRouteAssigned(store_id, new_notes);
     return withoutRoutePaymentResponses(updated);
   }
 

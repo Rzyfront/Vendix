@@ -72,6 +72,13 @@ describe('OrderDetailComponent account mapper and Wompi confirmation', () => {
     expect(component.order()?.state).toBe('finished');
     expect(account.getOrderDetail).toHaveBeenCalledTimes(3);
   });
+  it('QUI-1486: el título de retiro no retrocede si cocina deshace un «Listo»', () => {
+    const at = (stage: OrderProgress['stage']) => component.order.set({ ...orderFixture(['physical']), delivery_type: 'pickup', progress: { ...progress(stage), fulfillment: 'pickup' } } as OrderDetail);
+    at('ready');
+    expect(component.shippingBlock()?.title).toBe('¡Tu pedido está listo para recoger!');
+    at('preparing');
+    expect(component.shippingBlock()?.title).toBe('¡Tu pedido está listo para recoger!');
+  });
   it('QUI-1486: la consulta de respaldo recarga la orden y al salir se desconecta', () => {
     component.ngOnInit();
     account.getOrderDetail.and.returnValue(of({ success: true, data: { ...orderFixture(), state: 'finished', progress: progress('completed') } }));

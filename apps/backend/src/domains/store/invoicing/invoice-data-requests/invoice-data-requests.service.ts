@@ -37,6 +37,7 @@ import { OrderHistoryService } from '../../orders/order-history/order-history.se
 import {
   PROGRESS_DISPATCH_NOTES,
   PROGRESS_KITCHEN_ROW_SELECT,
+  PROGRESS_ORDER_EVENTS,
   customerOrderProgress,
 } from '../../orders/utils/customer-order-progress.util';
 
@@ -355,7 +356,7 @@ export class InvoiceDataRequestsService {
                 price_unit_quantity: true,
                 // Paso 3 (roku-shop-checkout-tarifa-detalle-orden): cocina en
                 // vivo por plato + ETA variant-aware. Solo estado e id del
-                // ticket-item: nada de notas internas ni joins a tickets.
+                // ticket-item y cuándo salió de cocina: nada de notas internas.
                 kitchen_ticket_items: {
                   orderBy: { id: 'desc' },
                   select: PROGRESS_KITCHEN_ROW_SELECT,
@@ -398,6 +399,7 @@ export class InvoiceDataRequestsService {
               },
             },
             dispatch_notes: PROGRESS_DISPATCH_NOTES,
+            order_events: PROGRESS_ORDER_EVENTS,
             invoices: {
               select: {
                 id: true,

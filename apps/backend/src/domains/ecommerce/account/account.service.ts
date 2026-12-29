@@ -33,6 +33,7 @@ import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
   PROGRESS_DISPATCH_NOTES,
   PROGRESS_KITCHEN_ROW_SELECT,
+  PROGRESS_ORDER_EVENTS,
   customerOrderProgress,
 } from '../../store/orders/utils/customer-order-progress.util';
 import { permissionsFromRow } from '../../store/customers/consent/customer-consent';
@@ -409,6 +410,7 @@ export class AccountService {
         },
         addresses_orders_shipping_address_idToaddresses: true,
         dispatch_notes: PROGRESS_DISPATCH_NOTES,
+        order_events: PROGRESS_ORDER_EVENTS,
         bookings: {
           include: { product: { select: { name: true } } },
           orderBy: { date: 'asc' },

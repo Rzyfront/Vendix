@@ -24,7 +24,10 @@ import { ServiceSessionDetailsComponent } from '../../../components/service-sess
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { RescheduleModalComponent } from '../../../../store/reservations/components/reschedule-modal/reschedule-modal.component';
 import { parseVariantAttributes } from '../../../../../../shared/utils';
-import { OrderProgress } from '../../../../../../shared/utils/order-progress.util';
+import {
+  OrderProgress,
+  shownOrderProgress,
+} from '../../../../../../shared/utils/order-progress.util';
 import {
   GuestOrderSummaryComponent,
   GuestOrderSummary,
@@ -245,6 +248,12 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
     return 'Te notificaremos cuando esté en camino.';
   });
 
+  /** El mismo avance que pinta la barra: no retrocede con la página abierta. */
+  private readonly shownProgress = shownOrderProgress(() => {
+    const o = this.order();
+    return o?.progress ? { order: o.id, next: o.progress } : null;
+  });
+
   readonly shippingBlock = computed(() => {
     const o = this.order();
     if (!o || !this.hasPhysicalItems()) return null;
@@ -257,7 +266,7 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
       return {
         type: 'pickup' as const,
         title:
-          o.state === 'shipped' || o.progress?.stage === 'ready'
+          o.state === 'shipped' || this.shownProgress()?.stage === 'ready'
             ? '¡Tu pedido está listo para recoger!'
             : 'Retiro en tienda',
         method: method?.name || 'Retiro en tienda',
