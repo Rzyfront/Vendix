@@ -21,7 +21,7 @@ const METHODS: Record<number, { type: string; processing_mode: string }> = {
   [CASH]: { type: 'cash', processing_mode: 'DIRECT' },
 };
 
-function harness(overrides: Record<string, any> = {}) {
+function harness(overrides: Record<string, any> = {}, settings: unknown = undefined) {
   const row: Record<string, any> = {
     id: 1,
     state: 'created',
@@ -37,6 +37,7 @@ function harness(overrides: Record<string, any> = {}) {
     remaining_balance: 0,
     currency: 'COP',
     store_id: 4,
+    channel: 'whatsapp',
     customer_id: 44,
     coupon_id: null,
     active_financial_split_id: null,
@@ -89,6 +90,7 @@ function harness(overrides: Record<string, any> = {}) {
         system_payment_method: { display_name: 'Método', ...METHODS[where.id] },
       })),
     },
+    order_items: { count: jest.fn().mockResolvedValue(overrides.unsent ?? 0) },
     order_events: { findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
     stock_reservations: { count: jest.fn().mockResolvedValue(1) },
@@ -119,6 +121,7 @@ function harness(overrides: Record<string, any> = {}) {
   );
   const spy = (name: string, value?: unknown) =>
     jest.spyOn(service as any, name).mockResolvedValue(value);
+  (service as any).settingsService = { getSettings: jest.fn().mockResolvedValue(settings) };
   jest.spyOn(service as any, 'getOrder').mockImplementation(async () => read());
   spy('generateTransactionId', 'TXN-1');
   spy('hasPendingKitchenItems', false);
@@ -269,5 +272,64 @@ describe('payOrder — contra entrega desde «Registrar Pago»', () => {
     expect(settled(h.payments)).toBe(TOTAL);
     expect(h.cash).toHaveBeenCalledTimes(1);
     expect(new Prisma.Decimal(h.row.remaining_balance).toNumber()).toBe(0);
+  });
+});
+
+/** QUI-1484 — el `payOrder` real pide el envío a cocina; el aviso de estado no alcanza. */
+describe('payOrder — «Enviar a cocina al pedir»', () => {
+  beforeEach(() => {
+    mockRequestContext({ store_id: 4, organization_id: 1, user_id: 7 });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const sent = (h: ReturnType<typeof harness>) =>
+    h.emitter.emit.mock.calls
+      .filter(([event]) => event === 'kitchen.auto_fire_requested')
+      .map(([, request]) => request);
+  const ON = { restaurant: { kitchen_auto_fire: { enabled: true } } };
+  const restaurant = { stores: { organization_id: 1, industries: ['restaurant'] } };
+
+  it.each([
+    ['whatsapp', 'delivery_chat'],
+    ['ecommerce', 'online'],
+    ['pos', 'counter'],
+  ])('«Registrar pago» de un pedido %s lo pide una vez', async (channel, source) => {
+    const h = harness({ channel });
+    await h.pay(CASH, { amount_received: TOTAL });
+    expect(h.row.state).toBe('processing');
+    expect(sent(h)).toEqual([{ store_id: 4, order_id: 1, source }]);
+  });
+
+  it('contra entrega lo pide al quedar por cobrar', async () => {
+    const h = harness();
+    await h.pay(COD);
+    expect(h.row.state).toBe('pending_payment');
+    expect(sent(h)).toEqual([{ store_id: 4, order_id: 1, source: 'delivery_chat' }]);
+  });
+
+  it('una venta de mostrador con platos sin enviar no se cierra: espera a la cocina', async () => {
+    const h = harness({ channel: 'pos', delivery_type: 'direct_delivery', unsent: 2, ...restaurant }, ON);
+    await h.pay(CASH, { amount_received: TOTAL });
+    expect(h.row.state).toBe('processing');
+    expect(sent(h)).toHaveLength(1);
+  });
+
+  it.each([
+    ['apagado', undefined],
+    ['con la caja apagada', { restaurant: { kitchen_auto_fire: { enabled: true, sources: { counter: false } } } }],
+  ])('%s: la venta de mostrador se cierra al cobrar, como antes', async (_name, settings) => {
+    const h = harness({ channel: 'pos', delivery_type: 'direct_delivery', unsent: 2, ...restaurant }, settings);
+    jest.spyOn(h.service as any, 'updateOrderState').mockImplementation(async (_id: any, state: any) => {
+      h.row.state = state;
+      return h.row;
+    });
+    await h.pay(CASH, { amount_received: TOTAL });
+    expect(h.row.state).toBe('finished');
+  });
+
+  it('si el cobro falla no pide nada', async () => {
+    const h = harness();
+    await expect(h.pay(CASH, { amount_received: 1 })).rejects.toBeDefined();
+    expect(sent(h)).toEqual([]);
   });
 });

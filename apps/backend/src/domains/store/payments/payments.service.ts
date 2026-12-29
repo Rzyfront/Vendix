@@ -133,6 +133,11 @@ import type { WithholdingResolution } from '../withholding-tax/withholding-flow.
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
 import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
+import {
+  awaitKitchenAutoFire,
+  goesToKitchenOnSave,
+  requestKitchenAutoFire,
+} from '../kitchen-fire/kitchen-auto-fire.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
 import { TableSessionsService } from '../tables/table-sessions.service';
@@ -495,6 +500,9 @@ export class PaymentsService {
           whole_order: true,
           only_if_paid: true,
         });
+        await this.requestKitchenIfPaid(
+          createPaymentDto.storeId, createPaymentDto.orderId, 'counter',
+        );
       }
 
       return {
@@ -508,6 +516,30 @@ export class PaymentsService {
         throw new VendixHttpException(mapped, error.message, error.details);
       }
       throw error;
+    }
+  }
+
+  /**
+   * QUI-1484 — con «Enviar a cocina al pedir», una venta de caja que quedó pagada
+   * por aquí va sola a cocina. Los demás canales los pide la pasarela. Nunca
+   * lanza: el dinero ya entró.
+   */
+  private async requestKitchenIfPaid(
+    store_id: number,
+    order_id: number,
+    source: 'counter' | 'vex',
+  ): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: order_id, store_id },
+        select: { state: true, channel: true, service_session_id: true },
+      });
+      // Con un abono la orden todavía no pasa a `processing`.
+      if (order?.state !== 'processing' || order.channel !== 'pos') return;
+      if (order.service_session_id != null) return;
+      requestKitchenAutoFire(this.eventEmitter, { store_id, order_id, source });
+    } catch (error) {
+      this.logger.error(`Order #${order_id} not sent to the kitchen: ${(error as Error).message}`);
     }
   }
 
@@ -636,6 +668,8 @@ export class PaymentsService {
       lineTaxes?: ChargeLineTaxes[];
       /** Quien llama anuncia el cobro; si no, saldría dos veces (dos comisiones). */
       announcedByCaller?: boolean;
+      /** La venta la crea Vex: a cocina va como «Vex y flujos», no como «Caja». */
+      createdByAgent?: boolean;
     },
   ) {
     try {
@@ -710,6 +744,9 @@ export class PaymentsService {
           whole_order: true,
           only_if_paid: true,
         });
+        await this.requestKitchenIfPaid(
+          createOrderPaymentDto.storeId, chargedOrderId, options?.createdByAgent ? 'vex' : 'counter',
+        );
       }
 
       return {
@@ -4181,6 +4218,19 @@ export class PaymentsService {
           );
         }
 
+        // QUI-1484 — con «Enviar a cocina al pedir», lo guardado en caja (web o app)
+        // va a cocina aquí y la respuesta lo dice, para que la pantalla no lo pida
+        // otra vez. Lo del chat lo pide quien crea esa orden, con su propio origen.
+        const kitchen_auto_fire =
+          !createPosPaymentDto.chat_origin &&
+          goesToKitchenOnSave({ channel: 'pos', delivery_type: createPosPaymentDto.delivery_type })
+            ? await awaitKitchenAutoFire(this.eventEmitter, {
+                store_id: ctxStoreId,
+                order_id: result.order.id,
+                source: 'counter',
+              })
+            : null;
+
         const draftShippingAdjusted = this.posShippingCostAdjustment(
           createPosPaymentDto,
           result.order,
@@ -4193,6 +4243,7 @@ export class PaymentsService {
           ...(draftShippingAdjusted
             ? { shipping_cost_adjusted: draftShippingAdjusted }
             : {}),
+          ...(kitchen_auto_fire && { kitchen_auto_fire }),
         };
       }
 

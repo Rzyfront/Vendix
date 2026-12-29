@@ -1,6 +1,9 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
+import { provideRouter } from '@angular/router';
+import { KitchenPrintLiveService } from '../../../../../../../shared/services/kitchen-print/kitchen-print-live.service';
+import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { KdsStationsService } from '../../../../restaurant-ops/kds/services/kds-stations.service';
 import type { KdsStation } from '../../../../restaurant-ops/kds/interfaces/kds-station.interface';
 import {
@@ -22,14 +25,25 @@ describe('KitchenSettingsForm', () => {
     ...extra,
   });
   let listStations: jasmine.Spy;
+  const nobody = { enabled: true, prints: true, printer_ready: false, device: null, issues: [] };
+  let kitchenPrint: { fetchStatus: jasmine.Spy; setThisDevice: jasmine.Spy };
 
   function build(settings: KitchenSettingsValue) {
     listStations = jasmine
       .createSpy('listStations')
       .and.returnValue(of([station(1, 'Cocina'), station(2, 'Barra'), station(3, 'Vieja', { is_active: false })]));
+    kitchenPrint = {
+      fetchStatus: jasmine.createSpy('fetchStatus').and.resolveTo(nobody),
+      setThisDevice: jasmine.createSpy('setThisDevice').and.resolveTo({
+        ...nobody, device: { name: 'Caja', is_this: true, is_online: true },
+      }),
+    };
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: KitchenPrintLiveService, useValue: kitchenPrint },
+        { provide: ToastService, useValue: { error: jasmine.createSpy('error') } },
         { provide: KdsStationsService, useValue: { listStations } },
       ],
     });
@@ -117,6 +131,100 @@ describe('KitchenSettingsForm', () => {
     expect(emitted[0]).toEqual({
       kitchen_mode: 'virtual',
       hybrid_printing: { print_trigger: 'on_fire', screen_only_kds_ids: [2] },
+    });
+  });
+
+  describe('QUI-1484 — «Enviar a cocina al pedir»', () => {
+    const toggle = (row: HTMLElement | null) => row!.querySelector('button')!;
+
+    it('nace apagado y sin consultar quién imprime', () => {
+      const { q, component } = build({ kitchen_mode: 'physical' });
+      expect(component.autoFire()).toBeFalse();
+      expect(q('auto-fire-origins')).toBeNull();
+      expect(kitchenPrint.fetchStatus).not.toHaveBeenCalled();
+    });
+
+    it('encender cubre todos los orígenes, también mesas y QR', () => {
+      const { q, emitted } = build({ kitchen_mode: 'physical', tables_auto_fire_on_add: false });
+      toggle(q('auto-fire')).click();
+      expect(emitted[0]).toEqual(
+        jasmine.objectContaining({
+          kitchen_auto_fire: {
+            enabled: true, before: { tables_auto_fire_on_add: false, qr_auto_fire: false },
+          },
+          tables_auto_fire_on_add: true, qr_auto_fire: true,
+        }),
+      );
+    });
+
+    it('apagar devuelve mesas y QR a como estaban, también después de recargar', () => {
+      const { q, emitted, fixture } = build({ tables_auto_fire_on_add: true });
+      toggle(q('auto-fire')).click();
+      fixture.destroy();
+      TestBed.resetTestingModule();
+      const reloaded = build(JSON.parse(JSON.stringify(emitted[0])));
+      toggle(reloaded.q('auto-fire')).click();
+      expect(reloaded.emitted[0]).toEqual(
+        jasmine.objectContaining({
+          kitchen_auto_fire: { enabled: false }, tables_auto_fire_on_add: true, qr_auto_fire: false,
+        }),
+      );
+    });
+
+    it('«Ajustar por origen» muestra el valor guardado y apaga uno solo', () => {
+      const { q, emitted, fixture, component } = build({
+        kitchen_auto_fire: { enabled: true }, tables_auto_fire_on_add: true, qr_auto_fire: false,
+      });
+      expect(component.originsOn()).toBe(6);
+      toggle(q('auto-fire-origins')).click();
+      fixture.detectChanges();
+      expect(q('stations-by-hand')?.textContent).toContain('estaciones de servicio no van solas');
+      toggle(q('origin-online')).click();
+      expect(emitted[0].kitchen_auto_fire).toEqual({ enabled: true, sources: { online: false } });
+      toggle(q('origin-qr_auto_fire')).click();
+      expect(emitted[1].qr_auto_fire).toBeTrue();
+    });
+
+    it('sin quién imprima avisa y deja marcar este equipo ahí mismo', async () => {
+      const { q, fixture, component } = build({
+        kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true },
+      });
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(q('who-prints')!.textContent).toContain('Nadie las imprime todavía');
+      toggle(q('this-device-prints')).click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(kitchenPrint.setThisDevice).toHaveBeenCalledWith(true, jasmine.any(String));
+      expect(component.thisDevicePrints()).toBeTrue();
+      expect(q('who-prints')!.textContent).not.toContain('Nadie');
+    });
+
+    it('un área sin impresora se dice y se puede marcar este equipo', async () => {
+      const { q, fixture, component } = build({
+        kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true },
+      });
+      const status = { ...nobody, areas_without_printer: ['Bar'] };
+      kitchenPrint.setThisDevice.and.resolveTo({
+        ...status, device: { name: 'Caja', is_this: true, is_online: true },
+      });
+      await fixture.whenStable();
+      component.printStatus.set(status);
+      fixture.detectChanges();
+      expect(q('who-prints')!.textContent).toContain('Sin impresora: Bar');
+      expect(q('who-prints')!.textContent).not.toContain('Nadie');
+      toggle(q('this-device-prints')).click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(q('who-prints')!.textContent).toContain('Lo de Bar: Este equipo');
+      expect(q('who-prints')!.textContent).not.toContain('Sin impresora');
+    });
+
+    it('en virtual no habla de impresoras', () => {
+      const { q } = build({ kitchen_mode: 'virtual', kitchen_auto_fire: { enabled: true } });
+      expect(q('auto-fire-origins')).not.toBeNull();
+      expect(q('who-prints')).toBeNull();
+      expect(kitchenPrint.fetchStatus).not.toHaveBeenCalled();
     });
   });
 });

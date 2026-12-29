@@ -35,6 +35,7 @@ export function matchesWhere(row: any, where: any): boolean {
           case 'some': return value.some((item) => matchesWhere(item, arg));
           case 'none': return !value.some((item) => matchesWhere(item, arg));
           case 'every': return value.every((item) => matchesWhere(item, arg));
+          case 'has': return value.includes(arg);
           default: throw new Error(`matchesWhere: unsupported list operator ${key}.${op}`);
         }
       });

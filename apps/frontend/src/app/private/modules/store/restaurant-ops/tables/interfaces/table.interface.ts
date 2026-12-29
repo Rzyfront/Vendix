@@ -152,6 +152,8 @@ export interface TableSession {
    * meseros no se pisen: si cambió, el backend responde 409.
    */
   informal_notes_version?: number;
+  /** QUI-1484 — al agregar: si la tienda envía a cocina lo agregado, según el servidor. */
+  auto_fire_on_add?: boolean;
   guest_count: number | null;
   order?: TableSessionOrder;
   table?: {

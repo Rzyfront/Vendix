@@ -609,6 +609,7 @@
 **/restaurant-ops/kds/utils/kds-ticket-times.util.spec.ts
 **/restaurant-ops/kds/utils/kds-touch.util.spec.ts
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
+**/restaurant-ops/kds/utils/kitchen-fire.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
 **/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
@@ -776,6 +777,7 @@
 **/shared/services/image-upload.service.spec.ts
 **/shared/services/import-entry.spec.ts
 **/shared/services/import-launcher.service.spec.ts
+**/shared/services/kitchen-print/kitchen-print-live.service.spec.ts
 **/shared/services/list-url-state.service.spec.ts
 **/shared/services/panel-history.service.spec.ts
 **/shared/services/pricing/price-resolver.service.spec.ts
@@ -931,6 +933,7 @@
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts
 **/subscription/components/ai-usage-detail/ai-usage-detail.component.spec.ts
+**/subscription/pages/my-subscription/my-subscription.topup-return.spec.ts
 **/subscription/pages/plans/plan-catalog.preselect.spec.ts
 **/super-admin/ai-engine/ai-engine.component.spec.ts
 **/super-admin/ai-engine/components/ai-connection-status.component.spec.ts

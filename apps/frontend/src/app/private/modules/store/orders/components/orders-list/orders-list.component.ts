@@ -355,6 +355,7 @@ export class OrdersListComponent {
                 ),
               );
             },
+            order.id,
           );
           if (result.stock_warnings?.length) {
             this.toastService.warning('La cocina recibió la orden, pero hay advertencias de inventario.');

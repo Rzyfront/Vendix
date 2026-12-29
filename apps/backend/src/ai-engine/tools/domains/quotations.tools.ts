@@ -24,6 +24,8 @@ import { readBack } from './read-back';
 
 export interface QuotationToolDeps {
   quotationsService: QuotationsService;
+  /** QUI-1484 — la orden que Vex crea va sola a cocina, si la tienda lo encendió. */
+  sendToKitchen?: (order_id: number) => void;
 }
 
 const PERM_READ = 'store:quotations:read';
@@ -737,6 +739,8 @@ export function createQuotationTools(
         }
         const converted = await deps.quotationsService.convertToOrder(id);
         const row = converted as unknown as Record<string, any>;
+        const orderId = toPositiveInt(row?.converted_order_id);
+        if (orderId !== null) deps.sendToKitchen?.(orderId);
         return {
           resumen: `Cotización ${quotationLabel(quotation)} convertida en orden.`,
           quotation_id: id,

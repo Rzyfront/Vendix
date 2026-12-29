@@ -5,6 +5,10 @@ import { of, throwError } from 'rxjs';
 
 import { STORE_TIMEZONE } from '../../services/store-timezone.token';
 import { DocumentPrintService } from '../../services/print/document-print.service';
+import {
+  KitchenPrintIssue,
+  KitchenPrintLiveService,
+} from '../../services/kitchen-print/kitchen-print-live.service';
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
 import { PrintJob, PrintSummary } from '../../services/vendix-print/vendix-print.models';
@@ -41,6 +45,8 @@ describe('Avisos de falla de Vendix Print', () => {
   let api: jasmine.SpyObj<VendixPrintApiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let announceSent: jasmine.Spy;
+  let issues: ReturnType<typeof signal<KitchenPrintIssue[]>>;
+  let kitchen: jasmine.SpyObj<Pick<KitchenPrintLiveService, 'retry' | 'printHere' | 'confirmPrinted' | 'discard' | 'refresh'>>;
   let printGatewayHtml: jasmine.Spy;
 
   /** Las consultas van en promesas que la estabilidad de Angular no espera. */
@@ -90,6 +96,10 @@ describe('Avisos de falla de Vendix Print', () => {
     api.confirmPrinted.and.returnValue(of(job({ status: 'printed' })));
     toast = jasmine.createSpyObj<ToastService>('toast', ['error']);
     announceSent = jasmine.createSpy().and.resolveTo();
+    issues = signal<KitchenPrintIssue[]>([]);
+    kitchen = jasmine.createSpyObj('kitchen', ['retry', 'printHere', 'confirmPrinted', 'discard', 'refresh']);
+    kitchen.retry.and.resolveTo();
+    kitchen.printHere.and.resolveTo(true);
     TestBed.configureTestingModule({
       imports: [PrintIssuesNoticeComponent],
       providers: [
@@ -109,6 +119,7 @@ describe('Avisos de falla de Vendix Print', () => {
             announceSent,
           },
         },
+        { provide: KitchenPrintLiveService, useValue: { ...kitchen, issues, status: () => ({ device: null }) } },
         { provide: DocumentPrintService, useValue: { printGatewayHtml } },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
@@ -130,6 +141,39 @@ describe('Avisos de falla de Vendix Print', () => {
     expect(page().querySelector('[data-testid="print-issues-notice"]')?.textContent).toContain(
       '1 impresión no salió · 2 impresiones esperan a un equipo desconectado',
     );
+  });
+
+  describe('comandas que salen solas (QUI-1484)', () => {
+    const comanda = (over: Partial<KitchenPrintIssue> = {}): KitchenPrintIssue => ({
+      id: 9, order_id: 5, order_number: 'ORD5', kind: 'comanda', status: 'waiting',
+      error_code: null, error_message: null, created_at: '2026-12-01T15:00:00.000Z', ...over,
+    });
+
+    it('avisa en la misma línea y se puede reintentar o imprimir aquí', async () => {
+      issues.set([comanda()]);
+      await settle();
+      expect(page().querySelector('[data-testid="print-issues-notice"]')?.textContent).toContain(
+        '1 comanda sin imprimir',
+      );
+      await show([]);
+      expect(page().textContent).toContain('Pedido #ORD5');
+      expect(page().textContent).toContain('No hay una impresora ni un equipo marcado');
+      expect(button('Sí salió')).toBeUndefined();
+      button('Reintentar')!.click();
+      await settle();
+      expect(kitchen.retry).toHaveBeenCalledOnceWith(9);
+      button('Imprimir en este equipo')!.click();
+      await settle();
+      expect(kitchen.printHere).toHaveBeenCalledOnceWith(9);
+    });
+
+    it('la que pudo salir pregunta antes de repetirla', async () => {
+      issues.set([comanda({ status: 'failed', error_code: 'unconfirmed', error_message: 'No sabemos si salió.' })]);
+      await show([]);
+      expect(page().textContent).toContain('Por verificar');
+      expect(button('Sí salió')).toBeDefined();
+      expect(button('No salió, reintentar')).toBeDefined();
+    });
   });
 
   it('muestra el motivo y reintenta en la misma impresora', async () => {

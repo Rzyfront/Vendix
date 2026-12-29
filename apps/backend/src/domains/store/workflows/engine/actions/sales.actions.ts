@@ -1,9 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
   resolveStoreTimezone,
   zonedWallClockToUtc,
 } from '../../../../../common/utils/store-timezone.util';
+import { requestKitchenAutoFire } from '../../../kitchen-fire/kitchen-auto-fire.util';
 import { OrdersService } from '../../../orders/orders.service';
 import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
 import { ApplyOrderCouponDto } from '../../../orders/dto/apply-order-coupon.dto';
@@ -77,6 +79,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     private readonly receivables: AccountsReceivableService,
     private readonly quotations: QuotationsService,
     private readonly paymentLinks: PaymentLinksService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -151,7 +154,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       return this.orders.create(
         dto,
         { id: ctx.actingUserId },
-        { enforcePriceOverridePermission: true },
+        { enforcePriceOverridePermission: true, created_by_flow: true },
       );
     });
     return { record_id: returnedId(created, 'Order service') };
@@ -207,7 +210,14 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const quotationId = must(input.id('quotation_id'), 'quotation_id');
     const converted = await ctx.asPublisher(() => this.quotations.convertToOrder(quotationId));
     const orderId = (converted as { converted_order_id?: unknown } | null)?.converted_order_id;
-    return { record_id: returnedId({ id: orderId }, 'Quotation conversion') };
+    const record_id = returnedId({ id: orderId }, 'Quotation conversion');
+    // QUI-1484: like the sale a flow creates, it goes to the kitchen by itself.
+    requestKitchenAutoFire(this.eventEmitter, {
+      store_id: ctx.instance.store_id,
+      order_id: Number(record_id),
+      source: 'vex',
+    });
+    return { record_id };
   }
 
   /** The coupons service decides (unpaid order, valid code); an empty code is an input error. */

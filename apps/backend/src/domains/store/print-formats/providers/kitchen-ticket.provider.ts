@@ -14,11 +14,13 @@ import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { USABLE_PRINTER } from '../../vendix-print/services/print-routes.service';
 import { startEarly } from '../lib/early-read.util';
+import { parseKitchenCancelledDocumentId } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
   DEAD_KITCHEN_ITEM_STATES as DEAD_ITEM_STATES,
   kitchenItemStationId,
   parseKitchenStationDocumentId,
+  splitKitchenRound,
 } from '../../kitchen-fire/kitchen-station-document.util';
 
 const ITEM_INCLUDE = {
@@ -89,17 +91,25 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
    */
   async fetchDocumentData(
     storeId: number,
-    documentId: number | string,
+    requestedId: number | string,
   ): Promise<StandardPrintDataModel> {
+    // QUI-1484 — la comanda que sale sola lleva solo los platos de su envío.
+    const { document_id: documentId, only_round } = splitKitchenRound(requestedId);
     // QUI-1333 — comanda de corrección (`"<ticketId>:correction:<ktiId>:<n>"`):
     // la hoja lleva SOLO el plato de esta cancelación, con «−n (antes ×Q,
     // quedan ×K)» y una cabecera que la distingue de la comanda original. Sin
     // ese formato, la comanda se imprime como siempre con la cantidad vigente.
     const correction = parseKitchenCorrectionDocumentId(documentId);
     const isCorrection = correction != null;
+    // QUI-1484 — hoja con los platos cancelados de una comanda que ya salió.
+    const cancelledSheet = parseKitchenCancelledDocumentId(documentId);
     // Vendix Print — hoja de UNA estación (`"<ticketId>:station:<kdsId>"`).
     const stationSheet = correction ? null : parseKitchenStationDocumentId(documentId);
-    const id = correction?.ticketId ?? stationSheet?.ticketId ?? Number(documentId);
+    const id =
+      correction?.ticketId ??
+      cancelledSheet?.ticketId ??
+      stationSheet?.ticketId ??
+      Number(documentId);
     if (!Number.isInteger(id) || id <= 0) {
       throw new VendixHttpException(
         ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001,
@@ -222,7 +232,18 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     // enviarse: los platos de ESTA comanda salen igual en su hoja.
     const printsDelivered =
       isPhysical && (await loadAutoDeliveryStore(this.prisma, storeId)) != null;
-    if (isPhysical && order?.id) {
+    if (cancelledSheet) {
+      const task = await this.prisma.kitchen_print_tasks.findFirst({
+        where: { document_id: documentId, kind: 'cancelled' },
+        select: { item_ids: true },
+      });
+      const cancelledIds = new Set<number>(task?.item_ids ?? []);
+      sheetItems = sheetItems.filter((it: any) => cancelledIds.has(it.id));
+    } else if (isPhysical && only_round) {
+      sheetItems = sheetItems.filter(
+        (it: any) => isLiveItem(it) || (printsDelivered && it.status === 'delivered'),
+      );
+    } else if (isPhysical && order?.id) {
       const siblings: any[] = await this.prisma.kitchen_tickets.findMany({
         where: { order_id: order.id, store_id: storeId },
         orderBy: [{ fired_at: 'asc' }, { id: 'asc' }],
@@ -270,6 +291,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       isPhysical,
       stationId: sheetStation && stationSheet ? stationSheet.kdsId : null,
       correction,
+      cancelled: cancelledSheet != null,
     });
 
     return {
@@ -299,7 +321,9 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           ? ['COMANDA DE CORRECCIÓN: solo cambia lo marcado', orderNotes]
               .filter(Boolean)
               .join(' · ')
-          : orderNotes,
+          : cancelledSheet
+            ? 'CANCELADO: estos platos ya no se preparan'
+            : orderNotes,
         // Nota informal de la mesa (QUI-898): llega a cocina como las demás
         // notas, desde la última sesión de la orden (ya cargada arriba).
         table_note: session?.informal_notes?.trim() || undefined,
@@ -355,6 +379,9 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
             mark: sheet.itemMarks.get(it.id),
             ...(correction && {
               cancelled: { units: correction.unitsCancelled, before, left },
+            }),
+            ...(cancelledSheet && {
+              cancelled: { units: quantityNow, before: quantityNow, left: 0 },
             }),
           },
         };
@@ -423,6 +450,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       isPhysical: boolean;
       stationId: number | null;
       correction: ReturnType<typeof parseKitchenCorrectionDocumentId>;
+      cancelled: boolean;
     },
   ): Promise<{ info: KitchenSheetInfo; itemMarks: Map<number, KitchenSheetMark> }> {
     const itemMarks = new Map<number, KitchenSheetMark>();
@@ -439,6 +467,12 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       const at = item && cancelledAt(events, item.order_item_id, unitsCancelled, unitsBefore);
       const area = item && opts.isPhysical ? await this.correctionArea(ticket, item) : undefined;
       return { info: { mark: 'CANCELADO', time: time(at), ...(area && { area }) }, itemMarks };
+    }
+
+    // QUI-1484 — solo lo cancelado: sin ronda ni resto.
+    if (opts.cancelled) {
+      const area = items[0] && opts.isPhysical ? await this.correctionArea(ticket, items[0]) : undefined;
+      return { info: { mark: 'CANCELADO', time: time(new Date()), ...(area && { area }) }, itemMarks };
     }
 
     const info: KitchenSheetInfo = { time: time(ticket.fired_at ?? ticket.created_at) };

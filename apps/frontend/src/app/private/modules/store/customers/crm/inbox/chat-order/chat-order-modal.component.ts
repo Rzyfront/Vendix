@@ -1079,9 +1079,11 @@ export class ChatOrderModalComponent implements OnInit {
       );
       const outdated = order.replayed && [...this.unanswered].some((sent) => sent !== content);
       if (outdated) {
-        const next = this.restaurant.isRestaurantMode()
-          ? 'Revísala antes de enviarla a cocina.'
-          : 'Revísala.';
+        const next = !this.restaurant.isRestaurantMode()
+          ? 'Revísala.'
+          : this.sendsItself()
+            ? 'Revísala y avísale a cocina: ya pudo haberla recibido.'
+            : 'Revísala antes de enviarla a cocina.';
         this.toast.warning(
           `La orden ${order.order_number} ya se había creado sin tus últimos cambios. ${next}`,
         );
@@ -1123,6 +1125,12 @@ export class ChatOrderModalComponent implements OnInit {
     );
   }
 
+  /** QUI-1484: with «Enviar a cocina al pedir» the server sends it when it creates it. */
+  private sendsItself(): boolean {
+    const auto = this.settings.settings()?.restaurant?.kitchen_auto_fire;
+    return auto?.enabled === true && auto.sources?.delivery_chat !== false;
+  }
+
   /**
    * Same as «Crear orden» at the register: in a restaurant the prepared dishes
    * of an order without delivery go to the kitchen right away. When the answer
@@ -1130,6 +1138,10 @@ export class ChatOrderModalComponent implements OnInit {
    */
   private async sendToKitchen(orderId: number, retry: boolean): Promise<void> {
     if (!this.restaurant.isRestaurantMode()) return;
+    if (this.sendsItself()) {
+      this.kitchenPrint.followOrder(orderId);
+      return;
+    }
     if (!retry && !this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')) {
       return;
     }

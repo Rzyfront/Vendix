@@ -31,6 +31,8 @@ export interface FireResultToast {
 
 export interface FireResultPrinter {
   printAfterFire(ticketIds: number[]): void;
+  /** QUI-1484 — avisa si las comandas de ESTE envío, que imprime el servidor, ya salieron. */
+  followOrder?(orderId: number | null | undefined, ticketIds: number[]): void;
 }
 
 /**
@@ -44,7 +46,9 @@ export function announceFireResult(
 ): void {
   if (result?.kitchen_ticket_id) {
     toast.success(`Enviado a cocina — ticket #${result.kitchen_ticket_id}`);
-    printer.printAfterFire(result.kitchen_ticket_ids ?? [result.kitchen_ticket_id]);
+    const ticketIds = result.kitchen_ticket_ids ?? [result.kitchen_ticket_id];
+    printer.printAfterFire(ticketIds);
+    printer.followOrder?.(result.order_id, ticketIds);
   } else {
     toast.warning('No se enviaron platos a cocina (puede que ya estuvieran enviados).');
   }

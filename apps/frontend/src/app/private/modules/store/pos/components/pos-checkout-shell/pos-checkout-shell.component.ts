@@ -105,7 +105,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
 import { of } from 'rxjs';
-import { catchError, map, switchMap } from 'rxjs/operators';
+import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { RoomChargeModalComponent } from '../../../hospitality/reservations/components/room-charge-modal/room-charge-modal.component';
 import { LodgingReservationsService } from '../../../hospitality/reservations/services/lodging-reservations.service';
 import { InHouseRoom } from '../../../hospitality/reservations/interfaces/folio.interface';
@@ -4259,7 +4259,9 @@ export class PosCheckoutShellComponent {
         next: (order) => {
           const orderId = order?.id;
           const preparedIds = this.preparedItemIdsFromOrder(order);
-          this.maybeFireAndFinish(orderId, preparedIds, state, order);
+          this.maybeFireAndFinish(
+            orderId, preparedIds, state, order, this.integration.fireCounterOrder(order, preparedIds),
+          );
         },
         error: (err) => {
           this.submittingDraft.set(false);
@@ -4470,13 +4472,13 @@ export class PosCheckoutShellComponent {
     orderItemIds: number[],
     state: CartState,
     fallbackOrder?: any,
+    fire$?: ReturnType<PosRestaurantIntegrationService['maybeFireKitchen']>,
   ): void {
     if (!orderId) {
       this.finishDraft(null, orderItemIds, false);
       return;
     }
-    this.integration
-      .maybeFireKitchen(orderId, orderItemIds)
+    (fire$ ?? this.integration.maybeFireKitchen(orderId, orderItemIds))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (fireRes) => {
@@ -4486,6 +4488,8 @@ export class PosCheckoutShellComponent {
             this.kitchenTicketPrint.printAfterFire(
               fireRes?.kitchen_ticket_ids ??
                 (fireRes ? [fireRes.kitchen_ticket_id] : []),
+              undefined,
+              orderId,
             );
           } else {
             this.toastService.success('Orden creada');
@@ -4704,8 +4708,15 @@ export class PosCheckoutShellComponent {
               this.roomChargeOrderId = order.id;
               this.roomChargeOrder = order;
               return this.integration
-                .maybeFireKitchen(order.id, this.preparedItemIdsFromOrder(order))
+                .fireCounterOrder(order, this.preparedItemIdsFromOrder(order))
                 .pipe(
+                  // Con «Caja» apagada la imprime este equipo; si no, el servidor.
+                  tap((fired) => {
+                    if (!fired) return;
+                    this.kitchenTicketPrint.printAfterFire(
+                      fired.kitchen_ticket_ids ?? [fired.kitchen_ticket_id], undefined, order.id,
+                    );
+                  }),
                   catchError(() => of(null)),
                   map(() => order.id),
                 );
