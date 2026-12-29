@@ -882,6 +882,7 @@ export function importDecisionText(
     }
     // The same kind asks, apart, whether the accounts that end on the other side are right.
     if (decision.column === 'sides') return { title: detail(decision, 'message') || card.title, name: 'Cuentas con el saldo al otro lado' };
+    if (decision.column === 'absent') return { title: detail(decision, 'message') || card.title, name: 'Cuentas que dijiste que no están' };
   }
   if (decision.kind === 'opening_includes_subledgers') {
     const own = SUBLEDGER_CARDS[decision.column ?? ''];
@@ -989,6 +990,7 @@ function needsTypedPortfolio(value: string): boolean {
 
 export function importTypedConsequence(decision: Pick<ImportDecisionView, 'kind' | 'details'>, value: string | null = null): string {
   if (repeatsDocuments(decision)) return 'Esos documentos quedarán dos veces en Cartera';
+  if (decision.kind === 'opening_double_count' && value?.startsWith('absent_ok:')) return 'Si es lo mismo, esas cuentas quedarán dos veces';
   if (decision.kind === 'portfolio_overlap' && PORTFOLIO_INCLUDED.test(value ?? '')) {
     return 'La cartera se carga sin asiento y la cuenta quedará con esa diferencia, que ajusta tu contador';
   }
@@ -1050,6 +1052,7 @@ export function importNeedsTyped(
       // Replacing one that lives beside another leaves those balances twice.
       return value === 'load_anyway' || /^replace:\d+\+/.test(value);
     case 'opening_double_count':
+      return value === 'load_anyway' || value.startsWith('absent_ok:');
     case 'opening_overlap':
       return value === 'load_anyway';
     case 'journal_repeated':

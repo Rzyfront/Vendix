@@ -3,7 +3,7 @@ import { of } from 'rxjs';
 
 import { ChartAccountLookupService } from '../../../../../../../shared/services/chart-account-lookup.service';
 import type { ImportDecisionView } from '../../../../../../../shared/constants/imports-contract';
-import { importDecisionText, importTypedConsequence } from '../../constants/copy/review';
+import { importDecisionText, importNeedsTyped, importTypedConsequence } from '../../constants/copy/review';
 import { importDecisionFixture, importReviewProviders } from '../../pages/run/review/review.testing';
 import { ImportDecisionCardComponent, type ImportDecisionAnswer } from './import-decision-card.component';
 
@@ -601,6 +601,13 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(text('H-2').title).not.toBe(text('H-1').title);
       const general = (column: string | null) => importDecisionText({ kind: 'opening_double_count', options: [], column }, { sheet: '', column: '' }).name;
       expect(general('sides')).not.toBe(general(null));
+      expect([general('sides'), general(null)]).not.toContain(general('absent'));
+    });
+
+    it('cargar una cuenta que quizá quede dos veces pide CARGAR; decir que los lados están bien, no', () => {
+      const asks = (value: string) => importNeedsTyped({ kind: 'opening_double_count', requires_typed_confirmation: true }, value);
+      expect(['absent_ok:0a1b2c3d', 'load_anyway', 'sides_ok:0a1b2c3d', 'discount'].map(asks)).toEqual([true, true, false, false]);
+      expect(importTypedConsequence({ kind: 'opening_double_count' }, 'absent_ok:0a1b2c3d')).toBe('Si es lo mismo, esas cuentas quedarán dos veces');
     });
   });
 
