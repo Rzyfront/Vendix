@@ -530,7 +530,8 @@ export class ImportApplyRepository {
       importScopedSql`UPDATE "import_staging_rows" AS s SET "group_key" = v.group_key
         FROM unnest(${entries.map((e) => BigInt(e.row_id))}::bigint[], ${entries.map((e) => e.group_key)}::text[])
           AS v(row_id, group_key)
-        WHERE s."id" = v.row_id AND ${ofRun(runId)} AND s."table_id" + 0 = ${tableId}::bigint
+        WHERE s."id" = v.row_id AND s."id" = ANY(${entries.map((e) => BigInt(e.row_id))}::bigint[])
+          AND ${ofRun(runId)} AND s."table_id" + 0 = ${tableId}::bigint
           AND ${tenantSql(store(storeId), 's')}`,
     );
   }
