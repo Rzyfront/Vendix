@@ -56,6 +56,7 @@ interface WizardInternals {
   goToReview(): Promise<void>;
   confirmAndSend(): Promise<void>;
   confirmed: WritableSignal<boolean>;
+  scheduledAt: WritableSignal<string>;
   costChanged: Signal<boolean>;
   estimate: Signal<CampaignEstimate | null>;
 }
@@ -181,6 +182,11 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
     });
     await settle();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Bienvenida');
+    const note = () => (fixture.nativeElement as HTMLElement).querySelector('[data-testid="campaign-template-live"]');
+    expect(note()).toBeNull();
+    wizard().scheduledAt.set('2099-12-01T10:00');
+    await settle();
+    expect(note()?.textContent).toContain('sale el diseño nuevo');
   });
 
   it('template chosen but switch off: the campaign sends its plain text, as before', async () => {

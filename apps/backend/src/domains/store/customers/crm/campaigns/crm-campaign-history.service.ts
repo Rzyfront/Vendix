@@ -17,7 +17,7 @@ import {
   type CampaignChannel,
   unknownConsentCount,
 } from './crm-campaign-audience';
-import { sendCost, type SendCostRow } from './campaign-cost';
+import { dispatchedCosts, sendCost, type SendCostRow } from './campaign-cost';
 import { campaignMessageFailureText } from './campaign-failure-text';
 import { isRetryableFailure } from './campaign-retry';
 import { campaignSenders, personName } from './campaign-senders';
@@ -276,7 +276,7 @@ export class CrmCampaignHistoryService {
             ['Enviados', send.recipients_sent],
             ['Entregados', send.recipients_delivered],
             ['Leídos', send.recipients_read],
-            ['Contestaron', send.metrics.replied],
+            ['Contestaron', send.channel === 'sms' ? 'Vendix no recibe respuestas por SMS' : send.metrics.replied],
             ['Fallidos', send.recipients_failed],
             ['Se dieron de baja', send.metrics.opted_out],
             ['En proceso', send.recipients_pending],
@@ -527,14 +527,21 @@ export class CrmCampaignHistoryService {
   private async withPeople<
     T extends SendCostRow & { id: number; created_by_user_id: number | null },
   >(storeId: number, rows: T[]) {
-    const senders = await campaignSenders(this.prisma, storeId, rows);
+    const [senders, dispatched] = await Promise.all([
+      campaignSenders(this.prisma, storeId, rows),
+      dispatchedCosts(
+        this.prisma,
+        storeId,
+        rows.map((row) => row.id),
+      ),
+    ]);
     return rows.map((row) => {
       const neverLeft =
         row.recipients_total === 0 && (row.status === 'failed' || row.status === 'cancelled');
       return {
         ...row,
         sent_by: senders.get(row.id) ?? null,
-        cost: sendCost(row),
+        cost: sendCost(row, dispatched.get(row.id)),
         cost_is_estimated: !neverLeft,
       };
     });

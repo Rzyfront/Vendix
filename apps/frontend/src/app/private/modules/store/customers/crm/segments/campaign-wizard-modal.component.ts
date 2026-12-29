@@ -49,6 +49,7 @@ import {
   estimateBlocker,
   formatUsd,
   scheduleProblem,
+  SCHEDULED_TEMPLATE_NOTE,
 } from './segments.utils';
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 
@@ -398,6 +399,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                 [estimate]="est"
                 [templateName]="templateName()"
                 [emailTemplateName]="templateSummary()"
+                [scheduled]="!!scheduledAt()"
                 [costChanged]="costChanged()"
                 [confirmed]="confirmed()"
                 (confirmedChange)="confirmed.set($event)"
@@ -413,7 +415,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
             </p>
             <fieldset class="flex flex-col gap-2">
               <legend class="sr-only">Qué se actualiza</legend>
-              @for (option of scheduledOptions; track option.update) {
+              @for (option of scheduledOptions(); track option.update) {
                 <label class="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-[var(--color-border)] p-3 text-sm">
                   <input
                     type="radio"
@@ -625,10 +627,14 @@ export class CampaignWizardModalComponent {
       ? campaign.launches.filter((run) => run.status === 'scheduled').length
       : 0;
   });
-  protected readonly scheduledOptions = [
-    { update: false, label: 'Solo la campaña', hint: 'Lo programado sale como lo confirmaste.' },
-    { update: true, label: 'También lo programado', hint: 'Sale con los cambios; confirmas otra vez destinatarios y costo.' },
-  ];
+  protected readonly scheduledOptions = computed(() => {
+    const email = this.editing()?.launches.some((run) => run.status === 'scheduled' && run.channel === 'email');
+    const kept = 'Lo programado conserva el mensaje que confirmaste.';
+    return [
+      { update: false, label: 'Solo la campaña', hint: email ? `${kept} ${SCHEDULED_TEMPLATE_NOTE}` : kept },
+      { update: true, label: 'También lo programado', hint: 'Sale con los cambios; confirmas otra vez destinatarios y costo.' },
+    ];
+  });
   protected readonly updateScheduled = signal(false);
   protected readonly scheduledEstimate = signal<ScheduledSendsEstimate | null>(null);
 

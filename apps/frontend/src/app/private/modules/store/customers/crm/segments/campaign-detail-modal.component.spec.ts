@@ -174,6 +174,10 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
     await open({ ...sms, metrics: { ...sms.metrics, read: 0 } });
     expect(metrics()['Leídos']).toBeUndefined();
     expect(text()).toContain('no informan si fueron leídos');
+    // Vendix gets no answers by SMS: a 0 would read as a real figure (QUI-1482).
+    expect(metrics()['Contestaron']).toBeUndefined();
+    expect(text()).toContain('no recibe las respuestas por SMS');
+    expect(host().querySelector('[data-testid="campaign-reply-rule"]')).toBeNull();
   });
 
   it('QUI-1198 r5 H1: a bounced recipient reads «Rebotado» and counts as failed', async () => {
@@ -315,6 +319,26 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
         30,
         jasmine.objectContaining({ group: 'read_no_reply', action: 'task', confirm_customers: 2 }),
       );
+    });
+
+    it('el seguimiento de un SMS ofrece a todos los que lo recibieron, sin hablar de respuestas', async () => {
+      const detail = campaign({ channel: 'sms', email_template_id: null, email_template_name: null });
+      await open({ ...detail, metrics: { ...detail.metrics, read: 0, replied: 0 } });
+      await press('Hacer seguimiento');
+      const options = Array.from(host().querySelectorAll('[data-testid="campaign-follow-up"] label'));
+      expect(options.length).toBe(1);
+      expect(options[0].textContent).toContain('Todos los que la recibieron');
+      expect(options[0].querySelector('span')?.textContent?.trim()).toBe('8');
+    });
+
+    it('un correo programado con plantilla avisa que sale con el diseño vigente', async () => {
+      const note = () => host().querySelector('[data-testid="campaign-template-live"]');
+      const scheduled = campaign({ status: 'scheduled', scheduled_at: '2099-12-01T10:00:00Z', email_template_enabled: true });
+      await open(scheduled);
+      expect(note()?.textContent).toContain('sale el diseño nuevo');
+      TestBed.resetTestingModule();
+      await open({ ...scheduled, email_template_enabled: false });
+      expect(note()).toBeNull();
     });
 
     it('el seguimiento no cuenta a quienes se dieron de baja, y lo dice', async () => {

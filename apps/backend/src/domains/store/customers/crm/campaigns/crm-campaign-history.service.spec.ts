@@ -211,6 +211,26 @@ describe('CrmCampaignHistoryService (QUI-1482)', () => {
     expect(sendCost({ ...row, status: 'scheduled', recipients_total: 0, recipients_sent: 0 })).toBe(5);
   });
 
+  it('si el segmento cambió antes de salir, lo enviado vale lo que costó al salir', async () => {
+    const { service, prisma } = setup();
+    // Confirmed for 1.000 customers at US$12.50; 100, 1.090 and 98 were left in the segment that day.
+    const left = (id: number, sent: number) =>
+      send({ id, channel: 'whatsapp', estimated_cost: 12.5, recipients_total: sent, recipients_sent: sent });
+    prisma.crm_campaigns.findMany.mockResolvedValue([left(1, 100), left(2, 1090), left(3, 98), left(4, 1000)]);
+    prisma.audit_logs.findMany.mockResolvedValue([
+      { resource_id: 1, user_id: 9, metadata: { reason: 'crm_campaign_retry', recipients: 1, estimated_cost: 0.0125 } },
+      // Before this fix only `recipients` was kept.
+      { resource_id: 1, user_id: 9, metadata: { reason: 'crm_campaign_dispatched', recipients: 100, estimated_cost: 1.25 } },
+      { resource_id: 2, user_id: 9, metadata: { reason: 'crm_campaign_dispatched', recipients: 1090, estimated_recipients: 1090, estimated_cost: 13.625 } },
+      // Two asked for the «BAJA» after it was priced.
+      { resource_id: 3, user_id: 9, metadata: { reason: 'crm_campaign_dispatched', recipients: 98, estimated_recipients: 100, estimated_cost: 1.25 } },
+    ]);
+    const { data } = await inStore(() => service.list({}));
+    const costs = Object.fromEntries(data.map((row) => [row.id, row.cost]));
+    expect(costs).toEqual({ 1: 1.25, 2: 13.625, 3: 1.225, 4: 12.5 });
+    expect(data.every((row) => row.estimated_cost === 12.5)).toBe(true);
+  });
+
   it('en la ficha del cliente, sin permiso de chats no va la conversación', async () => {
     const { service, prisma } = setup();
     prisma.crm_messages.findMany.mockResolvedValue([

@@ -37,6 +37,7 @@ import {
   estimateBlocker,
   formatUsd,
   scheduleProblem,
+  SCHEDULED_TEMPLATE_NOTE,
 } from './segments.utils';
 
 /** How often an open send is read again: its messages are going out, or answers may still arrive. */
@@ -291,6 +292,7 @@ type SendPanel = 'again' | 'retry' | 'follow';
                   [estimate]="estimate()!"
                   [templateName]="c.template_name"
                   [emailTemplateName]="c.email_template_enabled ? (c.email_template_name ?? null) : null"
+                  [scheduled]="!!c.scheduled_at"
                   [costChanged]="costChanged()"
                   [confirmed]="confirmed()"
                   (confirmedChange)="confirmed.set($event)"
@@ -310,6 +312,9 @@ type SendPanel = 'again' | 'retry' | 'follow';
                 Sale el <strong>{{ dateTime(c.scheduled_at) }}</strong> a {{ segmentNames(c) }}, por
                 {{ usd(c.estimated_cost) }}. Puedes cambiar la fecha o cancelarla mientras no haya empezado.
               </p>
+              @if (c.email_template_name && c.email_template_enabled) {
+                <p class="text-xs text-[var(--color-text-secondary)]" data-testid="campaign-template-live">{{ templateNote }}</p>
+              }
               @if (!moving()) {
                 <div>
                   <app-button variant="outline" size="md" (clicked)="startMoving()">
@@ -443,6 +448,7 @@ export class CampaignDetailModalComponent {
   /** First customer it reached: shows the message exactly as it left. */
   protected readonly sample = signal<CampaignRecipient | null>(null);
   protected readonly noSegments = NO_SEGMENTS;
+  protected readonly templateNote = SCHEDULED_TEMPLATE_NOTE;
   private readonly tick = signal(0);
 
   protected readonly finished = computed(() => {

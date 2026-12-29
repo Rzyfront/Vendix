@@ -147,9 +147,9 @@ export class CampaignFollowUpComponent {
     const replied = metrics.replied ?? 0;
     const follow = metrics.follow_up;
     const rows: Array<{ id: CampaignFollowUpGroup; label: string; count: number }> =
-      // An SMS never says whether it was read.
+      // An SMS tells neither who read it nor who answered.
       channel === 'sms'
-        ? [{ id: 'no_reply', label: 'No contestaron', count: follow?.no_reply ?? Math.max(0, metrics.sent - replied) }]
+        ? [{ id: 'no_reply', label: 'Todos los que la recibieron', count: follow?.no_reply ?? Math.max(0, metrics.sent - replied) }]
         : [
             { id: 'unread', label: channel === 'email' ? 'No lo abrieron' : 'No la leyeron', count: follow?.unread ?? metrics.unread ?? 0 },
             {
@@ -158,7 +158,7 @@ export class CampaignFollowUpComponent {
               count: follow?.read_no_reply ?? metrics.read_no_reply ?? 0,
             },
           ];
-    rows.push({ id: 'replied', label: 'Contestaron', count: follow?.replied ?? replied });
+    if (channel !== 'sms') rows.push({ id: 'replied', label: 'Contestaron', count: follow?.replied ?? replied });
     const counted = this.counted();
     return rows.map((row) => (counted?.group === row.id ? { ...row, count: counted.customers } : row));
   });

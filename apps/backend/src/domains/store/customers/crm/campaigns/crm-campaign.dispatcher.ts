@@ -579,6 +579,8 @@ export class CrmCampaignDispatcher {
         excluded_no_address: audience.excluded_no_address,
         excluded_duplicate: audience.excluded_duplicate,
         estimated_cost: estimate.estimated_cost,
+        // Who that cost is for: a late «BAJA» may leave fewer `recipients`.
+        estimated_recipients: estimate.recipients,
       },
     });
     return queued.length;

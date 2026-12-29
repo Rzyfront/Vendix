@@ -74,17 +74,20 @@ interface Figure {
       </div>
 
       <div class="flex flex-col gap-1 text-xs text-[var(--color-text-secondary)]">
-        <p data-testid="campaign-reply-rule">
-          «Contestaron» cuenta a quienes escribieron por este mismo canal dentro de los 7 días siguientes a recibirla. Si
-          recibieron dos campañas, cuenta para la última. Pedir la baja («BAJA», «STOP») no cuenta como respuesta{{
-            campaign().channel === 'email' ? ', ni los correos automáticos como «fuera de la oficina»' : ''
-          }}.
-        </p>
+        @if (campaign().channel === 'sms') {
+          <p data-testid="campaign-sms-limits">
+            Los SMS no informan si fueron leídos, y Vendix no recibe las respuestas por SMS: no se sabe quién contestó.
+          </p>
+        } @else {
+          <p data-testid="campaign-reply-rule">
+            «Contestaron» cuenta a quienes escribieron por este mismo canal dentro de los 7 días siguientes a recibirla. Si
+            recibieron dos campañas, cuenta para la última. Pedir la baja («BAJA», «STOP») no cuenta como respuesta{{
+              campaign().channel === 'email' ? ', ni los correos automáticos como «fuera de la oficina»' : ''
+            }}.
+          </p>
+        }
         @if (campaign().channel === 'email') {
           <p>Las aperturas son aproximadas: algunos programas de correo bloquean las imágenes y no se cuentan.</p>
-        }
-        @if (campaign().channel === 'sms') {
-          <p>Los SMS no informan si fueron leídos.</p>
         }
       </div>
 
@@ -246,7 +249,8 @@ export class CampaignResultsComponent {
       (row) =>
         // «En proceso» goes away when it ends, unless the person is looking at it.
         (row.result !== 'pending' || row.value > 0 || this.result() === 'pending') &&
-        (row.result !== 'read' || channel !== 'sms' || row.value > 0),
+        // An SMS tells neither reads nor answers: a 0 would read as a real figure.
+        ((row.result !== 'read' && row.result !== 'replied') || channel !== 'sms' || row.value > 0),
     );
   });
 

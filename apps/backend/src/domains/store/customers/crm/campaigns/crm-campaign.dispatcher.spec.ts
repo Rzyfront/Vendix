@@ -172,14 +172,14 @@ describe('CrmCampaignDispatcher', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('re-evaluates the segment in the campaign store and queues one message per recipient, paced per store', async () => {
-    const { dispatcher, prisma, outbound, evaluate } = setup();
+    const { dispatcher, prisma, outbound, evaluate, audit } = setup();
     const contexts: unknown[] = [];
     evaluate.mockImplementation(async () => {
       contexts.push(RequestContextService.getContext());
       return {
         store_name: 'Tienda Sol',
         audience: { eligible, excluded_no_consent: 1, excluded_no_address: 0, excluded_duplicate: 0 },
-        estimate: { estimated_cost: 0.015, exceeds_max_recipients: false },
+        estimate: { estimated_cost: 0.015, recipients: 3, exceeds_max_recipients: false },
       };
     });
 
@@ -217,6 +217,15 @@ describe('CrmCampaignDispatcher', () => {
       [101, { delayMs: 0, source: 'system:crm-campanas' }],
       [102, { delayMs: 1000, source: 'system:crm-campanas' }],
     ]);
+    // What it cost when it left, and for how many: the cost of the send is read from here.
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resourceId: 30,
+        metadata: expect.objectContaining({
+          reason: 'crm_campaign_dispatched', estimated_cost: 0.015, estimated_recipients: 3,
+        }),
+      }),
+    );
   });
 
   it('fills header text, header file and buttons of the template with each recipient\'s data', async () => {

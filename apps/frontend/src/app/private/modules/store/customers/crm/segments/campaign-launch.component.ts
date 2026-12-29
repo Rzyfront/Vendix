@@ -78,6 +78,7 @@ import { estimateBlocker, scheduleProblem } from './segments.utils';
           [estimate]="est"
           [templateName]="campaign().template_name"
           [emailTemplateName]="campaign().email_template_enabled ? (campaign().email_template_name ?? null) : null"
+          [scheduled]="later()"
           [costChanged]="changed()"
           [confirmed]="confirmed()"
           (confirmedChange)="confirmed.set($event)"

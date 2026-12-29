@@ -26,6 +26,12 @@ import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.util
         </p>
         @if (design(); as shown) {
           <app-wa-template-preview [design]="shown"></app-wa-template-preview>
+          @if (sent()) {
+            <p class="text-xs text-[var(--color-text-secondary)]" data-testid="campaign-template-today">
+              Se ve con los datos de este cliente y la plantilla como está hoy. Si la plantilla cambió después del envío,
+              el texto pudo ser distinto.
+            </p>
+          }
         }
         @if (variables().length && !(sent() && design())) {
           <p class="break-words text-xs text-[var(--color-text-secondary)]">Datos: {{ variables().join(' · ') }}</p>

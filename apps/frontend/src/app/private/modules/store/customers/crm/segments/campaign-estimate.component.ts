@@ -1,7 +1,7 @@
 import { Component, computed, input, model } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CampaignEstimate } from '../shared/crm-segments.interface';
-import { estimateBlocker, formatUsd } from './segments.utils';
+import { estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.utils';
 
 /**
  * What the person confirms before a campaign goes out (QUI-1482): recipients,
@@ -95,6 +95,11 @@ import { estimateBlocker, formatUsd } from './segments.utils';
         </div>
       }
 
+      @if (scheduled() && emailTemplateName()) {
+        <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" data-testid="campaign-template-live">
+          {{ templateNote }}
+        </p>
+      }
       @if (est.channel === 'whatsapp' && !est.template_verified) {
         <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]">
           No pudimos verificar la plantilla en tu cuenta; Meta la validará al enviar.
@@ -131,9 +136,12 @@ export class CampaignEstimateComponent {
   readonly templateName = input<string | null>(null);
   /** Library template of an email campaign, only when it is the one sent. */
   readonly emailTemplateName = input<string | null>(null);
+  /** It goes out on a date: the design of an email template may change until then. */
+  readonly scheduled = input(false);
   readonly costChanged = input(false);
   readonly confirmed = model(false);
 
   protected readonly usd = formatUsd;
+  protected readonly templateNote = SCHEDULED_TEMPLATE_NOTE;
   protected readonly blocker = computed(() => estimateBlocker(this.estimate()));
 }

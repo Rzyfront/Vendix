@@ -329,6 +329,10 @@ export function campaignSenderLabel(sender: CampaignSender | null | undefined): 
   return sender.name;
 }
 
+/** A scheduled email keeps which template it uses, not a copy of its design. */
+export const SCHEDULED_TEMPLATE_NOTE =
+  'Si alguien cambia el diseño de la plantilla de correo antes de la fecha, sale el diseño nuevo.';
+
 export const CAMPAIGN_PLACEHOLDERS = ['{first_name}', '{last_name}', '{store_name}'];
 
 export function customerName(c: { first_name: string | null; last_name: string | null }): string {

@@ -45,7 +45,7 @@ import {
 import type { ResolvedSegment } from '../segments/crm-segment-query.service';
 import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
 import { campaignRecipientTokens } from './campaign-recipient-tokens';
-import { sendCost } from './campaign-cost';
+import { dispatchedCosts, sendCost, type DispatchedCost } from './campaign-cost';
 import { campaignFailureText, campaignMessageFailureText, isUnconfirmedFailure } from './campaign-failure-text';
 import {
   campaignAnswersSql,
@@ -1046,6 +1046,14 @@ export class CrmCampaignsService {
       : [];
     const metrics = await this.metrics(campaign);
     const reasons = await this.failureReasons([presented, ...launches]);
+    const storeId = RequestContextService.getContext()?.store_id;
+    const dispatched = storeId
+      ? await dispatchedCosts(
+          this.prisma,
+          storeId,
+          launches.map((run) => run.id),
+        )
+      : new Map<number, DispatchedCost>();
     return {
       ...applyResults(presented, {
         sent: metrics.sent,
@@ -1060,7 +1068,7 @@ export class CrmCampaignsService {
       failure_reason: reasons.get(campaign.id) ?? null,
       launches: launches.map((run) => ({
         ...run,
-        cost: sendCost(run),
+        cost: sendCost(run, dispatched.get(run.id)),
         failure_reason: reasons.get(run.id) ?? null,
       })),
       metrics,
