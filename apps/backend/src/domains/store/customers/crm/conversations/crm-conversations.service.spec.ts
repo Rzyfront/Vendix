@@ -264,6 +264,15 @@ function setup(agentState?: Record<string, jest.Mock>) {
         stores: { timezone: 'America/Bogota' },
       })),
     },
+    // QUI-1482: who confirmed each campaign, and their name.
+    audit_logs: { findMany: jest.fn().mockResolvedValue([]) },
+    withoutScope: () => ({
+      users: {
+        findMany: jest.fn(async ({ where }: Row) =>
+          where.id.in.flatMap((id: number) => people.get(id) ?? []),
+        ),
+      },
+    }),
   };
   // Interactive transaction. `StorePrismaService` overrides `$transaction`
   // with its scoped client (`store-prisma.service.ts`), so the store scope
@@ -656,6 +665,26 @@ describe('CrmConversationsService', () => {
       const where = args.where;
       expect(JSON.stringify(where)).not.toContain('messages');
       expect(prisma.store_settings.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1482 · el mensaje de campaña dice cuál es y quién la programó, aunque otra persona creara el borrador', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((m: Row) => m.id === 300) as Row, {
+        campaign: { id: 5, name: 'Octubre', scheduled_at: new Date(), created_by_user_id: OWNER_A },
+      });
+      prisma.audit_logs.findMany.mockResolvedValue([
+        { resource_id: 5, user_id: OTHER_SELLER_A, metadata: { reason: 'crm_campaign_retry' } },
+        { resource_id: 5, user_id: SELLER_A, metadata: { reason: 'crm_campaign_scheduled', via: 'vex' } },
+      ]);
+      const { data } = await service.messages(2, {});
+      expect(data[0].campaign).toEqual({
+        id: 5,
+        name: 'Octubre',
+        scheduled: true,
+        sent_by: { id: SELLER_A, name: `User${SELLER_A} Test`, via: 'vex' },
+      });
+      expect(prisma.audit_logs.findMany.mock.calls[0][0].where).toMatchObject({ store_id: STORE_A });
     });
 
     it('el mensaje de correo expone asunto, origen, plantilla, automático, motivo y adjuntos sin su llave de S3', async () => {

@@ -27,7 +27,7 @@ type Row = Record<string, any>;
  * names the store of the mailbox in every query, and the spec checks it).
  */
 function setup(
-  mail: Partial<{ sender: string; subject: string; text: string; thread_message_ids: string[]; parts: Row[] }> = {},
+  mail: Partial<{ sender: string; subject: string; text: string; thread_message_ids: string[]; auto_reply: boolean; parts: Row[] }> = {},
   options: { redis?: unknown } = {},
 ) {
   const mailboxes: Row[] = [
@@ -128,6 +128,7 @@ function setup(
     text: 'Gracias, ¿cuándo llega?',
     rfc_message_id_hash: null,
     thread_message_ids: ['pedido-1@vendix.online'],
+    auto_reply: false,
     parts: [],
     ...mail,
   };
@@ -209,6 +210,15 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
       status: 'received',
       direction: 'inbound',
     });
+  });
+
+  it('QUI-1482: an automatic reply is kept in the chat, marked as not an answer', async () => {
+    const automatic = setup({ auto_reply: true });
+    await automatic.service.receive(delivery());
+    expect(automatic.messages[automatic.messages.length - 1]).toMatchObject({ direction: 'inbound', origin_key: 'email_auto_reply' });
+    const person = setup();
+    await person.service.receive(delivery());
+    expect(person.messages[person.messages.length - 1]).not.toHaveProperty('origin_key');
   });
 
   it('matches by References and by the SES id too; a reply from another address keeps its real sender', async () => {

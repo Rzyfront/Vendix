@@ -39,7 +39,7 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
-  // --- QUI-1475 recargas de IA en tres tamaños (20270621100000) ---
+  // --- QUI-1475 recargas de IA en tres tamaños (20270622110000) ---
   // Prisma las nombra en cada lectura de recargas: sin la migración, la bolsa de IA falla.
   'store_ai_topups.offer_code',
   'store_ai_topups.validity_days',
@@ -695,7 +695,7 @@ const REQUIRED_TABLES = [
   'platform_push_subscriptions',
   // Cuotas de IA T7 — recarga paga de tokens (20270119100000).
   'store_ai_topups',
-  // QUI-1475 — tamaños de recarga (20270621100000).
+  // QUI-1475 — tamaños de recarga (20270622110000).
   'ai_topup_offers',
   // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',

@@ -44,7 +44,7 @@ describeDestructiveE2E('ai_topup_offers migration (Postgres)', () => {
   });
 
   it('creates the three sizes, keeps old purchases and never overwrites a changed price', async () => {
-    const migration = sqlOf('20270621100000_ai_topup_offers');
+    const migration = sqlOf('20270622110000_ai_topup_offers');
     await db.query(migration);
     await db.query("UPDATE ai_topup_offers SET price = 26000, is_active = false WHERE code = 'medium'");
     await db.query(migration);

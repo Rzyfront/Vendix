@@ -8,7 +8,7 @@ import type { AiTopupPurchaseInput } from './ai-topup.service';
  * enforcing the same unique indexes and CHECK as the migration.
  */
 
-/** Sizes the migration 20270621100000 creates. */
+/** Sizes the migration 20270622110000 creates. */
 const OFFERS = [
   { id: 1, code: 'small', name: 'Pequeña', tokens: 40_000_000, price: 12_000, sort_order: 1 },
   { id: 2, code: 'medium', name: 'Mediana', tokens: 100_000_000, price: 25_000, sort_order: 2 },
