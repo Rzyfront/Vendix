@@ -161,6 +161,10 @@ model users {
   support_notifications      support_notifications[]      @relation("notification_user")
   help_articles_authored     help_articles[]              @relation("help_article_author")
   videos_authored            videos[]                     @relation("video_author")
+  learning_route_versions    learning_route_versions[]    @relation("learning_route_version_author")
+  learning_learners          learning_learners[]
+  learning_comments_hidden   learning_route_comments[]    @relation("learning_comment_hidden_by")
+  learning_questions_answered learning_route_questions[]  @relation("learning_question_answered_by")
 
   // Quotation relations
   quotations_as_customer quotations[] @relation("quotations_customer")
@@ -1590,6 +1594,8 @@ model stores {
   crm_ad_chats                           crm_ad_chats[]
   crm_consent_events                     crm_consent_events[]
   crm_conversation_agent_states          crm_conversation_agent_state[]
+
+  learning_learners learning_learners[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -9670,6 +9676,7 @@ model videos {
   created_by         users?               @relation("video_author", fields: [created_by_id], references: [id], onDelete: SetNull)
   help_articles      help_articles[]      @relation("help_article_video")
   video_series_items video_series_items[]
+  learning_route_slides learning_route_slides[]
 
   @@index([category_id])
   @@index([status])
@@ -9695,10 +9702,233 @@ model video_series {
   created_at    DateTime          @default(now()) @db.Timestamp(6)
   updated_at    DateTime          @default(now()) @db.Timestamp(6)
 
-  items video_series_items[]
+  /// QUI-1503: `videos` = serie de solo video; `slides` = ruta por diapositivas.
+  /// Una ruta por diapositivas deja `status` en DRAFT: la publica
+  /// `published_version_id`, y así ningún lector de series la confunde.
+  kind                    String          @default("videos") @db.VarChar(10)
+  /// Vacía = sirve para todas las industrias.
+  industries              industry_enum[] @default([])
+  /// Nombres de roles base de Vendix. Vacía = no es de un rol en especial.
+  roles                   String[]        @default([]) @db.VarChar(40)
+  /// Examen del borrador (contrato learning-routes).
+  exam                    Json?
+  /// Sube con cada guardado del borrador: evita que dos personas se pisen.
+  draft_revision          Int             @default(1)
+  has_unpublished_changes Boolean         @default(false)
+  published_version_id    Int?            @unique
+
+  items             video_series_items[]
+  published_version learning_route_versions?   @relation("learning_route_published", fields: [published_version_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  slides            learning_route_slides[]
+  versions          learning_route_versions[]  @relation("learning_route_versions")
+  progress          learning_route_progress[]
+  ratings           learning_route_ratings[]
+  comments          learning_route_comments[]
+  questions         learning_route_questions[]
 
   @@index([status])
   @@index([module])
+  @@index([kind])
+}
+
+/// QUI-1503: diapositivas del BORRADOR. Las tiendas solo ven `learning_route_versions`.
+model learning_route_slides {
+  id                Int       @id @default(autoincrement())
+  route_id          Int
+  /// Identidad estable entre versiones: de ella cuelgan voz, avance y preguntas.
+  key               String    @db.Uuid
+  position          Int
+  /// text | video
+  kind              String    @db.VarChar(10)
+  title             String    @default("") @db.VarChar(160)
+  content_version   Int       @default(1)
+  /// Bloques (contrato learning-routes).
+  content           Json
+  layout            String    @db.VarChar(20)
+  effect            String    @db.VarChar(20)
+  /// auto | manual
+  advance           String    @default("auto") @db.VarChar(10)
+  image_key         String?   @db.Text
+  image_alt         String    @default("") @db.VarChar(240)
+  video_id          Int?
+  script            String    @default("") @db.Text
+  audio_key         String?   @db.Text
+  /// SHA-256 del guion que dice el audio: si no coincide con `script`, está desactualizado.
+  audio_script_hash String?   @db.Char(64)
+  audio_seconds     Int?
+  audio_voice       String?   @db.VarChar(80)
+  /// Quitada del borrador: se conserva para que deshacer no pierda la voz ya pagada.
+  removed_at        DateTime? @db.Timestamp(6)
+  created_at        DateTime  @default(now()) @db.Timestamp(6)
+  updated_at        DateTime  @default(now()) @db.Timestamp(6)
+
+  route video_series @relation(fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  video videos?      @relation(fields: [video_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([route_id, key])
+  @@index([route_id, position])
+  @@index([video_id])
+}
+
+/// QUI-1503: versión publicada, congelada. Solo se insertan filas.
+model learning_route_versions {
+  id               Int             @id @default(autoincrement())
+  route_id         Int
+  version          Int
+  title            String          @db.VarChar(255)
+  summary          String?         @db.VarChar(500)
+  description      String?         @db.Text
+  thumbnail_url    String?         @db.Text
+  industries       industry_enum[] @default([])
+  roles            String[]        @default([]) @db.VarChar(40)
+  content_version  Int             @default(1)
+  /// { slides, exam } tal como se publicó, con las llaves de imagen y voz.
+  content          Json
+  /// [{ key, title, seconds }]: lo que necesita la lista sin leer el contenido.
+  outline          Json
+  has_exam         Boolean         @default(false)
+  duration_seconds Int             @default(0)
+  note             String?         @db.VarChar(160)
+  created_by_id    Int?
+  created_at       DateTime        @default(now()) @db.Timestamp(6)
+
+  route        video_series  @relation("learning_route_versions", fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  published_of video_series? @relation("learning_route_published")
+  created_by   users?        @relation("learning_route_version_author", fields: [created_by_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([route_id, version])
+  @@index([created_by_id])
+}
+
+/// QUI-1503: voces e imágenes generadas. La huella única evita pagar dos veces lo mismo.
+model learning_route_media {
+  id           Int       @id @default(autoincrement())
+  /// audio | image
+  kind         String    @db.VarChar(10)
+  /// SHA-256 de lo que se pidió (texto y voz, o descripción de la imagen).
+  fingerprint  String    @db.Char(64)
+  /// pending | ready | failed
+  status       String    @default("pending") @db.VarChar(10)
+  s3_key       String?   @db.Text
+  seconds      Int?
+  voice        String?   @db.VarChar(80)
+  error        String?   @db.VarChar(500)
+  attempts     Int       @default(0)
+  locked_until DateTime? @db.Timestamp(6)
+  created_at   DateTime  @default(now()) @db.Timestamp(6)
+  updated_at   DateTime  @default(now()) @db.Timestamp(6)
+
+  @@unique([kind, fingerprint])
+}
+
+/// QUI-1503: una persona EN una tienda, con su alias al azar. Es el único lugar de
+/// las rutas con user_id y store_id: lo demás cuelga de `learner_id`, y a otra
+/// tienda solo sale `alias`. Al borrar la persona o la tienda queda solo el alias.
+model learning_learners {
+  id         Int      @id @default(autoincrement())
+  user_id    Int?
+  store_id   Int?
+  alias      String   @unique @db.VarChar(60)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+
+  user      users?                     @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  store     stores?                    @relation(fields: [store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  progress  learning_route_progress[]
+  ratings   learning_route_ratings[]
+  comments  learning_route_comments[]
+  questions learning_route_questions[]
+
+  @@unique([user_id, store_id])
+  @@index([store_id])
+}
+
+/// QUI-1503: avance por ruta, persona y tienda.
+model learning_route_progress {
+  id          Int       @id @default(autoincrement())
+  route_id    Int
+  learner_id  Int
+  slide_key   String    @db.Uuid
+  /// Desde 1, al guardarse: sirve para caer cerca si esa diapositiva ya no existe.
+  position    Int
+  seconds     Int       @default(0)
+  finished_at DateTime? @db.Timestamp(6)
+  created_at  DateTime  @default(now()) @db.Timestamp(6)
+  updated_at  DateTime  @default(now()) @db.Timestamp(6)
+
+  route   video_series      @relation(fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  learner learning_learners @relation(fields: [learner_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([route_id, learner_id])
+  @@index([learner_id])
+}
+
+/// QUI-1503: una calificación por ruta, persona y tienda (1 a 5, CHECK en SQL).
+model learning_route_ratings {
+  id         Int      @id @default(autoincrement())
+  route_id   Int
+  learner_id Int
+  stars      Int      @db.SmallInt
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @db.Timestamp(6)
+
+  route   video_series      @relation(fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  learner learning_learners @relation(fields: [learner_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([route_id, learner_id])
+  @@index([learner_id])
+}
+
+/// QUI-1503: comentarios de la ruta. Hacia afuera solo sale `public_id`.
+model learning_route_comments {
+  id           Int       @id @default(autoincrement())
+  public_id    String    @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  route_id     Int
+  learner_id   Int
+  body         String    @db.VarChar(600)
+  /// visible | hidden (Súper Admin) | deleted (su autor)
+  status       String    @default("visible") @db.VarChar(10)
+  hidden_by_id Int?
+  hidden_at    DateTime? @db.Timestamp(6)
+  created_at   DateTime  @default(now()) @db.Timestamp(6)
+  updated_at   DateTime  @default(now()) @db.Timestamp(6)
+
+  route     video_series      @relation(fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  learner   learning_learners @relation(fields: [learner_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  hidden_by users?            @relation("learning_comment_hidden_by", fields: [hidden_by_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([route_id, status, created_at])
+  @@index([learner_id, created_at])
+  @@index([hidden_by_id])
+}
+
+/// QUI-1503: preguntas. Las demás personas la ven solo cuando está `answered`.
+model learning_route_questions {
+  id             Int             @id @default(autoincrement())
+  public_id      String          @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  route_id       Int
+  learner_id     Int
+  slide_key      String?         @db.Uuid
+  slide_title    String?         @db.VarChar(160)
+  body           String          @db.VarChar(600)
+  /// pending | answered | hidden
+  status         String          @default("pending") @db.VarChar(10)
+  /// Industria y roles de quien preguntó, en ese momento. Solo Súper Admin.
+  industries     industry_enum[] @default([])
+  roles          String[]        @default([]) @db.VarChar(40)
+  answer         String?         @db.Text
+  answered_by_id Int?
+  answered_at    DateTime?       @db.Timestamp(6)
+  created_at     DateTime        @default(now()) @db.Timestamp(6)
+  updated_at     DateTime        @default(now()) @db.Timestamp(6)
+
+  route       video_series      @relation(fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  learner     learning_learners @relation(fields: [learner_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  answered_by users?            @relation("learning_question_answered_by", fields: [answered_by_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([route_id, status, created_at])
+  @@index([status, created_at])
+  @@index([learner_id, created_at])
+  @@index([answered_by_id])
 }
 
 /// F4 T27 (M7): items of a series. FKs RESTRICT on purpose: the app deletes items explicitly.

@@ -34,6 +34,7 @@ import { SuperadminFiscalOnboardingModule } from './fiscal-onboarding/fiscal-onb
 import { SuperadminInvoicingModule } from './invoicing/superadmin-invoicing.module';
 import { SuperadminTenantConfigModule } from './tenant-config/superadmin-tenant-config.module';
 import { VendixWhatsappAdminModule } from './vendix-whatsapp/vendix-whatsapp-admin.module';
+import { LearningRoutesAdminModule } from './learning-routes/learning-routes-admin.module';
 import { VideoLibraryAdminModule } from './video-library/video-library-admin.module';
 import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
 
@@ -58,6 +59,7 @@ import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
     AIEngineConfigModule,
     HelpCenterAdminModule,
     VideoLibraryAdminModule,
+    LearningRoutesAdminModule,
     MonitoringModule,
     BackupModule,
     PayrollDefaultsModule,

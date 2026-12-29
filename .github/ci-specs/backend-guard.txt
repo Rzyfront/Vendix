@@ -15,6 +15,7 @@ src/common/constants/document-types.spec.ts
 src/common/helpers/fiscal-identity.helper.pairs.spec.ts
 src/common/helpers/organization-fiscal-columns.helper.spec.ts
 src/common/helpers/sign-product-images.helper.spec.ts
+src/common/learning-routes/learning-routes.contract.spec.ts
 src/common/middleware/http-compression.middleware.spec.ts
 src/common/observability/slow-requests.spec.ts
 src/common/platform-alerts/platform-alert-catalog.spec.ts
@@ -218,6 +219,7 @@ src/domains/superadmin/subscriptions/fiscal/subscription-fiscal-notes.spec.ts
 src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
 src/domains/superadmin/users/users.remove.spec.ts
+src/domains/video-library/learning-routes/learning-route-content.spec.ts
 src/prisma/base/metered-pool.spec.ts
 src/testing/permission-decorator-scan.spec.ts
 src/upload/upload.controller.spec.ts
