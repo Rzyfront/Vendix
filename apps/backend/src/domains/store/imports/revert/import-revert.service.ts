@@ -2958,7 +2958,7 @@ export class ImportRevertService {
   ): Promise<void> {
     const denied = await this.deniedStores(db, run, scope, caller);
     if (!denied) return;
-    throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, `${deniedStoresText(denied)}. No se deshizo nada.`, denied);
+    throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, `${deniedStoresText(denied)}. No se deshizo nada.`, { ...denied });
   }
 
   /** The other stores where the person may not undo what the import left there; `null` = none. */

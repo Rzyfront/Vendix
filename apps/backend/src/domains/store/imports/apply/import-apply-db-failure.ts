@@ -81,7 +81,7 @@ export function watchDbFailure<T extends object>(db: T): { db: T; failure: () =>
     };
     return new Proxy(query, {
       get: (target, key) => {
-        if (Object.hasOwn(own, key)) return own[key];
+        if (Object.prototype.hasOwnProperty.call(own, key)) return own[key];
         const value: unknown = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },
