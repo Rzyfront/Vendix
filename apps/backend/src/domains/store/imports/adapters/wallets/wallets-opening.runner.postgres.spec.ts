@@ -471,8 +471,7 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
     await execute(store, job);
     expect([await available(store, juan), await available(store, ana)]).toEqual([50_000, null]);
     const outcomes = await db().import_row_outcomes.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } });
-    expect(outcomes.map((o: any) => [o.row_number, o.outcome])).toEqual([[1, 'created'], [2, 'error']]);
-    expect(JSON.stringify(outcomes[1], (_key, value) => (typeof value === 'bigint' ? String(value) : value))).toContain('cuenta por cobrar');
+    expect(outcomes.map((o: any) => [o.row_number, o.outcome, o.failure_code])).toEqual([[1, 'created', null], [2, 'error', 'balance_negative']]);
   });
 
   it.each([WALLET_ADVANCE_KEY, 'opening_balance.equity'])('%s en una cuenta que no sirve bloquea la vista previa y la carga', async (mapping_key) => {
