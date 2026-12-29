@@ -5,6 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { hideLoyaltyPermissions } from '../../store/loyalty/settings/loyalty-platform';
 import {
   AuditService,
   AuditAction,
@@ -91,7 +92,9 @@ export class PermissionsService {
   async findAll(filterDto?: PermissionFilterDto, userId?: number) {
     const { method, status, search } = filterDto || {};
 
-    const whereClause: any = {};
+    const whereClause: any = {
+      ...(await hideLoyaltyPermissions(this.prismaService)),
+    };
 
     if (method) {
       whereClause.method = method;

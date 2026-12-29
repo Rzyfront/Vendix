@@ -47,6 +47,7 @@ src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts
 src/domains/auth/imports-permissions.spec.ts
+src/domains/auth/loyalty-permissions.spec.ts
 src/domains/auth/mcp-connections-permission.spec.ts
 src/domains/auth/panel-hidden.spec.ts
 src/domains/auth/panel-order.spec.ts
