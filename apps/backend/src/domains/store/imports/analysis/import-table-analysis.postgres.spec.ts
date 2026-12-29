@@ -335,7 +335,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
           s3_key,
           sha256,
           file_name,
-          mime: file_name.endsWith('.csv') ? 'text/csv' : XLSX_MIME,
+          mime: file_name.endsWith('.csv') ? 'text/csv' : file_name.endsWith('.zip') ? 'application/zip' : XLSX_MIME,
           size_bytes: body.length,
           storage_status: 'stored',
         },
