@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_MAX_ROWS } from '../contracts/import-decisions';
 import { failedAiPages, handwrittenPages, type HandwrittenTable } from '../extract/document/reread-pages';
+import type { ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { importPendingAnalysis, STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_COUNTED_STORAGE, importFilesRowLimit, type ImportCountedSource } from './import-split.rules';
 
@@ -22,6 +23,11 @@ const UNSOLVED_PAGES = 'unsolved_pages';
 
 /** What goes in `error_detail` next to the `row_limit` of that notice. */
 export const UNSOLVED_PAGES_DETAIL: Readonly<Record<string, string>> = { [SPLIT_WAITS_KEY]: UNSOLVED_PAGES };
+
+/** What the notice needs of the cards of the run. */
+interface NoticeCards {
+  obsolete(runId: number, tableId: bigint | null, kind: 'row_limit'): Promise<unknown>;
+}
 
 type Db = Pick<StorePrismaService, 'import_runs' | 'import_sources' | 'import_tables' | 'import_staging_rows'>;
 
@@ -134,7 +140,7 @@ export async function clearSplitMark(db: Db, run: { id: number; split_group_id?:
  */
 export async function closeSolvedNotice(
   db: Db,
-  decisions: { obsolete(runId: number, tableId: bigint | null, kind: 'row_limit'): Promise<unknown> },
+  decisions: NoticeCards,
   run: StagingRunRecord,
 ): Promise<void> {
   if (!waitsForUnsolvedPages(run.error_detail)) return;
@@ -149,6 +155,11 @@ export async function closeSolvedNotice(
   if ((await splitStagedRows(db, run.id)) > IMPORT_MAX_ROWS) return;
   if (await hasUnsolvedPages(db, run.id, live_ids)) return;
   if ((await unreadFiles(db, run.id, live_ids)).length > 0) return;
+  await releaseNotice(db, decisions, run);
+}
+
+/** Everything fits one import: neither card, nor reason, nor «parte 1». */
+export async function releaseNotice(db: Db, decisions: NoticeCards, run: StagingRunRecord): Promise<void> {
   // The card first: if this stops half way, the next edit still finds the notice.
   await decisions.obsolete(run.id, null, 'row_limit');
   if (run.split_group_id) await clearSplitMark(db, run);
@@ -156,4 +167,22 @@ export async function closeSolvedNotice(
     where: { id: run.id, revision: run.revision },
     data: { error_detail: withoutRowLimit(run.error_detail) as Prisma.InputJsonObject },
   });
+}
+
+/**
+ * The pages were read again and the import is still over the cap: the notice
+ * stays, with the rows there are now, and says that pages are missing only
+ * while they are. «Dividir» is offered and only the person cuts (u5-43).
+ */
+export async function refreshNotice(db: Db, run: StagingRunRecord, limit: ImportRowLimit): Promise<ImportRowLimit> {
+  const { live_ids } = importFilesRowLimit(run, await splitSources(db, run.id));
+  const unsolved = await hasUnsolvedPages(db, run.id, live_ids);
+  const row_limit: ImportRowLimit = unsolved ? { ...limit, reason: UNSOLVED_PAGES_MESSAGE } : limit;
+  await db.import_runs.updateMany({
+    where: { id: run.id, revision: run.revision },
+    data: {
+      error_detail: { ...withoutRowLimit(run.error_detail), row_limit, ...UNSOLVED_PAGES_DETAIL } as unknown as Prisma.InputJsonObject,
+    },
+  });
+  return row_limit;
 }

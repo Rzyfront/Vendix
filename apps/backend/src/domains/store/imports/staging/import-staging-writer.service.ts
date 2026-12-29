@@ -23,6 +23,7 @@ import {
   importSplitAsked,
   importRowLimitOptions,
 } from '../extract/tabular/tabular-limits';
+import { refreshNotice, releaseNotice, waitsForUnsolvedPages } from '../split/import-split-notice';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
@@ -372,14 +373,22 @@ export class ImportStagingWriterService {
    * After an AI read closes (§12.1): what it read is checked and the run's
    * rows are recounted; above `max_rows` a `row_limit` card reopens the run in
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
+   *
+   * Pages read again under the notice «Quedaron páginas sin leer»: it closes
+   * if everything fits now; over the cap, «Dividir» stays there and nothing is
+   * cut until the person asks for it (u5-43).
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
     await this.askUndecided(run, new Set());
     await this.checkDocuments(run);
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
-    const limit = importLoadRowLimit(rows);
+    let limit = importLoadRowLimit(rows);
+    const noticed = await this.noticed(run.id);
+    if (noticed && !limit) await releaseNotice(this.prisma, this.decisions, noticed);
+    // More than the two parts hold: the card says so and there is nothing to divide.
+    if (noticed && limit?.can_split === null) limit = await refreshNotice(this.prisma, noticed, limit);
     // «Dividir» already asked: the cut at the end of the analysis takes these rows (u2-10).
-    const cutPending = limit?.can_split === null && (await this.splitPending(run.id));
+    const cutPending = !noticed && limit?.can_split === null && (await this.splitPending(run.id));
     if (!limit || cutPending) {
       // Back under the cap (reduced file): an old card no longer holds.
       await this.decisions.obsolete(run.id, null, 'row_limit');
@@ -394,6 +403,12 @@ export class ImportStagingWriterService {
     });
     await this.moveToDecisions(run);
     return true;
+  }
+
+  /** The run as it is now, if it waits under the notice of the unsolved pages. */
+  private async noticed(runId: number): Promise<StagingRunRecord | null> {
+    const run = (await this.prisma.import_runs.findFirst({ where: { id: runId } })) as StagingRunRecord | null;
+    return run && waitsForUnsolvedPages(run.error_detail) ? run : null;
   }
 
   /** The run was asked to be divided and has no part 2 yet. */

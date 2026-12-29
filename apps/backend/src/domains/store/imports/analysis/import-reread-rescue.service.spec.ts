@@ -246,6 +246,19 @@ describe('ImportRereadRescueService (u4-06)', () => {
     },
   );
 
+  it('con «Quedaron páginas sin leer» y ya dentro del máximo: vuelve sin tarjeta, sin motivo y sin la marca de «parte 1» (u5-43)', async () => {
+    const w = build();
+    Object.assign(w.run, {
+      split_group_id: '00000000-0000-4000-8000-000000000543', split_part: 1,
+      error_detail: { row_limit: { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null }, split_waits: 'unsolved_pages' },
+    });
+    const card = w.db.insert('import_decisions', { run_id: 1, store_id: STORE, organization_id: ORG, table_id: null, kind: 'row_limit', impact: 'high', status: 'open', options: [] });
+    await w.sweep();
+    expect(w.run).toMatchObject({ status: 'ready', needs_input_reason: null, split_group_id: null, split_part: null });
+    expect(w.run.error_detail).toEqual({});
+    expect(card.status).toBe('obsolete');
+  });
+
   it('un lote que no se llegó a pedir se cierra sin gasto', async () => {
     const w = build();
     await w.sweep();

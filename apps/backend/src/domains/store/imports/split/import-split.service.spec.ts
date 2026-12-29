@@ -977,6 +977,14 @@ describe('Carril rápido · cierre del análisis con «Dividir»', () => {
     expect(p.tables.analyze).not.toHaveBeenCalled();
   });
 
+  it('releída una página sin poder recontar, el aviso sigue y no se corta sin la persona (u5-43)', async () => {
+    const row_limit = { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null };
+    const p = pipelineWith({ kind: 'split', row_limit: { ...row_limit, can_split: true } }, { phase: 'after_ai', run: { error_detail: { row_limit, ...UNSOLVED_PAGES_DETAIL } } });
+    const result = await p.analyze();
+    expect(p.stage.closeStructure).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty('error_detail');
+  });
+
   it('sin «Dividir» pedido no se corta nada', async () => {
     const p = pipelineWith({ kind: 'not_requested' }, { phase: 'after_ai', run: { split_group_id: null, split_part: null } });
     await expect(p.analyze()).resolves.toMatchObject({ status: 'ready' });
@@ -1629,6 +1637,34 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       expect(run).toMatchObject({ status: 'ready', needs_input_reason: null, split_group_id: null, split_part: null, error_detail: {} });
       expect(await h.tx.import_decisions.count({ where: { run_id: a.id, store_id: a.store_id, kind: 'row_limit', status: 'open' } })).toBe(0);
       expect(await h.tx.import_runs.count({ where: { store_id: a.store_id, split_part: 2 } })).toBe(0);
+    });
+  });
+
+  it('recuento con una fila agregada que un «Importar» anterior ya había contado: se reparte lo leído, no la agregada; dos tiendas (u5-43)', async () => {
+    await withTwoStores(async (h) => {
+      const read = { received: 51_000, first_row: 1, last_row: 51_000, discarded: [] };
+      // Row 51.001 is the one the person added.
+      const row_ledger = { ...read, received: 51_001, last_row: 51_001, read };
+      const parts: HarnessRun[] = [];
+      for (const store of [h.a, h.b]) {
+        const run = await analyzingRun(h, store, { split_group_id: store === h.a ? GROUP : randomUUID() });
+        await stage(h, run, run.table_id, 51_001);
+        await h.tx.import_tables.updateMany({ where: { id: run.table_id, store_id: run.store_id }, data: { row_ledger } });
+        parts.push(run);
+      }
+      const [a, b] = parts;
+      await expect(pgService(h).service.closeStructure({ id: a.id })).resolves.toMatchObject({ kind: 'split' });
+      const two = await h.tx.import_runs.findFirstOrThrow({ where: { store_id: a.store_id, split_part: 2 } });
+      const ledgers = await Promise.all(
+        [a.id, two.id].map(async (run_id) => (await h.tx.import_tables.findFirstOrThrow({ where: { run_id, store_id: a.store_id } })).row_ledger as any),
+      );
+      expect(ledgers[0].received + ledgers[1].received).toBe(51_000);
+      for (const ledger of ledgers) {
+        expect(ledger).not.toHaveProperty('read');
+        expect(ledger.last_row).toBeLessThanOrEqual(51_000);
+      }
+      expect((await h.tx.import_tables.findFirstOrThrow({ where: { id: b.table_id, store_id: b.store_id } })).row_ledger).toEqual(row_ledger);
+      expect(await h.tx.import_runs.count({ where: { store_id: b.store_id, split_part: 2 } })).toBe(0);
     });
   });
 

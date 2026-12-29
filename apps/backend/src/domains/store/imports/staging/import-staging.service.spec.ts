@@ -3474,6 +3474,56 @@ describe('Pendientes de Revisar (u5-31)', () => {
       expect(t.card()).toBe('open');
     });
 
+    /** «Volver a leer» the page 2 ended, with «Dividir» asked before; `rows` is what the import has now. */
+    const reread = async (rows: number, pages_failed_ai: unknown[], error_detail: unknown = { row_limit, split_waits: 'unsolved_pages', sources: [] }) => {
+      const t = await waiting(rows, error_detail as Record<string, unknown>);
+      Object.assign(fresh(t.w, t.run), { status: 'analyzing', needs_input_reason: null, split_group_id: randomUUID(), split_part: 1 });
+      Object.assign(t.w.db.rows('import_sources', { run_id: t.run.id })[0], { pages_failed_ai, ai_batches: [{ pages: [1], status: 'saved' }, { pages: [2], status: pages_failed_ai.length ? 'failed' : 'saved' }] });
+      jest.spyOn(t.w.repo, 'countRunRows').mockResolvedValue(rows);
+      const over = await asUser(AUTHOR, async () => t.w.writer.closeAiRead(await t.w.access.reload(t.run)));
+      return { ...t, over, details: () => t.w.db.rows('import_decisions', { run_id: t.run.id, kind: 'row_limit' })[0].suggested?.details };
+    };
+
+    it('releída y dentro del máximo: se cierra, sin motivo ni marca de «parte 1»', async () => {
+      const t = await reread(49_000, []);
+      expect(t.over).toBe(false);
+      expect(t.card()).toBe('obsolete');
+      expect(fresh(t.w, t.run)).toMatchObject({ split_group_id: null, split_part: null });
+      expect(fresh(t.w, t.run).error_detail).toEqual({ sources: [] });
+    });
+
+    it.each([
+      ['resueltas: ya no dice que faltan', [], undefined],
+      ['otra página sigue sin leer: lo sigue diciendo', [{ page: 2, code: 'timeout' }], reason],
+    ])('releída y por encima del máximo, %s; «Dividir» queda esperando a la persona', async (_what, failed, says) => {
+      const t = await reread(51_010, failed);
+      expect(t.over).toBe(true);
+      expect(t.card()).toBe('open');
+      const { error_detail, ...run } = fresh(t.w, t.run);
+      expect(run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', split_part: 1 });
+      expect(error_detail).toMatchObject({ row_limit: { rows: 51_010, can_split: null }, split_waits: 'unsolved_pages', sources: [] });
+      expect([error_detail.row_limit.reason, t.details().reason]).toEqual([says, says]);
+    });
+
+    it('la primera lectura con «Dividir» pedido, sin aviso, se corta al terminar como antes', async () => {
+      const t = await reread(51_010, [], null);
+      expect(t.over).toBe(false);
+      expect(fresh(t.w, t.run)).toMatchObject({ status: 'analyzing', split_part: 1 });
+    });
+
+    it('quitar la fila que sobraba de lo escrito a mano también lo cierra', async () => {
+      const t = await waiting(50_000, { row_limit, split_waits: 'unsolved_pages' });
+      const source = t.w.db.rows('import_sources', { run_id: t.run.id })[0];
+      source.pages_failed_ai = [];
+      source.ai_batches = [{ pages: [1, 2], status: 'saved' }];
+      const table = t.w.db.rows('import_tables', { run_id: t.run.id })[0];
+      table.is_manual = true;
+      const [row] = rowsOf(t.w, table.id);
+      await asUser(AUTHOR, () => t.w.staging.deleteRow(t.run.public_id, table.id, row.row_ref, fresh(t.w, t.run).revision));
+      expect(t.card()).toBe('obsolete');
+      expect(fresh(t.w, t.run).error_detail).toEqual({});
+    });
+
     it('la pantalla no recibe el código', async () => {
       const t = await waiting(51_000, { row_limit, split_waits: 'unsolved_pages' });
       const view = await asUser(AUTHOR, async () => t.w.view.view(await t.w.access.reload(t.run)));

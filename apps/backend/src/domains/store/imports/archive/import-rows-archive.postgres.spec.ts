@@ -32,7 +32,7 @@ import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
-import { splitRowLedger } from '../split/import-split.rules';
+import { UNSOLVED_PAGES_DETAIL, UNSOLVED_PAGES_MESSAGE } from '../split/import-split-notice';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { confirmService, ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
@@ -162,7 +162,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
   }
 
   /** «Leer con IA», or «Volver a leer» with `reread`. */
-  async function read(store: HarnessStore, run: HarnessRun, answers: Answer[], reread?: { accepted_at: string }): Promise<void> {
+  async function read(store: HarnessStore, run: HarnessRun, answers: Answer[], reread?: { accepted_at: string }, outcome: 'read' | 'paused' = 'read'): Promise<void> {
     for (const answer of answers) {
       extract.mockImplementationOnce(async () => {
         if (answer === 'cut') throw new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' } as never);
@@ -189,8 +189,31 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
         report: async () => true,
       }),
     );
-    expect(done).toEqual({ outcome: 'read' });
+    expect(done).toEqual({ outcome });
     expect(extract).toHaveBeenCalledTimes(calls + answers.length);
+  }
+
+  /** The same import also has a sheet over the cap of one import. */
+  async function addSheet(store: HarnessStore, run: HarnessRun) {
+    const mine = { run_id: run.id, store_id: store.store_id, organization_id: store.organization_id };
+    const book = Buffer.from('libro');
+    const s3_key = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/${sha(book)}`;
+    bucket.seed(s3_key, book, 'text/csv');
+    const sheet = await h.tx.import_sources.create({
+      data: {
+        ...mine, s3_key, sha256: sha(book), size_bytes: BigInt(book.length), mime: 'text/csv', file_name: 'productos.csv',
+        format_class: 'sheet', storage_status: 'stored', row_count_estimate: 51_000,
+      },
+    });
+    const list = await h.tx.import_tables.create({
+      data: { ...mine, source_id: sheet.id, table_key: 's1', layout: 'grid', status: 'ready', target_key: 'products', movement: 'create', column_map: [], row_count: 51_000 },
+    });
+    await h.tx.$executeRawUnsafe(
+      `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, raw, data, action, status, created_at, updated_at)
+       SELECT $1::int, $2::int, $3::int, $4::bigint, 's1:' || n, n, 's1:' || n, '{"cells":[]}'::jsonb, '{}'::jsonb, 'create', 'valid', now(), now() FROM generate_series(1, 51000) AS n`,
+      run.id, store.store_id, store.organization_id, list.id,
+    );
+    return { list, book };
   }
 
   /** The page that was left half read, as Revisar has it before the person answers. */
@@ -307,7 +330,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
     (await h.tx.$queryRawUnsafe<{ sku: string }[]>(`SELECT sku FROM spec_widgets WHERE store_id = $1 AND source_module LIKE '%' || $2 || '%' ORDER BY id`, run.store_id, run.public_id)).map((r) => r.sku);
 
   return {
-    env, prisma, bucket, archive, staging, split, consent, extract, as, upload, read, halfRead, unsolved, revisionOf, writeRow, writePage, review,
+    env, prisma, bucket, archive, staging, split, consent, extract, as, upload, read, addSheet, halfRead, unsolved, revisionOf, writeRow, writePage, review,
     load, eightDaysLater, kept, history, outcomesOf, count, loaded, runOf, sourceOf, tableOf, setRun,
   };
 }
@@ -434,25 +457,7 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
         await w.halfRead(h.b, photo);
         const before = await everything(h, h.b);
 
-        // The same import also has a sheet over the cap of one import.
-        const mine = { run_id: run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
-        const book = Buffer.from('libro');
-        const s3_key = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/${sha(book)}`;
-        w.bucket.seed(s3_key, book, 'text/csv');
-        const sheet = await h.tx.import_sources.create({
-          data: {
-            ...mine, s3_key, sha256: sha(book), size_bytes: BigInt(book.length), mime: 'text/csv', file_name: 'productos.csv',
-            format_class: 'sheet', storage_status: 'stored', row_count_estimate: 51_000,
-          },
-        });
-        const list = await h.tx.import_tables.create({
-          data: { ...mine, source_id: sheet.id, table_key: 's1', layout: 'grid', status: 'ready', target_key: 'products', movement: 'create', column_map: [], row_count: 51_000 },
-        });
-        await h.tx.$executeRawUnsafe(
-          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, raw, data, action, status, created_at, updated_at)
-           SELECT $1::int, $2::int, $3::int, $4::bigint, 's1:' || n, n, 's1:' || n, '{"cells":[]}'::jsonb, '{}'::jsonb, 'create', 'valid', now(), now() FROM generate_series(1, 51000) AS n`,
-          run.id, h.a.store_id, h.a.organization_id, list.id,
-        );
+        const { list, book } = await w.addSheet(h.a, run);
         const asks = { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null };
         await w.setRun(run, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: asks } });
         const divide = () => w.as(h.a, () => w.split.requestSplit(run.public_id));
@@ -592,51 +597,41 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
       });
     });
 
-    it('al dividir: queda en su parte, una sola vez; la otra parte del mismo archivo no la trae en su copia', async () => {
+    it('al dividir con «Dividir»: la tabla leída con IA queda entera en la parte 1, con su fila una sola vez; la otra tienda no cambia', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
-        const split_group_id = '00000000-0000-4000-8000-000000000543';
-        const one = await w.upload(h.a, await photoOf(400), { split_group_id, split_part: 1 });
-        await w.read(h.a, one, [linesOf('FAC', 3)]);
-        await w.setRun(one, { status: 'ready' });
-        await w.writeRow(h.a, one, 'ai-p1', 'AGREGADA');
-        const from = await w.sourceOf(one);
-        const cut = await w.tableOf(one, 'ai-p1');
-        // The cut as «Dividir» leaves it: row 3 goes to part 2.
-        const { id, public_id } = await h.tx.import_runs.create({
-          data: {
-            store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id, number: 9_543, status: 'ready',
-            revision: 0, split_group_id, split_part: 2,
-          },
-        });
-        const two = { ...one, id, public_id };
-        const tenant = { run_id: id, store_id: h.a.store_id, organization_id: h.a.organization_id };
-        const source = await h.tx.import_sources.create({
-          data: {
-            ...tenant, s3_key: from.s3_key, sha256: from.sha256, file_name: from.file_name, size_bytes: from.size_bytes, mime: from.mime,
-            format_class: from.format_class, storage_status: 'stored', split_group_id, pages_total: 1,
-          },
-        });
-        const ledgers = splitRowLedger(cut.row_ledger as never, [{ from: 3, to: 3 }]);
-        const table = await h.tx.import_tables.create({
-          data: {
-            ...tenant, source_id: source.id, table_key: 'ai-p1', layout: cut.layout, status: 'ready', target_key: 'products', movement: 'create',
-            column_map: cut.column_map as never, row_count: 1, row_ledger: ledgers.part2 as never,
-          },
-        });
-        await h.tx.import_staging_rows.updateMany({ where: { run_id: one.id, store_id: h.a.store_id, row_number: 3 }, data: { run_id: id, table_id: table.id } });
-        await h.tx.import_tables.updateMany({ where: { id: cut.id, store_id: h.a.store_id }, data: { row_count: 3, row_ledger: ledgers.part1 as never } });
+        const photo = await photoOf(400);
+        const run = await w.upload(h.a, photo);
+        await w.read(h.a, run, [linesOf('FAC', 3)]);
+        const theirs = await w.upload(h.b, photo);
+        await w.read(h.b, theirs, [linesOf('FAC', 3)]);
+        const before = await everything(h, h.b);
+        await w.setRun(run, { status: 'ready' });
+        await w.writeRow(h.a, run, 'ai-p1', 'AGREGADA');
+        const { list } = await w.addSheet(h.a, run);
+        await w.review(run);
+        // A first «Importar» that did not go on had already counted the added row.
+        const from = await w.runOf(run);
+        await w.as(h.a, () => (w.archive as any).rowsArchive.handWritten(from));
+        expect((await w.tableOf(run, 'ai-p1')).row_ledger).toMatchObject({ received: 4, read: { received: 3 } });
 
-        await w.review(one);
-        expect(await w.load(h.a, one)).toBe('completed');
-        // Its working copies went away: part 2 takes what was read from the copy of part 1.
-        await w.eightDaysLater(one);
-        await w.review(two);
-        expect(await w.load(h.a, two)).toBe('completed');
-        expect(await FACTS(w, h.a, one)()).toMatchObject({
-          loaded: ['FAC-1', 'FAC-2', 'AGREGADA'], count: { received: 3, created: 3 }, copy: [...READ, ['ai-p1', 4, 1, 'AGREGADA']],
-        });
-        expect(await FACTS(w, h.a, two)()).toMatchObject({ loaded: ['FAC-3'], count: { received: 1, created: 1 }, copy: READ });
+        const row_limit = { rows: 51_004, max: 50_000, split_max: 100_000, can_split: null };
+        await w.setRun(run, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit } });
+        await w.as(h.a, () => w.split.requestSplit(run.public_id));
+        const two = await h.tx.import_runs.findFirstOrThrow({ where: { store_id: h.a.store_id, split_part: 2 } });
+        expect((await h.tx.import_tables.findMany({ where: { run_id: two.id, store_id: h.a.store_id } })).map((t) => t.table_key)).toEqual(['s1']);
+
+        // Only the photo matters here: the rest of the sheet is left out.
+        await h.tx.import_tables.updateMany({ where: { id: list.id, store_id: h.a.store_id }, data: { status: 'skipped' } });
+        await w.review(run);
+        expect(await w.load(h.a, run)).toBe('completed');
+        await w.eightDaysLater(run);
+        const facts = await FACTS(w, h.a, run)();
+        expect(facts.loaded).toEqual(['FAC-1', 'FAC-2', 'FAC-3', 'AGREGADA']);
+        expect(facts.copy).toEqual([...READ, ['ai-p1', 4, 1, 'AGREGADA']]);
+        expect(facts.outcomes.filter(([key]) => key === 'ai-p1')).toEqual([1, 2, 3, 4].map((n) => ['ai-p1', n, 'created']));
+        expect(facts.count).toMatchObject({ created: 4 });
+        expect(await everything(h, h.b)).toBe(before);
       });
     });
 
@@ -644,8 +639,12 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
       await withTwoStores(async (h) => {
         const options: HandlerOptions = { failSku: 'FAC-2' };
         const w = await world(h, options);
-        const parent = await w.upload(h.a, await photoOf(400));
+        const photo = await photoOf(400);
+        const parent = await w.upload(h.a, photo);
         await w.read(h.a, parent, [linesOf('FAC', 3)]);
+        const theirs = await w.upload(h.b, photo);
+        await w.read(h.b, theirs, [linesOf('FAC', 3)]);
+        const before = await everything(h, h.b);
         await w.setRun(parent, { status: 'ready' });
         await w.writeRow(h.a, parent, 'ai-p1', 'AGREGADA');
         await w.review(parent);
@@ -668,6 +667,95 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
           copy: [...inherited, ['ai-p1', 5, 1, 'NUEVA']],
           outcomes: [['ai-p1', 2, 'created'], ['ai-p1', 5, 'created']],
         });
+        expect(await everything(h, h.b)).toBe(before);
+      });
+    });
+  });
+
+  /**
+   * u5-43 · Como dueño que pidió «Dividir» y le quedó una página sin leer,
+   * quiero que el aviso se quite solo cuando la resuelvo y todo cabe, y que si
+   * no cabe nada se corte hasta que yo lo pida.
+   */
+  describe('«Quedaron páginas sin leer» (u5-43)', () => {
+    const row_limit = { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null, reason: UNSOLVED_PAGES_MESSAGE };
+
+    /** «Dividir» asked with a page half read: the analysis ended without cutting. */
+    const noticed = async (h: TwoStoreHarness, w: Awaited<ReturnType<typeof world>>, store: HarnessStore, n: number) => {
+      const run = await w.halfRead(store, await photoOf(1600));
+      const split_group_id = `00000000-0000-4000-8000-00000000054${n}`;
+      const mine = { run_id: run.id, store_id: store.store_id };
+      await h.tx.import_sources.updateMany({ where: mine, data: { split_group_id } });
+      await h.tx.import_decisions.create({
+        data: { ...mine, organization_id: store.organization_id, kind: 'row_limit', impact: 'high', status: 'open', options: [{ value: 'split', label: 'Dividir en 2 importaciones' }] },
+      });
+      await w.setRun(run, { status: 'needs_input', needs_input_reason: 'decisions', split_group_id, split_part: 1, error_detail: { row_limit, ...UNSOLVED_PAGES_DETAIL } });
+      return run;
+    };
+    const noticeOf = async (h: TwoStoreHarness, w: Awaited<ReturnType<typeof world>>, run: HarnessRun) => {
+      const { error_detail, split_group_id, split_part } = await w.runOf(run);
+      const cards = await h.tx.import_decisions.findMany({ where: { run_id: run.id, store_id: run.store_id, kind: 'row_limit' } });
+      const marked = await h.tx.import_sources.count({ where: { run_id: run.id, store_id: run.store_id, split_group_id: { not: null } } });
+      return { error_detail, split_group_id, split_part, cards: cards.map((c) => c.status), marked };
+    };
+    /** «Volver a leer» the page, as `PageRereadService` leaves it. */
+    const reread = async (h: TwoStoreHarness, w: Awaited<ReturnType<typeof world>>, store: HarnessStore, run: HarnessRun, outcome: 'read' | 'paused') => {
+      const source = await w.sourceOf(run);
+      const batch = {
+        pages: [1], mode: 'reread', estimate: 4_500, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: `import:${run.public_id}:s${source.id}:1:1`,
+        status: 'in_flight', accepted_by: store.user_id, accepted_at: AT,
+      };
+      await h.tx.import_sources.updateMany({ where: { id: source.id, store_id: store.store_id }, data: { ai_batches: [...source.ai_batches, batch] } });
+      await w.setRun(run, { status: 'analyzing', needs_input_reason: null });
+      await w.read(store, run, [linesOf('LEIDA', 4)], { accepted_at: AT }, outcome);
+      expect(await w.unsolved(run)).toEqual([]);
+    };
+
+    it.each(['excluirla', 'escribirla a mano', 'seguir sin IA', 'volver a leerla'])('al %s y caber, se cierra solo y suelta la marca de «parte 1»; la otra tienda sigue con el suyo', async (how) => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const run = await noticed(h, w, h.a, 1);
+        const theirs = await noticed(h, w, h.b, 2);
+        const [before, notice] = [await everything(h, h.b), await noticeOf(h, w, theirs)];
+        expect(notice).toMatchObject({ cards: ['open'], split_part: 1, marked: 1 });
+
+        const source = await w.sourceOf(run);
+        const revision = await w.revisionOf(run);
+        if (how === 'excluirla') await w.as(h.a, () => w.staging.excludePages(run.public_id, source.id, { revision, pages: [1] }));
+        if (how === 'escribirla a mano') await w.writePage(h.a, run);
+        if (how === 'seguir sin IA') {
+          await w.setRun(run, { needs_input_reason: 'ai_quota' });
+          await h.tx.import_sources.updateMany({ where: { id: source.id, store_id: run.store_id }, data: { pages_failed_ai: [], pages_pending: [1] } });
+          await w.as(h.a, () => w.consent.read(run.public_id, { mode: 'skip', revision } as never));
+        }
+        if (how === 'volver a leerla') await reread(h, w, h.a, run, 'read');
+
+        expect(await noticeOf(h, w, run)).toEqual({ error_detail: {}, split_group_id: null, split_part: null, cards: ['obsolete'], marked: 0 });
+        expect(await everything(h, h.b)).toBe(before);
+        expect(await noticeOf(h, w, theirs)).toEqual(notice);
+      });
+    });
+
+    it('volver a leerla y seguir por encima del máximo no corta nada: «Dividir» sigue ahí, ya no dice que faltan páginas, y solo corta al oprimirlo', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const run = await noticed(h, w, h.a, 1);
+        await noticed(h, w, h.b, 2);
+        const before = await everything(h, h.b);
+        await w.addSheet(h.a, run);
+        const parts = () => h.tx.import_runs.count({ where: { store_id: h.a.store_id, split_part: 2 } });
+
+        await reread(h, w, h.a, run, 'paused');
+        expect(await parts()).toBe(0);
+        const { reason: _reason, ...limit } = row_limit;
+        expect(await w.runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', split_part: 1 });
+        const now = await noticeOf(h, w, run);
+        expect(now).toMatchObject({ cards: ['open'], error_detail: { row_limit: { ...limit, rows: 51_004 } } });
+        expect(JSON.stringify(now)).not.toContain('sin leer');
+
+        await w.as(h.a, () => w.split.requestSplit(run.public_id));
+        expect(await parts()).toBe(1);
+        expect(await everything(h, h.b)).toBe(before);
       });
     });
   });

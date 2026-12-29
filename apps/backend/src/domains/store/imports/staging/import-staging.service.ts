@@ -619,7 +619,7 @@ export class ImportStagingService {
     return this.access.edit(run, revision, async (bumped) => {
       await this.prisma.import_staging_rows.deleteMany({ where: { id: row.id, run_id: run.id, table_id: tableId } });
       await this.validation.revalidateTable(bumped, tableId);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
