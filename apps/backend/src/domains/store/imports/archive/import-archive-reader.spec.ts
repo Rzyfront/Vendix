@@ -296,6 +296,9 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Factura', 'Cliente'], ['FE-120', 'Distribuidora FE'], 'FE-120'],
     [['Factura', 'Cliente'], ['BOG-MED-100', 'Laura Gómez'], 'BOG-MED-100'],
     [['Comprobante', 'Total'], ['Pago nómina 12', '100'], 'Pago nómina 12'],
+    ...['Cuenta de cobro No. 12', 'Asiento contable 12', 'Consignación bancaria 12', 'Letra de cambio 5'].map(
+      (value): [string[], string[], string] => [['Comprobante', 'Cliente'], [value, 'Laura Gómez'], value],
+    ),
   ])('%j · %j: el número del comprobante sí se puede buscar', (headers, row, number) => {
     expect(indexer(headers, [row]).read(row).document_number).toBe(number);
   });

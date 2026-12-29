@@ -249,7 +249,7 @@ const VOUCHER_WORD =
 const otherWords = (text: string): number =>
   text.split(/[\s,;:()]+/).filter((word) => /^[a-z]{2,}\.?$/.test(word) && !VOUCHER_WORD.test(word)).length;
 /** Words of a movement, that are nobody's name either. */
-const MOVEMENT_WORD = /^(pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local)$/;
+const MOVEMENT_WORD = /^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local)$/;
 const PREFIX = new RegExp(`^(${VOUCHER_PREFIX})$`);
 /** «FV-120 - Laura Gómez», «Laura-Gómez-12»: two words that are not of a voucher read as a name. «BOG-MED-100» does not. */
 function readsAsAName(text: string): boolean {
