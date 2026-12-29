@@ -563,6 +563,18 @@ export function normalizeHeader(text: string): string {
     .trim();
 }
 
+/** «INC», «Impoconsumo (%)», «Impuesto al consumo», on the key of the title. */
+export const CONSUMPTION_TAX = /\b(inc|impo ?consumo|imp consumo|impuesto (nacional )?al consumo)\b/;
+
+/**
+ * A column of the consumption tax is the rate of a purchase only when no other
+ * one is: next to «IVA» it would leave the line without its VAT (u5-50).
+ */
+export function yieldsColumn(header: string, field: string): boolean {
+  const key = field === 'tax_rate' ? headerKey(header) : '';
+  return CONSUMPTION_TAX.test(key) && !/\biva\b/.test(key);
+}
+
 /**
  * Deterministic mapping by the field's key, label and synonyms (rule level,
  * no AI): used when a layout op gives a raw table its headers. A field is
@@ -570,19 +582,21 @@ export function normalizeHeader(text: string): string {
  */
 export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[]): StagingColumn[] {
   const used = new Set(columns.map((c) => c.field).filter((f): f is string => !!f));
-  return columns.map((column) => {
+  const mapped = (column: StagingColumn, last: boolean): StagingColumn => {
     if (column.field) return column;
     const header = normalizeHeader(column.header);
     if (!header) return column;
     const match = fields.find(
       (f) =>
         !used.has(f.key) &&
+        yieldsColumn(column.header, f.key) === last &&
         [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header),
     );
     if (!match) return column;
     used.add(match.key);
     return { ...column, field: match.key, decided_by: 'rule' };
-  });
+  };
+  return columns.map((column) => mapped(column, false)).map((column) => mapped(column, true));
 }
 
 /** What a field expects of its cell: decides if it takes the reading or the text of the file. */
