@@ -331,7 +331,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
 
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
     const kinds: ImportDecisionView['kind'][] = [
-      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances',
+      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'layaway_stock',
       'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'journal_repeated', 'stock_difference', 'portfolio_overlap', 'puc_seed', 'puc_intermediate',
       'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
     ];

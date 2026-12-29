@@ -18,8 +18,8 @@ import { formatAmount, formatDay } from '../accounting/opening-balances.plan';
  * same balance and both would match. What is included loads without entry; the
  * rest, with its own. It is not D17: that «Sí» does not speak for advances.
  *
- * Layaway plans (u6-10) join with their own {@link AdvancesPart}: the card
- * already adds, compares and offers them.
+ * Layaway plans (u6-10) join with their own {@link AdvancesPart}. The books
+ * are read in `advances-ledger.ts`.
  */
 
 export const advancesColumn = (account_code: string): string => `account:${account_code}`;
@@ -68,11 +68,16 @@ const LABELS: Readonly<Record<ImportOpeningAdvancesAnswer, string>> = {
 
 const joined = (parts: readonly string[]): string => parts.join(' y ');
 
+/** The answer says that the books already bring what the layaway plans have paid. */
+export const includesLayaway = (answer: string | undefined): boolean => answer === 'both' || answer === 'layaway';
+
 /** One card per account with something to load. An account the books do not touch asks nothing. */
 export function advancesCards(parts: readonly AdvancesPart[], books: ReadonlyMap<string, AdvancesBooks>, cutoff_date: string): AdvancesCard[] {
   const byAccount = new Map<string, AdvancesPart[]>();
-  for (const part of parts) if (part.amount.gt(0)) byAccount.set(part.account.code, [...(byAccount.get(part.account.code) ?? []), part]);
+  for (const part of parts) byAccount.set(part.account.code, [...(byAccount.get(part.account.code) ?? []), part]);
   return [...byAccount].flatMap(([code, own]) => {
+    // What was loaded before without entry takes its share, but it asks nothing by itself.
+    if (!own.some((p) => p.amount.gt(0))) return [];
     const found = books.get(code);
     return found ? [cardOf(code, own, found, cutoff_date)] : [];
   });
@@ -101,6 +106,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const missing: ImportOpeningAdvancesDetails['missing'] = {};
   for (const [answer, amount] of declared) if (amount.gt(net)) missing[answer] = amount.minus(net).toNumber();
 
+  const [each, these, those] = layaway.gt(0) ? ['Cada anticipo', 'estos anticipos', 'esos anticipos'] : ['Cada saldo', 'estos saldos', 'esos saldos'];
   const without = declared.length === 1 ? 'Se cargan sin asiento' : 'Lo incluido se carga sin asiento';
   const options: ImportDecisionOption[] = declared.map(([answer, amount]) => ({
     value: answer,
@@ -108,7 +114,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
     description: amount.eq(net)
       ? `Coincide exacto. ${without}: tu contabilidad no cambia por ellos.`
       : amount.gt(net)
-        ? `Faltan $${formatAmount(amount.minus(net))} en ${code}: al usar esos saldos, la cuenta quedaría en contra por ese valor.`
+        ? `Faltan $${formatAmount(amount.minus(net))} en ${code}: al usar ${those}, la cuenta quedaría en contra por ese valor.`
         : `Sobran $${formatAmount(net.minus(amount))} en ${code}: puede haber otros anticipos. ${without}.`,
   }));
   const loads = total.minus(already);
@@ -116,8 +122,8 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
     value: 'none',
     label: LABELS.none,
     description: net.gt(0)
-      ? `Cada saldo entra con su asiento: la cuenta queda en $${formatAmount(net.plus(loads))}.`
-      : `Cada saldo entra con su asiento en ${code}. Si tus anticipos están en otra cuenta, corrige antes «Anticipos de clientes» en Contabilidad → Mapeo de cuentas.`,
+      ? `${each} entra con su asiento: la cuenta queda en $${formatAmount(net.plus(loads))}.`
+      : `${each} entra con su asiento en ${code}. Si tus anticipos están en otra cuenta, corrige antes «Anticipos de clientes» en Contabilidad → Mapeo de cuentas.`,
   });
 
   const brought = net.gt(0)
@@ -131,7 +137,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const message = [
     `${where} ${brought} en ${account}, y esta importación trae ${said}${wallets.gt(0) && layaway.gt(0) ? `: $${formatAmount(total)} en total` : ''}`,
     ...(already.gt(0) ? [`De ellos, $${formatAmount(already)} ya los cargaste sin asiento`] : []),
-    ...(other_dates.length > 0 ? [`Ojo: tu balance es del ${other_dates.map(formatDay).join(' y del ')} y estos saldos son del ${formatDay(cutoff_date)}`] : []),
+    ...(other_dates.length > 0 ? [`Ojo: tu balance es del ${other_dates.map(formatDay).join(' y del ')} y ${these} son del ${formatDay(cutoff_date)}`] : []),
     net.gt(0) ? `¿Ya ${plural ? 'incluyen' : 'incluye'} estos anticipos de clientes?` : 'Estos anticipos de clientes no están incluidos',
   ].join('. ');
 
@@ -156,28 +162,34 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   };
 }
 
-/** Balances loaded without entry that are still there. */
+/** Advances loaded without entry that are still there. */
 export interface AdvancesWithoutEntry {
   count: number;
+  /** Of `count`, the layaway plans. */
+  plans: number;
   amount: Decimal;
 }
 
+const ENTITIES: Readonly<Record<AdvancesPart['source'], string>> = { wallets: 'wallets_opening', layaway: 'layaway_opening' };
+
 /**
- * Customer balances that loaded without an entry because the books already
- * brought them. `tenant`: the store, or the organization when it keeps one
- * set of books. The receipt of an old import is purged with its undo window
- * (§3.4): what no longer says its account counts in any of them.
+ * Customer balances and layaway plans that loaded without an entry because
+ * the books already brought them. `tenant`: the store, or the organization
+ * when it keeps one set of books. The receipt of an old import is purged with
+ * its undo window (§3.4): what no longer says its account counts in any of
+ * them.
  */
 export async function advancesWithoutEntry(
   db: Db,
   tenant: { store_id: number } | { organization_id: number },
-  { account_codes, run_id, not_run_id, items, not_items }: { account_codes?: readonly string[]; run_id?: number; not_run_id?: number; items?: readonly number[]; not_items?: readonly number[] } = {},
+  { source, account_codes, run_id, not_run_id, items, not_items }: { source?: AdvancesPart['source']; account_codes?: readonly string[]; run_id?: number; not_run_id?: number; items?: readonly number[]; not_items?: readonly number[] } = {},
 ): Promise<AdvancesWithoutEntry> {
-  const [found] = await query<{ count: number; amount: unknown }>(
+  const entities = source ? [ENTITIES[source]] : Object.values(ENTITIES);
+  const [found] = await query<{ count: number; plans: number; amount: unknown }>(
     db,
-    importScopedSql`SELECT COUNT(*)::int AS count, SUM(f."amount")::text AS amount
+    importScopedSql`SELECT COUNT(*)::int AS count, (COUNT(*) FILTER (WHERE i."entity" = ${ENTITIES.layaway}))::int AS plans, SUM(f."amount")::text AS amount
       FROM "import_run_effects" f JOIN "import_run_items" i ON i."id" = f."item_id" AND i."run_id" = f."run_id"
-      WHERE ${tenantSql(tenant, 'i')} AND i."entity" = 'wallets_opening' AND i."revert_status" <> 'reverted'
+      WHERE ${tenantSql(tenant, 'i')} AND i."entity" = ANY(${entities}::text[]) AND i."revert_status" <> 'reverted'
         AND f."kind" = 'accounting_entry' AND f."ref_status" = 'skipped_by_decision'
         ${account_codes === undefined ? Prisma.empty : Prisma.sql`AND (i."receipt" ->> 'account_code' IS NULL OR i."receipt" ->> 'account_code' = ANY(${[...account_codes]}::text[]))`}
         ${run_id === undefined ? Prisma.empty : Prisma.sql`AND i."run_id" = ${run_id}`}
@@ -185,9 +197,18 @@ export async function advancesWithoutEntry(
         ${items === undefined ? Prisma.empty : Prisma.sql`AND i."id" = ANY(${items.map(BigInt)}::bigint[])`}
         ${not_items === undefined ? Prisma.empty : Prisma.sql`AND i."id" <> ALL(${not_items.map(BigInt)}::bigint[])`}`,
   );
-  return { count: Number(found?.count ?? 0), amount: D((found?.amount as string | null) ?? 0) };
+  return { count: Number(found?.count ?? 0), plans: Number(found?.plans ?? 0), amount: D((found?.amount as string | null) ?? 0) };
+}
+
+/** «3 saldos a favor de clientes y 2 planes separe». */
+export function advancesNamed({ count, plans }: Pick<AdvancesWithoutEntry, 'count' | 'plans'>): string {
+  const wallets = count - plans;
+  return joined([
+    ...(wallets > 0 ? [wallets === 1 ? '1 saldo a favor de un cliente' : `${wallets.toLocaleString('es-CO')} saldos a favor de clientes`] : []),
+    ...(plans > 0 ? [plans === 1 ? '1 plan separe' : `${plans.toLocaleString('es-CO')} planes separe`] : []),
+  ]);
 }
 
 /** «3 saldos a favor de clientes se cargaron sin asiento»; `amount` only for who can open the books. */
-export const advancesWithoutEntryText = ({ count, amount }: AdvancesWithoutEntry, may_read = true): string =>
-  `${count === 1 ? '1 saldo a favor de un cliente se cargó' : `${count.toLocaleString('es-CO')} saldos a favor de clientes se cargaron`} sin asiento${may_read ? `, por $${formatAmount(amount)},` : ''}`;
+export const advancesWithoutEntryText = (found: AdvancesWithoutEntry, may_read = true): string =>
+  `${advancesNamed(found)} se ${found.count === 1 ? 'cargó' : 'cargaron'} sin asiento${may_read ? `, por $${formatAmount(found.amount)},` : ''}`;

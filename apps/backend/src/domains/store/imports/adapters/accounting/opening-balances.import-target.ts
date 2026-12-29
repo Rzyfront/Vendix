@@ -431,7 +431,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const lines = await query<{ account_code: string; account_name: string; source: RecordedAmount['source']; tax_id: string | null; name: string | null; net: unknown }>(
       db,
       importScopedSql`SELECT c."code" AS account_code, c."name" AS account_name,
-          CASE WHEN e."source_type" = 'inventory.adjusted' THEN 'stock' WHEN e."source_type" IN ('import_opening_wallet', 'import_opening_layaway') THEN 'advances' ELSE 'portfolio' END AS source,
+          CASE WHEN e."source_type" = 'inventory.adjusted' THEN 'stock' WHEN e."source_type" = 'import_opening_wallet' THEN 'advances' WHEN e."source_type" = 'import_opening_layaway' THEN 'layaway' ELSE 'portfolio' END AS source,
           l."third_party_tax_id" AS tax_id, MAX(l."third_party_name") AS name, SUM(l."debit_amount" - l."credit_amount")::text AS net
         FROM "accounting_entries" e
         JOIN "accounting_entry_lines" l ON l."entry_id" = e."id"

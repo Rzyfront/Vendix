@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { layawaysLoadedToday } from '../domains/store/layaway/layaway-opening.util';
 
 @Injectable()
 export class LayawayRemindersJob {
@@ -50,7 +51,18 @@ export class LayawayRemindersJob {
         return;
       }
 
-      for (const installment of upcoming_installments) {
+      // Los que el importador cargó hoy esperan al siguiente recorrido: subir el
+      // archivo no le escribe a nadie.
+      const loaded_today = await layawaysLoadedToday(
+        this.prisma,
+        [...new Set(upcoming_installments.map((i) => i.layaway_plan_id))],
+        now,
+      );
+      const to_remind = upcoming_installments.filter(
+        (i) => !loaded_today.has(i.layaway_plan_id),
+      );
+
+      for (const installment of to_remind) {
         const plan = installment.layaway_plan;
 
         this.eventEmitter.emit('layaway.payment_reminder', {
@@ -69,7 +81,7 @@ export class LayawayRemindersJob {
         });
       }
 
-      this.logger.log(`Sent ${upcoming_installments.length} payment reminders`);
+      this.logger.log(`Sent ${to_remind.length} payment reminders`);
     } catch (error) {
       this.logger.error(
         `Layaway payment reminders failed: ${error.message}`,

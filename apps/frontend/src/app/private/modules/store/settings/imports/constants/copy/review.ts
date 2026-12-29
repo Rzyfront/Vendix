@@ -824,6 +824,10 @@ const MESSAGE_CARDS: Readonly<Partial<Record<ImportDecisionView['kind'], ImportD
     title: '¿Tu balance ya incluye los anticipos de clientes?',
     name: 'Anticipos de clientes',
   },
+  layaway_stock: {
+    title: 'No hay unidades suficientes para reservar los productos de estos planes separe',
+    name: 'Unidades para planes separe',
+  },
   opening_exists: { title: 'Parece que ya cargaste saldos iniciales', name: 'Saldos iniciales anteriores' },
   opening_overlap: {
     title: 'Ya hay asientos hasta esa fecha; los saldos iniciales se sumarán a ellos',
@@ -973,7 +977,7 @@ export function importDecisionText(
 /** What the person accepts by typing CARGAR; it is shown next to the field. */
 const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], string>>> = {
   opening_double_count: 'Inventario y cartera quedarán dos veces',
-  opening_includes_advances: 'Tu contabilidad trae menos de lo que dices que incluye: al usar esos saldos, la cuenta quedará en contra por lo que falta',
+  opening_includes_advances: 'Tu contabilidad trae menos de lo que dices que incluye: al usar esos anticipos, la cuenta quedará en contra por lo que falta',
   opening_exists: 'Los saldos iniciales quedarán dos veces',
   opening_overlap: 'Los saldos iniciales se sumarán a lo que ya está contabilizado',
   result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',

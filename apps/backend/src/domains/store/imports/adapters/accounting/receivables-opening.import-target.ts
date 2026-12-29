@@ -392,7 +392,7 @@ export function missingPartiesCard<T extends { action: 'create' | 'skip' | 'erro
   rows: Map<number, T>,
   chosen: string | undefined,
   party: PortfolioTexts['party'],
-  what: 'documentos' | 'saldos',
+  what: 'documentos' | 'saldos' | 'planes',
   leftOut: (issues: ImportRowIssue[]) => T,
 ): ImportTargetCard {
   const labels = [...missing.values()].map((m) => m.label).sort((a, b) => a.localeCompare(b));

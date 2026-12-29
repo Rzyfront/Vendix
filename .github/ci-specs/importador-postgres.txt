@@ -13,6 +13,8 @@ src/domains/store/imports/adapters/crm-segments/crm-segment-members.runner.postg
 src/domains/store/imports/adapters/interrupted-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts
 src/domains/store/imports/adapters/org-adjustments/org-inventory-adjustments.import-target.spec.ts
+src/domains/store/imports/adapters/layaway/layaway-opening.runner.postgres.spec.ts
+src/domains/store/imports/adapters/layaway/layaway-opening.staging.postgres.spec.ts
 src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
 src/domains/store/imports/adapters/purchases/purchase-orders.import-target.spec.ts

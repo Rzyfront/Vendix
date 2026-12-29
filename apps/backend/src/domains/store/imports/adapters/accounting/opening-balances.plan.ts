@@ -1085,11 +1085,11 @@ function usableEmpty(rows: readonly Parsed[], input: OpeningPlanInput): Parsed[]
 }
 
 /** What each kind of entry is called in the card. */
-const RECORDED_NAMES = [['stock', 'inventario'], ['portfolio', 'cartera'], ['advances', 'saldos a favor de clientes']] as const satisfies readonly (readonly [RecordedSource, string])[];
+const RECORDED_NAMES = [['stock', 'inventario'], ['portfolio', 'cartera'], ['advances', 'saldos a favor de clientes'], ['layaway', 'planes separe']] as const satisfies readonly (readonly [RecordedSource, string])[];
 
 /**
  * The balance came after the entries of the initial stock, of the opening
- * portfolio or of the customer balances: loading it whole counts them twice. «Descontar» loads only what
+ * portfolio, of the customer balances or of the layaway plans: loading it whole counts them twice. «Descontar» loads only what
  * is missing in each leaf, so every subtree ends as the file says.
  */
 function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPlanInput, add: AddCard, skip: (p: Parsed, code: string, message: string) => void): Counted {
@@ -1116,7 +1116,7 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
       label: 'Descontar lo ya registrado',
       description: `Recomendada. Cada cuenta carga lo que trae el archivo menos lo ya registrado${shown.length > 0 ? `. ${shown.join('; ')}` : ''}.`,
     },
-    { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: names.includes('saldos a favor de clientes') ? `Entiendo que ${what} quedarán dos veces.` : 'Entiendo que inventario y cartera quedarán dos veces.' },
+    { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: recorded.some((r) => r.source === 'advances' || r.source === 'layaway') ? `Entiendo que ${what} quedarán dos veces.` : 'Entiendo que inventario y cartera quedarán dos veces.' },
   ], {
     accounts: attributed.map((a) => a.code),
     count: attributed.length,
@@ -1191,7 +1191,7 @@ function absentText(absent: readonly RecordedAccount[], amount: Decimal): string
   const portfolio = absent.filter((a) => !a.sources.has('stock'));
   const stock = absent.filter((a) => a.sources.has('stock'));
   return [
-    ...portfolio.map((a) => `${a.code} no está en tu archivo: ya tiene $${formatAmount(a.net.abs())} de ${[...(a.sources.has('portfolio') ? ['la cartera'] : []), ...(a.sources.has('advances') ? ['los saldos a favor de clientes'] : [])].join(' y ')}`),
+    ...portfolio.map((a) => `${a.code} no está en tu archivo: ya tiene $${formatAmount(a.net.abs())} de ${[...(a.sources.has('portfolio') ? ['la cartera'] : []), ...(a.sources.has('advances') ? ['los saldos a favor de clientes'] : []), ...(a.sources.has('layaway') ? ['los planes separe'] : [])].join(' y ')}`),
     `Al no descontar ${(stock.length > 0 ? stock : portfolio).map((a) => `${a.code} (${formatAmount(a.net.abs())}, que no está en el archivo)`).join(' ni ')} el balance queda descuadrado por ${formatAmount(amount)}`,
   ].join('. ');
 }

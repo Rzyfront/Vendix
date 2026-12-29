@@ -70,6 +70,7 @@ import {
   mergeLaterActivity,
   sameDecimal,
 } from '../revert/posterior-activity.probe';
+import { LAYAWAY_RESERVED_KEY } from '../revert/import-revert-words';
 import { textKey } from '../match/import-existing.core';
 import type { ImportShownStock } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
@@ -2877,7 +2878,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       if (signal.reason === 'not_found') {
         return { item_id: item.id, status: 'not_applicable', reason: 'not_found' };
       }
-      return this.blocked(item, signal.reason, signal.ref ? { ref: signal.ref } : {});
+      return this.blocked(item, signal.reason, {
+        ...(signal.ref ? { ref: signal.ref } : {}),
+        ...(signal.message_key === LAYAWAY_RESERVED_KEY ? { message_key: signal.message_key } : {}),
+      });
     }
     const comp = await this.compensationFor(item, tx, effects);
     if (!comp) return { item_id: item.id, status: 'not_applicable', reason: 'not_found' };

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { layawaysLoadedToday } from '../domains/store/layaway/layaway-opening.util';
 
 @Injectable()
 export class LayawayOverdueJob {
@@ -44,6 +45,12 @@ export class LayawayOverdueJob {
         return;
       }
 
+      const plan_ids = [
+        ...new Set(overdue_installments.map((i) => i.layaway_plan_id)),
+      ];
+      // Antes de marcar: si esta lectura falla, el próximo recorrido las ve igual.
+      const loaded_today = await layawaysLoadedToday(this.prisma, plan_ids, now);
+
       // 2. Mark installments as overdue
       await this.prisma.layaway_installments.updateMany({
         where: {
@@ -57,10 +64,6 @@ export class LayawayOverdueJob {
       );
 
       // 3. Check if plans should be marked overdue
-      const plan_ids = [
-        ...new Set(overdue_installments.map((i) => i.layaway_plan_id)),
-      ];
-
       for (const plan_id of plan_ids) {
         const pending_count = await this.prisma.layaway_installments.count({
           where: { layaway_plan_id: plan_id, state: 'pending' },
@@ -81,7 +84,8 @@ export class LayawayOverdueJob {
             const plan = overdue_installments.find(
               (i) => i.layaway_plan_id === plan_id,
             )?.layaway_plan;
-            if (plan) {
+            // El día que el importador lo cargó se marca, pero no se le avisa a nadie.
+            if (plan && !loaded_today.has(plan_id)) {
               this.eventEmitter.emit('layaway.overdue', {
                 store_id: plan.store_id,
                 plan_id: plan.id,

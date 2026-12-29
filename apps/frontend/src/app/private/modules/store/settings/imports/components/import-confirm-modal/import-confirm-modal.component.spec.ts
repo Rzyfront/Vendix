@@ -406,7 +406,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
 
     it('lo que cambia el inventario o la contabilidad va en color de advertencia; lo demás, no', () => {
       const css = (key: string) => fixture.componentInstance.lines().find((entry) => entry.key === key)!.css;
-      const accounting = ['journal_entries', 'chart_of_accounts', 'opening_balances', 'receivables_opening', 'payables_opening', 'wallets_opening', 'inventory_adjustments'] as const;
+      const accounting = ['journal_entries', 'chart_of_accounts', 'opening_balances', 'receivables_opening', 'payables_opening', 'wallets_opening', 'layaway_opening', 'inventory_adjustments'] as const;
       const targets = [...accounting, 'products', 'customers'] as const;
       render(importReviewFixture({ tables: targets.map((target, i) => table({ table_id: `${i + 1}`, target })) }));
       for (const target of accounting) expect(css(target)).withContext(target).toBe('text-warning');

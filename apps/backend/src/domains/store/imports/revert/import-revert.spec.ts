@@ -1915,6 +1915,20 @@ describe('D17 soft dependents (§9.5)', () => {
     ]);
   });
 
+  it('layaway plans loaded without entry are named next to the balances of customers (u6-10)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    for (const [id, target] of [[2, 'wallets_opening'], [3, 'layaway_opening']] as const) {
+      h.addItem(h.table(target), id, target, 500 + id);
+      h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'layaway_plans', ref_id: 500 + id, ref_status: 'skipped_by_decision', amount: '50000' });
+    }
+    const balanceOnly = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(balanceOnly.preview.notices).toEqual([expect.stringMatching(/^1 saldo a favor de un cliente y 1 plan separe se cargaron sin asiento/)]);
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['layaway_opening'] }));
+    expect(only.preview.notices).toEqual([expect.stringMatching(/^El balance seguirá mostrando .*plan(es)? separe por \$50\.000/)]);
+  });
+
   it('stock of the organization is stock too: undone alone, or with the balance held, it is named', async () => {
     const h = new Harness();
     h.addRun();
