@@ -58,8 +58,22 @@ const COLUMN_OF_CODE: Readonly<Record<string, string>> = {
 };
 /** It only says that Revisar had marked the row: what it marked is the reason. */
 const POINTS_TO_REVIEW = 'invalid_row';
+/** Codes that say nothing of what happened: the module that saves explains it in its message. */
+const GENERAL_CODES: ReadonlySet<string> = new Set(['writer_rejected', 'writer_failed', 'IMPORT_ROW_INVALID', 'invalid', 'not_found', 'reference_missing']);
+const MESSAGE_MAX_CHARS = 400;
+/** Of a program, not for a person: «Failed to create row», «Invalid `prisma.products.create()` invocation», «base_price». */
+const INTERNAL_TEXT =
+  /[\n`{}<>=]|\w_\w|\b\w+\(\)|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
+const SPANISH = /(^|[\s(])(el|la|los|las|un|una|de|del|que|ya|es|en|se|con|para|por|no|su|esta?|ese|esa)(?=[\s,.:;)]|$)/i;
+
+/** The message of a failed load when it is written for the person; what it quotes from the file does not count to tell. */
+function personText(message: unknown): string | null {
+  if (typeof message !== 'string') return null;
+  const own = message.replace(/«[^»]*»/g, ' ').trim();
+  return message.length <= MESSAGE_MAX_CHARS && SPANISH.test(own) && !INTERNAL_TEXT.test(own) ? sentence(message) : null;
+}
 /** The text already says what to do: an order that opens a clause («…: corrígelo»), not «lo usa otro producto». */
-const SAYS_WHAT_TO_DO =
+export const SAYS_WHAT_TO_DO =
   /(^|[.;:,] | o | y )(corr[ií]ge|escr[ií]be|elige|cambia|agr[eé]ga|cr[eé]a|act[ií]va|deja|divide|usa|vuelve|rev[ií]sa)(l[oae]s?)?(?![a-záéíóúñ])/i;
 
 const issuesOf = (errors: unknown): StagedIssue[] =>
@@ -93,7 +107,11 @@ function cellOf(row: StagedRowOfReason, table: TableOfReason, field: string): { 
   };
 }
 
-/** What is wrong and what to do. The words of a module count only when it checked the row: the ones of a failed load may be internal. */
+/**
+ * What is wrong and what to do. The words of a module count when it checked
+ * the row; the ones of a failed load may be internal, so they count when its
+ * code explains nothing and they are written for a person ({@link personText}).
+ */
 function explained(issue: StagedIssue, spec: FieldSpec | undefined): string {
   const code = issue.code ?? '';
   const fix = importRowFixText(code, !!issue.field);
@@ -101,7 +119,9 @@ function explained(issue: StagedIssue, spec: FieldSpec | undefined): string {
   if (code === 'invalid_enum' && spec?.enum_values?.length) return `No es una de las opciones permitidas. Escribe una de estas: ${spec.enum_values.join(', ')}.`;
   if (code === 'too_long' && spec?.max_length) return `Admite máximo ${spec.max_length} caracteres. Escríbelo más corto.`;
   if (code === 'required') return `Es obligatorio y está vacío. ${fix}`;
-  const said = issue.stage !== 'apply' && issue.message ? sentence(issue.message) : (importRowIssueText(code) ?? 'No se pudo guardar.');
+  const text = importRowIssueText(code);
+  const message = issue.stage !== 'apply' ? issue.message && sentence(issue.message) : (!text || GENERAL_CODES.has(code)) && personText(issue.message);
+  const said = message || (text ?? 'No se pudo guardar.');
   const todo = issue.suggestion ? sentence(issue.suggestion) : fix;
   return SAYS_WHAT_TO_DO.test(said) ? said : `${said} ${todo}`.trim();
 }

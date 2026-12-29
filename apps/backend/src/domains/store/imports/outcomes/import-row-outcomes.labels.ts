@@ -134,13 +134,13 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   ...ERROR_TEXTS,
 };
 
-/** Codes of figures that cannot be read or are out of range. */
+/** What to do, when several codes ask for the same. */
 const WRITE_NUMBER = 'Escribe solo el número: 12000.';
 const WRITE_ANOTHER = 'Escribe otro o deja la celda vacía.';
 const KEEP_ONE = 'Deja una sola fila con ese dato.';
 const FIX_DATA = 'Corrige el dato y vuelve a cargar la fila.';
 
-/** What to do about each code (u5-54); the ones whose text already says it are not here. */
+/** What to do about each code (u5-54); the ones whose text already says it, or that nobody has to fix, are not here. */
 const FIX_TEXTS: Readonly<Record<string, string>> = {
   price_invalid: WRITE_NUMBER,
   invalid_price: WRITE_NUMBER,
@@ -151,6 +151,18 @@ const FIX_TEXTS: Readonly<Record<string, string>> = {
   barcode_in_use: WRITE_ANOTHER,
   email_in_use: WRITE_ANOTHER,
   key_in_use: 'Escribe uno que no esté en uso.',
+  exists_in_store: 'Si es otro registro, escribe un código que no esté en uso.',
+  [IMPORT_CHOICE_CODES.keyInUse]: 'Escribe otro en la fila.',
+  [IMPORT_CHOICE_CODES.keyRequired]: 'Escríbelo en la fila.',
+  invalid_sale_price: 'Corrige el precio de oferta o deja la celda vacía.',
+  tax_not_allowed: 'Deja solo los que ese producto lleva.',
+  tax_not_approved: 'Pídele a uno de los dos que lo cambie, o deja el impuesto que ya tiene.',
+  sale_not_allowed: 'Deja vacíos esos precios o cambia el tipo de producto.',
+  lodging_product: 'Cámbialos allí y deja la fila por fuera.',
+  variant_not_allowed: 'Revisa ese producto en tu tienda, o escribe la fila como un producto aparte.',
+  variant_repeated: 'Escribe el SKU que ya tiene o corrige la variante.',
+  other_store_conflict: 'Revisa sus datos en la otra tienda y vuelve a cargar la fila.',
+  writer_rejected: 'Revisa sus datos y vuelve a cargar la fila.',
   customer_exists: 'Corrige el documento si es otra persona.',
   tax_id_other_supplier: 'Corrige el NIT si es otro proveedor.',
   not_found_for_update: 'Corrige el código, o cárgalo como un registro nuevo.',
@@ -191,7 +203,16 @@ const FIX_TEXTS: Readonly<Record<string, string>> = {
   third_party_too_long: 'Escríbelo más corto.',
   period_closed: 'Si debe entrar, reabre el periodo y vuelve a cargarla.',
   period_missing: 'Crea el periodo contable y vuelve a cargarla.',
+  issued_after_cutoff: 'Corrige la fecha si está mal; si no, déjalo por fuera de tu balance inicial.',
+  declaration_presented: 'Revísalo con tu contador antes de registrarlo.',
+  opening_overlap: 'Si falta algo, corrige tus saldos iniciales en vez de cargar el asiento.',
+  auto_entries_overlap: 'Revisa ese periodo en Contabilidad antes de registrar algo más.',
 };
+
+/** Codes of a row that did not load and somebody may have to fix: each one says what to do. */
+export const IMPORT_FIXABLE_CODES: readonly string[] = Object.keys({ ...ERROR_TEXTS, ...EXCLUSION_TEXTS }).filter(
+  (code) => !['excluded_by_decision', 'total_row', 'zero_balance'].includes(code),
+);
 
 /** What to do about a code: `''` when its text already says it, or for a row nobody has to fix. */
 export function importRowFixText(code: string | null, ofColumn = false): string {

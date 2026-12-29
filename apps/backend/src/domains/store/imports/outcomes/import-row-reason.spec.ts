@@ -85,6 +85,22 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
     const { reason } = await reasonOf([failed('write_failed', { stage: 'apply', message: 'Failed to create row' })], 'write_failed');
     expect(reason).not.toContain('Failed');
     expect(reason).toMatch(/Revisa la fila/);
+    for (const message of ['Failed to create row', 'no time left in the page for this stock', 'Invalid `prisma.products.create()` invocation', 'Falta el campo base_price de la fila', 'Error en la fila\n    at Object.<anonymous>'])
+      for (const code of ['writer_failed', 'writer_rejected', 'IMPORT_ROW_INVALID']) {
+        const { reason: shown } = await reasonOf([failed(code, { stage: 'apply', message })], code);
+        expect(shown).not.toContain(message.slice(0, 12));
+        expect(shown).toMatch(/Revisa (la fila|sus datos)/);
+      }
+  });
+
+  it.each([
+    ['writer_rejected', {}, 'La categoría de gasto «Arriendo» está inactiva. Actívala en Gastos.', 'La categoría de gasto «Arriendo» está inactiva. Actívala en Gastos.'],
+    ['writer_rejected', { field: 'name' }, 'La dirección admite máximo 200 caracteres.', '«Artículo» dice «Bota». La dirección admite máximo 200 caracteres. Revisa sus datos y vuelve a cargar la fila.'],
+    ['writer_rejected', { field: 'name' }, 'No se guardó el proveedor: la dirección admite máximo 200 caracteres. Corrige esa celda', '«Artículo» dice «Bota». No se guardó el proveedor: la dirección admite máximo 200 caracteres. Corrige esa celda.'],
+    ['IMPORT_ROW_INVALID', {}, 'Ningún periodo abierto cubre el 31/12/2026: créalo en Contabilidad → Periodos.', 'Ningún periodo abierto cubre el 31/12/2026: créalo en Contabilidad → Periodos.'],
+    ['BULK_PROD_VALIDATE_001', {}, 'La categoría «The Office» no existe en la tienda', 'La categoría «The Office» no existe en la tienda. Revisa la fila y vuelve a intentarlo.'],
+  ])('%s: lo que escribió para la persona quien guarda sí se muestra (%j)', async (code, extra, message, text) => {
+    expect((await reasonOf([failed(code, { stage: 'apply', message, ...extra })], code)).reason).toBe(text);
   });
 
   it('una línea de un asiento que quedó por fuera también dice la columna y el valor', async () => {

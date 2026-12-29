@@ -296,7 +296,7 @@ export class ImportReportsService {
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
               // What to do, as the result on screen says it (u5-54).
-              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : staged.status === 'error' ? importRowFixText(String(issue.code ?? ''), !!field) || null : null),
+              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : staged.status === 'error' || leftOut ? importRowFixText(String(issue.code ?? ''), !!field) || null : null),
               textCell(
                 withoutStock
                   ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'
