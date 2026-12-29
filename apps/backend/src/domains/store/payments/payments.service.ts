@@ -4163,6 +4163,11 @@ export class PaymentsService {
             } as any,
             createPosPaymentDto,
           );
+          // QUI-1499 — la billetera se cobra aquí y nadie más la anuncia: sin esto la
+          // venta no llega al libro ni baja el anticipo. Wompi tiene su propio aviso.
+          if (payment?.store_payment_method?.system_payment_method?.type === 'wallet') {
+            await this.announceCounterPayment(payment.id, user?.id);
+          }
           if (payment) {
             result.payment = {
               id: payment.id,
