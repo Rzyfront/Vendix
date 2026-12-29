@@ -182,4 +182,88 @@ describe('BookingProximityJob', () => {
     expect(prisma.proximity_notification_log.create).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
+
+  describe('hora de la tienda (QUI-1500)', () => {
+    /** Corre la tarea cada minuto con el filtro de fechas y el registro reales. */
+    async function sentBetween(
+      timezone: string,
+      booking: { date: string; start_time: string; end_time: string },
+      from: string,
+      to: string,
+    ) {
+      const row = makeBooking(1, booking.start_time, {
+        end_time: booking.end_time,
+        date: new Date(`${booking.date}T00:00:00.000Z`),
+      });
+      const { job, prisma, eventEmitter } = buildJob({
+        stores: [{ ...makeStore(1), timezone }],
+      });
+      const logs: any[] = [];
+      prisma.bookings.findMany.mockImplementation(async ({ where }: any) =>
+        row.date >= where.date.gte && row.date <= where.date.lte ? [row] : [],
+      );
+      prisma.proximity_notification_log.findFirst.mockImplementation(
+        async ({ where }: any) =>
+          logs.find((l) => l.proximity_minutes === where.proximity_minutes) ?? null,
+      );
+      prisma.proximity_notification_log.create.mockImplementation(
+        async ({ data }: any) => logs.push(data),
+      );
+      const sent: Array<[number, string]> = [];
+      eventEmitter.emit.mockImplementation((_: string, e: any) =>
+        sent.push([e.proximity_minutes, new Date().toISOString().slice(0, 16)]),
+      );
+      for (let t = Date.parse(from); t <= Date.parse(to); t += 60_000) {
+        jest.setSystemTime(t);
+        await job.handleBookingProximity();
+      }
+      return sent;
+    }
+
+    it('cita a las 8 p. m. en Colombia: salen sus avisos, una vez cada uno', async () => {
+      expect(
+        await sentBetween(
+          'America/Bogota',
+          { date: '2026-12-02', start_time: '20:00', end_time: '21:00' },
+          '2026-12-02T23:00:00Z',
+          '2026-12-03T02:00:00Z',
+        ),
+      ).toEqual([
+        [30, '2026-12-03T00:30'],
+        [15, '2026-12-03T00:45'],
+        [5, '2026-12-03T00:55'],
+      ]);
+    });
+
+    it('cita a las 12:10 a. m.: los avisos salen desde la noche anterior', async () => {
+      expect(
+        await sentBetween(
+          'America/Bogota',
+          { date: '2026-12-03', start_time: '00:10', end_time: '01:00' },
+          '2026-12-03T04:00:00Z',
+          '2026-12-03T06:00:00Z',
+        ),
+      ).toEqual([
+        [30, '2026-12-03T04:40'],
+        [15, '2026-12-03T04:55'],
+        [5, '2026-12-03T05:05'],
+      ]);
+    });
+
+    it.each([
+      ['America/Bogota', '05:00', '2026-12-02T09:30'],
+      ['America/Mexico_City', '20:00', '2026-12-03T01:30'],
+      ['Europe/Madrid', '00:30', '2026-12-01T23:00'],
+      ['Pacific/Kiritimati', '08:00', '2026-12-01T17:30'],
+      ['Pacific/Pago_Pago', '23:00', '2026-12-03T09:30'],
+    ])('en %s una cita a las %s recibe el aviso de 30 minutos', async (tz, start_time, expected) => {
+      const sent = await sentBetween(
+        tz,
+        { date: '2026-12-02', start_time, end_time: '23:59' },
+        `${expected.slice(0, 13)}:00:00Z`,
+        `${expected}:00Z`,
+      );
+      expect(sent).toEqual([[30, expected]]);
+    });
+  });
 });

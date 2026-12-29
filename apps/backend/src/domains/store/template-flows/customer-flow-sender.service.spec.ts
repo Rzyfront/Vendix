@@ -206,6 +206,19 @@ describe('CustomerFlowSenderService', () => {
     });
   });
 
+  it.each([
+    ['order_shipped', 'order_shipped'],
+    ['service_reminder', undefined],
+  ])('QUI-1495: %s viaja marcado como aviso del servicio: %s', async (flow_key, notice) => {
+    const { sender, dispatch } = build({ whatsappAssignment: { store_id: STORE, template_id: 21 } });
+    await send(sender, flow_key);
+    const whatsapp = dispatch.dispatch.mock.calls
+      .map(([request]) => request as { channel: string; service_notice?: string })
+      .find((request) => request.channel === 'whatsapp');
+    expect(whatsapp).toBeDefined();
+    expect(whatsapp?.service_notice).toBe(notice);
+  });
+
   describe('S1.6: la tienda decide cada flujo', () => {
     it.each([['clave desconocida', 'no_such_flow'], ['flujo administrativo', 'new_order']])(
       '%s: falla cerrado, no sale nada y queda en el log de errores',

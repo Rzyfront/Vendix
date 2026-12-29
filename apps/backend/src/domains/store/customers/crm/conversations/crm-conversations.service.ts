@@ -10,6 +10,7 @@ import { isWhatsappUserId } from '../../../../../common/utils/whatsapp-username.
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { escapeLikePattern, literalSearchLength } from '../../../../../common/utils/email.util';
 import { MessagingService } from '../../../../../messaging/messaging.service';
+import { advertisingWaitsUntil, isAdvertisingMessage } from '../../../../../messaging/advertising-window';
 import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.queue';
 import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.service';
 import {
@@ -1046,8 +1047,12 @@ export class CrmConversationsService {
         };
       }),
     );
+    const waitsUntil = row.status === 'queued' ? advertisingWaitsUntil() : null;
     return {
       id: row.id,
+      // QUI-1495: advertising still in the queue waits for the legal hours.
+      waits_until:
+        waitsUntil && (await isAdvertisingMessage(this.prisma, row)) ? waitsUntil : null,
       conversation_id: row.conversation_id,
       direction: row.direction,
       channel: row.channel,

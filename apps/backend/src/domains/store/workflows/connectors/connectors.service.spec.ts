@@ -135,8 +135,9 @@ describe('WorkflowConnectorsService.list', () => {
       name: 'vendix.email.send',
       permission: 'store:workflows:manage',
     });
-    expect(email.actions[0].inputs.map((i) => i.key)).toEqual(['to', 'subject', 'body']);
-    expect(email.actions[0].inputs.every((i) => i.required)).toBe(true);
+    expect(email.actions[0].inputs.map((i) => i.key)).toEqual(['to', 'subject', 'body', 'advertising']);
+    // QUI-1495: only «¿Es publicidad?» may stay empty.
+    expect(email.actions[0].inputs.filter((i) => !i.required).map((i) => i.key)).toEqual(['advertising']);
     expect(list.find((c) => c.key === 'email_in')!.triggers).toEqual(['email']);
     expect(list.filter((c) => c.testable).map((c) => c.key).sort()).toEqual([
       'alegra',

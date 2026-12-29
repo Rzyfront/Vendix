@@ -211,10 +211,13 @@ import {
   applyGrossDiscountRetax,
   preDiscountTaxAmounts,
   distributeAmount,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
+  resolveGrossPromotionByLine,
   type GrossDiscountableLine,
   type GrossDiscountSplit,
 } from '../taxes/utils/order-discount-tax.util';
+import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import { AuditService, AuditAction, AuditResource } from '@common/audit/audit.service';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
@@ -6717,6 +6720,8 @@ export class OrdersService {
     //     ajusta una vez si el código cambió.
     let couponId: number | null = existingOrder.coupon_id ?? null;
     let couponDiscount = 0;
+    // Cupón por línea (índice de `dto.items`); null = entre toda la venta.
+    let couponByLine: number[] | null = null;
     const requestedCode =
       codePromotionId != null ? '' : (dto.coupon_code || '').trim();
     const currentCode = (existingOrder.coupon_code || '').trim();
@@ -6731,17 +6736,24 @@ export class OrdersService {
           0,
           this.grossOfPlannedLines(plannedEditorLines) - promotionDiscount,
         );
-        const cartItems = dto.items
-          .map((item, index) => ({ item, line: plannedEditorLines[index] }))
-          .filter(({ item }) => item.product_id)
-          .map(({ item, line }) => ({
-            product_id: item.product_id as number,
-            category_id: null,
-            category_ids:
-              editorCategoryMap.get(Number(item.product_id)) ?? null,
-            // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
-            line_total: this.grossOfPlannedLines([line]),
-          }));
+        // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
+        const lineGross = plannedEditorLines.map((line) =>
+          this.grossOfPlannedLines([line]),
+        );
+        const linePromotion = resolveGrossPromotionByLine(lineGross, {
+          promotionTotal: promotionDiscount,
+          promotionByLine,
+        });
+        const couponLines = dto.items
+          .map((item, index) => ({ item, index }))
+          .filter(({ item }) => item.product_id);
+        const cartItems = couponLines.map(({ item, index }) => ({
+          product_id: item.product_id as number,
+          category_id: null,
+          category_ids: editorCategoryMap.get(Number(item.product_id)) ?? null,
+          line_total: lineGross[index],
+          promotion_discount: linePromotion[index],
+        }));
         const validation = await this.couponsService.validate(
           {
             code: requestedCode,
@@ -6760,6 +6772,11 @@ export class OrdersService {
         couponId = validation.coupon_id;
         couponDiscount = roundMoney(
           Math.min(validation.discount_amount || 0, remainingSubtotal),
+        );
+        couponByLine = couponDiscountByLine(
+          validation.discount_by_line,
+          plannedEditorLines.length,
+          (itemIndex) => couponLines[itemIndex]?.index,
         );
       } catch (err) {
         this.logger.warn(
@@ -6811,6 +6828,7 @@ export class OrdersService {
           promotionTotal: promotionDiscount,
           promotionByLine,
           couponTotal: couponDiscount,
+          couponByLine,
         },
       );
       plannedEditorLines = retaxed.lines;
@@ -10243,7 +10261,9 @@ export class OrdersService {
             );
     const retax =
       grossDiscount > 0
-        ? applyGrossDiscountRetax(discountable, grossByLine)
+        ? applyGrossDiscountRetax(discountable, grossByLine, {
+            keepUntouchedTax: hasCouponByLine(split, lines.length),
+          })
         : this.undiscountedPlannedLines(lines);
     const out = lines.map((line, i) => {
       const result = retax.lines[i];

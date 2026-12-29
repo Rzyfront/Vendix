@@ -45,6 +45,7 @@ import {
   isDeliveryOnlyTicket,
   isDishDone,
 } from '../../utils/kds-item-progress.util';
+import { previousTicketStatus } from '../../utils/kds-status-confirm.util';
 import { closedTimes, formatDuration } from '../../utils/kds-ticket-times.util';
 import { KdsElapsedComponent } from '../kds-elapsed/kds-elapsed.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -434,21 +435,9 @@ export class KdsTicketDetailModalComponent {
    *  - cancelled      → 'Listo'
    */
   readonly previousStateLabel = computed(() => {
-    const s = this.ticketDisplay()?.status;
-    switch (s) {
-      case 'in_preparation':
-        return 'Pendiente';
-      case 'ready':
-        return this.isDeliveryOnlyTicket() ? 'Pendiente' : 'En preparación';
-      case 'delivered':
-        // QUI-1458: en «Listo» se volvería a entregar solo; vuelve a prepararse.
-        if (!this.autoDelivery()) return 'Listo';
-        return this.isDeliveryOnlyTicket() ? 'Pendiente' : 'En preparación';
-      case 'cancelled':
-        return 'Listo';
-      default:
-        return '';
-    }
+    const ticket = this.ticketDisplay();
+    const previous = ticket && previousTicketStatus(ticket, this.autoDelivery());
+    return previous ? KitchenTicketsService.statusLabel(previous) : '';
   });
 
   constructor() {

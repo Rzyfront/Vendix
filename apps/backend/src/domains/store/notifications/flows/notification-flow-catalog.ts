@@ -896,7 +896,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
 
   // ── Flujos y tareas ───────────────────────────────────────────────────────
   // QUI-1482: only to the person who confirmed the send, with its result.
-  admin('crm_campaign_finished', 'customers_crm', 'Campaña terminada', 'Cuando termina, o no puede salir, un envío de campaña que tú confirmaste.', {
+  admin('crm_campaign_finished', 'customers_crm', 'Campaña terminada', 'Cuando termina, no puede salir o cambia de hora un envío de campaña que tú confirmaste.', {
     keywords: ['campaña', 'envío', 'segmento', 'whatsapp', 'sms', 'correo'],
     delivery: 'targeted',
   }),
@@ -2137,6 +2137,31 @@ export function customerFlowTemplateScope(
 ): NotificationFlowTemplateBinding | null {
   if (flow.audience !== 'customer' || !flow.templates) return null;
   return flow.template_binding ?? { scope: 'notification_flow', scope_ref: flow.key };
+}
+
+/** Modules whose customer notices are about an order, a booking or stay, or a turn. */
+const SERVICE_NOTICE_MODULES: ReadonlySet<NotificationFlowModule> = new Set<NotificationFlowModule>([
+  'customer_orders',
+  'bookings',
+  'lodging',
+  'customer_queue',
+]);
+/** Of those modules, the ones that invite to buy again or ask for an opinion. */
+const NOT_SERVICE_NOTICES: ReadonlySet<string> = new Set(['service_reminder', 'lodging_guest_post_stay']);
+
+/**
+ * QUI-1495: a notice the customer needs on time (order on its way, booking
+ * reminder, «Es tu turno»). It never waits for the hours of advertising, not
+ * even with a template Meta approved as MARKETING.
+ */
+export function isServiceNoticeFlow(
+  flow: Pick<NotificationFlowDefinition, 'audience' | 'module' | 'key'>,
+): boolean {
+  return (
+    flow.audience === 'customer' &&
+    SERVICE_NOTICE_MODULES.has(flow.module) &&
+    !NOT_SERVICE_NOTICES.has(flow.key)
+  );
 }
 
 /**

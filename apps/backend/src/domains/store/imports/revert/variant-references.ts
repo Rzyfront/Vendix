@@ -69,9 +69,9 @@ const fk = (
 });
 
 /**
- * The 28 models of `schema.prisma` that reference a variant (26 by
- * `product_variant_id`, plus `product_price_tier_overrides.variant_id` and
- * `product_options.component_variant_id`), the implicit join table with
+ * The 31 models of `schema.prisma` that reference a variant (26 by
+ * `product_variant_id`, plus `product_price_tier_overrides.variant_id`,
+ * `product_options.component_variant_id` and the three of the loyalty card), the implicit join table with
  * `supplier_products` and the two relation-less columns.
  *
  * Stock traces (`inventory_movements`, `inventory_adjustments`,
@@ -110,7 +110,7 @@ export const VARIANT_REFERENCING_TABLES: readonly VariantReference[] = [
     ref_column: 'id',
     own_items: { entity: 'price_tier_overrides', column: 'id' },
   },
-  // ── ON DELETE RESTRICT (9) ───────────────────────────────────────────────
+  // ── ON DELETE RESTRICT (11) ──────────────────────────────────────────────
   fk('inventory_transactions', 'restrict'),
   fk('order_items', 'restrict'),
   fk('invoice_items', 'restrict'),
@@ -120,13 +120,34 @@ export const VARIANT_REFERENCING_TABLES: readonly VariantReference[] = [
   fk('inventory_valuation_snapshots', 'restrict'),
   fk('recipes', 'restrict', { own_items: { entity: 'recipes', column: 'id' } }),
   fk('received_document_items', 'restrict'),
-  // ── ON DELETE SET NULL (4) ────────────────────────────────────────────────
+  {
+    table: 'loyalty_program_store_items',
+    column: 'variant_id',
+    kind: 'fk',
+    on_delete: 'restrict',
+    ref_column: 'id',
+  },
+  {
+    table: 'loyalty_program_versions',
+    column: 'reward_variant_id',
+    kind: 'fk',
+    on_delete: 'restrict',
+    ref_column: 'id',
+  },
+  // ── ON DELETE SET NULL (5) ────────────────────────────────────────────────
   fk('bookings', 'set_null'),
   fk('kitchen_ticket_items', 'set_null'),
   fk('booking_series', 'set_null'),
   {
     table: 'product_options',
     column: 'component_variant_id',
+    kind: 'fk',
+    on_delete: 'set_null',
+    ref_column: 'id',
+  },
+  {
+    table: 'loyalty_rewards',
+    column: 'variant_id',
     kind: 'fk',
     on_delete: 'set_null',
     ref_column: 'id',

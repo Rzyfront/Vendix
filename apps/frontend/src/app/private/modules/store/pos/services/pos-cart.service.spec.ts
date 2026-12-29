@@ -4784,6 +4784,17 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     });
   });
 
+  it('QUI-1492: el cupón recibe lo que la promoción ya le quitó a cada línea', () => {
+    setItems([line(1, 22000), line(2, 8000)], {
+      appliedDiscounts: [{ id: 'p', type: 'percentage', value: 20, description: 'x', amount: 4400,
+        promotion_id: 5, line_scope: { product_ids: [1] } }],
+    });
+    service.applyCode('premio').subscribe();
+    expect(lastRequest().items.map((item: any) => [item.line_total, item.promotion_discount]))
+      .toEqual([[22000, 4400], [8000, undefined]]);
+    expect(lastRequest().cart_subtotal).toBe(25600);
+  });
+
   it('un cupón de valor fijo nunca descuenta más que lo que dejan las promociones', () => {
     setItems([line(1, 6000)]);
     validateCoupon.and.returnValue(of({ data: {

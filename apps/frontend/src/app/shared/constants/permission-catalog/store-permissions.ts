@@ -615,6 +615,17 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
   },
   {
     module: 'marketing',
+    theme: 'Tarjeta de fidelidad',
+    permissions: [
+      view('store:loyalty:read', 'Ver la tarjeta de fidelidad', 'sellos premios clientes frecuentes'),
+      act('store:loyalty:enroll', 'Entregar la tarjeta de fidelidad', 'sellos inscribir cliente'),
+      act('store:loyalty:redeem', 'Usar premios y confirmar tarjetas', 'sellos canjear fidelidad'),
+      actSensitive('store:loyalty:adjust', 'Corregir sellos y bloquear tarjetas', 'fidelidad ajustar motivo'),
+      actSensitive('store:loyalty:manage', 'Configurar la tarjeta de fidelidad', 'sellos premios reglas diseño'),
+    ],
+  },
+  {
+    module: 'marketing',
     theme: 'Anuncios',
     permissions: [
       view('store:marketing_anuncios:read', 'Ver anuncios', 'publicidad imagen'),

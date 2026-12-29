@@ -3,6 +3,9 @@ import { Cron } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { isDateOnlyBooking } from '../common/utils/service-rules.util';
+import { bookingInterval } from '../common/utils/schedule-window.util';
+import { dateOnlyString, localDateString } from '../common/utils/store-timezone.util';
+import { bookingStoreTimezone } from './booking-store-timezone.util';
 
 /** Rules closer than this make no sense for a booking without a time. */
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -17,8 +20,11 @@ const TIME_BEFORE_MS: Record<string, number> = {
   '1w': 7 * 24 * 60 * 60 * 1000,
 };
 
-/** Margen al buscar qué tiendas tienen reservas: el filtro exacto va después. */
-const WINDOW_MARGIN_MS = 60 * 60 * 1000;
+/**
+ * Margen al buscar qué tiendas tienen reservas: el filtro exacto va después. El
+ * día de la tienda se aparta hasta 14 h del día UTC, más 1 h de holgura.
+ */
+const WINDOW_MARGIN_MS = 15 * 60 * 60 * 1000;
 
 @Injectable()
 export class BookingRemindersJob {
@@ -59,12 +65,19 @@ export class BookingRemindersJob {
           is_active: true,
           id: { in: withBookings.map((row) => row.store_id) },
         },
-        select: { id: true, store_settings: { select: { settings: true } } },
+        select: {
+          id: true,
+          timezone: true,
+          store_settings: { select: { settings: true } },
+        },
       });
 
       let total_sent = 0;
 
       for (const store of stores) {
+        // La cita guarda día y hora de la tienda, sin zona; el servidor corre en
+        // UTC (QUI-1500).
+        const tz = bookingStoreTimezone(store);
         const settings = (store.store_settings?.settings as any)?.reservations;
         const reminderRules = settings?.reminders;
 
@@ -100,8 +113,8 @@ export class BookingRemindersJob {
               store_id: store.id,
               status: 'confirmed',
               date: {
-                gte: new Date(targetStart.toISOString().split('T')[0]),
-                lte: new Date(targetEnd.toISOString().split('T')[0]),
+                gte: new Date(localDateString(targetStart, tz)),
+                lte: new Date(localDateString(targetEnd, tz)),
               },
             },
             include: {
@@ -125,13 +138,8 @@ export class BookingRemindersJob {
 
           for (const booking of bookings) {
             // Build the full booking datetime to check if it falls in the window
-            const dateStr =
-              booking.date instanceof Date
-                ? booking.date.toISOString().split('T')[0]
-                : String(booking.date).split('T')[0];
-            const bookingDatetime = new Date(
-              `${dateStr}T${booking.start_time}:00`,
-            );
+            const dateStr = dateOnlyString(booking.date);
+            const bookingDatetime = bookingInterval(booking, tz).startAt;
 
             if (bookingDatetime < targetStart || bookingDatetime > targetEnd) {
               continue;

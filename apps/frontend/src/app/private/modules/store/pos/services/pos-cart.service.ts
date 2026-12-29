@@ -97,6 +97,7 @@ import {
 } from '../utils/line-units.util';
 import {
   cartDiscountDisplay,
+  cartPromotionByLine,
   CartDiscountDisplay,
   CartDiscountRows,
   cartGrossTotal,
@@ -842,7 +843,14 @@ export class PosCartService {
   }
 
   /** Líneas de la venta como las necesita el servidor para calcular descuentos igual que al cobrar. */
-  private quoteLines(state: CartState): DiscountCodeRequest['items'] {
+  private quoteLines(
+    state: CartState,
+    promotions: CartDiscount[] = [],
+  ): DiscountCodeRequest['items'] {
+    const discounts = promotions.length
+      ? cartPromotionByLine(state.items, promotions, this.promotionRules())
+      : [];
+    const promotionOf = new Map(state.items.map((item, i) => [item, discounts[i] ?? 0]));
     return state.items
       .filter((item) => item.itemType !== 'custom' && Number.isFinite(Number(item.product.id)))
       .map((item) => {
@@ -851,6 +859,7 @@ export class PosCartService {
           product_id: Number(item.product.id),
           category_ids: this.getItemCategoryIds(item),
           line_total: cartLineGross(item),
+          ...(promotionOf.get(item)! > 0 ? { promotion_discount: promotionOf.get(item) } : {}),
           quantity: Number(item.quantity || 0),
           unit_price: promotionUnitPrice(item),
           ...(item.applied_price_tier_id != null
@@ -863,7 +872,7 @@ export class PosCartService {
   }
 
   private discountCodeRequest(code: string, state: CartState): DiscountCodeRequest {
-    const items = this.quoteLines(state);
+    const items = this.quoteLines(state, this.placedPromotions(state));
     const customerId = Number(state.customer?.id) || undefined;
     return {
       code,
@@ -3815,11 +3824,14 @@ export class PosCartService {
    * Compra sobre la que el servidor calcula el cupón: el bruto antes del
    * descuento menos las promociones que ya están puestas.
    */
-  couponBase({ appliedDiscounts, summary }: CartState = this.cartState()): number {
-    const promotions = appliedDiscounts
-      .filter((d) => d.promotion_id != null && !this.isCodeDiscount(d))
-      .reduce((sum, d) => sum + d.amount, 0);
-    return Math.max(0, this.roundMoney(grossBeforeDiscount(summary) - promotions));
+  couponBase(state: CartState = this.cartState()): number {
+    const promotions = this.placedPromotions(state).reduce((sum, d) => sum + d.amount, 0);
+    return Math.max(0, this.roundMoney(grossBeforeDiscount(state.summary) - promotions));
+  }
+
+  /** Promociones puestas en la venta, sin la que entró por la casilla de código. */
+  private placedPromotions({ appliedDiscounts }: CartState): CartDiscount[] {
+    return appliedDiscounts.filter((d) => d.promotion_id != null && !this.isCodeDiscount(d));
   }
 
   /**

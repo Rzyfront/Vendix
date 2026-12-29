@@ -666,6 +666,12 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   LAY_FIND_001: 'El plan separe no fue encontrado.',
   LAY_STATE_001:
     'No se puede realizar esta acción en el estado actual del plan.',
+  LAY_PAYMENT_METHOD_REQUIRED_001:
+    'Falta el medio de pago: elige cómo entró el dinero.',
+  LAY_PAYMENT_METHOD_NOT_ALLOWED_001:
+    'Ese medio no sirve para recibir dinero de un separado: elige otro, como efectivo o transferencia.',
+  LAY_REQUEST_CHANGED_001:
+    'El intento anterior sí se guardó. Revisa el separado antes de guardar otra vez con datos distintos.',
   LAY_PAYMENT_001: 'El monto del pago excede el saldo pendiente.',
   LAY_INSTALLMENT_001:
     'La suma de las cuotas no coincide con el saldo pendiente.',
@@ -755,6 +761,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'El recaudo no cuadra con el saldo pendiente de la orden.',
   DISPATCH_NOTE_VOID_INVOICED_REQUIRES_CREDIT_NOTE:
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
+  LOYALTY_NOT_AVAILABLE:
+    'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_ENCRYPTION_KEY_MISSING:
+    'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',

@@ -27,6 +27,7 @@ describe('StockTransfersService — createAndComplete (movimiento rápido)', () 
   beforeEach(() => {
     jest.restoreAllMocks();
     tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_levels: {
         findFirst: jest.fn().mockResolvedValue({
           quantity_available: 50,

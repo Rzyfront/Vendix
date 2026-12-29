@@ -4,6 +4,7 @@ import {
   Post,
   Patch,
   Body,
+  Headers,
   Param,
   Query,
   ParseIntPipe,
@@ -39,8 +40,11 @@ export class LayawayController {
 
   @Post()
   @Permissions('store:layaway:create')
-  async create(@Body() dto: CreateLayawayDto) {
-    const result = await this.layaway_service.create(dto);
+  async create(
+    @Body() dto: CreateLayawayDto,
+    @Headers('idempotency-key') request_key?: string,
+  ) {
+    const result = await this.layaway_service.create(dto, request_key);
     return this.response_service.created(
       result,
       'Plan separé creado exitosamente',
@@ -78,8 +82,9 @@ export class LayawayController {
   async makePayment(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: MakeLayawayPaymentDto,
+    @Headers('idempotency-key') request_key?: string,
   ) {
-    const result = await this.layaway_service.makePayment(id, dto);
+    const result = await this.layaway_service.makePayment(id, dto, request_key);
     return this.response_service.success(result, 'Pago registrado exitosamente');
   }
 

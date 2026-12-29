@@ -1,0 +1,100 @@
+import { Component, computed, inject, input, output } from '@angular/core';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { catchError, map, of, startWith, switchMap, tap, timer } from 'rxjs';
+import { IconComponent } from '../../../../../../shared/components';
+import { CrmSegmentsService } from '../shared/crm-segments.service';
+import { CampaignSendWindow } from '../shared/crm-segments.interface';
+import { formatColombiaDateTime } from '../shared/crm.utils';
+
+/** The hours open or close while the person reads: asked again this often. */
+const REFRESH_MS = 60_000;
+
+const REASONS: Record<NonNullable<CampaignSendWindow['reason']>, string> = {
+  sunday: 'Los domingos no se puede enviar publicidad.',
+  holiday: 'Ese día es festivo y no se puede enviar publicidad.',
+  before_hours: 'A esa hora todavía no se puede enviar publicidad.',
+  after_hours: 'A esa hora ya no se puede enviar publicidad.',
+};
+
+/**
+ * When the campaign goes out, before confirming it (QUI-1495). Outside the
+ * legal hours it says why and the next allowed time, which is when it leaves.
+ */
+@Component({
+  selector: 'app-crm-campaign-send-window',
+  standalone: true,
+  imports: [IconComponent],
+  template: `
+    @switch (state()) {
+      @case ('moved') {
+        <div
+          class="flex items-start gap-2 rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]"
+          role="status"
+          data-testid="campaign-send-window"
+        >
+          <app-icon name="calendar-clock" [size]="16" class="mt-0.5 shrink-0"></app-icon>
+          <p>
+            {{ reason() }} Saldrá el <strong>{{ when() }}</strong>, la siguiente hora permitida.
+            <span class="block text-xs text-[var(--color-text-secondary)]">{{ hours }}</span>
+          </p>
+        </div>
+      }
+      @case ('allowed') {
+        <p class="flex items-center gap-2 text-sm text-[var(--color-text-secondary)]" data-testid="campaign-send-window">
+          <app-icon name="clock" [size]="16" class="shrink-0"></app-icon>
+          <span>
+            @if (at()) {
+              Sale el <strong>{{ when() }}</strong>, hora de Colombia.
+            } @else {
+              Sale apenas confirmes. Lo que no alcance a salir hoy sigue en el siguiente horario permitido.
+            }
+          </span>
+        </p>
+      }
+      @case ('unknown') {
+        <p class="text-sm text-[var(--color-text-secondary)]" data-testid="campaign-send-window">
+          {{ hours }} Fuera de ese horario queda para la siguiente hora permitida.
+        </p>
+      }
+    }
+  `,
+})
+export class CampaignSendWindowComponent {
+  private readonly api = inject(CrmSegmentsService);
+
+  /** Date chosen (ISO); `null` = when confirmed. */
+  readonly at = input<string | null>(null);
+  /** It will not go out when asked, but at the next allowed time. */
+  readonly movedChange = output<boolean>();
+
+  protected readonly hours =
+    'La ley permite enviar publicidad de lunes a viernes de 7 a. m. a 7 p. m. y los sábados de 8 a. m. a 3 p. m., hora de Colombia; domingos y festivos, no.';
+
+  /** `undefined` while it is read; `null` when it could not be read. */
+  private readonly window = toSignal(
+    toObservable(this.at).pipe(
+      switchMap((at) =>
+        (at ? of(0) : timer(0, REFRESH_MS)).pipe(
+          switchMap(() => this.api.campaignSendWindow(at).pipe(catchError(() => of(null)))),
+          map((value): CampaignSendWindow | null | undefined => value),
+          startWith(undefined),
+        ),
+      ),
+      tap((window) => this.movedChange.emit(!!window && !window.allowed)),
+      takeUntilDestroyed(),
+    ),
+    { initialValue: undefined },
+  );
+
+  protected readonly state = computed(() => {
+    const window = this.window();
+    if (window === undefined) return 'loading';
+    if (window === null) return 'unknown';
+    return window.allowed ? 'allowed' : 'moved';
+  });
+  protected readonly reason = computed(() => {
+    const reason = this.window()?.reason;
+    return reason ? REASONS[reason] : '';
+  });
+  protected readonly when = computed(() => formatColombiaDateTime(this.window()?.send_at));
+}

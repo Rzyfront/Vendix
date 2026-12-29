@@ -64,6 +64,7 @@ import { VexModule } from './vex/vex.module';
 import { DispatchNotesModule } from './dispatch-notes/dispatch-notes.module';
 import { DispatchRoutesModule } from './dispatch-routes/dispatch-routes.module';
 import { CarrierModule } from './carrier/carrier.module';
+import { LoyaltyModule } from './loyalty/loyalty.module';
 import { McpModule } from './mcp/mcp.module';
 import { AccountsReceivableModule } from './accounts-receivable/accounts-receivable.module';
 import { WalletModule } from './wallet/wallet.module';
@@ -191,6 +192,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     DispatchNotesModule,
     DispatchRoutesModule,
     CarrierModule,
+    LoyaltyModule,
     McpModule,
     AccountsReceivableModule,
     WalletModule,

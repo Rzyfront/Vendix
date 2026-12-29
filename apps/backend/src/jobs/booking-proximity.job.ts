@@ -2,63 +2,20 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { bookingInterval } from '../common/utils/schedule-window.util';
+import { dateOnlyString } from '../common/utils/store-timezone.util';
+import { bookingStoreTimezone } from './booking-store-timezone.util';
 
 /** Default proximity minutes when store_settings has no override. */
 const DEFAULT_PROXIMITY_MINUTES = [30, 15, 5];
 
 /**
- * Converts a local date+time (e.g. "2026-07-19" + "08:00") to a UTC Date
- * using the given IANA timezone (e.g. "America/Bogota").
- *
- * Uses Intl.DateTimeFormat to resolve the UTC offset for the timezone at
- * that specific date (handles DST correctly).
+ * El día de la tienda va de 12 h por detrás a 14 h por delante del día UTC; 1 h
+ * más cubre los avisos de citas que empiezan pasada la medianoche.
  */
-function localTimeToUTC(
-  dateStr: string,
-  timeStr: string,
-  timezone: string,
-): Date {
-  // Parse components
-  const [year, month, day] = dateStr.split('-').map(Number);
-  const [hours, minutes] = timeStr.split(':').map(Number);
-
-  // Build a formatter for the target timezone
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-
-  // Create a reference UTC date from the local components
-  // (treat the local time as if it were UTC to get a reference point)
-  const refUTC = Date.UTC(year, month - 1, day, hours, minutes, 0);
-
-  // Format the reference date in the target timezone to find the offset
-  const parts = fmt.formatToParts(new Date(refUTC));
-  const get = (type: string) =>
-    parseInt(parts.find((p) => p.type === type)?.value || '0', 10);
-
-  // The timezone-local representation of our reference UTC instant
-  const tzYear = get('year');
-  const tzMonth = get('month');
-  const tzDay = get('day');
-  const tzHour = get('hour');
-  const tzMinute = get('minute');
-
-  // What the timezone "thinks" the UTC instant is
-  const tzAsUTC = Date.UTC(tzYear, tzMonth - 1, tzDay, tzHour, tzMinute, 0);
-
-  // Offset = how much the timezone shifts from UTC
-  const offsetMs = tzAsUTC - refUTC;
-
-  // The actual UTC instant = local time - offset
-  return new Date(refUTC - offsetMs);
-}
+const HOUR_MS = 60 * 60 * 1000;
+const DAYS_BEHIND_MS = 12 * HOUR_MS;
+const DAYS_AHEAD_MS = 15 * HOUR_MS;
 
 /**
  * "Tu cita está por comenzar" notifications.
@@ -80,24 +37,26 @@ export class BookingProximityJob {
     private readonly event_emitter: EventEmitter2,
   ) {}
 
-  // Run every minute: one indexed query for today's bookings of all stores.
+  // Run every minute: one indexed query for the nearby bookings of all stores.
   @Cron('* * * * *')
   async handleBookingProximity() {
     let total_sent = 0;
 
     try {
-      // We filter on the same-day date because `date` is stored as DateTime
-      // in the schema and most bookings are local.
-      const today = new Date().toISOString().split('T')[0];
-      // QUI-1439: one read of today's bookings for every store. It used to load
+      const now = new Date();
+      // QUI-1500: `date` is the store's calendar day, not the UTC one. This read
+      // covers "today" in any timezone; the exact instant is checked per store.
+      const day = (offsetMs: number) =>
+        new Date(dateOnlyString(new Date(now.getTime() + offsetMs)));
+      // QUI-1439: one read of the nearby bookings for every store. It used to load
       // the full settings of all stores and query each one, every minute.
       const candidates = await this.prisma.bookings.findMany({
         where: {
           store: { is_active: true },
           status: { in: ['confirmed', 'arriving'] as any },
           date: {
-            gte: new Date(today + 'T00:00:00.000'),
-            lte: new Date(today + 'T23:59:59.999'),
+            gte: day(-DAYS_BEHIND_MS),
+            lte: day(DAYS_AHEAD_MS),
           },
         },
         include: {
@@ -125,8 +84,6 @@ export class BookingProximityJob {
         },
       });
 
-      const now = new Date();
-
       for (const store of stores) {
         const settings = (store.store_settings?.settings as any)?.appointments;
         const customProximity: number[] = Array.isArray(
@@ -136,7 +93,7 @@ export class BookingProximityJob {
           : DEFAULT_PROXIMITY_MINUTES;
 
         // Store timezone for converting local booking times to UTC
-        const tz = store.timezone || 'America/Bogota';
+        const tz = bookingStoreTimezone(store);
         const bookings = candidates.filter((b) => b.store_id === store.id);
 
         for (const proximityMin of customProximity) {
@@ -152,17 +109,8 @@ export class BookingProximityJob {
           );
 
           for (const booking of bookings) {
-            const dateStr =
-              booking.date instanceof Date
-                ? booking.date.toISOString().split('T')[0]
-                : String(booking.date).split('T')[0];
-
-            // Convert local booking time to UTC using the store's timezone
-            const bookingDatetimeUTC = localTimeToUTC(
-              dateStr,
-              booking.start_time,
-              tz,
-            );
+            const dateStr = dateOnlyString(booking.date);
+            const bookingDatetimeUTC = bookingInterval(booking, tz).startAt;
 
             if (
               bookingDatetimeUTC < targetStart ||

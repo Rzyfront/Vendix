@@ -83,7 +83,9 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
       'createCampaign',
       'sendCampaign',
       'estimateSavedCampaign',
+      'campaignSendWindow',
     ]);
+    api.campaignSendWindow.and.returnValue(of({ allowed: true, reason: null, send_at: '2026-10-27T15:00:00Z' }));
     api.activeCoupons.and.returnValue(of([{ id: 77, code: 'NAVIDAD20', name: 'Navidad' }]));
     api.emailTemplates.and.returnValue(of(TEMPLATES));
     api.sendCampaignTestEmail.and.returnValue(of({ sent_to: 'owner@shop.co' }));
@@ -151,6 +153,28 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
     expect(wizard().costChanged()).toBeTrue();
     const shown = (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ');
     expect(shown).toContain('Sin permiso registrado: 2 · también la reciben');
+  });
+
+  it('QUI-1495: fuera del horario dice cuándo saldrá y el botón programa en vez de enviar', async () => {
+    api.campaignSendWindow.and.returnValue(of({ allowed: false, reason: 'sunday', send_at: '2026-10-26T12:00:00Z' }));
+    wizard().subject.set('Hola');
+    wizard().body.set('Texto');
+    await wizard().goToReview();
+    await settle();
+    await settle();
+    const shown = (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ');
+    expect(api.campaignSendWindow).toHaveBeenCalledWith(null);
+    expect(shown).toContain('Los domingos no se puede enviar publicidad. Saldrá el');
+    expect(shown).toContain('26 de octubre');
+    expect(shown).toContain('Programar envío');
+    expect(shown).not.toContain('Enviar ahora');
+
+    // The draft keeps the moved date, and the notice says it.
+    api.createCampaign.and.returnValue(
+      of({ id: 30, estimate: ESTIMATE, scheduled_at: '2026-10-26T12:00:00Z' } as CrmCampaignWithEstimate),
+    );
+    await (fixture.componentInstance as CampaignWizardModalComponent).saveDraft();
+    expect(toast.success.calls.mostRecent().args[0]).toMatch(/borrador para el .*26 de octubre.*7:00/);
   });
 
   it('uses the shared <app-template-assignment> with its switch for the campaign template', async () => {

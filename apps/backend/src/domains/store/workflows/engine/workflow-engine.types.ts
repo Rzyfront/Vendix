@@ -164,6 +164,16 @@ export class WorkflowUnconfirmedEffectError extends WorkflowNonRetryableError {}
  */
 export class WorkflowBusyError extends Error {}
 
+/**
+ * QUI-1495: advertising outside its legal hours. Not a failure: the outbox
+ * runs the same row again at `until`, without spending an attempt.
+ */
+export class WorkflowDeferredError extends Error {
+  constructor(readonly until: Date) {
+    super(`Advertising waits for the legal hours until ${until.toISOString()}`);
+  }
+}
+
 export interface StartWorkflowInput {
   definitionId?: number;
   definitionKey?: string;
