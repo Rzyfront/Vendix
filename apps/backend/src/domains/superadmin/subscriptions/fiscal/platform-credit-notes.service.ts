@@ -26,6 +26,10 @@ import {
   dianLineExtension,
   dianSum,
 } from '../../../../common/money-kernel/dian-money';
+import {
+  hasInclusiveTax,
+  resolveInclusiveNoteLine,
+} from '../../../../common/money-kernel/inclusive-note-line';
 import { isDianUnitCode } from '../../../store/invoicing/providers/dian-direct/constants/dian-unit-codes';
 import {
   PlatformCreateCreditNoteDto,
@@ -34,13 +38,16 @@ import {
 import { PlatformDeliveryService } from './platform-delivery.service';
 import {
   NOTE_CORRECTABLE_SOURCES,
+  NoteSnapshotLine,
   NOTE_TYPE_LABEL,
+  NoteInclusiveLine,
   PlatformNoteComputation,
   PlatformNoteOriginal,
   PlatformNoteResult,
   PlatformNoteType,
   creditBalance,
   linePercent,
+  noteInclusiveLines,
   noteTaxSignature,
   totalNoteComputation,
 } from './platform-note.helpers';
@@ -139,6 +146,8 @@ export interface PlatformNotesOverview {
     unit_price: number;
     unit_code: string;
     tax_rate: number;
+    /** Set when `unit_price` already carries the tax; null otherwise. */
+    inclusive: NoteInclusiveLine | null;
   }>;
   notes: unknown[];
 }
@@ -252,7 +261,13 @@ export class PlatformCreditNotesService {
 
     const computation = isTotal
       ? totalNoteComputation(original)
-      : this.partialComputation(original, items);
+      : this.partialComputation(
+          original,
+          items,
+          type === 'credit_note' && items.some((i) => i.source_position)
+            ? await this.fiscal.listCreditedNoteLines(row.id)
+            : [],
+        );
 
     if (type === 'credit_note') this.assertWithinBalance(computation, balance);
 
@@ -295,10 +310,15 @@ export class PlatformCreditNotesService {
     }
   }
 
-  /** Partial note: the lines the operator typed, with the original's tax. */
+  /**
+   * Partial note: the lines the operator typed, with the original's tax. When
+   * that tax is included, the typed price carries it and the engine takes it out
+   * once (QUI-1496).
+   */
   private partialComputation(
     original: PlatformNoteOriginal,
     items: NonNullable<NoteDto['items']>,
+    credited: NoteSnapshotLine[],
   ): PlatformNoteComputation {
     const signature = noteTaxSignature(original.lines);
     if (signature.kind === 'mixed') {
@@ -310,11 +330,18 @@ export class PlatformCreditNotesService {
     const normalized = buildPlatformNoteLines(items as any[], {
       fallback_unit_code: original.lines[0]?.unit_code,
     });
-    return this.fiscal.computePlatformInvoiceTotals({
-      items: normalized.lines.map((l) => ({
+    const inclusive =
+      signature.kind === 'uniform' && hasInclusiveTax(signature.taxes);
+    const sources: Array<NoteInclusiveLine | null> = inclusive
+      ? this.creditedSources(original, items, credited)
+      : [];
+    const computation = this.fiscal.computePlatformInvoiceTotals({
+      items: normalized.lines.map((l, i) => ({
         description: l.description,
         quantity: l.quantity,
-        unit_price: l.unit_price,
+        ...(inclusive
+          ? resolveInclusiveNoteLine(l, sources[i])
+          : { unit_price: l.unit_price }),
         unit_code: l.unit_code,
         taxes:
           signature.kind === 'uniform'
@@ -322,6 +349,32 @@ export class PlatformCreditNotesService {
             : [],
       })),
     } as any) as unknown as PlatformNoteComputation;
+    sources.forEach((source, i) => {
+      if (source) computation.snapshotItems[i].source_position = source.source_position;
+    });
+    return computation;
+  }
+
+  /** Invoice line each note line credits; null for a line typed from scratch. */
+  private creditedSources(
+    original: PlatformNoteOriginal,
+    items: NonNullable<NoteDto['items']>,
+    credited: NoteSnapshotLine[],
+  ): Array<NoteInclusiveLine | null> {
+    const available = noteInclusiveLines(original.lines, credited);
+    return items.map((item, i) => {
+      if (item.source_position === undefined) return null;
+      const source = available.get(item.source_position);
+      if (!source) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_VALIDATE_001,
+          `Línea ${i + 1}: no corresponde a una línea de la factura ${original.document_number}, o está repetida en la nota. Deja una sola vez cada línea.`,
+          { source_position: item.source_position },
+        );
+      }
+      available.delete(item.source_position);
+      return source;
+    });
   }
 
   /**
@@ -353,6 +406,10 @@ export class PlatformCreditNotesService {
     }
     const original = await this.fiscal.loadPlatformNoteOriginal(row as any);
     const credited = await this.fiscal.sumCreditedNotes(row.id);
+    const inclusive = noteInclusiveLines(
+      original.lines,
+      await this.fiscal.listCreditedNoteLines(row.id),
+    );
     return {
       invoice: {
         id: row.id,
@@ -369,13 +426,17 @@ export class PlatformCreditNotesService {
       credit_balance: creditBalance(original.total, credited),
       can_create_notes: true,
       blocked_reason: null,
-      lines: original.lines.map((l) => ({
-        description: l.description,
-        quantity: Number(l.quantity),
-        unit_price: Number(l.unit_price),
-        unit_code: l.unit_code,
-        tax_rate: linePercent(l),
-      })),
+      lines: original.lines.map((l, i) => {
+        const charged = inclusive.get(l.position ?? i + 1) ?? null;
+        return {
+          description: l.description,
+          quantity: Number(l.quantity),
+          unit_price: charged?.unit_price ?? Number(l.unit_price),
+          unit_code: l.unit_code,
+          tax_rate: linePercent(l),
+          inclusive: charged,
+        };
+      }),
       notes,
     };
   }

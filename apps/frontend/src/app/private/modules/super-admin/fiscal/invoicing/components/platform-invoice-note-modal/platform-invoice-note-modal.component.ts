@@ -44,6 +44,7 @@ import {
   buildPlatformNotePayload,
   estimateLineTotal,
   estimateLinesTotal,
+  lineDiscount,
   exceedsCreditBalance,
   toNumber,
   validatePlatformNote,
@@ -193,12 +194,21 @@ function readNoteError(err: unknown): string {
                       (ngModelChange)="patchLine(i, { quantity: toNum($event) })"
                     />
                     <app-input
-                      label="Precio unitario"
+                      [label]="
+                        line.inclusive_taxes
+                          ? 'Precio unitario (impuesto incluido)'
+                          : 'Precio unitario'
+                      "
                       [currency]="true"
                       [ngModel]="line.unit_price"
                       (ngModelChange)="patchLine(i, { unit_price: toNum($event) })"
                     />
                   </div>
+                  @if (discountOf(line); as discount) {
+                    <p class="text-xs text-text-secondary text-right">
+                      Descuento de la factura: −{{ discount | currency }}
+                    </p>
+                  }
                   <p class="text-xs text-text-secondary text-right">
                     Línea (con impuestos): {{ lineTotal(line) | currency }}
                   </p>
@@ -283,6 +293,7 @@ export class PlatformInvoiceNoteModalComponent {
   readonly reasonMax = NOTE_REASON_MAX_LENGTH;
   readonly toNum = toNumber;
   readonly lineTotal = estimateLineTotal;
+  readonly discountOf = lineDiscount;
 
   readonly loading = signal(false);
   readonly loadError = signal<string | null>(null);
@@ -398,6 +409,8 @@ export class PlatformInvoiceNoteModalComponent {
       unit_price: toNumber(l.unit_price),
       unit_code: l.unit_code,
       tax_rate: toNumber(l.tax_rate),
+      inclusive_taxes: l.inclusive?.taxes,
+      source: l.inclusive ?? undefined,
     }));
   }
 
@@ -408,6 +421,7 @@ export class PlatformInvoiceNoteModalComponent {
       unit_price: 0,
       unit_code: null,
       tax_rate: toNumber(data?.lines[0]?.tax_rate),
+      inclusive_taxes: data?.lines[0]?.inclusive?.taxes,
     };
   }
 

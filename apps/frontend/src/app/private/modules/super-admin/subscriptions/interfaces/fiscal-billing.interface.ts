@@ -2,6 +2,10 @@
 // `buildNotePhaseView` y la expone igual en `store/invoicing`, en el rail de tenant
 // y acá. Reusar el tipo evita que una copia se desvíe.
 import type { DianTestSetNotePhase } from '../../../store/invoicing/interfaces/invoice.interface';
+import type {
+  InclusiveNoteSource,
+  InclusiveNoteTax,
+} from '@money-kernel/inclusive-note-line';
 
 export type SubscriptionFiscalEnvironment = 'test' | 'production';
 
@@ -902,6 +906,8 @@ export interface CreatePlatformNoteItemDto {
   quantity: number;
   unit_price: number;
   unit_code?: string;
+  /** Invoice line being credited; only sent when its price carries the tax. */
+  source_position?: number;
 }
 
 /** Body of `POST fiscal/credit-notes` and `POST fiscal/debit-notes`. */
@@ -928,12 +934,19 @@ export interface PlatformNoteResult {
   error_message: string | null;
 }
 
+/** A line whose `unit_price` already carries the tax. */
+export interface PlatformInvoiceNoteInclusiveLine extends InclusiveNoteSource {
+  source_position: number;
+  taxes: InclusiveNoteTax[];
+}
+
 export interface PlatformInvoiceNoteLine {
   description: string;
   quantity: string | number;
   unit_price: string | number;
   unit_code: string | null;
   tax_rate: string | number | null;
+  inclusive?: PlatformInvoiceNoteInclusiveLine | null;
 }
 
 export interface PlatformInvoiceNoteRow {

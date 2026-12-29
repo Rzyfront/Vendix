@@ -146,6 +146,7 @@ describe('PlatformCreditNotesService (fiscal_transmissions rail)', () => {
         .fn()
         .mockImplementation(() => computation('119.00')),
       sumCreditedNotes: jest.fn().mockResolvedValue(opts.credited ?? []),
+      listCreditedNoteLines: jest.fn().mockResolvedValue([]),
       listPlatformNotes: jest.fn().mockResolvedValue([]),
       issuePlatformNote: jest.fn().mockResolvedValue({ transmission_id: 77 }),
     };

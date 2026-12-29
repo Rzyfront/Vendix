@@ -1,6 +1,12 @@
+import {
+  inclusiveNoteLineTotal,
+  resolveInclusiveNoteLine,
+  type InclusiveNoteTax,
+} from '@money-kernel/inclusive-note-line';
 import type {
   CreatePlatformNoteDto,
   CreatePlatformNoteItemDto,
+  PlatformInvoiceNoteInclusiveLine,
   PlatformNoteDocumentType,
 } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
 
@@ -14,6 +20,10 @@ export interface PlatformNoteFormLine {
   unit_code?: string | null;
   /** Percentage (19 = 19 %). UI estimate only; never sent to the backend. */
   tax_rate: number;
+  /** Taxes of the invoice when `unit_price` carries them inside. */
+  inclusive_taxes?: InclusiveNoteTax[];
+  /** Invoice line it credits, when its price carries the tax. */
+  source?: PlatformInvoiceNoteInclusiveLine;
 }
 
 export interface PlatformNoteFormState {
@@ -38,8 +48,24 @@ export function toNumber(value: unknown): number {
 
 /** Estimated total of one line (tax included). The server stays authoritative. */
 export function estimateLineTotal(line: PlatformNoteFormLine): number {
+  if (line.inclusive_taxes) {
+    return inclusiveNoteLineTotal(
+      { quantity: toNumber(line.quantity), unit_price: toNumber(line.unit_price) },
+      line.inclusive_taxes,
+      line.source ?? null,
+    );
+  }
   const base = toNumber(line.quantity) * toNumber(line.unit_price);
   return round2(base * (1 + toNumber(line.tax_rate) / 100));
+}
+
+/** Invoice discount that line carries (0 when it has none or the price changed). */
+export function lineDiscount(line: PlatformNoteFormLine): number {
+  if (!line.source) return 0;
+  return resolveInclusiveNoteLine(
+    { quantity: toNumber(line.quantity), unit_price: toNumber(line.unit_price) },
+    line.source,
+  ).discount_amount;
 }
 
 export function estimateLinesTotal(lines: PlatformNoteFormLine[]): number {
@@ -76,6 +102,9 @@ export function buildPlatformNotePayload(
     };
     if (line.unit_code) {
       item.unit_code = line.unit_code;
+    }
+    if (line.source) {
+      item.source_position = line.source.source_position;
     }
     return item;
   });

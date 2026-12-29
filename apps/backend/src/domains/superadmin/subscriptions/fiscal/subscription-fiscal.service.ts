@@ -2416,6 +2416,21 @@ export class SubscriptionFiscalService {
     originalId: number,
     opts: { client?: any; excludeId?: number } = {},
   ): Promise<string[]> {
+    const snapshots = await this.creditedNoteSnapshots(originalId, opts);
+    return snapshots.map((m) => String(m?.totals?.total ?? 0));
+  }
+
+  /** Lines of those same notes: what each one already took from the invoice. */
+  async listCreditedNoteLines(originalId: number): Promise<NoteSnapshotLine[]> {
+    const snapshots = await this.creditedNoteSnapshots(originalId);
+    return snapshots.flatMap((m) => (Array.isArray(m?.items) ? m.items : []));
+  }
+
+  /** Snapshot of every credit note not rejected; null when it has none. */
+  private async creditedNoteSnapshots(
+    originalId: number,
+    opts: { client?: any; excludeId?: number } = {},
+  ): Promise<any[]> {
     const db = opts.client ?? this.prisma.withoutScope();
     const notes: Array<{ id: number }> = await db.fiscal_transmissions.findMany({
       where: {
@@ -2436,13 +2451,13 @@ export class SubscriptionFiscalService {
         orderBy: { id: 'asc' },
         select: { fiscal_transmission_id: true, metadata: true },
       });
-    const totals = new Map<number, string>();
+    const snapshots = new Map<number, any>();
     for (const r of rows) {
       if (r.metadata?.kind === 'platform_invoice_snapshot') {
-        totals.set(r.fiscal_transmission_id as number, String(r.metadata?.totals?.total ?? 0));
+        snapshots.set(r.fiscal_transmission_id as number, r.metadata);
       }
     }
-    return notes.map((n) => totals.get(n.id) ?? '0');
+    return notes.map((n) => snapshots.get(n.id) ?? null);
   }
 
   /** Notes linked to an invoice, newest first, in the shape the detail screen lists. */
