@@ -3,7 +3,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { provideZonelessChangeDetection, Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { LoyaltyOfferBannerComponent } from './loyalty-offer-banner.component';
 import { LoyaltyOrderInviteComponent } from './loyalty-order-invite.component';
@@ -140,6 +140,16 @@ describe('La tarjeta en la tienda en línea (QUI-1492)', () => {
     });
   });
 
+  it('la respuesta de un pedido anterior no pisa la del actual', async () => {
+    const answers: Record<string, Subject<unknown>> = { a: new Subject(), b: new Subject() };
+    const orderOffer = ({ order_token }: { order_token: string }) => answers[order_token];
+    const { page, set } = await render(LoyaltyOrderInviteComponent, { orderOffer }, { token: 'a' });
+    await set({ token: 'b' });
+    answers['b'].next(null);
+    answers['a'].next(OFFER);
+    expect(page.offer()).toBeNull();
+  });
+
   describe('los premios al pagar', () => {
     const REWARD = { ...OFFER.reward, id: 'premio-1', expires_at: null, reserved: false };
     const found = (value: object = {}) => () => of({ can_use: true, rewards: [REWARD], ...value });
@@ -229,6 +239,23 @@ describe('La tarjeta en la tienda en línea (QUI-1492)', () => {
       page.applied.set({ id: 'premio-1', label: 'x', coupon_code: 'PREMIO1', card_token: null });
       await set({ signedIn: false });
       expect(page.applied()).toBeNull();
+    });
+
+    it('un premio puesto siempre se puede quitar, aunque la lista falle o ya no lo traiga', async () => {
+      const other = found({ rewards: [{ ...REWARD, id: 'premio-2' }] });
+      for (const rewards of [() => failure('SYS_001', 500), () => of(null), other]) {
+        const applied = { id: 'premio-1', label: 'Café gratis', coupon_code: 'PREMIO1', card_token: null };
+        const { fixture, page, el } = await render(
+          LoyaltyRewardPickerComponent, { rewards }, { signedIn: true, applied },
+        );
+        const row = el.querySelector('[data-testid="applied-reward"]');
+        expect(row?.textContent).toContain('Café gratis');
+        row!.querySelector('button')!.click();
+        await fixture.whenStable();
+        expect(page.applied()).toBeNull();
+        expect(el.querySelector('[data-testid="applied-reward"]')).toBeNull();
+        TestBed.resetTestingModule();
+      }
     });
 
     it('sin tarjeta ni sesión no pregunta; apagada o con error no aparece nada', async () => {

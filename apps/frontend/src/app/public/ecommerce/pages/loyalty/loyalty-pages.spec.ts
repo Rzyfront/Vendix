@@ -202,6 +202,36 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     }
   });
 
+  it('juntar un pedido no le quita al teléfono su tarjeta confirmada: sus premios siguen disponibles', async () => {
+    const old = 'c'.repeat(43);
+    const cases: Array<[string, () => Observable<unknown>, string]> = [
+      ['confirmada', () => of({ ...CARD, verified: true }), old],
+      ['sin conexión', () => failure('SYS_001', 500), old],
+      ['sin confirmar', () => of(CARD), TOKEN],
+      ['ya no abre', () => failure('LOYALTY_CARD_NOT_FOUND', 404), TOKEN],
+      ['la sede la dejó', () => failure('LOYALTY_CARD_STORE_LEFT'), TOKEN],
+    ];
+    for (const [name, answer, kept] of cases) {
+      localStorage.clear();
+      rememberCard(old);
+      const card = jasmine.createSpy().and.callFake(answer);
+      const { page } = await render(
+        LoyaltyEnrollComponent,
+        { offer: () => of(OFFER), enroll: () => of({ card_token: TOKEN }), card },
+        { pedido: 'pedido-1' },
+      );
+      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      page.name.set('Ana');
+      page.phone.set('3000000001');
+      page.submit();
+      expect(card).withContext(name).toHaveBeenCalledOnceWith(old);
+      expect(rememberedCard()).withContext(name).toBe(kept);
+      expect(isOrderUsed('pedido-1')).withContext(name).toBeTrue();
+      expect(navigate).withContext(name).toHaveBeenCalledOnceWith(['/fidelidad', TOKEN], { replaceUrl: true });
+      TestBed.resetTestingModule();
+    }
+  });
+
   it('sin nombre o con un celular incompleto lo dice y no envía', async () => {
     const enroll = jasmine.createSpy();
     const { fixture, page, el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll });

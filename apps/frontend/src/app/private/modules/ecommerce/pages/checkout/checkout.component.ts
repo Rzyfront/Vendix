@@ -1158,6 +1158,8 @@ export class CheckoutComponent implements OnInit {
       const items = this.cart()?.items ?? [];
       untracked(() => {
         if (this.coupon_preview_timer) clearTimeout(this.coupon_preview_timer);
+        // Una respuesta del código o del carrito anterior no cambia el total.
+        this.coupon_preview_request?.unsubscribe();
         if (code.length < 3 || items.length === 0) {
           this.couponPreviewAmount.set(0);
           this.couponPreviewLoading.set(false);
@@ -1174,7 +1176,7 @@ export class CheckoutComponent implements OnInit {
         this.coupon_preview_timer = setTimeout(() => {
           if (this.coupon_code().trim().toUpperCase() !== code) return;
           this.couponPreviewLoading.set(true);
-          this.checkout_service
+          this.coupon_preview_request = this.checkout_service
             .previewCouponDiscount(
               { coupon_code: code, items: payloadItems },
               this.loyalty_reward()?.card_token,
@@ -2717,6 +2719,7 @@ export class CheckoutComponent implements OnInit {
   /** Motivo en español cuando el cupón no aplica (ver `ERROR_MESSAGES`). */
   readonly couponPreviewReason = signal<string | null>(null);
   private coupon_preview_timer: ReturnType<typeof setTimeout> | null = null;
+  private coupon_preview_request?: Subscription;
 
   readonly couponDiscount = computed(() => this.couponPreviewAmount());
 

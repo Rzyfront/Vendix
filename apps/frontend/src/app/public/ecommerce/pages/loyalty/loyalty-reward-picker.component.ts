@@ -25,19 +25,27 @@ export interface AppliedLoyaltyReward {
   imports: [ButtonComponent, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (found(); as f) {
+    @if (found() || applied()) {
       <section
         class="my-4 flex flex-col gap-2 rounded-2xl border border-border bg-background p-3 text-sm text-text-primary"
         aria-labelledby="loyalty-rewards-title"
         data-testid="loyalty-rewards"
       >
         <h4 id="loyalty-rewards-title" class="font-bold">Tu tarjeta de fidelidad</h4>
-        @if (!f.can_use) {
+        @if (unlisted(); as reward) {
+          <div class="flex min-h-11 flex-wrap items-center justify-between gap-2" data-testid="applied-reward">
+            <span class="min-w-0 font-semibold">{{ reward.label }}</span>
+            <app-button size="sm" variant="outline" customClasses="min-h-11" (clicked)="remove()">
+              Quitar premio
+            </app-button>
+          </div>
+        }
+        @if (found()?.can_use === false) {
           <p data-testid="confirm-how">
             Para usar tus premios en línea confirma tu tarjeta: entra con tu cuenta, o muéstrala una vez en la caja.
           </p>
         } @else {
-          @for (reward of f.rewards; track reward.id) {
+          @for (reward of found()?.rewards ?? []; track reward.id) {
             <div class="flex min-h-11 flex-wrap items-center justify-between gap-2" data-testid="reward">
               <span class="min-w-0">
                 <span class="font-semibold">{{ text(reward) }}</span>
@@ -105,6 +113,13 @@ export class LoyaltyRewardPickerComponent {
   /** El producto del premio que falta en el pedido. */
   readonly missing = signal<string | null>(null);
   readonly blocked = computed(() => this.couponTyped() || this.applied() !== null);
+
+  /** El premio puesto, si la lista no cargó o ya no lo trae: siempre se puede quitar. */
+  readonly unlisted = computed(() => {
+    const applied = this.applied();
+    const found = this.found();
+    return applied && !(found?.can_use && found.rewards.some(({ id }) => id === applied.id)) ? applied : null;
+  });
 
   constructor() {
     effect(() => {

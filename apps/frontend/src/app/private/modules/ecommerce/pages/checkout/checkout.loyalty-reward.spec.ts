@@ -4,7 +4,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormBuilder } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { NEVER, of } from 'rxjs';
+import { NEVER, of, Subject } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -31,7 +31,7 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
 
   beforeEach(() => {
     checkout = jasmine.createSpyObj('CheckoutService', [
-      'checkout', 'prepareWompiPayment', 'startAddi', 'requiresPaymentReceiptFor',
+      'checkout', 'prepareWompiPayment', 'startAddi', 'requiresPaymentReceiptFor', 'previewCouponDiscount',
     ]);
     checkout.requiresPaymentReceiptFor.and.returnValue(false);
     checkout.prepareWompiPayment.and.returnValue(NEVER);
@@ -67,6 +67,8 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
     TestBed.overrideComponent(CheckoutComponent, {
       set: { template: '', imports: [], styles: [], styleUrls: [] },
     });
+    // La carga inicial no hace falta aquí y pide servicios que no están.
+    spyOn(CheckoutComponent.prototype, 'ngOnInit');
     component = TestBed.createComponent(CheckoutComponent).componentInstance;
     spyOn(component, 'collectGuestData').and.returnValue(true);
     spyOn(component, 'toGuestCustomer').and.returnValue(undefined);
@@ -113,6 +115,25 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
     placeWithWompi();
     expect(checkout.checkout.calls.mostRecent().args[0].coupon_code).toBeUndefined();
     expect(checkout.checkout.calls.mostRecent().args[3]).toBeUndefined();
+  });
+
+  it('al quitar el premio, una respuesta tardía no deja el total rebajado', () => {
+    const preview = new Subject<any>();
+    checkout.previewCouponDiscount.and.returnValue(preview);
+    jasmine.clock().install();
+    try {
+      component.useLoyaltyReward({ id: 'p1', label: 'Café gratis', coupon_code: 'PREMIO1', card_token: null });
+      TestBed.tick();
+      jasmine.clock().tick(600);
+      expect(checkout.previewCouponDiscount).toHaveBeenCalledTimes(1);
+      component.useLoyaltyReward(null);
+      TestBed.tick();
+      preview.next({ data: { valid: true, discount_amount: 8000 } });
+      expect(component.couponDiscount()).toBe(0);
+      expect(component.couponPreviewLoading()).toBeFalse();
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 
   it('un premio rechazado al confirmar se explica a quien compra', () => {

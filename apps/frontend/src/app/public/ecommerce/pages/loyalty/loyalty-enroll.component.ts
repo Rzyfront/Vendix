@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signa
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
+import { catchError, map, Observable, of, switchMap, tap } from 'rxjs';
 import { AuthFacade } from '../../../../core/store';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { TableContextService } from '../../../../private/modules/ecommerce/services/table-context.service';
@@ -12,7 +13,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { LegalPreviewModalComponent } from '../../components/legal-preview-modal/legal-preview-modal.component';
 import { LegalService, PendingDocument } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
-import { closeOffer, markOrderUsed, rememberCard } from './loyalty-phone.util';
+import { closeOffer, markOrderUsed, rememberCard, rememberedCard } from './loyalty-phone.util';
 import { LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
 import { earnText, endText, programRules, rewardText, welcomeText } from './loyalty-text.util';
 
@@ -239,13 +240,17 @@ export class LoyaltyEnrollComponent {
           ? { order_token: this.order_token }
           : this.order_id && { order_id: this.order_id }),
       })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: ({ card_token }) => {
+      .pipe(
+        tap(() => {
           closeOffer();
           if (order) markOrderUsed(order);
-          // Con su cuenta no hace falta: la tarjeta es de la cuenta, no del teléfono.
-          if (!this.auth.isAuthenticated()) rememberCard(card_token);
+        }),
+        switchMap(({ card_token }) => this.keepsOldCard().pipe(map((keeps) => ({ card_token, keeps })))),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ card_token, keeps }) => {
+          if (!keeps) rememberCard(card_token);
           void this.router.navigate(['/fidelidad', card_token], { replaceUrl: true });
         },
         error: (error: unknown) => {
@@ -260,5 +265,23 @@ export class LoyaltyEnrollComponent {
           if (errorCode === 'LOYALTY_TERMS_CHANGED' || errorCode === 'LOYALTY_NOT_AVAILABLE') this.load();
         },
       });
+  }
+
+  /**
+   * Si el teléfono sigue con lo que recordaba. Con su cuenta no guarda nada: la tarjeta es de
+   * la cuenta. Un enlace ya confirmado usa premios en línea y el nuevo todavía no: solo se
+   * cambia si el anterior no está confirmado o ya no abre. Si no se pudo saber, se queda.
+   */
+  private keepsOldCard(): Observable<boolean> {
+    if (this.auth.isAuthenticated()) return of(true);
+    const old = rememberedCard();
+    if (!old) return of(false);
+    return this.api.card(old).pipe(
+      map(({ verified }) => verified),
+      catchError((error: unknown) => {
+        const { errorCode } = parseApiError(error);
+        return of(errorCode !== 'LOYALTY_CARD_NOT_FOUND' && errorCode !== 'LOYALTY_CARD_STORE_LEFT');
+      }),
+    );
   }
 }

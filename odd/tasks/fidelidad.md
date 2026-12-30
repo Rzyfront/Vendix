@@ -119,6 +119,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - `GET rewards` da los premios al pagar: con sesión, los de la cuenta; sin ella, los del enlace que recuerda el teléfono, si está confirmado.
 - El premio ocupa el lugar del cupón (`coupon_code`): no se juntan. Si falta su producto se avisa, no se agrega solo.
 - El teléfono recuerda el enlace solo sin sesión, y lo olvida al eliminar la tarjeta o si deja de abrir.
+- Activar otra vez en ese teléfono (por ejemplo, desde un pedido) no cambia el enlace recordado si ya está confirmado: el nuevo nace sin confirmar y no usa premios en línea.
 
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
@@ -214,3 +215,4 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Condición para encender: el interruptor «Fidelidad» no aparece en tres editores de módulos, que no pasan `loyaltyAvailable`: usuarios de la organización (`user-config-modal.component.ts`), superadmin (`tenant-modules.component.ts`) y configuración general (`general-settings-form.component.html`). Va en otro PR. Sigue vigente la de los tres interruptores de «Dónde se ofrece» que se guardan y no hacen nada.
 - 2026-12-30 · T4c. Sin migraciones. «QR de la tienda y de las mesas» y «Al terminar una compra en línea» ya se leen. El QR propio se registra como `own_qr` y la franja como `store_qr`.
 - 2026-12-30 · En la mesa no hay pago en línea del pedido, así que el premio se usa ahí con el mesero o en la caja.
+- 2026-12-30 · T4c, corrección 1. Juntar un pedido guardaba el enlace nuevo encima del confirmado y el invitado perdía sus premios en línea. «Quitar premio» sale siempre que haya uno puesto, y la vista previa del descuento se cancela al cambiar el código o el carrito.

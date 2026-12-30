@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
+import { Subscription } from 'rxjs';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { isOrderUsed } from './loyalty-phone.util';
 import { LoyaltyProgramView, LoyaltyPublicService } from './loyalty-public.service';
@@ -42,6 +43,7 @@ export class LoyaltyOrderInviteComponent {
   private readonly api = inject(LoyaltyPublicService);
   private readonly money = inject(CurrencyFormatService);
   private readonly destroyRef = inject(DestroyRef);
+  private request?: Subscription;
   readonly offer = signal<LoyaltyProgramView | null>(null);
 
   private readonly format = (value: number) => this.money.format(value);
@@ -66,10 +68,11 @@ export class LoyaltyOrderInviteComponent {
 
   /** Si falla o no se puede juntar, no aparece nada: el seguimiento sigue igual. */
   private load(token: string | null, order_id: number | null): void {
+    this.request?.unsubscribe();
     this.offer.set(null);
     const order = token || (order_id ? String(order_id) : '');
     if (!order || isOrderUsed(order)) return;
-    this.api
+    this.request = this.api
       .orderOffer(token ? { order_token: token } : { order_id: order_id! })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({ next: (offer) => this.offer.set(offer), error: () => this.offer.set(null) });
