@@ -91,6 +91,28 @@ describe('Ventas anteriores en dos hojas · cascada real (u6-06)', () => {
     expect((await classify([sales, stock]))[1]).toMatchObject({ target: { key: 'products' } });
   });
 
+  describe('lo que volvió no es lo que se vendió', () => {
+    it.each<[string, string[]]>([
+      ['Devoluciones', LINES],
+      ['Garantías', LINES],
+      ['Cambios', LINES],
+      ['Notas crédito', LINES],
+      ['Hoja3', [...LINES, 'Motivo devolución']],
+      ['Hoja3', [...LINES.slice(0, 3), 'Cantidad devuelta', 'Total']],
+    ])('«%s» con %j va a donde iba sola, y la de productos vendidos sigue con las ventas', async (name, headers) => {
+      const returned = lines(name, headers, ['FV-1']);
+      const [[alone], found] = [await classify([returned]), await classify([sales, lines('Detalle'), returned])];
+      expect(found[2]).toEqual({ ...alone, table_id: 't2', decisions: expect.anything() });
+      expect(found[2].decisions.map((d) => [d.kind, d.status])).toEqual(alone.decisions.map((d) => [d.kind, d.status]));
+      isSales(found[1]);
+    });
+
+    it('sin una hoja de ventas, la de devoluciones no hace ventas a otra', async () => {
+      const returned: Sheet = { ...sales, name: 'Devoluciones' };
+      isAsked((await classify([lines('Detalle'), returned]))[0]);
+    });
+  });
+
   describe('un catálogo con sus filas numeradas no es de ventas', () => {
     const numbers = Array.from({ length: 30 }, (_, i) => String(i + 1));
     const plain: Sheet = { name: 'Ventas', rows: [HEADS, ...numbers.map((n, i) => [n, '2025-03-01', String(52123450 + i), `Cliente ${n}`, '3000', 'Ana'])] };
@@ -131,10 +153,40 @@ describe('Ventas anteriores en dos hojas · cascada real (u6-06)', () => {
       expect(chosen.unsupported_kind).toBe('historical_sales');
     });
 
-    it('con otra seña sí es de las ventas: el número se repite, o dice «Factura»', async () => {
-      const columns = ['SKU', 'Nombre', 'Precio de venta', 'Cantidad'];
-      isSales((await classify([list('Hoja2', ['No.', ...columns], ['5', '5', '2', '9']), plain]))[0]);
-      isSales((await classify([list('Hoja2', ['No. factura', ...columns], ['5', '2', '9']), plain]))[0]);
+    const SOLD = ['SKU', 'Nombre', 'Precio de venta', 'Cantidad'];
+    it('dice «Factura»: es de las ventas, también si sus números van 1, 2, 3', async () => {
+      for (const own of [['5', '2', '9'], ['1', '2', '3']]) isSales((await classify([list('Hoja2', ['No. factura', ...SOLD], own), plain]))[0]);
+    });
+
+    it('un «No.» con letras que es el de las ventas también lo es; con letras y de ninguna venta, no', async () => {
+      isSales((await classify([list('Hoja2', ['No.', ...SOLD], ['FV-1', 'FV-1', 'FV-2']), sales]))[0]);
+      const other = list('Hoja2', ['No.', ...SOLD], ['A-1', 'A-1', 'A-2']);
+      const [[alone], [next]] = [await classify([other]), await classify([other, sales])];
+      expect(next).toEqual(alone);
+    });
+
+    // «sola»: it goes where it went without the sales. «pregunta»: nobody decides for the person.
+    it.each<[string, string, string[], string[]]>([
+      ['sola', 'Mercancía', ['No.', 'Código de barras', 'SKU', 'Nombre', 'Categoría', 'Marca', 'Costo', 'Precio de venta', 'Cantidad'], ['1', '1', '2', '2', '3']],
+      ['sola', 'Hoja2', ['No.', 'SKU', 'Nombre', 'Talla', 'Color', 'Costo', 'Precio de venta', 'Cantidad'], ['1', '1', '2', '2', '3']],
+      ['sola', 'Variantes', ['No.', 'SKU', 'Producto', 'Talla', 'Precio', 'Cantidad'], ['1', '1', '2']],
+      ['pregunta', 'Bodega principal', ['No.', 'SKU', 'Nombre', 'Precio de venta', 'Cantidad'], ['1', '2', '3', '1', '2']],
+      ['pregunta', 'Hoja2', ['No.', 'SKU', 'Nombre', 'Precio de venta', 'Cantidad'], ['1', '2', '3', '1', '2', '3']],
+      ['pregunta', 'Hoja2', ['No.', 'SKU', 'Nombre', 'Precio de venta', 'Cantidad'], ['5', '5', '2', '9']],
+      ['sola', 'Ajustes', ['No.', 'SKU', 'Producto', 'Cantidad'], ['1', '1', '3']],
+      ['sola', 'Conteo', ['No.', 'SKU', 'Producto', 'Cantidad'], ['1', '1', '3']],
+      ['sola', 'Cotizaciones', ['No.', 'SKU', 'Producto', 'Cantidad', 'Precio'], ['1', '1', '3']],
+      ['sola', 'Recetas', ['No.', 'Producto', 'Ingrediente', 'Cantidad', 'Unidad'], ['1', '1', '2']],
+    ])('que el «No.» se repita no dice nada (%s): «%s» con %j y %j', async (goes, name, headers, own) => {
+      const sheet = list(name, headers, own);
+      for (const deferred of Object.values(catalogs)) {
+        const [[alone], [next]] = [await classify([sheet], {}, deferred), await classify([sheet, plain], {}, deferred)];
+        expect(next.unsupported_kind ?? null).not.toBe('historical_sales');
+        if (goes === 'sola') expect(next).toEqual(alone);
+        else isAsked(next);
+        const [chosen] = await classify([sheet, plain], { person_targets: { '1|s0': 'products' } }, deferred);
+        expect(chosen).toMatchObject({ target: { key: 'products', decided_by: 'user' } });
+      }
     });
   });
 });
