@@ -180,6 +180,26 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     return token;
   };
 
+  const invoice = async (store_id: number, order_id: number, status: 'accepted' | 'draft' | 'voided') => {
+    const entity = await raw.accounting_entities.create({
+      data: { organization_id, store_id, scope: 'STORE', name: `Entidad ${++next}` },
+    });
+    await raw.invoices.create({
+      data: {
+        organization_id, store_id, accounting_entity_id: entity.id, order_id, status,
+        invoice_type: 'sales_invoice', invoice_number: `FT-${run}-${++next}`, issue_date: new Date(),
+      },
+    });
+  };
+  const receivable = async (store_id: number, order_id: number) => {
+    await raw.accounts_receivable.create({
+      data: {
+        store_id, organization_id, customer_id: await cashier(), source_type: 'credit_sale', source_id: order_id,
+        original_amount: 20_000, balance: 20_000, issue_date: new Date(), due_date: new Date(),
+      },
+    });
+  };
+
   describe('celular nuevo', () => {
     it('crea el cliente y un enlace `new`: avance y premios, sin compras ni premios en línea', async () => {
       const w = await world();
@@ -244,10 +264,12 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       const w = await world();
       const phone = newPhone();
       const owner = await newCustomer(w.store_id, phone);
-      const before = await sell(w.store_id, owner);
+      // La compra del dueño va después de su tarjeta: así sí suma en la cuenta.
+      await enroll(w, phone, {}, owner);
+      const own = await sell(w.store_id, owner);
+      await ledger.evaluate({ type: 'order', id: own.id });
       const open = await sell(w.store_id, null);
       const token = await enroll(w, phone, { source: 'checkout', order_token: await orderToken(w.store_id, open.id) });
-      await ledger.evaluate({ type: 'order', id: before.id });
 
       await expect(prisma.orders.findUniqueOrThrow({ where: { id: open.id } })).resolves.toMatchObject({ customer_id: owner });
       expect((await linkOf(token)).account.stamps_balance).toBe(3);
@@ -261,6 +283,36 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       const token = await enroll(w, newPhone(), { order_token: await orderToken(w.store_id, order.id) });
       await expect(prisma.orders.findUniqueOrThrow({ where: { id: order.id } })).resolves.toMatchObject({ customer_id: someone });
       expect(await prisma.loyalty_card_orders.count({ where: { card_id: (await linkOf(token)).id } })).toBe(0);
+    });
+
+    it.each([
+      ['factura aceptada', 'accepted'],
+      ['factura en borrador', 'draft'],
+      ['cartera abierta', null],
+    ] as const)('una venta sin cliente con %s se queda como está y no da sello', async (_, status) => {
+      const w = await world();
+      const order = await sell(w.store_id, null);
+      if (status) await invoice(w.store_id, order.id, status);
+      else await receivable(w.store_id, order.id);
+      const token = await enroll(w, newPhone(), { source: 'checkout', order_token: await orderToken(w.store_id, order.id) });
+
+      await expect(prisma.orders.findUniqueOrThrow({ where: { id: order.id } })).resolves.toMatchObject({ customer_id: null });
+      const link = await linkOf(token);
+      expect(await prisma.loyalty_card_orders.count({ where: { card_id: link.id } })).toBe(0);
+      // La tarjeta sí queda activa, con su sello de regalo.
+      expect(link.account.stamps_balance).toBe(1);
+    });
+
+    it('una factura anulada no impide dejar la venta a nombre de quien activa', async () => {
+      const w = await world();
+      const order = await sell(w.store_id, null);
+      await invoice(w.store_id, order.id, 'voided');
+      const token = await enroll(w, newPhone(), { source: 'checkout', order_token: await orderToken(w.store_id, order.id) });
+      const { account } = await linkOf(token);
+      await expect(prisma.orders.findUniqueOrThrow({ where: { id: order.id } })).resolves.toMatchObject({
+        customer_id: account.customer_id,
+      });
+      expect(account.stamps_balance).toBe(2);
     });
 
     it('la caja confirma uno y los demás sin confirmar dejan de abrir', async () => {

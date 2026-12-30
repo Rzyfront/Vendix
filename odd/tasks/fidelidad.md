@@ -99,3 +99,5 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · `/fidelidad` recibe el pedido en `?pedido=<enlace del pedido>` y la mesa por el QR ya abierto: `fidelidad-tienda` solo tiene que enlazar.
 - 2026-12-29 · Pendiente en `fidelidad-premio-linea`: `POST card/reward/:id/prepare`. Debe exigir `canRedeemOnline`.
 - 2026-12-29 · Pendiente en `fidelidad-google`: el botón de la billetera y, en `loyalty-terms.ts`, decir qué datos recibe Google (sube `TEXT_VERSION`).
+- 2026-12-30 · T4a, corrección 1. Una venta sin cliente con factura viva (también en borrador) o cartera abierta no pasa a nombre de quien activa la tarjeta: no se enlaza y no da sello. Por confirmar con Rafael si debe sumar igual.
+- 2026-12-30 · Pendiente en `fidelidad-tienda`: el QR propio abre `/fidelidad` a secas, igual que un enlace de la tienda, así que hoy se registra como `store_qr`. La franja debe marcar su origen para distinguirlos.

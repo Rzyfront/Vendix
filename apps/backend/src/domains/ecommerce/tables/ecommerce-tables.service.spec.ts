@@ -307,6 +307,14 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(await seen([{ card: { holder_name: 'Ana Prueba' } }])).toEqual({ id: 9, name: 'Ana' });
     });
 
+    it('solo cuenta la tarjeta del cliente que tiene hoy la orden', async () => {
+      await seen([]);
+      const asked = prismaMock.orders.findFirst.mock.calls.find(([args]: any) => args.select?.loyalty_card_orders);
+      expect(asked[0].select.loyalty_card_orders.where).toEqual({
+        card: { confirmed_at: null, account: { customer_id: 9 } },
+      });
+    });
+
     it('si eliminó la tarjeta, «Cliente»', async () => {
       expect(await seen([{ card: { holder_name: null } }])).toEqual({ id: 9, name: 'Cliente' });
     });

@@ -3,11 +3,12 @@ import { Component, provideZonelessChangeDetection, signal, Type } from '@angula
 import { TestBed } from '@angular/core/testing';
 import { Meta } from '@angular/platform-browser';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 import { ColorUtils } from '../../../../core/utils/color.utils';
 import { TableContextService } from '../../../../private/modules/ecommerce/services/table-context.service';
 import { NotFoundRedirectComponent } from '../../../../shared/components/not-found-redirect/not-found-redirect.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
+import { LegalService } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyCardComponent } from './loyalty-card.component';
 import { LoyaltyEnrollComponent } from './loyalty-enroll.component';
@@ -49,13 +50,14 @@ const failure = (error_code: string, status = 409) =>
 class NotFoundStub {}
 const SWAP_404 = { remove: { imports: [NotFoundRedirectComponent] }, add: { imports: [NotFoundStub] } };
 
-async function render<T>(page: Type<T>, api: object, options: { table?: string; pedido?: string } = {}) {
+async function render<T>(page: Type<T>, api: object, options: { table?: string; pedido?: string; legal?: () => Observable<unknown> } = {}) {
   await TestBed.configureTestingModule({
     imports: [page],
     providers: [
       provideZonelessChangeDetection(),
       provideRouter([]),
       { provide: LoyaltyPublicService, useValue: api },
+      { provide: LegalService, useValue: { getPendingDocumentsForCustomer: options.legal ?? (() => of([])) } },
       { provide: TableContextService, useValue: { tableToken: signal(options.table ?? null) } },
       { provide: CurrencyFormatService, useValue: { format: (value: number) => `$${value}` } },
       {
@@ -85,6 +87,25 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     expect(el.textContent).toContain('Empiezas con un sello de regalo.');
     expect(el.textContent).not.toMatch(/Apple|Google/);
     expect(el.querySelector<HTMLInputElement>('[data-testid="promotions"]')?.checked).toBeFalse();
+  });
+
+  it('enlaza la política de datos de la tienda y la abre', async () => {
+    const legal = () =>
+      of([
+        { document_type: 'TERMS_OF_SERVICE', title: 'Términos', version: '1', content: 'Otra cosa' },
+        { document_type: 'PRIVACY_POLICY', title: 'Política de datos', version: '2', content: 'Cuidamos tus datos.' },
+      ]);
+    const { fixture, page, el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER) }, { legal });
+    el.querySelector<HTMLButtonElement>('[data-testid="policy"]')!.click();
+    await fixture.whenStable();
+    expect(page.policyOpen()).toBeTrue();
+    expect(document.body.textContent).toContain('Cuidamos tus datos.');
+  });
+
+  it('si la política no carga, no muestra un enlace vacío y se puede activar', async () => {
+    const { el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER) }, { legal: () => failure('SYS_001', 500) });
+    expect(el.querySelector('[data-testid="policy"]')).toBeNull();
+    expect(el.textContent).toContain('Aceptar y activar mi tarjeta');
   });
 
   it('se activa sin marcarla y abre la tarjeta', async () => {

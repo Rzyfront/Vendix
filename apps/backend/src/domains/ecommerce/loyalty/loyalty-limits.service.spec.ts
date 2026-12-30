@@ -5,16 +5,13 @@ function fakeRedis() {
   const values = new Map<string, number | string>();
   return {
     values,
-    incr: jest.fn(async (key: string) => {
+    set: jest.fn(async (key: string, value: string) => (values.has(key) ? null : (values.set(key, value), 'OK'))),
+    eval: jest.fn(async (script: string, _: number, key: string, arg: string | number) => {
+      if (!script.includes('INCR')) return values.get(key) === arg ? Number(values.delete(key)) : 0;
       const next = Number(values.get(key) ?? 0) + 1;
       values.set(key, next);
       return next;
     }),
-    expire: jest.fn(async () => 1),
-    set: jest.fn(async (key: string, value: string) => (values.has(key) ? null : (values.set(key, value), 'OK'))),
-    eval: jest.fn(async (_: string, __: number, key: string, owner: string) =>
-      values.get(key) === owner ? Number(values.delete(key)) : 0,
-    ),
   };
 }
 const BUSY = { errorCode: 'LOYALTY_ENROLL_BUSY' };
@@ -62,8 +59,17 @@ describe('límite de activaciones (QUI-1492)', () => {
     expect(keys).not.toContain('10.0.0.1');
   });
 
+  it('cuenta y pone el vencimiento en un solo paso', async () => {
+    const redis = fakeRedis();
+    await new LoyaltyLimitsService(redis as never).checkEnroll({
+      store_id: 1, ip: '10.0.0.1', phone: phone(1), device: device(1),
+    });
+    expect(redis.eval.mock.calls.map(([, , , seconds]) => seconds)).toEqual([600, 600, 3600, 3600]);
+    for (const [script] of redis.eval.mock.calls) expect(script).toMatch(/INCR[\s\S]*TTL[\s\S]*EXPIRE/);
+  });
+
   it('sin Redis no bloquea a nadie', async () => {
-    const redis = { incr: jest.fn().mockRejectedValue(new Error('caído')) };
+    const redis = { eval: jest.fn().mockRejectedValue(new Error('caído')) };
     await new LoyaltyLimitsService(redis as never).checkEnroll({ store_id: 1, ip: '10.0.0.1', phone: phone(1) });
   });
 });

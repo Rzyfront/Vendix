@@ -16,6 +16,7 @@ import {
 } from '../../customers/consent/customer-consent';
 import { CustomersService } from '../../customers/customers.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import { LIVE_TITULAR_INVOICE_WHERE } from '../../orders/utils/invoice-lock.util';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { LoyaltySecretsService } from '../loyalty-secrets.service';
 import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
@@ -351,8 +352,9 @@ export class LoyaltyCardsService {
 
   /**
    * La compra desde la que activó. Si la orden no tiene cliente queda a su nombre;
-   * nunca reemplaza a otro. `order_id` lo da el servidor, a partir del enlace de la
-   * mesa o del pedido.
+   * nunca reemplaza a otro. Con factura (también en borrador) o cartera abierta no se
+   * toca, como al editarla: esa compra no se enlaza ni da sello. `order_id` lo da el
+   * servidor, a partir del enlace de la mesa o del pedido.
    */
   private async linkOrder(
     card: { id: number; account_id: number },
@@ -365,11 +367,16 @@ export class LoyaltyCardsService {
     });
     const linked = await this.inStore(store_id, organization_id, () =>
       this.prisma.$transaction(async (tx: Tx) => {
-        const { count } = await tx.orders.updateMany({
-          where: { id: order_id, store_id, customer_id: null },
-          // Una orden lleva cliente o alias, nunca los dos (`orders_customer_xor_alias`).
-          data: { customer_id, customer_alias: null, updated_at: new Date() },
+        const open_receivables = await tx.accounts_receivable.count({
+          where: {
+            store_id,
+            source_type: { in: ['credit_sale', 'order'] },
+            source_id: order_id,
+            balance: { gt: 0 },
+            status: { notIn: ['paid', 'cancelled', 'written_off'] },
+          },
         });
+        const count = open_receivables ? 0 : await this.takeOrder(tx, order_id, store_id, customer_id);
         if (count > 0) {
           await this.history.record(tx, {
             orderId: order_id,
@@ -389,6 +396,21 @@ export class LoyaltyCardsService {
       }),
     );
     if (linked) await this.ledger.evaluate({ type: 'order', id: order_id });
+  }
+
+  /** Pone el cliente solo si no hay otro ni factura viva, en una misma escritura. */
+  private async takeOrder(tx: Tx, order_id: number, store_id: number, customer_id: number) {
+    const { count } = await tx.orders.updateMany({
+      where: {
+        id: order_id,
+        store_id,
+        customer_id: null,
+        invoices: { none: LIVE_TITULAR_INVOICE_WHERE },
+      },
+      // Una orden lleva cliente o alias, nunca los dos (`orders_customer_xor_alias`).
+      data: { customer_id, customer_alias: null, updated_at: new Date() },
+    });
+    return count;
   }
 
   // ── El enlace ──────────────────────────────────────────────────────────────
