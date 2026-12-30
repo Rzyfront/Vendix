@@ -19366,6 +19366,7 @@ enum crm_message_channel_enum {
   sms
   email
   internal_note
+  loyalty_card
 }
 
 /// QUI-580 — personal reminders log (bitácora). Each row belongs to ONE user
