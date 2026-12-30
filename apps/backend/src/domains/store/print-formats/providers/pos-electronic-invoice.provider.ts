@@ -9,7 +9,7 @@ import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import {
-  FISCAL_DOCUMENT_PRINT_INCLUDE,
+  FISCAL_INVOICE_PRINT_INCLUDE,
   formatFiscalMoney,
   mapFiscalDocumentToPrintData,
   resolveRawLogoKey,
@@ -54,13 +54,13 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
     // Buscar por ID de factura directa o por ID de orden
     let invoice = await this.prisma.invoices.findFirst({
       where: { id, store_id: storeId },
-      include: FISCAL_DOCUMENT_PRINT_INCLUDE,
+      include: FISCAL_INVOICE_PRINT_INCLUDE,
     });
 
     if (!invoice) {
       invoice = await this.prisma.invoices.findFirst({
         where: { order_id: id, store_id: storeId },
-        include: FISCAL_DOCUMENT_PRINT_INCLUDE,
+        include: FISCAL_INVOICE_PRINT_INCLUDE,
       });
     }
 
