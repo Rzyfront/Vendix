@@ -106,6 +106,8 @@ const VOUCHER = / (facturas?|fact|comprobante|consecutivo|recibo|pedido|orden|re
 /** The code of anything: neither is there a figure alone the document of somebody. */
 const CODE =
   / (codigos?|cod|referencias?|ref|numeros?|num|nro|no|id|item|articulo|producto|sku|plu|barras|ean|serial(es)?|serie|lote|placa|cuenta|transaccion|autorizacion|registro|documentos?|doc) /;
+/** Only a figure, and as long as a cédula. */
+const LIKE_A_DOCUMENT = /^\s*\d[\d.,\s-]{5,}$/;
 const ONLY_A_NUMBER = /^\s*[a-z]{0,6}[\s#-]*\d[\d\s.,]*$/i;
 /** «CC 52123456» says by itself that it is a document. */
 const LABELLED = /^\s*(c\.?\s?c|c\.?\s?e|t\.?\s?i|n\.?i\.?t|p\.?p\.?t|p\.?e\.?p|pas(aporte)?|rut|ced(ula)?)(?![a-z])/i;
@@ -196,13 +198,17 @@ export class ImportPersonRows {
   private readonly documentsOfOthers: ReadonlySet<number>;
   /** «Documento» that may be the number of an invoice. */
   private readonly ambiguous: ReadonlySet<number>;
-  /** Documents without a role of their own that may be of the third party or of whoever is next to them, and which column that is. */
-  private readonly unsure: ReadonlyMap<number, number>;
+  /** Documents without a role of their own that may be of the third party or of whoever served them, and which columns those are, the nearest first. */
+  private readonly unsure: ReadonlyMap<number, readonly number[]>;
+  /** Columns that may name whoever a document in {@link unsure} is of, in a table that names no third party. */
+  private readonly nearby: readonly number[];
   /** Columns with the name of whoever may own the row. */
   private readonly names: readonly number[];
   private readonly own: ReadonlySet<number>;
   /** «Nombre» next to «Producto», or to a document that the index does not know («RUC»). */
   private readonly bareName: number | null;
+  /** «Nombre» of a table that says no document and no thing («Código · Nombre · Saldo»): only to ask. */
+  private readonly looseName: number | null;
   private readonly people: boolean;
   /** «ID» in a list of workers: their document, or a consecutive. */
   private readonly workerCodes: readonly number[];
@@ -258,32 +264,43 @@ export class ImportPersonRows {
     const isAside = (at: number): boolean => at in columns && (tiers[at] === 'aside' || tiers[at] === 'supplier' || tiers[at] === 'worker') && !hasDocument(at);
     // «Comisionista»: a header that nobody knows and may be of somebody. What the cells say does not matter: «Laura», «LG» and nothing are the same column.
     const isUnknown = (at: number): boolean =>
-      at in columns && tiers[at] === null && roles[at] !== '' && !named.includes(at) && !this.party.mayName(at) && headerSemantic(columns[at]) === null &&
+      at in columns && tiers[at] === null && roles[at] !== '' && !named.includes(at) && !hasDocument(at) && !this.party.mayName(at) && headerSemantic(columns[at]) === null &&
       ![NOT_A_DOCUMENT, NOTES, VOUCHER, CODE, THINGS, NOT_SOMEBODY].some((pattern) => is(at, pattern));
     const isData = (at: number): boolean => isBare(at) && !named.includes(at) && !this.party.mayName(at);
-    /** Whoever is named next to a document that says nothing: «Vendedor · Cédula», «Empleado · Cargo · Cédula». `null`: it can only be of the third party. */
-    const besideOf = (at: number): number | null => {
+    /** Whoever is named between the third party and a document that says nothing: «Vendedor · Cédula», «Estilista · Total · Cédula». None: it can only be of the third party. */
+    const besideOf = (at: number): number[] => {
       const before = all.slice(0, at).reverse();
+      const third = before.findIndex(isThird);
       const mayBe = (one: number): boolean => one === at - 1 || !isThird(at + 1);
+      const served = (third < 0 ? before : before.slice(0, third)).filter((one) => (isAside(one) || isUnknown(one)) && mayBe(one));
+      if (served.length > 0) return served;
       const last = before.find((one) => !isData(one));
-      if (last !== undefined && isThird(last)) return null;
-      if (last !== undefined && isUnknown(last) && mayBe(last)) return last;
-      const known = before.find((one) => isAside(one) || isThird(one));
-      if (known !== undefined && isAside(known) && mayBe(known)) return known;
-      return isAside(at + 1) || (isUnknown(at + 1) && isNamedApart) ? at + 1 : null;
+      if (last !== undefined && isThird(last)) return [];
+      return isAside(at + 1) || (isUnknown(at + 1) && isNamedApart) ? [at + 1] : [];
     };
     const isSale = any(VOUCHER) || any(SALE);
     this.isList = any(CONTACT) && !isSale && !any(THINGS);
     this.isOfVouchers = isSale;
-    const unsure = new Map<number, number>();
+    const unsure = new Map<number, readonly number[]>();
     const isThirdIdentified = documents.some((at) => tiers[at] === 'customer' || tiers[at] === 'other');
-    // A NIT is of the third party.
-    for (const at of bare.filter((one) => !is(one, / nit /))) {
-      const next = besideOf(at);
-      if (next === null) continue;
+    const isNit = (at: number): boolean => is(at, / nit /);
+    for (const at of bare.filter((one) => !isNit(one))) {
+      const beside = besideOf(at);
+      if (beside.length === 0) continue;
+      const [next, ...more] = beside;
       const mayOwn = tiers[next] === 'supplier' || (tiers[next] === 'worker' && !any(SALE));
-      if (!isThirdIdentified && (isNamedApart || (isSale && !mayOwn))) unsure.set(at, next);
+      if (more.length > 0 ? isNamedApart || isSale : !isThirdIdentified && (isNamedApart || (isSale && !mayOwn))) unsure.set(at, beside);
       else [roles[at], tiers[at]] = [roles[next], tiers[next] ?? 'aside'];
+    }
+    // A NIT is of the customer; without one, of the supplier, unless it is next to somebody else («Proveedor · Comprador · NIT»).
+    const supplier = all.find((at) => tiers[at] === 'supplier' && !documents.includes(at));
+    if (supplier !== undefined && !tiers.includes('customer') && !documents.some((at) => tiers[at] === 'supplier')) {
+      for (const at of bare.filter(isNit)) {
+        const near = [...all.slice(0, at).reverse(), ...all.slice(at + 1)].find((one) => isThird(one) || tiers[one] === 'supplier');
+        const isTheirs = !isNamedApart || isThirdIdentified || any(THINGS) || (tiers[near!] === 'supplier' && tiers.includes('other'));
+        if (isTheirs) [roles[at], tiers[at]] = [roles[supplier], 'supplier'];
+        else if (tiers[near!] !== null) unsure.set(at, [supplier]);
+      }
     }
 
     // Whose the row may be. The customer goes first; without one, whoever else is named.
@@ -313,6 +330,16 @@ export class ImportPersonRows {
     const only = [...new Set(documents.filter((at) => tiers[at] === 'aside').map((at) => roles[at]))];
     const isOfPeople = any(CONTACT) || any(OF_WORK) || !any(OF_A_VOUCHER);
     if (owners.length === 0 && only.length === 1 && isOfPeople && !isSale && !any(THINGS) && !some('company')) owners = only;
+    // A list of people: «Código» is the document of the one who owns the row, unless it is next to somebody else.
+    this.people = named.length === 0 && any(CONTACT) && any(A_NAME) && !any(THINGS) && !any(VOUCHER);
+    const isSomebody = (at: number): boolean => isThird(at) || isAside(at);
+    if (this.people && owners.length === 1) {
+      for (const at of all.filter((one) => is(one, PERSON_CODE))) {
+        const near = [...all.slice(at + 1), ...all.slice(0, at).reverse()].find(isSomebody);
+        if (near !== undefined && roles[near] !== owners[0]) unsure.set(at, [near]);
+        else if (near !== undefined && tiers[near] !== null) give([at], owners[0], tiers[near]);
+      }
+    }
     this.owners = new Set(owners);
     this.roles = roles;
     this.tiers = tiers;
@@ -331,18 +358,19 @@ export class ImportPersonRows {
     this.ambiguous = ambiguous;
     this.unsure = unsure;
     this.documents = mine.filter((at) => !ambiguous.has(at));
-    this.people = named.length === 0 && any(CONTACT) && any(A_NAME) && !any(THINGS) && !any(VOUCHER);
     const isOfWorkers = (isOfWork || any(/ apellidos? /)) && any(A_NAME) && !any(THINGS) && !any(VOUCHER);
     this.workerCodes = isOfWorkers ? all.filter((at) => is(at, PERSON_CODE)) : [];
     this.own = new Set([
       ...all.filter((at) => this.owners.has(roles[at]) && !named.includes(at) && (tiers[at] !== null || names.includes(at))),
       ...this.documents,
-      ...(this.people ? all.filter((at) => is(at, PERSON_CODE)) : []),
+      ...(this.people ? all.filter((at) => is(at, PERSON_CODE) && !unsure.has(at)) : []),
     ]);
     this.documentsOfOthers = new Set(documents.filter((at) => !this.own.has(at) && !ambiguous.has(at)));
     this.names = all.filter((at) => !named.includes(at) && this.party.mayName(at) && (this.owners.has(roles[at]) || tiers[at] === 'supplier'));
     const nombres = all.filter((at) => /^ nombres? $/.test(words(columns[at])));
     this.bareName = nombres.length === 1 && (any(PRODUCT) || (this.documents.length > 0 && !any(THINGS) && !all.some((at) => at !== nombres[0] && this.names.includes(at)))) ? nombres[0] : null;
+    this.looseName = nombres.length === 1 && !any(THINGS) && !any(LINES) ? nombres[0] : null;
+    this.nearby = this.names.length === 0 && this.documents.every((at) => unsure.has(at)) ? [...new Set([...unsure.values()].flat())] : [];
   }
 
   nameOf(cells: readonly string[]): string | null {
@@ -372,21 +400,46 @@ export class ImportPersonRows {
     const isOfAnother = this.namesAnother(cells);
     // «Cédula vendedor»: their name is in the other columns of the seller. When the third party has another document, the one next to the seller is of the seller.
     const theirs = found.flatMap((at) => {
-      const next = this.unsure.get(at);
-      if (next === undefined) return this.columnsOf(at, cells);
-      return isOfAnother ? this.ofTheSame(next) : [];
+      if (!this.unsure.has(at)) return this.columnsOf(at, cells);
+      const served = this.servedAt(at, cells);
+      return isOfAnother && served.length <= 1 ? this.ofTheSame(served[0] ?? this.unsure.get(at)![0]) : [];
     });
-    const unsure = !isOfAnother && (found.some((at) => this.isUnsure(at)) || this.hasLooseContact(cells));
+    const isLoose = found.some((at) => this.saysNobody(at)) && (this.guessName(cells) !== null || this.asideAt(cells, found).length > 0);
+    // Two people served the customer of another document, or nobody else has one in the row.
+    const unsure = isOfAnother ? found.some((at) => this.servedAt(at, cells).length > 1) : isLoose || found.some((at) => this.isUnsure(at)) || this.hasLooseContact(cells);
     return { role: 'mention', cells: [...new Set([...found, ...theirs])].sort((a, b) => a - b), ...(unsure ? { unsure: true as const } : {}) };
   }
 
   /** The names to ask about in a row in doubt; `found`: what {@link find} said of it. */
   askedOf(cells: readonly string[], found: PersonInRow | null): PersonAsked {
-    const near = (found?.cells ?? []).flatMap((at) => {
-      const next = this.unsure.get(at);
-      return next === undefined ? [] : this.ofTheSame(next).filter((one) => isWritten(cells[one])).map((one) => ({ at: one, name: cells[one].trim() }));
-    });
-    return { whole: this.guessName(cells) ?? this.onlyNamed(cells, found), near };
+    const at = found?.unsure ? found.cells : [];
+    const named = (one: number): { at: number; name: string } => ({ at: one, name: cells[one].trim() });
+    const near = at.flatMap((one) => (this.unsure.get(one) ?? []).flatMap((next) => this.ofTheSame(next)));
+    const aside = at.some((one) => this.saysNobody(one)) ? this.asideAt(cells, at) : [];
+    const whole = found?.unsure && this.namesAnother(cells) ? null : (this.guessName(cells) ?? this.onlyNamed(cells, found) ?? this.looseNameOf(cells));
+    return { whole, near: [...new Set([...near, ...aside])].filter((one) => isWritten(cells[one])).map(named) };
+  }
+
+  /** Whoever served the third party and is named next to that document, one column of each. */
+  private servedAt(at: number, cells: readonly string[]): number[] {
+    const written = (this.unsure.get(at) ?? []).filter((one) => isWritten(cells[one]));
+    return written.filter((one, i) => written.findIndex((other) => this.roles[other] === this.roles[one]) === i);
+  }
+
+  /** «Observaciones», «Correo», a column without a title: what is there may be of anybody of the row. */
+  private saysNobody(at: number): boolean {
+    return (this.tiers[at] ?? null) === null && !this.documentsOfOthers.has(at) && !this.unsure.has(at);
+  }
+
+  /** Names of whoever served or sold, without the cells of `found`. */
+  private asideAt(cells: readonly string[], found: readonly number[]): number[] {
+    const isAside = (at: number): boolean => ['aside', 'supplier', 'worker'].includes(this.tiers[at] ?? '') && !this.documents.includes(at) && !this.documentsOfOthers.has(at);
+    return places(this.roles).filter((at) => isAside(at) && !found.includes(at) && !has(this.columns[at], CONTACT) && isWritten(cells[at]));
+  }
+
+  private looseNameOf(cells: readonly string[]): string | null {
+    const name = this.looseName === null ? '' : (cells[this.looseName] ?? '');
+    return isWritten(name) ? name.trim() : null;
   }
 
   /** Columns of the same person as that one: «Vendedor», «Código vendedor». */
@@ -448,6 +501,25 @@ export class ImportPersonRows {
     });
   }
 
+  /** «Código» of a table that says no document: a figure as long as one, and not that person's, may be of somebody else with the same name. */
+  hasAnotherCode(cells: readonly string[]): boolean {
+    return this.documents.length === 0 && this.columns.some((header, at) => has(header, PERSON_CODE) && LIKE_A_DOCUMENT.test(cells[at] ?? '') && !this.says(cells[at]));
+  }
+
+  /** Some cell has one of those names, whole. */
+  saysAny(cells: readonly string[], names: ReadonlySet<string>): boolean {
+    const wanted = [...names].map((name) => name.split(' '));
+    return cells.some((cell) => {
+      const said = new Set(importNameWords(cell ?? ''));
+      return wanted.some((name) => name.every((word) => said.has(word)));
+    });
+  }
+
+  /** Rows of products: a code there is of a thing. */
+  get isOfThings(): boolean {
+    return this.columns.some((header) => has(header, THINGS) || has(header, LINES));
+  }
+
   /** What the names and the notes of a row say, as {@link importNameKey}. */
   saidIn(cells: readonly string[]): string[] {
     return this.writtenAt(cells).map(([, text]) => importNameKey(text));
@@ -479,7 +551,7 @@ export class ImportPersonRows {
     return this.columns.flatMap((header, at): [number, string][] => {
       const text = (cells[at] ?? '').trim();
       if (text === '' || this.says(text) || lettersOf(text).length === 0) return [];
-      const isName = this.names.includes(at) || /^ nombres? $/.test(words(header));
+      const isName = this.names.includes(at) || this.nearby.includes(at) || /^ nombres? $/.test(words(header));
       const isNote = has(header, NOTES) && !has(header, / direccion /) && !(isLines && has(header, / (descripcion|detalles?) /));
       return isName || isNote ? [[at, text]] : [];
     });
@@ -490,7 +562,7 @@ export class ImportPersonRows {
     // Next to a customer, or a buyer: also the one of the «Beneficiario», or of the supplier.
     const others = [...this.documentsOfOthers].filter((at) => this.tiers[at] === 'other' || (this.tiers[at] === 'supplier' && this.owners.size > 1));
     // A «Documento» in doubt counts when it is only a figure as long as a cédula.
-    const doubtful = this.documents.length > 0 ? [] : [...this.ambiguous].filter((at) => /^\s*\d[\d.,\s-]{5,}$/.test(cells[at] ?? ''));
+    const doubtful = this.documents.length > 0 ? [] : [...this.ambiguous].filter((at) => LIKE_A_DOCUMENT.test(cells[at] ?? ''));
     return [...this.documents, ...others, ...doubtful].some(isAnother);
   }
 
