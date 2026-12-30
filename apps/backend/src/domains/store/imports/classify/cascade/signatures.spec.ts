@@ -1,6 +1,7 @@
 import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { InventoryAdjustmentsImportTarget } from '../../adapters/inventory-adjustments.import-target';
 import { EmployeesImportTarget } from '../../adapters/employees.import-target';
+import { InventoryBatchesImportTarget } from '../../adapters/inventory-batches/inventory-batches.import-target';
 import { LocationsImportTarget } from '../../adapters/locations/locations.import-target';
 import { CustomersImportTargetAdapter } from '../../adapters/party/customers-import-target.adapter';
 import { CustomersImportTarget, SuppliersImportTarget } from '../../adapters/party/party-import-target.handler';
@@ -450,5 +451,62 @@ describe('hojas de bodegas (u6-07)', () => {
       return Object.keys(questions.target.criteria).filter((choice) => choice.endsWith('locations'));
     };
     expect([offered(ON), offered(OFF), offered(TODAY)]).toEqual([['locations'], ['unsupported:locations'], ['unsupported:locations']]);
+  });
+});
+
+/**
+ * u6-08 · Como dueño de una tienda, quiero que mi hoja de existencias con lote
+ * y vencimiento entre como inventario inicial, y no que Vendix me diga que
+ * «aún no se importa aquí».
+ */
+describe('existencias con lote (u6-08)', () => {
+  const none = {} as never;
+  const catalog = (withBatches: boolean) => {
+    const registry = new ImportTargetRegistry();
+    const products = { entity: 'products', requiredPermission: 'store:products:create', templateColumns: () => [] } as never;
+    registry.register(new ProductsImportTargetAdapter(products, none, none, none) as never);
+    registry.register(new InventoryAdjustmentsImportTarget(none, none, none, none) as never);
+    if (withBatches) registry.register(new InventoryBatchesImportTarget(none, none, none, none) as never);
+    return new RegistryCascadeTargetCatalog(registry).list();
+  };
+  const { inventory_batches: _on, ...others } = IMPORT_DEFERRED_KINDS as Record<string, never>;
+  const ON = { catalog: catalog(true), deferredKinds: others };
+  /** The registrar is mounted and the module is still off, as it will be until u6-31. */
+  const OFF = { catalog: catalog(true), deferredKinds: IMPORT_DEFERRED_KINDS };
+  const TODAY = { catalog: catalog(false), deferredKinds: IMPORT_DEFERRED_KINDS };
+  const input = (sheet: string, headers: string, row: string): CascadeTableInput => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: sheet, rows: [headers.split(', '), row.split('|'), row.split('|')] });
+    return { table_id: 's1', source_id: 1, table_key: 's1', locator: sheet, format: 'sheet', table, sheet_name: sheet };
+  };
+  const BATCHED: [string, string, string][] = [
+    ['Inventario', 'SKU, Cantidad, Bodega, Lote, Vencimiento', 'A1|30|Norte|L1|2027-05-01'],
+    ['Hoja1', 'SKU, Bodega, Cantidad, Costo unitario, Lote, Fecha de fabricación, Fecha de vencimiento', 'A1|Norte|30|1000|L1|2026-05-01|2027-05-01'],
+    ['Hoja1', 'SKU, Bodega, Cantidad, Lote', 'A1|Norte|30|L1'],
+  ];
+
+  it.each(BATCHED)('con el módulo encendido, «%s» (%s) va a lotes como inventario inicial', (sheet, headers, row) => {
+    expect(ruleLevel(input(sheet, headers, row), ON)).toMatchObject({ kind: 'target', target: 'inventory_batches', movement: 'initial_stock' });
+  });
+
+  it.each(BATCHED)('con el módulo apagado, «%s» (%s) nunca queda en «aún no se importa aquí», también si ya está registrado', (sheet, headers, row) => {
+    const table = input(sheet, headers, row);
+    const now = ruleLevel(table, TODAY);
+    expect(ruleLevel(table, OFF)).toEqual(now);
+    expect(now.kind).toBe('target');
+  });
+
+  it('sin columna de lote sigue en inventario, igual que hoy', () => {
+    const table = input('Inventario', 'SKU, Cantidad, Bodega, Costo unitario', 'A1|30|Norte|1000');
+    expect(ruleLevel(table, TODAY)).toMatchObject({ kind: 'target', target: 'inventory_adjustments' });
+    expect(ruleLevel(table, ON)).toMatchObject({ kind: 'target', target: 'inventory_adjustments' });
+  });
+
+  it('el clasificador ve inventario una sola vez: lotes solo cuando está encendido, nunca como apagado', () => {
+    const offered = ({ catalog: list, deferredKinds }: typeof ON | typeof OFF) => {
+      const plan = { table: input('Hoja1', 'Desc art, Ref int', 'x|y').table!, askTarget: true, fieldSpecs: [], movements: [], columns: [], doubts: [] };
+      const { questions } = buildKQuestions(plan as never, list, deferredKinds);
+      return Object.keys(questions.target.criteria).filter((choice) => /^(deferred:)?inventory_(batches|adjustments)$/.test(choice)).sort();
+    };
+    expect([offered(ON), offered(OFF), offered(TODAY)]).toEqual([['inventory_adjustments', 'inventory_batches'], ['inventory_adjustments'], ['inventory_adjustments']]);
   });
 });

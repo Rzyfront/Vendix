@@ -61,6 +61,7 @@ import {
 import type { ImportSourceProfileRegistry, SourceProfile, SourceProfileMatch } from './source-profiles';
 import {
   IMPORT_FORMAT_TARGETS,
+  IMPORT_DEFERRED_TAKEN_BY,
   IMPORT_TARGET_SIGNAL_FIELDS,
   IMPORT_TARGET_SIGNAL_NAMES,
   IMPORT_TARGET_SPECIALIZES,
@@ -575,8 +576,9 @@ const verdictOf = (rule: RuleOutcome): string =>
  * Revisar does not see the titles, and the lock of a history is read again there.
  */
 export function ruleLevel(input: CascadeTableInput, given: RuleLevelOptions): RuleOutcome {
-  // A module that is off and whose data the archive keeps meanwhile (warehouses, u6-07) is only a kind of the archive.
-  const options = { ...given, catalog: given.catalog.filter((spec) => !(given.deferredKinds[spec.key] && isImportUnsupportedKind(spec.key))) };
+  // A module that is off and whose data the archive keeps meanwhile (warehouses, u6-07) is only a kind of the archive;
+  // one whose data another module takes (batches, u6-08) leaves them to it.
+  const options = { ...given, catalog: given.catalog.filter((spec) => !(given.deferredKinds[spec.key] && (isImportUnsupportedKind(spec.key) || IMPORT_DEFERRED_TAKEN_BY[spec.key]))) };
   const named = ruleByName(input, options);
   const titles = input.titles ?? [];
   if (titles.length === 0 || !input.table || named.kind !== 'target' || named.source_system) return named;

@@ -10,6 +10,7 @@ import {
   importTargetEnabled,
   type FieldSpec,
   type FieldSpecType,
+  type ImportDeferredKind,
   type ImportTargetKey,
   type MovementKind,
 } from '../../contracts/imports-contract';
@@ -57,6 +58,8 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
   purchase_orders: ['invoice_number', 'nit'],
   // A stock sheet without its store is of ONE store (u3-19).
   org_inventory_adjustments: ['store'],
+  // A stock sheet without batches keeps its module (u6-08).
+  inventory_batches: ['batch'],
   // «Correo» or «Documento» alone is any list of people (u3-20).
   crm_segment_members: ['segment'],
 };
@@ -65,12 +68,23 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
  * Targets that give way in R to a more general one when the table has one of
  * `fields`: a list of customers with their names and a «Segmento» column
  * creates customers, as before u3-20 (D11). The context that names the target
- * lifts it.
+ * lifts it. The other target must be in the catalog and explain the table.
  */
 export const IMPORT_TARGET_YIELDS_TO: Partial<
   Record<ImportTargetKey, { to: ImportTargetKey; fields: readonly string[] }>
 > = {
   crm_segment_members: { to: 'customers', fields: ['customer_name'] },
+  // Stock with a batch is of the module that keeps it, once it is on (u6-08).
+  inventory_adjustments: { to: 'inventory_batches', fields: ['batch'] },
+};
+
+/**
+ * Modules that are off and whose data an enabled one takes meanwhile: stock
+ * with a batch is the initial stock, whose batch columns are ignored with a
+ * notice (§5.3.2, §5.6; u6-08). Never offered, nor «aún no se importa aquí».
+ */
+export const IMPORT_DEFERRED_TAKEN_BY: Partial<Record<ImportDeferredKind, ImportTargetKey>> = {
+  inventory_batches: 'inventory_adjustments',
 };
 
 /**

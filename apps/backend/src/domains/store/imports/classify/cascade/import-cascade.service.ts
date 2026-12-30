@@ -66,7 +66,7 @@ import {
 import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
-import { CascadeTargetCatalog, IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
+import { CascadeTargetCatalog, IMPORT_DEFERRED_TAKEN_BY, IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
 import {
   IMPORT_CASCADE_NOTICES,
   IMPORT_DEFERRED_LABELS,
@@ -498,8 +498,11 @@ export class ImportCascadeService {
     input: CascadeRunInput,
     specs: readonly CascadeTargetSpec[],
   ): { done?: CascadeTableResult; rule?: Extract<RuleOutcome, { kind: 'target' }> } | null {
-    const value = input.person_targets?.[cascadeTableRef(table.source_id, table.table_key)];
-    if (!value) return null;
+    const chosen = input.person_targets?.[cascadeTableRef(table.source_id, table.table_key)];
+    if (!chosen) return null;
+    // A choice from before u6-08: stock with a batch is the initial stock while its module is off.
+    const off = chosen.startsWith(DEFERRED_CHOICE_PREFIX) ? (chosen.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind) : null;
+    const value = (off && IMPORT_DEFERRED_TAKEN_BY[off]) ?? chosen;
     const personCard = (): CascadeDecisionDraft => ({
       ...this.kindCard(specs, value, 'rule', null),
       suggested: null,
