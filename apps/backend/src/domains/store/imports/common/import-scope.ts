@@ -39,6 +39,12 @@ const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
   'text/plain': 'txt',
 };
 
+/** Backups and databases of another system: never opened nor kept, alone or inside a ZIP (§18.1). */
+const BACKUP_NAME = /\.(bak|sql|dbf|mdb)\s*$/i;
+export const isImportBackupName = (fileName: string): boolean => BACKUP_NAME.test(fileName);
+export const importBackupMessage = (fileName: string): string =>
+  `«${fileName}» es una copia de seguridad o una base de datos y no la podemos abrir. Pide en tu otro sistema que la exporten a Excel o CSV y sube ese archivo.`;
+
 export interface ImportFormatRefusal {
   reason: Extract<ImportScopeRejection, 'format_off' | 'text_without_columns'>;
   message: string;
@@ -51,6 +57,8 @@ const formatOff = (extension: string): ImportFormatRefusal => ({
 
 /** What the announced name and type say: all there is before the bytes arrive. */
 export function declaredFormatRefusal(fileName: string | undefined, mime: string): ImportFormatRefusal | null {
+  // Whatever type it was announced with.
+  if (fileName && isImportBackupName(fileName)) return { reason: 'format_off', message: importBackupMessage(fileName) };
   const type = mime.toLowerCase();
   // A PDF or a photo is one whatever its name says.
   const binary = type === 'application/pdf' ? 'pdf' : type.startsWith('image/') ? 'png' : null;

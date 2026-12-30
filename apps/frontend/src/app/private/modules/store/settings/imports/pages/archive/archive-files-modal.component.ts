@@ -25,6 +25,8 @@ import { archiveErrorText } from './archive-error';
 import { ImportArchiveExportComponent } from './archive-export.component';
 import { ImportArchiveImportNowComponent } from './archive-import-now.component';
 import { ImportArchiveOriginalComponent } from './archive-original.component';
+import { ImportArchiveAttachmentsComponent } from './erasure/archive-attachments.component';
+import { ImportArchiveSetDeleteComponent } from './erasure/archive-set-delete.component';
 
 /** What a sheet had above its table: the lines, or why they are not there. */
 interface Above {
@@ -43,9 +45,11 @@ interface Above {
   imports: [
     ButtonComponent,
     IconComponent,
+    ImportArchiveAttachmentsComponent,
     ImportArchiveExportComponent,
     ImportArchiveImportNowComponent,
     ImportArchiveOriginalComponent,
+    ImportArchiveSetDeleteComponent,
     ModalComponent,
     RouterLink,
     SpinnerComponent,
@@ -129,6 +133,16 @@ interface Above {
                         >{{ copy.seeImport(set.import.number) }}</a
                       >
                     </div>
+                    @if (set.kind !== 'document') {
+                      <app-import-archive-attachments
+                        [archiveId]="set.id"
+                        [name]="set.name"
+                        [canAdd]="canImport() && set.status === 'complete'"
+                      />
+                    }
+                    @if (canDelete()) {
+                      <app-import-archive-set-delete [set]="set" (removed)="removed.emit()" />
+                    }
                   </div>
                 }
               }
@@ -159,7 +173,11 @@ export class ImportArchiveFilesModalComponent {
   readonly filter = input<ImportArchiveFilter>({});
   /** This person may start an import. */
   readonly canImport = input(false);
+  /** This person may delete what is kept. */
+  readonly canDelete = input(false);
   readonly closed = output<void>();
+  /** One of the files is not there any more. */
+  readonly removed = output<void>();
   readonly retry = output<void>();
 
   readonly copy = IMPORT_ARCHIVE_COPY;

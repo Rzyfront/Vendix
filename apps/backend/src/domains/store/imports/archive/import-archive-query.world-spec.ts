@@ -7,27 +7,41 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import type { HarnessStore, TwoStoreHarness } from '../../../../../test/imports/two-store.harness';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
+import { FakeRedis } from '../apply/import-apply.fakes-spec';
+import { ImportSourceArchiveReleaseService } from '../cleanup/import-source-archive-release.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
+import { ImportArchiveAttachmentsController } from './attachments/import-archive-attachments.controller';
+import { ImportArchiveAttachmentsRepository } from './attachments/import-archive-attachments.repository';
+import { ImportArchiveAttachmentsService } from './attachments/import-archive-attachments.service';
+import { ImportArchiveErasureController } from './erasure/import-archive-erasure.controller';
+import { ImportArchiveErasureRepository } from './erasure/import-archive-erasure.repository';
+import { ImportArchiveSetErasureService } from './erasure/import-archive-set-erasure.service';
+import { ImportArchiveStoreLock } from './erasure/import-archive-store-lock';
+import { ImportPersonErasureService } from './erasure/import-person-erasure.service';
 import { ImportArchiveController } from './import-archive.controller';
 import { ImportArchiveExportProcessor } from './import-archive-export.processor';
 import { ImportArchiveExportService, type ImportArchiveExportJobData } from './import-archive-export.service';
 import { ImportArchiveQueryService } from './import-archive-query.service';
 import { ImportArchiveWriterService } from './import-archive-writer.service';
 import { ImportArchiveRepository } from './import-archive.repository';
+import { ImportSourceArchiveService } from './import-source-archive.service';
 import { CustomerSalesHistoryController } from './sales-history/customer-sales-history.controller';
 import { CustomerSalesHistoryService } from './sales-history/customer-sales-history.service';
 import { ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
 
 /**
- * World of the u6-04 specs: the real routes with their guard, services, writer
- * and audit over the transaction of the harness. Doubles: the bucket and the
- * queue. The `-spec.ts` suffix keeps it out of the production build and out of
+ * World of the u6-04 and u6-14 specs: the real routes with their guard,
+ * services, writer and audit over the transaction of the harness. Doubles: the
+ * bucket, the queue and Redis. The `-spec.ts` suffix keeps it out of the production build and out of
  * jest's test match (`.spec.ts`).
  */
 export const READ = 'store:imports:archive:read';
 export const EXPORT = 'store:imports:archive:export';
 export const PAYROLL = ['store:payroll:employees:read', 'store:payroll:runs:read'];
 export const OWNER = ['store:imports:use', 'store:imports:read', READ, EXPORT, ...PAYROLL];
+
+/** The owner, and whoever they let delete (u6-00b). */
+export const DELETE = 'store:imports:archive:delete';
 
 export interface Outcome {
   outcome: string;
@@ -88,17 +102,30 @@ export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number)
   const downloads = quiet(new ImportArchiveExportService(queue as any, query, access, s3, prisma, sheet_rows));
   const processor = quiet(new ImportArchiveExportProcessor(downloads));
 
+  const audit = new AuditService(prisma);
+  const lock = quiet(new ImportArchiveStoreLock(new FakeRedis() as any));
+  const release = quiet(new ImportSourceArchiveReleaseService(prisma, s3, alerts as any));
+  const originals = quiet(new ImportSourceArchiveService(prisma, s3, new FakeRedis() as any, release, access, audit, alerts as any));
+  const files = new ImportArchiveAttachmentsRepository(prisma);
+  const attachments = quiet(new ImportArchiveAttachmentsService(files, query, access, s3, lock, alerts as any));
+  const erasure = new ImportArchiveErasureRepository(prisma);
+  const sets_erasure = quiet(new ImportArchiveSetErasureService(erasure, files, attachments, query, originals, downloads, lock, s3));
+  const people = quiet(new ImportPersonErasureService(erasure, files, attachments, query, originals, downloads, access, lock, s3));
+
   /** Who asks. */
   const who = { user_id: h.a.user_id, store_id: h.a.store_id, organization_id: h.a.organization_id, permissions: OWNER as string[] };
   const as = (store: HarnessStore, permissions: string[] = OWNER, user_id = store.user_id) =>
     Object.assign(who, { store_id: store.store_id, organization_id: store.organization_id, user_id, permissions });
 
   const module = await Test.createTestingModule({
-    controllers: [ImportArchiveController, CustomerSalesHistoryController],
+    controllers: [ImportArchiveController, ImportArchiveAttachmentsController, ImportArchiveErasureController, CustomerSalesHistoryController],
     providers: [
       { provide: ImportArchiveQueryService, useValue: query },
       { provide: ImportArchiveExportService, useValue: downloads },
       { provide: CustomerSalesHistoryService, useValue: new CustomerSalesHistoryService(prisma, access, query, new AuditService(prisma)) },
+      { provide: ImportArchiveAttachmentsService, useValue: attachments },
+      { provide: ImportArchiveSetErasureService, useValue: sets_erasure },
+      { provide: ImportPersonErasureService, useValue: people },
       ResponseService,
     ],
   }).compile();
@@ -172,7 +199,7 @@ export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number)
       throw error;
     }
   };
-  return { app, prisma, s3, bucket, hooks, alerts, writer, query, queue, downloads, processor, as, load, keep, audits, work };
+  return { app, prisma, s3, bucket, hooks, alerts, writer, query, queue, downloads, processor, originals, lock, people, as, load, keep, audits, work };
 }
 
 /** Sales of the previous system: number, document of the customer, date and total. */

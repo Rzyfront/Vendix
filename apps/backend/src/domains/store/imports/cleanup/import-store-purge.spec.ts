@@ -11,7 +11,7 @@ import { ImportArchiveRepository } from '../archive/import-archive.repository';
 import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
 import { sha, uuid, versionedS3 } from '../archive/import-archive.world-spec';
 import { importRunS3Prefix } from '../contracts/imports-contract';
-import { importSourceArchiveKey } from './import-archive-key';
+import { importRunArchivePrefix, importSourceArchiveKey } from './import-archive-key';
 import { ImportCleanupService } from './import-cleanup.service';
 import { ImportSourceArchiveReleaseService } from './import-source-archive-release.service';
 import { ImportSourceDisposalService } from './import-source-disposal.service';
@@ -71,6 +71,7 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
   let seq = 0;
 
   const TABLES = [
+    'import_archive_attachments',
     'import_archive_entries',
     'import_archives',
     'import_run_effects',
@@ -173,6 +174,13 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
       data: { ...of, source_id: source.id, table_key: 's1', kind: 'products', name: 'Hoja1', status: 'complete', row_count: 1 },
     });
     await db.import_archive_entries.create({ data: { ...own, archive_id: archive.id, row_number: 2, chunk: 0, state: 'loaded' } });
+    // A PDF of one of its sales (u6-14), also with an old version.
+    const s3_key = `${importRunArchivePrefix(run)}attachments/${archive.id}/${uuid()}`;
+    bucket.seed(s3_key, body);
+    bucket.seed(s3_key, body);
+    await db.import_archive_attachments.create({
+      data: { ...own, archive_id: archive.id, file_name: 'FV-1.pdf', document_number: 'FV-1', mime: 'application/pdf', size_bytes: body.length, sha256: sha(body), s3_key, stored_at: new Date() },
+    });
     return { id: run.id, archive_key };
   }
 
@@ -303,6 +311,7 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     if (file.body) env.bucket.seed(archive_key, Buffer.from(file.body));
     const received = file.received ?? 1;
     const mine = { run_id: id, store_id: s.store_id };
+    await db.import_archive_attachments.deleteMany({ where: { store_id: s.store_id } });
     await db.import_archive_entries.deleteMany({ where: { store_id: s.store_id } });
     await db.import_archives.deleteMany({ where: mine });
     await db.import_runs.updateMany({ where: { id, store_id: s.store_id }, data: { archive_status: 'pending' } });
@@ -375,7 +384,8 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     await new ImportCleanupService(env.prisma, env.s3, disposal, release).sweep();
 
     expect(await rowsOf(a)).toEqual(FULL);
-    expect(await archived()).toBe(2);
+    // The originals, and both versions of the attachment of each of its 3 imports (u6-14).
+    expect(await archived()).toBe(2 + 3 * 2);
     expect(
       await db.import_sources.count({ where: { store_id: a.store_id, archive_key: { not: null }, archive_deleted_at: null } }),
     ).toBe(3);

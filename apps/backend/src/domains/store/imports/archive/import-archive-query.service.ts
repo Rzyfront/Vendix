@@ -21,13 +21,18 @@ import { IMPORT_ARCHIVE_ORIGINAL_DELETED } from './backfill/import-archive-backf
 import { IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_KEY } from './import-archive.repository';
 
 /** `audit_logs` of the historical archive (§18.2): the same resource as the original of an import. */
-const AUDIT_RESOURCE = 'import_run';
+export const IMPORT_ARCHIVE_AUDIT_RESOURCE = 'import_run';
 export const IMPORT_ARCHIVE_AUDIT_ACTIONS = {
   set_viewed: 'import.archive_set_viewed',
   row_viewed: 'import.archive_row_viewed',
   searched: 'import.archive_searched',
   export_requested: 'import.archive_export_requested',
   export_downloaded: 'import.archive_export_downloaded',
+  set_deleted: 'import.archive_set_deleted',
+  attachments_added: 'import.archive_attachments_added',
+  attachment_downloaded: 'import.archive_attachment_downloaded',
+  person_searched: 'import.archive_person_searched',
+  person_erased: 'import.archive_person_erased',
 } as const;
 
 const SET_NOT_FOUND_TEXT = 'No encontramos esos datos.';
@@ -104,7 +109,7 @@ const SOURCE_STATE_CHARS = 120;
 const MAX_INT = 2_147_483_647;
 const idOf = (text: string): number => (/^\d{1,10}$/.test(text) && Number(text) <= MAX_INT ? Number(text) : 0);
 
-const SET_SELECT = {
+export const IMPORT_ARCHIVE_SET_SELECT = {
   id: true,
   source_id: true,
   table_key: true,
@@ -131,7 +136,7 @@ const SET_SELECT = {
 } as const satisfies Prisma.import_archivesSelect;
 
 /** One table kept from an import, with the import and the file it came from. */
-export type ImportArchiveSet = Prisma.import_archivesGetPayload<{ select: typeof SET_SELECT }>;
+export type ImportArchiveSet = Prisma.import_archivesGetPayload<{ select: typeof IMPORT_ARCHIVE_SET_SELECT }>;
 
 /** What narrows the rows, ready for the database: the document and each word of the name are already their HMAC. */
 export interface ImportArchiveFilter {
@@ -342,7 +347,7 @@ export class ImportArchiveQueryService {
       ...(query.source_system ? { source_system: query.source_system } : {}),
     };
     const [sets, total] = await Promise.all([
-      this.prisma.import_archives.findMany({ where, select: SET_SELECT, orderBy: { id: 'desc' }, skip: (page - 1) * limit, take: limit }) as Promise<ImportArchiveSet[]>,
+      this.prisma.import_archives.findMany({ where, select: IMPORT_ARCHIVE_SET_SELECT, orderBy: { id: 'desc' }, skip: (page - 1) * limit, take: limit }) as Promise<ImportArchiveSet[]>,
       this.prisma.import_archives.count({ where }),
     ]);
     return { data: await this.setViews(sets), total, page, limit };
@@ -441,12 +446,18 @@ export class ImportArchiveQueryService {
     return set;
   }
 
+  /** Which of these sets the person may open: of the others, a request that goes through the whole store says no more than how much there is (u6-14). */
+  async openable(sets: readonly ImportArchiveSet[]): Promise<Set<number>> {
+    const missing = await this.missingPermissions(sets);
+    return new Set(sets.filter((set) => this.access.canOpen(set.run) && !missing.get(set.id)?.length).map((set) => set.id));
+  }
+
   /** A set of the store in the context, for a job: whoever asked for it was checked when they did. */
   async find(id: number): Promise<ImportArchiveSet | null> {
     if (id <= 0) return null;
     return (await this.prisma.import_archives.findFirst({
       where: { id, store_id: this.access.context().store_id },
-      select: SET_SELECT,
+      select: IMPORT_ARCHIVE_SET_SELECT,
     })) as ImportArchiveSet | null;
   }
 
@@ -540,7 +551,7 @@ export class ImportArchiveQueryService {
   private async setsOf(kind?: string): Promise<ImportArchiveSet[]> {
     return (await this.prisma.import_archives.findMany({
       where: { ...this.visible(), ...(kind ? { kind } : {}) },
-      select: SET_SELECT,
+      select: IMPORT_ARCHIVE_SET_SELECT,
       orderBy: { id: 'asc' },
     })) as ImportArchiveSet[];
   }
@@ -549,7 +560,7 @@ export class ImportArchiveQueryService {
   async openSets(kinds: readonly string[]): Promise<ImportArchiveSet[]> {
     const sets = (await this.prisma.import_archives.findMany({
       where: { ...this.visible(), kind: { in: [...kinds] } },
-      select: SET_SELECT,
+      select: IMPORT_ARCHIVE_SET_SELECT,
       orderBy: { id: 'asc' },
     })) as ImportArchiveSet[];
     return unlocked(sets, await this.missingPermissions(sets)).open;
@@ -1142,7 +1153,7 @@ export class ImportArchiveQueryService {
       storeId: set.run.store_id,
       organizationId: set.run.organization_id,
       action,
-      resource: AUDIT_RESOURCE,
+      resource: IMPORT_ARCHIVE_AUDIT_RESOURCE,
       resourceId: set.run.id,
       metadata: {
         public_id: set.run.public_id,
@@ -1156,16 +1167,14 @@ export class ImportArchiveQueryService {
   }
 
   /** A search over every set of a type: it is of no import in particular. */
-  private async recordKind(kind: string, sets: readonly ImportArchiveSet[], filters: string[]): Promise<void> {
+  private recordKind(kind: string, sets: readonly ImportArchiveSet[], filters: string[]): Promise<void> {
+    return this.recordStore(IMPORT_ARCHIVE_AUDIT_ACTIONS.searched, { kind, archive_ids: sets.map((set) => set.id), filters });
+  }
+
+  /** What is of no import in particular. */
+  async recordStore(action: string, metadata: Record<string, unknown>): Promise<void> {
     const { user_id, store_id, organization_id } = this.access.context();
-    await this.audit.log({
-      userId: user_id,
-      storeId: store_id,
-      organizationId: organization_id,
-      action: IMPORT_ARCHIVE_AUDIT_ACTIONS.searched,
-      resource: AUDIT_RESOURCE,
-      metadata: { kind, archive_ids: sets.map((set) => set.id), filters },
-    });
+    await this.audit.log({ userId: user_id, storeId: store_id, organizationId: organization_id, action, resource: IMPORT_ARCHIVE_AUDIT_RESOURCE, metadata });
   }
 
   private tell(set: ImportArchiveSet, errorType: string, title: string, message: string): void {

@@ -319,6 +319,12 @@ export function archiveDocumentColumns(columns: readonly string[]): { party: num
   return { party: documents.filter((at) => !has(columns[at], SOMEBODY_ELSE)), others: documents.filter((at) => has(columns[at], SOMEBODY_ELSE)) };
 }
 
+/**
+ * The word that says a column is of somebody of the row who is not its third
+ * party («Cédula vendedor», «Vendedor» → `vendedor`); `null` for the rest.
+ */
+export const archiveOtherPerson = (header: string): string | null => SOMEBODY_ELSE.exec(words(header))?.[1] ?? null;
+
 /** Values looked at to know how a column writes its dates and figures. */
 const SAMPLE_ROWS = 200;
 
@@ -485,6 +491,10 @@ function kindOfPerson(header: string): 'customer' | 'supplier' | 'worker' | 'oth
   if (has(text, WORKER)) return 'worker';
   return [PERSON, PERSON_ABBREVIATED, PAID_BY].some((person) => has(text, person)) ? 'other' : null;
 }
+/** «CardCode», «LicTradNum», «CustomerCode»: of the customer too, said in one word. */
+const CUSTOMER_IN_ONE_WORD = / (cardcode|lictradnum|(customer|client)(id|code|no)) /;
+/** Whose column it is, by what its header says (u6-14); `null`: it does not say. */
+export const archivePersonKind = (header: string): ReturnType<typeof kindOfPerson> => (has(header, CUSTOMER_IN_ONE_WORD) ? 'customer' : kindOfPerson(header));
 /** It says «nombre», not only «Cliente», where a code may come. */
 const SAYS_NAME = / (nombres?|apellidos?|razon social|name|(nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)|(customer|client)name|cardname) /;
 /** «CLI-1045», «CC 52.123.456»: the code or the document of somebody, not their name. */

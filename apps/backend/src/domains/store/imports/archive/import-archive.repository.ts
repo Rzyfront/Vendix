@@ -240,13 +240,22 @@ export class ImportArchiveRepository {
 
   // ─── The archives ───────────────────────────────────────────────────────
 
-  /** Whether everything of the file is already archived: only states may have changed since. */
+  /**
+   * Whether everything of the file is already archived: only states may have
+   * changed since. Also when its owner deleted all of it (u6-14): the original
+   * may still be there, and nobody writes again what they deleted. The mark is
+   * read after the archives, which go in the same transaction that sets it.
+   */
   async isSourceArchived(run: RunRef, sourceId: number): Promise<boolean> {
     const archives = await this.db.import_archives.findMany({
       where: tenantWhere({ store_id: run.store_id }, { run_id: run.id, source_id: sourceId }),
       select: { status: true },
     });
-    return archives.length > 0 && archives.every((a) => a.status === 'complete');
+    if (archives.length > 0) return archives.every((a) => a.status === 'complete');
+    const deleted = await this.db.import_sources.count({
+      where: tenantWhere({ store_id: run.store_id }, { id: sourceId, run_id: run.id, archive_tables_deleted_at: { not: null } }),
+    });
+    return deleted > 0;
   }
 
   /** The archive of a table, and the chunks an earlier attempt already indexed. */

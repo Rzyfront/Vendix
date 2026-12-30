@@ -49,6 +49,8 @@ import { type ArchiveFilters, ImportArchiveFilterModalComponent } from './archiv
 import { ImportArchiveFilesModalComponent } from './archive-files-modal.component';
 import { ImportArchiveImportNowComponent } from './archive-import-now.component';
 import { ImportArchiveRowModalComponent } from './archive-row-modal.component';
+import { ImportArchivePersonModalComponent } from './erasure/archive-person-modal.component';
+import { IMPORT_ERASURE_COPY } from './erasure/archive-erasure.copy';
 import { archiveSearchWithin, archiveSearchesOf, isArchiveDocument } from './archive-search';
 
 /** A row ready to paint: never a code of the server. */
@@ -97,6 +99,7 @@ const IMPORTABLE_SHOWN = 3;
     ImportArchiveFilesModalComponent,
     ImportArchiveFilterModalComponent,
     ImportArchiveImportNowComponent,
+    ImportArchivePersonModalComponent,
     ImportArchiveRowModalComponent,
     ImportVexComponent,
     InputsearchComponent,
@@ -290,6 +293,17 @@ const IMPORTABLE_SHOWN = 3;
               >
                 {{ copy.download }}
               </button>
+              @if (canDelete()) {
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  class="min-h-8 rounded-md font-semibold text-primary-on-tint hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                  aria-haspopup="dialog"
+                  (click)="erasing.set(true)"
+                >
+                  {{ personAction }}
+                </button>
+              }
             </footer>
           }
         </app-card>
@@ -339,9 +353,14 @@ const IMPORTABLE_SHOWN = 3;
         [failed]="setsFailed()"
         [filter]="shownFilter()"
         [canImport]="canImport()"
+        [canDelete]="canDelete()"
+        (removed)="onErased()"
         (retry)="loadSets()"
         (closed)="downloading.set(false)"
       />
+    }
+    @if (erasing()) {
+      <app-import-archive-person-modal (closed)="onPersonClosed($event)" />
     }
   `,
 })
@@ -355,6 +374,9 @@ export class ImportArchivePageComponent {
 
   readonly copy = IMPORT_ARCHIVE_COPY;
   readonly canImport = computed(() => this.auth.isOwner() || this.auth.hasPermission(IMPORT_PERMISSIONS.use));
+  /** The owner, or whoever they let; the server checks it again. */
+  readonly canDelete = computed(() => this.auth.isOwner() || this.auth.hasPermission(IMPORT_PERMISSIONS.archive_delete));
+  readonly personAction = IMPORT_ERASURE_COPY.personAction;
 
   readonly kinds = signal<readonly ImportArchiveKind[] | null>(null);
   readonly kindsProblem = signal('');
@@ -410,6 +432,8 @@ export class ImportArchivePageComponent {
 
   readonly filtering = signal(false);
   readonly downloading = signal(false);
+  /** «Borrar datos de una persona». */
+  readonly erasing = signal(false);
   readonly opened = signal<ImportArchiveItem | null>(null);
 
   readonly items = computed(() => this.entries().map((entry) => this.toItem(entry)));
@@ -485,7 +509,7 @@ export class ImportArchivePageComponent {
 
   /** What opened the dialog: it is taken away with its focus, so the page gives the focus back. */
   private opener: Element | null = null;
-  private readonly inDialog = computed(() => this.filtering() || this.downloading() || this.opened() !== null);
+  private readonly inDialog = computed(() => this.filtering() || this.downloading() || this.erasing() || this.opened() !== null);
 
   constructor() {
     afterRenderEffect(() => {
@@ -527,6 +551,22 @@ export class ImportArchivePageComponent {
     if (this.locked()) return;
     this.load();
     this.loadSets();
+  }
+
+  onPersonClosed(erased: boolean): void {
+    this.erasing.set(false);
+    if (erased) this.onErased();
+  }
+
+  /** What is on the screen may not be there any more: it is asked for again, from the types. */
+  onErased(): void {
+    this.downloading.set(false);
+    this.request?.unsubscribe();
+    this.setsRequest?.unsubscribe();
+    this.kind.set('');
+    this.typed.set('');
+    this.filters.set({});
+    this.loadKinds();
   }
 
   loadSets(): void {

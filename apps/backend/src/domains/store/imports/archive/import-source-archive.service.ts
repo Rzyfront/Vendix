@@ -253,6 +253,43 @@ export class ImportSourceArchiveService {
     if (await this.stillLoading(run, source)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, STILL_LOADING_TEXT);
     }
+    const { deleted_at, sources } = await this.purge(run, source);
+    await this.record(run, source, IMPORT_ORIGINAL_AUDIT_ACTIONS.deleted, { sources });
+    return { source_id: source.id, deleted_at };
+  }
+
+  /**
+   * What the deletion of the data of a person (u6-14) may do with the original
+   * their rows came from: an original is never edited. `waiting`: some import
+   * that holds it has not kept all of its rows yet (`archive_status`), so
+   * deleting it would lose the ones of everybody else.
+   */
+  async erasable(run: StagingRunRecord, sourceId: number): Promise<'none' | 'waiting' | 'ready'> {
+    const source = await this.keptSource(run, String(sourceId)).catch((error: unknown) => {
+      if (error instanceof VendixHttpException && error.getStatus() === 404) return null;
+      throw error;
+    });
+    if (!source) return 'none';
+    if (await this.stillLoading(run, source)) return 'waiting';
+    const holders = await this.holdersOf(run, source);
+    const runs = (await this.prisma.import_runs.findMany({
+      where: { store_id: run.store_id, id: { in: holders.map((h) => h.run_id) } },
+      select: { id: true, status: true, failure_code: true, archive_status: true },
+    })) as { id: number; status: string; failure_code: string | null; archive_status: string | null }[];
+    // A retry that did not load yet, or was discarded, has no rows of its own to keep.
+    const loaded = runs.filter((r) => r.id === run.id || importSourceDisposalReason(r) === 'load_finished');
+    return loaded.every((r) => r.archive_status === 'complete') ? 'ready' : 'waiting';
+  }
+
+  /** Deletes that original: only when {@link erasable} says `ready`. Its trace never says its name, which may be the one of the person. */
+  async erase(run: StagingRunRecord, sourceId: number): Promise<void> {
+    const source = await this.keptSource(run, String(sourceId));
+    const { sources } = await this.purge(run, source);
+    await this.record(run, source, IMPORT_ORIGINAL_AUDIT_ACTIONS.deleted, { sources, files: [{ sha256: source.sha256 }], reason: 'person_erased' });
+  }
+
+  /** Every version of the copy and of its rows as read; then every source that points at it says so. */
+  private async purge(run: StagingRunRecord, source: KeptSource): Promise<{ deleted_at: string; sources: number }> {
     try {
       // The rows first: while one of them is left, nothing says it was deleted.
       for (const key of [...(await this.rowsKeysOf(run, source)), source.archive_key]) {
@@ -280,8 +317,7 @@ export class ImportSourceArchiveService {
         { archive_deleted_at: now, archive_deleted_by: userId },
       );
     });
-    await this.record(run, source, IMPORT_ORIGINAL_AUDIT_ACTIONS.deleted, { sources: marked });
-    return { source_id: source.id, deleted_at: now.toISOString() };
+    return { deleted_at: now.toISOString(), sources: marked };
   }
 
   // ─── Reading and deleting ───────────────────────────────────────────────

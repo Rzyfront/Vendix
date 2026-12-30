@@ -334,7 +334,9 @@ export const IMPORT_ORIGINAL_COPY = {
   delete: 'Eliminar archivo original',
   deleteOf: (name: string): string => `Eliminar archivo original ${name}`,
   confirmTitle: '¿Eliminar el archivo original?',
-  confirmText: 'No se puede recuperar. Lo que ya cargaste no cambia',
+  confirmText:
+    'No se puede recuperar. Lo que ya cargaste no cambia, y las filas que guardamos en «Datos del sistema anterior» siguen ahí.',
+  confirmRows: 'Eliminar también esas filas',
   confirmWord: 'ELIMINAR',
   confirmLabel: 'Escribe ELIMINAR para confirmar',
   confirmMismatch: 'Escribe ELIMINAR tal como aparece',
