@@ -52,6 +52,26 @@ export function attachmentNumberKeys(fileName: string, isSales = false): string[
   return [...found];
 }
 
+/** Numbers of something that is not a sale: «10482.pdf» is not the note NC-10482. */
+const NOT_SALE_PREFIX = /^(NC|ND|RC|CE|CR|RM|OC|OP|PED|COT)/;
+
+/** «10482.pdf», «FV_0010482.pdf»: the figure of a sale without the zeros on its left, and the prefix the name says. */
+export function attachmentFigure(fileName: string): { prefix: string; figure: string } | null {
+  const said = wordsOf(attachmentStem(fileName)).filter((word) => !PLAIN_WORDS.has(word)).join('');
+  const [, prefix, figure] = /^([A-Z]{0,4})0*([1-9]\d*)$/.exec(said) ?? [];
+  return figure && (prefix === '' || SALE_WORDS.has(prefix)) ? { prefix, figure } : null;
+}
+
+/** Among sales, when no number is written like the file: the only one with that figure. */
+function sameFigure(fileName: string, known: ReadonlyMap<string, readonly AttachmentNumber[]>): AttachmentNumber[] {
+  const said = attachmentFigure(fileName);
+  if (!said) return [];
+  return [...known.values()].flat().filter(({ key }) => {
+    const [, prefix, figure] = /^([A-Z]*)0*([1-9]\d*)$/.exec(key) ?? [];
+    return figure === said.figure && !NOT_SALE_PREFIX.test(prefix) && (said.prefix === '' || prefix === '' || prefix === said.prefix);
+  });
+}
+
 export interface AttachmentNumber {
   number: string;
   key: string;
@@ -61,7 +81,8 @@ export interface AttachmentNumber {
 
 /** The only number of `known` that name is of, or `null`. */
 export function linkAttachment(fileName: string, known: ReadonlyMap<string, readonly AttachmentNumber[]>, isSales = false): string | null {
-  const found = attachmentNumberKeys(fileName, isSales).flatMap((key) => known.get(key) ?? []);
+  const written = attachmentNumberKeys(fileName, isSales).flatMap((key) => known.get(key) ?? []);
+  const found = written.length > 0 || !isSales ? written : sameFigure(fileName, known);
   const stem = wordsOf(attachmentStem(fileName)).join(' ');
   // «FV-10482_1» with FV-10482 and FV-10482-1 both there: the one written just like that.
   const same = found.filter(({ number }) => wordsOf(number).join(' ') === stem);

@@ -144,6 +144,25 @@ describeTwoStores('Documentos adjuntos del archivo histórico · Postgres (u6-14
     });
   });
 
+  it('«10482.pdf» y «FV_0010483.pdf» se unen a FV-10482 y FV-10483; con dos ventas posibles, no', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ table: SALES_TABLE, result: out, lines: [SALES, ...['FV-10482', 'FV-10483', 'FV-7', 'B-7'].map((number) => [number, '2025-04-15', '52123456', 'Laura Gómez', '74500', 'Ana'])] }]);
+      expect((await send(w, sets[0], ['10482.pdf', 'FV_0010483.pdf', '7.pdf'].map((name) => ({ name, data: pdf(name) })))).body.data).toMatchObject({ saved: 3, linked: 2, unlinked: 1 });
+      const { body } = await http(w).get(`${BASE}/${sets[0]}/attachments`).query({ row: 2 });
+      expect(body.data.map((d: any) => [d.file_name, d.document_number])).toEqual([['10482.pdf', 'FV-10482']]);
+    });
+  });
+
+  it('si otro cambio tiene el turno, el ZIP que subió no se queda esperando', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ table: SALES_TABLE, result: out, lines: [SALES, sale(1)] }]);
+      await w.lock.hold(h.a.store_id, async () => {
+        expect((await send(w, sets[0], [{ name: 'FV-1.pdf', data: pdf('1') }])).status).toBe(409);
+      });
+      expect([...kept(w), ...uploads(w)]).toEqual([]);
+    });
+  });
+
   it.each([
     ['una copia de seguridad', { name: 'base.bak', data: Buffer.from('x') }],
     ['una ruta que se sale', { name: '../../FV-2.pdf', data: pdf('2') }],

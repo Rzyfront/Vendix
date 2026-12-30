@@ -54,6 +54,17 @@ describe('A qué venta pertenece un archivo, por su nombre (u6-14)', () => {
     expect(linkAttachment('RC-1032.pdf', known('1032'), true)).toBeNull();
     expect(linkAttachment('FV-1032.pdf', known('1032'))).toBeNull();
   });
+
+  it('entre ventas, un archivo con solo la cifra es de la única que la tiene', () => {
+    for (const name of ['10482.pdf', '0010482.pdf', 'Factura 10482.pdf', 'FV_0010482.pdf']) expect(linkAttachment(name, known('FV-10482', 'FV-99'), true)).toBe('FV-10482');
+    expect(linkAttachment('10482.pdf', known('FV-10482', '10482'), true)).toBe('10482');
+    expect(linkAttachment('10482.pdf', known('FV-10482', 'B-10482'), true)).toBeNull();
+    expect(linkAttachment('FV-10482.pdf', known('B-10482'), true)).toBeNull();
+    expect(linkAttachment('10482.pdf', known('NC-10482'), true)).toBeNull();
+    expect(linkAttachment('Laura 10482.pdf', known('FV-10482'), true)).toBeNull();
+    expect(linkAttachment('10482.pdf', known(['FV-10482', 2]), true)).toBeNull();
+    expect(linkAttachment('10482.pdf', known('FV-10482'))).toBeNull();
+  });
 });
 
 describe('Revisión del ZIP de adjuntos (u6-14, §11.6)', () => {

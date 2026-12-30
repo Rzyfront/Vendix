@@ -17,7 +17,7 @@ import type { ImportAttachmentsUploadDto, QueryImportAttachmentsDto } from '../d
 import { ImportArchiveStoreLock } from '../erasure/import-archive-store-lock';
 import { IMPORT_ARCHIVE_AUDIT_ACTIONS, ImportArchiveQueryService, type ImportArchiveSet } from '../import-archive-query.service';
 import { ImportArchiveAttachmentsRepository, type AttachmentRow, type AttachmentsOwner } from './import-archive-attachments.repository';
-import { attachmentNumberKeys, linkAttachment } from './import-attachment-names';
+import { attachmentFigure, attachmentNumberKeys, linkAttachment } from './import-attachment-names';
 import { readAttachmentsZip, type AttachmentFile, type AttachmentsZip } from './import-attachments-zip';
 
 const ZIP_MIME = 'application/zip';
@@ -116,44 +116,46 @@ export class ImportArchiveAttachmentsService {
   async save(archiveId: string, uploadId: string): Promise<ImportAttachmentsSaved> {
     const { run } = await this.openToAdd(archiveId);
     const key = this.uploadKey(run, uploadId);
-    return this.lock.hold(run.store_id, async () => {
-      try {
-        // Again: whoever had the turn before may have deleted it.
-        const set = await this.openToAdd(archiveId);
-        const { files, skipped } = await this.read(key);
-        if (files.length === 0) throw refused(NOTHING_TEXT);
-        const isSales = set.kind === 'historical_sales';
-        const owner = attachmentsOwner(set);
-        // What a deletion left half-way: the same file may be coming back.
-        await this.purgeCondemned(owner);
-        const known = await this.repo.numbers(owner, [...new Set(files.flatMap((file) => attachmentNumberKeys(file.file_name, isSales)))]);
-        const done: ImportAttachmentsSaved = { saved: 0, linked: 0, unlinked: 0, repeated: 0, skipped };
-        // The same file in two folders is one.
-        const left = [...new Map(files.map((file) => [`${file.sha256}/${file.file_name}`, file])).values()];
-        done.repeated = files.length - left.length;
-        const keeper = async (): Promise<void> => {
-          for (let file = left.shift(); file; file = left.shift()) {
-            const number = linkAttachment(file.file_name, known, isSales);
-            if (await this.keep(set, file, number)) {
-              done.saved += 1;
-              if (number === null) done.unlinked += 1;
-              else done.linked += 1;
-            } else done.repeated += 1;
-          }
-        };
-        const keepers = await Promise.allSettled(Array.from({ length: PUTS }, keeper));
-        const failed = keepers.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-        if (failed) throw failed.reason;
-        const { saved, linked, unlinked, repeated } = done;
-        await this.archive.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.attachments_added, { saved, linked, unlinked, repeated, skipped: skipped.length });
-        return done;
-      } finally {
-        // It is not needed any more, whatever happened: nobody waits for the rule of S3.
-        await purgeS3Versions(this.s3, key, { exactKey: true }).catch((error: unknown) => {
-          this.logger.warn(`Uploaded ZIP ${key} not deleted (S3 expires it): ${(error as Error)?.message}`);
-        });
+    try {
+      return await this.lock.hold(run.store_id, () => this.keepAll(archiveId, key));
+    } finally {
+      // It is not needed any more, whatever happened, also when somebody else had the turn: nobody waits for the rule of S3.
+      await purgeS3Versions(this.s3, key, { exactKey: true }).catch((error: unknown) => {
+        this.logger.warn(`Uploaded ZIP ${key} not deleted (S3 expires it): ${(error as Error)?.message}`);
+      });
+    }
+  }
+
+  private async keepAll(archiveId: string, key: string): Promise<ImportAttachmentsSaved> {
+    // Again: whoever had the turn before may have deleted it.
+    const set = await this.openToAdd(archiveId);
+    const { files, skipped } = await this.read(key);
+    if (files.length === 0) throw refused(NOTHING_TEXT);
+    const isSales = set.kind === 'historical_sales';
+    const owner = attachmentsOwner(set);
+    // What a deletion left half-way: the same file may be coming back.
+    await this.purgeCondemned(owner);
+    const known = await this.repo.numbers(owner, [...new Set(files.flatMap((file) => attachmentNumberKeys(file.file_name, isSales)))], isSales ? [...new Set(files.flatMap((file) => attachmentFigure(file.file_name)?.figure ?? []))] : []);
+    const done: ImportAttachmentsSaved = { saved: 0, linked: 0, unlinked: 0, repeated: 0, skipped };
+    // The same file in two folders is one.
+    const left = [...new Map(files.map((file) => [`${file.sha256}/${file.file_name}`, file])).values()];
+    done.repeated = files.length - left.length;
+    const keeper = async (): Promise<void> => {
+      for (let file = left.shift(); file; file = left.shift()) {
+        const number = linkAttachment(file.file_name, known, isSales);
+        if (await this.keep(set, file, number)) {
+          done.saved += 1;
+          if (number === null) done.unlinked += 1;
+          else done.linked += 1;
+        } else done.repeated += 1;
       }
-    });
+    };
+    const keepers = await Promise.allSettled(Array.from({ length: PUTS }, keeper));
+    const failed = keepers.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failed) throw failed.reason;
+    const { saved, linked, unlinked, repeated } = done;
+    await this.archive.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.attachments_added, { saved, linked, unlinked, repeated, skipped: skipped.length });
+    return done;
   }
 
   private async read(key: string): Promise<AttachmentsZip> {

@@ -48,22 +48,23 @@ export class ImportArchiveAttachmentsRepository {
   }
 
   /**
-   * The numbers of the set that are one of `keys`, and of how many people each
+   * The numbers of the set that are one of `keys`, or one of `figures` after
+   * their prefix, and of how many people each
    * one is. The index has no document of whoever came in «CardCode»: there,
    * each name that no row with a document says is one more person.
    */
-  async numbers(owner: AttachmentsOwner, keys: readonly string[]): Promise<Map<string, AttachmentNumber[]>> {
+  async numbers(owner: AttachmentsOwner, keys: readonly string[], figures: readonly string[] = []): Promise<Map<string, AttachmentNumber[]>> {
     const known = new Map<string, AttachmentNumber[]>();
-    if (keys.length === 0) return known;
+    if (keys.length === 0 && figures.length === 0) return known;
     const rows = await importScopedQueryRaw<{ number: string; key: string; document: string | null; name: string[] | null }[]>(
       this.db,
       importScopedSql`SELECT DISTINCT f.number, f.key, f.document, f.name FROM (
           SELECT e."document_number" AS number,
-            UPPER(REGEXP_REPLACE(e."document_number", '[^A-Za-z0-9]', '', 'g')) AS key,
+            UPPER(REGEXP_REPLACE(NORMALIZE(e."document_number", NFKD), '[^A-Za-z0-9]', '', 'g')) AS key,
             e."document_hmac" AS document, e."name_hmacs" AS name
           FROM "import_archive_entries" e
           WHERE e."archive_id" = ${owner.archive_id} AND ${tenantSql({ store_id: owner.store_id }, 'e')} AND e."document_number" IS NOT NULL
-        ) f WHERE f.key = ANY(${[...keys]}::text[])`,
+        ) f WHERE f.key = ANY(${[...keys]}::text[]) OR REGEXP_REPLACE(f.key, '^[A-Z]*0*', '') = ANY(${[...figures]}::text[])`,
     );
     const nameOf = (row: { name: string[] | null }): string => [...(row.name ?? [])].sort().join(' ');
     for (const number of new Set(rows.map((row) => row.number))) {
