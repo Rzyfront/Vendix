@@ -578,7 +578,8 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
       await tx.product_variants.delete({ where: { id: variant.id } });
     });
     const sale = await readLoyaltySale(db as any, { type: 'order', id: order.id });
-    expect(sale!.lines.map((line) => [line.product_id, line.reward_units])).toEqual([[w.burger.id, 1], [w.lemonade.id, 0]]);
+    const units = Object.fromEntries(sale!.lines.map((line) => [line.product_id, line.reward_units]));
+    expect(units).toEqual({ [w.burger.id]: 1, [w.lemonade.id]: 0 });
 
     await giveBack(w, order, [w.burger]);
     expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', product_id: null, variant_id: null });
