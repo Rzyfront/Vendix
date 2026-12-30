@@ -9,6 +9,7 @@ import {
   SMS_FALLBACK_PRICE_PER_SEGMENT_USD,
   WHATSAPP_FALLBACK_PRICE_USD as WHATSAPP_FALLBACK,
 } from '../../../../../messaging/pricing/messaging-prices.constants';
+import { loyaltyCardAddress } from '../../../../../messaging/queue/loyalty-card-channel.registry';
 import type { SegmentRecipientRow } from '../segments/crm-segment-query.service';
 import {
   WA_TEMPLATE_SCOPE_GROUPS,
@@ -17,13 +18,14 @@ import {
 } from '../templates/whatsapp-templates';
 import { consentGranted } from '../../consent/customer-consent';
 
-export const CAMPAIGN_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
+export const CAMPAIGN_CHANNELS = ['whatsapp', 'sms', 'email', 'loyalty_card'] as const;
 export type CampaignChannel = (typeof CAMPAIGN_CHANNELS)[number];
 
 export const PROVIDER_BY_CAMPAIGN_CHANNEL: Record<CampaignChannel, string> = {
   whatsapp: 'meta_cloud',
   sms: 'sns_sms',
   email: 'ses_email',
+  loyalty_card: 'loyalty_card',
 };
 
 /**
@@ -39,12 +41,28 @@ export interface CampaignChannelTraits {
   sms_cap: boolean;
   /** Writing «BAJA» in the chat of the channel is an opt-out. */
   keyword_opt_out: boolean;
+  /**
+   * Leaves only in the legal hours of advertising. The card gives its benefit at
+   * once: its notice waits by itself for the hours of the store (QUI-1492).
+   */
+  advertising_hours: boolean;
+  /** Its messages are chats the inbox can open and the customer can answer. */
+  inbox: boolean;
 }
 
 export const CAMPAIGN_CHANNEL_TRAITS: Record<CampaignChannel, CampaignChannelTraits> = {
-  whatsapp: { meta_template: true, mail: false, sms_cap: false, keyword_opt_out: true },
-  sms: { meta_template: false, mail: false, sms_cap: true, keyword_opt_out: false },
-  email: { meta_template: false, mail: true, sms_cap: false, keyword_opt_out: false },
+  whatsapp: {
+    meta_template: true, mail: false, sms_cap: false, keyword_opt_out: true, advertising_hours: true, inbox: true,
+  },
+  sms: {
+    meta_template: false, mail: false, sms_cap: true, keyword_opt_out: false, advertising_hours: true, inbox: true,
+  },
+  email: {
+    meta_template: false, mail: true, sms_cap: false, keyword_opt_out: false, advertising_hours: true, inbox: true,
+  },
+  loyalty_card: {
+    meta_template: false, mail: false, sms_cap: false, keyword_opt_out: false, advertising_hours: false, inbox: false,
+  },
 };
 
 /**
@@ -174,6 +192,8 @@ const MARKETING_CONSENT: Record<
   whatsapp: consentGranted,
   sms: notOptedOut,
   email: notOptedOut,
+  // The benefits of the card are part of having it; its notices have their own opt-out.
+  loyalty_card: () => true,
 };
 
 export function hasMarketingConsent(
@@ -187,6 +207,7 @@ const CONSENT_OF: Record<CampaignChannel, (row: SegmentRecipientRow) => string> 
   whatsapp: (row) => row.whatsapp_consent,
   sms: (row) => row.sms_consent,
   email: (row) => row.email_consent,
+  loyalty_card: () => 'opted_in',
 };
 
 const phoneOf = (row: SegmentRecipientRow, defaultCountryCode: string) =>
@@ -202,6 +223,7 @@ const ADDRESS_OF: Record<
     const email = row.email?.trim().toLowerCase();
     return email && EMAIL_PATTERN.test(email) ? email : null;
   },
+  loyalty_card: (row) => (row.loyalty_account_id ? loyaltyCardAddress(row.loyalty_account_id) : null),
 };
 
 /** Unknown placeholders in `text`, e.g. `{password}`. */
@@ -302,6 +324,8 @@ const COST_OF: Record<
         : EMAIL_DEFAULT_PRICE_USD;
     return audience.length * price;
   },
+  // What the rewards may cost is told apart, in the currency of the store.
+  loyalty_card: () => 0,
 };
 
 /**

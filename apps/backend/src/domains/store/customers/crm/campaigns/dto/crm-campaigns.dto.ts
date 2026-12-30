@@ -19,6 +19,10 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { CAMPAIGN_CHANNELS, CampaignChannel } from '../crm-campaign-audience';
+import {
+  LOYALTY_BENEFIT_KINDS,
+  type LoyaltyBenefitKind,
+} from '../../../../../../messaging/queue/loyalty-card-channel.registry';
 import { CAMPAIGN_RESULTS, type CampaignResult } from '../campaign-recipients.sql';
 
 const toInt = ({ value }: { value: unknown }) =>
@@ -45,6 +49,29 @@ export class CrmCampaignTemplateDto {
   @IsString({ each: true })
   @MaxLength(200, { each: true })
   variables?: string[];
+}
+
+/** QUI-1492 · What a «Tarjeta de fidelidad» campaign gives. */
+export class CrmCampaignLoyaltyBenefitDto {
+  @IsIn(LOYALTY_BENEFIT_KINDS)
+  kind!: LoyaltyBenefitKind;
+
+  /** Double stamp only; without it, from the send. */
+  @IsOptional()
+  @IsDateString()
+  starts_at?: string;
+
+  /** Double stamp only. */
+  @IsOptional()
+  @IsDateString()
+  ends_at?: string;
+
+  /** Coupon only. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  coupon_id?: number;
 }
 
 /** Most segments one send may combine (QUI-1133). */
@@ -126,6 +153,12 @@ export class CrmCampaignContentDto {
   @IsInt()
   @Min(1)
   coupon_id?: number;
+
+  /** «Tarjeta de fidelidad» only; its message is `body`. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CrmCampaignLoyaltyBenefitDto)
+  loyalty_benefit?: CrmCampaignLoyaltyBenefitDto;
 }
 
 export class CreateCrmCampaignDto extends CrmCampaignContentDto {
@@ -347,6 +380,11 @@ export class CrmCampaignSendWindowQueryDto {
   @IsOptional()
   @IsDateString({ strict: true })
   at?: string;
+
+  /** The card follows the hours of the store, not the ones of advertising (QUI-1492). */
+  @IsOptional()
+  @IsIn(CAMPAIGN_CHANNELS)
+  channel?: CampaignChannel;
 }
 
 /** Groups of a send that can be followed up (QUI-1482). */

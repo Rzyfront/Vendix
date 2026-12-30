@@ -85,8 +85,12 @@ export class CrmCampaignsController {
 
   /** When a send confirmed now, or for `at`, goes out by the legal hours (QUI-1495). Before `:id`. */
   @Get('send-window')
-  sendWindow(@Query() query: CrmCampaignSendWindowQueryDto) {
-    return this.response.success(this.service.sendWindow(query.at));
+  async sendWindow(@Query() query: CrmCampaignSendWindowQueryDto) {
+    return this.response.success(
+      query.channel === 'loyalty_card'
+        ? await this.service.cardNoticeWindow(query.at)
+        : this.service.sendWindow(query.at),
+    );
   }
 
   /** Every confirmed send, with search and filters (QUI-1482). Before `:id`. */

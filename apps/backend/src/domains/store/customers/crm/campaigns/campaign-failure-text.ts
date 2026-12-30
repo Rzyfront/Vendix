@@ -84,6 +84,36 @@ const providerFailure =
     return MESSAGE_FAILURES[code] ?? UNCONFIRMED;
   };
 
+const CARD_FAILURES: Record<string, string> = {
+  NOTICE_FAILED: 'El beneficio quedó en la tarjeta, pero el aviso no sonó.',
+  LOYALTY_OFF: 'La tarjeta de fidelidad estaba apagada en la tienda.',
+  BENEFIT_ENDED: 'El beneficio terminó antes de entregarse.',
+  CARD_CLOSED: 'La persona ya no tiene la tarjeta activa.',
+  CARD_NOT_ELIGIBLE: 'La tarjeta debe sellos o ya entregó su único premio: no se le puede adelantar otro.',
+  CHANNEL_NOT_CONFIGURED: 'La tarjeta de fidelidad no está disponible en la tienda.',
+};
+/** Not the text of the providers: nothing is ever charged here. */
+const CARD_UNCONFIRMED = 'No se pudo confirmar si el aviso sonó. No se repitió para no molestar dos veces.';
+
+/** Why the notice of a benefit did not sound, by the reason its campaign message keeps. */
+const NOTICE_REASONS: Record<string, string> = {
+  notice_ended: 'El beneficio terminó antes de poder avisarle.',
+  notice_too_late: 'Pasó mucho tiempo sin poder avisarle.',
+  notice_store_limit: 'Ya había recibido los avisos que permites por semana.',
+  notice_muted: 'Apagó los avisos de su tarjeta.',
+  notice_notices_off: 'Los avisos de la tarjeta están apagados en la tienda.',
+  notice_opted_out: 'Se dio de baja de las promociones.',
+  notice_no_consent: 'No aceptó promociones.',
+  notice_no_wallet: 'No guardó la tarjeta en el celular.',
+  notice_unconfirmed_link: 'No terminó de guardar la tarjeta en el celular.',
+};
+
+/** The benefit is on the card, but its notice did not sound; `null` when it did or still may. */
+export function cardNoticeNote(row: { status: string; status_reason_code: string | null }): string | null {
+  if (row.status !== 'sent' || !row.status_reason_code?.startsWith('notice_')) return null;
+  return `El aviso no sonó. ${NOTICE_REASONS[row.status_reason_code] ?? 'No había cómo avisarle.'} El beneficio sigue en su tarjeta.`;
+}
+
 const FAILURE_OF: Record<CampaignChannel, (row: FailureRow) => string> = {
   whatsapp: (row) =>
     whatsappFailureText({
@@ -93,6 +123,7 @@ const FAILURE_OF: Record<CampaignChannel, (row: FailureRow) => string> = {
     }) || UNCONFIRMED,
   sms: providerFailure('El número de teléfono no es válido o no recibe SMS.'),
   email: providerFailure('La dirección de correo no es válida.'),
+  loyalty_card: (row) => CARD_FAILURES[row.error_code ?? ''] ?? CARD_UNCONFIRMED,
 };
 
 /** Plain reason of one recipient whose message failed or bounced (QUI-1482). */

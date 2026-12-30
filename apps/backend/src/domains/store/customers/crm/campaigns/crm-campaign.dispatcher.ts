@@ -63,6 +63,13 @@ const LOCK_TTL_SECONDS = 15 * 60;
  */
 export const CAMPAIGN_STUCK_MS = 6 * 60 * 60 * 1000;
 const BATCH = 20;
+/** What a «Tarjeta de fidelidad» campaign gives (QUI-1492). */
+const WITH_BENEFIT = {
+  loyalty_benefit: { select: { kind: true, starts_at: true, ends_at: true, coupon_id: true } },
+} as const;
+/** Whether a channel only leaves in the legal hours of advertising. */
+const inAdvertisingHours = (channel: string) =>
+  CAMPAIGN_CHANNEL_TRAITS[channel as CampaignChannel]?.advertising_hours !== false;
 /** The queue sends within minutes; a week covers retries and backoff. */
 const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -201,15 +208,15 @@ export class CrmCampaignDispatcher {
 
     const active = await this.prisma.crm_campaigns.findMany({
       where: { status: 'sending', recipients_total: { gt: 0 } },
-      select: { id: true, started_at: true, finished_at: true },
+      select: { id: true, channel: true, started_at: true, finished_at: true },
       orderBy: { updated_at: 'asc' },
       take: BATCH * 5,
     });
-    for (const { id, started_at, finished_at } of active) {
+    for (const { id, channel, started_at, finished_at } of active) {
       // A send reopened by a retry keeps in `finished_at` when it was reopened.
       const since = finished_at ?? started_at;
       // What waits for the legal hours is not lost: only time inside them counts.
-      const openedAt = advertisingOpenedAt(now);
+      const openedAt = inAdvertisingHours(channel) ? advertisingOpenedAt(now) : (since ?? null);
       if (
         since &&
         openedAt &&
@@ -229,9 +236,10 @@ export class CrmCampaignDispatcher {
   private async moveToLegalHours(now: Date): Promise<void> {
     const scheduled = await this.prisma.crm_campaigns.findMany({
       where: { status: 'scheduled', scheduled_at: { not: null } },
-      select: { id: true, store_id: true, scheduled_at: true, created_by_user_id: true },
+      select: { id: true, store_id: true, channel: true, scheduled_at: true, created_by_user_id: true },
     });
     for (const campaign of scheduled) {
+      if (!inAdvertisingHours(campaign.channel)) continue;
       const from = campaign.scheduled_at as Date;
       const wanted = from > now ? from : now;
       const target = nextAdvertisingTime(wanted);
@@ -387,6 +395,7 @@ export class CrmCampaignDispatcher {
   private async requeue(event: CampaignRetryEvent, now: Date): Promise<void> {
     const campaign = await this.prisma.crm_campaigns.findUnique({
       where: { id: event.campaign_id },
+      include: WITH_BENEFIT,
     });
     if (!campaign || campaign.status !== 'sending') return;
     const content = this.campaigns.contentFromCampaign({
@@ -437,7 +446,7 @@ export class CrmCampaignDispatcher {
       }
     }
     const rate = this.ratePerStore();
-    const wait = this.legalWaitMs(now);
+    const wait = inAdvertisingHours(content.channel) ? this.legalWaitMs(now) : 0;
     for (const [index, message] of messages.entries()) {
       const variables = withFreshFiles(message.template_variables, parts);
       if (variables) {
@@ -475,6 +484,7 @@ export class CrmCampaignDispatcher {
   private async materialize(campaignId: number, now: Date): Promise<number> {
     const campaign = await this.prisma.crm_campaigns.findUnique({
       where: { id: campaignId },
+      include: WITH_BENEFIT,
     });
     if (!campaign || campaign.status !== 'sending' || campaign.recipients_total > 0) {
       return 0;
@@ -587,6 +597,13 @@ export class CrmCampaignDispatcher {
         emailTemplate = usable;
       }
     }
+    // Before its messages exist, so they already count for the limits of the week.
+    if (evaluated.loyalty_program_id) {
+      await this.prisma.crm_campaigns.updateMany({
+        where: { id: campaignId },
+        data: { loyalty_program_id: evaluated.loyalty_program_id },
+      });
+    }
     const recipientTokens = meta_template
       ? await this.recipientTokens(campaign, audience.eligible)
       : new Map<number, Record<string, string>>();
@@ -617,7 +634,7 @@ export class CrmCampaignDispatcher {
     }
 
     const rate = this.ratePerStore();
-    const wait = this.legalWaitMs(now);
+    const wait = inAdvertisingHours(content.channel) ? this.legalWaitMs(now) : 0;
     for (const [index, { id }] of queued.entries()) {
       await this.outbound.enqueue(id, {
         delayMs: wait + Math.floor(index / rate) * 1000,
