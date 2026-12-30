@@ -74,10 +74,12 @@ Parte de `examples/cliente-restaurante.json`. Averigua antes: plan, ciclo, preci
 | `plan_actual` | `nombre`, `ciclo`, `precio`, `periodo` (opcional) e `incluye_fe` |
 | `capacidades` | De 4 a 8, solo lo que su plan ya permite y su industria usa (para «lo que ya tiene» compacto: 4) |
 | `ten_en_cuenta` | Límites de su plan. La nota de facturación opcional sale sola |
-| `asistencia` | `gratis_utilizada` (sí o no) y `estado`: qué se ha usado hasta hoy |
+| `asistencia` | Ya no se imprime: la hoja de asistencia explica el servicio al final y no dice si el cliente ya usó el paquete gratuito |
 | `plan_sugerido` | `nombre`, `intro`, `incluye_fe`, `mensual`, `anual`, `comparacion` (6 o 7 filas) y `condiciones`. Opcional: `puntos` (2 tarjetas: `etiqueta`, `titulo`, `texto`) para destacar lo nuevo al inicio de la sección |
 | `ejemplo_whatsapp` | Opcional. `titulo`, `estado` y `mensajes` (`de`: `cliente` o `bot`, `texto`, `hora`). Agrega la hoja «Ejemplos de cómo funcionaría lo nuevo» con el chat imitando WhatsApp |
 | `ejemplo_validacion` | Opcional. `banco`, `monto`, `pagador`, `pedido`, `puntaje`, `checks` y `pie`. Junto al de WhatsApp arma esa hoja con la validación automática de pagos |
+
+Orden de las hojas: 1 portada · 2 lo que ya tiene (compacto) · 3 el plan sugerido con su inversión · 4 ejemplos · 5 asistencia personalizada, como «Adicional para tener en cuenta» al final · 6 condiciones, cierre y firma. El plan va primero y la asistencia después: el documento vende el plan.
 
 ## 4. Genera y verifica
 
