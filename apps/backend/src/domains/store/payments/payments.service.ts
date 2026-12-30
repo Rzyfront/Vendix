@@ -4319,7 +4319,8 @@ export class PaymentsService {
       if (result.success) {
         // Create invoice data request for anonymous/CF sales.
         // QUI-1160: a sale with nothing to charge produces no electronic
-        // invoice, so it offers no invoice-data link either.
+        // invoice, so it offers no invoice-data link either. QUI-1528: neither
+        // does a sale whose lines a discount left in $0 (request is `null`).
         if (
           !createPosPaymentDto.customer_id &&
           result.order?.id &&
@@ -4327,11 +4328,13 @@ export class PaymentsService {
         ) {
           try {
             const invoiceDataRequest =
-              await this.invoiceDataRequestsService.createRequest(
+              await this.invoiceDataRequestsService.createRequestIfBillable(
                 createPosPaymentDto.store_id,
                 Number(result.order.id),
               );
-            result.order.invoice_data_token = invoiceDataRequest.token;
+            if (invoiceDataRequest) {
+              result.order.invoice_data_token = invoiceDataRequest.token;
+            }
           } catch (err) {
             this.logger.error(
               `Failed to create invoice data request: ${err.message}`,

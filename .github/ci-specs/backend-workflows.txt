@@ -344,6 +344,7 @@ src/domains/store/invoicing/dian-config/same-organization-nit.util.spec.ts
 src/domains/store/invoicing/establishments/fiscal-establishments.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
+src/domains/store/invoicing/invoice-data-requests/invoice-data-requests.service.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.order-refund-race.spec.ts

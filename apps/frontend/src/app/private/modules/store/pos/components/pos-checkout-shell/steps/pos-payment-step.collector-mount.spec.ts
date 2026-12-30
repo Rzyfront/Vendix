@@ -300,6 +300,23 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
       }
     });
 
+    it('una orden guardada en $0 dice dónde cerrarla', () => {
+      const saved = open({ cart: { linkedOrderId: 7 } });
+      expect(saved.cta()).toEqual(jasmine.objectContaining({
+        disabled: true,
+        hint: 'La orden queda en $0: ciérrala con «Finalizar Orden» en su detalle',
+      }));
+      expect(open({ cart: { linkedOrderId: 7, hasUnsavedChanges: true } }).cta().hint).toContain('guárdala');
+
+      const partial = { subtotal: 20000, taxAmount: 0, discountAmount: 12000, total: 8000 };
+      for (const options of [
+        { summary: partial, cart: { linkedOrderId: 7 } },
+        { inputs: { tableId: 4, sessionId: 9 }, cart: { linkedOrderId: 7 } },
+      ]) {
+        expect(open(options).cta().hint ?? '').not.toContain('Finalizar Orden');
+      }
+    });
+
     it('QUI-1160: la venta «Sin costo» (sin descuento) sigue sin medio de pago', () => {
       const { fixture, collector, submitted } = open({
         summary: { subtotal: 0, taxAmount: 0, discountAmount: 0, total: 0 },

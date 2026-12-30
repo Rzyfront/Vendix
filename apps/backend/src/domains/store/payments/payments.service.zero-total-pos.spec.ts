@@ -156,7 +156,7 @@ describe('PaymentsService POS sale with nothing to charge (QUI-1160)', () => {
         { provide: SessionsService, useValue: { getActiveSession: jest.fn(), assertSessionForSales: jest.fn() } },
         { provide: MovementsService, useValue: { recordSaleMovement: jest.fn() } },
         { provide: PaymentEncryptionService, useValue: { decryptConfig: jest.fn() } },
-        { provide: InvoiceDataRequestsService, useValue: { createRequest: jest.fn() } },
+        { provide: InvoiceDataRequestsService, useValue: { createRequestIfBillable: jest.fn() } },
         { provide: WompiClientFactory, useValue: { getClient: jest.fn() } },
         { provide: WompiProcessor, useValue: {} },
         {
@@ -229,7 +229,7 @@ describe('PaymentsService POS sale with nothing to charge (QUI-1160)', () => {
 
   it('an anonymous $0 sale with nothing to charge creates no invoice-data request (no $0 e-invoice link)', async () => {
     arrange(freeOrder);
-    const createRequest = (service as any).invoiceDataRequestsService.createRequest as jest.Mock;
+    const createRequest = (service as any).invoiceDataRequestsService.createRequestIfBillable as jest.Mock;
 
     const result: any = await service.processPosPayment(buildDto(), posUser);
 
@@ -247,13 +247,31 @@ describe('PaymentsService POS sale with nothing to charge (QUI-1160)', () => {
     jest
       .spyOn(service as any, 'processPosPaymentTransaction')
       .mockResolvedValue({ id: 99, state: 'succeeded', amount: 0 });
-    const createRequest = (service as any).invoiceDataRequestsService.createRequest as jest.Mock;
+    const createRequest = (service as any).invoiceDataRequestsService.createRequestIfBillable as jest.Mock;
     createRequest.mockResolvedValue({ token: 'tok-1' });
 
     const result: any = await service.processPosPayment(buildDto({ store_payment_method_id: 7 }), posUser);
 
     expect(createRequest).toHaveBeenCalledWith(1, couponOrder.id);
     expect(result.order.invoice_data_token).toBe('tok-1');
+  });
+
+  it('QUI-1528: a sale with nothing to invoice finishes without an invoice-data link', async () => {
+    arrange({ ...freeOrder, subtotal_amount: 12000, discount_amount: 12000 });
+    jest
+      .spyOn(service as any, 'resolvePosPaymentRoute')
+      .mockResolvedValue({ isDigitalPayment: false, isOnDelivery: false });
+    jest
+      .spyOn(service as any, 'processPosPaymentTransaction')
+      .mockResolvedValue({ id: 99, state: 'succeeded', amount: 0 });
+    const createRequest = (service as any).invoiceDataRequestsService.createRequestIfBillable as jest.Mock;
+    createRequest.mockResolvedValue(null);
+
+    const result: any = await service.processPosPayment(buildDto({ store_payment_method_id: 7 }), posUser);
+
+    expect(result.success).toBe(true);
+    expect(createRequest).toHaveBeenCalledTimes(1);
+    expect(result.order).not.toHaveProperty('invoice_data_token');
   });
 
   it('a $0 sale with stock still books its cost (COGS), without income', async () => {
