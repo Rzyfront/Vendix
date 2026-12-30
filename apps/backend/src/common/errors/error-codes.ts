@@ -9028,6 +9028,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The AI top-up size was changed by someone else',
   },
+  AI_TOPUP_011: {
+    code: 'AI_TOPUP_011',
+    httpStatus: 409,
+    devMessage: 'AI top-up invoicing is off or cannot be turned on as asked',
+  },
+  AI_TOPUP_012: {
+    code: 'AI_TOPUP_012',
+    httpStatus: 409,
+    devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
+  },
 
   // Partner / reseller
   PARTNER_001: {
@@ -11406,17 +11416,6 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El ticket ya está listo para entregar',
   },
-  // Restaurant Suite — Fase K Gap 3: the ticket contains a `prepared`
-  // product with no active recipe; advancing to in_preparation is
-  // blocked because the kitchen would have no BOM to deduct stock
-  // from. The ticket must remain in `pending` until the operator
-  // attaches a recipe (or the operator cooks it manually and marks
-  // it delivered directly).
-  KITCHEN_TICKET_NO_RECIPE: {
-    code: 'KITCHEN_TICKET_NO_RECIPE',
-    httpStatus: 422,
-    devMessage: 'El ticket contiene un plato sin receta activa; no se puede iniciar la preparación',
-  },
   // Restaurant Suite — reversa de estado del ticket (KDS "un paso atrás"):
   // el ticket ya está en su estado inicial (`pending`) y no existe un
   // estado previo al que retroceder.
@@ -12265,6 +12264,18 @@ export const ErrorCodes = {
     code: 'CRM_CHAT_ORDER_005',
     httpStatus: 422,
     devMessage: 'El punto de venta está fuera del horario de atención.',
+  },
+  // QUI-1516: reserva desde los mensajes seleccionados.
+  CRM_CHAT_BOOKING_001: {
+    code: 'CRM_CHAT_BOOKING_001',
+    httpStatus: 422,
+    devMessage: 'El servicio elegido ya no se puede reservar en la tienda.',
+  },
+  // `details.bookings`: las que se parecen a la que se quiere crear.
+  CRM_CHAT_BOOKING_002: {
+    code: 'CRM_CHAT_BOOKING_002',
+    httpStatus: 409,
+    devMessage: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
   },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',

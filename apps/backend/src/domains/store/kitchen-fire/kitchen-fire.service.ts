@@ -267,9 +267,7 @@ const KITCHEN_TICKET_INCLUDE = {
           // base + una por variante). Los lectores de solo-lectura resuelven
           // por par `(product_id, product_variant_id)` con caída a la base;
           // el include lleva `product_variant_id` para que esa resolución sea
-          // en memoria, sin re-consultar `recipes` por línea. `startPreparation`
-          // NO usa este snapshot: re-lee la tabla fresca (plan recetas-kds
-          // paso 2) para liberar tickets creados antes de reactivar/crear.
+          // en memoria, sin re-consultar `recipes` por línea.
           recipes: {
             select: { id: true, is_active: true, product_variant_id: true },
           },
@@ -1013,9 +1011,8 @@ export class KitchenFireService {
     //
     // Restaurant Suite — Fase K Gap 3: a `prepared` product with NO
     // active recipe is still fireable — the kitchen can cook it by
-    // hand without deducting ingredient stock. The hard guard moves
-    // to `startPreparation` (it refuses to advance a ticket that
-    // contains a recipe-less item). At fire time we partition into:
+    // hand without deducting ingredient stock, and the ticket advances
+    // like any other (QUI-1521). At fire time we partition into:
     //   - `preparedItems`: items with an active recipe (BOM explodes,
     //     stock is consumed, COGS recognized).
     //   - `recipeLessItems`: items with NO active recipe (no BOM, no
@@ -4867,7 +4864,7 @@ export class KitchenFireService {
    * tienda que `getTicketForStore`. El ticket completo se lee una sola vez,
    * después del cambio, que es el que se responde y se difunde.
    */
-  private async getTicketHeadForStore(ticketId: number, opts: { items?: boolean } = {}) {
+  private async getTicketHeadForStore(ticketId: number) {
     const store_id = RequestContextService.getContext()?.store_id;
     if (!store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -4878,12 +4875,6 @@ export class KitchenFireService {
         id: true,
         kds_id: true,
         status: true,
-        items: opts.items
-          ? {
-              select: { id: true, product_id: true, product_variant_id: true, is_delivery_only: true },
-              orderBy: { id: 'asc' },
-            }
-          : false,
       },
     });
     if (!ticket) {
@@ -4943,79 +4934,6 @@ export class KitchenFireService {
     return ticket;
   }
 
-  /**
-   * Ids de `kitchen_ticket_items` del ticket cuyo par (producto, variante)
-   * NO tiene receta activa en la tabla FRESCA `recipes` (misma regla
-   * exacta→base→null que `fireOrderItems` / `prepareFireContext`). Única
-   * fuente del guard `KITCHEN_TICKET_NO_RECIPE`; lo usa `startPreparation`.
-   */
-  private async findRecipeLessTicketItemIds(ticket: {
-    items?: Array<{
-      id: number;
-      product_id: number | null;
-      product_variant_id?: number | null;
-    }> | null;
-  }): Promise<number[]> {
-    const recipeLessItemIds: number[] = [];
-    // Recetas-por-variante (paso 5): el guard es por par (producto, variante),
-    // no por producto — `.some(is_active)` dejaba pasar una línea cuya variante
-    // no tiene receta mientras OTRA variante sí la tuviera (y no distingue la
-    // base heredada de la exacta). Un único `findMany` sobre la tabla fresca
-    // (sin N+1 por línea) y resolución en memoria con la misma regla del fire.
-    const ticketProductIds = [
-      ...new Set(
-        (ticket.items ?? [])
-          .map((i) => i.product_id)
-          .filter((v): v is number => v != null),
-      ),
-    ];
-    type FreshRecipeRow = {
-      id: number;
-      product_id: number;
-      product_variant_id: number | null;
-      is_active: boolean;
-    };
-    const freshRecipes =
-      ticketProductIds.length > 0
-        ? ((await this.prisma.recipes.findMany({
-            where: { product_id: { in: ticketProductIds }, is_active: true },
-            select: {
-              id: true,
-              product_id: true,
-              product_variant_id: true,
-              is_active: true,
-            },
-          })) as FreshRecipeRow[])
-        : [];
-    const exactRecipeByPair = new Map<string, FreshRecipeRow>();
-    const baseRecipeByProduct = new Map<number, FreshRecipeRow>();
-    for (const r of freshRecipes) {
-      if (r.is_active !== true) continue;
-      if (r.product_variant_id != null) {
-        exactRecipeByPair.set(
-          this.recipeKey(r.product_id, r.product_variant_id),
-          r,
-        );
-      } else {
-        baseRecipeByProduct.set(r.product_id, r);
-      }
-    }
-    for (const item of ticket.items ?? []) {
-      if (!item.product_id) continue;
-      const hasActiveRecipe =
-        this.resolveRecipeForVariant(
-          exactRecipeByPair,
-          baseRecipeByProduct,
-          item.product_id,
-          item.product_variant_id ?? null,
-        ) != null;
-      if (!hasActiveRecipe) {
-        recipeLessItemIds.push(item.id);
-      }
-    }
-    return recipeLessItemIds;
-  }
-
   // ---------------------------------------------------------------- mutations
   /**
    * pending → in_preparation. Cascades item status, used by the KDS
@@ -5033,20 +4951,8 @@ export class KitchenFireService {
    *   imprime. Otros llamadores (p. ej. herramientas de IA) no la consumen.
    */
   async startPreparation(ticketId: number, opts: { claimAutoPrint?: boolean } = {}) {
-    const { ticket, store_id } = await this.getTicketHeadForStore(ticketId, {
-      items: true,
-    });
+    const { ticket, store_id } = await this.getTicketHeadForStore(ticketId);
 
-    // QUI-1396 — las recetas se leen a la vez que el turno; si el turno no deja
-    // actuar, ese es el error que se muestra.
-    const recipeLess =
-      ticket.status === 'pending'
-        ? this.findRecipeLessTicketItemIds({
-            // QUI-1278 — una línea «Por entregar» no se prepara ni pide receta.
-            items: (ticket.items ?? []).filter((it) => it.is_delivery_only !== true),
-          })
-        : null;
-    recipeLess?.catch(() => undefined);
     // QUI-XXX — station-lock guard. Si el turno abierto de la KDS del ticket
     // lo posée otro operador y todavía está fresco (<5min sin `last_seen_at`),
     // el helper lanza KDS_STATION_LOCKED antes de cualquier mutación de
@@ -5095,38 +5001,8 @@ export class KitchenFireService {
       );
     }
 
-    // Restaurant Suite — Fase K Gap 3: the ticket may contain
-    // `prepared` items with no active recipe (allowed to fire, see
-    // `fireOrderItems`). The operator can still mark them as
-    // delivered/cancelled directly, but moving the ticket into
-    // `in_preparation` is blocked because the kitchen would have
-    // nothing to deduct stock from. We check every product on the
-    // ticket against the recipes table. ONLY this transition is gated:
-    // `markReady`, `markDelivered` and `cancelTicket` never check recipes,
-    // so a stuck ticket can always be delivered/cancelled without re-fire.
-    //
-    // Plan recetas-kds paso 2 ("una sola verdad"): resolve against the FRESH
-    // `recipes` table (`is_active=true`, exact→base→null per
-    // `(product_id, product_variant_id)` via `recipeKey` /
-    // `resolveRecipeForVariant` — the same rule as `fireOrderItems` /
-    // `prepareFireContext`), NOT the `product.recipes[]` snapshot carried by
-    // `KITCHEN_TICKET_INCLUDE`. A ticket fired while its recipe was inactive
-    // (or missing) is released by retrying `start` as soon as the recipe is
-    // reactivated/created — no re-fire needed and no refresh endpoint: the
-    // board just retries `POST /tickets/:id/start`, which re-reads here.
-    const recipeLessItemIds = (await recipeLess) ?? [];
-    if (recipeLessItemIds.length > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.KITCHEN_TICKET_NO_RECIPE,
-        undefined,
-        {
-          ticket_id: ticketId,
-          recipe_less_item_ids: recipeLessItemIds,
-          hint: 'Adjunta una receta activa al plato antes de iniciar la preparación, o cocínalo manualmente y márcalo como entregado.',
-        },
-      );
-    }
-
+    // QUI-1521 — la receta no condiciona el avance: los insumos y el costo ya se
+    // descontaron (o no, si el plato no tiene receta) al enviar a cocina.
     const started = await this.claimTicketTransition(
       ticketId,
       store_id,
@@ -5304,12 +5180,6 @@ export class KitchenFireService {
       return (await this.getTicketForStore(ticketId)).ticket;
     }
 
-    // Guard de receta (`findRecipeLessTicketItemIds`) deliberadamente NO
-    // aplicado aquí: `markDelivered` rechaza `pending` (KITCHEN_TICKET_NOT_READY)
-    // y `OrderFlowService.deliverOrderItem` exige `ready` para un `prepared`,
-    // así que `pending → ready` es hoy la ÚNICA salida de un plato sin receta
-    // hacia la entrega. Cerrarla dejaría el plato atascado (solo cancelable)
-    // hasta que exista una entrega directa desde `pending` para esos tickets.
     return (
       (await this.completeTicketReady(ticketId, store_id, ticket.kds_id)) ??
       // Otra pantalla lo cambió a la vez: se responde según el estado vigente,

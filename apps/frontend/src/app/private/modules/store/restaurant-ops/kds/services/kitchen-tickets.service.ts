@@ -52,9 +52,7 @@ export type ResendReason = 'lost_command' | 'remake_dish';
 /**
  * Structured error thrown by ticket mutations. Unlike the snapshot/fire
  * paths (which throw a plain string), mutations preserve the backend
- * `error_code` so the board can branch on specific cases — e.g.
- * `KITCHEN_TICKET_NO_RECIPE` → "ir a recetas" dialog — instead of showing a
- * generic toast.
+ * `error_code` so the board can show a specific message instead of a generic one.
  */
 export interface KitchenMutationError {
   code: string | null;
@@ -410,8 +408,7 @@ export class KitchenTicketsService {
 
   /**
    * Error handler for ticket mutations. Preserves the backend `error_code`
-   * + `details` (e.g. `KITCHEN_TICKET_NO_RECIPE`) so the KDS board can branch
-   * to an actionable dialog instead of a generic toast. The snapshot/fire
+   * + `details` so the KDS board can show a specific message. The snapshot/fire
    * paths keep `handleError` (string) so their existing consumers' contract
    * is unchanged.
    */

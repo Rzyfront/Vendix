@@ -68,10 +68,15 @@ describe('AccountingEventsListener invoice.accepted routing', () => {
       ...baseEvent,
       store_id: undefined,
       platform_transmission: true,
+      revenue_mapping_key: 'saas_revenue.revenue',
     });
 
     expect(auto_entry_service.onInvoiceValidated).toHaveBeenCalledWith(
-      expect.objectContaining({ invoice_id: 55, platform_transmission: true }),
+      expect.objectContaining({
+        invoice_id: 55,
+        platform_transmission: true,
+        revenue_mapping_key: 'saas_revenue.revenue',
+      }),
     );
   });
 

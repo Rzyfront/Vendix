@@ -598,12 +598,11 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Deep-link a la creación de receta del plato exacto que bloquea el
-   * ticket (`recipes/new?product_id=…&product_variant_id=…`). Emitido por la
-   * card y por el modal de detalle cuando el operador pulsa "Crear receta"
-   * en un item sin receta.
+   * Deep-link a la creación de receta del plato exacto
+   * (`recipes/new?product_id=…&product_variant_id=…`). Emitido por el modal de
+   * detalle cuando el operador pulsa "Crear receta" en un item sin receta.
    *
-   * Recetas-por-variante: la línea que bloquea el ticket puede ser una
+   * Recetas-por-variante: la línea puede ser una
    * VARIANTE («Pollo Picante»), no el producto base. Sin propagar
    * `product_variant_id`, el formulario abría preseleccionando el producto y,
    * si ese producto ya tenía receta BASE, el guardado chocaba contra el
@@ -1563,12 +1562,6 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
             this.forgetSend(id);
             return;
           }
-          // El diálogo de la receta vive fuera del tablero: en pantalla completa no se ve.
-          if (this.isNoRecipeError(err) && !this.isFullscreen() && !this.destroyRef.destroyed) {
-            this.forgetSend(id);
-            this.showNoRecipeDialog();
-            return;
-          }
           report('failed', this.mutationErrorText(err));
         },
         complete: () => {
@@ -2294,12 +2287,9 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Surfaces a failed ticket mutation. Most errors become a toast, but the
-   * backend's `KITCHEN_TICKET_NO_RECIPE` (422) — raised when "Cocinarlo" is
-   * pressed on a dish without an active recipe — gets an actionable dialog
-   * (CTA a Recetas) instead of failing silently.
+   * Surfaces a failed ticket mutation. Errors become a toast.
    *
-   * Restaurant Suite — Fase K audit jun-2026: ALL other specific error
+   * Restaurant Suite — Fase K audit jun-2026: specific error
    * codes (NOT_READY, ALREADY_DELIVERED, ALREADY_CANCELLED,
    * ALREADY_IN_PREPARATION, ALREADY_READY) are mapped through
    * `parseApiError` → `ERROR_MESSAGES` so the operator sees an actionable
@@ -2308,15 +2298,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * the generic devMessage. Unknown errors fall back to a plain toast.
    */
   private onMutationError(err: unknown, title?: string): void {
-    if (this.isNoRecipeError(err)) {
-      this.showNoRecipeDialog();
-      return;
-    }
     this.toastService.error(this.mutationErrorText(err), title);
-  }
-
-  private isNoRecipeError(err: unknown): boolean {
-    return (err as Partial<KitchenMutationError> | null)?.code === 'KITCHEN_TICKET_NO_RECIPE';
   }
 
   private mutationErrorText(err: unknown): string {
@@ -2330,30 +2312,6 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         ? err
         : (structured?.message ?? 'Error al actualizar el ticket');
     return withApiErrorReference(message, readApiErrorRequestId(err));
-  }
-
-  /**
-   * Diálogo para `KITCHEN_TICKET_NO_RECIPE`: explica por qué el plato no se
-   * puede enviar a preparación y ofrece un CTA al módulo de Recetas para que
-   * el operador adjunte una receta activa y reintente.
-   */
-  private showNoRecipeDialog(): void {
-    this.dialogService
-      .confirm({
-        title: 'Falta la receta',
-        message:
-          'Este plato no tiene una receta activa, por eso no se puede enviar ' +
-          'a preparación: la cocina no sabría qué preparar ni qué insumos ' +
-          'descontar. Crea o activa una receta para el plato y vuelve a ' +
-          'intentarlo.',
-        confirmText: 'Ir a recetas',
-        cancelText: 'Cerrar',
-        confirmVariant: 'primary',
-      })
-      .then((confirmed) => {
-        if (!confirmed) return;
-        void this.router.navigate(['/admin/restaurant-ops/recipes']);
-      });
   }
 
   /**

@@ -16354,9 +16354,42 @@ model store_ai_topups {
   updated_at             DateTime  @default(now()) @db.Timestamp(6)
 
   store stores @relation(fields: [store_id], references: [id], onDelete: Restrict)
+  invoice ai_topup_invoices?
 
   @@unique([store_id, idempotency_key])
   @@index([store_id, state, expires_at])
+}
+
+/// QUI-1502 — electronic invoice Vendix owes for one AI top-up (one row, one
+/// invoice). Written in the transaction that credits or returns the top-up and
+/// worked on later, so the DIAN can never hold a payment back.
+model ai_topup_invoices {
+  id                    Int       @id @default(autoincrement())
+  topup_id              Int       @unique
+  /// pending | issued | attention | credit_pending | credited | credit_attention | cancelled | skipped
+  state                 String    @default("pending") @db.VarChar(20)
+  /// VAT of the sale (`AI_TOPUP_VAT_TREATMENTS`): kept from the day it was owed.
+  vat                   String?   @db.VarChar(20)
+  /// Grows only when a REJECTED invoice is issued again with current data.
+  emission              Int       @default(1)
+  /// `fiscal_transmissions.id` of the invoice and of its credit note.
+  transmission_id       Int?
+  credit_note_id        Int?
+  attempts              Int       @default(0)
+  /// NULL = nothing left to do by itself.
+  next_attempt_at       DateTime? @db.Timestamptz(6)
+  locked_until          DateTime? @db.Timestamptz(6)
+  last_error            String?   @db.VarChar(500)
+  payment_registered_at DateTime? @db.Timestamptz(6)
+  delivered_at          DateTime? @db.Timestamptz(6)
+  decided_by_user_id    Int?
+  decided_at            DateTime? @db.Timestamptz(6)
+  created_at            DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime  @default(now()) @db.Timestamptz(6)
+
+  topup store_ai_topups @relation(fields: [topup_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([next_attempt_at])
 }
 
 /// QUI-1475 — AI top-up sizes the platform sells, edited by the super admin.

@@ -47,7 +47,7 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     prisma, matching, actions, notifications as any,
     { isGranted: async () => true } as any, { check: async () => ({ allowed: true }) } as any,
   );
-  const revert = new PaymentValidationRevertService(prisma, orderFlow as any, audit as any);
+  const revert = new PaymentValidationRevertService(prisma, orderFlow as any, audit as any, events as any);
   const alerts = () => new UnseenTransfersJob(prisma, matching, notifications as any);
 
   const asOwner = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -329,10 +329,17 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     const before = await money(orderId);
     await asOwner(() => actions.reject(ref, { reason: 'No aparece en el banco' }));
     expect((await loaded(ref)).collected_state).toBe('rejected');
+    const changed = 'payment_validation.collected_changed';
+    expect(events.emit.mock.calls).toEqual([[changed, { store_id: storeId, payment_ref: ref, status: 'not_arrived' }]]);
     const notice = await bankNotice(amount);
     await asOwner(() => actions.validate(ref, { notice_id: notice.id }));
     expect((await loaded(ref)).collected_state).toBe('validated');
+    // Quien escucha puede fallar: lo que la persona hizo ya quedó guardado.
+    events.emit.mockImplementationOnce(() => {
+      throw new Error('sin quien escuche');
+    });
     await asOwner(() => revert.revert(ref, { reason: 'Era de otra venta' }, 'dueño'));
+    expect(events.emit).toHaveBeenLastCalledWith(changed, { store_id: storeId, payment_ref: ref, status: 'pending' });
     expect(await db.bank_payment_notice_uses.count({ where: { notice_id: notice.id } })).toBe(0);
     expect(await money(orderId)).toEqual(before);
     expect(untouched).not.toHaveBeenCalled();

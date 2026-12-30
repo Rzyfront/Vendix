@@ -1239,6 +1239,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   AI_TOPUP_008: 'No se pudo confirmar el pago de la recarga con el banco.',
   AI_TOPUP_009: 'No se encontró esa recarga de IA.',
   AI_TOPUP_010: 'Otra persona cambió esa recarga de IA al mismo tiempo.',
+  AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
+  AI_TOPUP_012: 'La factura de esa recarga de IA ya no espera esa decisión.',
   DUNNING_001: 'No hay una factura pendiente para reintentar el cobro.',
   FISCAL_NIT_DUPLICATE:
     'Ese NIT ya lo usa otra tienda de la organización. Ante la DIAN un NIT es una sola empresa y las tiendas son sus establecimientos: se configura una sola vez, en la organización.',
