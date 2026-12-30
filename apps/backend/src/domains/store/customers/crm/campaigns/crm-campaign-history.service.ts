@@ -174,7 +174,11 @@ export class CrmCampaignHistoryService {
       detail.status === 'sent' || detail.status === 'failed'
         ? (await this.failedMessages(id)).filter(isRetryableFailure).length
         : 0;
-    return { ...extra, retryable };
+    const prize_cost =
+      detail.channel === 'loyalty_card' && detail.status !== 'scheduled' && detail.status !== 'sending'
+        ? await this.campaigns.givenPrizeCost(id)
+        : null;
+    return { ...extra, retryable, ...(prize_cost && { prize_cost }) };
   }
 
   /** Campaign messages one customer received, newest first. */
@@ -307,6 +311,9 @@ export class CrmCampaignHistoryService {
             ['Costo estimado al confirmar (USD)', send.estimated_cost ?? ''],
             ['Costo estimado de lo enviado (USD)', send.cost ?? ''],
             ['Costo real (USD)', 'El proveedor no lo informa'],
+            ...('prize_cost' in send && send.prize_cost
+              ? [[`Costo estimado de los premios (${send.prize_cost.currency})`, send.prize_cost.amount ?? 'Sin datos para calcularlo']]
+              : []),
             ['No salió', send.failure_reason ?? ''],
           ].map(([item, value]) => ({ item, value: String(value) })),
         },

@@ -237,6 +237,15 @@ export interface CampaignSample {
   template_variables: string[];
 }
 
+/** What the rewards of a card campaign may cost the store (QUI-1492). */
+export interface CampaignPrizeCost {
+  amount: number | null;
+  currency: string;
+  basis: 'cost' | 'price' | 'value';
+  /** Coupon only: uses it has left, when they do not reach everybody. */
+  uses_left?: number;
+}
+
 export interface CampaignEstimate {
   segment_id: number;
   segment_ids: number[];
@@ -259,11 +268,13 @@ export interface CampaignEstimate {
   excluded_not_retryable?: number;
   /** To the segments of the card: already got every contact of the week (QUI-1492). */
   excluded_limit?: number;
+  /** They are out because the store has the notices of the card at 0 a week. */
+  notices_off?: boolean;
   /**
    * Loyalty card: what the rewards may cost the store, in its own currency.
    * `null` when there is not enough data to tell.
    */
-  prize_cost?: { amount: number | null; currency: string; basis: 'cost' | 'price' | 'value' };
+  prize_cost?: CampaignPrizeCost;
   /** Loyalty card: when the double stamp of this send ends. */
   benefit_ends_at?: string | null;
   /** USD, up to 4 decimals. */
@@ -371,6 +382,8 @@ export interface CrmCampaignDetail extends CrmCampaign {
   metrics: CampaignMetrics;
   /** Failed messages that «Reintentar fallidos» can send again. */
   retryable?: number;
+  /** Loyalty card: what the rewards already given may cost. */
+  prize_cost?: CampaignPrizeCost;
   /** Launches of a prepared campaign, newest first; empty for a send. */
   launches: CrmCampaign[];
 }

@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { type coupons, Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -11,6 +11,7 @@ import {
   type LoyaltyCardChannel,
   LoyaltyCardChannelRegistry,
   type LoyaltyCardDelivery,
+  type LoyaltyOverLimit,
   type LoyaltyPrizeCost,
 } from '../../../../messaging/queue/loyalty-card-channel.registry';
 import { evaluateContactWindow } from '../../accounts-receivable/utils/ley-2300-contact-policy.util';
@@ -118,43 +119,90 @@ export class LoyaltyCampaignChannel implements LoyaltyCardChannel, OnModuleInit 
 
   async prizeCost(
     store_id: number,
-    benefit: LoyaltyBenefitInput,
-    recipients: number,
+    { kind, coupon_id }: LoyaltyBenefitInput,
+    account_ids: number[],
+    now: Date,
+  ): Promise<LoyaltyPrizeCost> {
+    if (kind === 'coupon') {
+      const coupon = await this.coupon(store_id, coupon_id);
+      const left = coupon?.max_uses == null ? Infinity : Math.max(0, coupon.max_uses - coupon.current_uses);
+      const cost = await this.couponsCost(store_id, coupon, Math.min(left, account_ids.length), now);
+      return left < account_ids.length ? { ...cost, uses_left: left } : cost;
+    }
+    // La tarjeta empezada conserva el premio que se le prometió, aunque el programa haya cambiado.
+    const cards = await this.db.loyalty_accounts.groupBy({
+      by: ['cycle_version_id'],
+      where: { id: { in: account_ids } },
+      _count: { _all: true },
+    });
+    return this.rewardsCost(
+      store_id, kind, new Map(cards.map((row) => [row.cycle_version_id, row._count._all])), now,
+    );
+  }
+
+  async givenCost(store_id: number, campaign_id: number, now: Date): Promise<LoyaltyPrizeCost | null> {
+    const benefit = await this.db.loyalty_benefits.findFirst({
+      where: { campaign_id, store_id },
+      select: { id: true, kind: true, coupon_id: true, _count: { select: { accounts: true } } },
+    });
+    if (!benefit?._count.accounts) return null;
+    if (benefit.kind === 'coupon') {
+      const coupon = await this.coupon(store_id, benefit.coupon_id);
+      return this.couponsCost(store_id, coupon, Math.min(coupon?.max_uses ?? Infinity, benefit._count.accounts), now);
+    }
+    if (benefit.kind === 'early_reward') {
+      // Al entregarlo la tarjeta empezó otra: lo prometido quedó en el premio.
+      const rewards = await this.db.loyalty_rewards.groupBy({
+        by: ['program_version_id'],
+        where: { benefit_id: benefit.id },
+        _count: { _all: true },
+      });
+      return this.rewardsCost(
+        store_id, 'early_reward', new Map(rewards.map((row) => [row.program_version_id, row._count._all])), now,
+      );
+    }
+    const cards = await this.db.loyalty_accounts.groupBy({
+      by: ['cycle_version_id'],
+      where: { benefits: { some: { benefit_id: benefit.id } } },
+      _count: { _all: true },
+    });
+    return this.rewardsCost(
+      store_id, 'double_stamp', new Map(cards.map((row) => [row.cycle_version_id, row._count._all])), now,
+    );
+  }
+
+  /** Cuánto cuestan los premios de estas tarjetas, contadas por la versión que se les prometió. */
+  private async rewardsCost(
+    store_id: number,
+    kind: Exclude<LoyaltyBenefitKind, 'coupon'>,
+    cards: Map<number, number>,
     now: Date,
   ): Promise<LoyaltyPrizeCost> {
     const currency = await storeCurrency(this.db, store_id);
-    if (benefit.kind === 'coupon') {
-      const each = await this.couponCost(store_id, benefit.coupon_id, now);
-      return { amount: prizeTotal('coupon', each, recipients, 1), currency, basis: 'value' };
+    const versions = await this.db.loyalty_program_versions.findMany({
+      where: { id: { in: [...cards.keys()] } },
+      include: { items: true, store_items: true, program: { select: { owner_store_id: true } } },
+    });
+    let amount = 0;
+    const bases = new Set<LoyaltyPrizeCost['basis']>();
+    for (const version of versions) {
+      const rules = rulesOf(version);
+      // Cada sede entrega su producto equivalente: cuesta lo que le cuesta a ella.
+      const own = version.store_items.find((item) => item.store_id === store_id && item.role === 'reward');
+      const estimate = own
+        ? await this.catalog.estimate(
+            store_id,
+            { ...rules, reward_product_id: own.product_id, reward_variant_id: own.variant_id },
+            now,
+          )
+        : await this.catalog.estimate(version.program.owner_store_id, rules, now);
+      const cost = prizeTotal(kind, estimate?.reward_cost ?? null, cards.get(version.id) ?? 0, rules.stamps_required);
+      if (!estimate || cost == null) return { amount: null, currency, basis: 'cost' };
+      amount += cost;
+      bases.add(estimate.cost_basis);
     }
-    const program_id = await this.program(store_id, now);
-    const program = program_id
-      ? await this.db.loyalty_programs.findUnique({
-          where: { id: program_id },
-          select: {
-            owner_store_id: true,
-            current_version: { include: { items: true, store_items: true } },
-          },
-        })
-      : null;
-    if (!program?.current_version) return { amount: null, currency, basis: 'cost' };
-    const rules = rulesOf(program.current_version);
-    // Cada sede entrega su producto equivalente: cuesta lo que le cuesta a ella.
-    const own = program.current_version.store_items.find(
-      (item) => item.store_id === store_id && item.role === 'reward',
-    );
-    const estimate = own
-      ? await this.catalog.estimate(
-          store_id,
-          { ...rules, reward_product_id: own.product_id, reward_variant_id: own.variant_id },
-          now,
-        )
-      : await this.catalog.estimate(program.owner_store_id, rules, now);
-    return {
-      amount: prizeTotal(benefit.kind, estimate?.reward_cost ?? null, recipients, rules.stamps_required),
-      currency,
-      basis: estimate?.cost_basis ?? 'cost',
-    };
+    // Si se mezclan, se dice el menos exacto.
+    return { amount, currency, basis: (['price', 'cost', 'value'] as const).find((basis) => bases.has(basis)) ?? 'cost' };
   }
 
   async save(
@@ -187,15 +235,16 @@ export class LoyaltyCampaignChannel implements LoyaltyCardChannel, OnModuleInit 
     });
   }
 
-  async overLimit(store_id: number, customer_ids: number[], channel: string, now: Date): Promise<Set<number>> {
+  async overLimit(store_id: number, customer_ids: number[], channel: string, now: Date): Promise<LoyaltyOverLimit> {
     const store = await this.store(store_id);
     const per_week = store.store_loyalty_settings?.notices_per_week ?? 0;
+    if (per_week <= 0) return { customers: new Set(customer_ids), notices_off: true };
     const prior = await priorContacts(this.db, {
       organization_id: store.organization_id,
       customer_ids,
       now,
     });
-    return new Set(
+    const customers = new Set(
       customer_ids.filter(
         (id) =>
           !frequencyTurn({
@@ -210,6 +259,7 @@ export class LoyaltyCampaignChannel implements LoyaltyCardChannel, OnModuleInit 
           }).go,
       ),
     );
+    return { customers, notices_off: false };
   }
 
   async soundsAt(store_id: number, at: Date): Promise<AdvertisingSendWindow> {
@@ -251,9 +301,20 @@ export class LoyaltyCampaignChannel implements LoyaltyCardChannel, OnModuleInit 
     return this.db.coupons.findFirst({ where: { id, store_id, loyalty_reward_id: null } });
   }
 
-  private async couponCost(store_id: number, id: number | null, now: Date): Promise<number | null> {
-    const coupon = await this.coupon(store_id, id);
-    if (!coupon) return null;
+  private async couponsCost(
+    store_id: number,
+    coupon: coupons | null,
+    uses: number,
+    now: Date,
+  ): Promise<LoyaltyPrizeCost> {
+    const [currency, each] = await Promise.all([
+      storeCurrency(this.db, store_id),
+      coupon ? this.couponCost(store_id, coupon, now) : null,
+    ]);
+    return { amount: prizeTotal('coupon', each, uses, 1), currency, basis: 'value' };
+  }
+
+  private async couponCost(store_id: number, coupon: coupons, now: Date): Promise<number | null> {
     const value = Number(coupon.discount_value);
     if (coupon.discount_type === 'FIXED_AMOUNT') return value;
     const sale = await this.catalog.averageSale(store_id, Number(coupon.min_purchase_amount ?? 0), now);

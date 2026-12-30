@@ -8,6 +8,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components';
 import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignEstimate, CampaignRecipient, CrmCampaignDetail } from '../shared/crm-segments.interface';
@@ -100,6 +101,7 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
         provideHttpClientTesting(),
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
         { provide: CrmSegmentsService, useValue: api },
+        { provide: CurrencyFormatService, useValue: { format: (amount: number) => `$${amount}` } },
         {
           provide: CrmEmailsService,
           useValue: { preview: () => of({ html: '<p>Hola Ana</p>', inline_image_origins: [], remote_images: false }) },
@@ -144,6 +146,13 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
     button!.click();
     await settle();
   };
+
+  it('tarjeta de fidelidad: el costo estimado de los premios sigue en los resultados (QUI-1492)', async () => {
+    const card = { channel: 'loyalty_card' as const, email_template_id: null, email_template_name: null };
+    await open(campaign({ ...card, prize_cost: { amount: 14000, currency: 'COP', basis: 'value' } }));
+    expect(text()).toContain('Costo estimado de los premios');
+    expect(text()).toContain('$14000');
+  });
 
   it('shows the template, sent, failed, opens with their rate and unsubscribes of an email campaign', async () => {
     await open(campaign());

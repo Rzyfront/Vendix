@@ -18,6 +18,7 @@ import {
   type LoyaltyBenefitInput,
   type LoyaltyCardChannel,
   LoyaltyCardChannelRegistry,
+  loyaltyAccountId,
   type LoyaltyPrizeCost,
 } from '../../../../../messaging/queue/loyalty-card-channel.registry';
 import { MessagingService } from '../../../../../messaging/messaging.service';
@@ -181,6 +182,8 @@ export interface CampaignEstimate {
   excluded_not_retryable?: number;
   /** Segments of the card only (QUI-1492): already got every contact of the week. */
   excluded_limit?: number;
+  /** …and why, when it is not their fault: the store turned those contacts off (0 a week). */
+  notices_off?: boolean;
   /** «Tarjeta de fidelidad» only: what the rewards may cost the store. */
   prize_cost?: LoyaltyPrizeCost;
   /** When the double stamp of this send ends, already moved to its day. */
@@ -398,12 +401,10 @@ function unchangedSince(updatedAt: Date | null | undefined) {
 /** Whether a segment asks about the loyalty card. */
 const usesLoyalty = (filter: unknown) => (JSON.stringify(filter) ?? '').includes('"loyalty.');
 
-/** The same content, to go out at `at`: a double stamp already over moves its days. */
+/** The same content, to go out at `at`: its benefit starts with it. */
 function contentAt(content: CampaignContent, at: Date): CampaignContent {
   if (!content.loyalty_benefit) return content;
-  const moved = movedTo(content.loyalty_benefit, at);
-  const starts_at = moved.starts_at < at ? at : moved.starts_at;
-  return { ...content, loyalty_benefit: { ...moved, starts_at }, send_at: at };
+  return { ...content, loyalty_benefit: movedTo(content.loyalty_benefit, at), send_at: at };
 }
 
 function totalCost(sends: Array<{ estimated_cost: number }>): number {
@@ -878,17 +879,21 @@ export class CrmCampaignsService {
     const { estimate } = await this.evaluate(content);
     this.assertConfirmed(estimate, dto.confirm_estimated_cost);
     await this.assertChannelConnected(viewer.store_id, content.channel);
-    const moved = await this.prisma.crm_campaigns.updateMany({
-      where: {
-        id,
-        status: 'scheduled',
-        scheduled_at: { gt: new Date() },
-        ...unchangedSince(campaign.updated_at),
-      },
-      data: { scheduled_at: scheduledAt, estimated_cost: estimate.estimated_cost },
+    // The date and the benefit move together, or neither does.
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const moved = await tx.crm_campaigns.updateMany({
+        where: {
+          id,
+          store_id: viewer.store_id,
+          status: 'scheduled',
+          scheduled_at: { gt: new Date() },
+          ...unchangedSince(campaign.updated_at),
+        },
+        data: { scheduled_at: scheduledAt, estimated_cost: estimate.estimated_cost },
+      });
+      if (moved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
+      await this.saveBenefit(id, content, tx);
     });
-    if (moved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
-    await this.saveBenefit(id, content);
     await this.audit.log({
       userId: viewer.user_id,
       storeId: viewer.store_id,
@@ -1520,14 +1525,15 @@ export class CrmCampaignsService {
     now: Date,
   ): Promise<{
     program_id: number | null;
-    estimate: Pick<CampaignEstimate, 'prize_cost' | 'benefit_ends_at' | 'excluded_limit'>;
+    estimate: Pick<CampaignEstimate, 'prize_cost' | 'benefit_ends_at' | 'excluded_limit' | 'notices_off'>;
   } | null> {
     const benefit = content.channel === 'loyalty_card' ? content.loyalty_benefit : null;
     if (!benefit && !asksForCard) return null;
     const channel = await this.loyaltyCard(storeId);
     const program_id = await channel.program(storeId, now);
     if (benefit) {
-      const prize_cost = await channel.prizeCost(storeId, benefit, audience.eligible.length, now);
+      const cards = audience.eligible.flatMap((row) => loyaltyAccountId(row.address) ?? []);
+      const prize_cost = await channel.prizeCost(storeId, benefit, cards, now);
       return { program_id, estimate: { prize_cost, benefit_ends_at: benefit.ends_at } };
     }
     const over = await channel.overLimit(
@@ -1536,10 +1542,18 @@ export class CrmCampaignsService {
       content.channel,
       now,
     );
-    const reached = audience.eligible.filter((row) => !over.has(row.customer_id));
+    const reached = audience.eligible.filter((row) => !over.customers.has(row.customer_id));
     const excluded_limit = audience.eligible.length - reached.length;
     audience.eligible = reached;
-    return { program_id, estimate: { excluded_limit } };
+    return { program_id, estimate: { excluded_limit, ...(over.notices_off && { notices_off: true }) } };
+  }
+
+  /** What the rewards a card campaign already gave may cost; nothing with the function off (QUI-1492). */
+  async givenPrizeCost(campaignId: number): Promise<LoyaltyPrizeCost | null> {
+    const storeId = this.storeId();
+    const channel = this.loyaltyCards?.get();
+    if (!channel || !(await channel.available(storeId))) return null;
+    return channel.givenCost(storeId, campaignId, new Date());
   }
 
   /** Keeps the benefit of a card campaign; the other channels have none. */

@@ -14,6 +14,7 @@ import {
 import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CampaignEstimate,
@@ -37,6 +38,7 @@ import {
   customerName,
   estimateBlocker,
   formatUsd,
+  prizeCostText,
   scheduleProblem,
   SCHEDULED_TEMPLATE_NOTE,
   sentText,
@@ -430,6 +432,7 @@ export class CampaignDetailModalComponent {
   private readonly api = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+  private readonly money = inject(CurrencyFormatService);
 
   readonly isOpen = model(false);
   readonly campaignId = input<number | null>(null);
@@ -581,6 +584,12 @@ export class CampaignDetailModalComponent {
       // Of what left: a failed or cancelled send did not spend it all.
       if (c.status !== 'sending' && !c.recipients_pending && c.cost != null) {
         rows.push({ label: 'Costo estimado de lo enviado', value: formatUsd(c.cost) });
+      }
+      if (c.prize_cost) {
+        rows.push({
+          label: 'Costo estimado de los premios',
+          value: prizeCostText(c.prize_cost, (amount) => this.money.format(amount)),
+        });
       }
       if (c.channel !== 'loyalty_card') rows.push({ label: 'Costo real', value: 'El proveedor no lo informa' });
     }

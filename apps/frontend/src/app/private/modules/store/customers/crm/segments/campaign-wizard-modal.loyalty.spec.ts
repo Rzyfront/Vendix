@@ -116,5 +116,21 @@ describe('CampaignWizardModalComponent — tarjeta de fidelidad (QUI-1492)', () 
     expect(element().querySelector('[data-testid="campaign-card-reset"]')).not.toBeNull();
     expect(text()).toContain('El beneficio queda en la tarjeta apenas confirmes');
     expect(text()).not.toContain('Se dieron de baja');
+    expect(element().querySelector('[data-testid="campaign-coupon-short"]')).toBeNull();
+  });
+
+  it('dice cuándo el cupón no alcanza para todos', async () => {
+    await open(true);
+    api.estimateCampaign.and.returnValue(
+      of({ ...ESTIMATE, prize_cost: { amount: 3000, currency: 'COP', basis: 'value', uses_left: 1 } }),
+    );
+    wizard().channel.set('loyalty_card');
+    wizard().name.set('Vuelve');
+    await settle();
+    element().querySelector<HTMLButtonElement>('[data-testid="campaign-loyalty-audience"]')!.click();
+    await settle();
+    await wizard().goToReview();
+    await settle();
+    expect(text()).toContain('Al cupón le queda 1 uso y lo reciben 2 personas');
   });
 });

@@ -63,6 +63,13 @@ import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, prizeCostText, SCHED
           <p class="text-xs text-[var(--color-text-secondary)]">{{ prizeNote() }}</p>
         </div>
       }
+      @if (est.prize_cost?.uses_left !== undefined) {
+        <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" data-testid="campaign-coupon-short">
+          Al cupón {{ est.prize_cost!.uses_left === 1 ? 'le queda 1 uso' : 'le quedan ' + est.prize_cost!.uses_left + ' usos' }}
+          y lo {{ est.recipients === 1 ? 'recibe 1 persona' : 'reciben ' + est.recipients + ' personas' }}: no alcanza para
+          todas. Súbele el límite en Marketing → Cupones o elige menos clientes.
+        </p>
+      }
       @if (benefitKind() === 'early_reward') {
         <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" data-testid="campaign-card-reset">
           La tarjeta de cada persona vuelve a 0 sellos apenas recibe el premio. No se puede deshacer.
@@ -79,7 +86,8 @@ import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, prizeCostText, SCHED
           <li>Se dieron de baja: <strong>{{ est.excluded_opted_out ?? 0 }}</strong></li>
         }
         @if (est.excluded_limit) {
-          <li data-testid="campaign-excluded-limit">Ya recibieron los avisos de la semana: <strong>{{ est.excluded_limit }}</strong></li>
+          <li data-testid="campaign-excluded-limit">
+            {{ est.notices_off ? 'Tu tienda tiene apagados los avisos a quienes tienen la tarjeta' : 'Ya recibieron los avisos de la semana' }}: <strong>{{ est.excluded_limit }}</strong></li>
         }
         @if (est.excluded_unknown) {
           <li>Sin permiso registrado: <strong>{{ est.excluded_unknown }}</strong></li>

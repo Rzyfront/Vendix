@@ -77,6 +77,7 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
   const processor = new CrmOutboundProcessor(prisma, messaging, { publish: async () => undefined } as never);
   let organization_id: number;
   let owner_id: number;
+  let customer_role_id: number;
   let next = 0;
 
   beforeAll(async () => {
@@ -96,6 +97,8 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
       await prisma.organizations.create({ data: { name: tag, slug: tag, email: `${tag}@example.com` } })
     ).id;
     owner_id = await person('Dueña');
+    const role = { name: 'customer', organization_id: null, is_system_role: true };
+    customer_role_id = ((await raw.roles.findFirst({ where: role })) ?? (await raw.roles.create({ data: role }))).id;
     channel.onModuleInit();
   });
   beforeEach(async () => {
@@ -148,6 +151,8 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
   const customer = async (w: World, first_name: string, consent: Record<string, 'opted_out' | 'opted_in'> = {}) => {
     const customer_id = await person(first_name);
     await raw.store_users.create({ data: { store_id: w.store_id, user_id: customer_id, ...consent } });
+    // Como en el registro y en la mesa: sin el rol no es cliente de ningún segmento.
+    await raw.user_roles.create({ data: { user_id: customer_id, role_id: customer_role_id } });
     return customer_id;
   };
 
@@ -316,7 +321,78 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     const w = await world({ on_complete: 'stop', stamps_required: 3 });
     const ana = await holder(w, 'Ana', 2);
     expect(await buy(w, ana)).toBe(1);
-    await expect(launch(w, await segment(w), { kind: 'early_reward' })).rejects.toMatchObject({ errorCode: 'CRM_CAMPAIGN_005' });
+    const everyone = await segment(w);
+    // Está en el segmento y tiene la tarjeta: lo único que la deja por fuera es haberla completado.
+    expect(await inStore(w, () => campaigns.estimate(content(everyone, DOUBLE())))).toMatchObject({ recipients: 1 });
+    expect(await inStore(w, () => campaigns.estimate(content(everyone, { kind: 'early_reward' })))).toMatchObject({
+      segment_total: 1, recipients: 0, excluded_no_address: 1,
+    });
+    await expect(launch(w, everyone, { kind: 'early_reward' })).rejects.toMatchObject({ errorCode: 'CRM_CAMPAIGN_005' });
+  });
+
+  it('cambiar la fecha o duplicar: el doble sello empieza cuando sale, y conserva su fin mientras no haya pasado', async () => {
+    const w = await world();
+    const ana = await holder(w, 'Ana', 1);
+    const everyone = await segment(w);
+    const ends_at = from(4 * DAY);
+    const benefit = { kind: 'double_stamp' as const, ends_at: ends_at.toISOString() };
+    const { id } = await inStore(w, () =>
+      campaigns.create({ name: 'Viernes', ...content(everyone, benefit), scheduled_at: from(3 * DAY).toISOString() }),
+    );
+    await inStore(w, () => campaigns.send(id, 0));
+    const windowOf = (campaign_id: number) =>
+      prisma.loyalty_benefits.findUniqueOrThrow({ where: { campaign_id }, select: { starts_at: true, ends_at: true } });
+    const move = async (to: Date) => {
+      await inStore(w, () => campaigns.reschedule(id, { scheduled_at: to.toISOString(), confirm_estimated_cost: 0 }));
+      return windowOf(id);
+    };
+
+    const later = from(3.5 * DAY);
+    expect(await move(later)).toEqual({ starts_at: later, ends_at });
+    const after = from(4.5 * DAY);
+    const next_end = new Date(ends_at.getTime() + DAY);
+    expect(await move(after)).toEqual({ starts_at: after, ends_at: next_end });
+    const sooner = from(DAY);
+    expect(await move(sooner)).toEqual({ starts_at: sooner, ends_at: next_end });
+
+    // Si el beneficio no se puede guardar, la fecha tampoco cambia.
+    const save = jest.spyOn(channel, 'save').mockRejectedValueOnce(new Error('sin base'));
+    await expect(move(from(2 * DAY))).rejects.toThrow('sin base');
+    save.mockRestore();
+    expect(await raw.crm_campaigns.findUniqueOrThrow({ where: { id } })).toMatchObject({ scheduled_at: sooner });
+    expect(await windowOf(id)).toEqual({ starts_at: sooner, ends_at: next_end });
+
+    // Quien compra entre la fecha nueva y la vieja ya suma doble.
+    await channel.deliver({ campaign_id: id, store_id: w.store_id, account_id: ana.account_id });
+    expect(await buy(w, ana, new Date(sooner.getTime() + HOUR))).toBe(2);
+
+    const copy = await inStore(w, () => campaigns.duplicate(id));
+    const sent = await inStore(w, () => campaigns.launch(copy.id, { segment_ids: [everyone], confirm_estimated_cost: 0 }));
+    const { starts_at, ends_at: copy_end } = await windowOf(sent.id);
+    expect(starts_at.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(copy_end).toEqual(next_end);
+  });
+
+  it('cada tarjeta cuesta el premio que se le prometió, antes de enviar y en los resultados', async () => {
+    const w = await world();
+    const ana = await holder(w, 'Ana', 1);
+    const { id: _id, version: _version, created_at: _created, ...rules } = await prisma.loyalty_program_versions.findUniqueOrThrow({
+      where: { id: w.version_id },
+    });
+    const now_promised = await prisma.loyalty_program_versions.create({ data: { ...rules, version: 2, reward_value: 9_000 } });
+    await prisma.loyalty_programs.update({ where: { id: w.program_id }, data: { current_version_id: now_promised.id } });
+    await holder({ ...w, version_id: now_promised.id }, 'Beto', 1);
+
+    const { id, estimate } = await launch(w, await segment(w), { kind: 'early_reward' });
+    expect(estimate.prize_cost).toEqual({ amount: 14_000, currency: 'COP', basis: 'value' });
+    await deliverQueue();
+    await dispatcher.refresh(id, new Date());
+    expect(await inStore(w, () => history.get(id))).toMatchObject({ status: 'sent', prize_cost: { amount: 14_000 } });
+    const [reward] = await prisma.loyalty_rewards.findMany({ where: { account_id: ana.account_id } });
+    expect(Number(reward.reward_value)).toBe(5_000);
+
+    await settings.updatePlatform({ enabled: false }, null);
+    expect(await inStore(w, () => history.get(id))).not.toHaveProperty('prize_cost');
   });
 
   it('el cupón se entrega con sus límites; vencido, agotado o apagado no se puede escoger', async () => {
@@ -338,6 +414,13 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     expect(await prisma.loyalty_benefits.findUniqueOrThrow({ where: { campaign_id: id } })).toMatchObject({
       kind: 'coupon', coupon_id: good.id, ends_at: good.valid_until, multiplier: 1,
     });
+
+    // Con menos usos que personas lo dice, y no cuenta premios que no se pueden dar.
+    await holder(w, 'Beto', 1);
+    const short = await coupon({ max_uses: 5, current_uses: 4 });
+    expect(
+      (await inStore(w, () => campaigns.estimate(content(everyone, { kind: 'coupon', coupon_id: short.id })))).prize_cost,
+    ).toEqual({ amount: 3_000, currency: 'COP', basis: 'value', uses_left: 1 });
 
     const foreign = await world();
     for (const bad of [
@@ -433,8 +516,13 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     });
     const dto = { channel: 'sms' as const, body: 'Tu premio te espera' };
     const everyone = await segment(w);
+    const limited = await inStore(w, () => campaigns.estimate({ ...dto, segment_ids: [everyone] }));
+    expect(limited).toMatchObject({ recipients: 1, excluded_no_consent: 1, excluded_limit: 1 });
+    expect(limited).not.toHaveProperty('notices_off');
+    // Con 0 avisos por semana nadie los recibe, y el motivo es ese.
+    await prisma.store_loyalty_settings.update({ where: { store_id: w.store_id }, data: { notices_per_week: 0 } });
     expect(await inStore(w, () => campaigns.estimate({ ...dto, segment_ids: [everyone] }))).toMatchObject({
-      recipients: 1, excluded_no_consent: 1, excluded_limit: 1,
+      recipients: 0, excluded_limit: 2, notices_off: true,
     });
     // Un envío que no pregunta por la tarjeta no mira ese límite: como siempre.
     const plain = await segment(w, rule('orders_count', 'gte', 0));

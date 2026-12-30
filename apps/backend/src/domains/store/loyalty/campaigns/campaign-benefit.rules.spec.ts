@@ -21,11 +21,20 @@ describe('Beneficio de una campaña por la tarjeta (QUI-1492)', () => {
     expect(windowProblem({ kind: 'early_reward', starts_at: NOW, ends_at: null, coupon_id: null }, NOW)).toBeNull();
   });
 
-  it('una campaña guardada corre su doble sello a la misma hora de otro día; si aún sirve, no lo toca', () => {
-    const saved = double(-50, -48);
-    const moved = movedTo(saved, NOW);
-    expect(moved).toMatchObject({ starts_at: at(22), ends_at: at(24) });
-    expect(movedTo(double(1, 3), NOW)).toEqual(double(1, 3));
+  it.each([
+    ['adelantar: empieza con el envío y termina cuando se escogió', double(72, 96), 24, double(24, 96)],
+    ['atrasar dentro de la vigencia: conserva el fin', double(0, 48), 24, double(24, 48)],
+    ['atrasar después del fin: termina a la misma hora de otro día', double(-50, -48), 0, double(0, 24)],
+    ['enviar justo al terminar: corre un día', double(0, 24), 24, double(24, 48)],
+  ])('%s', (_, saved, sent, moved) => {
+    expect(movedTo(saved, at(sent))).toEqual(moved);
+  });
+
+  it('adelantarla tanto que dure más de 7 días no se acepta', () => {
+    expect(windowProblem(movedTo(double(72, 9 * 24), NOW), NOW)).toContain('hasta 7 días');
+  });
+
+  it('los otros beneficios también empiezan con el envío', () => {
     expect(movedTo({ kind: 'coupon', starts_at: at(-50), ends_at: null, coupon_id: 7 }, NOW)).toMatchObject({
       starts_at: NOW, coupon_id: 7,
     });

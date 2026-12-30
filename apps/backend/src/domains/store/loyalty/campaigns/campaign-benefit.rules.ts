@@ -20,16 +20,15 @@ export function windowProblem({ kind, starts_at, ends_at }: LoyaltyBenefitInput,
 }
 
 /**
- * Una campaña guardada se vuelve a enviar otro día: el doble sello corre los días que
- * hagan falta, a las mismas horas, para no salir ya terminado.
+ * El beneficio de una campaña que sale en `at`: empieza en ese momento, se adelante o se
+ * atrase. El doble sello conserva el fin que escogió la tienda, que es el que dice su
+ * mensaje; si para entonces ya pasó, corre los días que hagan falta, a la misma hora.
  */
 export function movedTo(benefit: LoyaltyBenefitInput, at: Date): LoyaltyBenefitInput {
-  const { kind, starts_at, ends_at } = benefit;
-  if (kind !== 'double_stamp') return { ...benefit, starts_at: at };
-  if (!ends_at || ends_at > at) return benefit;
+  const { kind, ends_at } = benefit;
+  if (kind !== 'double_stamp' || !ends_at || ends_at > at) return { ...benefit, starts_at: at };
   const days = Math.floor((at.getTime() - ends_at.getTime()) / DAY) + 1;
-  const move = (date: Date) => new Date(date.getTime() + days * DAY);
-  return { ...benefit, starts_at: move(starts_at), ends_at: move(ends_at) };
+  return { ...benefit, starts_at: at, ends_at: new Date(ends_at.getTime() + days * DAY) };
 }
 
 /**

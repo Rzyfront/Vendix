@@ -22,6 +22,15 @@ export interface LoyaltyPrizeCost {
   currency: string;
   /** `price`: the product has no cost, so its price was used. */
   basis: 'cost' | 'price' | 'value';
+  /** Coupon only: uses it has left, when they do not reach every recipient. */
+  uses_left?: number;
+}
+
+/** Who is left out of a commercial contact by the weekly limit of the card. */
+export interface LoyaltyOverLimit {
+  customers: Set<number>;
+  /** The store set 0 contacts a week: everybody is out, whatever they got. */
+  notices_off: boolean;
 }
 
 export interface LoyaltyCardDelivery {
@@ -43,7 +52,10 @@ export interface LoyaltyCardChannel {
     customer_ids: number[],
     kind: LoyaltyBenefitKind,
   ): Promise<Map<number, number>>;
-  prizeCost(store_id: number, benefit: LoyaltyBenefitInput, recipients: number, now: Date): Promise<LoyaltyPrizeCost>;
+  /** What the rewards may cost if the benefit reaches these cards. */
+  prizeCost(store_id: number, benefit: LoyaltyBenefitInput, account_ids: number[], now: Date): Promise<LoyaltyPrizeCost>;
+  /** The same for what a campaign already gave; `null` when it gave nothing. */
+  givenCost(store_id: number, campaign_id: number, now: Date): Promise<LoyaltyPrizeCost | null>;
   /** Keeps one benefit per campaign; `null` removes the one of a campaign not sent yet. */
   save(
     db: Prisma.TransactionClient,
@@ -51,7 +63,7 @@ export interface LoyaltyCardChannel {
     benefit: LoyaltyBenefitInput | null,
   ): Promise<void>;
   /** Customers who already got every commercial contact they may get now. */
-  overLimit(store_id: number, customer_ids: number[], channel: string, now: Date): Promise<Set<number>>;
+  overLimit(store_id: number, customer_ids: number[], channel: string, now: Date): Promise<LoyaltyOverLimit>;
   /** When the notice of a card sounds if it leaves at `at`: hours of the store. */
   soundsAt(store_id: number, at: Date): Promise<AdvertisingSendWindow>;
   /** Gives the benefit to one card and queues its notice. Safe to repeat. */
