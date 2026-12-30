@@ -328,6 +328,20 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
         errorCode: 'LOYALTY_REWARD_NOT_FOUND',
       });
     });
+
+    it('«Pedir la tarjeta» no lo frena: ya mostró la suya con el enlace o con su cuenta', async () => {
+      const w = await world();
+      await raw.store_loyalty_settings.update({
+        where: { store_id: w.store_id }, data: { redeem_requires_card: true },
+      });
+      const token = await enroll(w, newPhone());
+      const { account } = await linkOf(token);
+      const id = await newReward(w, account.id);
+      await expect(prepare(w, token, id)).rejects.toMatchObject({ errorCode: 'LOYALTY_REWARD_SIGN_IN' });
+      const { coupon_code } = await prepare(w, token, id, account.customer_id);
+      await confirm(w, token);
+      await expect(prepare(w, token, id)).resolves.toMatchObject({ coupon_code });
+    });
   });
 
   describe('el dueño abre con su sesión un enlace que creó otra persona', () => {

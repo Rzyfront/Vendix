@@ -40,8 +40,11 @@ export class LoyaltyRewardsService {
     private readonly settings: LoyaltySettingsService,
   ) {}
 
-  /** Deja listo el cupón personal del premio en esa sede. Se puede repetir. */
-  async prepare(reward_id: number, store_id: number, card_code?: string): Promise<PreparedLoyaltyReward> {
+  /**
+   * Deja listo el cupón personal del premio en esa sede. Se puede repetir.
+   * `card`: el código escaneado, o `true` si quien llama ya comprobó que es del dueño.
+   */
+  async prepare(reward_id: number, store_id: number, card?: string | true): Promise<PreparedLoyaltyReward> {
     const context = RequestContextService.getContext();
     if (!context?.store_id || context.store_id !== store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -49,7 +52,7 @@ export class LoyaltyRewardsService {
     if (!isLoyaltyOpen(await this.settings.switches(store_id))) {
       throw new VendixHttpException(ErrorCodes.LOYALTY_NOT_AVAILABLE);
     }
-    await this.assertCardShown(reward_id, store_id, card_code);
+    if (card !== true) await this.assertCardShown(reward_id, store_id, card);
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.prisma.$transaction((tx: LoyaltyTx) =>

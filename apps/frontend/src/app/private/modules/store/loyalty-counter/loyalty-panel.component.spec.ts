@@ -102,6 +102,28 @@ describe('LoyaltyPanelComponent (QUI-1492)', () => {
     expect(removed).toHaveBeenCalledTimes(1);
   });
 
+  it('ofrece el premio de una tarjeta que ya terminó aunque no tenga la de hoy', async () => {
+    const used = jasmine.createSpy('used');
+    const removed = jasmine.createSpy('removed');
+    const ended: LoyaltyPreview = { ...PREVIEW, card: null, stamps: 0, reason: 'no_card', rewards: [REWARD] };
+    await show(ended);
+    fixture.componentInstance.use.subscribe(used);
+    expect(text('loyalty-reward')).toContain('Hamburguesa gratis');
+    expect(text('loyalty-progress')).toBe('');
+    button('Usar premio')!.click();
+    expect(used).toHaveBeenCalledOnceWith(REWARD);
+
+    // En la mesa, puesto queda apartado y ya no viene en la lista: igual se puede quitar.
+    await show({ ...ended, rewards: [] }, { appliedCode: 'PREMIO-ABCD2345' });
+    fixture.componentInstance.remove.subscribe(removed);
+    button('Quitar premio')!.click();
+    expect(removed).toHaveBeenCalledTimes(1);
+
+    // El saldo a favor no se usa en la venta: solo, no hay nada que mostrar.
+    await show({ ...ended, rewards: [{ ...REWARD, reward_type: 'store_credit', reward_value: 5000 }] });
+    expect(fixture.nativeElement.childElementCount).toBe(0);
+  });
+
   it('en una cuenta dividida explica que el premio va antes, y sin permiso no lo ofrece', async () => {
     await show({ ...PREVIEW, rewards: [REWARD] }, { split: true });
     expect(button('Usar premio')).toBeUndefined();

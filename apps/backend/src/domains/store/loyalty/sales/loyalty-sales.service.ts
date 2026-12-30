@@ -6,6 +6,7 @@ import type { LoyaltyPreviewDto } from '../dto/loyalty-sales.dto';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { type LoyaltySale, readLoyaltySale } from '../ledger/sale-facts.reader';
 import { keepsRewards } from '../programs/program-stores';
+import { rewardDiscountByLine } from '../rewards/loyalty-reward.rules';
 import type { LoyaltyReason } from '../rules/loyalty-rules.types';
 import { isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 
@@ -262,17 +263,46 @@ export class LoyaltySalesService {
       coupon_code
         ? this.prisma.coupons.findFirst({
             where: { store_id, code: coupon_code, loyalty_reward_id: { not: null } },
-            select: { discount_value: true, coupon_products: { select: { product_id: true } } },
+            select: {
+              discount_value: true,
+              coupon_products: { select: { product_id: true } },
+              loyalty_reward: {
+                select: {
+                  variant_id: true,
+                  // El equivalente de esta sede manda sobre el producto que se ganó.
+                  program_version: {
+                    select: {
+                      store_items: { where: { store_id, role: 'reward' }, select: { variant_id: true } },
+                    },
+                  },
+                },
+              },
+            },
           })
         : null,
     ]);
     let left = Math.min(discounts, items.reduce((sum, item) => sum + item.total, 0));
-    const free_product = reward?.coupon_products[0]?.product_id;
-    const free = free_product == null ? -1 : items.findIndex((item) => item.product_id === free_product);
-    const free_amount =
-      free < 0
-        ? 0
-        : cents(Math.min(left, Number(reward!.discount_value), items[free].total / items[free].quantity));
+    const product_id = reward?.coupon_products[0]?.product_id;
+    // La misma regla que descuenta el premio elige aquí su línea.
+    const gifts =
+      product_id == null
+        ? []
+        : rewardDiscountByLine(
+            items.map((item) => ({
+              product_id: item.product_id,
+              variant_id: item.variant_id ?? null,
+              quantity: item.quantity,
+              line_total: item.total,
+            })),
+            {
+              product_id,
+              variant_id: (reward!.loyalty_reward!.program_version.store_items[0] ?? reward!.loyalty_reward!).variant_id,
+              final_price: Number(reward!.discount_value),
+            },
+            1,
+          );
+    const free = gifts.findIndex((value) => value > 0);
+    const free_amount = free < 0 ? 0 : Math.min(left, gifts[free]);
     left -= free_amount;
     const totals = items.map((item, i) => cents(item.total - (i === free ? free_amount : 0)));
     let rest = totals.reduce((sum, total) => sum + total, 0);

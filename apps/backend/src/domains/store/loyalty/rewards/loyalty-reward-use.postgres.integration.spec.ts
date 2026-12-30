@@ -1275,6 +1275,37 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     expect([await stamps(2), await stamps(2, coupon_code), await stamps(1, coupon_code)]).toEqual([2, 1, 0]);
   });
 
+  it('antes de cobrar, con dos presentaciones la unidad gratis es la que gana el premio', async () => {
+    const w = await newWorld();
+    const [large, small] = await Promise.all(
+      [['Grande', 22_000], ['Sencilla', 15_000]].map(([name, price]) =>
+        db.product_variants.create({
+          data: { product_id: w.burger.id, name: String(name), sku: `dos-${name}-${run}`, price_override: price } as any,
+        }),
+      ),
+    );
+    const { coupon_code } = await prepare(w.shop, await newReward(w, { variant_id: small.id, fallback_value: 15_000 }));
+    const ledger = { preview: jest.fn().mockResolvedValue({ stamps: 0, reason: null, account_id: null }) };
+    const sales = new LoyaltySalesService(globalPrisma, loyalty, ledger as never);
+    const lines = async () => {
+      await sales.preview(w.shop.store_id, {
+        customer_id: w.customer_id, coupon_code, discounts: 15_000,
+        items: [
+          { product_id: w.burger.id, variant_id: large.id, quantity: 1, total: 22_000 },
+          { product_id: w.burger.id, variant_id: small.id, quantity: 1, total: 15_000 },
+        ],
+      });
+      return ledger.preview.mock.lastCall![0].lines.map((line: any) => [line.variant_id, line.net_amount, line.reward_units]);
+    };
+    expect(await lines()).toEqual([[large.id, 22_000, 0], [small.id, 0, 1]]);
+
+    // La presentación que entrega esta sede manda sobre la que se ganó.
+    await db.loyalty_program_store_items.create({
+      data: { version_id: w.version_id, store_id: w.shop.store_id, role: 'reward', product_id: w.burger.id, variant_id: large.id },
+    });
+    expect(await lines()).toEqual([[large.id, 7_000, 1], [small.id, 15_000, 0]]);
+  });
+
   it('un cupón normal sigue igual', async () => {
     const w = await newWorld();
     const coupon = await db.coupons.create({

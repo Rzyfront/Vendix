@@ -26,6 +26,7 @@ const WAIT_MS = 300;
 /**
  * QUI-1492 — los sellos y el premio del cliente en la venta. El mismo bloque en la
  * caja y en la mesa. Sin cliente, sin tarjeta o con la función apagada no pinta nada.
+ * El premio de una tarjeta que ya terminó se ofrece aunque no tenga la de hoy.
  */
 @Component({
   selector: 'app-loyalty-panel',
@@ -35,38 +36,40 @@ const WAIT_MS = 300;
   styles: ':host { display: contents; }',
   template: `
     @if (view(); as loyalty) {
-      @if (loyalty.card; as card) {
+      @if (loyalty.card || applied() || next()) {
         <section
           class="w-full space-y-2 py-2 text-left"
           [class]="compact() ? 'max-h-60 overflow-y-auto' : ''"
           aria-label="Tarjeta de fidelidad"
         >
-          <div class="rounded-2xl border border-success-500/25 bg-success-500/10 p-3" aria-live="polite">
-            <p class="truncate text-sm font-semibold text-text-primary">{{ customer()?.name }}</p>
-            <p class="text-xs text-text-secondary">
-              Tarjeta de fidelidad ·
-              <span data-testid="loyalty-progress">{{ balance() }} de {{ card.stamps_required }}</span>
-            </p>
-            <div class="mt-2 flex flex-wrap gap-1" aria-hidden="true">
-              @for (filled of stamps(); track $index) {
-                @if (filled) {
-                  <span class="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--color-success-700)] text-[color:var(--vx-on-success,#fff)]">
-                    <app-icon name="check" [size]="12"></app-icon>
-                  </span>
-                } @else {
-                  <span class="h-5 w-5 rounded-full border border-dashed border-border"></span>
+          @if (loyalty.card; as card) {
+            <div class="rounded-2xl border border-success-500/25 bg-success-500/10 p-3" aria-live="polite">
+              <p class="truncate text-sm font-semibold text-text-primary">{{ customer()?.name }}</p>
+              <p class="text-xs text-text-secondary">
+                Tarjeta de fidelidad ·
+                <span data-testid="loyalty-progress">{{ balance() }} de {{ card.stamps_required }}</span>
+              </p>
+              <div class="mt-2 flex flex-wrap gap-1" aria-hidden="true">
+                @for (filled of stamps(); track $index) {
+                  @if (filled) {
+                    <span class="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--color-success-700)] text-[color:var(--vx-on-success,#fff)]">
+                      <app-icon name="check" [size]="12"></app-icon>
+                    </span>
+                  } @else {
+                    <span class="h-5 w-5 rounded-full border border-dashed border-border"></span>
+                  }
                 }
+              </div>
+              @if (message(); as text) {
+                <p
+                  class="mt-2 text-xs font-semibold"
+                  [class.text-success-700]="loyalty.stamps > 0"
+                  [class.text-text-secondary]="loyalty.stamps === 0"
+                  data-testid="loyalty-message"
+                >{{ text }}</p>
               }
             </div>
-            @if (message(); as text) {
-              <p
-                class="mt-2 text-xs font-semibold"
-                [class.text-success-700]="loyalty.stamps > 0"
-                [class.text-text-secondary]="loyalty.stamps === 0"
-                data-testid="loyalty-message"
-              >{{ text }}</p>
-            }
-          </div>
+          }
 
           @if (wins(); as prize) {
             <div class="rounded-2xl border border-warning-500/25 bg-warning-500/10 p-3" data-testid="loyalty-wins">
