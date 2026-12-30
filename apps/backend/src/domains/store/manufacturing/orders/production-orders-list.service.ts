@@ -98,6 +98,9 @@ export class ProductionOrdersListService {
         : { plant_id };
     } else if (isPlantSite) {
       plantWhere = plantAccessWhere(access);
+    } else if (access.restricted) {
+      // Same rule as the kitchen detail: another plant's order cannot be opened.
+      plantWhere = { OR: [plantAccessWhere(access), { plant_id: null }] };
     }
     return {
       AND: [

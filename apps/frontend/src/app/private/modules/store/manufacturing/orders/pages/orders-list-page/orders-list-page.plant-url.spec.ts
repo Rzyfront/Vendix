@@ -203,6 +203,18 @@ describe('OrdersListPageComponent: planta al entrar (QUI-1532)', () => {
       expect(component.view()).toBe('choose');
     });
 
+    it('si la sesión ya se cerró en otra pestaña no intenta cerrarla y abre la nueva', async () => {
+      setup({}, [7, 8], active(7));
+      component.changePlant();
+      session.refresh.and.returnValue(of(null));
+      await component.pickPlant(8);
+
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(session.close).not.toHaveBeenCalled();
+      expect(session.start).toHaveBeenCalledOnceWith('plant');
+      expect(lastQuery().plant_id).toBe(8);
+    });
+
     it('volver a elegir la planta de la sesión no la cierra ni la reabre', async () => {
       setup({}, [7, 8], active(7));
       component.changePlant();

@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Router } from '@angular/router';
+import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
 import { of } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
@@ -27,6 +27,10 @@ describe('ProductionOrderFormPageComponent — visible validation (QUI-1041)', (
         { provide: ProductionOrdersService, useValue: {} },
         { provide: ToastService, useValue: { error: toastError, success: () => undefined } },
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { queryParamMap: convertToParamMap({}) } },
+        },
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: number) => `COP ${v}` },

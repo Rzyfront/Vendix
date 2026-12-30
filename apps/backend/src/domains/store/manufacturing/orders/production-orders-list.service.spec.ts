@@ -104,10 +104,10 @@ describe('ProductionOrdersListService', () => {
       prisma.manufacturing_plant_users.findMany.mockResolvedValue([{ plant_id: 3 }]);
     });
 
-    it('plant orders: only theirs; kitchen orders: as before, all of them', async () => {
+    it('plant orders: only theirs; kitchen orders: theirs and those without plant', async () => {
       await service.findAll({} as any, both);
       const [kitchen, plant] = sides();
-      expect(kitchen.AND[1]).toEqual({});
+      expect(kitchen.AND[1]).toEqual({ OR: [{ plant_id: { in: [3] } }, { plant_id: null }] });
       expect(plant.AND[1]).toEqual({ plant_id: { in: [3] } });
     });
 

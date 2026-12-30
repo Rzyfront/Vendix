@@ -74,7 +74,7 @@ describe('ManufacturingOrdersController — shared production day and stream', (
       ordersList as any,
     );
     const user = { permissions: [{ name: 'store:production_orders:read' }] };
-    const res: any = await controller.findAllSites({ plant_id: 2 } as any, user as any);
+    const res: any = await controller.findAllSites({ plant_id: 2 } as any, { user } as any);
     expect(ordersList.findAll).toHaveBeenCalledWith({ plant_id: 2 }, user);
     expect(res).toMatchObject({ data: [{ id: 1, site: 'kitchen' }], total: 1 });
     expect(

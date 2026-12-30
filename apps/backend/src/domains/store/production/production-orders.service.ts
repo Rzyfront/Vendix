@@ -710,8 +710,8 @@ export class ProductionOrdersService {
     if (!order) {
       throw new VendixHttpException(ErrorCodes.PRODUCTION_ORDER_NOT_FOUND);
     }
-    // QUI-1013 fase 2: a Planta order (with plant) is only reachable by the
-    // users of that plant. Kitchen orders (no plant) are not affected.
+    // QUI-1013 fase 2: an order with plant (Planta or, since QUI-1532, kitchen)
+    // is only reachable by the users of that plant. Without plant, by anyone.
     const orderPlantId = (order as { plant_id?: number | null }).plant_id ?? null;
     if (orderPlantId != null) {
       assertPlantAccess(await resolvePlantAccess(this.plantAccessReader), orderPlantId);

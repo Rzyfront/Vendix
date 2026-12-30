@@ -42,6 +42,7 @@ import {
   SessionPlantSelection,
   resolveOrdersEntry,
 } from '../../../services';
+import type { ProductionSession } from '../../../../restaurant-ops/production/interfaces/production-session.interface';
 import { ProductionOrdersService } from '../../../../restaurant-ops/production/services/production-orders.service';
 import { ProductionSessionService } from '../../../../restaurant-ops/production/services/production-session.service';
 import { ProductionSseService } from '../../../../restaurant-ops/production/services/production-sse.service';
@@ -480,7 +481,19 @@ export class OrdersListPageComponent implements OnInit {
    * in another plant is closed first, after confirming. `false` = stay here.
    */
   private async openSessionIn(plantId: number): Promise<boolean> {
-    const current = this.session.session();
+    // Read again: the session may have been closed or opened in another tab.
+    this.switching.set(true);
+    let current: ProductionSession | null;
+    try {
+      current = await firstValueFrom(this.session.refresh());
+    } catch (error) {
+      this.toastService.error(
+        typeof error === 'string' ? error : 'No se pudo consultar la sesión de producción',
+      );
+      return false;
+    } finally {
+      this.switching.set(false);
+    }
     const active = current?.state === 'active' ? current : null;
     if (active?.plant_id === plantId) return true;
     if (active) {

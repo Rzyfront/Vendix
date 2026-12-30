@@ -1658,7 +1658,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       table_note: 'Cumpleaños: vela en el postre',
     });
     expect(prismaMock.orders.findFirst.mock.calls[0][0].select.table_sessions).toEqual({
-      select: { informal_notes: true },
+      select: { informal_notes: true, closed_at: true },
       orderBy: { opened_at: 'desc' },
       take: 1,
     });
