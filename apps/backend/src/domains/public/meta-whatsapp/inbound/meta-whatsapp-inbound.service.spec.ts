@@ -9,6 +9,8 @@ import { defaultAgentState } from '../../../store/customers/crm/agent/crm-agent-
 import { silenceReason } from '../../../store/workflows/inbound/workflow-whatsapp-trigger.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 
+const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- sharp 0.35 types are ESM-only (export default) but CJS runtime exports the function
+
 const TOKEN = 'EAAG-plain-token';
 const PHONE_NUMBER_ID = '106540352242922';
 const FROM = '+573001234567';
@@ -1000,6 +1002,172 @@ describe('MetaWhatsappInboundService', () => {
             s3_key: expectedKey,
           },
         ],
+      });
+    });
+
+    describe('QUI-1524 · thumbnail and size', () => {
+      const FOLDER =
+        'organizations/org-7/stores/tienda-10/crm/whatsapp-media';
+      const THUMB_KEY = `${FOLDER}/thumb_1003383421387256.webp`;
+
+      function mockFile(file: Buffer, mime_type: string) {
+        fetchSpy
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+              url: 'https://lookaside.example/file',
+              mime_type,
+              file_size: file.length,
+            }),
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            arrayBuffer: async () => new Uint8Array(file).buffer,
+          });
+      }
+
+      /** Same fixture, as another kind of file. */
+      async function receive(type: string, mime: string, file: Buffer) {
+        const context = setup('message-image');
+        const event =
+          await context.prisma.social_webhook_events.findUnique();
+        const message = event.payload.entry[0].changes[0].value.messages[0];
+        message[type] = { id: message.image.id, mime_type: mime };
+        if (type !== 'image') delete message.image;
+        message.type = type;
+        mockFile(file, mime);
+        await context.service.processEvent(99, defaults);
+        const uploads = (context.s3.uploadFile as jest.Mock).mock.calls;
+        return {
+          uploads,
+          media:
+            context.prisma.crm_messages.create.mock.calls[0][0].data.media[0],
+        };
+      }
+
+      /** Random pixels: the hardest picture to compress. */
+      function noise(width: number, height: number) {
+        return sharp({
+          create: {
+            width,
+            height,
+            channels: 3,
+            background: '#808080',
+            noise: { type: 'gaussian', mean: 128, sigma: 60 },
+          },
+        });
+      }
+
+      it('a photo gets a light WebP of 320 px next to the original', async () => {
+        const photo = await noise(1600, 1200).jpeg().toBuffer();
+
+        const { media, uploads } = await receive('image', 'image/jpeg', photo);
+
+        expect(media).toMatchObject({
+          s3_key: `${FOLDER}/1003383421387256.jpg`,
+          thumb_key: THUMB_KEY,
+          size_bytes: photo.length,
+        });
+        expect(uploads).toHaveLength(2);
+        const [thumbnail, key, mime] = uploads[1];
+        expect([key, mime]).toEqual([THUMB_KEY, 'image/webp']);
+        expect(thumbnail.length).toBeLessThan(50 * 1024);
+        expect(await sharp(thumbnail).metadata()).toMatchObject({
+          format: 'webp',
+          width: 320,
+          height: 240,
+        });
+      });
+
+      it('a phone photo saved sideways comes out upright', async () => {
+        const photo = await noise(800, 400)
+          .withMetadata({ orientation: 6 })
+          .jpeg()
+          .toBuffer();
+
+        const { uploads } = await receive('image', 'image/jpeg', photo);
+
+        expect(await sharp(uploads[1][0]).metadata()).toMatchObject({
+          width: 160,
+          height: 320,
+        });
+      });
+
+      it('a sticker keeps its transparent background', async () => {
+        const sticker = await sharp({
+          create: {
+            width: 512,
+            height: 512,
+            channels: 4,
+            background: { r: 255, g: 0, b: 0, alpha: 0 },
+          },
+        })
+          .webp()
+          .toBuffer();
+
+        const { media, uploads } = await receive(
+          'sticker',
+          'image/webp',
+          sticker,
+        );
+
+        expect(media).toMatchObject({
+          type: 'sticker',
+          thumb_key: THUMB_KEY,
+          size_bytes: sticker.length,
+        });
+        expect(await sharp(uploads[1][0]).metadata()).toMatchObject({
+          width: 320,
+          height: 320,
+          hasAlpha: true,
+        });
+      });
+
+      it.each([
+        ['document', 'application/pdf'],
+        ['audio', 'audio/ogg; codecs=opus'],
+        ['video', 'video/mp4'],
+      ])('a %s keeps its size, without thumbnail', async (type, mime) => {
+        const { media, uploads } = await receive(
+          type,
+          mime,
+          Buffer.from('file'),
+        );
+
+        expect(media).toMatchObject({ type, size_bytes: 4 });
+        expect(media).not.toHaveProperty('thumb_key');
+        expect(uploads).toHaveLength(1);
+      });
+
+      it('a photo that cannot be read is stored without thumbnail', async () => {
+        const { media } = await receive(
+          'image',
+          'image/jpeg',
+          Buffer.from('not a photo'),
+        );
+
+        expect(media).toMatchObject({
+          s3_key: `${FOLDER}/1003383421387256.jpg`,
+          size_bytes: 11,
+        });
+        expect(media).not.toHaveProperty('thumb_key');
+        expect(media).not.toHaveProperty('error');
+      });
+
+      it('a thumbnail S3 refuses does not lose the message', async () => {
+        const { service, prisma, s3 } = setup('message-image');
+        (s3.uploadFile as jest.Mock)
+          .mockImplementationOnce(async (_file, key) => key)
+          .mockRejectedValueOnce(new Error('SlowDown'));
+        mockFile(await noise(400, 400).jpeg().toBuffer(), 'image/jpeg');
+
+        await service.processEvent(99, defaults);
+
+        const [media] =
+          prisma.crm_messages.create.mock.calls[0][0].data.media;
+        expect(s3.uploadFile).toHaveBeenCalledTimes(2);
+        expect(media.s3_key).toBe(`${FOLDER}/1003383421387256.jpg`);
+        expect(media).not.toHaveProperty('thumb_key');
       });
     });
 

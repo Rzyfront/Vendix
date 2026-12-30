@@ -159,6 +159,13 @@ export interface CrmMessageMedia {
   mime: string | null;
   filename: string | null;
   url: string | null;
+  /**
+   * QUI-1524 · Small still picture of a photo or sticker. Null in older
+   * messages and in other files: use `url`. An animated sticker only moves in `url`.
+   */
+  thumb_url?: string | null;
+  /** Size of the original file; null in older messages. */
+  size_bytes?: number | null;
   error: string | null;
 }
 
