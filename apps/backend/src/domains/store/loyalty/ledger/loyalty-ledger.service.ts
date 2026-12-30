@@ -16,11 +16,12 @@ import type {
   LoyaltySource,
   LoyaltySourceType,
 } from '../rules/loyalty-rules.types';
-import { compareSales, owedStamps } from '../rules/sale-stamps';
+import { compareSales, type LoyaltyOwedStamps, owedStamps } from '../rules/sale-stamps';
 import {
   isLoyaltyOpen,
   LoyaltySettingsService,
 } from '../settings/loyalty-settings.service';
+import { LoyaltyBalanceAlert } from './loyalty-balance.alert';
 import { type LoyaltySale, readLoyaltySale } from './sale-facts.reader';
 
 type Tx = Prisma.TransactionClient;
@@ -51,6 +52,13 @@ export interface LoyaltyEvaluation {
   reason: LoyaltyReason | null;
   /** Avance de la tarjeta después de evaluarla; negativo si debe sellos. */
   balance: number | null;
+}
+
+export interface LoyaltyPreview {
+  /** Sellos que sumaría la venta si se pagara completa ahora. */
+  stamps: number;
+  reason: LoyaltyReason | null;
+  account_id: number | null;
 }
 
 /** El turno de la tarjeta lo esperan otras ventas de la misma tarjeta. */
@@ -93,6 +101,7 @@ export class LoyaltyLedgerService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly settings: LoyaltySettingsService,
+    private readonly alert: LoyaltyBalanceAlert,
   ) {}
 
   /** Pone al día los sellos de una venta. `null`: no existe o la tienda no tiene la función. */
@@ -142,6 +151,37 @@ export class LoyaltyLedgerService {
         balance: locked.balance,
       };
     });
+  }
+
+  /**
+   * Los sellos que daría una venta todavía sin pagar, con las mismas reglas de
+   * `evaluate`. No bloquea ni escribe: la respuesta puede cambiar antes de cobrar.
+   */
+  async preview(
+    sale: Pick<LoyaltySale, 'store_id' | 'customer_id' | 'lines'> & { order_id: number | null },
+    now = new Date(),
+  ): Promise<LoyaltyPreview> {
+    const db = this.prisma.withoutScope();
+    const { order_id, ...facts } = sale;
+    const paid: LoyaltySale = {
+      ...facts,
+      // Una venta que aún no existe: ningún movimiento tiene el número 0.
+      source: { type: 'order', id: order_id ?? 0 },
+      enrolled_from_sale: false,
+      void: false,
+      balance_due: 0,
+      paid_at: now,
+      undelivered_amount: 0,
+    };
+    const found = await this.findCard(db, paid);
+    if ('reason' in found) return { stamps: 0, reason: found.reason, account_id: null };
+    const card = await db.loyalty_accounts.findUniqueOrThrow({
+      where: { id: found.account_id },
+      include: CARD,
+    });
+    const locked = { tx: db, card, balance: card.stamps_balance, now, changed: false };
+    const { owed } = await this.measure(locked, paid);
+    return { stamps: owed.stamps, reason: owed.reason, account_id: card.id };
   }
 
   /** El sello de regalo, una sola vez por tarjeta. */
@@ -245,6 +285,8 @@ export class LoyaltyLedgerService {
         this.logger.error(
           `Tarjeta ${account_id}: el avance guardado (${card.stamps_balance}) no es la suma del libro (${balance}); manda el libro`,
         );
+        // Sin esperarlo: el turno de la tarjeta no se alarga por un aviso.
+        void this.alert.report(card.organization_id, [account_id]);
       }
       const locked: LockedCard = { tx, card, balance, now, changed: balance !== card.stamps_balance };
       const result = await work(locked);
@@ -363,21 +405,12 @@ export class LoyaltyLedgerService {
 
   // ── Los sellos de una venta ────────────────────────────────────────────────
 
-  /**
-   * Escribe la diferencia entre lo que la venta merece y lo que tiene en el libro.
-   * `window`: desde y hasta cuándo pudo cambiar la espera de otras ventas.
-   */
-  private async applySale(
-    locked: LockedCard,
-    sale: LoyaltySale,
-  ): Promise<{
-    stamps: number;
-    reason: LoyaltyReason | null;
-    window: { from: Date; to: Date } | null;
-  }> {
+  /** Lo que la venta merece hoy y lo que ya tiene en el libro. Solo lee. */
+  private async measure(locked: LockedCard, sale: LoyaltySale) {
     const { tx, card } = locked;
-    const where = { source_type_source_id: sourceKey(sale.source) };
-    const prior = await tx.loyalty_evaluations.findUnique({ where });
+    const prior = await tx.loyalty_evaluations.findUnique({
+      where: { source_type_source_id: sourceKey(sale.source) },
+    });
     const measured = prior != null && prior.version > 0;
     const gate = measured ? null : await this.gate(locked, sale, prior);
     const version = measured
@@ -395,7 +428,7 @@ export class LoyaltyLedgerService {
     });
     const net = rows.reduce((sum, row) => sum + row.stamps, 0);
     const benefit = await this.doubleStamp(locked, sale, rows);
-    const owed = gate
+    const owed: LoyaltyOwedStamps = gate
       ? { stamps: 0, reason: gate, qualifying_amount: 0 }
       : owedStamps(
           { ...sale, lines: await this.earningLines(tx, sale, version) },
@@ -414,6 +447,24 @@ export class LoyaltyLedgerService {
             card_full: net <= 0 && locked.balance >= 0 && (await this.isFull(locked)),
           },
         );
+    return { prior, measured, gate, version, rows, net, benefit, owed };
+  }
+
+  /**
+   * Escribe la diferencia entre lo que la venta merece y lo que tiene en el libro.
+   * `window`: desde y hasta cuándo pudo cambiar la espera de otras ventas.
+   */
+  private async applySale(
+    locked: LockedCard,
+    sale: LoyaltySale,
+  ): Promise<{
+    stamps: number;
+    reason: LoyaltyReason | null;
+    window: { from: Date; to: Date } | null;
+  }> {
+    const { tx, card } = locked;
+    const where = { source_type_source_id: sourceKey(sale.source) };
+    const { prior, measured, gate, version, rows, net, benefit, owed } = await this.measure(locked, sale);
 
     const difference = owed.stamps - net;
     if (difference !== 0) {
