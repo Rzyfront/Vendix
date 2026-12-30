@@ -355,9 +355,7 @@ export class ReportedPaymentsService {
     if (!file && lacksReceipt(current.report)) {
       throw new VendixHttpException(ErrorCodes.REPORTED_PAYMENT_RECEIPT_REQUIRED_001);
     }
-    // Primero el archivo: si no se puede guardar, el aviso queda como estaba.
-    if (file) await this.uploadReceipt(orderId, paymentId, file, by === 'diner');
-    const order = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const apply = async (tx: Prisma.TransactionClient): Promise<void> => {
       await lockOrderLifecycle(tx, orderId, storeId);
       const { order, report } = await this.findOpen(orderId, paymentId, by, tx);
       this.assertFits(order, dto.amount, paymentId);
@@ -400,10 +398,12 @@ export class ReportedPaymentsService {
         },
         ...this.dinerActor(by),
       });
-      return order;
-    });
+    };
+    // El comprobante y la corrección se guardan juntos: si algo falla, el aviso queda como estaba.
+    if (file) await this.uploadReceipt(orderId, paymentId, file, by === 'diner', apply);
+    else await this.prisma.$transaction(apply);
     const actor = { source: by, name: by === 'staff' ? await this.actorName() : null };
-    await this.announce(order, paymentId, dto, method, actor, receiptNeeded, true);
+    await this.announce(current.order, paymentId, dto, method, actor, receiptNeeded, true);
   }
 
   async withdraw(orderId: number, paymentId: number, by: ReportedPaymentSource): Promise<void> {
@@ -555,10 +555,16 @@ export class ReportedPaymentsService {
 
   // ------------------------------------------------------------- auxiliares
 
-  private uploadReceipt(orderId: number, paymentId: number, file: Express.Multer.File | undefined, diner: boolean) {
+  private uploadReceipt(
+    orderId: number,
+    paymentId: number,
+    file: Express.Multer.File | undefined,
+    diner: boolean,
+    ...alongside: [((tx: Prisma.TransactionClient) => Promise<void>)?]
+  ) {
     return diner
-      ? this.uploads.uploadForDiner(orderId, paymentId, file)
-      : this.uploads.uploadForOrderPayment(orderId, paymentId, file);
+      ? this.uploads.uploadForDiner(orderId, paymentId, file, ...alongside)
+      : this.uploads.uploadForOrderPayment(orderId, paymentId, file, ...alongside);
   }
 
   private toViews(rows: ReportRow[]): ReportedPaymentView[] {

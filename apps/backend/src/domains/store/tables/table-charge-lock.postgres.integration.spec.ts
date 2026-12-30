@@ -373,7 +373,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
         )),
       );
       expect(applied.tableHasDinerPayment).toBe(false);
-      expect(applied.tableReportedPayments.map((payment: { id: number }) => payment.id)).toEqual([open.id]);
+      expect(applied.reportedPayments.map((payment: { id: number }) => payment.id)).toEqual([open.id]);
       expect((await db.payments.findUniqueOrThrow({ where: { id: rejected.id } })).state).toBe('cancelled');
     });
 

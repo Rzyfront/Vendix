@@ -320,6 +320,10 @@ describe('payOrder — con una transferencia que espera al banco', () => {
         { state: 'pending_payment', delivery_type: 'direct_delivery', remaining_balance: TOTAL, payments: [report(metadata)] },
         { transfer_verification: { on_charge } },
       );
+      jest.spyOn(h.service as any, 'updateOrderState').mockImplementation(async (_id: any, state: any) => {
+        h.row.state = state;
+        return h.row;
+      });
       mockRequestContext({ store_id: 4, organization_id: 1, user_id: 7, permissions: ['store:cash_registers:movements'] } as any);
       const result: any = await h.pay(method);
       return { h, result };

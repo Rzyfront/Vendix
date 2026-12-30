@@ -274,6 +274,8 @@ export interface TableSessionView {
     kitchen_paper_ticket_ids?: number[];
     /** QUI-1488 — la cuenta espera que Pagos verifique su transferencia (booleano, sin montos). */
     awaiting_transfer: boolean;
+    /** QUI-1519 — hay pagos avisados que caja no ha registrado. Ausente para cocina. */
+    has_reported_payments?: boolean;
     /** QUI-1440 — lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
     delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
@@ -4112,6 +4114,9 @@ export class TableSessionsService {
             ...(!creditOrder
               ? {}
               : {
+                  has_reported_payments: (order.payments ?? []).some(
+                    (payment) => isReportedPayment(payment) && !isAwaitingBank(payment),
+                  ),
                   balance_due: tableOrderBalanceDue(
                     creditOrder,
                     order.payments,

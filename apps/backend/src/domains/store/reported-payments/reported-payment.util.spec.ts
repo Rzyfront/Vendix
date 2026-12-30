@@ -83,8 +83,26 @@ describe('QUI-1519: aviso de pago', () => {
       true,
     );
     expect(updateMany.mock.calls.map(([args]) => args.where.id)).toEqual([1, 2]);
-    expect(closed.map((report) => report.id)).toEqual([2]);
+    expect(closed).toEqual([{ report: expect.objectContaining({ id: 2 }), registeredAs: null }]);
     expect(tx.payments.update).not.toHaveBeenCalled();
+  });
+
+  it('dice qué pago registró cada aviso, y el que Pagos rechazó no respalda ninguno', async () => {
+    const tx = { payments: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn() } };
+    const rejected = {
+      id: 1, store_payment_method_id: 10, amount: 50, receipt_s3_key: 'malo',
+      gateway_response: { reported_payment: mark, metadata: { bank_rejected_at: '2026-12-29T10:00:00.000Z' } },
+    };
+    const good = { id: 2, store_payment_method_id: 20, amount: 20, receipt_s3_key: 'bueno', gateway_response: { reported_payment: mark } };
+    const closed = await settleReportsWithPayments(
+      tx as never,
+      [rejected, good],
+      [{ id: 90, store_payment_method_id: 10, amount: 50 }, { id: 91, store_payment_method_id: 20, amount: 20 }],
+      true,
+    );
+    expect(closed).toEqual([{ report: good, registeredAs: 91 }, { report: rejected, registeredAs: null }]);
+    expect(tx.payments.update).toHaveBeenCalledTimes(1);
+    expect(tx.payments.update.mock.calls[0][0]).toMatchObject({ where: { id: 91 }, data: { receipt_s3_key: 'bueno' } });
   });
 
   it('viene apagado y para el rol Mesero; solo avisa quien tiene un rol elegido', () => {

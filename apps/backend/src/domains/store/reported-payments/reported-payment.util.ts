@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { isRejectedAwaitedTransfer } from '../payment-validation/awaited-transfer.util';
 
 /**
  * QUI-1519 — pago avisado: un mesero o el comensal dice «ya pagó» y adjunta el
@@ -114,13 +115,25 @@ export function evidenceFromReport(
   };
 }
 
+export type OpenReport = ReportEvidence & { state?: string | null; gateway_response?: unknown };
+
+/** Un aviso que se cerró al cobrar y el pago que lo registró; `null` si caja no lo usó. */
+export interface ClosedReport<R> {
+  report: R;
+  registeredAs: number | null;
+}
+
+/** Lo que el historial cuenta de un aviso cerrado al cobrar. */
+export function closedReportPayload(registeredAs: number | null): Prisma.InputJsonObject {
+  return { reported: true, registered_as_payment_id: registeredAs };
+}
+
 /**
- * El cobro de la mesa crea pagos nuevos: cada uno hereda el comprobante de su aviso
- * y ese aviso se cierra, en la misma transacción. Los que no se usaron se anulan al
- * quedar saldada la cuenta, o aquí con `closeRest`: el cobro cubre todo el saldo pero
- * espera al banco, y con otro pago pendiente no se podría verificar. Devuelve los cerrados.
+ * El cobro crea pagos nuevos: cada uno hereda el comprobante de su aviso y ese aviso
+ * se cierra. El que Pagos rechazó no respalda ninguno. Los que no se usaron se anulan
+ * aquí con `closeRest`, si el cobro cubre todo el saldo. Devuelve los cerrados.
  */
-export async function settleReportsWithPayments<R extends ReportEvidence & { gateway_response?: unknown }>(
+export async function settleReportsWithPayments<R extends OpenReport>(
   tx: Pick<Prisma.TransactionClient, 'payments'>,
   reports: ReadonlyArray<R>,
   payments: ReadonlyArray<{
@@ -131,10 +144,13 @@ export async function settleReportsWithPayments<R extends ReportEvidence & { gat
     gateway_reference?: string | null;
   }>,
   closeRest = false,
-): Promise<R[]> {
-  const matched = matchReportsToLegs(reports, payments);
-  const closed: R[] = [];
-  const close = async (report: R, extra: Prisma.InputJsonObject): Promise<boolean> => {
+): Promise<Array<ClosedReport<R>>> {
+  const matched = matchReportsToLegs(
+    reports.filter((report) => !isRejectedAwaitedTransfer({ ...report, state: report.state ?? 'pending' })),
+    payments,
+  );
+  const closed: Array<ClosedReport<R>> = [];
+  const close = async (report: R, registeredAs: number | null, extra: Prisma.InputJsonObject): Promise<boolean> => {
     const { count } = await tx.payments.updateMany({
       where: { id: report.id, state: 'pending' },
       data: {
@@ -143,13 +159,13 @@ export async function settleReportsWithPayments<R extends ReportEvidence & { gat
         gateway_response: { ...((report.gateway_response ?? {}) as Prisma.JsonObject), ...extra },
       },
     });
-    if (count === 1) closed.push(report);
+    if (count === 1) closed.push({ report, registeredAs });
     return count === 1;
   };
   for (const [index, report] of matched.entries()) {
     if (!report) continue;
     const payment = payments[index];
-    const taken = await close(report, {
+    const taken = await close(report, payment.id, {
       registered_as_payment_id: payment.id,
       cancellation_reason: `Caja lo registró en el pago #${payment.id}`,
     });
@@ -161,7 +177,7 @@ export async function settleReportsWithPayments<R extends ReportEvidence & { gat
   }
   if (closeRest) {
     for (const report of reports.filter((row) => !matched.includes(row))) {
-      await close(report, { cancellation_reason: 'Caja cobró la cuenta de otra forma' });
+      await close(report, null, { cancellation_reason: 'Caja registró la cuenta de otra forma' });
     }
   }
   return closed;

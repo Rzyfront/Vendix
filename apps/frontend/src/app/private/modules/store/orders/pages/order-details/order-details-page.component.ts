@@ -1539,6 +1539,11 @@ export function orderEventLabel(
     const after = `${typeof to_method === 'string' ? `${to_method} ` : ''}${formatAmount(evt.amount)}`;
     return `Aviso de pago corregido: de ${before} a ${after}`;
   }
+  if (evt.event_type === 'payment_cancelled' && evt.payload?.['reported'] === true) {
+    return evt.payload['registered_as_payment_id'] != null
+      ? 'Aviso de pago registrado por caja'
+      : 'Aviso de pago anulado: caja registró la cuenta de otra forma';
+  }
   if (evt.event_type === 'credit_debt_reduced') {
     return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
   }

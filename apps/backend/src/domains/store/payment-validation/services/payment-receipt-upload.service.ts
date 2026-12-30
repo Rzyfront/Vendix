@@ -39,6 +39,8 @@ const VOID_PAYMENT_STATES: Array<'cancelled' | 'failed'> = ['cancelled', 'failed
 interface ReceiptUploadOptions {
   /** Subida del comensal: tope de la tienda en línea y solo pagos pendientes. */
   diner: boolean;
+  /** Se guarda en la misma transacción que el comprobante: o quedan los dos, o ninguno. */
+  alongside?: (tx: Prisma.TransactionClient) => Promise<void>;
 }
 
 export interface StoreReceiptUploadResult {
@@ -84,8 +86,9 @@ export class PaymentReceiptUploadService {
     orderId: number,
     paymentId: number,
     file: Express.Multer.File | undefined,
+    alongside?: ReceiptUploadOptions['alongside'],
   ): Promise<StoreReceiptUploadResult> {
-    return this.upload(paymentId, orderId, file);
+    return this.upload(paymentId, orderId, file, { diner: false, alongside });
   }
 
   /**
@@ -96,8 +99,9 @@ export class PaymentReceiptUploadService {
     orderId: number,
     paymentId: number,
     file: Express.Multer.File | undefined,
+    alongside?: ReceiptUploadOptions['alongside'],
   ): Promise<StoreReceiptUploadResult> {
-    return this.upload(paymentId, orderId, file, { diner: true });
+    return this.upload(paymentId, orderId, file, { diner: true, alongside });
   }
 
   /** Desde Pagos: solo pagos de orden; los cobros por enlace los sube el cliente (D6). */
@@ -166,6 +170,7 @@ export class PaymentReceiptUploadService {
     let committed = false;
     try {
       await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        await options.alongside?.(tx);
         // CAS: solo si nadie cambió el comprobante desde que lo leímos (D3).
         const result = await tx.payments.updateMany({
           where: {

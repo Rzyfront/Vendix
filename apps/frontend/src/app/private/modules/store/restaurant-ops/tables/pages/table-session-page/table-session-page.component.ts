@@ -324,15 +324,9 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     return mark ? reportedByLabel({ source: mark.source, reported_by: mark.by_name }) : null;
   }
 
-  protected registerReports(): void {
+  protected override registerReports(): void {
     this.isPendingPaymentsOpen.set(false);
-    if (this.checkoutEnabled()) {
-      this.openPay();
-      return;
-    }
-    // La tienda no cobra en la mesa: el mismo cobro, desde la orden.
-    const orderId = this.session()?.order_id;
-    if (orderId) void this.router.navigate(['/admin/orders', orderId], { queryParams: { pagar: 1 } });
+    super.registerReports();
   }
   /** QUI-1351 — pagos ya recibidos: se les puede adjuntar el comprobante después. */
   readonly receivedPayments = signal<PaymentPendingView[]>([]);

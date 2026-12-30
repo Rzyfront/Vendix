@@ -131,6 +131,24 @@ describe('ReportedPaymentsService (QUI-1519)', () => {
     }));
   });
 
+  it('con comprobante nuevo, la corrección se guarda junto con él: si no se pudo subir, nada cambia', async () => {
+    const h = build({ payments: [report(50, 40)] });
+    h.uploads.uploadForOrderPayment.mockRejectedValueOnce(new Error('s3'));
+    await expect(as(() => h.service.correctAsStaff(1, 50, { ...DTO, amount: 60 }, FILE))).rejects.toThrow('s3');
+    expect(h.prisma.payments.updateMany).not.toHaveBeenCalled();
+    expect(h.notifications.createAndBroadcast).not.toHaveBeenCalled();
+
+    h.uploads.uploadForOrderPayment.mockImplementationOnce(async (_order: number, _payment: number, _file: unknown, alongside: any) => {
+      await alongside(h.prisma);
+      return {};
+    });
+    await as(() => h.service.correctAsStaff(1, 50, { ...DTO, amount: 60 }, FILE));
+    expect(h.prisma.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 50, order_id: 1, state: 'pending' }, data: expect.objectContaining({ amount: 60 }),
+    }));
+    expect(h.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
   it('cambiar de efectivo a transferencia pide el comprobante que faltaba', async () => {
     const h = build({ payments: [report(50, 40, 'diner', { receipt_s3_key: null })] });
     await expect(as(() => h.service.correct(1, 50, DTO, undefined, 'diner')))
@@ -198,7 +216,7 @@ describe('ReportedPaymentsService (QUI-1519)', () => {
       await expect(as(() => h.service.correctAsStaff(1, 50, DTO)))
         .rejects.toEqual(code('REPORTED_PAYMENT_RECEIPT_REQUIRED_001'));
       await as(() => h.service.correctAsStaff(1, 50, DTO, FILE));
-      expect(h.uploads.uploadForOrderPayment).toHaveBeenCalledWith(1, 50, FILE);
+      expect(h.uploads.uploadForOrderPayment).toHaveBeenCalledWith(1, 50, FILE, expect.any(Function));
     });
   });
 

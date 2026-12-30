@@ -390,10 +390,13 @@ import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
 import {
+  closedReportPayload,
   evidenceFromReport,
   isReportedAtTable,
   isReportedPayment,
   matchReportsToLegs,
+  reportedMark,
+  settleReportsWithPayments,
   type ReportEvidence,
 } from '../../reported-payments/reported-payment.util';
 import {
@@ -4188,21 +4191,15 @@ export class OrderFlowService {
       }
       paymentPersisted = true;
       paymentCompensated = false;
-      try {
-        for (const report of reports) {
-          await this.orderHistoryService?.record(this.prisma, {
-            orderId,
-            storeId: order.store_id,
-            organizationId: order.stores?.organization_id,
-            type: 'payment_cancelled',
-            paymentId: report.id,
-            amount: Number(report.amount),
-          });
-        }
-      } catch (error) {
-        // El cobro ya quedó guardado: no se deshace porque falte una línea del historial.
-        this.logger.warn(`Order #${orderId}: reports closed without history: ${(error as Error)?.message}`);
-      }
+      await this.recordClosedReports(
+        order,
+        reports.map((report) => {
+          const leg = legs[reportsByLeg.findIndex((taken) => taken?.id === report.id)];
+          const registeredAs =
+            leg === awaitedLeg ? pendingPayment.id : (legPayments[paidLegs.indexOf(leg)]?.payment.id ?? null);
+          return { report, registeredAs };
+        }),
+      );
       if (legPayments.length) await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
       this.eventEmitter.emit('payment.awaiting_transfer', { store_id: order.store_id, payment_id: pendingPayment.id });
       this.logger.log(`Order #${orderId} waits for the bank to confirm payment #${pendingPayment.id}`);
@@ -4249,7 +4246,7 @@ export class OrderFlowService {
       // El claim movió `pending_payment` → `processing`: devolverla a su
       // estado, donde espera el resto del saldo.
       await this.restorePreClaimState(orderId, preClaimState);
-      await this.voidSettlementPendingMarkers(markerIdsToVoid);
+      await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
 
       this.logger.log(
         `Order #${orderId} partial payment registered (${partialBalanceMetadata.total_paid} of ${paidBalance}); remaining ${partialBalanceMetadata.remaining_balance}`,
@@ -4295,7 +4292,7 @@ export class OrderFlowService {
       // The claim temporarily moved shipped -> processing. Restore its
       // logistics state and persist the settled balance with the payment.
       await this.updateOrderState(orderId, 'shipped', settledBalanceMetadata, { historyFromState: preClaimState });
-      await this.voidSettlementPendingMarkers(markerIdsToVoid);
+      await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
 
       // Round 1 MAJOR #13 — cupón en `flow/pay` (shipped):
       // si la orden trae `coupon_id` y no existe `coupon_uses` aún,
@@ -4388,7 +4385,7 @@ export class OrderFlowService {
       // Void the settlement pending marker(s) (COD o manual) so they never
       // count as a second, parallel settlement of the same order
       // (analytics/cash-register dedupe by `payments.state`, not by count).
-      await this.voidSettlementPendingMarkers(markerIdsToVoid);
+      await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
 
       this.logger.log(
         `Order #${orderId} payment registered while delivered (settled, awaiting finalize)`,
@@ -4463,7 +4460,7 @@ export class OrderFlowService {
       // Void the settlement pending marker(s) (COD o manual) so they never
       // count as a second, parallel settlement of the same order
       // (analytics/cash-register dedupe by `payments.state`, not by count).
-      await this.voidSettlementPendingMarkers(markerIdsToVoid);
+      await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
 
       this.logger.log(
         `Order #${orderId} payment registered while finished (orphaned/COD) -> finished`,
@@ -4523,7 +4520,7 @@ export class OrderFlowService {
           },
           { historyFromState: preClaimState },
         );
-        await this.voidSettlementPendingMarkers(markerIdsToVoid);
+        await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
 
         this.logger.log(
           `Order #${orderId} paid directly, moved to processing (requires fulfillment)`,
@@ -4614,7 +4611,7 @@ export class OrderFlowService {
           },
           { historyFromState: preClaimState },
         );
-        await this.voidSettlementPendingMarkers(markerIdsToVoid);
+        await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
 
         this.logger.log(
           `Order #${orderId} paid directly with pending kitchen items, moved to processing`,
@@ -4658,7 +4655,7 @@ export class OrderFlowService {
           finished_at: new Date(),
           ...settledBalanceMetadata,
         }, { historyFromState: preClaimState });
-        await this.voidSettlementPendingMarkers(markerIdsToVoid);
+        await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
       } catch (e) {
         if (e instanceof VendixHttpException) {
           await this.cancelLegPayments(
@@ -5358,7 +5355,14 @@ export class OrderFlowService {
         { historyFromState: (marker.from_state as OrderState | null) ?? null },
       );
     }
-    await this.voidSettlementPendingMarkers(marker.void_marker_ids ?? []);
+    if (marker.void_marker_ids?.length) {
+      const order = await this.getOrder(orderId);
+      await this.closeSettlementMarkers(
+        order,
+        marker.void_marker_ids,
+        order.payments.filter((payment) => marker.payment_ids.includes(payment.id)),
+      );
+    }
     if (marker.from_state !== 'delivered') await this.computeAndPersistEta(orderId, finishedAt);
     if (paidByCancel) {
       // El domicilio y la tienda en línea facturan al entregarse: lo decide quien llama.
@@ -18389,6 +18393,56 @@ export class OrderFlowService {
       where: { id: { in: paymentIds }, state: 'pending' },
       data: { state: 'cancelled', updated_at: new Date() },
     });
+  }
+
+  /**
+   * Al cobrar se anulan los marcadores pendientes. De un aviso de pago (QUI-1519) queda
+   * además qué pasó: el pago que lo registró, o que caja no lo usó.
+   */
+  private async closeSettlementMarkers(
+    order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+    markerIds: number[],
+    payments: ReadonlyArray<{ id: number; amount: unknown; store_payment_method_id: number | null }>,
+  ): Promise<void> {
+    const reports = (order.payments ?? []).filter(
+      (payment) => markerIds.includes(payment.id) && isReportedPayment(payment),
+    );
+    const isReport = (id: number) => (order.payments ?? []).some((row) => row.id === id && reportedMark(row) !== null);
+    const closed = await settleReportsWithPayments(
+      this.prisma as unknown as Prisma.TransactionClient,
+      reports,
+      // El aviso que caja confirmó en sitio ya es el pago: no registra otro aviso.
+      payments.flatMap((payment) =>
+        payment.store_payment_method_id == null || isReport(payment.id)
+          ? []
+          : [{ ...payment, store_payment_method_id: payment.store_payment_method_id }],
+      ),
+      true,
+    );
+    await this.voidSettlementPendingMarkers(markerIds.filter((id) => !reports.some((report) => report.id === id)));
+    await this.recordClosedReports(order, closed);
+  }
+
+  /** El cobro ya quedó guardado: no se deshace porque falte una línea del historial. */
+  private async recordClosedReports(
+    order: { id: number; store_id: number; stores?: { organization_id?: number | null } | null },
+    closed: ReadonlyArray<{ report: { id: number; amount?: unknown }; registeredAs: number | null }>,
+  ): Promise<void> {
+    try {
+      for (const { report, registeredAs } of closed) {
+        await this.orderHistoryService?.record(this.prisma, {
+          orderId: order.id,
+          storeId: order.store_id,
+          organizationId: order.stores?.organization_id,
+          type: 'payment_cancelled',
+          paymentId: report.id,
+          amount: Number(report.amount),
+          payload: closedReportPayload(registeredAs),
+        });
+      }
+    } catch (error) {
+      this.logger.warn(`Order #${order.id}: reports closed without history: ${(error as Error)?.message}`);
+    }
   }
 
   private async createLegPayments(

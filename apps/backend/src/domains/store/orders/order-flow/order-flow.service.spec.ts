@@ -272,14 +272,22 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
 
     it('si caja cambia el método, vale lo que caja confirmó y el aviso se anula', async () => {
       const h = harness(false, 'pending_payment', [report(61, 2, 100) as any]);
+      const history = { record: jest.fn().mockResolvedValue({ id: 1 }) };
+      (h.service as any).orderHistoryService = history;
       await run(h, { store_payment_method_id: 1 });
       const [{ data }] = (h.prismaMock.payments.create.mock.calls as any)[0];
       expect(data).toMatchObject({ store_payment_method_id: 1, state: 'succeeded' });
       expect(data).not.toHaveProperty('receipt_s3_key');
       expect(h.prismaMock.payments.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: [61] }, state: 'pending' },
-        data: expect.objectContaining({ state: 'cancelled' }),
+        where: { id: 61, state: 'pending' },
+        data: expect.objectContaining({
+          state: 'cancelled',
+          gateway_response: expect.objectContaining({ cancellation_reason: 'Caja registró la cuenta de otra forma' }),
+        }),
       });
+      expect(history.record).toHaveBeenCalledWith(h.prismaMock, expect.objectContaining({
+        type: 'payment_cancelled', paymentId: 61, payload: { reported: true, registered_as_payment_id: null },
+      }));
     });
   });
 
