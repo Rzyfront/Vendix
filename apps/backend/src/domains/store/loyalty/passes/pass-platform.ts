@@ -41,7 +41,10 @@ export interface PassPlatform {
   check(issuer: IssuerCredentials, signal: AbortSignal): Promise<void>;
   /** Deja el pase como está la tarjeta hoy. Repetirlo da lo mismo. */
   sync(pass: PassToSync, issuer: IssuerCredentials, signal: AbortSignal): Promise<void>;
-  /** Hace sonar un aviso. `not_saved`: la persona ya no la tiene ahí y no sonó. */
+  /**
+   * Hace sonar un aviso. `not_saved`: la persona ya no la tiene ahí y no sonó. Si pudo
+   * haber sonado sin que se sepa, lanza `PassNoticeUnknownError`; otro error es que no sonó.
+   */
   notify(
     pass: { id: number },
     issuer: IssuerCredentials,
@@ -65,6 +68,9 @@ export class PassProgramRejectedError extends PassPlatformError {
     super(message);
   }
 }
+
+/** El aviso se mandó y no se supo si llegó: cuenta como si hubiera sonado. */
+export class PassNoticeUnknownError extends PassPlatformError {}
 
 /** La billetera ya no acepta la clave: el emisor se detiene. */
 export class PassIssuerRevokedError extends PassPlatformError {}

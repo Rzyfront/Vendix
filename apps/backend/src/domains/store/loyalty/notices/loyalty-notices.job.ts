@@ -2,17 +2,18 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { type PriorContact, startOfLocalWeek } from '../../accounts-receivable/utils/ley-2300-contact-policy.util';
 import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import { seesWholeCard } from '../cards/card-link.rules';
 import { dayText, rewardText } from '../passes/google/google-pass.content';
 import { IssuerHealthService } from '../passes/issuer-health.service';
-import { PassIssuerRevokedError, safeReason, type WalletPlatform } from '../passes/pass-platform';
+import { PassIssuerRevokedError, PassNoticeUnknownError, safeReason, type WalletPlatform } from '../passes/pass-platform';
 import { PassSyncJob } from '../passes/pass-sync.job';
 import type { LoyaltyPlatform } from '../settings/loyalty-platform';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyNoticeMessages, type MessageTarget } from './loyalty-notice-messages.service';
-import { LoyaltyNoticePlanner, noticeStore, type NoticeStore } from './loyalty-notice-planner.service';
+import { lastPurchaseAt, LoyaltyNoticePlanner, noticeStore, type NoticeStore } from './loyalty-notice-planner.service';
 import {
   frequencyTurn,
   googleTurn,
@@ -92,6 +93,8 @@ export class LoyaltyNoticesJob {
   private readonly logger = new Logger('loyalty-notices');
   private running = false;
   private planning = false;
+  /** Hubo una compra desde la última vez que se anotaron los premios. */
+  private prompted = false;
   /** Para las pruebas. */
   clock = (): Date => new Date();
 
@@ -114,9 +117,17 @@ export class LoyaltyNoticesJob {
       const { enabled } = await this.settings.platform();
       if (!enabled) return;
       await this.releaseStuck();
-      await this.planner.rewardsReady(this.clock());
+      this.prompted = true;
       const startedAt = Date.now();
-      while ((await this.runBatch()) > 0 && Date.now() - startedAt < CYCLE_BUDGET_MS);
+      let looked: number;
+      do {
+        // También entre lotes: una cola larga no demora el premio de quien está en la caja.
+        if (this.prompted) {
+          this.prompted = false;
+          await this.planner.rewardsReady(this.clock());
+        }
+        looked = await this.runBatch();
+      } while ((looked > 0 || this.prompted) && Date.now() - startedAt < CYCLE_BUDGET_MS);
     } catch (error) {
       this.logger.error(`No se pudieron revisar los avisos: ${safeReason(error)}`);
     } finally {
@@ -126,6 +137,7 @@ export class LoyaltyNoticesJob {
 
   /** Después de una compra. Nunca falla: quien llama no espera el resultado. */
   prompt(): Promise<void> {
+    this.prompted = true;
     return this.handle();
   }
 
@@ -142,17 +154,27 @@ export class LoyaltyNoticesJob {
     }
   }
 
-  /** Uno por persona a la vez. Devuelve cuántos miró. */
+  /**
+   * Uno por persona a la vez: el más urgente de cada una. Primero los «Premio listo»; el
+   * resto, por turnos entre tiendas, para que una campaña grande no frene a las demás.
+   * Devuelve cuántos miró.
+   */
   async runBatch(): Promise<number> {
     const open = await this.settings.openStores();
     if (!open.length) return 0;
     const due = await this.prisma.$queryRaw<Due[]>(Prisma.sql`
-      SELECT DISTINCT ON (n.organization_id, a.customer_id) n.id, n.organization_id, n.store_id, a.customer_id
-        FROM loyalty_notices n
-        JOIN loyalty_accounts a ON a.id = n.account_id
-       WHERE n.status = 'scheduled' AND n.store_id = ANY(${open}::int[])
-         AND (n.not_before IS NULL OR n.not_before <= ${this.clock()})
-       ORDER BY n.organization_id, a.customer_id, array_position(${[...NOTICE_KINDS]}::text[], n.kind::text), n.id
+      SELECT id, organization_id, store_id, customer_id
+        FROM (
+          SELECT DISTINCT ON (n.organization_id, a.customer_id)
+                 n.id, n.organization_id, n.store_id, a.customer_id, n.class,
+                 array_position(${[...NOTICE_KINDS]}::text[], n.kind::text) AS priority
+            FROM loyalty_notices n
+            JOIN loyalty_accounts a ON a.id = n.account_id
+           WHERE n.status = 'scheduled' AND n.store_id = ANY(${open}::int[])
+             AND (n.not_before IS NULL OR n.not_before <= ${this.clock()})
+           ORDER BY n.organization_id, a.customer_id, priority, n.id
+        ) due
+       ORDER BY class = 'service' DESC, row_number() OVER (PARTITION BY store_id ORDER BY priority, id), random()
        LIMIT ${BATCH}::int`);
     await Promise.all(due.map((row) => this.process(row)));
     return due.length;
@@ -181,7 +203,9 @@ export class LoyaltyNoticesJob {
 
   // ── Apartar ────────────────────────────────────────────────────────────────
 
-  private claim(due: Due, options: { suspended: boolean; without_wallet?: boolean }): Promise<Claimed | null> {
+  private async claim(due: Due, options: { suspended: boolean; without_wallet?: boolean }): Promise<Claimed | null> {
+    // Antes de tomar el turno: adentro ocuparía otra conexión.
+    const vendix = await this.settings.platform();
     return this.prisma.$transaction(async (tx: Tx) => {
       const turn = `loyalty-notice:${due.organization_id}:${due.customer_id}`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${turn}))`;
@@ -191,7 +215,6 @@ export class LoyaltyNoticesJob {
       });
       if (!notice) return null;
       const now = this.clock();
-      const vendix = await this.settings.platform();
       const store = await noticeStore(tx, notice.store_id);
       const decided = await this.decide(tx, { notice, store, vendix, now, ...options });
       if ('go' in decided) {
@@ -256,7 +279,12 @@ export class LoyaltyNoticesJob {
             where: { benefit_id_account_id: { benefit_id: notice.benefit_id, account_id: account.id } },
             select: { status: true },
           });
-    const over = isOver(notice, store.timezone, now, mine?.status === 'active');
+    const over = isOver(notice, {
+      timezone: store.timezone,
+      now,
+      has_benefit: mine?.status === 'active',
+      last_purchase: kind === 'away' ? await lastPurchaseAt(tx, account.id) : null,
+    });
     if (over) return skip(over);
     const cards = account.cards.filter((card) => seesWholeCard(card.link_status));
     if (!cards.length) return skip('unconfirmed_link');
@@ -275,38 +303,25 @@ export class LoyaltyNoticesJob {
     const maybe_sounded = notice.sent_at !== null;
     const pass = input.without_wallet
       ? undefined
-      : await this.walletPass(kind, vendix, cards.flatMap((card) => card.passes) as Pass[]);
-    let way: Claimed['way'];
-    let channel: NoticeChannel;
-    if (pass) {
-      way = { pass };
-      channel = pass.platform;
-    } else {
-      if (noticeClass(kind) === 'service') return skip('no_wallet');
+      : await this.walletPass(tx, kind, vendix, cards.flatMap((card) => card.passes) as Pass[]);
+    const commercial = noticeClass(kind) === 'commercial';
+    const prior = commercial ? await this.priorContacts(tx, notice, now) : [];
+    let way: Claimed['way'] | null = pass ? { pass } : null;
+    // Tocó «Guardar en Google» y nadie ha visto que terminara: si esta semana ya se le
+    // escribió por el medio de la tienda, sigue por ahí.
+    const by_message =
+      pass?.status === 'created' && !maybe_sounded && wroteThisWeek(prior, store.notices?.notice_channel, now, store.timezone);
+    if (!way || by_message) {
+      if (!commercial) return skip('no_wallet');
       if (maybe_sounded) return skip('maybe_sent');
       const target = await this.messages.target(tx, store, account.customer);
-      if ('skip' in target) return skip(target.skip);
-      way = { target };
-      channel = target.channel;
+      if (!('skip' in target)) way = { target };
+      else if (!way) return skip(target.skip);
     }
+    const channel: NoticeChannel = 'pass' in way ? way.pass.platform : way.target.channel;
 
-    if (noticeClass(kind) === 'commercial') {
-      const prior = await tx.loyalty_notices.findMany({
-        where: {
-          id: { not: notice.id },
-          organization_id: notice.organization_id,
-          account: { customer_id: account.customer_id },
-          class: 'commercial',
-          sent_at: { gt: new Date(now.getTime() - 8 * DAY) },
-        },
-        select: { sent_at: true, channel: true },
-      });
-      const turn = frequencyTurn({
-        ...moment,
-        channel,
-        per_week: store.notices?.notices_per_week ?? 0,
-        prior: prior.map((row) => ({ contacted_at: row.sent_at!, channel: row.channel })),
-      });
+    if (commercial) {
+      const turn = frequencyTurn({ ...moment, channel, per_week: store.notices?.notices_per_week ?? 0, prior });
       if (!turn.go) return turn;
     }
     if (channel === 'google') {
@@ -325,8 +340,28 @@ export class LoyaltyNoticesJob {
     return { way };
   }
 
+  /** Los comerciales que ya le sonaron a la persona, en cualquier sede. */
+  private async priorContacts(tx: Tx, notice: Notice, now: Date): Promise<PriorContact[]> {
+    const rows = await tx.loyalty_notices.findMany({
+      where: {
+        id: { not: notice.id },
+        organization_id: notice.organization_id,
+        account: { customer_id: notice.account.customer_id },
+        class: 'commercial',
+        sent_at: { gt: new Date(now.getTime() - 8 * DAY) },
+      },
+      select: { sent_at: true, channel: true },
+    });
+    return rows.map((row) => ({ contacted_at: row.sent_at!, channel: row.channel }));
+  }
+
   /** Un solo pase, aunque la persona tenga varios enlaces: el que guardó de último. */
-  private async walletPass(kind: NoticeKind, vendix: LoyaltyPlatform, passes: Pass[]): Promise<Pass | undefined> {
+  private async walletPass(
+    tx: Tx,
+    kind: NoticeKind,
+    vendix: LoyaltyPlatform,
+    passes: Pass[],
+  ): Promise<Pass | undefined> {
     const usable = passes
       .filter(({ platform }) => vendix[platform] && this.health.wallet(platform) && soundsOn(platform, kind))
       .sort(
@@ -336,7 +371,7 @@ export class LoyaltyNoticesJob {
           b.id - a.id,
       );
     for (const pass of usable) {
-      if ((await this.health.find(pass.issuer_id))?.status === 'active') return pass;
+      if ((await this.health.find(pass.issuer_id, tx))?.status === 'active') return pass;
     }
     return undefined;
   }
@@ -390,7 +425,8 @@ export class LoyaltyNoticesJob {
         return 'done';
       }
       const { pass } = way;
-      // El aviso y la tarjeta dicen lo mismo cuando suena.
+      // Para que la tarjeta ya muestre lo que dice el aviso. Si falla, el aviso sale igual y
+      // la tarjeta se pone al día con su propia cola.
       await this.passes.syncNow(pass.id);
       const still = await this.prisma.loyalty_accounts.findFirst({
         where: { id: notice.account_id, status: 'active', notices_enabled: true },
@@ -425,7 +461,9 @@ export class LoyaltyNoticesJob {
       await this.settle(notice, { status: 'scheduled', channel: 'card', sent_at: notice.sent_at, attempts: { decrement: 1 } });
       return 'not_saved';
     } catch (error) {
-      await this.failed(notice, safeReason(error), { retry: 'pass' in way, maybe_sent: true });
+      // Por WhatsApp o correo no se sabe hasta dónde llegó; la billetera sí lo dice.
+      const maybe_sent = 'target' in way || error instanceof PassNoticeUnknownError;
+      await this.failed(notice, safeReason(error), { retry: 'pass' in way, maybe_sent });
       return 'done';
     }
   }
@@ -486,8 +524,21 @@ export class LoyaltyNoticesJob {
 
 const numberOf = (value: Prisma.Decimal | null): number | null => (value === null ? null : Number(value));
 
+function wroteThisWeek(prior: PriorContact[], channel: string | null | undefined, now: Date, timezone: string): boolean {
+  const week = startOfLocalWeek(now, timezone);
+  return prior.some((contact) => contact.channel === channel && contact.contacted_at >= week);
+}
+
 /** Lo que decía el aviso ya no es cierto. */
-function isOver(notice: Notice, timezone: string, now: Date, has_benefit: boolean): string | null {
+function isOver(
+  notice: Notice,
+  { timezone, now, has_benefit, last_purchase }: {
+    timezone: string;
+    now: Date;
+    has_benefit: boolean;
+    last_purchase: Date | null;
+  },
+): string | null {
   const { account, reward, benefit } = notice;
   const { program } = account;
   const running = program.status === 'active' && (!program.ends_at || program.ends_at > now);
@@ -509,8 +560,8 @@ function isOver(notice: Notice, timezone: string, now: Date, has_benefit: boolea
         : 'progress_changed';
     case 'away':
       if (!running) return 'program_off';
-      return account.last_earned_at &&
-        notice.dedupe_key === noticeKey.away(account.id, account.last_earned_at) &&
+      return last_purchase &&
+        notice.dedupe_key === noticeKey.away(account.id, last_purchase) &&
         account.stamps_balance > 0
         ? null
         : 'came_back';

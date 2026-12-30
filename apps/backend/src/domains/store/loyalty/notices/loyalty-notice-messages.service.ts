@@ -4,12 +4,14 @@ import type { crm_message_templates, Prisma } from '@prisma/client';
 import { normalizeEmail } from '@common/utils/email.util';
 import { MessagingService } from '../../../../messaging/messaging.service';
 import type { MessagingErrorCode } from '../../../../messaging/interfaces/messaging.interface';
+import { isOptOutKeyword } from '../../../../messaging/utils/opt-out-keywords.util';
 import { normalizeE164 } from '../../../../messaging/utils/sms.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { CrmUnsubscribeService } from '../../customers/crm/campaigns/crm-unsubscribe.service';
 import { applyPendingOptOuts } from '../../customers/crm/contact-link/link-conversation';
 import {
   buildWaTemplateSendParameters,
+  fromWaTemplateComponents,
   waTemplateSendBlocker,
 } from '../../customers/crm/templates/whatsapp-templates';
 import { waTemplateStoredFiles } from '../../template-flows/carousel-media';
@@ -18,7 +20,11 @@ import type { MessageChannel, NoticeText } from './notice-rules';
 
 const ORIGIN = 'loyalty_notice';
 /** El proveedor pudo haberlo entregado: repetirlo podría sonar dos veces. */
-const MAYBE_SENT: ReadonlySet<MessagingErrorCode> = new Set(['TIMEOUT', 'UNKNOWN']);
+const MAYBE_SENT: Record<MessageChannel, ReadonlySet<MessagingErrorCode>> = {
+  whatsapp: new Set(['TIMEOUT', 'UNKNOWN']),
+  // El correo no separa una conexión cortada de otra falla: todas llegan como `PROVIDER_ERROR`.
+  email: new Set(['TIMEOUT', 'UNKNOWN', 'PROVIDER_ERROR']),
+};
 
 export interface MessageTarget {
   channel: MessageChannel;
@@ -34,7 +40,8 @@ export type MessageOutcome =
 
 /**
  * La plantilla de WhatsApp de los avisos: aprobada, de promociones y con dos datos, el
- * nombre y el aviso. Devuelve qué le falta, o `null` si sirve.
+ * nombre y el aviso. Debe decir cómo dejar de recibirlos: el celular no está comprobado.
+ * Devuelve qué le falta, o `null` si sirve.
  */
 export function noticeTemplateProblem(
   template: Pick<crm_message_templates, 'status' | 'category' | 'is_active' | 'components' | 'header_media'>,
@@ -47,9 +54,27 @@ export function noticeTemplateProblem(
   const { body, header_text, header_media, buttons, carousel, limited_time_offer } =
     buildWaTemplateSendParameters(template.components, [], () => null);
   const only_body = !header_text && !header_media && !buttons.length && !carousel && !limited_time_offer;
-  return only_body && body.length === 2
+  if (!only_body || body.length !== 2) {
+    return 'La plantilla debe tener solo dos datos en el texto: {{1}} el nombre y {{2}} el aviso.';
+  }
+  return saysHowToLeave(template.components)
     ? null
-    : 'La plantilla debe tener solo dos datos en el texto: {{1}} el nombre y {{2}} el aviso.';
+    : 'La plantilla debe decir cómo dejar de recibir los avisos. Por ejemplo: «Responde BAJA para no recibir más».';
+}
+
+/** «BAJA» en mayúsculas o «responde baja», en el texto o el pie; o el botón de Meta para salir. */
+function saysHowToLeave(components: Prisma.JsonValue): boolean {
+  const { body, footer, buttons } = fromWaTemplateComponents(
+    { name: '', language: '', category: 'MARKETING' },
+    components,
+  );
+  return (
+    [body.text, footer?.text ?? ''].some(
+      (text) =>
+        /\b(BAJA|STOP|SALIR|PARAR)\b/.test(text) ||
+        /\b(responde|contesta|escribe|envía|manda)\b[^.]{0,20}\b(baja|stop|salir|parar)\b/i.test(text),
+    ) || buttons.some((button) => button.type === 'QUICK_REPLY' && isOptOutKeyword(button.text))
+  );
 }
 
 /** Los avisos comerciales de quien no tiene la tarjeta en una billetera. */
@@ -142,7 +167,7 @@ export class LoyaltyNoticeMessages {
       data: { status: 'failed', error_code: code, error_message: result.error_message ?? null, failed_at: now },
     });
     if (code === 'OPTED_OUT') return { status: 'opted_out' };
-    const maybe_sent = MAYBE_SENT.has(code);
+    const maybe_sent = MAYBE_SENT[channel].has(code);
     return { status: 'failed', reason: code, retry: result.retryable && !maybe_sent, maybe_sent };
   }
 

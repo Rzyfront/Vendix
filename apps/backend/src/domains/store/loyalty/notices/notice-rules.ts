@@ -127,8 +127,8 @@ export const noticeKey = {
     `reward_expiring:${reward_id}:${localDateString(expires_at, timezone)}`,
   one_left: (account_id: number, cycle_no: number) => `one_left:${account_id}:${cycle_no}`,
   benefit: (benefit_id: number, account_id: number) => `benefit:${benefit_id}:${account_id}`,
-  away: (account_id: number, last_earned_at: Date) =>
-    `away:${account_id}:${Math.floor(last_earned_at.getTime() / 1000)}`,
+  away: (account_id: number, last_purchase: Date) =>
+    `away:${account_id}:${Math.floor(last_purchase.getTime() / 1000)}`,
 };
 
 // ── Textos ───────────────────────────────────────────────────────────────────

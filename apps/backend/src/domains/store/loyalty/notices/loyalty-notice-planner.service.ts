@@ -45,6 +45,21 @@ export async function noticeStore(prisma: Pick<Prisma.TransactionClient, 'stores
 }
 export type NoticeStore = Awaited<ReturnType<typeof noticeStore>>;
 
+/** Última compra pagada de la tarjeta `a`, también las que no dieron sello. */
+const LAST_PURCHASE = Prisma.sql`GREATEST(a.last_earned_at, (
+  SELECT max(e.paid_at) FROM loyalty_evaluations e
+   WHERE e.account_id = a.id AND COALESCE(e.reason_code, '') NOT IN ('sale_void', 'not_paid')))`;
+
+export async function lastPurchaseAt(
+  prisma: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  account_id: number,
+): Promise<Date | null> {
+  const [row] = await prisma.$queryRaw<Array<{ at: Date | null }>>(
+    Prisma.sql`SELECT ${LAST_PURCHASE} AS at FROM loyalty_accounts a WHERE a.id = ${account_id}::int`,
+  );
+  return row?.at ?? null;
+}
+
 /**
  * QUI-1492 §11 — anota los avisos que tocan; enviarlos es de `LoyaltyNoticesJob`. Mira el
  * estado de cada tarjeta y no los eventos: repetirlo no anota nada dos veces.
@@ -112,8 +127,8 @@ export class LoyaltyNoticePlanner {
       if (!notices?.away_days) continue;
       const away = new Date(now.getTime() - notices.away_days * DAY);
       const away_fresh = new Date(away.getTime() - FRESH_DAYS * DAY);
-      await this.plan('away', this.cards(store_id, now, Prisma.sql`'away:' || a.id || ':' || floor(extract(epoch FROM a.last_earned_at))::bigint`, Prisma.sql`
-        a.last_earned_at <= ${away} AND a.last_earned_at > ${away_fresh}
+      await this.plan('away', this.cards(store_id, now, Prisma.sql`'away:' || a.id || ':' || floor(extract(epoch FROM ${LAST_PURCHASE}))::bigint`, Prisma.sql`
+        a.last_earned_at <= ${away} AND ${LAST_PURCHASE} <= ${away} AND ${LAST_PURCHASE} > ${away_fresh}
         AND a.stamps_balance BETWEEN 1 AND v.stamps_required - 1`), now);
     }
   }

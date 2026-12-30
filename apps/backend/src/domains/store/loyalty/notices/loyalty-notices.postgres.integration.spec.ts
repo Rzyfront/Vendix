@@ -43,7 +43,7 @@ const MONDAY = '2027-07-12';
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-const TEMPLATE = [{ type: 'BODY', text: 'Hola {{1}}: {{2}} Gracias.', example: { body_text: [['Ana', 'Tu premio vence']] } }];
+const TEMPLATE = [{ type: 'BODY', text: 'Hola {{1}}: {{2}} Responde BAJA para no recibir más.', example: { body_text: [['Ana', 'Tu premio vence']] } }];
 
 /** QUI-1492 §11 — de la tarjeta al teléfono, con Google y mensajería falsos y Postgres y Redis de verdad. */
 describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', () => {
@@ -388,6 +388,53 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     expect(rang(first)).toHaveLength(1);
   });
 
+  it('una campaña grande de otra tienda no demora el «Premio listo» ni deja a las demás para el final', async () => {
+    const [big, other, small] = [await world(), await world(), await world()];
+    const crowd = [];
+    for (let i = 0; i < 8; i++) crowd.push(await schedule('one_left', big, await card(big)));
+    const waiting = await schedule('one_left', small, await card(small));
+    const ready = await rewardNotice('reward_ready', other, await card(other));
+    expect(await job.runBatch()).toBe(5);
+    expect(await noticeOf(ready.id)).toMatchObject({ status: 'sent' });
+    expect(await noticeOf(waiting.id)).toMatchObject({ status: 'sent' });
+    const sent = await Promise.all(crowd.map(({ id }) => noticeOf(id)));
+    expect(sent.map(({ status }) => status)).toEqual([...Array(3).fill('sent'), ...Array(5).fill('scheduled')]);
+  });
+
+  it('el premio que se gana con la cola corriendo sale en el lote siguiente', async () => {
+    const [big, other] = [await world(), await world()];
+    for (let i = 0; i < 11; i++) await schedule('one_left', big, await card(big));
+    const buyer = await card(other);
+    let bought = false;
+    google.onRequest = () => {
+      if (bought) return;
+      bought = true;
+      void reward(other, buyer).then(() => job.prompt());
+    };
+    await job.handle();
+    const rings = google.requests.filter(({ path }) => path.endsWith('/addMessage')).map(({ path }) => path);
+    expect(rings).toHaveLength(12);
+    expect(rings.findIndex((path) => path.includes(buyer.object_ref!))).toBeLessThan(11);
+  });
+
+  it('quien no terminó de guardar la tarjeta recibe el segundo de la semana por el mismo medio', async () => {
+    now = at(WEDNESDAY, '10:00');
+    const w = await world({ notice_channel: 'email' });
+    const c = await card(w, { consent: { email_consent: 'opted_in' } });
+    google.objects.get(c.object_ref!)!.hasUsers = false;
+    await prisma.loyalty_passes.updateMany({ where: { card_id: c.card_id }, data: { status: 'created', installed_at: null } });
+    await schedule('one_left', w, c);
+    await job.handle();
+    expect(send).toHaveBeenCalledTimes(1);
+    now = at(FRIDAY, '10:00');
+    // Vence el domingo: esperar al lunes era perderlo sin aviso.
+    const expiring = await rewardNotice('reward_expiring', w, c, { expires_at: at(SUNDAY, '20:00') });
+    await job.handle();
+    expect(await noticeOf(expiring.id)).toMatchObject({ channel: 'email', status: 'sent' });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(rang(c)).toHaveLength(0);
+  });
+
   it('suena por un solo medio; si quitó la tarjeta, sale por el que eligió la tienda y ese es el de la semana', async () => {
     now = at(WEDNESDAY, '10:00');
     const w = await world({ notice_channel: 'email' });
@@ -508,6 +555,57 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     expect(google.requests.filter(({ path }) => path.endsWith('/addMessage'))).toHaveLength(1);
   });
 
+  it('lo que Google rechazó no gasta el cupo, y si el emisor se detiene sale por correo', async () => {
+    const w = await world({ notice_channel: 'email' });
+    const c = await card(w, { consent: { email_consent: 'opted_in' } });
+    const { id } = await schedule('one_left', w, c);
+    google.onRequest = ({ path }) => (path.endsWith('/addMessage') ? { status: 400 } : undefined);
+    await job.handle();
+    expect(await noticeOf(id)).toMatchObject({ status: 'scheduled', attempts: 1, sent_at: null });
+    await prisma.loyalty_wallet_issuers.updateMany({ where: { id: issuer_id }, data: { status: 'disabled' } });
+    now = new Date(now.getTime() + 2 * 60_000);
+    await job.handle();
+    expect(await noticeOf(id)).toMatchObject({ status: 'sent', channel: 'email' });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('si falla antes de mandarlo no cuenta como contacto; si no se supo, sí', async () => {
+    const w = await world();
+    const [before, unknown] = [await card(w), await card(w)];
+    const a = await schedule('one_left', w, before);
+    const b = await schedule('one_left', w, unknown);
+    google.onRequest = ({ method, path }) => {
+      if (method === 'GET' && path.includes(before.object_ref!)) return { status: 400 };
+      if (path.endsWith('/addMessage')) return { status: 503 };
+    };
+    await job.handle();
+    expect(await noticeOf(a.id)).toMatchObject({ status: 'scheduled', attempts: 1, sent_at: null });
+    expect(await noticeOf(b.id)).toMatchObject({ status: 'scheduled', attempts: 1, sent_at: now });
+  });
+
+  it('un correo que pudo llegar no se repite; uno frenado por el límite del proveedor, sí', async () => {
+    const w = await world({ notice_channel: 'email' });
+    const consent = { email_consent: 'opted_in' } as const;
+    const fail = (error_code: string) => ({ status: 'failed', provider: 'ses_email', error_code, retryable: true });
+    const cut = await schedule('one_left', w, await card(w, { wallet: false, consent }));
+    send.mockResolvedValueOnce(fail('PROVIDER_ERROR'));
+    await job.handle();
+    const first = now;
+    now = new Date(now.getTime() + HOUR);
+    await job.handle();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await noticeOf(cut.id)).toMatchObject({ status: 'failed', sent_at: first });
+
+    const limited = await schedule('one_left', w, await card(w, { wallet: false, consent }));
+    send.mockResolvedValueOnce(fail('RATE_LIMITED'));
+    await job.handle();
+    expect(await noticeOf(limited.id)).toMatchObject({ status: 'scheduled', sent_at: null });
+    now = new Date(now.getTime() + 2 * 60_000);
+    await job.handle();
+    expect(await noticeOf(limited.id)).toMatchObject({ status: 'sent' });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('tres intentos y queda registrado', async () => {
     const w = await world();
     const c = await card(w);
@@ -613,6 +711,34 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     expect(rang(holder)).toMatchObject([{ header: 'Tu premio vence el 12 de julio' }]);
   });
 
+  it('«Te esperamos» mira la última compra, aunque no haya dado sello', async () => {
+    const w = await world();
+    const bought = async (c: Card, days: number, reason_code: string) =>
+      prisma.withoutScope().loyalty_evaluations.create({
+        data: {
+          source_type: 'order', source_id: 900_000 + ++next, store_id: w.store_id, account_id: c.account_id,
+          status: 'done', reason_code, paid_at: new Date(now.getTime() - days * DAY),
+        },
+      });
+    const old = { stamps: 1, last: new Date(now.getTime() - 31 * DAY) };
+    const [recent, voided, later] = [await card(w, old), await card(w, old), await card(w, { ...old, last: new Date(now.getTime() - 60 * DAY) })];
+    await bought(recent, 1, 'below_minimum');
+    await bought(voided, 1, 'sale_void');
+    await bought(later, 31, 'cooldown');
+    await job.planCommercial();
+    expect((await all()).map(({ kind, account_id }) => [kind, account_id])).toEqual(
+      expect.arrayContaining([['away', voided.account_id], ['away', later.account_id]]),
+    );
+    expect(await all()).toHaveLength(2);
+    // Compra sin sello antes de que salga.
+    await bought(later, 0, 'below_minimum');
+    await job.handle();
+    expect((await prisma.loyalty_notices.findFirstOrThrow({ where: { account_id: voided.account_id } })).status).toBe('sent');
+    expect(await prisma.loyalty_notices.findFirstOrThrow({ where: { account_id: later.account_id } })).toMatchObject({
+      status: 'skipped', skip_reason: 'came_back',
+    });
+  });
+
   it('la tienda elige medio y tope; WhatsApp pide una plantilla que sirva', async () => {
     const service = new LoyaltyNoticeSettingsService(prisma, settings, audit as never);
     const w = await world();
@@ -631,10 +757,21 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     await expect(service.update(owner, { channel: 'whatsapp', template_id: wrong.id })).rejects.toMatchObject({
       errorCode: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
     });
+    const silent = await template('sin_salida', { components: [{ ...TEMPLATE[0], text: 'Hola {{1}}: {{2}} Gracias.' }] });
+    await expect(service.update(owner, { channel: 'whatsapp', template_id: silent.id })).rejects.toMatchObject({
+      errorCode: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
+    });
+    // Sin elegir WhatsApp, una que no sirve tampoco se guarda en silencio.
+    await expect(service.update(owner, { template_id: silent.id })).rejects.toMatchObject({
+      errorCode: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
+    });
     const good = await template('aviso_tarjeta');
     await expect(
       service.update(owner, { channel: 'whatsapp', template_id: good.id, per_week: 1, away_days: null }),
     ).resolves.toEqual({ channel: 'whatsapp', template_id: good.id, per_week: 1, away_days: null });
+    // Pasar a correo y volver no pierde la plantilla.
+    await expect(service.update(owner, { channel: 'email' })).resolves.toMatchObject({ channel: 'email', template_id: good.id });
+    await expect(service.update(owner, { channel: 'whatsapp' })).resolves.toMatchObject({ channel: 'whatsapp', template_id: good.id });
 
     const c = await card(w, { wallet: false, consent: { whatsapp_consent: 'opted_in' } });
     const { id } = await schedule('one_left', w, c);

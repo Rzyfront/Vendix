@@ -101,13 +101,16 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 | Premio por vencer | 3 días antes | Comercial | suena | suena | si aceptó |
 | Te falta 1 sello | Tras la compra que lo deja a uno | Comercial | suena | no | si aceptó |
 | Beneficio de campaña | Cuando lo anuncia `LoyaltyNoticePlanner.announceBenefit` | Comercial | suena | no | si aceptó |
-| Tiempo sin volver | A los 30 días sin comprar (la tienda lo cambia) | Comercial | suena | no | si aceptó |
+| Tiempo sin volver | A los 30 días de la última compra pagada, haya dado sello o no (la tienda lo cambia) | Comercial | suena | no | si aceptó |
 - Es el orden si chocan. Servicio sale al momento; si se atrasa más de 2 horas, espera el horario.
 - Comercial: `ley-2300-contact-policy.util`, la misma regla de la cobranza, en la hora de la sede. 1 al día y 2 por semana por cliente entre todas las sedes, por un solo canal en la semana. La tienda puede bajar el tope, no subirlo.
 - Un aviso suena por un solo medio: Google si guardó la tarjeta; si no, el que eligió la tienda, solo con `opted_in` en esa tienda.
 - Google: 2 en 24 horas y un tercero solo para «Premio listo».
+- La cola atiende primero los «Premio listo» de todas las tiendas y reparte el resto por turnos entre tiendas: una campaña grande no frena a las demás.
+- Quien tocó «Guardar en Google» y no terminó sigue esa semana por el medio con que ya se le escribió.
+- La plantilla de WhatsApp debe decir cómo dejar de recibir los avisos («Responde BAJA…»).
 - `loyalty-notices` anota mirando el estado de la tarjeta (`dedupe_key`) y envía cada minuto con el turno de la persona (`pg_advisory_xact_lock`), leyendo todo otra vez. Lo que ya no es cierto queda `skipped` con su motivo.
-- Tres intentos. Antes de repetir en Google se mira si el mensaje ya está; por WhatsApp o correo, si pudo haber llegado no se repite.
+- Tres intentos. Antes de repetir en Google se mira si el mensaje ya está; por WhatsApp o correo, si pudo haber llegado no se repite (en correo, solo se reintenta el límite del proveedor). Lo que Google rechazó o nunca recibió no gasta el cupo de la persona: `PassPlatform.notify` lanza `PassNoticeUnknownError` solo si no se supo.
 - Apagar los avisos en la tarjeta los calla todos, también «Premio listo». Un enlace sin confirmar no recibe ninguno.
 - Vendix silencia «Premio listo» o «Premio por vencer» en Sistema › Tarjeta de fidelidad.
 - La tienda elige medio, plantilla, tope y días en `GET/PATCH store/loyalty/notice-settings`.
@@ -192,3 +195,4 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T5b. Los asientos `loyalty.credit_granted` y `loyalty.credit_reverted` usan el número del premio. El retiro espera al del premio si sigue pendiente, y va al mismo libro con las mismas cuentas. Siguen el interruptor contable «billetera».
 - 2026-12-30 · T5b. Si el cliente ya gastó el saldo, el premio pasa a `used` y queda un sello en contra: una recarga posterior no se le descuenta.
 - 2026-12-30 · Por confirmar con el contador antes de encender: 523560 «Propaganda y Publicidad» como cuenta del premio. Es la de fábrica y se cambia en Mapeos; el catálogo ya tenía 529515 «Publicidad y Propaganda».
+- 2026-12-30 · T6c, corrección 1. La cola iba en orden de organización: una campaña de 5.000 demoraba el «Premio listo» de otra tienda unos 18 minutos. También: «Te esperamos» a quien compró sin ganar sello, premio por vencer perdido por un pase sin terminar, cupo gastado por avisos que Google no recibió, correos repetidos tras un corte y plantilla borrada al cambiar de medio. Sin migraciones.
