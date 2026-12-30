@@ -36,8 +36,22 @@ const DID = /^(cancelo|anulo|termino|finalizo|entrego)$/;
 const SO_FAR = /^(lleva|llevan|va|van)$/;
 /** «Cancelado $50.000» is money, not a date. */
 const FIGURE = /\b(cancelad[oa]s?|cancelo|entrego)[\s:]*(?:\$\s*\d[\d.,]*|\d{1,3}(?:[.,]\d{3})+(?!\d)|\d{5,7}(?![\d/-]))/g;
-/** «Entregado: no». */
-const NO_AFTER = /([a-z]+)[^a-z0-9]+no(?=\s*(?:$|[,;.|/)]))/g;
+/** «Entregado: no», «Entregado: 0», «Saldo $0». */
+const NO_AFTER = /([a-z]+)[^a-z0-9]+(?:no(?=\s*(?:$|[,;.|/)]))|0+(?:[.,]0+)?(?![\d/.,-]*\d)(?!\s+de\b))/g;
+/** «Saldo en 0» and «0 cuotas», written as the ones above. */
+const ZERO_IN = /\b(saldos?|deudas?)\s+(?:de|en|es)\s+(?=\$?\s*0)/g;
+const ZERO_BEFORE = /(?<![\d.,/-])0\s+(?=(?:saldos?|deudas?|cuotas?|pendientes?)\b)/g;
+/** With a plain «no» before, nothing is owed: «Sin saldo», «No debe». It may be over, and does not say it. */
+const OWED = /^(saldos?|deudas?|debe|debiendo|cuotas?|pendientes?)$/;
+const PLAIN_NO = /^(no|sin|nunca)$/;
+/** Beside «entregado», not everything left: «Entregado el TV, falta el radio». */
+const LACKS = /^(faltan?|faltando|pendientes?|quedan?|restan?|menos|excepto|solo|solamente|parte|mitad)$/;
+/** …unless what is missing is money: «Entregado, falta pagar». */
+const TO_PAY = /^(cancelar|abonar|cobrar|cobros?|cartera)$/;
+const LACKS_FIGURE = /\b(faltan?|pendientes?|quedan?|restan?)[\s:]*(?:\$\s*\d[\d.,]*|\d{1,3}(?:[.,]\d{3})+(?!\d)|\d{4,}(?![\d/-]))/g;
+/** «Entregado 1 de 2». */
+const COUNTED = /\b(\d+|una?|uno|dos|tres|cuatro)\s+de\s+(?:l[oa]s\s+)?(\d+|dos|tres|cuatro|cinco)\b/g;
+const FIGURES: Record<string, number> = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5 };
 /** Beside «pago», all it may say and still be «pagado»: «Pago al día», «Pago atrasado» or «Pago mensual» are not. */
 const SETTLED = [PAID, PAY, MONEY, CANCELLED, OVER, DELIVERED];
 /** «Pago y entregado»: what comes after the «y» is of the plan. */
@@ -46,7 +60,9 @@ const TERM = /^(plazos?|tiempo|fechas?)$/;
 const PARTIAL = /^parcial/;
 /** A plan that is there; said with a «no», nobody knows what it is. */
 const THERE = /^(vigentes?|activ[oa]s?|abiert[oa]s?|curso|proceso|apartad[oa]s?|separad[oa]s?|reservad[oa]s?|corriente)$/;
-const GOING = /^(pendientes?|vencid[oa]s?|mora|atrasad[oa]s?|dia|abonad[oa]s?|abonando|abonos?|pag\w*|credito|cuotas?|saldos?|deudas?|debe|debiendo|nuev[oa]s?|entreg\w*|cancelar|terminar|finalizar|completar|cerrar|separes?)$/;
+/** It goes on, said of the plan and not as its name («Apartado entregado»). */
+const OPEN = /^(vigentes?|activ[oa]s?|abiert[oa]s?|curso|proceso)$/;
+const GOING = /^(pendientes?|vencid[oa]s?|mora|atrasad[oa]s?|dia|abonad[oa]s?|abonando|abonos?|pag\w*|credito|cuotas?|saldos?|deudas?|debe|debiendo|nuev[oa]s?|entregar|cancelar|terminar|finalizar|completar|cerrar|separes?)$/;
 const FILLER = /^(y|e|o|a|al|en|con|su|sus|si|ya|list[oa]s?|plan|planes|clientes?|productos?|articulos?|total|totalmente|complet[oa]s?|todo|toda|efectivo|tarjeta|transferencia)$/;
 
 const wordsOf = (clause: string): string[] => clause.split(/[^a-zñ]+/).filter(Boolean);
@@ -54,16 +70,20 @@ const wordsOf = (clause: string): string[] => clause.split(/[^a-zñ]+/).filter(B
 export function layawayStatusOf(value: unknown): LayawayStatus {
   const written = (value === null || value === undefined ? '' : String(value)).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   if (!/[a-z0-9]/.test(written)) return { kind: 'none', known: true };
-  const read = written.replace(FIGURE, '$1 abono ').replace(NO_AFTER, 'no $1');
+  const read = written.replace(FIGURE, '$1 abono ').replace(LACKS_FIGURE, '$1 saldo ').replace(ZERO_IN, '$1 ').replace(ZERO_BEFORE, 'sin ').replace(NO_AFTER, 'no $1')
+    .replace(/\bentregas?\s*[:-]\s*(?=pendiente)/g, 'entrega ');
+  /** Part of it left, or it left and goes on: nobody knows by the word alone. */
+  let partly = [...written.matchAll(COUNTED)].some(([, some, all]) => (FIGURES[some] ?? Number(some)) < (FIGURES[all] ?? Number(all)));
+  let [delivered, owes_nothing] = [false, false];
   let [cancelled, over, paid, settled, there, undelivered, says, known] = [false, false, false, false, false, false, false, true];
 
   for (const clause of read.split(/[,;:/|()+.\n]| - | pero /)) {
     const words = wordsOf(clause);
     /** The word at `index` comes after a «no». */
-    const denied = (index: number): boolean => {
+    const denied = (index: number, no = NOT): boolean => {
       let at = index - 1;
       while (at >= 0 && LINK.test(words[at])) at -= 1;
-      return at >= 0 && NOT.test(words[at]);
+      return at >= 0 && no.test(words[at]);
     };
     /** The word at `index` speaks of a payment or an installment, not of the plan. */
     const ofMoney = (index: number): boolean =>
@@ -74,6 +94,13 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
       while (at < words.length && (LINK.test(words[at]) || WHICH.test(words[at]))) at += 1;
       return { word: words[at], linked: at > index + 1 };
     };
+    /** What is missing at `index` is money. */
+    const lacksMoney = (index: number): boolean => {
+      const what = words.slice(index + 1).find((w) => ![LINK, WHICH, NOT].some((skip) => skip.test(w))) ?? '';
+      return OBJECT.test(what) || TO_PAY.test(what) || words.slice(0, index).some((w) => MONEY.test(w));
+    };
+    /** «Entrega pendiente», «La entrega está pendiente». */
+    const awaited = (index: number): boolean => /^entregas?$/.test(words[index]) && /^pendientes?$/.test(words.slice(index + 1).find((w) => !LINK.test(w)) ?? '');
     const partial = words.some((w) => PARTIAL.test(w));
     words.forEach((word, i) => {
       const before = (what: RegExp): boolean => words.some((w, at) => at < i && what.test(w) && !denied(at));
@@ -81,7 +108,7 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
       const { word: object, linked } = objectOf(i);
       const on_money = !!object && OBJECT.test(object);
       // «Entregado pendiente de pago» left the store; only a delivery that is pending has not.
-      if (DELIVERY.test(word) && (no || (/^entregas?$/.test(word) && /^pendientes?$/.test(words[i + 1] ?? '')))) undelivered = true;
+      if (DELIVERY.test(word) && (no || awaited(i))) undelivered = true;
       else if (DID.test(word) && !no && !on_money && object && words[i - 1] !== 'se' && ![FILLER, NOT, ...SETTLED].some((what) => what.test(object))) known = false;
       else if (CANCELLED.test(word) && !no && (on_money || (!ANNULLED.test(word) && before(SO_FAR)))) known = false;
       else if (word === 'entrego' && !no && on_money) known = false;
@@ -92,7 +119,10 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
         else settled = true;
       } else if ((OVER.test(word) || DELIVERED.test(word)) && !no) {
         if (partial || before(TERM)) known = false;
-        else if (!ofMoney(i)) over = true;
+        else if (!ofMoney(i)) {
+          over = true;
+          delivered ||= DELIVERED.test(word);
+        }
         else if (DELIVERED.test(word)) known = false;
         else settled = true;
       } else if (PAID.test(word) && !no && !partial) {
@@ -104,15 +134,21 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
         if (no) known = false;
         else there = true;
       }
-      if ([THERE, GOING, CANCELLED, OVER, DELIVERED].some((what) => what.test(word))) says = true;
+      if (OPEN.test(word) && !no) partly = true;
+      if (LACKS.test(word) && !denied(i, PLAIN_NO) && !awaited(i - 1) && !lacksMoney(i)) partly = true;
+      if (OWED.test(word) && denied(i, PLAIN_NO)) owes_nothing = true;
+      if (DELIVERY.test(word) && (no || awaited(i))) says = true;
+      else if ([THERE, GOING, CANCELLED, OVER, DELIVERED].some((what) => what.test(word))) says = true;
       else if (![FILLER, NOT, LINK, PARTIAL].some((what) => what.test(word))) known = false;
     });
   }
   if (cancelled) return { kind: 'cancelled', known: true };
   // «Terminado, sin entregar»: the store still has it.
-  if (over && !undelivered) return { kind: 'over', known: true };
+  if (over && !undelivered && !partly) return { kind: 'over', known: true };
+  if (delivered) known = false;
   // «Activo - cuota 3 cancelada»: one installment is settled, the plan goes on.
-  return { kind: paid || (settled && !there) ? 'paid' : 'current', known: known && says };
+  if (paid || (settled && !there)) return { kind: 'paid', known: known && says };
+  return { kind: 'current', known: known && says && !owes_nothing };
 }
 
 /** Nothing to receive and nothing to hand over: it goes to the archive. */
