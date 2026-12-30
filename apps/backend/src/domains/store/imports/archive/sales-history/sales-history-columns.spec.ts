@@ -70,17 +70,32 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
 
   it('qué hoja habla de devoluciones, y cuál trae solo devoluciones', () => {
     const lines = ['Factura', 'SKU', 'Producto', 'Cantidad', 'Total'];
-    const both = (name: string, columns = lines) => [mentionsReturns(name, columns), isOfReturns(name, columns)];
-    for (const name of ['Devoluciones', 'ventas.xlsx · Devoluciones', 'Devoluciones de ventas', 'Garantías', 'Cambios', 'Notas de crédito', 'Productos devueltos']) expect([name, ...both(name)]).toEqual([name, true, true]);
+    const both = (name: string, columns = lines, rows: string[][] = []) => [mentionsReturns(name, columns), isOfReturns(name, columns, rows)];
+    for (const name of ['Devoluciones', 'ventas.xlsx · Devoluciones', 'Devoluciones de ventas', 'Devoluciones en ventas', 'Notas crédito de facturas', 'Facturas devueltas', 'Garantías', 'Cambios', 'Cambios de producto', 'Notas de crédito', 'Productos devueltos']) expect([name, ...both(name)]).toEqual([name, true, true]);
     for (const name of ['Detalle', 'Ventas', 'devoluciones.xlsx · Detalle']) expect([name, ...both(name)]).toEqual([name, false, false]);
     // What was sold is there too: it is not left out.
-    for (const name of ['Ventas y devoluciones', 'Ventas sin devoluciones']) expect([name, ...both(name)]).toEqual([name, true, false]);
-    expect(both('Hoja3', [...lines, 'Motivo devolución'])).toEqual([true, true]);
-    expect(both('Hoja3', ['Factura', 'Producto', 'Cantidad devuelta'])).toEqual([true, true]);
-    expect(both('Hoja3', [...lines, 'Cantidad devuelta'])).toEqual([true, false]);
-    expect(both('Ventas', [...lines, 'Motivo devolución'])).toEqual([true, false]);
+    for (const name of ['Ventas y devoluciones', 'Ventas sin devoluciones', 'Ventas 2024 y devoluciones', 'Ventas netas sin devoluciones', 'Ventas / Devoluciones', 'Devoluciones / Ventas', 'Ventas netas de devoluciones', 'Ventas cambio de aceite', 'Cambios de aceite']) expect([name, isOfReturns(name, lines, [])]).toEqual([name, false]);
     // What the cash register gave back, and a currency.
     expect(both('Detalle', [...lines, 'Cambio', 'Tipo de cambio'])).toEqual([false, false]);
+  });
+
+  it.each<[string, string[], string[], boolean]>([
+    ['Hoja1', ['Factura', 'Total', 'Motivo devolución'], ['', '', ''], false],
+    ['Hoja1', ['Factura', 'Total', 'Motivo devolución'], ['', 'Dañado', ''], false],
+    ['Hoja1', ['Factura', 'Total', 'Motivo devolución'], ['Dañado', 'Vencido', 'Talla'], true],
+    ['Ventas', ['Factura', 'Total', 'Motivo devolución'], ['Dañado', 'Vencido', 'Talla'], false],
+    ['Hoja1', ['Factura', 'Total', 'Valor devolución'], ['0', '0.00', '$ 0'], false],
+    ['Hoja1', ['Factura', 'Total', 'Valor devolución'], ['500', '900', '100'], true],
+    ['Hoja1', ['Factura', 'Total', 'Valor devuelto'], ['500', '900', '100'], false],
+    ['Hoja1', ['Factura', 'Fecha', 'Fecha devolución'], ['2025-03-04', '2025-03-05', '2025-03-06'], false],
+    ['Hoja1', ['Factura', 'Producto', 'Fecha devolución'], ['2025-03-04', '2025-03-05', '2025-03-06'], true],
+    ['Hoja1', ['Factura', 'Producto', 'Cantidad devuelta'], ['1', '2', '1'], true],
+    ['Hoja1', ['Factura', 'Cantidad', 'Cantidad devuelta'], ['1', '2', '1'], false],
+  ])('«%s» con %j y %j en su última columna: ¿es de devoluciones? %s', (name, columns, values, returns) => {
+    const rows = values.map((value, i) => [`FV-${i + 1}`, '2', value]);
+    expect(isOfReturns(name, columns, rows)).toBe(returns);
+    // The total at the bottom says nothing.
+    expect(isOfReturns(name, columns, [...rows, ['', '6', '']])).toBe(returns);
   });
 
   it('el prefijo en su columna es parte del número, y no se repite si ya viene en él', () => {
@@ -173,6 +188,16 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
       const lines = [cells, other].map((row, i) => columns.lineOf(['FV-1', `Producto ${i}`, '1', ...row])!);
       expect(saleTotalOf(lines)).toEqual({ total: headers[0] === 'Subtotal' ? 3570 : 2380, by_line: true });
       expect(lines[0].tax).not.toBeNull();
+    });
+
+    it('si el total de cada línea no trae su IVA, el de la compra sí; si ya lo trae, no se suma otra vez', () => {
+      const of = (rows: [number, number, number, number][]) => rows.map(([quantity, unit_price, tax, total]) => line({ quantity, unit_price, tax, total }));
+      expect(saleTotalOf(of([[1, 1000, 190, 1000], [2, 500, 190, 1000]]))).toEqual({ total: 2380, by_line: true });
+      expect(saleTotalOf(of([[1, 1000, 190, 1000], [1, 500, 0, 500]]))).toEqual({ total: 1690, by_line: true });
+      expect(saleTotalOf(of([[1, 1000, 190, 1190], [1, 500, 95, 595]]))).toEqual({ total: 1785, by_line: true });
+      // The price has it inside, and the file only says how much of it is.
+      expect(saleTotalOf(of([[1, 1190, 190, 1190], [1, 500, 79.83, 500]]))).toEqual({ total: 1690, by_line: true });
+      expect(saleTotalOf(of([[1, 1000, 19, 1000], [1, 500, 19, 500]]))).toEqual({ total: 1500, by_line: true });
     });
 
     it('suma el de cada línea', () => {

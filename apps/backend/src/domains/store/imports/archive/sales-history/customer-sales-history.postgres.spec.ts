@@ -618,6 +618,119 @@ describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
     });
   });
 
+  describe('una hoja de ventas que menciona devoluciones es de ventas', () => {
+    const ROW = ['FV-1', '2025-03-01', '52123456', 'Laura', '300', 'Ana'];
+    /** The name of a sheet is only kept from a workbook. */
+    const keep = async (w: World, h: TwoStoreHarness, name: string, columns: string[], rows: string[][]) =>
+      expect((await keepWorkbook(w, h, [[name, [columns, ...rows]]])).kinds).toEqual(['historical_sales']);
+
+    it.each<[string, string[], string[]]>([
+      ['Hoja1', ['Recibido', 'Valor devuelto'], ['500', '200']],
+      ['Hoja1', ['Fecha devolución'], ['2025-03-08']],
+      ['Hoja1', ['Motivo devolución'], ['']],
+      ['Hoja1', ['Valor devolución'], ['0']],
+      ['Cambios de aceite', [], []],
+      ['Ventas 2024 y devoluciones', [], []],
+      ['Ventas netas sin devoluciones', [], []],
+    ])('«%s» con %j: la compra está en la lista y se abre', async (name, headers, cells) => {
+      await within(async (w, h) => {
+        const laura = await customer(h, h.a, '52123456');
+        await keep(w, h, name, [...SALES, ...headers], [[...ROW, ...cells]]);
+        const { data, meta } = await list(w, laura);
+        expect([brief({ data }), data[0]?.note, meta?.notice]).toEqual([[['FV-1', '2025-03-01', '300.0000']], null, undefined]);
+        expect(await detail(w, laura, data[0])).toMatchObject({ number: 'FV-1', total: '300.0000', note: null });
+      });
+    });
+
+    it('si todas sus filas son devoluciones no salen como compras, y se dice', async () => {
+      await within(async (w, h) => {
+        const laura = await customer(h, h.a, '52123456');
+        await keep(w, h, 'Hoja3', [...SALES, 'Motivo devolución'], [[...ROW, 'Dañado']]);
+        const { data, meta } = await list(w, laura);
+        expect([data, meta.notice]).toEqual([[], expect.stringContaining('«Hoja3»')]);
+        const { id } = await h.tx.import_archives.findFirstOrThrow({ where: { store_id: h.a.store_id, name: 'Hoja3' }, select: { id: true } });
+        await get(w, url(laura, `/${id}/2`)).expect(404);
+        // Nothing of the other customer is there.
+        expect((await list(w, await customer(h, h.a, '10203040'))).meta?.notice).toBeUndefined();
+      });
+    });
+
+    it('si solo algunas filas dicen que volvieron, la compra se ve con ese aviso y sin adivinar su total', async () => {
+      await within(async (w, h) => {
+        const laura = await customer(h, h.a, '52123456');
+        const columns = ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total', 'Motivo devolución'];
+        await keep(w, h, 'Hoja3', columns, [
+          ['FV-1', '2025-03-01', '52123456', 'A', 'Café', '1', '100', ''],
+          ['FV-1', '2025-03-01', '52123456', 'B', 'Té', '1', '200', 'Dañado'],
+          ['FV-2', '2025-02-01', '52123456', 'C', 'Pan', '1', '50', ''],
+        ]);
+        const { data } = await list(w, laura);
+        expect(data.map((p: any) => [p.number, p.total, p.note])).toEqual([['FV-1', null, expect.stringContaining('se devolvió')], ['FV-2', '50', null]]);
+        const view = await detail(w, laura, data[0]);
+        expect([view.total, view.note, linesOf(view)]).toEqual([null, data[0].note, [['A', 1, 100], ['B', 1, 200]]]);
+      });
+    });
+  });
+
+  it('un cliente con 2.000 facturas en dos hojas que traen su documento ve la lista sin esperar', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const INVOICES = 2_000;
+      const head: string[][] = [];
+      const sold: string[][] = [];
+      for (let n = 1; n <= INVOICES; n += 1) {
+        const date = `2025-${String((n % 12) + 1).padStart(2, '0')}-${String((n % 28) + 1).padStart(2, '0')}`;
+        head.push([`FV-${n}`, date, '52123456', 'Laura', '3000', 'Ana']);
+        for (const sku of ['A', 'B', 'C']) sold.push([`FV-${n}`, date, '52123456', sku, `Producto ${sku}`, '1', '1000']);
+      }
+      await w.keep(h.a, [heads(head), products(sold, 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'])]);
+      // The database stops it, so that a slow one does not go on for minutes.
+      await h.tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '5s'`);
+      const seen: any[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 3; page += 1) {
+        const body = await list(w, laura, { limit: 20, ...(cursor ? { cursor } : {}) });
+        seen.push(...body.data);
+        cursor = body.meta.next_cursor;
+      }
+      // Each one once, and only the ones of the sheet of sales.
+      expect(new Set(seen.map((p) => p.number)).size).toBe(60);
+      expect(new Set(seen.map((p) => p.archive_id)).size).toBe(1);
+      expect(seen.every((p) => p.total === '3000.0000')).toBe(true);
+    });
+  });
+
+  it('una venta sin número sale aunque ese día haya otra factura del cliente en la hoja de ventas', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      await w.keep(h.a, [
+        heads([['FV-1', '2025-03-01', '52123456', 'Laura', '300', 'Ana'], ['FV-2', '2025-03-01', '10203040', 'Otro', '80', 'Ana']]),
+        products([
+          ['FV-1', '2025-03-01', '52123456', 'A', 'Café', '1', '300'],
+          ['FV-2', '2025-03-01', '10203040', 'B', 'Pan', '1', '80'],
+          ['', '2025-03-01', '52123456', 'C', 'Té', '1', '999'],
+        ], 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total']),
+      ]);
+      const { data } = await list(w, laura);
+      expect(brief({ data }).sort()).toEqual([[null, '2025-03-01', '999'], ['FV-1', '2025-03-01', '300.0000']].sort());
+      const loose = data.find((p: any) => p.number === null);
+      expect((await detail(w, laura, loose)).lines.map((l: any) => l.name)).toEqual(['Té']);
+    });
+  });
+
+  it('una compra de más de 500 productos dice por qué no tiene total', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const rows = Array.from({ length: 600 }, (_, i) => ['FV-1', '2025-03-01', '52123456', `S-${i}`, `Producto ${i}`, '1', String(100 + i)]);
+      await w.keep(h.a, [products(rows, 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'])]);
+      const { data } = await list(w, laura);
+      expect(data).toMatchObject([{ number: 'FV-1', total: null, note: expect.stringContaining('más de 500 productos') }]);
+      const view = await detail(w, laura, data[0]);
+      expect([view.total, view.note, view.lines.length]).toEqual([null, data[0].note, 500]);
+      expect(view.lines_note).toContain('los primeros 500');
+    });
+  });
+
   describe('en una sola hoja, otra factura con el mismo número no se suma', () => {
     const columns = ['Factura', 'Fecha', 'NIT cliente', 'Cliente', 'SKU', 'Producto', 'Cantidad', 'Total'];
     const LOOSE = 'no deja claro si son de esta compra';

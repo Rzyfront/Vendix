@@ -53,6 +53,17 @@ describe('Ventas anteriores en dos hojas · cascada real (u6-06)', () => {
     });
   });
 
+  it.each([
+    ['Hoja1', 'Motivo devolución', ''],
+    ['Hoja1', 'Valor devuelto', '2000'],
+    ['Ventas 2024 y devoluciones', 'Vendedora', 'Ana'],
+  ])('una hoja de ventas «%s» con «%s» sigue siendo de ventas, y su «Detalle» va con ella', async (name, header, value) => {
+    const own: Sheet = { name, rows: sales.rows.map((row, i) => [...row, i ? value : header]) };
+    const [first, detail] = await classify([own, lines('Detalle')]);
+    expect(first.unsupported_kind).toBe('historical_sales');
+    isSales(detail);
+  });
+
   it('el número escrito de otra forma, o con el prefijo aparte, es el mismo', async () => {
     isSales((await classify([sales, lines('Detalle', LINES, ['fv 0001', 'fv 0002', 'fv 0003'])]))[1]);
     const apart: Sheet = { name: 'Facturas', rows: [['Prefijo', ...HEADS], ...sales.rows.slice(1).map(([n, ...rest]) => ['FV', n.slice(3), ...rest])] };

@@ -9,7 +9,7 @@ import { IMPORT_PERMISSIONS } from '../../contracts/imports-contract';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { canonicalImportDocument, importArchiveSecret, importNameWords } from '../import-archive-index';
 import { IMPORT_ARCHIVE_AUDIT_ACTIONS, ImportArchiveQueryService, columnNames, type ImportArchiveChunk, type ImportArchiveSet } from '../import-archive-query.service';
-import { SalesHistoryColumns, isOfReturns, saleKey, saleTotalOf, settledLines, type SaleLineCells, type SaleNumber } from './sales-history-columns';
+import { SalesHistoryColumns, isOfReturns, saleKey, saleTotalOf, saysReturns, settledLines, type SaleLineCells, type SaleNumber } from './sales-history-columns';
 
 export const CUSTOMERS_READ = 'store:customers:read';
 /** «Ventas y facturas anteriores» of §18.3. */
@@ -49,6 +49,9 @@ const NO_LINES_TEXT = 'El archivo no trae los productos de esta compra.';
 const LINES_NOT_FOUND_TEXT = 'No encontramos los productos de esta compra en el archivo.';
 const AMBIGUOUS_TEXT = 'Hay más de una venta con este número y el archivo no deja claro qué productos son de esta compra. Búscalos en los datos del sistema anterior.';
 const TOO_LONG_TEXT = 'La hoja de productos es muy grande para encontrar aquí los de esta compra. Búscalos en los datos del sistema anterior.';
+const MANY_LINES_TEXT = `Tiene más de ${MAX_LINES} productos y no sumamos aquí su total.`;
+const RETURNED_TEXT = 'El archivo dice que algo de esta compra se devolvió.';
+const RETURNED_TOTAL_TEXT = `${RETURNED_TEXT} No deja claro el total.`;
 const LINES_CUT_TEXT = `Esta compra tiene más productos: aquí ves los primeros ${MAX_LINES}.`;
 
 export interface CustomerPurchaseView {
@@ -116,8 +119,8 @@ interface SalesSet {
   indexed: boolean;
   /** «Cédula vendedor»: a document of the index may be of whoever sold. */
   somebody_else: boolean;
-  /** Its rows are returns: they have the number of a sale and are not another one. */
-  returns: boolean;
+  /** Its rows are returns: they have the number of a sale and are not another one. `null`: only its rows tell ({@link CustomerSalesHistoryService.withReturns}). */
+  returns: boolean | null;
   /** The index has the total of the sale, not its cost nor its gross. */
   indexed_total: boolean;
 }
@@ -137,6 +140,8 @@ interface SaleRow {
   total: string | null;
   /** It has several totals, and none is sure. */
   many_totals: boolean;
+  /** It says something came back. */
+  returned: boolean;
 }
 
 /** The rows of a sale. `loose`: there are more with its number, and nobody knows whose they are. */
@@ -225,12 +230,17 @@ export class CustomerSalesHistoryService {
     const documents = await this.documentsOf(customerId);
     const limit = query.limit ?? 10;
     const after = query.cursor === undefined ? null : this.cursorFrom(customerId, query.cursor);
-    const kept = documents.length ? related(await this.archive.openSets([SALES_KIND])).filter((s) => !s.returns) : [];
+    const chunks = new Chunks(this.archive);
+    const all = documents.length ? await this.withReturns(related(await this.archive.openSets([SALES_KIND])), chunks) : [];
+    const kept = all.filter((s) => !s.returns);
     const coming = documents.length > 0 && (kept.some(({ set }) => set.status === 'pending' || set.status === 'writing') || (await this.isToBeKept()));
-    if (kept.length === 0) return { data: [], next_cursor: null, ...(coming ? { notice: PENDING_TEXT } : {}) };
+    const left = await this.leftOut(all, documents);
+    if (kept.length === 0) {
+      const notice = [...(coming ? [PENDING_TEXT] : []), ...left].join(' ');
+      return { data: [], next_cursor: null, ...(notice ? { notice } : {}) };
+    }
     const whose = this.whose(kept[0].set, documents);
     const sets = await this.withLines(kept, whose);
-    const chunks = new Chunks(this.archive);
     const { rows: foreign, unchecked } = await this.ofSomebodyElse(sets, whose, chunks);
     const groups = await this.groups(sets, whose, foreign, after, limit + 1);
     const shown = groups.slice(0, limit);
@@ -242,6 +252,7 @@ export class CustomerSalesHistoryService {
       ...((groups.length > 0 || after !== null) && sets.some(({ set, copy }) => set.status === 'failed' && !sets.some((s) => s.copy === copy && s.set.status === 'complete')) ? [FAILED_TEXT] : []),
       ...(unchecked ? [UNCHECKED_TEXT] : []),
       ...(found.some((group) => group.cut) ? [LONG_TEXT] : []),
+      ...left,
     ];
     return {
       data: found.flatMap((group) => group.views),
@@ -254,14 +265,14 @@ export class CustomerSalesHistoryService {
   async purchase(customerId: number, archiveId: number, rowNumber: number): Promise<CustomerPurchaseDetailView> {
     this.assertMayRead();
     const documents = await this.documentsOf(customerId);
-    const found = documents.length ? related(await this.archive.openSets(LINES_KINDS)) : [];
+    const chunks = new Chunks(this.archive);
+    const found = documents.length ? await this.withReturns(related(await this.archive.openSets(LINES_KINDS)), chunks) : [];
     const sets = found.length ? await this.withLines(found, this.whose(found[0].set, documents)) : [];
     const own = sets.find(({ set, returns }) => !returns && set.id === archiveId && set.kind === SALES_KIND);
     const whose = own ? this.whose(own.set, documents) : { documents: new Set<string>(), hmacs: [] };
     const [entry] = own ? await this.entries(Prisma.sql`e."archive_id" = ${archiveId} AND e."row_number" = ${rowNumber} AND e."document_hmac" = ANY(${[...whose.hmacs]}::text[])`, 1) : [];
     if (!own || !entry) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, PURCHASE_TEXT);
 
-    const chunks = new Chunks(this.archive);
     const [head] = await this.read([entry], sets, whose, chunks);
     if (!head.theirs) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, PURCHASE_TEXT);
     const { rows: sale, loose } = own.lines ? await this.saleFrom(head, sets, whose, chunks) : { rows: [head], loose: false };
@@ -272,7 +283,8 @@ export class CustomerSalesHistoryService {
     const sold = rows.flatMap((row) => (row.line ? [{ row_number: row.entry.row_number, line: row.line }] : []));
     const { total, by_line } = saleTotalOf(sold.map(({ line }) => line), by_itself || head.total === null ? null : Number(head.total));
     // Cut, the sum of its lines is not its total.
-    const said = loose ? null : by_itself ? (sold.length > MAX_LINES && by_line ? null : textOf(total)) : head.total;
+    const mixed = by_itself && by_line === true && isMixed(rows);
+    const said = loose || mixed ? null : by_itself ? (sold.length > MAX_LINES && by_line ? null : textOf(total)) : head.total;
     const shown = sold.slice(0, MAX_LINES);
     const totals = settledLines(sold.map(({ line }) => line)).map((line) => line.total);
     const untold = by_line === null && totals.some((one) => one !== null) ? TOTAL_TEXT : null;
@@ -285,7 +297,7 @@ export class CustomerSalesHistoryService {
       number: numberOf(head, whose),
       total: said,
       source_state: head.state,
-      note: loose ? LOOSE_TEXT : !by_itself && head.many_totals ? MANY_TOTALS_TEXT : noteOf(said, by_itself && by_line === null, by_itself && sold.length > MAX_LINES),
+      note: loose ? LOOSE_TEXT : !by_itself && head.many_totals ? MANY_TOTALS_TEXT : (returnOf(by_itself ? rows : [head], mixed) ?? noteOf(said, by_itself && by_line === null, by_itself && sold.length > MAX_LINES)),
       lines: shown.map(({ row_number, line }, at) => ({
         row_number,
         sku: line.sku,
@@ -295,7 +307,7 @@ export class CustomerSalesHistoryService {
         total: by_line ? totals[at] : null,
         product: (line.sku && products.get(line.sku.toLowerCase())) || null,
       })),
-      lines_note: sold.length > MAX_LINES ? LINES_CUT_TEXT : (note ?? (by_itself ? null : untold)),
+      lines_note: sold.length > MAX_LINES ? LINES_CUT_TEXT : (note ?? (by_itself ? null : (untold ?? (head.returned ? null : returnOf(rows, false))))),
     };
   }
 
@@ -381,6 +393,49 @@ export class CustomerSalesHistoryService {
     return sets.map((s) => (copies.has(s.copy) && s.may_have_lines ? { ...s, lines: true } : s));
   }
 
+  /**
+   * Which sheets of sales are of returns, when only their rows tell: the ones
+   * of their first object. One that cannot be read stays: its sales say that
+   * they could not be read.
+   */
+  private async withReturns(sets: readonly SalesSet[], chunks: Chunks): Promise<SalesSet[]> {
+    const doubtful = sets.filter((s) => s.returns === null && s.set.kind === SALES_KIND);
+    if (doubtful.length === 0) return [...sets];
+    const firsts = await importScopedQueryRaw<{ archive_id: number; chunk: number }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT e."archive_id", MIN(e."chunk")::int AS "chunk" FROM "import_archive_entries" e
+        WHERE ${tenantSql({ store_id: this.access.context().store_id }, 'e')} AND e."archive_id" = ANY(${idsOf(doubtful)}::int[]) AND e."chunk" IS NOT NULL AND e."state" <> 'erased' GROUP BY e."archive_id"`,
+    );
+    const returns = new Set<number>();
+    await Promise.all(
+      firsts.map(async (first) => {
+        const { set } = setOf(sets, first);
+        try {
+          const { chunk } = await chunks.of(set, first.chunk);
+          if (isOfReturns(set.name, chunk.columns, [...chunk.rows.values()].map((row) => row.cells))) returns.add(set.id);
+        } catch (error) {
+          // Already told by `readChunk`.
+          if (!(error instanceof VendixHttpException)) throw error;
+        }
+      }),
+    );
+    return sets.map((s) => (s.returns === null ? { ...s, returns: returns.has(s.set.id) } : s));
+  }
+
+  /** The sheets of returns that have rows of the customer: they are not shown, and it is said. */
+  private async leftOut(sets: readonly SalesSet[], documents: readonly string[]): Promise<string[]> {
+    const returns = sets.filter((s) => s.returns);
+    if (returns.length === 0) return [];
+    const theirs = await importScopedQueryRaw<{ archive_id: number }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT DISTINCT e."archive_id" FROM (
+          SELECT * FROM "import_archive_entries" x WHERE ${tenantSql({ store_id: this.access.context().store_id }, 'x')} AND x."document_hmac" = ANY(${[...this.whose(returns[0].set, documents).hmacs]}::text[]) OFFSET 0
+        ) e WHERE e."archive_id" = ANY(${idsOf(returns)}::int[]) AND e."state" <> 'erased'`,
+    );
+    const names = [...new Set(theirs.map((row) => `«${setOf(sets, row).set.name}»`))].sort();
+    return names.length ? [`No mostramos como compras lo de ${names.join(', ')}, porque parecen devoluciones. Búscalo en los datos del sistema anterior.`] : [];
+  }
+
   // ─── Sales of the customer ──────────────────────────────────────────────
 
   /**
@@ -424,6 +479,10 @@ export class CustomerSalesHistoryService {
    * sales of the same book already has it: the same number, however it is
    * written, and not on another day. Two exports that overlap have the same
    * sale: that number, day and total are shown once.
+   *
+   * No sale is compared with all the others: what is the same is put together
+   * by a window or looked up in a hash, whatever the database believes there
+   * is in the table. A wholesaler has thousands of them.
    */
   private async groups(sets: readonly SalesSet[], whose: Whose, foreign: readonly { copy: number; row_number: number }[], after: Cursor | null, take: number): Promise<Group[]> {
     const store = { store_id: this.access.context().store_id };
@@ -453,7 +512,7 @@ export class CustomerSalesHistoryService {
             WHERE ${tenantSql(store, 'p')} AND p."archive_id" = o."archive_id" AND p."row_number" < o."row_number" AND p."row_number" >= o."row_number" - ${MAX_LINES}::int AND p."document_number" IS NOT NULL
             ORDER BY p."row_number" DESC LIMIT 1
           ) h
-          WHERE o.lines AND o.in_index AND o."document_number" IS NULL AND EXISTS (SELECT 1 FROM once t WHERE t.copy = o.copy AND t."row_number" = h."row_number")
+          WHERE o.lines AND o.in_index AND o."document_number" IS NULL AND ((o.copy, h."row_number") NOT IN (SELECT t.copy, t."row_number" FROM once t)) IS FALSE
             AND o."row_number" - h."row_number" = (
               SELECT COUNT(*) FROM "import_archive_entries" m
               WHERE ${tenantSql(store, 'm')} AND m."archive_id" = o."archive_id" AND m."row_number" > h."row_number" AND m."row_number" <= o."row_number" AND m."state" <> 'erased' AND m."chunk" IS NOT NULL
@@ -461,7 +520,7 @@ export class CustomerSalesHistoryService {
             )
         ), dated AS (
           SELECT o.*, COALESCE(o."entry_date", CASE WHEN o.lines AND o."document_number" IS NOT NULL AND MIN(o."entry_date") OVER sale = MAX(o."entry_date") OVER sale THEN MIN(o."entry_date") OVER sale END) AS day
-          FROM once o WHERE NOT EXISTS (SELECT 1 FROM absorbed a WHERE a.copy = o.copy AND a."row_number" = o."row_number") WINDOW sale AS (PARTITION BY o.copy, o."document_number")
+          FROM once o WHERE (o.copy, o."row_number") NOT IN (SELECT a.copy, a."row_number" FROM absorbed a) WINDOW sale AS (PARTITION BY o.copy, o."document_number")
         ), marked AS (
           SELECT o.*, CASE
               WHEN NOT o.lines THEN o."row_number"
@@ -469,12 +528,12 @@ export class CustomerSalesHistoryService {
             END AS run
           FROM dated o
         ), g AS (
-          SELECT m.copy, m.book, m.lines, m.prefix, m.whole, STRING_AGG(COALESCE(m."total"::text, ''), '|' ORDER BY m."row_number") AS totals, m.key, m.day AS "entry_date", m."document_number", COUNT(*)::int AS rows, MIN(m."row_number") AS "row_number",
+          SELECT m.copy, m.book, m.lines, m.prefix, m.whole, STRING_AGG(COALESCE(m."total"::text, ''), '|' ORDER BY m."row_number") AS totals, m.key, m.day AS "entry_date", m."document_number", COUNT(*)::int AS rows, MIN(m."row_number") AS "row_number", m.in_index,
             (ARRAY_AGG(m."archive_id" ORDER BY m."row_number"))[1] AS "archive_id",
             (ARRAY_AGG(m."chunk" ORDER BY m."row_number"))[1] AS "chunk",
             (ARRAY_AGG(m."document_hmac" ORDER BY m."row_number"))[1] AS "document_hmac",
             (ARRAY_AGG(m."total" ORDER BY m."row_number"))[1] AS "total"
-          FROM marked m GROUP BY m.copy, m.book, m.lines, m.prefix, m.whole, m.key, m."document_number", m.day, m.run
+          FROM marked m GROUP BY m.copy, m.book, m.lines, m.prefix, m.in_index, m.whole, m.key, m."document_number", m.day, m.run
         ), said AS (
           -- Each sale of a sheet of sales, by its number («k»), by the figure of it («t», «x»: one of the two has the prefix apart) and by its day.
           SELECT h.book, s.label, s.day FROM (SELECT o.*, ${tailSql(Prisma.sql`o.key`)} AS tail, COALESCE(o."entry_date"::text, '') AS day FROM once o WHERE NOT o.lines) h
@@ -483,25 +542,31 @@ export class CustomerSalesHistoryService {
             (CASE WHEN h.prefix THEN 't' || h.key END, h.day), (CASE WHEN h.prefix THEN 't' || h.key END, 'any'),
             ('day', h.day), (CASE WHEN h.key IS NULL THEN 'unnumbered' END, h.day)
           ) AS s(label, day) WHERE s.label IS NOT NULL
+        ), labels AS (
+          SELECT l."archive_id", l."row_number", l.book, s.label, s.day
+          FROM (SELECT g.*, ${tailSql(Prisma.sql`g.key`)} AS tail, COALESCE(g."entry_date"::text, '') AS day FROM g WHERE g.lines) l
+          CROSS JOIN LATERAL (VALUES
+            ('k' || l.key), ('t' || l.tail), (CASE WHEN l.prefix THEN 'x' || l.key END)
+          ) AS n(label)
+          -- The same day, or one of the two does not say it. One without a number is of a sale of its day only if the index could not have it.
+          CROSS JOIN LATERAL (VALUES (n.label, l.day), (n.label, CASE WHEN l.day = '' THEN 'any' ELSE '' END), (CASE WHEN l.key IS NULL AND NOT l.in_index THEN 'day' ELSE 'unnumbered' END, l.day)) AS s(label, day)
         ), hidden AS (
-          SELECT DISTINCT p."archive_id", p."row_number" FROM (
-            SELECT l."archive_id", l."row_number", l.book, s.label, s.day
-            FROM (SELECT g.*, ${tailSql(Prisma.sql`g.key`)} AS tail, COALESCE(g."entry_date"::text, '') AS day FROM g WHERE g.lines) l
-            CROSS JOIN LATERAL (VALUES
-              ('k' || l.key), ('t' || l.tail), (CASE WHEN l.prefix THEN 'x' || l.key END)
-            ) AS n(label)
-            -- The same day, or one of the two does not say it.
-            CROSS JOIN LATERAL (VALUES (n.label, l.day), (n.label, CASE WHEN l.day = '' THEN 'any' ELSE '' END), (CASE WHEN l.key IS NULL THEN 'day' ELSE 'unnumbered' END, l.day)) AS s(label, day)
-          ) p JOIN said h ON h.book = p.book AND h.label = p.label AND h.day = p.day
+          SELECT p."archive_id", p."row_number" FROM (
+            SELECT a."archive_id", a."row_number", BOOL_OR(a."archive_id" IS NULL) OVER (PARTITION BY a.book, a.label, a.day) AS is_said
+            FROM (SELECT * FROM labels WHERE label IS NOT NULL UNION ALL SELECT NULL, NULL, h.book, h.label, h.day FROM said h) a
+          ) p WHERE p.is_said AND p."archive_id" IS NOT NULL
+        ), exported AS (
+          -- The same sale in another export: the one that has its products, or the newest.
+          SELECT b."archive_id", b."row_number" FROM (
+            SELECT g.*, FIRST_VALUE(g.copy) OVER same AS best_copy, FIRST_VALUE(g.whole) OVER same AS best_whole, FIRST_VALUE(g."archive_id") OVER same AS best_id
+            FROM g WHERE NOT g.prefix AND g.key IS NOT NULL AND g."entry_date" IS NOT NULL
+            WINDOW same AS (PARTITION BY g.key, g."entry_date", g.lines, g.totals ORDER BY g.whole DESC, g."archive_id" DESC)
+          ) b WHERE b.best_copy <> b.copy AND (b.best_whole, b.best_id) > (b.whole, b."archive_id")
         )
         SELECT g."archive_id", g."row_number", g."chunk", g."entry_date"::text AS "entry_date", g."document_number", g."document_hmac", g."total"::text AS "total", g.rows
         FROM g
-        WHERE NOT EXISTS (SELECT 1 FROM hidden d WHERE d."archive_id" = g."archive_id" AND d."row_number" = g."row_number")
-          -- The same sale in another export: the one that has its products, or the newest.
-          AND NOT EXISTS (
-            SELECT 1 FROM g b WHERE b.copy <> g.copy AND b.key = g.key AND b."entry_date" = g."entry_date" AND b.lines = g.lines AND b.totals = g.totals AND NOT b.prefix AND NOT g.prefix
-              AND (b.whole, b."archive_id") > (g.whole, g."archive_id")
-          ) ${beyond}
+        WHERE (g."archive_id", g."row_number") NOT IN (SELECT d."archive_id", d."row_number" FROM hidden d)
+          AND (g."archive_id", g."row_number") NOT IN (SELECT x."archive_id", x."row_number" FROM exported x) ${beyond}
         ORDER BY g."entry_date" DESC NULLS LAST, g."archive_id" DESC, g."row_number" DESC LIMIT ${take}`,
     );
   }
@@ -513,14 +578,15 @@ export class CustomerSalesHistoryService {
     try {
       if (!lines) {
         const [head] = await this.read([group], sets, whose, chunks);
-        return { views: [{ ...view, number: numberOf(head, whose), total: head.total, source_state: head.state, note: head.many_totals ? MANY_TOTALS_TEXT : noteOf(head.total) }], cut: false };
+        return { views: [{ ...view, number: numberOf(head, whose), total: head.total, source_state: head.state, note: head.many_totals ? MANY_TOTALS_TEXT : (returnOf([head], false) ?? noteOf(head.total)) }], cut: false };
       }
       const views: CustomerPurchaseView[] = [];
       const add = async (head: ReadRow): Promise<SaleRow[]> => {
         const { rows, loose } = await this.saleFrom(head, sets, whose, chunks);
         const whole = may_have_lines && rows.length === 1;
         const { total, by_line } = saleTotalOf(rows.flatMap((row) => (row.line ? [row.line] : [])));
-        const said = loose ? null : whole ? head.total : rows.length > MAX_LINES && by_line ? null : textOf(total);
+        const mixed = !whole && by_line === true && isMixed(rows);
+        const said = loose || mixed ? null : whole ? head.total : rows.length > MAX_LINES && by_line ? null : textOf(total);
         views.push({
           ...view,
           archive_id: head.entry.archive_id,
@@ -529,7 +595,7 @@ export class CustomerSalesHistoryService {
           number: numberOf(head, whose),
           total: said,
           source_state: head.state,
-          note: loose ? LOOSE_TEXT : whole && head.many_totals ? MANY_TOTALS_TEXT : noteOf(said, !whole && by_line === null, rows.length > MAX_LINES),
+          note: loose ? LOOSE_TEXT : whole && head.many_totals ? MANY_TOTALS_TEXT : (returnOf(rows, mixed) ?? noteOf(said, !whole && by_line === null, rows.length > MAX_LINES)),
         });
         return rows;
       };
@@ -811,7 +877,7 @@ export class CustomerSalesHistoryService {
         const { cells } = row;
         const theirs = somebody_else ? columns.isOf(cells, whose.documents) : entry.document_hmac === null ? null : whose.hmacs.includes(entry.document_hmac);
         const { total, unclear } = columns.headTotalOf(cells, entry.total);
-        return { entry, number: columns.numberOf(cells), line: columns.lineOf(cells), theirs, customer: columns.customerOf(cells), total, many_totals: unclear, state: columns.stateOf(cells)?.slice(0, STATE_CHARS) ?? null };
+        return { entry, number: columns.numberOf(cells), line: columns.lineOf(cells), theirs, customer: columns.customerOf(cells), total, many_totals: unclear, returned: columns.isReturn(cells), state: columns.stateOf(cells)?.slice(0, STATE_CHARS) ?? null };
       }),
     );
   }
@@ -890,7 +956,7 @@ function related(sets: readonly ImportArchiveSet[]): SalesSet[] {
     if (set.kind !== SALES_KIND && !(lines && columns.hasNumber)) return [];
     const key = `${set.source.sha256}:${set.table_key}`;
     if (!copies.has(key)) copies.set(key, copies.size);
-    return [{ set, book: top(at), copy: copies.get(key)!, lines, may_have_lines: columns.mayHaveLines, in_index: columns.inIndex, prefix: columns.hasPrefix, indexed: columns.indexed, somebody_else: columns.mayBeOfSomebodyElse, returns: isOfReturns(set.name, columnNames(set.columns)), indexed_total: columns.indexedTotal }];
+    return [{ set, book: top(at), copy: copies.get(key)!, lines, may_have_lines: columns.mayHaveLines, in_index: columns.inIndex, prefix: columns.hasPrefix, indexed: columns.indexed, somebody_else: columns.mayBeOfSomebodyElse, returns: saysReturns(set.name, columnNames(set.columns)), indexed_total: columns.indexedTotal }];
   });
 }
 
@@ -947,6 +1013,10 @@ const soldIn = (rows: readonly SaleRow[]): string =>
   JSON.stringify(rows.flatMap(({ line }) => (line ? [`${(line.sku ?? line.name ?? '').toLowerCase()}|${line.quantity ?? ''}`] : [])).sort());
 
 /** Why a sale has no total: `untold`, the file has one and does not say of what; `cut`, not all of it was read. */
-const noteOf = (total: string | null, untold = false, cut = false): string | null => (untold ? TOTAL_TEXT : total === null && !cut ? NO_TOTAL_TEXT : null);
+const noteOf = (total: string | null, untold = false, cut = false): string | null => (untold ? TOTAL_TEXT : total !== null ? null : cut ? MANY_LINES_TEXT : NO_TOTAL_TEXT);
+
+/** Some of its rows say they came back: they may be what was sold or its return, and adding them up is a guess. */
+const isMixed = (rows: readonly SaleRow[]): boolean => rows.some((row) => row.returned) && rows.some((row) => !row.returned);
+const returnOf = (rows: readonly SaleRow[], mixed: boolean): string | null => (mixed ? RETURNED_TOTAL_TEXT : rows.some((row) => row.returned) ? RETURNED_TEXT : null);
 
 const textOf = (total: number | null): string | null => (total === null ? null : String(total));

@@ -20,13 +20,15 @@ interface Numbered {
   numbers: (string[] | null)[];
 }
 
+/** The sample of a sheet, as it is written. */
+const cellsOf = ({ table }: CascadeTableInput): string[][] => table?.rows.map((row) => table.columns.map((c) => row.cells[c.index]?.raw ?? '')) ?? [];
+
 function numbered(table: CascadeTableInput): Numbered | null {
   if (!table.table) return null;
-  const { columns: all, rows } = table.table;
-  const columns = new SalesHistoryColumns(all.map((c) => c.header));
+  const columns = new SalesHistoryColumns(table.table.columns.map((c) => c.header));
   if (!columns.hasNumber) return null;
-  const numbers = rows.map((row) => {
-    const number = columns.numberOf(all.map((c) => row.cells[c.index]?.raw ?? ''));
+  const numbers = cellsOf(table).map((row) => {
+    const number = columns.numberOf(row);
     return number && [number.key, saleKey(number.bare)];
   });
   return { columns, numbers };
@@ -60,7 +62,7 @@ export function saleLineTables(tables: readonly CascadeTableInput[], results: re
   const nameOf = (table: CascadeTableInput): string => table.sheet_name ?? tableNameOf(table.locator) ?? '';
   const heads = tables.filter((table) => {
     const kind = kindOf.get(table.table_id);
-    return kind === 'purchases_history' || (kind === 'historical_sales' && !isOfReturns(nameOf(table), table.table?.columns.map((c) => c.header) ?? []));
+    return kind === 'purchases_history' || (kind === 'historical_sales' && !isOfReturns(nameOf(table), table.table?.columns.map((c) => c.header) ?? [], cellsOf(table)));
   });
   const found: SaleLineTables = { sales: new Set(), asked: new Set() };
   const numbersOf = new Map(heads.map((head) => [head, new Set(numbered(head)?.numbers.flatMap((number) => number ?? []))]));

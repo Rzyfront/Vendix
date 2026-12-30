@@ -58,28 +58,64 @@ const RETURNS = 'devolucion(es)?|devuelt[oa]s?|reembolsos?|notas? (de )?credito'
 const RETURNS_NAME = new RegExp(` (${RETURNS}|garantias?|cambios?) `);
 /** «Cambio» alone is what the cash register gave back, and «Tipo de cambio» the one of a currency. */
 const RETURNS_HEADER = new RegExp(` (${RETURNS}|garantias?|(motivo|causa|fecha|numero|no|nro|cantidad) (del? )?cambio) `);
-/** «Ventas y devoluciones», «Ventas sin devoluciones»: what was sold is there too. */
-const SOLD_TOO = / (ventas?|facturas?|facturacion) (y|e|con|sin|mas|menos) | (y|e|mas) (de )?(ventas?|facturas?|facturacion) /;
-/** Whose rows are returns, one by one. A sale may also say how many came back, or for how long it has a warranty. */
-const OF_A_RETURN = /^ ((motivo|causa) (del? )?(la )?(devolucion|cambio|garantia)|(fecha|numero|no|nro|n) (de )?(la )?devolucion) $/;
-const RETURNED = /^ (cantidad|cant|unidades|total|valor) (devuelt[oa]s?|(de )?(la )?devolucion) $/;
+/** «Cambios de aceite» is what is sold; «Cambios de producto», what came back. */
+const CHANGE_OF = / cambios? de (?!(productos?|articulos?|mercancia|prendas?|tallas?) )/g;
+/** What was sold is there too, wherever the name says it… */
+const SELLS = / (ventas?|facturas?|facturacion) /;
+/** …unless it says that it came back: «Devoluciones de ventas», «Facturas devueltas». */
+const OF_WHAT_WAS_SOLD = new RegExp(` (${RETURNS}|garantias?|cambios?)( (de|del|en|sobre|por|a|la|las|clientes?))* (ventas?|facturas?|facturacion) | (ventas?|facturas?) (devueltas?|reembolsadas?) `);
+/** What a row says when it is a return. «Valor devuelto» is not here: it is what the cash register gave back. */
+const OF_A_RETURN = /^ ((motivo|causa) (del? )?(la )?(devolucion|cambio|garantia)|(numero|no|nro|n) (de )?(la )?devolucion|(total|valor) (de )?(la )?devolucion) $/;
+/** Next to another date it is when something rented came back. */
+const RETURN_DATE = /^ fecha (de )?(la )?devolucion $/;
+/** Next to «Cantidad» it is a sale that says how many of them came back. */
+const RETURNED = /^ (cantidad|cant|unidades) (devuelt[oa]s?|(de )?(la )?devolucion) $/;
+/** A cell that says there was none. */
+const NOTHING = /^([-–—.,\s0$/:]*|n\/?a|no|ningun[oa]?|no aplica|sin devoluci[oó]n)$/i;
+/** Some row of a sheet of returns may not say why. */
+const MOST = 0.9;
 
 const words = (header: string): string => ` ${headerKey(header)} `;
 /** «ventas.xlsx · Devoluciones» is «Devoluciones». */
-const sheetOf = (name: string): string => words(name.replace(/^.*\.(?:xlsx|xlsm|xls|ods) · /i, ''));
+const sheetOf = (name: string): string => words(name.replace(/^.*\.(?:xlsx|xlsm|xls|ods) · /i, '').replace(/[/&+|]/g, ' y '));
 
 /** The name of a sheet or one of its columns speaks of returns, warranties, exchanges or credit notes: it is not taken by itself for what was sold. */
 export function mentionsReturns(name: string, columns: readonly string[]): boolean {
   return RETURNS_NAME.test(sheetOf(name)) || columns.some((header) => RETURNS_HEADER.test(words(header)));
 }
 
-/** Its rows are returns, not sales, also when it was kept as past sales: they have the number of a sale, and are not another one. */
-export function isOfReturns(name: string, columns: readonly string[]): boolean {
-  const sheet = sheetOf(name);
-  if (RETURNS_NAME.test(sheet) && !/^ (tipos? de )?cambio /.test(sheet) && !SOLD_TOO.test(sheet)) return true;
-  if (/ (ventas?|facturas?|facturacion) /.test(sheet)) return false;
+/** Where a row says that it is a return. */
+function returnColumns(columns: readonly string[]): number[] {
   const headers = columns.map(words);
-  return headers.some((header) => OF_A_RETURN.test(header)) || (headers.some((header) => RETURNED.test(header)) && !headers.some((header) => QUANTITY[0].test(header)));
+  const at = (pattern: RegExp): number[] => headers.flatMap((header, i) => (pattern.test(header) ? [i] : []));
+  return [
+    ...at(OF_A_RETURN),
+    ...(headers.some((header) => / fecha /.test(header) && !RETURN_DATE.test(header)) ? [] : at(RETURN_DATE)),
+    ...(headers.some((header) => QUANTITY[0].test(header)) ? [] : at(RETURNED)),
+  ];
+}
+
+/** What the name of a sheet says: `true`, its rows are returns; `false`, what was sold is there; `null`, only its rows tell ({@link isOfReturns}). */
+export function saysReturns(name: string, columns: readonly string[]): boolean | null {
+  const sheet = sheetOf(name);
+  if (SELLS.test(sheet)) return OF_WHAT_WAS_SOLD.test(sheet);
+  if (!/^ (tipos? de )?cambio /.test(sheet) && RETURNS_NAME.test(sheet.replace(CHANGE_OF, ' '))) return true;
+  return returnColumns(columns).length ? null : false;
+}
+
+/**
+ * Its rows are returns, not sales, also when it was kept as past sales: they
+ * have the number of a sale, and are not another one. A sheet of sales may
+ * have a column for what came back, blank or in 0 when nothing did: without a
+ * name that says it, almost all of `rows` have to be returns.
+ */
+export function isOfReturns(name: string, columns: readonly string[], rows: readonly (readonly string[])[]): boolean {
+  const said = saysReturns(name, columns);
+  if (said !== null) return said;
+  const read = new SalesHistoryColumns(columns);
+  // Not the total at the bottom, nor the rest of a row.
+  const own = read.hasNumber ? rows.filter((cells) => read.numberOf(cells) !== null) : rows;
+  return own.length > 0 && own.filter((cells) => read.isReturn(cells)).length >= own.length * MOST;
 }
 
 /** «FV-0120», «fv 120» and «FV120» are the same sale; «FV-1-20» is another one. */
@@ -123,6 +159,7 @@ export class SalesHistoryColumns {
   private readonly subtotal: number | null;
   private readonly tax: number | null;
   private readonly discount: number | null;
+  private readonly returns: readonly number[];
   private readonly documents: readonly number[];
   private readonly party: ImportArchiveParty;
   /** Columns of the total of a sale with one row; several of them have to say the same. */
@@ -166,6 +203,7 @@ export class SalesHistoryColumns {
     this.subtotal = first(SUBTOTAL);
     this.tax = first(TAX);
     this.discount = first(DISCOUNT);
+    this.returns = returnColumns(columns);
     const documents = archiveDocumentColumns(columns);
     this.documents = documents.party;
     this.mayBeOfSomebodyElse = documents.others.length > 0;
@@ -262,6 +300,11 @@ export class SalesHistoryColumns {
     return new Set(said).size > 1 ? { total: null, unclear: true } : { total: said[0] ?? null, unclear: false };
   }
 
+  /** The row says something came back: why, when or how many. */
+  isReturn(cells: readonly string[]): boolean {
+    return this.returns.some((at) => !NOTHING.test((cells[at] ?? '').trim()));
+  }
+
   stateOf(cells: readonly string[]): string | null {
     return this.party.stateOf(cells);
   }
@@ -348,6 +391,24 @@ export function settledLines<T extends SaleLineCells>(lines: readonly T[]): T[] 
   return lines.map((line) => ({ ...line, sale_total: null }));
 }
 
+/** What a tax is of what it is charged on, in Colombia. */
+const TAX_RATES = [0.19, 0.16, 0.08, 0.05];
+
+/**
+ * The tax that the total of each line leaves out: «Valor total» 1000 next to
+ * «IVA» 190. It is an amount that is exactly a rate of that total, and not the
+ * part of it that a total with its tax would have (160 of 1000); 0 if any line
+ * does not say so.
+ */
+function taxApart(lines: readonly SaleLineCells[]): number {
+  const taxed = lines.filter((line) => line.tax !== null && line.tax !== 0);
+  const isApart = ({ tax, total }: SaleLineCells): boolean => {
+    const is = (part: number): boolean => Math.abs(Math.abs(tax!) - Math.abs(total!) * part) <= 1;
+    return total !== null && tax! * total > 0 && TAX_RATES.some(is) && !TAX_RATES.some((rate) => is(rate / (1 + rate)));
+  };
+  return taxed.every(isApart) ? sum(taxed.map((line) => line.tax!)) : 0;
+}
+
 /**
  * The total of a sale from its lines. «Total» may be the one of each line or
  * the one of the sale, repeated in every row or written only in the first:
@@ -373,5 +434,5 @@ export function saleTotalOf(all: readonly SaleLineCells[], known: number | null 
   if (whole !== null) return { total: whole, by_line: reading === null ? null : reading === 'line' };
   if (reading === null) return { total: null, by_line: null };
   // Without the total of one of them, their sum is not the one of the sale.
-  return reading === 'sale' ? { total: said[0], by_line: false } : { total: added, by_line: true };
+  return reading === 'sale' ? { total: said[0], by_line: false } : { total: added === null ? null : sum([added, taxApart(lines)]), by_line: true };
 }
