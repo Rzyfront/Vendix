@@ -204,7 +204,8 @@ export class EcommerceLoyaltyService {
         where: { public_id, account: { customer_id: site.customer_id } },
         select: { id: true },
       });
-      if (own) return this.rewards.prepare(own.id, site.store_id);
+      // Su cuenta vale por la tarjeta que se escanea en la caja.
+      if (own) return this.rewards.prepare(own.id, site.store_id, true);
     }
     const { link_status, account } = await this.cards.findByToken(token, site.store_id);
     if (!canRedeemOnline(link_status) && site.customer_id !== account.customer_id) {
