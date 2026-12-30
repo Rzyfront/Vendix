@@ -30,7 +30,10 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
     );
 
   beforeEach(() => {
-    checkout = jasmine.createSpyObj('CheckoutService', ['checkout', 'prepareWompiPayment', 'startAddi']);
+    checkout = jasmine.createSpyObj('CheckoutService', [
+      'checkout', 'prepareWompiPayment', 'startAddi', 'requiresPaymentReceiptFor',
+    ]);
+    checkout.requiresPaymentReceiptFor.and.returnValue(false);
     checkout.prepareWompiPayment.and.returnValue(NEVER);
     checkout.startAddi.and.returnValue(NEVER);
     cart = jasmine.createSpyObj(
