@@ -30,6 +30,15 @@ const IMPORTED_ACTIONS = ['created', 'updated'] as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Postgres looks a list of ids up by hash, but checks the ranges one after
+ * another for every row: thousands of them take seconds. Above this many, the
+ * short ones are written as ids while the query still has room for its values
+ * (32,767 at most, and the other filters of the list need theirs).
+ */
+const FEW_RANGES = 20;
+const MAX_PARAMS = 28_000;
+
 /** Consecutive records of the store, both ends included. */
 export interface ImportRunIdRange {
   from: number;
@@ -93,7 +102,17 @@ function importRunRangesSql(store_id: number, publicId: string, entity: ImportRu
 /** Prisma condition of the ranges; without any, one that matches nobody. */
 export function importRunRangesWhere(ranges: readonly ImportRunIdRange[]): ImportRunIdFilter {
   const single = ranges.filter((r) => r.from === r.to).map((r) => r.from);
-  const spans = ranges.filter((r) => r.from !== r.to).map((r) => ({ id: { gte: r.from, lte: r.to } }));
+  const long = ranges.filter((r) => r.from !== r.to).sort((a, b) => a.to - a.from - (b.to - b.from));
+  // Too many ranges: the shortest ones go one by one to the list of ids.
+  let params = single.length + long.length * 2;
+  while (long.length > FEW_RANGES) {
+    const size = long[0].to - long[0].from + 1;
+    if (params + size - 2 > MAX_PARAMS) break;
+    params += size - 2;
+    const { from } = long.shift()!;
+    for (let i = 0; i < size; i += 1) single.push(from + i);
+  }
+  const spans = long.sort((a, b) => a.from - b.from).map((r) => ({ id: { gte: r.from, lte: r.to } }));
   if (spans.length === 0) return { id: { in: single } };
   if (spans.length === 1 && single.length === 0) return spans[0];
   return { OR: [...(single.length ? [{ id: { in: single } }] : []), ...spans] };

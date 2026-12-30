@@ -26,6 +26,21 @@ describe('importRunRangesWhere', () => {
     expect(importRunRangesWhere([])).toEqual({ id: { in: [] } });
   });
 
+  it('muchos rangos cortos van como ids; los largos siguen siendo rangos y no sobra ni falta nadie', () => {
+    const short = Array.from({ length: 5_000 }, (_, i) => ({ from: i * 10, to: i * 10 + 2 }));
+    const long = { from: 100_000, to: 190_000 };
+    const where = importRunRangesWhere([...short, long]) as { OR: { id: { in?: number[]; gte?: number; lte?: number } }[] };
+    const [{ id: ids }, ...ranges] = where.OR;
+    expect(ranges).toHaveLength(20);
+    expect(ranges).toContainEqual({ id: { gte: 100_000, lte: 190_000 } });
+    expect(ids.in!.length + 19 * 3).toBe(15_000);
+    // Never more values than one query accepts.
+    const scattered = Array.from({ length: 12_000 }, (_, i) => ({ from: i * 10, to: i * 10 + 3 }));
+    const big = importRunRangesWhere(scattered) as typeof where;
+    expect(big.OR[0].id.in!.length + (big.OR.length - 1) * 2).toBeLessThanOrEqual(28_000);
+    expect(big.OR[0].id.in!.length + (big.OR.length - 1) * 4).toBe(48_000);
+  });
+
   it('una carga seguida es un solo rango; lo suelto va por id', () => {
     expect(importRunRangesWhere([{ from: 501, to: 620 }])).toEqual({ id: { gte: 501, lte: 620 } });
     expect(importRunRangesWhere([{ from: 3, to: 3 }, { from: 9, to: 9 }])).toEqual({ id: { in: [3, 9] } });
@@ -155,6 +170,7 @@ describeTwoStores('«Ver lo importado» en Postgres real', () => {
         expect(await h.tx.products.count({ where })).toBe(loaded);
         const page = await h.tx.products.findMany({ where, orderBy: { created_at: 'desc' }, skip: 40, take: 20, select: { id: true } });
         expect(page).toHaveLength(20);
+        expect(Date.now() - started).toBeLessThan(5_000);
         console.log(`import_run ${loaded} de ${total}: ${Date.now() - started} ms, ${'OR' in imported ? imported.OR.length : 1} condiciones`);
       }
     }));
