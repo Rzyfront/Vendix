@@ -100,7 +100,7 @@ En `/api/superadmin/learning-routes/:id/ai`, con el mismo guard de Súper Admin.
 - Proponer tarda más que una petición: corre en la cola `learning-routes-ai`, sin tienda en el contexto. Así el motor no revisa planes ni descuenta saldo y registra el consumo como de la plataforma.
 - `learning_route_media_requests` guarda lo último que se pidió por diapositiva; un mismo archivo puede llegar a varias. Una imagen solo se pone si la diapositiva sigue con la que tenía al pedirla (`image.replaces`), en el servidor y en pantalla. Si no, el editor la ofrece con «Usar esta imagen».
 - Aplicaciones del motor: `learning_route_designer`, `learning_route_image` y `learning_route_voice`, sin modelo fijo.
-- Piezas del editor: `LEARNING_AI_PARTS` (`shared/learning-routes/ai/learning-ai-parts.ts`). Falta conectarlas en la ruta del editor con `LEARNING_EDITOR_AI`: lo hace `rutas-cierre`.
+- Piezas del editor: `LEARNING_AI_PARTS` (`shared/learning-routes/ai/learning-ai-parts.ts`). Se conectan en `learning-routes.routes.ts` con `LEARNING_EDITOR_AI`.
 
 ### Contrato de comunidad (lo implementa `rutas-comunidad`)
 
@@ -144,9 +144,10 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [x] T3 IA (`rutas-ia`)
 - [x] T4 Visor (`rutas-visor`)
 - [x] T5 Comunidad (`rutas-comunidad`)
-- [ ] T6 Cierre de punta a punta (`rutas-cierre`)
+- [x] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Cierre: las cuatro partes unidas. El panel y los botones de IA quedan en el editor; comentarios y preguntas, en el visor. El recorrido completo («Meseros» con IA simulada, dos tiendas, examen y pregunta respondida) está en `learning-routes-journey.postgres.integration.spec.ts`. Además: la voz pausada por una llamada pausa el visor, escribir un comentario también; la bandeja conserva las respuestas a medias; Vex puede quitar el examen; el filtro deja pasar los números de orden (`POS-`, `EC-`, `ORD`).
 - 2026-12-29 · Comunidad, corrección 4: las tres copias del contrato vuelven a ser iguales; el filtro reconoce más documentos, correos y teléfonos, deja pasar montos y números de orden corrientes y frena el nombre de la tienda propia; ocultar con una respuesta a medias pide confirmación.
 - 2026-12-29 · Comunidad, corrección 1: el filtro reconoce más enlaces y no toma por plata un número de diez cifras; responder una pregunta oculta ya no la publica; las respondidas se ven todas, sin tope.
 - 2026-12-29 · Comunidad: calificaciones, comentarios, preguntas, bandeja de Súper Admin, avisos y borrador con IA. Para el cierre: enlazar el panel desde el visor y la página de comunidad desde la ruta.
