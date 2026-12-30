@@ -19,3 +19,9 @@ export function keepLinkPrivate(): void {
     }
   });
 }
+
+/** iPadOS se presenta como un Mac, pero con pantalla táctil. */
+export function isAppleMobile(device?: Pick<Navigator, 'userAgent' | 'maxTouchPoints'>): boolean {
+  if (!device) return false;
+  return /iPhone|iPad|iPod/.test(device.userAgent) || (/Macintosh/.test(device.userAgent) && device.maxTouchPoints > 1);
+}

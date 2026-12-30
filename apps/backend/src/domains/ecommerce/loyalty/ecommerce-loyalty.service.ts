@@ -16,6 +16,7 @@ import {
   type LoyaltyVersion,
   type OpenProgram,
 } from '../../store/loyalty/cards/loyalty-cards.service';
+import { GooglePassService } from '../../store/loyalty/passes/google/google-pass.service';
 import {
   isLoyaltyAvailable,
   isLoyaltyOpen,
@@ -27,7 +28,7 @@ import { TablesService } from '../../store/tables/tables.service';
 import type { EnrollLoyaltyDto, LoyaltyPreferencesDto } from './dto/loyalty-public.dto';
 import { LoyaltyLimitsService } from './loyalty-limits.service';
 import type { LoyaltySite } from './loyalty-site.service';
-import { termsText, termsVersion } from './loyalty-terms';
+import { mentionsGoogle, termsText, termsVersion } from './loyalty-terms';
 
 const MOVEMENTS_SHOWN = 20;
 
@@ -47,18 +48,22 @@ export class EcommerceLoyaltyService {
     private readonly access: SubscriptionAccessService,
     private readonly gate: SubscriptionGateConfig,
     private readonly s3: S3Service,
+    private readonly google: GooglePassService,
   ) {}
 
   /** La oferta de la tienda, o `null` si hoy no recibe clientes nuevos. */
   async offer({ store_id }: LoyaltySite) {
     const program = await this.offered(store_id);
     if (!program) return null;
-    const view = await this.programView(program, program.current_version, store_id);
+    const [view, google] = await Promise.all([
+      this.programView(program, program.current_version, store_id),
+      this.google.available(store_id),
+    ]);
     return {
       ...view,
       terms: {
-        version: termsVersion(program.current_version.id),
-        text: termsText(view.store_name),
+        version: termsVersion(program.current_version.id, google),
+        text: termsText(view.store_name, google),
       },
     };
   }
@@ -79,7 +84,8 @@ export class EcommerceLoyaltyService {
         { field: 'phone' },
       );
     }
-    if (dto.terms_version !== termsVersion(program.current_version.id)) {
+    const google = await this.google.available(site.store_id);
+    if (dto.terms_version !== termsVersion(program.current_version.id, google)) {
       throw new VendixHttpException(ErrorCodes.LOYALTY_TERMS_CHANGED);
     }
     await this.limits.checkEnroll({ store_id: site.store_id, phone, ...from });
@@ -124,6 +130,12 @@ export class EcommerceLoyaltyService {
       notices: dto.notices ?? undefined,
     });
     return this.cardView(await this.find(site, token), site.store_id);
+  }
+
+  /** El enlace oficial para guardarla en Google Wallet. */
+  async saveToGoogle(site: LoyaltySite, token: unknown): Promise<{ url: string }> {
+    const card = await this.find(site, token);
+    return { url: await this.google.saveUrl(card.id, site.store_id) };
   }
 
   async close(site: LoyaltySite, token: unknown): Promise<{ closed: true }> {
@@ -239,15 +251,12 @@ export class EcommerceLoyaltyService {
   private async cardView(card: LoyaltyCard, store_id: number) {
     const { account, link_status } = card;
     const whole = seesWholeCard(link_status);
-    const version = whole
-      ? account.cycle_version
-      : (account.program.current_version ?? account.cycle_version);
-    const [program, stamps, rewards, movements, promotions] = await Promise.all([
+    const { version, stamps, rewards, paused } = await this.cards.progress(card);
+    const [program, movements, promotions, google] = await Promise.all([
       this.programView(account.program, version, store_id),
-      whole ? account.stamps_balance : this.stampsOfThisPhone(card.id, account.id, version),
-      whole ? this.rewards(account.id) : [],
       seesMovements(link_status) ? this.movements(account.id) : [],
       this.acceptsPromotions(card),
+      this.google.available(store_id),
     ]);
     // El permiso es de la sede donde se activó, aunque la vea en otra.
     const signup_store_name = card.store?.name ?? program.store_name;
@@ -257,58 +266,27 @@ export class EcommerceLoyaltyService {
       holder_name: card.holder_name,
       scan_code: card.scan_code,
       verified: link_status === 'confirmed',
-      paused: whole && account.status === 'blocked',
-      stamps: Math.min(Math.max(stamps, 0), version.stamps_required),
+      paused,
+      stamps,
       can_redeem: canRedeemOnline(link_status) && account.status === 'active',
       rewards,
       movements,
+      /** Billeteras en las que hoy se puede guardar. */
+      wallets: { google },
       preferences: {
         promotions,
         notices: whole ? account.notices_enabled : (card.notices_enabled ?? true),
       },
       terms: {
         version: card.terms_version,
-        text: termsText(signup_store_name),
+        // Sin aceptación propia (enlace dado con su cuenta) se leen las de hoy.
+        text: termsText(
+          signup_store_name,
+          card.terms_version ? mentionsGoogle(card.terms_version) : google,
+        ),
         accepted_at: card.terms_version ? card.created_at : null,
       },
     };
-  }
-
-  /** El regalo y las compras hechas desde ese teléfono; nada anterior. */
-  private async stampsOfThisPhone(card_id: number, account_id: number, version: LoyaltyVersion) {
-    const orders = await this.prisma.loyalty_card_orders.findMany({
-      where: { card_id },
-      select: { order_id: true },
-    });
-    const { _sum } = await this.prisma.loyalty_evaluations.aggregate({
-      where: {
-        account_id,
-        source_type: 'order',
-        source_id: { in: orders.map((row) => row.order_id) },
-      },
-      _sum: { net_stamps: true },
-    });
-    return version.welcome_stamps + (_sum.net_stamps ?? 0);
-  }
-
-  private async rewards(account_id: number) {
-    const rows = await this.prisma.loyalty_rewards.findMany({
-      where: {
-        account_id,
-        status: { in: ['available', 'reserved'] },
-        OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }],
-      },
-      orderBy: [{ expires_at: 'asc' }, { id: 'asc' }],
-    });
-    return rows.map((row) => ({
-      id: row.public_id,
-      type: row.reward_type,
-      name: row.product_name,
-      value: row.reward_value === null ? null : Number(row.reward_value),
-      max_discount: row.max_discount === null ? null : Number(row.max_discount),
-      expires_at: row.expires_at,
-      reserved: row.status === 'reserved',
-    }));
   }
 
   private async movements(account_id: number) {

@@ -396,6 +396,7 @@ src/domains/store/layaway/layaway.http-contract.spec.ts
 src/domains/store/loyalty/cards/card-link.rules.spec.ts
 src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
+src/domains/store/loyalty/passes/google/google-wallet.spec.ts
 src/domains/store/loyalty/passes/issuer-key.spec.ts
 src/domains/store/loyalty/passes/pass-images.service.spec.ts
 src/domains/store/loyalty/rules/loyalty-rules.spec.ts

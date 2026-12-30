@@ -40,6 +40,16 @@ export const PASS_PLATFORMS = Symbol('PASS_PLATFORMS');
 /** Su mensaje se guarda y se muestra: nunca lleva claves, firmas ni enlaces. */
 export class PassPlatformError extends Error {}
 
+/** La billetera no acepta la tarjeta de una tienda; las demás del mismo emisor siguen. */
+export class PassProgramRejectedError extends PassPlatformError {
+  constructor(
+    message: string,
+    readonly program: { id: number; store_name: string },
+  ) {
+    super(message);
+  }
+}
+
 /** La billetera ya no acepta la clave: el emisor se detiene. */
 export class PassIssuerRevokedError extends PassPlatformError {}
 

@@ -12,6 +12,7 @@ import { LegalService } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyCardComponent } from './loyalty-card.component';
 import { LoyaltyEnrollComponent } from './loyalty-enroll.component';
+import { isAppleMobile } from './private-page.util';
 import { LoyaltyCardView, LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
 
 const TOKEN = 'a'.repeat(43);
@@ -40,6 +41,7 @@ const CARD: LoyaltyCardView = {
   can_redeem: false,
   rewards: [],
   movements: [],
+  wallets: { google: false },
   preferences: { promotions: false, notices: true },
   terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'], accepted_at: '2027-07-05T17:00:00Z' },
 };
@@ -194,6 +196,43 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(el.textContent).not.toContain('una vez para ver todos');
   });
 
+  it('con Google Wallet: el botón oficial abre el enlace de Google', async () => {
+    const saveToGoogle = jasmine.createSpy().and.returnValue(of({ url: 'https://pay.google.com/gp/v/save/x' }));
+    const { page, el } = await render(LoyaltyCardComponent, {
+      card: () => of({ ...CARD, wallets: { google: true } }),
+      saveToGoogle,
+    });
+    const open = spyOn(page, 'open');
+    const button = el.querySelector<HTMLButtonElement>('[data-testid="google-wallet"]')!;
+    expect(button.querySelector('img')?.alt).toBe('Agregar a la Billetera de Google');
+    button.click();
+    expect(saveToGoogle).toHaveBeenCalledOnceWith(TOKEN);
+    expect(open).toHaveBeenCalledOnceWith('https://pay.google.com/gp/v/save/x');
+    expect(page.opening()).toBeFalse();
+    expect(el.textContent).not.toContain('Apple');
+  });
+
+  it('si Google no responde lo dice y la tarjeta sigue en pantalla', async () => {
+    const { fixture, page, el } = await render(LoyaltyCardComponent, {
+      card: () => of({ ...CARD, wallets: { google: true } }),
+      saveToGoogle: () => failure('LOYALTY_WALLET_FAILED', 503),
+    });
+    const open = spyOn(page, 'open');
+    page.saveToGoogle();
+    await fixture.whenStable();
+    expect(open).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Tu tarjeta sigue en este enlace');
+    expect(el.querySelector('[data-testid="stamps"]')).not.toBeNull();
+  });
+
+  it('en iPhone y iPad se usa el enlace; en Android y computador, Google Wallet', () => {
+    const device = (userAgent: string, maxTouchPoints = 0) => isAppleMobile({ userAgent, maxTouchPoints });
+    expect(device('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 5)).toBeTrue();
+    expect(device('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5)).toBeTrue();
+    expect(device('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')).toBeFalse();
+    expect(device('Mozilla/5.0 (Linux; Android 15; Pixel 9)', 5)).toBeFalse();
+  });
+
   it('el enlace no sale a otros sitios ni a buscadores, y al salir todo vuelve', async () => {
     const { fixture } = await render(LoyaltyCardComponent, { card: () => of(CARD) });
     const meta = TestBed.inject(Meta);
@@ -205,14 +244,20 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
 
   it('con su cuenta recibe un enlace nuevo: queda en la dirección y es el que se usa', async () => {
     const own = 'b'.repeat(43);
-    const view = { ...CARD, verified: true, terms: { ...CARD.terms, version: null, accepted_at: null } };
+    const view = {
+      ...CARD, verified: true, wallets: { google: true }, terms: { ...CARD.terms, version: null, accepted_at: null },
+    };
+    const saveToGoogle = jasmine.createSpy().and.returnValue(of({ url: 'https://pay.google.com/gp/v/save/x' }));
     const updatePreferences = jasmine.createSpy().and.returnValue(of(view));
     const card = jasmine.createSpy().and.returnValues(of({ ...view, card_token: own }), of(view));
     const navigate = spyOn(Router.prototype, 'navigate').and.resolveTo(true);
-    const { fixture, page, el } = await render(LoyaltyCardComponent, { card, updatePreferences });
+    const { fixture, page, el } = await render(LoyaltyCardComponent, { card, updatePreferences, saveToGoogle });
     expect(navigate).toHaveBeenCalledOnceWith(['/fidelidad', own], { replaceUrl: true });
     expect(el.textContent).toContain('te dimos un enlace nuevo');
     expect(el.textContent).not.toContain('Aceptaste el');
+    spyOn(page, 'open');
+    el.querySelector<HTMLButtonElement>('[data-testid="google-wallet"]')!.click();
+    expect(saveToGoogle).toHaveBeenCalledOnceWith(own);
     page.load();
     expect(card.calls.mostRecent().args).toEqual([own]);
     el.querySelector<HTMLInputElement>('[data-testid="promotions"]')!.click();

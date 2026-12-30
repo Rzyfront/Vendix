@@ -7851,6 +7851,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Varios clientes de la tienda tienen ese celular: hay que elegir de quién es la tarjeta.',
   },
+  LOYALTY_WALLET_NOT_AVAILABLE: {
+    code: 'LOYALTY_WALLET_NOT_AVAILABLE',
+    httpStatus: 403,
+    devMessage: 'Esta tienda no tiene activa la billetera para guardar la tarjeta.',
+  },
+  LOYALTY_WALLET_FAILED: {
+    code: 'LOYALTY_WALLET_FAILED',
+    httpStatus: 503,
+    devMessage: 'La billetera no respondió o no aceptó la tarjeta. El pase queda en la cola.',
+  },
   LOYALTY_ENCRYPTION_KEY_MISSING: {
     code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
     httpStatus: 500,
