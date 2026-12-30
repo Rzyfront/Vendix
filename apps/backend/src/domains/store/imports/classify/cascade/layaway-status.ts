@@ -26,6 +26,10 @@ const PAID = /^pagad[oa]s?$/;
 const PAY = /^(pago|paga)$/;
 /** What is over is this, not the plan: «Cuotas canceladas», «Pago completado». */
 const MONEY = /^(pagos?|abonos?|cuotas?|saldos?|deudas?)$/;
+/** Beside «pago», all it may say and still be «pagado»: «Pago al día», «Pago atrasado» or «Pago mensual» are not. */
+const SETTLED = [PAID, PAY, MONEY, CANCELLED, OVER, DELIVERED];
+/** «Pago y entregado»: what comes after the «y» is of the plan. */
+const AND = /^[ye]$/;
 const TERM = /^(plazos?|tiempo|fechas?)$/;
 const PARTIAL = /^parcial/;
 /** A plan that is there; said with a «no», nobody knows what it is. */
@@ -38,7 +42,7 @@ const wordsOf = (clause: string): string[] => clause.split(/[^a-zñ]+/).filter(B
 export function layawayStatusOf(value: unknown): LayawayStatus {
   const written = (value === null || value === undefined ? '' : String(value)).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   if (!/[a-z0-9]/.test(written)) return { kind: 'none', known: true };
-  let [cancelled, over, paid, undelivered, says, known] = [false, false, false, false, false, true];
+  let [cancelled, over, paid, settled, there, undelivered, says, known] = [false, false, false, false, false, false, false, true];
 
   for (const clause of written.split(/[,;:/|()+.\n]| - | pero /)) {
     const words = wordsOf(clause);
@@ -48,6 +52,9 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
       while (at >= 0 && LINK.test(words[at])) at -= 1;
       return at >= 0 && NOT.test(words[at]);
     };
+    /** The word at `index` speaks of a payment or an installment, not of the plan. */
+    const ofMoney = (index: number): boolean =>
+      words.some((w, at) => at < index && MONEY.test(w) && !denied(at) && !words.slice(at, index).some((next) => AND.test(next)));
     const partial = words.some((w) => PARTIAL.test(w));
     words.forEach((word, i) => {
       const before = (what: RegExp): boolean => words.some((w, at) => at < i && what.test(w) && !denied(at));
@@ -56,16 +63,21 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
       else if (CANCELLED.test(word) && !no) {
         if (!before(MONEY)) cancelled = true;
         else if (ANNULLED.test(word)) known = false;
-        else paid = true;
+        else settled = true;
       } else if ((OVER.test(word) || DELIVERED.test(word)) && !no) {
         if (partial || before(TERM)) known = false;
-        else if (!before(MONEY)) over = true;
+        else if (!ofMoney(i)) over = true;
         else if (DELIVERED.test(word)) known = false;
+        else settled = true;
+      } else if (PAID.test(word) && !no && !partial) {
+        if (before(MONEY)) settled = true;
         else paid = true;
-      } else if (PAID.test(word) && !no && !partial) paid = true;
-      else if (PAY.test(word) && !no && !partial && words[i - 1] !== 'en' && !words.some((w) => NOT.test(w) || ANNULLED.test(w))) paid = true;
+      } else if (PAY.test(word) && words[i - 1] !== 'en' && !words.some((w) => ANNULLED.test(w)) && words.every((w) => [FILLER, LINK, ...SETTLED].some((what) => what.test(w)))) paid = true;
 
-      if (THERE.test(word) && no) known = false;
+      if (THERE.test(word)) {
+        if (no) known = false;
+        else there = true;
+      }
       if ([THERE, GOING, CANCELLED, OVER, DELIVERED].some((what) => what.test(word))) says = true;
       else if (![FILLER, NOT, LINK, PARTIAL].some((what) => what.test(word))) known = false;
     });
@@ -73,7 +85,8 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
   if (cancelled) return { kind: 'cancelled', known: true };
   // «Terminado, sin entregar»: the store still has it.
   if (over && !undelivered) return { kind: 'over', known: true };
-  return { kind: paid ? 'paid' : 'current', known: known && says };
+  // «Activo - cuota 3 cancelada»: one installment is settled, the plan goes on.
+  return { kind: paid || (settled && !there) ? 'paid' : 'current', known: known && says };
 }
 
 /** Nothing to receive and nothing to hand over: it goes to the archive. */
