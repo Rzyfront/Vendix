@@ -178,6 +178,13 @@ export interface StandardPrintDataModel {
     reference_document_number?: string;
     shipping_carrier?: string;
     shipping_tracking_number?: string;
+    /** QUI-1526 — envío del pedido (tiquete POS y facturas); ausentes sin envío. */
+    shipping_name?: string;
+    shipping_address?: string;
+    shipping_address_line1?: string;
+    shipping_address_line2?: string;
+    shipping_city?: string;
+    shipping_phone?: string;
     origin_location?: string;
     destination_location?: string;
     table_number?: string;

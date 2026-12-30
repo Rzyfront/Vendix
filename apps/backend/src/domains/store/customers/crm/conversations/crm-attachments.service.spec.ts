@@ -200,6 +200,62 @@ describe('CrmAttachmentsService (QUI-1524)', () => {
     expect(stored.size).toBe(0);
   });
 
+  const ogg = (channels = 1, codec = 'OpusHead') =>
+    Buffer.concat([
+      Buffer.from('OggS'),
+      Buffer.alloc(24),
+      Buffer.from(codec),
+      Buffer.from([1, channels]),
+      Buffer.alloc(40),
+    ]);
+
+  it('nota de voz: se guarda tal cual, con el tipo que WhatsApp exige', async () => {
+    const { service, stored } = setup();
+    const result = await service.upload(7, 'audio', fileOf('nota-de-voz.ogg', ogg()));
+    expect(result).toMatchObject({
+      type: 'audio',
+      mime: 'audio/ogg; codecs=opus',
+      filename: 'nota-de-voz.ogg',
+    });
+    expect(stored.get(result.key)).toEqual({ body: ogg(), mime: 'audio/ogg; codecs=opus' });
+  });
+
+  it.each([
+    ['audio/mp4', 'm4a', mp4([['soun', 'mp4a']], 'M4A ')],
+    ['audio/mpeg', 'mp3', Buffer.from('ID3 etiquetas')],
+    ['audio/mpeg', 'mp3', Buffer.from([0xff, 0xfb, 0x90, 0x00])],
+    ['audio/aac', 'aac', Buffer.from([0xff, 0xf1, 0x50, 0x80])],
+    ['audio/amr', 'amr', Buffer.from('#!AMR\n...')],
+  ])('audio %s: el tipo y la extensión salen del contenido', async (mime, extension, content) => {
+    const { service } = setup();
+    await expect(service.upload(7, 'audio', fileOf('saludo.bin', content))).resolves.toMatchObject({
+      mime,
+      filename: `saludo.${extension}`,
+    });
+  });
+
+  it.each([
+    ['OGG estéreo', ogg(2)],
+    ['OGG Vorbis', ogg(1, '\x01vorbis')],
+    ['WebM del navegador', Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0])],
+    ['un video', mp4([['vide', 'avc1'], ['soun', 'mp4a']])],
+    ['otra cosa', Buffer.from('no es un audio')],
+  ])('rechaza y explica un audio con %s', async (_name, content) => {
+    const { service, stored } = setup();
+    await expect(service.upload(7, 'audio', fileOf('a.ogg', content))).rejects.toMatchObject({
+      errorCode: 'CRM_INBOX_012',
+      message: expect.stringContaining('nota de voz'),
+    });
+    expect(stored.size).toBe(0);
+  });
+
+  it('rechaza un audio de más de 16 MB', async () => {
+    const { service } = setup();
+    await expect(
+      service.upload(7, 'audio', fileOf('a.ogg', ogg(), 16 * 1024 * 1024 + 1)),
+    ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_013' });
+  });
+
   it('rechaza un video de más de 16 MB', async () => {
     const { service } = setup();
     await expect(

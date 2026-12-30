@@ -9,7 +9,7 @@ import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import {
-  FISCAL_DOCUMENT_PRINT_INCLUDE,
+  FISCAL_INVOICE_PRINT_INCLUDE,
   mapFiscalDocumentToPrintData,
   resolveRawLogoKey,
 } from './fiscal-document-print.mapper';
@@ -20,7 +20,7 @@ import { amountToSpanishWords } from '@common/utils/amount-in-words.util';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — G-03: factura fiscal
 // declara `money_basis: 'taxable_base'` y propaga el gate de C.1 usando
 // `invoice.organization`/`invoice.store`, ya en memoria vía
-// `FISCAL_DOCUMENT_PRINT_INCLUDE`.
+// `FISCAL_INVOICE_PRINT_INCLUDE`.
 import { resolvePrintsVatBreakdownForPrint } from '../services/print-vat-breakdown.resolver';
 import { resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
 
@@ -51,7 +51,7 @@ export class FiscalInvoiceDataProvider implements IDocumentDataProvider {
     const tzRead = startEarly(() => resolveStoreTimezone(this.prisma, storeId));
     const invoice = await this.prisma.invoices.findFirst({
       where: { id, store_id: storeId },
-      include: FISCAL_DOCUMENT_PRINT_INCLUDE,
+      include: FISCAL_INVOICE_PRINT_INCLUDE,
     });
 
     if (!invoice) {

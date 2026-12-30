@@ -1,19 +1,21 @@
 import { S3Service } from '../../../../../common/services/s3.service';
 import { isSafeS3Key } from '../../../../../common/helpers/s3-url.helper';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { CRM_AUDIO_FORMATS } from './crm-audio-format';
 
 /**
  * QUI-1524 · Files a person sends from the inbox. Limits and formats are the
- * ones of the WhatsApp Cloud API: images up to 5 MB, videos up to 16 MB and
- * documents up to 100 MB.
+ * ones of the WhatsApp Cloud API: images up to 5 MB, videos and audios up to
+ * 16 MB and documents up to 100 MB.
  */
-export const CRM_ATTACHMENT_TYPES = ['image', 'video', 'document'] as const;
+export const CRM_ATTACHMENT_TYPES = ['image', 'video', 'audio', 'document'] as const;
 export type CrmAttachmentType = (typeof CRM_ATTACHMENT_TYPES)[number];
 
 const MB = 1024 * 1024;
 export const CRM_ATTACHMENT_MAX_BYTES: Record<CrmAttachmentType, number> = {
   image: 5 * MB,
   video: 16 * MB,
+  audio: 16 * MB,
   document: 100 * MB,
 };
 
@@ -39,6 +41,7 @@ export const CRM_DOCUMENT_MIMES: Record<string, string> = {
 const SENDABLE_MIMES: Record<CrmAttachmentType, string[]> = {
   image: SENDABLE_IMAGE_MIMES,
   video: ['video/mp4'],
+  audio: Object.values(CRM_AUDIO_FORMATS).map(({ mime }) => mime),
   document: Object.values(CRM_DOCUMENT_MIMES),
 };
 
@@ -49,6 +52,8 @@ export type StoredOutboundMedia = {
   filename: string;
   s3_key: string;
   size_bytes: number | null;
+  /** WhatsApp shows it as a voice note, not as an audio file. */
+  voice?: true;
 };
 
 export interface CrmAttachmentRef {
@@ -104,6 +109,7 @@ export async function resolveOutboundMedia(
     filename: attachmentDisplayName(ref.filename ?? ref.key.split('/').pop() ?? ''),
     s3_key: ref.key,
     size_bytes: stored.contentLength,
+    ...(mime === CRM_AUDIO_FORMATS.ogg.mime ? { voice: true as const } : {}),
   };
 }
 

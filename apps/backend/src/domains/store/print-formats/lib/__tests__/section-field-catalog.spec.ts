@@ -53,4 +53,10 @@ describe('section-field-catalog', () => {
       expect.objectContaining({ id: 'f_seller', key: 'document.seller_name', label: 'Vendedor' }),
     );
   });
+
+  it('document_info ofrece los seis datos de envío (QUI-1526)', () => {
+    const shipping = catalogFieldsForSectionType('document_info').filter((f) => f.id.startsWith('f_shipping_'));
+    expect(shipping.map((f) => f.id)).toEqual(['f_shipping_name', 'f_shipping_address', 'f_shipping_address_line1', 'f_shipping_address_line2', 'f_shipping_city', 'f_shipping_phone']);
+    for (const f of shipping) expect(f.key).toBe(f.id.replace('f_', 'document.'));
+  });
 });

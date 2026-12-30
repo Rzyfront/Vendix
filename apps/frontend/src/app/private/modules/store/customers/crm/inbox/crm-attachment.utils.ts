@@ -1,8 +1,11 @@
 import { CrmAttachmentType } from './crm-inbox.interface';
 
+/** What a person chooses from their files; an audio is only recorded. */
+export type CrmFileType = Exclude<CrmAttachmentType, 'audio'>;
+
 /** QUI-1524 · Same limits as the API (WhatsApp Cloud API). */
 const MB = 1024 * 1024;
-const RULES: Record<CrmAttachmentType, { extensions: string[]; maxBytes: number; format: string; size: string }> = {
+const RULES: Record<CrmFileType, { extensions: string[]; maxBytes: number; format: string; size: string }> = {
   image: {
     extensions: ['jpg', 'jpeg', 'jfif', 'png', 'webp'],
     maxBytes: 5 * MB,
@@ -27,7 +30,7 @@ const RULES: Record<CrmAttachmentType, { extensions: string[]; maxBytes: number;
 export const CAPTION_MAX_LENGTH = 1024;
 
 /** `accept` of the file input. MIME types make iPhone hand its photos as JPG. */
-export const ATTACHMENT_ACCEPT: Record<CrmAttachmentType, string> = {
+export const ATTACHMENT_ACCEPT: Record<CrmFileType, string> = {
   image: 'image/jpeg,image/png,image/webp',
   video: 'video/mp4',
   document: RULES.document.extensions.map((ext) => `.${ext}`).join(','),
@@ -35,7 +38,7 @@ export const ATTACHMENT_ACCEPT: Record<CrmAttachmentType, string> = {
 
 /** Why the file cannot be sent, or null when it can. */
 export function attachmentProblem(
-  type: CrmAttachmentType,
+  type: CrmFileType,
   file: Pick<File, 'name' | 'size'>,
 ): string | null {
   const rule = RULES[type];

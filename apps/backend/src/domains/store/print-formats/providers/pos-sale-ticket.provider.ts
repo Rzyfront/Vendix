@@ -56,6 +56,10 @@ import {
 } from '../../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import { mapUserAddress } from '../lib/customer-address';
+import {
+  ORDER_SHIPPING_SELECT,
+  orderShippingFields,
+} from '../lib/order-shipping-address';
 import { printedVariantAttributes } from '../lib/printed-variant-attributes';
 import { creditUnappliedAmount, fromCents, toCents } from '../../payments/utils/credit-payment-legs.util';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
@@ -205,6 +209,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // `take: 1` sobre la relación vigente (misma forma que
         // `stores.addresses` arriba); sin direcciones el array queda vacío.
         users: { include: { addresses: { take: 1 } } },
+        // QUI-1526 — dirección de entrega vigente; el snapshot, el alias y el
+        // tipo de entrega son columnas de la orden y ya vienen.
+        addresses_orders_shipping_address_idToaddresses:
+          ORDER_SHIPPING_SELECT.addresses_orders_shipping_address_idToaddresses,
         stores: {
           include: {
             addresses: { take: 1 },
@@ -1821,6 +1829,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         ...(order.customer_alias
           ? { customer_alias: order.customer_alias }
           : {}),
+        // QUI-1526 — datos de envío; sin envío no agrega ninguna clave.
+        ...orderShippingFields(order),
       },
       // C.2 (ADR-12) — G-01: el tiquete de mostrador es papel comercial, el
       // cliente ve el bruto. `org`/`store` son las mismas filas que ya trae
