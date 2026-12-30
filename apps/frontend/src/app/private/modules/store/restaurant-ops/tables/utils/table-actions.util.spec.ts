@@ -21,6 +21,7 @@ const state = (patch: Partial<TableAccountState> = {}): TableAccountState => ({
   settled: false,
   paidReason: 'La cuenta ya está pagada',
   awaitingTransfer: false,
+  reportsToRegister: false,
   pendingBalance: 0,
   addItemsBlockedReason: null,
   hasCustomer: false,
@@ -61,6 +62,18 @@ describe('acciones de una mesa (QUI-1389)', () => {
     expect(actions).not.toContain('pay');
     expect(actions).not.toContain('split');
     expect(actions).not.toContain('room-charge');
+  });
+
+  it('QUI-1519: sin cobro en mesa ofrece «Registrar pago» solo si hay avisos por registrar', () => {
+    const offered = (patch: Partial<TableAccountState>) =>
+      ids(buildTableMenuActions(state({ checkoutEnabled: false, reportsToRegister: true, ...patch }), all)).includes('register-payment');
+    expect(offered({})).toBeTrue();
+    for (const patch of [
+      { reportsToRegister: false }, { checkoutEnabled: true }, { split: true }, { settled: true },
+      { awaitingTransfer: true }, { hasItems: false },
+    ]) {
+      expect(offered(patch)).withContext(JSON.stringify(patch)).toBeFalse();
+    }
   });
 
   it('toda acción apagada dice por qué', () => {

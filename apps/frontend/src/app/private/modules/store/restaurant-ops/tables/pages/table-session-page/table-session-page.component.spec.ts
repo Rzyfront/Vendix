@@ -1499,6 +1499,26 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.removingItemId()).toBeNull();
     });
 
+    for (const released of [true, false]) {
+      it(`QUI-1492: al quitar un producto sin cocina, ${released ? 'avisa que el premio volvió' : 'no habla de premios si no había'}`, async () => {
+        component.session.set(session([simple(1)]));
+        dialog.confirm.and.resolveTo(true);
+        dialog.prompt.and.resolveTo('Cliente se fue');
+        toast.info.calls.reset();
+        api.cancelOrderItem.and.returnValue(
+          of({ ...session([simple(1)]), ...(released ? { loyalty_reward_released: true } : {}) }),
+        );
+
+        component.onRemoveItem(simple(1));
+        await flush();
+
+        expect(toast.success).toHaveBeenCalledOnceWith('Plato cancelado de la cuenta');
+        expect(toast.info.calls.allArgs()).toEqual(
+          released ? [['El premio volvió a la tarjeta del cliente: lo puede usar en otra compra.']] : [],
+        );
+      });
+    }
+
     it('el modal de mesa muestra el 503, queda abierto, bloquea el doble envío y permite reintentar', () => {
       const prepared = item(1, false);
       component.session.set(session([prepared]));
@@ -1795,6 +1815,14 @@ describe('TableSessionPageComponent waiter delivery', () => {
     it('QUI-1488: la transferencia que Pagos rechazó no se confirma de nuevo', () => {
       component.session.set(account(false, 20000));
       expect(component.confirmBlockedReason({ id: 9, amount: '20000', bank_rejected: true } as any)).toContain('no llegó');
+    });
+
+    it('QUI-1519: si la tienda no cobra en la mesa, «Registrar pago» abre el cobro en la orden', () => {
+      component.session.set(account(false, 20000));
+      settings.set({ restaurant: { enable_table_checkout: false } });
+      (component as unknown as { registerReports(): void }).registerReports();
+      expect(component.isPayOpen()).toBeFalse();
+      expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders', 30], { queryParams: { pagar: 1 } });
     });
 
     it('envía el monto que vio el cajero', () => {

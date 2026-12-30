@@ -804,6 +804,7 @@ const ENTRY_WAITS_FOR: Record<string, readonly string[]> = {
   'expense.cancelled': ['expense.approved'],
   'payroll.paid': ['payroll.approved'],
   'settlement.paid': ['settlement.approved'],
+  'loyalty.credit_reverted': ['loyalty.credit_granted'],
 };
 
 /**
@@ -847,6 +848,17 @@ const AWAITED_ENTRY_NAME: Record<string, string> = {
   'expense.paid': 'el pago del gasto',
   'payroll.approved': 'la causación de la nómina',
   'settlement.approved': 'la causación de la liquidación',
+  'loyalty.credit_granted': 'la entrega del premio en saldo a favor',
+};
+
+/** QUI-1492 — premio en saldo a favor que entró o se retiró. */
+export type LoyaltyCreditEntryData = {
+  reward_id: number;
+  organization_id: number;
+  /** La sede donde se ganó: ahí está el saldo. */
+  store_id: number;
+  amount: number;
+  occurred_at: Date;
 };
 
 type ExpenseRefundData = {
@@ -5860,6 +5872,8 @@ export class AutoEntryService {
       'customer_advance.carried_in': 'adjustment',
       'credit_surplus.carried_out': 'adjustment',
       'credit_surplus.carried_in': 'adjustment',
+      'loyalty.credit_granted': 'adjustment',
+      'loyalty.credit_reverted': 'adjustment',
       'wallet.carried_out': 'adjustment',
       'wallet.carried_in': 'adjustment',
       'lodging.carried_out': 'adjustment',
@@ -19316,6 +19330,100 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * QUI-1492 — premio de la tarjeta de sellos en saldo a favor: un gasto contra lo que
+   * se le debe al cliente. No entró dinero: Caja y Bancos no se tocan.
+   */
+  async onLoyaltyCreditGranted(data: LoyaltyCreditEntryData) {
+    const lines = await Promise.all([
+      this.loyaltyExpenseLine(data, 'debit', data.amount),
+      this.loyaltyAdvanceLine(data, 'credit', data.amount),
+    ]);
+    return this.createAutoEntry({
+      source_type: 'loyalty.credit_granted',
+      source_id: data.reward_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
+      description: `Premio en saldo a favor #${data.reward_id}`,
+      lines,
+    });
+  }
+
+  /**
+   * QUI-1492 — se devolvió la compra y el premio salió de la billetera: el asiento
+   * inverso, en el mismo libro y con las mismas cuentas. Sin el del premio (la tienda no
+   * lleva este flujo, o su contador lo anuló) no hay nada que deshacer.
+   */
+  async onLoyaltyCreditReverted(data: LoyaltyCreditEntryData) {
+    const granted = { source_type: 'loyalty.credit_granted', source_id: data.reward_id };
+    const accounting_entity_id = await postedOriginEntityId(
+      this.prisma.withoutScope(),
+      data.organization_id,
+      [{ source_type: granted.source_type, ids: [data.reward_id] }],
+    );
+    if (
+      accounting_entity_id == null &&
+      (await this.pendingEntries(data.organization_id, granted)).length === 0
+    ) {
+      this.logger.warn(`Loyalty reward #${data.reward_id}: nothing to reverse, it was never posted`);
+      return null;
+    }
+    const [advance, expense] = await Promise.all([
+      this.postedLedger(data.organization_id, granted, 'credit'),
+      this.postedLedger(data.organization_id, granted, 'debit'),
+    ]);
+    const description = 'Retiro del premio en saldo a favor';
+    const lines = [
+      ...(await this.reversalLines({
+        ledger: advance,
+        amount: data.amount,
+        side: 'debit',
+        description,
+        fallback: (amount) => this.loyaltyAdvanceLine(data, 'debit', amount),
+      })),
+      ...(await this.reversalLines({
+        ledger: expense,
+        amount: data.amount,
+        side: 'credit',
+        description,
+        fallback: (amount) => this.loyaltyExpenseLine(data, 'credit', amount),
+      })),
+    ];
+    return this.createEntryInOrder({
+      source_type: 'loyalty.credit_reverted',
+      source_id: data.reward_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
+      description: `Retiro del premio en saldo a favor #${data.reward_id}`,
+      lines,
+    });
+  }
+
+  private loyaltyExpenseLine(data: LoyaltyCreditEntryData, side: 'debit' | 'credit', amount: number) {
+    return this.resolveAccountLine(
+      data.organization_id,
+      'loyalty.credit_granted.expense',
+      'Premio de la tarjeta de sellos',
+      side === 'debit' ? amount : 0,
+      side === 'credit' ? amount : 0,
+      data.store_id,
+    );
+  }
+
+  private loyaltyAdvanceLine(data: LoyaltyCreditEntryData, side: 'debit' | 'credit', amount: number) {
+    return this.resolveAccountLine(
+      data.organization_id,
+      'wallet.topup.customer_advance',
+      'Saldo a favor del cliente',
+      side === 'debit' ? amount : 0,
+      side === 'credit' ? amount : 0,
+      data.store_id,
+    );
   }
 
   async onWalletDebited(data: {

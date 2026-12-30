@@ -73,6 +73,7 @@ import { CommissionsModule } from './commissions/commissions.module';
 import { PaymentLinksModule } from './payment-links/payment-links.module';
 import { PaymentRequestsModule } from './payment-requests/payment-requests.module';
 import { PaymentValidationModule } from './payment-validation/payment-validation.module';
+import { ReportedPaymentsModule } from './reported-payments/reported-payments.module';
 import { PaymentCheckToolsModule } from './payment-check-tools/payment-check-tools.module';
 import { PaymentVoiceModule } from './payment-voice/payment-voice.module';
 import { CustomerQueueModule } from './customer-queue/customer-queue.module';
@@ -202,6 +203,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     PaymentRequestsModule,
     // QUI-1197 — módulo Pagos + asistente de validación de pagos.
     PaymentValidationModule,
+    ReportedPaymentsModule,
     PaymentCheckToolsModule,
     PaymentVoiceModule,
     CustomerQueueModule,

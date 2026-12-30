@@ -3,7 +3,8 @@ import { ai_model_type_enum } from '@prisma/client';
 /**
  * QUI-1312 — lee los mensajes seleccionados de la Bandeja para proponer la
  * orden. Mismo contenido que la migración
- * `20270428093000_crm_chat_order_ai_app`, que la crea en los entornos
+ * `20270428093000_crm_chat_order_ai_app` más el bloque de reservas de
+ * `20270630100000_crm_chat_order_reservation_prompt` (QUI-1516). La primera la crea en los entornos
  * existentes copiando la config de `customer_history_summary`. Sin config usa
  * la configuración por defecto; si falla, el formulario abre vacío.
  * No importa nada de `src/` (#1438).
@@ -39,6 +40,18 @@ Rules:
 - payments: only the way of paying they state ("pago con Nequi" -> method "Nequi"). amount: a number when they say how much they pay that way, splitting the payment ("20 mil en efectivo y el resto por Nequi") or paying only a part ("te abono 50 mil" -> 50000); else null. Saying how they will pay does not mean they already paid.
 - customer: only data they give about themselves for the order; null otherwise.
 - order_note: a remark about the whole order that fits nowhere else, or null.
-- Greetings, questions and messages without an order produce nothing: return empty lines.`,
+- Greetings, questions and messages without an order produce nothing: return empty lines.
+
+## Reservations and dates
+The input also brings "today" and, in each message, "sent_on": days of the store. Add one more key to the same JSON: "reservation":{"service","date","time","people","place","note","phrase"}, or "reservation":null when nothing is reserved.
+- reservation: the customer asks to reserve a table, room, appointment, class or service. What is reserved is not a line; food or products they also ask for stay in lines. A time to send or collect an order is not a reservation: it goes in order_note. The latest message wins here too.
+- phrase: the literal fragment that asks for it, copied exactly from one message.
+- service: what they reserve as they named it ("mesa", "corte de cabello"), without date, time or people.
+- date: YYYY-MM-DD. Count "hoy", "mañana" or "el viernes" from the sent_on of the message that says it; a weekday is the next one on or after that day. Not stated = null.
+- time: HH:mm in 24 hours ("8:00 p. m." = "20:00"). Without a. m. or p. m. use the usual one for what is reserved (a dinner table at 8 = "20:00"). Not stated = null.
+- people: a number, adding adults and children. Not stated = null.
+- place: the table, room or zone if they name one ("mesa 5", "la terraza"), or null.
+- note: a remark about the reservation ("es un cumpleaños"), or null.
+- customer.phone is also a number they give to be called ("llámame al ...").`,
   prompt_template: null,
 };

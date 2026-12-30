@@ -1981,11 +1981,22 @@ export class RestaurantSettingsDto {
     example: 'off',
     required: false,
     description:
-      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Virtual kitchen only.',
+      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Kitchens with a KDS screen (virtual and hybrid).',
   })
   @IsOptional()
   @IsIn(['off', 'selected', 'all'])
   kds_delivery_mode?: 'off' | 'selected' | 'all';
+
+  @ApiProperty({
+    enum: ['off', 'selected', 'all'],
+    example: 'off',
+    required: false,
+    description:
+      'QUI-1518 — list products that are not prepared on the paper kitchen ticket. `off` (default): nothing is listed; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Physical and hybrid kitchens; independent of `kds_delivery_mode`.',
+  })
+  @IsOptional()
+  @IsIn(['off', 'selected', 'all'])
+  paper_delivery_mode?: 'off' | 'selected' | 'all';
 
   @ApiProperty({
     example: false,
@@ -3004,6 +3015,22 @@ export class TransferVerificationSettingsDto {
   @Min(1)
   @Max(720)
   alert_minutes?: number;
+}
+
+/** Espejo de `store_settings.settings.reported_payments` (QUI-1519). */
+export class ReportedPaymentsSettingsDto {
+  @ApiProperty({ example: false, required: false, description: 'Los meseros pueden avisar pagos. No da permiso de cobro.' })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiProperty({ example: ['waiter'], required: false, description: 'Roles que pueden avisar pagos.' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  roles?: string[];
 }
 
 /** Espejo de `store_settings.settings.payment_voice` (QUI-1465). */

@@ -12,6 +12,7 @@ import {
   table_status_enum,
 } from '@prisma/client';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
+import { isReportedPayment, reportedMark } from '../reported-payments/reported-payment.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -273,6 +274,8 @@ export interface TableSessionView {
     kitchen_paper_ticket_ids?: number[];
     /** QUI-1488 — la cuenta espera que Pagos verifique su transferencia (booleano, sin montos). */
     awaiting_transfer: boolean;
+    /** QUI-1519 — hay pagos avisados que caja no ha registrado. Ausente para cocina. */
+    has_reported_payments?: boolean;
     /** QUI-1440 — lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
     delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
@@ -1022,7 +1025,7 @@ export class TableSessionsService {
     dto: AddItemsToTableSessionDto,
     // QUI-1277: the diner's QR is an online channel (`allow_online` applies).
     options: { channel?: 'ecommerce' } = {},
-  ): Promise<TableSessionView> {
+  ): Promise<TableSessionView & { loyalty_reward_released?: true }> {
     // requireStoreContext (not requireContext) so anonymous QR diners
     // (@OptionalAuth, no user_id) can self-order via EcommerceTablesService.
     // userId is not consumed in this method, and the POS controller path is
@@ -1153,6 +1156,7 @@ export class TableSessionsService {
     let kdsDeliveryTicketIds: number[] = [];
     // QUI-1458 — ajustes que leyó ese envío: la entrega automática los reutiliza.
     let storeSettings: unknown;
+    let rewardReleased = false as boolean; // cambia dentro de la transacción
     const createdItemIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
@@ -1501,6 +1505,7 @@ export class TableSessionsService {
       const repriced = this.openOrderPromotion
         ? await this.openOrderPromotion.repriceInTx(tx, session.order_id)
         : null;
+      rewardReleased = repriced?.loyalty_reward_released === true;
       const discount = repriced?.discount_amount ?? 0;
       // Filtra cancelados: el seam compartido (`OrderFlowService.cancelOrderItem`)
       // marca `cancelled_at` y NO pone `total_price`/`tax_amount_item` a cero
@@ -1655,6 +1660,8 @@ export class TableSessionsService {
         storeSettings !== undefined && {
           auto_fire_on_add: restaurant?.tables_auto_fire_on_add === true,
         }),
+      ...(options.channel !== 'ecommerce' &&
+        rewardReleased && { loyalty_reward_released: true as const }),
     };
   }
 
@@ -1727,7 +1734,11 @@ export class TableSessionsService {
     /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
     units: { quantity?: number; expectedQuantity?: number } = {},
   ): Promise<
-    TableSessionView & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: true }
+    TableSessionView & {
+      kitchen_correction_document_ids?: string[];
+      item_cancel_stale?: true;
+      loyalty_reward_released?: true;
+    }
   > {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
@@ -1788,6 +1799,7 @@ export class TableSessionsService {
     // conservan las comandas de corrección (QUI-1333): al caller de mesa le
     // interesa la vista de la sesión, que recargamos para que vea el
     // `cancelled_at` nuevo.
+    const hadReward = await this.hasLoyaltyReward(session.order_id);
     const cancelled = await this.orderFlowService.cancelOrderItem(
       session.order_id,
       orderItemId,
@@ -1812,12 +1824,23 @@ export class TableSessionsService {
         : undefined;
     // y petición vieja (doble clic u otro equipo): no se canceló nada.
     const stale = !!cancelled && 'item_cancel_stale' in cancelled;
-    if (!correctionIds?.length && !stale) return view;
+    // QUI-1492 — al quitar el producto del premio, el cliente lo recupera: se dice.
+    const released = hadReward && !(await this.hasLoyaltyReward(session.order_id));
+    if (!correctionIds?.length && !stale && !released) return view;
     return {
       ...view,
       ...(correctionIds?.length ? { kitchen_correction_document_ids: correctionIds } : {}),
       ...(stale ? { item_cancel_stale: true as const } : {}),
+      ...(released ? { loyalty_reward_released: true as const } : {}),
     };
+  }
+
+  private async hasLoyaltyReward(orderId: number): Promise<boolean> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: { coupon: { select: { loyalty_reward_id: true } } },
+    });
+    return order?.coupon?.loyalty_reward_id != null;
   }
 
   /**
@@ -3279,18 +3302,23 @@ export class TableSessionsService {
           order_id: orderId,
           state: 'pending',
           financial_account_id: null,
-          store_payment_method: {
-            system_payment_method: { type: { in: [...STAFF_CONFIRMED_METHODS] } },
-          },
         },
-        select: { id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true },
+        select: {
+          id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true,
+          store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
+        },
       })
-    ).filter(
-      (payment) =>
-        !isAwaitingBank(payment) &&
-        (payment.gateway_response as { table_session_id?: number } | null)
-          ?.table_session_id != null,
-    );
+    ).filter((payment) => {
+      if (isAwaitingBank(payment)) return false;
+      // QUI-1519: también los avisos, con cualquier método.
+      if (isReportedPayment(payment)) return true;
+      const type = payment.store_payment_method?.system_payment_method?.type;
+      return (
+        !!type &&
+        STAFF_CONFIRMED_METHODS.has(type) &&
+        (payment.gateway_response as { table_session_id?: number } | null)?.table_session_id != null
+      );
+    });
     if (!pending.length) return 0;
 
     const order = await client.orders.findUnique({
@@ -3998,11 +4026,14 @@ export class TableSessionsService {
         forStaff ? withCreditReceivable(this.prisma, order) : null,
         this.signLineImages(signImages ? (order?.order_items ?? []) : []),
         forStaff ? readDeliveredCancelGate(this.prisma, order) : null,
-        // QUI-1507 — cocina física: lo elegido que va en la comanda sin prepararse.
-        // Sin una línea viva que no pase por cocina no hay nada que leer.
+        // QUI-1507 — lo elegido que va en la comanda sin prepararse. Sin una línea
+        // viva que no se cocine no hay nada que leer.
         forStaff &&
         order.order_items.some(
-          (it) => it.product_id != null && !it.cancelled_at && !it.kitchen_ticket_items?.length,
+          (it) =>
+            it.product_id != null &&
+            !it.cancelled_at &&
+            !it.kitchen_ticket_items?.some((row) => !row.is_delivery_only),
         )
           ? loadKitchenPaperView(this.prisma, order.store_id, order.id, settings)
           : null,
@@ -4106,6 +4137,9 @@ export class TableSessionsService {
             ...(!creditOrder
               ? {}
               : {
+                  has_reported_payments: (order.payments ?? []).some(
+                    (payment) => isReportedPayment(payment) && !isAwaitingBank(payment),
+                  ),
                   balance_due: tableOrderBalanceDue(
                     creditOrder,
                     order.payments,
@@ -4470,7 +4504,7 @@ export class TableSessionsService {
   async assignCustomer(
     sessionId: number,
     customerId: number | null,
-  ): Promise<TableSessionView> {
+  ): Promise<TableSessionView & { loyalty_reward_released?: true }> {
     const { storeId } = this.requireContext();
 
     // findOne is store-scoped (StorePrismaService), so a session from
@@ -4495,21 +4529,46 @@ export class TableSessionsService {
       }
     }
 
+    const priorCustomerId = session.order?.customer?.id ?? null;
+    const hadReward =
+      priorCustomerId !== customerId && (await this.hasLoyaltyReward(session.order_id));
+
     // Tenant-guarded write: updateMany with the store filter so a cross
     // store order can never be mutated.
-    await this.prisma.orders.updateMany({
+    const write = {
       where: { id: session.order_id, store_id: storeId },
       // ADR-9 (CP-POLLO-ARABE-727 A.3): alias↔cliente mutuamente excluyentes
       // (CHECK orders_customer_xor_alias). Al fijar customer_id (o al
       // desasociarlo) garantizamos que customer_alias quede NULL; el CHECK
       // respondería 500 si ambos se poblaran en la misma fila.
       data: { customer_id: customerId, customer_alias: null, updated_at: new Date() },
-    });
+    };
+    if (hadReward) {
+      // QUI-1492 — el premio es del cliente anterior: al recotizar con el nuevo vuelve a
+      // su tarjeta. Una cuenta dividida ya repartió ese descuento y no se recotiza.
+      await this.prisma.$transaction(
+        async (tx: any) => {
+          await tx.$queryRaw`
+            SELECT id FROM orders WHERE id = ${session.order_id} AND store_id = ${storeId} FOR UPDATE
+          `;
+          await tx.orders.updateMany(write);
+          const order = await tx.orders.findFirst({
+            where: { id: session.order_id },
+            select: { active_financial_split_id: true },
+          });
+          if (order?.active_financial_split_id == null) {
+            await this.repriceAccountInTx(tx, session.order_id);
+          }
+        },
+        { timeout: 20_000, maxWait: 5_000 },
+      );
+    } else {
+      await this.prisma.orders.updateMany(write);
+    }
 
     // Plan order-truth-and-invoice-tz (Step 6) — sólo se registra si el
     // cliente vinculado realmente cambió (asignar el mismo cliente dos veces
     // o desasignar una mesa ya anónima no es un cambio).
-    const priorCustomerId = session.order?.customer?.id ?? null;
     if (priorCustomerId !== customerId) {
       await this.orderHistory.record(this.prisma, {
         orderId: session.order_id,
@@ -4527,7 +4586,10 @@ export class TableSessionsService {
       }: session=${sessionId} order=${session.order_id}`,
     );
 
-    return this.findOne(sessionId);
+    const view = await this.findOne(sessionId);
+    if (!hadReward || (await this.hasLoyaltyReward(session.order_id))) return view;
+    this.announceAccountItemsChanged(storeId, session.order_id);
+    return { ...view, loyalty_reward_released: true as const };
   }
 
   // --------------------------------------------------- C3 — staff payments
@@ -4594,6 +4656,9 @@ export class TableSessionsService {
       state: p.state,
       awaiting_bank: isAwaitingBank(p),
       bank_rejected: isRejectedAwaitedTransfer(p),
+      reported: isReportedPayment(p)
+        ? { source: reportedMark(p)?.source, by_name: reportedMark(p)?.by_name ?? null }
+        : null,
       created_at: p.created_at,
       paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,
@@ -4787,7 +4852,8 @@ export class TableSessionsService {
         payment.store_payment_method?.system_payment_method?.type ?? null;
       // 3. Manual-only gate. Wompi/webhook payments are finalized by the
       //    gateway; staff must not re-confirm them.
-      if (!methodType || !STAFF_CONFIRMED_METHODS.has(methodType)) {
+      const reported = isReportedPayment(payment);
+      if (!methodType || !(STAFF_CONFIRMED_METHODS.has(methodType) || reported)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_METHOD_DISABLED_001,
           `El método de pago (${methodType ?? 'desconocido'}) no puede ser confirmado por staff. Use el webhook del procesador.`,
@@ -4803,7 +4869,7 @@ export class TableSessionsService {
       }
 
       // Bajo el bloqueo: otro equipo pudo confirmarla o rechazarla en Pagos.
-      if (bank && !isAwaitingBank(payment)) {
+      if (bank && !isAwaitingBank(payment) && (!reported || isRejectedAwaitedTransfer(payment))) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
       if (!bank && isAwaitingBank(payment)) {

@@ -195,6 +195,8 @@ describe('cupón de la mesa al cancelar un producto entregado (QUI-1440)', () =>
     };
     const tx = {
       orders: { findFirst: jest.fn(async () => order) },
+      // El cupón de la orden no es un premio de fidelidad.
+      coupons: { findFirst: jest.fn(async () => null) },
       order_items: {
         findMany: jest.fn(async () => lines.map((l) => ({ ...l, order_item_taxes: l.order_item_taxes.map((r: any) => ({ ...r })) }))),
         update: jest.fn(async ({ where, data }: any) => { Object.assign(lines.find((l) => l.id === where.id), data); }),
@@ -246,6 +248,14 @@ describe('cupón de la mesa al cancelar un producto entregado (QUI-1440)', () =>
     const result = await h.service.repriceInTx(h.tx, ORDER);
     expect(result).not.toHaveProperty('coupon');
     expect(result.discount_amount).toBe(0);
+  });
+
+  it('QUI-1492: una cuenta sin cupón no consulta los cupones', async () => {
+    const h = setup(coupon());
+    h.order.coupon_id = null;
+    h.order.coupon_code = null;
+    await h.service.repriceInTx(h.tx, ORDER);
+    expect(h.tx.coupons.findFirst).not.toHaveBeenCalled();
   });
 
   it('el código quedó en la orden pero su descuento ya no: no se revive', async () => {

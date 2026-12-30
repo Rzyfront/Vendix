@@ -142,6 +142,12 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     localStorage.removeItem('vendix_sales_filters_5');
   });
 
+  it('QUI-1520: el Panel principal no pide ni muestra sellos de pago', () => {
+    expect(component.seals().size).toBe(0);
+    expect(component.embeddedColumns().some((c) => c.key === 'payment_seal')).toBeFalse();
+    expect(component.rowClassFn({ id: 1 }, 0)).toBeUndefined();
+  });
+
   it('siempre es tabla, nunca tarjetas, y ninguna columna se oculta por ancho', () => {
     const el: HTMLElement = fixture.nativeElement;
     expect(el.querySelector('app-table')).not.toBeNull();

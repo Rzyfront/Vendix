@@ -832,6 +832,16 @@
         <!-- Datos propios de cada ventana: vendedor, cupón, lo ya pagado, avisos. -->
         <ng-content select="[paymentHeader]" />
 
+        @if (presetOffered() && mode() === 'contado' && !noChargeActive()) {
+          <!-- QUI-1519 — llegó un aviso con el cobro ya empezado: decide la persona. -->
+          <div class="flex items-center justify-between gap-2 rounded-2xl border border-primary/25 bg-primary/10 p-3"
+            role="status" data-testid="preset-offer">
+            <span class="min-w-0 text-sm text-text-primary">Hay pagos avisados que no están en este cobro.</span>
+            <button type="button" class="min-h-11 shrink-0 px-2 text-sm font-semibold text-primary-on-tint underline"
+              (click)="usePresets()">Usar lo avisado</button>
+          </div>
+        }
+
         @if (installmentOptions().length > 0) {
           <label class="pc-cols-field">
             <span class="pc-cols-label">Cuota a pagar</span>

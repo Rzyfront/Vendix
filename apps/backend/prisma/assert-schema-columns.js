@@ -245,6 +245,8 @@ const REQUIRED_COLUMNS = [
   // Mismo motivo: todo SELECT de subscription_plans los nombra.
   'subscription_plans.vex_editor_enabled',
   'subscription_plans.auto_accounting_enabled',
+  // --- Validación automática de pagos por plan (20270702090000, QUI-1522) ---
+  'subscription_plans.auto_payment_validation_enabled',
   // --- Sesión de producción del día y planta por defecto (20270112120000) ---
   // Todo movimiento de inventario, toda orden de producción y las plantas
   // nombran estas columnas en su SELECT/RETURNING: sin la migración, mover
@@ -580,6 +582,8 @@ const REQUIRED_COLUMNS = [
   // QUI-1278 — entrega por KDS (20270418090000): toda lectura de products y de
   // tickets de cocina nombra estas columnas; sin ellas catálogo y KDS dan 500.
   'products.kds_delivery',
+  // QUI-1518 — comanda física (20270630090000): mismo caso que la anterior.
+  'products.paper_delivery',
   'kitchen_ticket_items.is_delivery_only',
   // QUI-1333 (migración 20270421090000): unidades canceladas de una comanda
   // viva; Prisma la selecciona en toda lectura de kitchen_ticket_items (KDS).

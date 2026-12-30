@@ -23,6 +23,7 @@ import {
   SendCrmMessageDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
+import { CRM_CAPTIONLESS_TYPES, CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
 import { resolveInboxTemplate } from './crm-inbox-template-send';
 import { whatsappFailureText } from './whatsapp-failure-text';
 import {
@@ -49,7 +50,7 @@ import {
 
 /** QUI-1218 · Business document a message carries (payment link, quotation, order). */
 export interface CrmBusinessRef {
-  business_ref_type: 'payment_request' | 'quotation' | 'order';
+  business_ref_type: 'payment_request' | 'quotation' | 'order' | 'booking';
   business_ref_id: number;
 }
 
@@ -66,6 +67,25 @@ export interface CrmAutomaticSender {
   origin_name: string | null;
   /** `wa_agent` (the AI of the flow) or another stable key. */
   origin_key?: string;
+}
+
+/** QUI-1524 · Name of a downloaded file that came without one. */
+const MEDIA_LABELS: Record<string, string> = {
+  image: 'Foto',
+  sticker: 'Sticker',
+  video: 'Video',
+  audio: 'Audio',
+  voice: 'Audio',
+};
+/** What the signed URLs of the chat last (the default of `S3Service.signUrl`). */
+const MEDIA_URL_TTL_SECONDS = 24 * 60 * 60;
+
+/** «pedido.xlsx», or «Foto.jpg» without a name; `bin` is how an unknown type is stored. */
+function mediaDownloadName(media: Record<string, unknown>, key: string): string {
+  if (typeof media.filename === 'string' && media.filename) return media.filename;
+  const label = MEDIA_LABELS[String(media.type)] ?? 'Documento';
+  const extension = /\.([a-z0-9]{1,5})$/i.exec(key)?.[1];
+  return extension && extension !== 'bin' ? `${label}.${extension}` : label;
 }
 
 const PROVIDER_BY_CHANNEL: Record<string, string> = {
@@ -280,8 +300,29 @@ export class CrmConversationsService {
     const conversation = await this.findVisible(viewer, id);
     const body = dto.body?.trim() || null;
     const provider = PROVIDER_BY_CHANNEL[conversation.channel];
-    if ((!body && !dto.template) || !provider) {
+    const attachment = dto.attachments?.[0];
+    if ((!body && !dto.template && !attachment) || !provider) {
       throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
+    }
+    if (attachment && (dto.template || conversation.channel !== 'whatsapp')) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        dto.template
+          ? 'Una plantilla no lleva archivos adjuntos. Envíalos en otro mensaje.'
+          : 'Los archivos solo se envían por WhatsApp.',
+      );
+    }
+    // WhatsApp drops the text of these files: better to say it than to lose it.
+    if (attachment && CRM_CAPTIONLESS_TYPES.includes(attachment.type) && body) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        attachment.type === 'sticker'
+          ? 'Un sticker no lleva texto. Envíalo en otro mensaje.'
+          : 'Un audio no lleva texto. Envíalo en otro mensaje.',
+      );
+    }
+    if (attachment && body && body.length > CRM_CAPTION_MAX_LENGTH) {
+      throw new VendixHttpException(ErrorCodes.CRM_INBOX_015);
     }
     if (dto.template && conversation.channel !== 'whatsapp') {
       throw new VendixHttpException(
@@ -304,6 +345,10 @@ export class CrmConversationsService {
     const templateVariables = dto.template
       ? await resolveInboxTemplate(this.prisma, this.s3, dto.template)
       : undefined;
+    // QUI-1524: only a file uploaded for this conversation, already stored.
+    const media = attachment
+      ? await resolveOutboundMedia(this.s3, viewer.store_id, id, attachment)
+      : null;
 
     const key = `crm:inbox:send:${viewer.store_id}:${id}:${dto.client_request_id}`;
     const duplicate = await this.claimSend(key);
@@ -323,6 +368,8 @@ export class CrmConversationsService {
           template_name: dto.template?.name ?? null,
           template_language: dto.template?.language ?? null,
           template_variables: templateVariables,
+          // The queue signs the link right before sending; only the key is stored.
+          ...(media ? { media: [media] } : {}),
           provider,
           sent_by_user_id: viewer.user_id,
           created_at: now,
@@ -1044,6 +1091,13 @@ export class CrmConversationsService {
           mime: value.mime ?? null,
           filename: value.filename ?? null,
           url: key ? ((await this.s3.signUrl(key)) ?? null) : null,
+          // QUI-1524: the storage has no CORS for reading, so the browser can only
+          // save the file (and keep its name) if the URL itself says «attachment».
+          download_url: key
+            ? await this.s3.getPresignedUrl(key, MEDIA_URL_TTL_SECONDS, {
+                downloadName: mediaDownloadName(value, key),
+              })
+            : null,
           // QUI-1524: null in older messages and in files without a thumbnail.
           thumb_url: thumbKey ? ((await this.s3.signUrl(thumbKey)) ?? null) : null,
           size_bytes: typeof value.size_bytes === 'number' ? value.size_bytes : null,

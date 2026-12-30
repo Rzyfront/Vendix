@@ -49,6 +49,7 @@
     #collector
     layout="columns"
     [paymentResetKey]="openings()"
+    [presetLegs]="presetLegs()"
     [autoSelectMethod]="true"
     [preferredMethod]="preferredMethod()"
     context="order"
@@ -79,6 +80,9 @@
     <div paymentHeader class="payment-slot">
       @if (!depositCoversAll()) {
         <ng-container *ngTemplateOutlet="accountContext" />
+      }
+      @if (isOpen() && reports().length) {
+        <app-reported-payments-note [orderId]="+(order()?.id ?? 0)" [reports]="reports()" />
       }
       @if (sessionChargeStatus() === 'loading') {
         <p class="credit-cap" role="status" data-testid="deposit-loading">

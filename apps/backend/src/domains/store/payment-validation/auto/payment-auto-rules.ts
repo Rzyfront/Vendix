@@ -31,9 +31,14 @@ export type AutoReasonCode =
   | 'receipt_amount_differs'
   | 'receipt_alert'
   | 'receipt_unread'
+  | 'receipt_unconfirmed'
   | 'receipt_waiting'
   | 'below_threshold'
-  | 'disclaimer_pending';
+  | 'disclaimer_pending'
+  | 'plan_not_included'
+  | 'ai_off'
+  | 'ai_unavailable'
+  | 'receipt_missing';
 
 export interface AutoReason {
   code: AutoReasonCode;
@@ -57,6 +62,17 @@ export const DISCLAIMER_PENDING: AutoDecision = Object.freeze({
   ],
 }) as AutoDecision;
 
+/** El plan de la tienda no incluye la automática: solo sugiere y conserva los ajustes (QUI-1522). */
+export const PLAN_NOT_INCLUDED: AutoDecision = Object.freeze({
+  status: 'blocked',
+  reasons: [
+    {
+      code: 'plan_not_included',
+      text: 'La validación automática está en pausa: tu plan no la incluye. Tus ajustes se conservan y una persona valida cada pago.',
+    },
+  ],
+}) as AutoDecision;
+
 /** Aviso candidato, leído de la base (nunca del puntaje). */
 export interface AutoNotice {
   status: string;
@@ -67,7 +83,9 @@ export interface AutoNotice {
 }
 
 export interface AutoFacts {
-  settings: Pick<ResolvedAssistantSettings, 'enabled' | 'mode' | 'auto_enabled_at' | 'auto_threshold' | 'auto_max_amount'>;
+  settings: Pick<ResolvedAssistantSettings, 'enabled' | 'mode' | 'ai_enabled' | 'auto_enabled_at' | 'auto_threshold' | 'auto_max_amount'>;
+  /** La tienda tiene saldo de IA ahora. Sin IA la automática no decide (QUI-1522). */
+  ai_available: boolean;
   payment: { source_type: string; amount: number; registered_at: Date };
   /** Por verificar: pendiente en una orden pendiente de pago, o ya cobrada (QUI-1488); sin rechazo vigente ni aviso ya reservado. */
   still_pending: boolean;
@@ -91,15 +109,19 @@ export interface AutoFacts {
   receipt: ReceiptCheck;
 }
 
-/** `clear`: revisado sin alertas, o no hay nada que revisar. */
+/**
+ * `clear`: la IA avaló el comprobante con ESTE aviso (sin aviso todavía, solo que
+ * ya lo revisó), o está apagada. `unconfirmed`: lo revisó y no lo avaló.
+ * `missing`: no hay comprobante que revisar.
+ */
 export interface ReceiptCheck {
-  state: 'clear' | 'waiting' | 'unread';
+  state: 'clear' | 'waiting' | 'unread' | 'unconfirmed' | 'missing';
   alert: boolean;
   /** Valor leído en el comprobante, solo si no es el del pago. */
   other_amount?: number;
 }
 
-const WAITING_CODES: readonly AutoReasonCode[] = ['no_notice', 'receipt_waiting'];
+const WAITING_CODES: readonly AutoReasonCode[] = ['no_notice', 'receipt_waiting', 'receipt_missing', 'ai_unavailable'];
 
 export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   const { settings, payment, candidates, notice } = facts;
@@ -109,6 +131,12 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   const reasons: AutoReason[] = [];
   const add = (code: AutoReasonCode, text: string) => reasons.push({ code, text });
 
+  // QUI-1522: valida la comparación de datos junto con la IA, nunca solo las reglas.
+  if (!settings.ai_enabled) {
+    add('ai_off', 'La validación automática requiere IA y está apagada: enciéndela en Pagos, en la pestaña del asistente.');
+  } else if (!facts.ai_available) {
+    add('ai_unavailable', 'La validación automática requiere IA y ahora no hay saldo de IA: se intenta de nuevo cuando vuelva, o valídalo a mano.');
+  }
   if (payment.source_type === 'payment_request') {
     add('advance_payment', 'Los anticipos se validan a mano.');
   }
@@ -185,7 +213,14 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
     add('receipt_amount_differs', `El comprobante dice ${pesos(facts.receipt.other_amount)} y el pago es de ${pesos(payment.amount)}.`);
   }
   if (facts.receipt.alert || fraud) add('receipt_alert', 'El comprobante tiene una alerta.');
-  if (facts.receipt.state === 'waiting') add('receipt_waiting', 'Estamos terminando de leer el comprobante.');
+  else if (facts.receipt.state === 'unconfirmed') {
+    add('receipt_unconfirmed', 'La IA no pudo confirmar el comprobante: valídalo a mano.');
+  }
+  // Sin saldo ya se dijo por qué se espera.
+  if (facts.receipt.state === 'waiting' && facts.ai_available) add('receipt_waiting', 'Estamos terminando de leer el comprobante.');
+  if (facts.receipt.state === 'missing') {
+    add('receipt_missing', 'Falta el comprobante: la IA lo revisa antes de validar solo. Súbelo o valida el pago a mano.');
+  }
   if (facts.receipt.state === 'unread') {
     add('receipt_unread', 'No pudimos leer el comprobante para comprobar que no tenga alertas.');
   }
@@ -216,6 +251,8 @@ const ALERT_VERDICTS: readonly AiVerdict[] = ['INCONSISTENT', 'FRAUD_SUSPECTED']
 type StoredRead = {
   amount?: number | null;
   scheduled?: boolean;
+  rejected?: boolean;
+  not_receipt?: boolean;
   edit_signals?: unknown[];
   reuse?: { reused?: boolean };
   no_retry?: boolean;
@@ -245,8 +282,9 @@ export function rowsOfReceipt<T extends Pick<AnalysisFact, 'kind' | 'result' | '
 
 /**
  * Qué sabe la IA del comprobante ACTUAL (`rows` ya viene filtrado con
- * `rowsOfReceipt`). Con la IA apagada no se espera nada, pero una alerta que ya exista
- * sigue contando.
+ * `rowsOfReceipt`). Solo lo avala un `CONSISTENT` en el último análisis de ESTE
+ * aviso; que la IA haya corrido no basta (QUI-1522). Con la IA apagada no se
+ * espera nada, pero una alerta que ya exista sigue contando.
  */
 export function checkReceipt(input: {
   has_receipt: boolean;
@@ -258,7 +296,7 @@ export function checkReceipt(input: {
   now: number;
 }): ReceiptCheck {
   const { rows, now } = input;
-  if (!input.has_receipt) return { state: 'clear', alert: false };
+  if (!input.has_receipt) return { state: 'missing', alert: false };
   const reads = rows.filter((row) => row.kind === 'receipt_read');
   const analyses = rows.filter((row) => row.kind === 'classification');
   const resultOf = (row?: AnalysisFact) => (row?.result && typeof row.result === 'object' ? (row.result as StoredRead) : {});
@@ -279,6 +317,8 @@ export function checkReceipt(input: {
     if (!row) return now - since.getTime() > RECEIPT_WAIT_MAX_MS ? 'unread' : 'waiting';
     if (row.status === 'done') return 'clear';
     if (row.status === 'pending' || row.status === 'running') return 'waiting';
+    // Sin saldo: el barrido repite el último automático cuando vuelve; uno pedido a mano, no.
+    if (row.status === 'no_balance' && row === rows.find((other) => other.kind === row.kind && !other.manual)) return 'waiting';
     const retries =
       row.status === 'failed' &&
       row.attempts < PAYMENT_AI_LIMITS.job_attempts &&
@@ -288,9 +328,18 @@ export function checkReceipt(input: {
   };
   const read = step(reads[0], input.uploaded_at);
   if (read !== 'clear') return { state: read, ...found };
+  // Lo que la propia foto niega, o sin valor que comparar: no hay nada que avalar.
+  if (lastRead.not_receipt === true || lastRead.rejected === true || lastRead.amount == null) {
+    return { state: 'unconfirmed', ...found };
+  }
+  // Tope gastado sin analizar este aviso: ya no se analizará solo.
+  const capped = analyses.filter((row) => !row.manual).length >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt;
+  if (!ofNotice.length && capped) return { state: 'unconfirmed', ...found };
   const analysis = step(ofNotice[0] ?? analyses[0], reads[0].updated_at);
   if (analysis !== 'clear') return { state: analysis, ...found };
-  // Sin análisis de este aviso se espera, salvo que ya no se vaya a repetir (tope).
-  const capped = analyses.filter((row) => !row.manual).length >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt;
-  return { state: ofNotice.length > 0 || capped ? 'clear' : 'waiting', ...found };
+  // Sin análisis de este aviso se espera: el barrido lo pide.
+  if (!ofNotice.length) return { state: 'waiting', ...found };
+  // Sin aviso el veredicto aún no decide: al llegar uno se analiza de nuevo.
+  const endorsed = input.notice_id == null || ofNotice[0].verdict === 'CONSISTENT';
+  return { state: endorsed ? 'clear' : 'unconfirmed', ...found };
 }

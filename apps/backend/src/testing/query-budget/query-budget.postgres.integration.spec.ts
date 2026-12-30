@@ -68,7 +68,8 @@ const BUDGET = {
   'Movimientos de la caja': 8,
   'Vista previa de retenciones': 14,
   'Elegir formato de impresión': 16,
-  'Imprimir un formato (× 20)': 38,
+  // QUI-1526: +1, la dirección de entrega vigente del pedido (una lectura por id, no por producto).
+  'Imprimir un formato (× 20)': 39,
   'Editar un producto': 33,
   'Cobrar en POS (× 1)': 219,
   'Cobrar en POS (× 20)': 542,

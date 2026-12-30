@@ -233,6 +233,25 @@ describe('PosProductService — editor de pedidos sin planes', () => {
   it('una venta nueva no manda el filtro', () => {
     expect(paramsOf({}).has('exclude_plans')).toBeFalse();
   });
+
+  it('QUI-1527: envía sort_by cuando se pide y lo omite si no hay orden', () => {
+    expect(paramsOf({ sort_by: 'price_asc' }).get('sort_by')).toBe('price_asc');
+    expect(paramsOf({}).has('sort_by')).toBeFalse();
+  });
+
+  it('QUI-1527: si el servidor aún no conoce sort_by (400), carga los productos sin ese orden', () => {
+    let total: number | undefined;
+    service
+      .searchProducts({ pos_optimized: true, sort_by: 'price_asc' })
+      .subscribe((result) => (total = result.total));
+    http
+      .expectOne((r) => r.params.has('sort_by'))
+      .flush({ success: false }, { status: 400, statusText: 'Bad Request' });
+    http
+      .expectOne((r) => !r.params.has('sort_by'))
+      .flush({ success: true, data: [], meta: { total: 7, page: 1, limit: 20 } });
+    expect(total).toBe(7);
+  });
 });
 
 /**

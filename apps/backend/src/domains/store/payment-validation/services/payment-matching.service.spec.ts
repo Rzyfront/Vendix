@@ -918,3 +918,33 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
     await expect(service.declaredAccount(payment)).resolves.toMatchObject({ bank_code: 'otro' });
   });
 });
+
+describe('PaymentMatchingService.receiptAlerts (QUI-1520)', () => {
+  const payment = (source_id: number) => ({
+    ref: `order_payment:${source_id}`, source_type: 'order_payment' as const, source_id, amount: 1000, registered_at: REGISTERED,
+    channel: 'pos', customer_name: null, bank_account_id: null, resubmitted_at: REGISTERED, receipt_key: `k${source_id}`,
+  });
+  const analysis = (source_id: number, over: Record<string, unknown>) => ({
+    kind: 'receipt_read', status: 'done', source_type: 'order_payment', source_id, result: { edit_signals: [] }, verdict: null,
+    receipt_sha256: `s${source_id}`, created_at: at(1), ...over,
+  });
+
+  it('comprobante repetido, programado o con sospecha: alerta aunque no haya aviso; el limpio o el anterior, no', async () => {
+    const { prisma, service } = build();
+    prisma.payment_ai_analyses = {
+      findMany: jest.fn().mockResolvedValue([
+        analysis(1, { result: { reuse: { reused: true, reasons: [], matches: [] } } }),
+        analysis(2, { result: { scheduled: true } }),
+        analysis(3, { kind: 'classification', verdict: 'FRAUD_SUSPECTED', result: null }),
+        analysis(3, {}),
+        analysis(4, {}),
+        analysis(5, { result: { scheduled: true }, created_at: at(-60) }),
+      ]),
+    };
+    const alerts = await service.receiptAlerts([1, 2, 3, 4, 5].map(payment));
+    expect(Object.fromEntries(alerts)).toEqual({
+      'order_payment:1': 'reused', 'order_payment:2': 'scheduled', 'order_payment:3': 'altered',
+    });
+    expect(prisma.bank_payment_notices.findMany).not.toHaveBeenCalled();
+  });
+});

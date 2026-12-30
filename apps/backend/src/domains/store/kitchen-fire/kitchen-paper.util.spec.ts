@@ -3,6 +3,7 @@ import {
   loadKitchenPaper,
   loadKitchenPaperView,
   pendingPaperOf,
+  placeHybridPaper,
 } from './kitchen-paper.util';
 import { correctPaperLineInTx } from './kitchen-auto-fire.util';
 
@@ -15,11 +16,11 @@ describe('comanda física con lo que no se prepara (QUI-1507)', () => {
     id, product_id: id * 10, product_variant_id: null, quantity: 2, notes: null,
     cancelled_at: null, delivered_at: null, inventory_consumed_at_fire: false,
     fulfillment_destination: null, skip_kds: false, kitchen_ticket_items: [],
-    products: { id: id * 10, name: `Producto ${id}`, product_type: 'physical', kds_delivery: true, kds_id: null },
+    products: { id: id * 10, name: `Producto ${id}`, product_type: 'physical', paper_delivery: true, kds_id: null },
     ...over,
   });
   const product = (over: Record<string, unknown>) => ({
-    products: { id: 1, name: 'X', product_type: 'physical', kds_delivery: true, kds_id: null, ...over },
+    products: { id: 1, name: 'X', product_type: 'physical', paper_delivery: true, kds_id: null, ...over },
   });
   const sent = (ticket: number, id: number, quantity: number, product_id = id * 10) => ({
     event_type: 'kitchen_fired', order_item_id: null,
@@ -35,7 +36,7 @@ describe('comanda física con lo que no se prepara (QUI-1507)', () => {
   }) => ({
     store_settings: {
       findFirst: jest.fn().mockResolvedValue({
-        settings: { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: 'selected', ...o.restaurant } },
+        settings: { restaurant: { kitchen_mode: 'physical', paper_delivery_mode: 'selected', ...o.restaurant } },
       }),
     },
     stores: { findFirst: jest.fn().mockResolvedValue({ industries: o.industries ?? ['restaurant'] }) },
@@ -51,10 +52,10 @@ describe('comanda física con lo que no se prepara (QUI-1507)', () => {
     pendingPaperOf(await loadKitchenPaper(client(o), 1, 7), opts).map((r) => [r.order_item_id, r.quantity]);
 
   it.each([
-    ['«No»', { kds_delivery_mode: 'off' }],
-    ['sin el ajuste guardado', { kds_delivery_mode: undefined }],
+    ['«No»', { paper_delivery_mode: 'off' }],
+    ['sin el ajuste guardado', { paper_delivery_mode: undefined }],
     ['cocina virtual', { kitchen_mode: 'virtual' }],
-    ['cocina híbrida', { kitchen_mode: 'hybrid' }],
+    ['híbrida que solo eligió el KDS', { kitchen_mode: 'hybrid', kds_delivery_mode: 'all', paper_delivery_mode: 'off' }],
   ])('%s: ni siquiera lee la orden', async (_l, restaurant) => {
     const db = client({ restaurant, lines: [line(1)] });
     expect(await loadKitchenPaper(db, 1, 7)).toBeNull();
@@ -63,19 +64,19 @@ describe('comanda física con lo que no se prepara (QUI-1507)', () => {
   });
 
   it('«Solo los que yo elija»: la gaseosa elegida sí, el agua sin elegir no', async () => {
-    expect(await pending({ lines: [line(1), line(2, product({ kds_delivery: null }))] })).toEqual([[1, 2]]);
+    expect(await pending({ lines: [line(1), line(2, product({ paper_delivery: null }))] })).toEqual([[1, 2]]);
   });
 
   it('«Todos»: van los físicos salvo el marcado «No»; servicios, reservas y platos nunca', async () => {
     const lines = [
-      line(1, product({ kds_delivery: null })),
-      line(2, product({ kds_delivery: false })),
+      line(1, product({ paper_delivery: null })),
+      line(2, product({ paper_delivery: false })),
       line(3, product({ product_type: 'service' })),
       line(4, product({ product_type: 'prepared' })),
       line(5, { notes: '[BOOKING:{"date":"2026-12-29"}]' }),
       line(6, { cancelled_at: new Date() }),
     ];
-    expect(await pending({ restaurant: { kds_delivery_mode: 'all' }, lines })).toEqual([[1, 2]]);
+    expect(await pending({ restaurant: { paper_delivery_mode: 'all' }, lines })).toEqual([[1, 2]]);
   });
 
   it('lo que ya salió no se repite; si suben la cantidad, sale solo la diferencia', async () => {
@@ -180,6 +181,60 @@ describe('comanda física con lo que no se prepara (QUI-1507)', () => {
     expect(await loadKitchenPaperView(db, 1, 7)).toEqual({
       kitchen_paper_pending_item_ids: [2],
       kitchen_paper_ticket_ids: [90],
+    });
+  });
+
+  /**
+   * QUI-1518 — Como dueño con pantalla e impresora, quiero elegir por separado
+   * qué va al KDS y qué sale en la comanda.
+   */
+  describe('cocina híbrida (QUI-1518)', () => {
+    const hybrid = { kitchen_mode: 'hybrid' };
+
+    it('elige el papel sin mirar la opción del KDS', async () => {
+      const lines = [
+        line(1, product({ paper_delivery: true, kds_delivery: false })),
+        line(2, product({ paper_delivery: false, kds_delivery: true })),
+      ];
+      expect(await pending({ restaurant: { ...hybrid, kds_delivery_mode: 'off' }, lines })).toEqual([[1, 2]]);
+    });
+
+    it('estar «Por entregar» en la pantalla no la quita del papel; un plato sí', async () => {
+      const lines = [
+        line(1, { kitchen_ticket_items: [{ id: 1, is_delivery_only: true }] }),
+        line(2, { kitchen_ticket_items: [{ id: 2, is_delivery_only: false }] }),
+      ];
+      expect(await pending({ restaurant: hybrid, lines })).toEqual([[1, 2]]);
+    });
+
+    it('sale en la comanda de su estación; si esa no imprime, en otra; si ninguna, aparte', async () => {
+      const load = (screen_only_kds_ids: number[]) =>
+        loadKitchenPaper(
+          client({
+            restaurant: { ...hybrid, hybrid_printing: { print_trigger: 'on_fire', screen_only_kds_ids } },
+            lines: [line(1, product({ kds_id: 2 })), line(2)],
+          }),
+          1,
+          7,
+        );
+      const tickets = [{ id: 90, kds_id: 1 }, { id: 91, kds_id: 2 }];
+      const place = async (screenOnly: number[]) => {
+        const paper = (await load(screenOnly))!;
+        return placeHybridPaper(paper, pendingPaperOf(paper), tickets, 1)?.map((r) => [r.order_item_id, r.ticket_id]);
+      };
+      expect(await place([])).toEqual([[1, 91], [2, 90]]);
+      expect(await place([2])).toEqual([[1, 90], [2, 90]]);
+      expect(await place([1, 2])).toBeUndefined();
+    });
+
+    it('cada bebida se busca en la comanda donde salió', async () => {
+      const event = sent(90, 1, 2) as any;
+      event.payload.paper_items[0].ticket_id = 91;
+      const db = client({ restaurant: hybrid, lines: [line(1)], events: [event] });
+      expect(await loadKitchenPaperView(db, 1, 7)).toEqual({
+        kitchen_paper_pending_item_ids: [],
+        kitchen_paper_ticket_ids: [91],
+      });
     });
   });
 });

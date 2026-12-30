@@ -57,6 +57,8 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
       create: jest.fn(async () => { events.push('payment'); return { id: 99, gateway_response: {} }; }),
       update: jest.fn(async () => ({ id: 99, state: 'cancelled' })),
       updateMany: jest.fn(async () => ({ count: 1 })),
+      // QUI-1519 — relee la fila confirmada en sitio.
+      findFirst: jest.fn(async ({ where }: any) => ({ id: where.id, gateway_response: {} })),
       // B8/B4 — pre-chequeo de delivered/finished: pagos liquidados.
       count: jest.fn(async () => events.filter((e) => e === 'payment').length),
     };
@@ -233,9 +235,59 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
       expect(result).not.toHaveProperty('errorCode');
     });
 
+    it('QUI-1519: lo que avisó un mesero tampoco: avisar no da permiso de cobro', async () => {
+      const h = arrange({ reported_payment: { source: 'staff', by_user_id: 33, by_name: 'M', at: 'x' } });
+      expect(await as(h, waiter)).toMatchObject({ errorCode: 'POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001' });
+      expect(h.getState()).toBe('created');
+    });
+
     it('un pago pendiente que no es de mesa sigue como hoy', async () => {
       const h = arrange({});
       expect(await as(h, waiter)).not.toHaveProperty('errorCode');
+    });
+  });
+
+  describe('QUI-1519: caja registra lo que avisaron', () => {
+    const report = (id: number, methodId: number, amount: number) => ({
+      id, state: 'pending', amount, store_payment_method_id: methodId,
+      receipt_s3_key: `r/${id}.png`, receipt_uploaded_at: new Date('2026-12-29T10:00:00Z'), gateway_reference: null,
+      gateway_response: { reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' } },
+      store_payment_method: { system_payment_method: { type: 'card', processing_mode: 'DIRECT' } },
+    });
+    const run = (h: ReturnType<typeof harness>, dto: Record<string, unknown>) =>
+      RequestContextService.runIsolated(
+        { store_id: 4, organization_id: 1, user_id: 33, roles: ['cashier'], permissions: ['store:cash_registers:movements'] } as any,
+        () => h.service.payOrder(1, { ...DTO, ...dto } as any),
+      );
+
+    it('tal cual: confirma ese mismo pago, con su comprobante, sin crear otro', async () => {
+      const h = harness(false, 'pending_payment', [report(61, 1, 100) as any]);
+      await run(h, { store_payment_method_id: 1 });
+      expect(h.prismaMock.payments.create).not.toHaveBeenCalled();
+      expect(h.prismaMock.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: 61, state: 'pending' }),
+        data: expect.objectContaining({ state: 'succeeded' }),
+      }));
+    });
+
+    it('si caja cambia el método, vale lo que caja confirmó y el aviso se anula', async () => {
+      const h = harness(false, 'pending_payment', [report(61, 2, 100) as any]);
+      const history = { record: jest.fn().mockResolvedValue({ id: 1 }) };
+      (h.service as any).orderHistoryService = history;
+      await run(h, { store_payment_method_id: 1 });
+      const [{ data }] = (h.prismaMock.payments.create.mock.calls as any)[0];
+      expect(data).toMatchObject({ store_payment_method_id: 1, state: 'succeeded' });
+      expect(data).not.toHaveProperty('receipt_s3_key');
+      expect(h.prismaMock.payments.updateMany).toHaveBeenCalledWith({
+        where: { id: 61, state: 'pending' },
+        data: expect.objectContaining({
+          state: 'cancelled',
+          gateway_response: expect.objectContaining({ cancellation_reason: 'Caja registró la cuenta de otra forma' }),
+        }),
+      });
+      expect(history.record).toHaveBeenCalledWith(h.prismaMock, expect.objectContaining({
+        type: 'payment_cancelled', paymentId: 61, payload: { reported: true, registered_as_payment_id: null },
+      }));
     });
   });
 

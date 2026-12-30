@@ -14,13 +14,15 @@ export type MessagingProviderName =
   | 'ses_email'
   | 'console';
 
-export type MessagingMediaType = 'image' | 'document' | 'audio' | 'video';
+export type MessagingMediaType = 'image' | 'document' | 'audio' | 'video' | 'sticker';
 
 export interface OutboundMedia {
   type: MessagingMediaType;
   /** Public or presigned URL Meta can download. */
   url: string;
   filename?: string;
+  /** Audio in mono Ogg/Opus shown as a voice note (QUI-1524). */
+  voice?: boolean;
 }
 
 export interface OutboundTemplate {

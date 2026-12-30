@@ -5,6 +5,12 @@ import { OrdersService } from '../orders.service';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
 import { PRODUCT_COUPON_CASES, burger, productCouponValidation } from '../../../../testing/product-coupon.fixture';
 import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
+import { claimLoyaltyRewardInTx } from '../../loyalty/rewards/loyalty-reward-claim.util';
+
+jest.mock('../../loyalty/rewards/loyalty-reward-claim.util', () => ({
+  ...jest.requireActual('../../loyalty/rewards/loyalty-reward-claim.util'),
+  claimLoyaltyRewardInTx: jest.fn().mockResolvedValue(true),
+}));
 
 const ORDER_ID = 100;
 const VERSION = '2026-10-25T10:00:00.000Z';
@@ -568,14 +574,14 @@ describe('OrderItemChangesService (QUI-650)', () => {
     const soda = (over: Record<string, any> = {}) =>
       mkLine(1, {
         quantity: 3, total_price: 30, skip_kds: false,
-        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, kds_delivery: true },
+        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, paper_delivery: true },
         ...over,
       });
     const lower = async (o: { mode?: string; task?: any; printed?: boolean } = {}) => {
       const emitter = { emit: jest.fn() };
       const ctx = build([soda()], {}, emitter);
       ctx.db.store_settings.findFirst.mockResolvedValue({
-        settings: { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: o.mode ?? 'selected' } },
+        settings: { restaurant: { kitchen_mode: 'physical', paper_delivery_mode: o.mode ?? 'selected' } },
       });
       ctx.db.stores.findFirst = jest.fn().mockResolvedValue({ industries: ['restaurant'] });
       ctx.db.order_events.findMany.mockImplementation(async ({ where }: any) =>
@@ -1445,6 +1451,23 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(p.totals.after.discount).toBe(12.5); // 2.5 de la línea restante + 10 manual
     await applyV(ctx, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' });
     expect(ctx.orderFlow.recalcOrderTotalsFromActiveLinesInTx).toHaveBeenCalledWith(ctx.db, expect.anything(), ORDER_ID, { discountOverride: 12.5 });
+  });
+
+  it.each([['premio', 71], ['cupón normal', undefined]])('QUI-1492) %s: un premio queda apartado con su nuevo descuento antes de tocar los productos', async (_name, loyalty_reward_id) => {
+    const ctx = build([mkLine(1, { discount_amount: 5 }), mkLine(2, { discount_amount: 5 })], { discount_amount: 10, coupon_code: 'C', coupon_id: 1 });
+    ctx.coupons.validate.mockResolvedValue({ coupon_id: 1, discount_amount: 6, loyalty_reward_id });
+    const claim = jest.mocked(claimLoyaltyRewardInTx);
+    claim.mockClear();
+    await applyV(ctx, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' });
+    expect(claim).toHaveBeenCalledTimes(loyalty_reward_id ? 1 : 0);
+    if (!loyalty_reward_id) return;
+    expect(claim).toHaveBeenCalledWith(
+      ctx.db,
+      expect.objectContaining({ coupon_id: 1, order_id: ORDER_ID, discount_gross: 6, settled: false }),
+    );
+    expect(claim.mock.invocationCallOrder[0]).toBeLessThan(
+      ctx.orderFlow.cancelOrderItemInTx.mock.invocationCallOrder[0],
+    );
   });
 
   it('R3-6a) coupon_uses.discount_applied de ESTA orden sigue al nuevo descuento del cupón', async () => {

@@ -1614,6 +1614,7 @@ model stores {
   loyalty_program_stores      loyalty_program_stores[]
   loyalty_program_store_items loyalty_program_store_items[]
   loyalty_accounts_enrolled   loyalty_accounts[]            @relation("loyalty_accounts_enrolled_store")
+  loyalty_cards                    loyalty_cards[]
   loyalty_ledger              loyalty_ledger[]
   loyalty_evaluations         loyalty_evaluations[]
   loyalty_rewards_earned      loyalty_rewards[]             @relation("loyalty_rewards_earned_store")
@@ -2989,6 +2990,12 @@ model products {
   /// (`store_settings.settings.restaurant.kds_delivery_mode`), true = Sí,
   /// false = No. La regla vive en `kitchen-fire/kds-delivery.util.ts`.
   kds_delivery Boolean?
+
+  /// QUI-1518 — «Incluir en la comanda» (papel) de un producto que no se
+  /// prepara. Independiente de `kds_delivery`. NULL = según la tienda
+  /// (`store_settings.settings.restaurant.paper_delivery_mode`), true = Sí,
+  /// false = No. La regla vive en `kitchen-fire/kds-delivery.util.ts`.
+  paper_delivery Boolean?
 
   /// QUI-655 — back-relations de exclusion: este producto figura como el
   /// COMPONENTE excluido de la receta de otro plato.
@@ -15970,6 +15977,11 @@ model subscription_plans {
   /// Default false for new plans; migration 20270117090000 backfills true on
   /// every existing plan except the Vendix Impulsa and Emprendedor lines.
   auto_accounting_enabled Boolean                         @default(false)
+  /// QUI-1522: automatic payment validation (always with AI). false = the
+  /// stores of the plan only get the score and recommendation. Unlike the
+  /// other switches it must be explicitly true: no plan, no automatic
+  /// validation. Default false on every plan.
+  auto_payment_validation_enabled Boolean                 @default(false)
   /// QUI-1093: how many STORE_ADMIN device sessions of one store may be open
   /// at the same time. NULL = unlimited (default for every existing plan).
   max_concurrent_sessions Int?
@@ -23377,12 +23389,25 @@ model loyalty_cards {
   created_via   String    @db.VarChar(20)
   created_at    DateTime  @default(now()) @db.Timestamptz(6)
   revoked_at    DateTime? @db.Timestamptz(6)
+  /// Tienda donde se activó: su permiso de promociones es de esa tienda.
+  store_id         Int?
+  /// El nombre que escribió la persona, nunca el que ya tenía guardado la tienda.
+  holder_name      String?  @db.VarChar(80)
+  /// true: aceptó promociones · false: las apagó en la tarjeta · vacío: no marcó la casilla.
+  marketing_opt_in Boolean?
+  /// Cuándo la cambió en «Mis datos»; vacío, respondió al activar (`created_at`).
+  marketing_answered_at DateTime? @db.Timestamptz(6)
+  /// Avisos de un enlace sin confirmar; confirmado, manda la cuenta.
+  notices_enabled  Boolean?
+  terms_version    String?  @db.VarChar(20)
 
   account loyalty_accounts      @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store   stores?               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   orders  loyalty_card_orders[]
   passes  loyalty_passes[]
 
   @@index([account_id])
+  @@index([store_id])
 }
 
 /// Qué compras puede ver un enlace sin confirmar.

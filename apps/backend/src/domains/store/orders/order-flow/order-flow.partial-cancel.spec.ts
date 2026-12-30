@@ -93,6 +93,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
             quantity,
             cancelled_quantity: 0,
             kitchen_ticket_id: TICKET_ID,
+            is_delivery_only: o.deliveryOnly ?? false,
             kitchen_ticket: { id: TICKET_ID, status: o.kti.ticketStatus },
           };
     const superseded: any = o.superseded
@@ -146,9 +147,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       kitchen_ticket_items: {
         findFirst: jest.fn(async ({ where }: any = {}) => {
           const row = superseded && where?.id === superseded.id ? superseded : kti;
-          return row
-            ? { status: row.status, quantity: row.quantity, is_delivery_only: o.deliveryOnly ?? false }
-            : null;
+          return row ? { status: row.status, quantity: row.quantity } : null;
         }),
         findMany: jest.fn(async () =>
           superseded ? [{ id: superseded.id, kitchen_ticket_id: superseded.kitchen_ticket_id }] : [],

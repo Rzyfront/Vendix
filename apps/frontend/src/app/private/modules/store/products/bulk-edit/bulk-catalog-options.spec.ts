@@ -109,6 +109,16 @@ describe('Edición masiva completa (QUI-1410)', () => {
       expect(keys).not.toContain('kds_delivery_modes');
     });
 
+    it('QUI-1518: en cocina física no se ofrece «Entrega por KDS»; la estación sí', () => {
+      const offered = (kitchenMode: 'physical' | 'virtual' | 'hybrid') =>
+        visibleFilterDefs({ ...catalogs, kitchenMode })
+          .map((d) => d.key)
+          .filter((key) => key === 'kds_ids' || key === 'kds_delivery_modes');
+      expect(offered('physical')).toEqual(['kds_ids']);
+      expect(offered('hybrid')).toEqual(['kds_ids', 'kds_delivery_modes']);
+      expect(offered('virtual')).toEqual(['kds_ids', 'kds_delivery_modes']);
+    });
+
     it('un toque en la etiqueta quita solo ese filtro', async () => {
       await TestBed.configureTestingModule({
         imports: [BulkCatalogFiltersComponent],
@@ -140,9 +150,9 @@ describe('Edición masiva completa (QUI-1410)', () => {
 
   describe('cambiar', () => {
     const contexts: BulkEditFieldContext[] = [
-      { targetType: 'physical', industries: ['retail'] },
-      { targetType: 'service', industries: ['service'] },
-      { targetType: 'prepared', industries: ['restaurant', 'manufacturing'] },
+      { targetType: 'physical', industries: ['retail'], kitchenMode: 'hybrid' },
+      { targetType: 'service', industries: ['service'], kitchenMode: 'hybrid' },
+      { targetType: 'prepared', industries: ['restaurant', 'manufacturing'], kitchenMode: 'hybrid' },
     ];
 
     it('todas las opciones se ven siempre: las que no aplican, con motivo', () => {
@@ -160,6 +170,7 @@ describe('Edición masiva completa (QUI-1410)', () => {
       const mixed = getBulkEditCatalogGroups({
         targetType: 'physical',
         industries: ['service'],
+        kitchenMode: 'hybrid',
       }).flatMap((g) => g.fields);
       expect(
         mixed.find((field) => field.key === 'requires_booking')!.lockedReason,
@@ -187,6 +198,7 @@ describe('Edición masiva completa (QUI-1410)', () => {
           getBulkEditCatalogGroups({
             targetType: 'physical',
             industries: ['restaurant'],
+            kitchenMode: 'hybrid',
           }),
         );
         fixture.detectChanges();

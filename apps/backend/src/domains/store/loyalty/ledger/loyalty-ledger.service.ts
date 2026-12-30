@@ -3,6 +3,7 @@ import { type loyalty_program_versions as Version, Prisma } from '@prisma/client
 import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
+import { type LoyaltyCreditEvent, LoyaltyCreditService } from '../rewards/loyalty-credit.service';
 import {
   cardExpiresAt,
   expiredCorrection,
@@ -37,6 +38,8 @@ interface LockedCard {
   now: Date;
   /** Cambió algo que se ve en la tarjeta. */
   changed: boolean;
+  /** Saldos a favor que entraron o salieron: se avisan al guardar. */
+  credits: LoyaltyCreditEvent[];
 }
 
 /** A qué tarjeta va la venta, o por qué a ninguna. */
@@ -108,6 +111,7 @@ export class LoyaltyLedgerService {
     private readonly prisma: GlobalPrismaService,
     private readonly settings: LoyaltySettingsService,
     private readonly alert: LoyaltyBalanceAlert,
+    private readonly credit: LoyaltyCreditService,
   ) {}
 
   /** Pone al día los sellos de una venta. `null`: no existe o la tienda no tiene la función. */
@@ -208,7 +212,7 @@ export class LoyaltyLedgerService {
       where: { id: found.account_id },
       include: CARD,
     });
-    const locked = { tx: db, card, balance: card.stamps_balance, now, changed: false };
+    const locked = { tx: db, card, balance: card.stamps_balance, now, changed: false, credits: [] };
     const { owed } = await this.measure(locked, paid);
     return { stamps: owed.stamps, reason: owed.reason, account_id: card.id };
   }
@@ -303,12 +307,12 @@ export class LoyaltyLedgerService {
   }
 
   /** El turno de una o dos tarjetas, siempre de menor a mayor: dos ventas no se traban. */
-  private withCards<T>(
+  private async withCards<T>(
     account_ids: number[],
     now: Date,
     work: (tx: Tx, cards: ReadonlyMap<number, LockedCard>) => Promise<T>,
   ): Promise<T> {
-    return this.prisma.$transaction(async (tx: Tx) => {
+    const saved = await this.prisma.$transaction(async (tx: Tx) => {
       const cards = new Map<number, LockedCard>();
       for (const id of [...account_ids].sort((a, b) => a - b)) {
         cards.set(id, await this.lockCard(tx, id, now));
@@ -317,8 +321,10 @@ export class LoyaltyLedgerService {
       for (const locked of cards.values()) {
         if (locked.changed) await this.saveCard(locked);
       }
-      return result;
+      return { result, credits: [...cards.values()].flatMap((locked) => locked.credits) };
     }, TRANSACTION);
+    await this.credit.announce(saved.credits);
+    return saved.result;
   }
 
   private async lockCard(tx: Tx, account_id: number, now: Date): Promise<LockedCard> {
@@ -339,7 +345,7 @@ export class LoyaltyLedgerService {
       // Sin esperarlo: el turno de la tarjeta no se alarga por un aviso.
       void this.alert.report(card.organization_id, [account_id]);
     }
-    return { tx, card, balance, now, changed: balance !== card.stamps_balance };
+    return { tx, card, balance, now, changed: balance !== card.stamps_balance, credits: [] };
   }
 
   private async saveCard({ tx, card, balance }: LockedCard): Promise<void> {
@@ -807,7 +813,8 @@ export class LoyaltyLedgerService {
               where: {
                 account_id: card.id,
                 source: 'cycle',
-                status: 'available',
+                // El saldo a favor ya entró, pero todavía se puede retirar.
+                status: { in: ['available', 'credited'] },
                 OR: [{ expires_at: null }, { expires_at: { gt: locked.now } }],
               },
               orderBy: { cycle_no: 'desc' },
@@ -820,17 +827,28 @@ export class LoyaltyLedgerService {
         card_full: locked.balance > 0 && (await this.isFull(locked)),
         has_unused_reward: reward != null,
       });
-      if (step == null) return voided;
+      if (step == null) {
+        await this.grantCredits(locked);
+        return voided;
+      }
       if (step === 'complete') {
         await this.complete(locked, trigger);
         continue;
       }
-      // Alguien pudo apartarlo mientras tanto: entonces ya cuenta como usado.
-      const { count } = await tx.loyalty_rewards.updateMany({
-        where: { id: reward!.id, status: 'available' },
-        data: { status: 'voided' },
-      });
-      if (count === 0) continue;
+      if (reward!.status === 'credited') {
+        const withdrawn = await this.credit.withdrawInTx(tx, reward!, locked.now);
+        locked.changed = true;
+        // Ya lo gastó: el sello queda en contra.
+        if (!withdrawn) continue;
+        locked.credits.push(withdrawn);
+      } else {
+        // Alguien pudo apartarlo mientras tanto: entonces ya cuenta como usado.
+        const { count } = await tx.loyalty_rewards.updateMany({
+          where: { id: reward!.id, status: 'available' },
+          data: { status: 'voided' },
+        });
+        if (count === 0) continue;
+      }
       voided = true;
       // Si era el de la última tarjeta, esa se vuelve a abrir con sus condiciones.
       if (reward!.cycle_no === card.cycle_no - 1) {
@@ -847,6 +865,22 @@ export class LoyaltyLedgerService {
         reward_id: reward!.id,
         idempotency_key: `reward_void:${reward!.id}`,
       });
+    }
+  }
+
+  /** El saldo a favor no se reclama: entra apenas la tarjeta queda al día. */
+  private async grantCredits(locked: LockedCard): Promise<void> {
+    const { tx, card, now } = locked;
+    if (locked.balance < 0) return;
+    const pending = await tx.loyalty_rewards.findMany({
+      where: { account_id: card.id, reward_type: 'store_credit', status: 'available' },
+      orderBy: { id: 'asc' },
+    });
+    for (const reward of pending) {
+      const granted = await this.credit.grantInTx(tx, reward, card.customer_id, now);
+      if (!granted) continue;
+      locked.credits.push(granted);
+      locked.changed = true;
     }
   }
 

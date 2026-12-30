@@ -38,6 +38,7 @@ import {
 } from './bulk-edit-field-control.component';
 import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
 import {
+  getBulkEditCatalogGroups,
   isMissingBulkBrand,
   isMissingBulkCategories,
   isValidOptionalRoundTo,
@@ -49,8 +50,11 @@ import {
   type BulkEditFieldContext,
 } from './bulk-edit.interface';
 
-function keysOf(ctx: BulkEditFieldContext, groupKey?: string): string[] {
-  return getVisibleBulkEditGroups(ctx)
+function keysOf(
+  ctx: Omit<BulkEditFieldContext, 'kitchenMode'> & Partial<BulkEditFieldContext>,
+  groupKey?: string,
+): string[] {
+  return getVisibleBulkEditGroups({ kitchenMode: 'hybrid', ...ctx })
     .filter((group) => !groupKey || group.key === groupKey)
     .flatMap((group) => group.fields.map((field) => field.key as string));
 }
@@ -68,12 +72,26 @@ describe('bulk-editable-fields registry (QUI-752)', () => {
     const physical = keysOf({ targetType: 'physical', industries: ['restaurant'] });
     expect(physical).toContain('kds_id');
     expect(physical).toContain('kds_delivery');
+    expect(physical).toContain('paper_delivery');
     const prepared = keysOf({ targetType: 'prepared', industries: ['restaurant'] });
     expect(prepared).toContain('kds_delivery');
     const service = keysOf({ targetType: 'service', industries: ['restaurant'] });
     expect(service).not.toContain('kds_delivery');
     const retail = keysOf({ targetType: 'physical', industries: ['retail'] });
     expect(retail).not.toContain('kds_delivery');
+    expect(retail).not.toContain('paper_delivery');
+  });
+
+  it('QUI-1518: Física solo ofrece la comanda, Virtual solo el KDS, Híbrida las dos', () => {
+    const offered = { physical: ['paper_delivery'], virtual: ['kds_delivery'], hybrid: ['kds_delivery', 'paper_delivery'] };
+    for (const kitchenMode of ['physical', 'virtual', 'hybrid'] as const) {
+      const ctx = { targetType: 'physical' as const, industries: ['restaurant'], kitchenMode };
+      const delivery = (keys: string[]) => keys.filter((key) => key.endsWith('_delivery')).sort();
+      expect(delivery(keysOf(ctx))).withContext(kitchenMode).toEqual(offered[kitchenMode]);
+      // Lo que pinta la página: tampoco deshabilitada con motivo.
+      const shown = getBulkEditCatalogGroups(ctx).flatMap((group) => group.fields.map((field) => field.key as string));
+      expect(delivery(shown)).withContext(kitchenMode).toEqual(offered[kitchenMode]);
+    }
   });
 
   it('prepared sin industria restaurant no incluye kds_id', () => {
@@ -144,11 +162,13 @@ describe('bulk-editable-fields registry (QUI-752)', () => {
       expect(coerceBulkEditValue(field('kds_id'), null)).toBeUndefined();
     });
 
-    it('kds_delivery: inherit → null, yes → true, no → false', () => {
-      expect(coerceBulkEditValue(field('kds_delivery'), 'inherit')).toBeNull();
-      expect(coerceBulkEditValue(field('kds_delivery'), 'yes')).toBe(true);
-      expect(coerceBulkEditValue(field('kds_delivery'), 'no')).toBe(false);
-      expect(coerceBulkEditValue(field('kds_delivery'), null)).toBeUndefined();
+    it('kds_delivery y paper_delivery: inherit → null, yes → true, no → false', () => {
+      for (const key of ['kds_delivery', 'paper_delivery'] as const) {
+        expect(coerceBulkEditValue(field(key), 'inherit')).withContext(key).toBeNull();
+        expect(coerceBulkEditValue(field(key), 'yes')).withContext(key).toBe(true);
+        expect(coerceBulkEditValue(field(key), 'no')).withContext(key).toBe(false);
+        expect(coerceBulkEditValue(field(key), null)).withContext(key).toBeUndefined();
+      }
     });
 
     it('account_code: vacío → null, código → string', () => {
@@ -961,7 +981,7 @@ describe('QUI-1122 — duración en la edición masiva', () => {
 
 describe('T37.5 — impuestos en la edición masiva', () => {
   const groups = () =>
-    getVisibleBulkEditGroups({ targetType: 'physical', industries: ['retail'] });
+    getVisibleBulkEditGroups({ targetType: 'physical', industries: ['retail'], kitchenMode: 'virtual' });
   const taxField = (approver: boolean) =>
     lockTaxField(groups(), approver)
       .flatMap((group) => group.fields)

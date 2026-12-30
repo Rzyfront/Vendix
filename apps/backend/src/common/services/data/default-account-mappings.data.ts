@@ -813,6 +813,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '413505',
     description: 'Ingresos por Ventas (pago con wallet)',
   },
+  // QUI-1492 — premio de la tarjeta de sellos en saldo a favor. El crédito es
+  // `wallet.topup.customer_advance`. Cuenta propuesta: la confirma el contador.
+  'loyalty.credit_granted.expense': {
+    code: '523560',
+    description: 'Propaganda y Publicidad (premio en saldo a favor)',
+  },
   // Accounts Payable (CxP)
   'ap.payment.accounts_payable': {
     code: '220505',
@@ -1240,11 +1246,22 @@ export const HIDDEN_MAPPING_KEYS: ReadonlySet<string> = new Set([
   'withholding.self.reteiva_advance',
 ]);
 
+/**
+ * QUI-1492 — keys of the loyalty card. Shown in Mapeos only where Vendix offers
+ * it, and never counted in the coverage: an optional feature cannot leave the
+ * fiscal setup of a store incomplete.
+ */
+export const LOYALTY_MAPPING_KEY_PREFIX = 'loyalty.';
+
 /** Mapping keys that count (coverage) and show (Mapeos) for an organization. */
-export function mappingKeysForOrganization(is_platform: boolean): string[] {
+export function mappingKeysForOrganization(
+  is_platform: boolean,
+  with_loyalty = false,
+): string[] {
   return Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter(
     (key) =>
       !HIDDEN_MAPPING_KEYS.has(key) &&
+      (with_loyalty || !key.startsWith(LOYALTY_MAPPING_KEY_PREFIX)) &&
       (is_platform || !key.startsWith(PLATFORM_ONLY_MAPPING_KEY_PREFIX)),
   );
 }

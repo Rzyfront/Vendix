@@ -59,6 +59,7 @@ import {
 import { formatMoneyEs } from '../../../service-stations/station-booking-charge.util';
 import { RefundCoverageService } from './refund-coverage.service';
 import { cashCancellationNotes } from '../../shared/emptied-order.util';
+import { releaseReturnedLoyaltyRewardInTx } from '../../../loyalty/rewards/loyalty-reward-claim.util';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { resolveRefundStockUnits } from '../../../products/services/packaging.util';
 import { CreateRefundDto, PreviewRefundDto } from '../dto/create-refund.dto';
@@ -2640,6 +2641,9 @@ export class RefundFlowService {
             },
           },
         });
+
+        // QUI-1492 — vuelve el premio solo si volvió el producto que entregó.
+        if (order.coupon_id) await releaseReturnedLoyaltyRewardInTx(tx, orderId);
 
         // B25 — reparto del monto entre los pagos (lanza REFUND_ALLOCATION_MISMATCH
         // si queda monto sin asignar: rollback del refund completo).
@@ -5436,6 +5440,7 @@ export class RefundFlowService {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
       select: {
+        coupon_id: true,
         id: true,
         store_id: true,
         // Paso 5: estado + cliente + piernas de pago para los side-effects
@@ -5845,6 +5850,7 @@ export class RefundFlowService {
           } else if (itemlessOrder) {
             await addReturnedChargeToBalance(tx, itemlessOrder, refundId);
           }
+          if (order.coupon_id) await releaseReturnedLoyaltyRewardInTx(tx, orderId);
           const returnedCharge = owed && refund.payment_id != null
             ? await settleReturnedCharge(
                 tx,

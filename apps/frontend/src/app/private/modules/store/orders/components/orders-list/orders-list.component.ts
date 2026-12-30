@@ -8,12 +8,13 @@ import {Component,
   output,
   signal,
   computed, effect, inputBinding, outputBinding, untracked, viewChild,
+  TemplateRef,
   ViewContainerRef } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, ParamMap, Router } from '@angular/router';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { auditTime, skip } from 'rxjs';
+import { auditTime, skip, switchMap } from 'rxjs';
 
 import {
   TableColumn,
@@ -43,6 +44,11 @@ import { StoreOrdersService } from '../../services/store-orders.service';
 import { TablesService } from '../../../restaurant-ops/tables/services/tables.service';
 import { ServiceStationsService } from '../../../reservations/components/service-stations/service-stations.service';
 import { Table } from '../../../restaurant-ops/tables/interfaces/table.interface';
+import {
+  OrderPaymentSealComponent,
+  OrderPaymentSealsReader,
+} from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
+import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   Order,
@@ -167,6 +173,7 @@ function cancellationWarnings(res: unknown): string[] {
     PaginationComponent,
     CardComponent,
     TableComponent,
+    OrderPaymentSealComponent,
   ],
   templateUrl: './orders-list.component.html',
   styleUrls: ['./orders-list.component.css'],
@@ -222,6 +229,11 @@ export class OrdersListComponent {
 
   // State
   readonly orders = signal<Order[]>([]);
+  /** QUI-1520 — sello de Vendix por orden; vacío = el listado se ve como siempre. */
+  private readonly sealsReader = inject(OrderPaymentSealsReader);
+  readonly seals = signal<ReadonlyMap<number, OrderPaymentSeal>>(new Map());
+  private readonly sealCell = viewChild<TemplateRef<unknown>>('sealCell');
+  private readonly sealCard = viewChild<TemplateRef<unknown>>('sealCard');
   readonly loading = signal(false);
   readonly totalItems = signal(0);
   readonly searchTerm = signal('');
@@ -667,6 +679,10 @@ export class OrdersListComponent {
         },
         transform: (value: any) => this.formatStatus(value),
       },
+      // QUI-1520 — solo existe si alguna orden de la página trae sello.
+      ...(this.seals().size > 0
+        ? [{ key: 'payment_seal', label: 'Pago', sortable: false, priority: 1, template: this.sealCell() }]
+        : []),
       {
         key: 'net_total',
         label: 'Neto actual',
@@ -906,6 +922,7 @@ export class OrdersListComponent {
       titleKey: 'order_number',
       titleTransform: (item) => `#${item.order_number}`,
       subtitleKey: 'customer_name',
+      extraTemplate: this.seals().size > 0 ? this.sealCard() : undefined,
       avatarFallbackIcon: 'shopping-bag',
       avatarShape: 'circle',
       badgeKey: 'list_state',
@@ -927,6 +944,17 @@ export class OrdersListComponent {
 
   constructor() {
     this.actions = [this.kitchenAction, ...this.actions];
+
+    // QUI-1520 — cada relectura de la lista (carga, página o evento en vivo)
+    // vuelve a preguntar por los sellos. «Mi restaurante» no los muestra.
+    if (!this.embedded) {
+      toObservable(this.orders)
+        .pipe(
+          switchMap((orders) => this.sealsReader.read(orders)),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe((seals) => this.seals.set(seals));
+    }
 
     // Persistencia de filtros vía URL query params (QUI-778 admin-orders-filters).
     // Patrón canónico: `org-invoice-list.component.ts:373-390`.
@@ -2251,7 +2279,12 @@ export class OrdersListComponent {
 
   /** Función de clase por fila que consume app-table / app-item-list via responsive-data-view. */
   rowClassFn = (item: any, index: number): string | undefined => {
-    return this.isNewOrder(item) ? 'order-row--new' : undefined;
+    const seal = this.seals().get(Number(item?.id));
+    const classes = [
+      this.isNewOrder(item) ? 'order-row--new' : '',
+      seal ? (seal.status === 'validated' ? 'order-row--validated' : 'order-row--fraud') : '',
+    ].filter(Boolean);
+    return classes.length ? classes.join(' ') : undefined;
   };
 
   /**

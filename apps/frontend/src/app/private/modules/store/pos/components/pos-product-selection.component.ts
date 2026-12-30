@@ -57,6 +57,12 @@ import {
   SearchResult,
   isPosProductsLoadError,
 } from '../services/pos-product.service';
+import {
+  POS_PRODUCT_SORT_OPTIONS,
+  PosProductSortPreferenceService,
+  toPosProductSort,
+  type PosProductSortChoice,
+} from '../services/pos-product-sort-preference.service';
 import { PosScaleService } from '../services/pos-scale.service';
 import { POS_PRODUCT_PICKER_MODALS } from './pos-product-picker-modals.template';
 import { trackConsumedSearch } from '../utils/pos-consumed-search.util';
@@ -72,6 +78,7 @@ import {
   weighMaxFor,
 } from '../utils/manual-weigh.util';
 import { availableStockLabel } from '../utils/product-card-stock.util';
+import { findByExactCode } from '../utils/product-code-match.util';
 import { PRESENTATION_ON_TABLE_MESSAGE } from '../utils/line-units.util';
 import {
   REGISTER_REQUIRED_MESSAGE,
@@ -1189,7 +1196,9 @@ export class PosProductSelectionComponent implements OnInit {
     if (total === 0 || this.loadError() != null) return '';
     const shown = this.filteredProducts().length;
     const base = `Mostrando ${shown} de ${total}`;
-    return this.isSearchActive() ? `${base} · mejores coincidencias primero` : base;
+    return this.isSearchActive() && !this.sortBy()
+      ? `${base} · mejores coincidencias primero`
+      : base;
   });
 
   /** Copy exacto del botón cargar-más / retry (F-066/F-036). */
@@ -1304,10 +1313,23 @@ export class PosProductSelectionComponent implements OnInit {
       options: [{ value: '', label: 'Todas las Marcas' }],
       placeholder: 'Seleccionar marca',
     },
+    {
+      key: 'sort_by',
+      label: 'Ordenar por',
+      type: 'select',
+      options: [...POS_PRODUCT_SORT_OPTIONS],
+      placeholder: 'Por defecto',
+      // Cambia el orden, no lo que se ve: no cuenta como filtro activo.
+      countsAsActive: false,
+    },
   ];
 
+  private readonly sortPreference = inject(PosProductSortPreferenceService);
+  /** QUI-1527 — orden elegido por el usuario; `''` es «Por defecto». */
+  readonly sortBy = signal<PosProductSortChoice>(this.sortPreference.read());
+
   // Current filter values
-  readonly filterValues = signal<FilterValues>({});
+  readonly filterValues = signal<FilterValues>(this.sortFilterValues());
 
   readonly refreshTrigger = input<number>(0);
   readonly selectedCustomer = input<any>(null);
@@ -1696,9 +1718,16 @@ export class PosProductSelectionComponent implements OnInit {
     this.filterProducts();
   }
 
+  /** Limpiar filtros no toca el orden: es una preferencia del usuario. */
+  private sortFilterValues(): FilterValues {
+    const sort = this.sortBy();
+    return sort ? { sort_by: sort } : {};
+  }
+
   /**
-   * E.1 — construye los filtros del request. El orden es 100% backend: con
-   * search manda el rank, sin search/filtros manda destacados→más vendidos;
+   * E.1 — construye los filtros del request. El orden es 100% backend: manda
+   * el elegido en «Ordenar por» (QUI-1527); sin elegir, con search manda el
+   * rank y sin search/filtros manda destacados→más vendidos→menor precio;
    * el cliente jamás re-ordena (cero `.sort()` sobre resultados).
    */
   private buildProductFilters(): SearchFilters {
@@ -1736,15 +1765,19 @@ export class PosProductSelectionComponent implements OnInit {
     // Primera pantalla del POS (sin búsqueda ni filtros): el cajero debe ver
     // primero lo que la tienda quiere empujar y lo que más se vende, no lo más
     // recién creado. Orden pedido: destacados (`is_featured`) → más vendidos
-    // (30 días, órdenes completadas) → resto por `created_at desc`.
+    // (30 días, órdenes completadas) → resto de menor a mayor precio.
     //
     // Con búsqueda, categoría o marca activos NO se envía: ahí manda el
     // filtro, y anteponer destacados escondería el resultado buscado.
     // El backend degrada solo al orden anterior si la tienda no tiene ventas
     // ni destacados, así que la grilla nunca queda vacía por este flag.
-    if (!searchTerm && !hasCategoryFilter && !hasBrandFilter) {
+    const sort = this.sortBy();
+    if (sort) {
+      filters.sort_by = sort;
+    } else if (!searchTerm && !hasCategoryFilter && !hasBrandFilter) {
       filters.featured_first = true;
       filters.best_selling_first = true;
+      filters.sort_by = 'price_asc';
     }
 
     return filters;
@@ -1991,16 +2024,69 @@ export class PosProductSelectionComponent implements OnInit {
       return;
     }
     if (this.loading() || this.searching()) return;
-    const rank1 = this.filteredProducts()[0];
-    if (!rank1) return;
-    if (this.isProductCardUnavailable(rank1)) {
-      this.toastService.info('El primer resultado está agotado');
+    const products = this.filteredProducts();
+    if (!products.length) return;
+    // QUI-1527 — con un orden elegido la grilla ya no empieza por lo más
+    // parecido: si el texto es un código exacto, Enter agrega ese producto.
+    const exact = this.sortBy() ? findByExactCode(products, current) : undefined;
+    if (this.sortBy() && !exact && this.hasMoreResults()) {
+      void this.addBestMatchFromServer(current);
+      return;
+    }
+    void this.addFromSearch(exact ?? products[0], current);
+  }
+
+  private async addFromSearch(product: any, query: string): Promise<void> {
+    if (this.isProductCardUnavailable(product)) {
+      this.toastService.info(
+        product === this.filteredProducts()[0]
+          ? 'El primer resultado está agotado'
+          : 'El producto con ese código está agotado',
+      );
       return;
     }
     // Mientras el alta sigue en curso, otro Enter con este texto no
     // agrega otra unidad ni abre el cobro antes de tiempo.
-    this.consumedQuery.beginAdd(current);
-    void this.onAddToCart(rank1).finally(() => this.consumedQuery.endAdd());
+    this.consumedQuery.beginAdd(query);
+    try {
+      await this.onAddToCart(product);
+    } finally {
+      this.consumedQuery.endAdd();
+    }
+  }
+
+  /**
+   * QUI-1527 — quedan resultados sin cargar y ninguno a la vista tiene ese
+   * código. La búsqueda por parecido pone el código exacto de primero, así que
+   * se consulta antes de agregar. Si no se puede confirmar, no se agrega nada.
+   */
+  private async addBestMatchFromServer(query: string): Promise<void> {
+    this.consumedQuery.beginAdd(query);
+    let result: SearchResult | null;
+    try {
+      result = await firstValueFrom(
+        this.productService
+          .searchProducts(
+            { ...this.buildProductFilters(), sort_by: undefined },
+            1,
+            PosProductSelectionComponent.GRID_PAGE_SIZE,
+          )
+          .pipe(takeUntilDestroyed(this.destroyRef)),
+        { defaultValue: null },
+      );
+    } catch {
+      this.consumedQuery.endAdd();
+      this.toastService.error(
+        'No se pudo confirmar el producto. Intenta de nuevo.',
+      );
+      return;
+    }
+    this.consumedQuery.endAdd();
+    // El cajero ya escribió otra cosa (o salió): ese Enter no agrega nada.
+    if (!result || this.searchQuery().trim() !== query) return;
+    const target =
+      findByExactCode(result.products, query) ?? this.filteredProducts()[0];
+    if (target) await this.addFromSearch(target, query);
   }
 
   /**
@@ -2010,7 +2096,7 @@ export class PosProductSelectionComponent implements OnInit {
   onEmptyAction(): void {
     const hadFilters = this.hasActiveFilters();
     this.searchQuery.set('');
-    this.filterValues.set({});
+    this.filterValues.set(this.sortFilterValues());
     this.selectedCategory.set(this.categories()[0]);
     this.selectedBrand.set(this.brands()[0]);
     this.searchSubject$.next('');
@@ -2195,6 +2281,12 @@ export class PosProductSelectionComponent implements OnInit {
   onOptionsFilterChange(values: FilterValues): void {
     this.filterValues.set(values);
 
+    const sort = toPosProductSort(values['sort_by']);
+    if (sort !== this.sortBy()) {
+      this.sortBy.set(sort);
+      this.sortPreference.save(sort);
+    }
+
     const categoryId = values['category_id'] as string;
     const brandId = values['brand_id'] as string;
 
@@ -2213,7 +2305,7 @@ export class PosProductSelectionComponent implements OnInit {
   }
 
   onClearFilters(): void {
-    this.filterValues.set({});
+    this.filterValues.set(this.sortFilterValues());
     this.selectedCategory.set(this.categories()[0]);
     this.selectedBrand.set(this.brands()[0]);
     this.filterProducts();

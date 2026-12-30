@@ -1,0 +1,71 @@
+import type { LoyaltyProgramView, LoyaltyReward } from './loyalty-public.service';
+
+type Money = (value: number) => string;
+
+const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
+/** «Hamburguesa gratis», «10 % de descuento (hasta $20.000)»… */
+export function rewardText(reward: LoyaltyReward, money: Money): string {
+  const value = reward.value ?? 0;
+  switch (reward.type) {
+    case 'product':
+      return `${reward.name ?? 'Producto'} gratis`;
+    case 'percent':
+      return `${value} % de descuento${reward.max_discount ? ` (hasta ${money(reward.max_discount)})` : ''}`;
+    case 'fixed':
+      return `${money(value)} de descuento`;
+    case 'store_credit':
+      return `${money(value)} de saldo a favor`;
+  }
+}
+
+/** Cómo se gana un sello, en una frase. */
+export function earnText({ earn }: Pick<LoyaltyProgramView, 'earn'>, money: Money): string {
+  const minimum = earn.min_purchase > 0 ? ` desde ${money(earn.min_purchase)}` : '';
+  switch (earn.mode) {
+    case 'amount':
+      return `Cada ${money(earn.amount_per_stamp ?? 0)} en una compra${minimum} te da un sello.`;
+    case 'product':
+      return `Cada producto de la promoción, en compras${minimum || ' de cualquier valor'}, te da un sello.`;
+    default:
+      return `Cada compra${minimum} te da un sello.`;
+  }
+}
+
+function waitText(minutes: number): string {
+  return minutes % 60 === 0 ? plural(minutes / 60, 'hora', 'horas') : plural(minutes, 'minuto', 'minutos');
+}
+
+/** Las reglas de la tienda que la persona debe conocer antes de aceptar. */
+export function programRules(program: LoyaltyProgramView, money: Money): string[] {
+  const { earn, reward } = program;
+  return [
+    earnText(program, money),
+    ...(earn.mode !== 'purchase' && earn.max_stamps_per_sale > 0
+      ? [`Máximo ${plural(earn.max_stamps_per_sale, 'sello', 'sellos')} por compra.`]
+      : []),
+    ...(earn.cooldown_minutes > 0
+      ? [`Entre una compra con sello y la siguiente deben pasar ${waitText(earn.cooldown_minutes)}.`]
+      : []),
+    reward.type === 'store_credit'
+      ? 'Cuando completes la tarjeta, tu premio entra a tu saldo a favor en la tienda y no vence.'
+      : `Cuando completes la tarjeta tienes ${plural(reward.claim_days, 'día', 'días')} para usar tu premio.`,
+    ...(program.inactivity_months
+      ? [`Tus sellos vencen si pasas ${plural(program.inactivity_months, 'mes', 'meses')} sin comprar.`]
+      : []),
+    ...(program.program_terms ? [program.program_terms] : []),
+  ];
+}
+
+const MOVEMENTS: Record<string, string> = {
+  welcome: 'Sello de regalo',
+  purchase: 'Compra',
+  double_stamp: 'Sello doble',
+  reversal: 'Compra devuelta',
+  complete: 'Tarjeta completa',
+  reward_void: 'Premio anulado',
+  manual: 'Ajuste de la tienda',
+  expire: 'Sellos vencidos',
+  campaign_close: 'Fin de la promoción',
+};
+export const movementText = (kind: string): string => MOVEMENTS[kind] ?? 'Movimiento';

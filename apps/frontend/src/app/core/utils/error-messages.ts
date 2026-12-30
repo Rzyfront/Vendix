@@ -879,6 +879,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   LOYALTY_NOT_AVAILABLE:
     'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_CARD_NOT_FOUND:
+    'Esta tarjeta no está disponible. Actívala de nuevo en la tienda.',
+  LOYALTY_TERMS_CHANGED:
+    'Las condiciones de la tarjeta cambiaron. Léelas de nuevo y vuelve a activarla.',
+  LOYALTY_ENROLL_BUSY:
+    'Hay muchas activaciones en este momento. Espera un minuto e intenta de nuevo.',
+  LOYALTY_CARD_CUSTOMER_REQUIRED:
+    'Varios clientes tienen ese celular. Elige de quién es la tarjeta.',
+  LOYALTY_WALLET_NOT_AVAILABLE:
+    'Por ahora no se puede guardar en la billetera. Tu tarjeta sigue en este enlace.',
+  LOYALTY_WALLET_FAILED:
+    'No pudimos conectar con la billetera. Tu tarjeta sigue en este enlace; intenta de nuevo en unos minutos.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   LOYALTY_ISSUER_NOT_FOUND:
@@ -895,6 +907,26 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
   LOYALTY_ISSUER_CHANGED:
     'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  LOYALTY_REWARD_NOT_FOUND:
+    'No se encontró ese premio.',
+  LOYALTY_REWARD_TAKEN:
+    'Este premio ya se usó en otra venta.',
+  LOYALTY_REWARD_EXPIRED:
+    'Este premio venció. Quítalo de la venta para poder cobrarla.',
+  LOYALTY_REWARD_VOID:
+    'Este premio ya no vale: se devolvió la compra con la que se ganó.',
+  LOYALTY_REWARD_OTHER_CUSTOMER:
+    'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  LOYALTY_REWARD_SAME_SALE:
+    'Este premio se ganó con esta misma compra. Se puede usar en la próxima.',
+  LOYALTY_REWARD_STORE:
+    'Este premio no se puede usar en esta sede.',
+  LOYALTY_REWARD_CARD_BLOCKED:
+    'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_STORE_CREDIT:
+    'Este premio es saldo a favor: se usa como medio de pago.',
+  LOYALTY_REWARD_PRODUCT_MISSING:
+    'Agrega a la venta el producto del premio.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -981,11 +1013,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
   CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
+  // QUI-1524: fotos y documentos desde la Bandeja.
+  CRM_INBOX_012: 'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio, un sticker WebP o un documento PDF, Word, Excel, PowerPoint o TXT.',
+  CRM_INBOX_013: 'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB, los documentos hasta 100 MB y los stickers hasta 500 KB.',
+  CRM_INBOX_014: 'No encontramos el archivo adjunto. Vuelve a elegirlo y envíalo de nuevo.',
+  CRM_INBOX_015: 'El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo.',
   CRM_CHAT_ORDER_001: 'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
   CRM_CHAT_ORDER_002: 'Estos mensajes ya generaron una orden.',
   CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
   CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
   CRM_CHAT_ORDER_005: 'El punto de venta está fuera del horario de atención.',
+  CRM_CHAT_BOOKING_001: 'El servicio elegido ya no se puede reservar en la tienda.',
+  CRM_CHAT_BOOKING_002: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
@@ -1818,6 +1857,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_AUTO_REQUIRES_AI:
+    'La validación automática requiere IA. Para apagar la IA, vuelve primero a «Solo indicador».',
   PAYVAL_DISCLAIMER_REQUIRED:
     'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.',
   PAYVAL_SOURCE_NOT_FOUND:
@@ -1837,6 +1878,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYVAL_HOLD_ASSISTANT_OFF:
     'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.',
   PAYVAL_INSIGHTS_STORE_DENIED: 'No tienes permiso para ver los pagos de esa sede.',
+  REPORTED_PAYMENT_FORBIDDEN_001:
+    'Tu rol no puede avisar pagos en esta tienda. Pídele a caja que lo registre.',
+  REPORTED_PAYMENT_NOT_ALLOWED_001:
+    'Esta cuenta no recibe avisos de pago.',
+  REPORTED_PAYMENT_CLOSED_001:
+    'Caja ya registró o retiró este aviso. Actualiza la cuenta.',
+  REPORTED_PAYMENT_LIMIT_001:
+    'Esta cuenta ya tiene 5 avisos de pago por registrar. Espera a que caja registre uno.',
+  REPORTED_PAYMENT_RECEIPT_REQUIRED_001:
+    'Sube el comprobante para avisar el pago.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

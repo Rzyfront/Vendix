@@ -162,6 +162,32 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
+    const maxAttempts = job.opts.attempts ?? 1;
+    const isLastAttempt = job.attemptsMade + 1 >= maxAttempts;
+
+    // Before the claim: if the link cannot be signed, the job just retries.
+    // The last attempt says it failed: nothing else would move the message.
+    let media: unknown;
+    try {
+      media = await this.signStoredMedia(message.media);
+    } catch (error) {
+      if (!isLastAttempt) throw error;
+      this.logger.error(
+        `crm-outbound message ${messageId}: its file could not be signed: ${(error as Error)?.message}`,
+      );
+      const unsigned = await this.prisma.crm_messages.updateMany({
+        where: { id: messageId, status: 'queued' },
+        data: {
+          status: 'failed',
+          error_code: 'MEDIA_UNAVAILABLE',
+          error_message: 'No pudimos abrir el archivo para enviarlo. Adjúntalo y envíalo de nuevo.',
+          failed_at: new Date(),
+        },
+      });
+      if (unsigned.count > 0) await this.notify(message, 'failed');
+      return;
+    }
+
     const claimed = await this.prisma.crm_messages.updateMany({
       where: { id: messageId, status: 'queued' },
       data: { status: 'sending' },
@@ -173,7 +199,7 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
-    const outbound = this.toOutbound(message);
+    const outbound = this.toOutbound({ ...message, media });
     await this.renewLinks(outbound, message.created_at);
     this.renewOffer(outbound, message.created_at);
     if (rendered?.ok) {
@@ -227,8 +253,6 @@ export class CrmOutboundProcessor extends WorkerHost {
     }
 
     const errorMessage = this.errorMessage(result);
-    const maxAttempts = job.opts.attempts ?? 1;
-    const isLastAttempt = job.attemptsMade + 1 >= maxAttempts;
 
     if (result.retryable && !isLastAttempt) {
       await this.prisma.crm_messages.updateMany({
@@ -335,6 +359,22 @@ export class CrmOutboundProcessor extends WorkerHost {
     }
   }
 
+  /**
+   * QUI-1524 · A file sent from the inbox is stored by its S3 key; the link
+   * Meta downloads is signed here, so it never expires in the queue.
+   */
+  private async signStoredMedia(media: unknown): Promise<unknown> {
+    if (!Array.isArray(media)) return media;
+    return Promise.all(
+      media.map(async (item: { s3_key?: unknown; url?: unknown } | null) => {
+        if (typeof item?.s3_key !== 'string' || item.url) return item;
+        // Never send the caption alone as if the file had gone out.
+        if (!this.s3) throw new Error('crm-outbound: storage is not available to sign the file');
+        return { ...item, url: await this.s3.getPresignedUrl(item.s3_key, MEDIA_URL_TTL_SECONDS) };
+      }),
+    );
+  }
+
   private async renderCampaignEmail(message: {
     id: number;
     store_id: number;
@@ -425,14 +465,15 @@ export class CrmOutboundProcessor extends WorkerHost {
     const sendable = media.filter(
       (
         item,
-      ): item is { type: MessagingMediaType; url: string; filename?: string } =>
+      ): item is { type: MessagingMediaType; url: string; filename?: string; voice?: unknown } =>
         !!item && typeof item.url === 'string' && typeof item.type === 'string',
     );
     if (sendable.length) {
-      outbound.media = sendable.map(({ type, url, filename }) => ({
+      outbound.media = sendable.map(({ type, url, filename, voice }) => ({
         type,
         url,
         ...(filename ? { filename } : {}),
+        ...(voice === true ? { voice } : {}),
       }));
     }
     return outbound;

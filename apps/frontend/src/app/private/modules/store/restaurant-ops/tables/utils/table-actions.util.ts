@@ -18,6 +18,7 @@ export interface TableAction<Id extends string = string> {
 /** Acciones sobre la cuenta abierta de una mesa. */
 export type TableAccountActionId =
   | 'pay'
+  | 'register-payment'
   | 'add-items'
   | 'fire'
   | 'split'
@@ -57,6 +58,8 @@ export interface TableAccountState {
   paidReason: string;
   /** QUI-1488 — ya se cobró por transferencia y falta verificarla en Pagos. */
   awaitingTransfer: boolean;
+  /** QUI-1519 — hay pagos avisados y esta persona puede registrarlos. */
+  reportsToRegister: boolean;
   /** Lo que falta cuando ya hay pagos; 0 si no aplica. */
   pendingBalance: number;
   addItemsBlockedReason: string | null;
@@ -96,6 +99,9 @@ export function buildTableAccountActions(state: TableAccountState): TableAccount
       disabled: empty || !!paidReason,
       disabledReason: paidReason ?? emptyReason,
     });
+  } else if (state.reportsToRegister && !empty && !split && !paidReason) {
+    // QUI-1519: la tienda no cobra en la mesa; lo avisado se registra desde la orden.
+    actions.push({ id: 'register-payment', label: 'Registrar pago', icon: 'credit-card' });
   }
 
   actions.push(
@@ -178,6 +184,7 @@ export function permissionCheck(permissions: string[], roles: string[]): CanAny 
 /** Los mismos permisos que pide el servidor a cada acción (basta uno). */
 const ACCOUNT_ACTION_PERMISSIONS: Partial<Record<TableAccountActionId, string[]>> = {
   pay: ['store:pos:access'],
+  'register-payment': ['store:orders:read'],
   split: ['store:table_sessions:update', 'store:pos:access'],
   'add-items': ['store:table_sessions:update'],
   fire: ['store:kitchen_fire:create'],
@@ -250,6 +257,7 @@ export function accountStateFromSummary(
     settled: account?.money?.payment_state === 'paid',
     paidReason: ACCOUNT_PAID_REASON,
     awaitingTransfer: false,
+    reportsToRegister: false,
     pendingBalance: account?.money?.payment_state === 'partial' ? account.money.balance_due : 0,
     addItemsBlockedReason: null,
     hasCustomer: !!session?.customer_label?.trim(),

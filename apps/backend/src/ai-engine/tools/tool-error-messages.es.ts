@@ -763,6 +763,18 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
   LOYALTY_NOT_AVAILABLE:
     'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_CARD_NOT_FOUND:
+    'Esta tarjeta no está disponible. Actívala de nuevo en la tienda.',
+  LOYALTY_TERMS_CHANGED:
+    'Las condiciones de la tarjeta cambiaron. Léelas de nuevo y vuelve a activarla.',
+  LOYALTY_ENROLL_BUSY:
+    'Hay muchas activaciones en este momento. Espera un minuto e intenta de nuevo.',
+  LOYALTY_CARD_CUSTOMER_REQUIRED:
+    'Varios clientes tienen ese celular. Elige de quién es la tarjeta.',
+  LOYALTY_WALLET_NOT_AVAILABLE:
+    'Por ahora no se puede guardar en la billetera. Tu tarjeta sigue en este enlace.',
+  LOYALTY_WALLET_FAILED:
+    'No pudimos conectar con la billetera. Tu tarjeta sigue en este enlace; intenta de nuevo en unos minutos.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   LOYALTY_ISSUER_NOT_FOUND:
@@ -779,6 +791,26 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
   LOYALTY_ISSUER_CHANGED:
     'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  LOYALTY_REWARD_NOT_FOUND:
+    'No se encontró ese premio.',
+  LOYALTY_REWARD_TAKEN:
+    'Este premio ya se usó en otra venta.',
+  LOYALTY_REWARD_EXPIRED:
+    'Este premio venció. Quítalo de la venta para poder cobrarla.',
+  LOYALTY_REWARD_VOID:
+    'Este premio ya no vale: se devolvió la compra con la que se ganó.',
+  LOYALTY_REWARD_OTHER_CUSTOMER:
+    'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  LOYALTY_REWARD_SAME_SALE:
+    'Este premio se ganó con esta misma compra. Se puede usar en la próxima.',
+  LOYALTY_REWARD_STORE:
+    'Este premio no se puede usar en esta sede.',
+  LOYALTY_REWARD_CARD_BLOCKED:
+    'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_STORE_CREDIT:
+    'Este premio es saldo a favor: se usa como medio de pago.',
+  LOYALTY_REWARD_PRODUCT_MISSING:
+    'Agrega a la venta el producto del premio.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',

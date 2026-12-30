@@ -1602,6 +1602,7 @@ describe('PaymentsService', () => {
           code: 'OFF10',
           cart_subtotal: 100,
         }),
+        { loyalty: expect.objectContaining({ customer_id: null }) },
       );
       expect(res).toEqual({
         coupon_id: 42,
@@ -1631,6 +1632,7 @@ describe('PaymentsService', () => {
           code: 'OFF10',
           cart_subtotal: 90,
         }),
+        { loyalty: expect.objectContaining({ customer_id: null }) },
       );
       expect(res.discount_amount).toBe(9);
     });
@@ -1738,6 +1740,7 @@ describe('PaymentsService', () => {
       });
       expect(couponsService.validate).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'OFF10' }),
+        { loyalty: expect.objectContaining({ customer_id: null }) },
       );
       expect(res.discount_amount).toBe(10);
     });
@@ -1787,7 +1790,10 @@ describe('PaymentsService', () => {
 
       expect(couponsService.validate).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'OFF10' }),
-        { excludeOrderId: 77, orderCouponId: 42, keepInactiveUsedByOrder: true },
+        {
+          excludeOrderId: 77, orderCouponId: 42, keepInactiveUsedByOrder: true,
+          loyalty: expect.objectContaining({ customer_id: null }),
+        },
       );
       expect(res).toEqual({
         coupon_id: 42, coupon_code: 'OFF10', discount_amount: 10, kept_inactive: true,
@@ -2548,6 +2554,42 @@ describe('PaymentsService', () => {
       // 4.º argumento = id de la orden existente: habilita conservar su cupón
       // aunque se haya desactivado después de aplicarse.
       expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41, expect.any(Array), expect.any(Array));
+    });
+
+    describe('QUI-1519: la orden guardada tiene un pago avisado', () => {
+      const report = {
+        id: 61, state: 'pending', amount: 1000, store_payment_method_id: 2,
+        gateway_response: { reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' } },
+      };
+      const arrange = () => {
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+        });
+        jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+          total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+        });
+        jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+          coupon_id: null, coupon_code: null, discount_amount: 0,
+        });
+        return tx({ ...order, payments: [report, { ...report, id: 62, gateway_response: {} }] });
+      };
+      const as = (permissions: string[], client: any) =>
+        RequestContextService.runIsolated(
+          { store_id: 1, organization_id: 1, user_id: 5, roles: ['waiter'], permissions } as any,
+          () => (service as any).createOrUpdateOrderFromPos(client, dto(), user),
+        );
+
+      it('caja la cobra y el aviso queda para cerrarse con ese cobro', async () => {
+        const result = await as(['store:cash_registers:movements'], arrange());
+        expect(result.reportedPayments.map((payment: any) => payment.id)).toEqual([61]);
+      });
+
+      it('avisar no da permiso de cobro', async () => {
+        const client = arrange();
+        await expect(as([], client)).rejects.toMatchObject({ errorCode: 'POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001' });
+        expect(client.orders.updateMany).not.toHaveBeenCalled();
+      });
     });
 
     it('assigns a fresh POS order to the locked active session of its cashier', async () => {

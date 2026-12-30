@@ -220,6 +220,7 @@ export class KitchenPrintService {
               id: true,
               order_item_id: true,
               status: true,
+              is_delivery_only: true,
               product: { select: { kds_id: true } },
             },
           },
@@ -259,7 +260,9 @@ export class KitchenPrintService {
       const covered = new Set(tasks.flatMap((task) => task.item_ids));
       const isGone = (i: { id: number; status: string }) =>
         i.status === 'cancelled' && !covered.has(i.id);
-      const gone = ticket.items.filter(isGone);
+      // QUI-1518 — lo «Por entregar» de la pantalla no sale en la comanda: si se
+      // eligió para el papel, está en `goneOnPaper`.
+      const gone = ticket.items.filter((i) => !i.is_delivery_only && isGone(i));
       const goneOnPaper = paperItemsOfTicket(paper, ticketId).filter(isGone);
       if (gone.length + goneOnPaper.length === 0) return ticket.order_id;
       // Reenviada a cocina: la línea vive en otra comanda, no está cancelada.

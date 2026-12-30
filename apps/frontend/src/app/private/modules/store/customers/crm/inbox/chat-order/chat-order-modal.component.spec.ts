@@ -38,6 +38,7 @@ import { PosScaleService } from '../../../../pos/services/pos-scale.service';
 import { PosShippingService } from '../../../../pos/services/pos-shipping.service';
 import { REGISTER_REQUIRED_MESSAGE } from '../../../../pos/utils/register-stock-gate.util';
 import { PosStationBookingService } from '../../../../pos/services/pos-station-booking.service';
+import { ReservationsService } from '../../../../reservations/services/reservations.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { KitchenTicketPrintService } from '../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { CustomerModalComponent } from '../../../components/customer-modal/customer-modal.component';
@@ -45,6 +46,7 @@ import { CustomersService } from '../../../services/customers.service';
 import { ContactMatchModalComponent } from '../components/contact-match-modal.component';
 import type { CrmConversation, CrmMessage } from '../crm-inbox.interface';
 import { CrmInboxService } from '../crm-inbox.service';
+import { ChatOrderCartService } from './chat-order-cart.service';
 import { ChatOrderModalComponent } from './chat-order-modal.component';
 import { ChatOrderPaymentsComponent } from './chat-order-payments.component';
 import type { ChatOrderDraft, CreateChatOrderRequest } from './chat-order.interface';
@@ -225,7 +227,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let fixture: ComponentFixture<ChatOrderModalComponent>;
   let inbox: jasmine.SpyObj<CrmInboxService>;
   let toast: jasmine.SpyObj<ToastService>;
-  let printsOnlyNew: boolean;
+  let listsUnprepared: boolean;
   let orderFields: object;
   let restaurant: { isRestaurantMode: jasmine.Spy; fireOrderItems: jasmine.Spy };
   let created: unknown[];
@@ -285,11 +287,11 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       .createSpy('getShippingMethods')
       .and.returnValue(of([{ id: 4, name: 'Domicilio', type: 'own_fleet', is_active: true }]));
     promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
-    inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
+    inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createBooking', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
     inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info', 'show']);
-    printsOnlyNew = false;
+    listsUnprepared = false;
     orderFields = {};
     restaurant = {
       isRestaurantMode: jasmine.createSpy().and.returnValue(false),
@@ -350,6 +352,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
               ...(!state.customer && alias ? { customer_alias: alias } : {}),
               items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes, ...(i.option_ids?.length ? { option_ids: i.option_ids } : {}), ...(i.option_notes?.length ? { option_notes: i.option_notes } : {}), ...(takeaway ? { is_takeaway: true } : {}) })),
               tiers: state.items.map((i) => i.applied_price_tier_id ?? null),
+              ...(state.notes ? { notes: state.notes } : {}),
               ...(shipping ? { delivery_type: shipping.deliveryType } : {}),
             }),
           },
@@ -384,7 +387,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
               }),
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy(), printsOnlyNew: () => printsOnlyNew } },
+        { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy(), listsUnprepared: () => listsUnprepared } },
         PriceResolverService,
         {
           provide: PriceTierCacheService,
@@ -392,6 +395,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         },
         { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
         { provide: PosStationBookingService, useValue: {} },
+        { provide: ReservationsService, useValue: { getAvailability: () => of([]) } },
       ],
     });
     TestBed.overrideComponent(ChatOrderModalComponent, {
@@ -681,7 +685,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
 
   it('QUI-1507: a printed ticket also receives the chosen drinks', async () => {
     restaurant.isRestaurantMode.and.returnValue(true);
-    printsOnlyNew = true;
+    listsUnprepared = true;
     orderFields = { kitchen_paper_pending_item_ids: [501] };
     inbox.orderDraft.and.returnValue(
       of(draftOf({ delivery: { type: null, address: null, city: null, phrase: null }, payments: [] })),
@@ -689,6 +693,25 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     await open();
     await press('create-order');
     expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [500, 501]);
+  });
+
+  it('QUI-1518: an order with only drinks goes to the kitchen when the ticket lists them', async () => {
+    restaurant.isRestaurantMode.and.returnValue(true);
+    orderExtra = { product_type: 'physical' };
+    orderFields = { kitchen_paper_pending_item_ids: [501] };
+    inbox.orderDraft.and.returnValue(
+      of(draftOf({ delivery: { type: null, address: null, city: null, phrase: null }, payments: [] })),
+    );
+    await open();
+    const cart = fixture.debugElement.injector.get(ChatOrderCartService);
+    const product = cart.product.bind(cart);
+    spyOn(cart, 'product').and.callFake((id) => {
+      const found = product(id);
+      return found && { ...found, product_type: 'physical' };
+    });
+    listsUnprepared = true;
+    await press('create-order');
+    expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [501]);
   });
 
   it('nothing said: cash, pickup in the store and the kitchen receives the dishes', async () => {
@@ -1749,5 +1772,251 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(keys()).toEqual(before);
     expect(localStorage.getItem(STORAGE)).toBe('venta en curso');
     localStorage.removeItem(STORAGE);
+  });
+
+  describe('reservations and every datum of the messages (QUI-1516)', () => {
+    const step = () =>
+      fixture.debugElement.query(By.directive(ShippingStepStub)).componentInstance as ShippingStepStub;
+    const reservation = {
+      service: 'mesa', product_id: 10, date: '2026-12-25', time: '20:00', people: 4,
+      place: null, table_id: null, note: null, phrase: 'una mesa para el viernes a las 8:00 p. m.',
+    };
+    const service = {
+      id: 10, name: 'Reserva de mesa', product_type: 'service', requires_booking: true,
+      booking_mode: 'free_booking', service_duration_minutes: 90, product_variants: [],
+    };
+    const booked: Partial<ChatOrderDraft> = {
+      today: '2026-12-23',
+      reservation,
+      booking_options: { services: [service], tables: [] },
+    };
+    const nothing = { delivery: { type: null, address: null, city: null, phrase: null }, payments: [] };
+    const DONE = { booking_id: 60, booking_number: 'RES60', date: '2026-12-25', start_time: '20:00', replayed: false };
+    const read = (extra: Partial<ChatOrderDraft>) => inbox.orderDraft.and.returnValue(of(draftOf(extra)));
+    const bookingSent = () => inbox.createBooking.calls.mostRecent().args[1];
+    const label = () => text('create-order');
+    const change = async (id: string, value: string, event = 'input') => {
+      const host = all(id)[0];
+      const field = (host.querySelector('input') ?? host) as HTMLInputElement;
+      field.value = value;
+      field.dispatchEvent(new Event(event));
+      await settle();
+    };
+
+    beforeEach(() => inbox.createBooking.and.returnValue(of(DONE)));
+
+    it('a table for Friday at 8 for 4: proposes only the reservation and creates it', async () => {
+      read({ ...booked, ...nothing, lines: [] });
+      await open();
+      expect(label()).toBe('Crear reserva');
+      expect(text('booking-phrase')).toContain('una mesa para el viernes');
+      expect(document.getElementById('chat-order-products')!.classList).toContain('is-hidden');
+      expect(inbox.createBooking).not.toHaveBeenCalled();
+      await press('create-order');
+      expect(inbox.createBooking.calls.mostRecent().args[0]).toBe(3);
+      expect(bookingSent()).toEqual(
+        jasmine.objectContaining({
+          message_ids: [1, 2, 3], customer_id: 5, product_id: 10, date: '2026-12-25', start_time: '20:00', people: 4,
+        }),
+      );
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      expect(created).toEqual([DONE]);
+    });
+
+    it('is created with what the person corrected', async () => {
+      read({ ...booked, ...nothing, lines: [] });
+      await open();
+      await change('booking-date', '2026-12-26');
+      await change('booking-time', '19:30');
+      await change('booking-people', '6');
+      await press('create-order');
+      expect(bookingSent()).toEqual(
+        jasmine.objectContaining({ date: '2026-12-26', start_time: '19:30', people: 6 }),
+      );
+    });
+
+    it('with an order and a reservation creates both, or the one chosen', async () => {
+      read({ ...booked, ...nothing });
+      await open();
+      expect(label()).toBe('Crear orden y reserva');
+      await press('target-order');
+      expect(label()).toBe('Crear orden');
+      expect(all('booking-phrase').length).toBe(0);
+      await press('target-both');
+      await press('create-order');
+      expect(inbox.createBooking).toHaveBeenCalledTimes(1);
+      expect(inbox.createOrder).toHaveBeenCalledTimes(1);
+      expect(created.length).toBe(1);
+    });
+
+    it('if the order fails, the reservation is not created again', async () => {
+      read({ ...booked, ...nothing });
+      inbox.createOrder.and.returnValue(throwError(() => ({ status: 500 })));
+      await open();
+      await press('create-order');
+      expect(text('booking-done')).toContain('RES60');
+      expect(label()).toBe('Crear orden');
+      expect(created).toEqual([]);
+      inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
+      await press('create-order');
+      expect(inbox.createBooking).toHaveBeenCalledTimes(1);
+      expect(created.length).toBe(1);
+    });
+
+    it('if the reservation fails, the order is not created', async () => {
+      read({ ...booked, ...nothing });
+      inbox.createBooking.and.returnValue(throwError(() => ({ status: 409 })));
+      await open();
+      await press('create-order');
+      expect(toast.error).toHaveBeenCalled();
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      expect(label()).toBe('Crear orden y reserva');
+    });
+
+    const SIMILAR = { booking_id: 50, booking_number: 'RES50', date: '2026-12-25', start_time: '20:00' };
+
+    it('a similar reservation is said, never given as created, and another one can be made', async () => {
+      read({ ...booked, ...nothing });
+      inbox.createBooking.and.returnValue(
+        throwError(() => ({
+          status: 409,
+          error: { error_code: 'CRM_CHAT_BOOKING_002', message: 'x', details: { bookings: [SIMILAR] } },
+        })),
+      );
+      await open();
+      await change('booking-people', '8');
+      expect(all('similar-booking').length).toBe(0);
+      await press('create-order');
+      expect(text('similar-booking')).toContain('RES50');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      expect(created).toEqual([]);
+      inbox.createBooking.and.returnValue(of(DONE));
+      await press('confirm-similar-booking');
+      expect(bookingSent()).toEqual(jasmine.objectContaining({ people: 8, confirm_duplicate: true }));
+      expect(sent().confirm_duplicate).toBeUndefined();
+      expect(created.length).toBe(1);
+    });
+
+    it('says before creating that the conversation already has a reservation', async () => {
+      read({ ...booked, ...nothing, lines: [], existing_bookings: [SIMILAR] });
+      await open();
+      expect(text('similar-booking')).toContain('RES50');
+      expect(all('confirm-similar-booking').length).toBe(0);
+    });
+
+    it('a retry warns when the people, the table or the note changed after the lost answer', async () => {
+      read({ ...booked, ...nothing, lines: [] });
+      inbox.createBooking.and.returnValue(throwError(() => ({ status: 0 })));
+      await open();
+      await press('create-order');
+      await change('booking-people', '8');
+      inbox.createBooking.and.returnValue(of({ ...DONE, replayed: true }));
+      await press('create-order');
+      expect(toast.warning.calls.mostRecent().args[0]).toContain('sin tus últimos cambios');
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('a reservation alone keeps the payment and the note of the messages, and says it', async () => {
+      read({ ...booked, ...nothing, lines: [], payments: draftOf().payments, order_note: 'sin timbre' });
+      await open();
+      expect(text('booking-extras')).toContain('Pago acordado: Nequi · sin timbre');
+      await press('create-order');
+      expect(bookingSent().notes).toBe('Pago acordado: Nequi · sin timbre');
+    });
+
+    it('a reservation alone keeps the address of the messages and says it makes its own order', async () => {
+      read({
+        ...booked, ...nothing, lines: [],
+        delivery: { type: 'delivery', address: 'Cra 5 #10-20', city: 'Cali', phrase: 'a domicilio' },
+      });
+      await open();
+      expect(text('booking-own-order')).toBe('La reserva genera su propia orden por el servicio.');
+      expect(text('booking-extras')).toContain('Dirección: Cra 5 #10-20, Cali');
+      await press('create-order');
+      expect(bookingSent().notes).toBe('Dirección: Cra 5 #10-20, Cali');
+    });
+
+    it('does not create a reservation at an hour without a free professional', async () => {
+      const cut = { ...service, booking_mode: 'provider_required', needs_provider: true };
+      read({ ...booked, ...nothing, lines: [], booking_options: { services: [cut], tables: [] } });
+      await open();
+      expect(all('create-order')[0].hasAttribute('disabled')).toBeTrue();
+      expect(text('create-hint')).toContain('Ningún profesional está libre');
+      await press('create-order');
+      expect(inbox.createBooking).not.toHaveBeenCalled();
+    });
+
+    it('nobody said how to pay: the default method is not written as agreed', async () => {
+      read({ ...booked, ...nothing, lines: [] });
+      await open();
+      expect(all('booking-extras').length).toBe(0);
+      await press('create-order');
+      expect(bookingSent().notes).toBeUndefined();
+    });
+
+    it('needs a registered customer, also when the store accepts an alias', async () => {
+      settings = { pos: { allow_alias_sales: true, allow_anonymous_sales: true } };
+      read({ ...booked, ...nothing, lines: [] });
+      await open({ ...conversation, customer: null });
+      expect(all('use-alias').length).toBe(0);
+      expect(text('create-hint')).toContain('La reserva necesita un cliente');
+    });
+
+    it('says why a reservation cannot be created, and offers none without services', async () => {
+      read({ ...booked, booking_options: { services: [], tables: [] } });
+      await open();
+      expect(text('booking-unavailable')).toContain('no tiene servicios');
+      expect(all('target-booking').length).toBe(0);
+      expect(label()).toBe('Crear orden');
+    });
+
+    it('the phone of the message goes in the delivery, with its phrase, and is corrected there', async () => {
+      read({
+        customer: { ...draftOf().customer, phone: '311 000 0000', phone_phrase: 'llámame al 311 000 0000' },
+      });
+      await open();
+      expect((all('contact-phone')[0] as HTMLInputElement).value).toBe('311 000 0000');
+      expect(text('phone-phrase')).toContain('llámame al');
+      expect(step().address()?.['phone_number']).toBe('311 000 0000');
+      await change('contact-phone', '312 000 0000', 'change');
+      expect(step().address()?.['phone_number']).toBe('312 000 0000');
+      expect(all('phone-note').length).toBe(0);
+      expect(inbox.orderDraft).toHaveBeenCalledTimes(1);
+    });
+
+    it('without delivery the phone of the message is written in the note of the order', async () => {
+      read({ ...nothing, customer: { ...draftOf().customer, phone: '311 000 0000' }, order_note: 'sin timbre', order_note_phrase: 'no timbren' });
+      await open();
+      expect(text('phone-note')).toContain('en la nota');
+      expect(text('note-phrase')).toBe('«no timbren»');
+      await press('create-order');
+      expect(sent().sale['notes']).toBe('sin timbre\nTeléfono de contacto: 311 000 0000');
+    });
+
+    it('the name of the message is the alias when there is no customer', async () => {
+      settings = { pos: { allow_alias_sales: true } };
+      read({ ...nothing, customer: { ...draftOf().customer, name: 'Portería' } });
+      await open({ ...conversation, customer: null });
+      expect((all('alias-input')[0] as HTMLInputElement).value).toBe('Portería');
+      await press('create-order');
+      expect(sent().sale['customer_alias']).toBe('Portería');
+    });
+
+    it('an alias corrected or removed stays that way after «Volver a armar»', async () => {
+      settings = { pos: { allow_alias_sales: true } };
+      read({ ...nothing, customer: { ...draftOf().customer, name: 'Portería' } });
+      await open({ ...conversation, customer: null });
+      const again = async () => {
+        await (fixture.componentInstance as unknown as { read(): Promise<void> }).read();
+        await settle();
+      };
+      await change('alias-input', 'Portería torre B');
+      await again();
+      expect((all('alias-input')[0] as HTMLInputElement).value).toBe('Portería torre B');
+      await press('remove-alias');
+      await again();
+      expect(all('alias-input').length).toBe(0);
+    });
   });
 });
