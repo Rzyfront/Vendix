@@ -51,6 +51,7 @@ interface CachedPayload {
   currentPeriodStart?: string | null;
   capabilityPlanId?: number | null;
   capabilityPlanCode?: string | null;
+  rewardPlanId?: number | null;
 }
 
 /**
@@ -160,6 +161,7 @@ export class SubscriptionResolverService {
           : null,
         capabilityPlanId: payload.capabilityPlanId ?? null,
         capabilityPlanCode: payload.capabilityPlanCode ?? null,
+        rewardPlanId: payload.rewardPlanId ?? null,
       };
     } catch (err) {
       this.logger.warn(
@@ -199,6 +201,7 @@ export class SubscriptionResolverService {
           : null,
         capabilityPlanId: resolved.capabilityPlanId ?? null,
         capabilityPlanCode: resolved.capabilityPlanCode ?? null,
+        rewardPlanId: resolved.rewardPlanId ?? null,
       };
       await this.redis.set(
         this.cacheKey(storeId),
@@ -346,6 +349,7 @@ export class SubscriptionResolverService {
       currentPeriodStart: sub.current_period_start,
       capabilityPlanId: capabilityPlan.id,
       capabilityPlanCode: capabilityPlan.code,
+      rewardPlanId: rewardPlan?.id ?? null,
       aiPool: mergeAiPoolLimits(
         aiPoolLimitsFromPlan(capabilityPlan),
         overlayActive && sub.promotional_plan

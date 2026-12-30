@@ -577,6 +577,7 @@ describe('SubscriptionResolverService', () => {
     expect(during.features.text_generation?.monthly_tokens_cap).toBe(999_999);
     expect(during.aiPool).toMatchObject({ tier: 'turbo', monthly_tokens: 900 });
     expect(during.paidPlanId).toBe(1);
+    expect(during.rewardPlanId).toBe(gift.id);
     expect(during.gracePeriodSoftDays).toBe(5);
 
     prismaMock.store_subscriptions.findUnique.mockResolvedValue(
@@ -584,6 +585,7 @@ describe('SubscriptionResolverService', () => {
     );
     const after = await service.resolveSubscription(10);
     expect(after.planCode).toBe('core-free');
+    expect(after.rewardPlanId).toBeNull();
     expect(after.features.text_generation?.monthly_tokens_cap).toBe(200000);
   });
 });

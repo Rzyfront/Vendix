@@ -113,6 +113,8 @@ export interface ResolvedSubscription {
    */
   capabilityPlanId?: number | null;
   capabilityPlanCode?: string | null;
+  /** QUI-1531: better plan given as a reward, while it lasts; `null` = none. */
+  rewardPlanId?: number | null;
 }
 
 export interface AccessCheckResult {
