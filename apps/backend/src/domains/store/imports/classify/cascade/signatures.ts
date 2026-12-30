@@ -12,6 +12,7 @@ import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { DEFAULT_STORE_TIMEZONE, localDateString } from '@common/utils/store-timezone.util';
 import { parseDateCell } from '../../normalize/value-parsers';
 import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
+import { layawayIsOver } from './layaway-status';
 import type {
   ImportDeferredKind,
   ImportFormatClass,
@@ -503,11 +504,11 @@ export function mayHoldStaffAdvances(headers: readonly string[]): boolean {
 }
 
 /** Cells of a plan or a booking that already ended. */
-const ENDED: Readonly<Record<'layaway' | 'booking', RegExp>> = {
-  // «Pagado» is not «Entregado»: the store still has to hand it over.
-  layaway: /^(terminad|finalizad|entregad|completad|cancelad|cerrad|anulad)/,
+const ENDED: Readonly<Record<'layaway' | 'booking', (cell: string) => boolean>> = {
+  // «Pagado» is not «Entregado»: the store still has to hand it over. The load reads it with the same rule.
+  layaway: layawayIsOver,
   // «Pagada» or «Confirmada» may still be for tomorrow.
-  booking: /^(terminad|finalizad|completad|cancelad|cerrad|cumplid|atendid|realizad|anulad|no asistio)/,
+  booking: (cell) => /^(terminad|finalizad|completad|cancelad|cerrad|cumplid|atendid|realizad|anulad|no asistio)/.test(headerKey(cell)),
 };
 const ENDED_NAME = /\b(terminad|finalizad|entregad|cancelad|cerrad|anterior|pasad|historic|historial)/;
 
@@ -580,7 +581,7 @@ function rowEndedOf(what: 'layaway' | 'booking', columns: readonly HeaderSet[], 
   return (cells) => {
     const cell = (index: number) => (index < 0 ? '' : (cells[index] ?? '').trim());
     if (what === 'layaway' && owed.some((index) => /[1-9]/.test(cell(index)))) return false;
-    if (cell(state)) return ENDED[what].test(headerKey(cell(state)));
+    if (cell(state)) return ENDED[what](cell(state));
     if (what === 'layaway') return named;
     // The name of the sheet only speaks for a row without a date.
     if (!cell(day)) return named;

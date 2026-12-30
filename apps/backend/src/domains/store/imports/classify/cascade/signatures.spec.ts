@@ -36,6 +36,14 @@ describe('firmas del nivel R', () => {
     expect(headerSignature(['Cliente', 'Factura', 'Fecha', 'Concepto', 'Total', 'Saldo'])).toBeNull();
   });
 
+  it.each([
+    ...['Pagado y entregado', 'Ya entregado', 'Plan terminado', 'Separe anulado', 'Entregado'].map((status) => [status, 'layaway_history'] as const),
+    ...['Sin entregar', 'No entregado', 'Pendiente por entregar', 'Pagado', 'Devuelto', 'Vigente'].map((status) => [status, null] as const),
+  ])('un plan separe «%s» → %s: la misma regla con que se carga (u6-39)', (status, kind) => {
+    const evidence = historyEvidence(['Cliente', 'Artículo', 'Plazo', 'Total', 'Estado'], 'Planes separe', [['Ana', 'Nevera', '30', '9000', status]]);
+    expect(evidence?.level === 'strong' ? evidence.kind : null).toBe(kind);
+  });
+
   it('ventas históricas (con CUFE o factura + total + fecha) son unsupported; la cartera no', () => {
     expect(headerSignature(['Factura', 'Fecha', 'Cliente', 'Total'])).toMatchObject({
       outcome: 'unsupported',
