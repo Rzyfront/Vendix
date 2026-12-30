@@ -24,6 +24,9 @@ export type OrderEventType =
    * anterior NO se borra: su llave queda en el payload. Payload: lo de
    * `payment_receipt_uploaded` + `previous_receipt_key`, `previous_uploaded_at`. */
   | 'payment_receipt_replaced'
+  /** QUI-1519: se corrigió un aviso de pago antes de que caja lo registrara. `paymentId`
+   * + `amount` (el nuevo). Payload: `from_amount`, `from_method`, `to_method`. */
+  | 'payment_report_corrected'
   | 'refund_created'
   | 'refund_resolved'
   /** QUI-1397: una devolución de dinero sin producto quedó como descuento. `amount` =

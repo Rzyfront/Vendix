@@ -185,6 +185,8 @@ export const KNOWN_SECTIONS = [
   'payment_voice',
   // Transferencias por verificar (QUI-1488). Sección + DTO, ver `scheduled_orders`.
   'transfer_verification',
+  // Avisos de pago de los meseros (QUI-1519). Sección + DTO, ver `scheduled_orders`.
+  'reported_payments',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
   // Voz de toda la tienda (QUI-1466). Sección + DTO, ver `scheduled_orders`.
@@ -1162,6 +1164,14 @@ export class SettingsService {
       (updatedSettings as any).transfer_verification = {
         ...((currentSettings as any).transfer_verification ?? {}),
         ...dto.transfer_verification,
+      };
+    }
+
+    // `reported_payments` se mezcla por clave: el interruptor no borra los roles elegidos.
+    if (dto.reported_payments !== undefined) {
+      (updatedSettings as any).reported_payments = {
+        ...((currentSettings as any).reported_payments ?? {}),
+        ...dto.reported_payments,
       };
     }
 

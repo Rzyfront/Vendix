@@ -942,6 +942,12 @@
       <p>No tienes que pagar nada más. ¡Buen provecho!</p>
     </div>
   </div>
+  } @else if (payment_notice(); as notice) {
+  <app-table-payment-notice-form
+    [initialMethodId]="notice.methodId"
+    [payment]="notice.payment"
+    (sent)="onNoticeSent()"
+    (cancelled)="payment_notice.set(null)" />
   } @else if (!choosing_other_method() && table_context.paymentPending(); as pending) {
   <div class="pay-status pay-status--pending">
     <app-icon name="hourglass" size="22"></app-icon>
@@ -958,10 +964,14 @@
       } @else {
       <strong>Esperando que caja confirme tu pago</strong>
       <p>Le avisamos al equipo. Te avisaremos cuando validen el pago.</p>
+      @if (can_pay_rest()) {
+      <p>Faltan {{ table_payable_amount() | currency }} de la cuenta.</p>
+      }
       }
     </div>
   </div>
-  @if (table_context.manualPaymentPending()) {
+  <app-table-payment-notices (edit)="editNotice($event)" (withdraw)="withdrawNotice($event)" />
+  @if (can_upload_receipt()) {
   <app-table-receipt-upload [paymentId]="pending.payment_id" />
   }
   @if (can_pay_rest()) {

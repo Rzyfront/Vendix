@@ -264,6 +264,15 @@ export class CreatePlanDto {
   auto_accounting_enabled?: boolean;
 
   /**
+   * QUI-1522: automatic validation of payments with AI. `false` = the stores
+   * of the plan only get the score and recommendation. Omitted on create =
+   * column default (`false`); omitted on update keeps the value.
+   */
+  @IsOptional()
+  @IsBoolean()
+  auto_payment_validation_enabled?: boolean;
+
+  /**
    * QUI-1093: how many store-administration sessions (one per device) of a
    * store may be open at the same time. `null` = unlimited. Omitted on create
    * = `null`; omitted on update keeps the stored value, `null` clears it.

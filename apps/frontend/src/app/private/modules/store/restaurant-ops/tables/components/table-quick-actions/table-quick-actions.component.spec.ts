@@ -67,6 +67,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
   let finishScreen: jasmine.Spy;
   let permissions: ReturnType<typeof signal<string[]>>;
   let lastEvent: ReturnType<typeof signal<unknown>>;
+  let settings: ReturnType<typeof signal<object>>;
   let changed: number;
   let finished: number;
   let leaving: number;
@@ -90,6 +91,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
       'store:table_sessions:read', 'store:table_sessions:update', 'store:pos:access', 'store:orders:read',
       'store:tables:update', 'store:kitchen_fire:read', 'store:kitchen_fire:create',
     ]);
+    settings = signal<object>({ restaurant: { enable_table_checkout: true } });
     await TestBed.configureTestingModule({
       imports: [TableQuickActionsComponent],
       providers: [
@@ -109,7 +111,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
         { provide: LodgingReservationsService, useValue: {} },
         {
           provide: StoreSettingsFacade,
-          useValue: { settings: signal({ restaurant: { enable_table_checkout: true } }) },
+          useValue: { settings },
         },
         {
           provide: AuthFacade,
@@ -329,6 +331,28 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
       }
       expect(toast.warning).toHaveBeenCalledTimes(1);
       expect(host.isPayOpen()).toBeTrue();
+    });
+  });
+
+  describe('QUI-1519: la tienda no cobra en la mesa', () => {
+    beforeEach(() => {
+      settings.set({ restaurant: { enable_table_checkout: false } });
+      api.getSession.and.returnValue(of(session({}, { has_reported_payments: true })));
+    });
+
+    it('quien maneja caja registra lo avisado desde el menú, en el cobro de la orden', async () => {
+      permissions.update((own) => [...own, 'store:cash_registers:movements']);
+      await open();
+      expect(ids()).toContain('register-payment');
+      host.choose('register-payment');
+      expect(leaving).toBe(1);
+      expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders', 30], { queryParams: { pagar: 1 } });
+    });
+
+    it('el mesero no lo ve', async () => {
+      await open();
+      expect(ids()).toContain('view-order');
+      expect(ids()).not.toContain('register-payment');
     });
   });
 

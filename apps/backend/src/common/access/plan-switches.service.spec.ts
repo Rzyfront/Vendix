@@ -21,11 +21,12 @@ describe('PlanSwitchesService (QUI-1092)', () => {
     feature_matrix: [],
     vex_editor_enabled: true,
     auto_accounting_enabled: false,
+    auto_payment_validation_enabled: false,
     ...over,
   });
   const ROWS = [
     row({ code: 'vendix-impulsa', name: 'Vendix Impulsa', base_price: 49900, electronic_emission_enabled: false }),
-    row({ code: 'ia-business', name: 'IA Business', base_price: 190000, electronic_emission_enabled: true, feature_matrix: [AI_FLOWS], auto_accounting_enabled: true }),
+    row({ code: 'ia-business', name: 'IA Business', base_price: 190000, electronic_emission_enabled: true, feature_matrix: [AI_FLOWS], auto_accounting_enabled: true, auto_payment_validation_enabled: true }),
     row({ code: 'ia-business-annual', name: 'IA Business', base_price: 1900000, billing_cycle: 'annual', feature_matrix: [AI_FLOWS], archived_at: new Date() }),
     row({ code: 'ia-promo', name: 'Promo', base_price: 1, feature_matrix: [AI_FLOWS], is_promotional: true }),
     row({ code: 'ia-private', name: 'Privado', base_price: 2, feature_matrix: [AI_FLOWS], resellable: false }),
@@ -60,6 +61,7 @@ describe('PlanSwitchesService (QUI-1092)', () => {
       ai_workflow_nodes_enabled: true,
       vex_editor_enabled: true,
       auto_accounting_enabled: true,
+      auto_payment_validation_enabled: true,
     });
     await expect(svc.switchValue('sin-vex', 'vex_editor_enabled')).resolves.toBe(false);
     await expect(svc.switchValue('vendix-impulsa', 'auto_accounting_enabled')).resolves.toBe(false);
@@ -68,6 +70,7 @@ describe('PlanSwitchesService (QUI-1092)', () => {
       ai_workflow_nodes_enabled: null,
       vex_editor_enabled: null,
       auto_accounting_enabled: null,
+      auto_payment_validation_enabled: null,
     });
     await expect(svc.emissionEnabled(null)).resolves.toBeNull();
   });
@@ -99,6 +102,8 @@ describe('PlanSwitchesService (QUI-1092)', () => {
     expect(vex.map((offer) => offer.code)).toEqual(['vendix-impulsa', 'emprendedor-pro', 'ia-business']);
     const accounting = await svc.offersWith('auto_accounting_enabled');
     expect(accounting.map((offer) => offer.code)).toEqual(['ia-business']);
+    const autoPayments = await svc.offersWith('auto_payment_validation_enabled');
+    expect(autoPayments.map((offer) => offer.code)).toEqual(['ia-business']);
     await expect(svc.emissionOffers()).resolves.toEqual([
       expect.objectContaining({ code: 'ia-business' }),
     ]);

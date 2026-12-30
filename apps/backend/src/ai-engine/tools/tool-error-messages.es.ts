@@ -763,6 +763,14 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
   LOYALTY_NOT_AVAILABLE:
     'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_CARD_NOT_FOUND:
+    'Esta tarjeta no está disponible. Actívala de nuevo en la tienda.',
+  LOYALTY_TERMS_CHANGED:
+    'Las condiciones de la tarjeta cambiaron. Léelas de nuevo y vuelve a activarla.',
+  LOYALTY_ENROLL_BUSY:
+    'Hay muchas activaciones en este momento. Espera un minuto e intenta de nuevo.',
+  LOYALTY_CARD_CUSTOMER_REQUIRED:
+    'Varios clientes tienen ese celular. Elige de quién es la tarjeta.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   LOYALTY_ISSUER_NOT_FOUND:

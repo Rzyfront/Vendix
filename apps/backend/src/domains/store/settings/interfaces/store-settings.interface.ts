@@ -670,6 +670,9 @@ export interface StoreSettings {
   // Transferencias por verificar (QUI-1488): sin clave = cerrar la venta y verificar después
   transfer_verification?: TransferVerificationSettings;
 
+  // Avisos de pago de los meseros (QUI-1519): sin clave = apagado
+  reported_payments?: ReportedPaymentsSettings;
+
   // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
   // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
   purchases?: PurchasesSettings;
@@ -684,6 +687,13 @@ export interface StoreSettings {
 
   // Legacy: Mantener por compatibilidad temporal (redundante con branding)
   app?: AppSettings;
+}
+
+/** QUI-1519 — «Los meseros pueden avisar pagos». No da permiso de cobro. */
+export interface ReportedPaymentsSettings {
+  enabled?: boolean;
+  /** Nombres de los roles que pueden avisar. */
+  roles?: string[];
 }
 
 export interface PurchasesSettings {
@@ -1507,6 +1517,12 @@ export interface RestaurantSettings {
    * `kitchen-fire/kds-delivery.util.ts`.
    */
   kds_delivery_mode?: KdsDeliveryMode;
+  /**
+   * QUI-1518 — «Incluir en la comanda productos que no se preparan» (absent/null
+   * => 'off'). Paper only, physical and hybrid kitchens; unrelated to
+   * `kds_delivery_mode`. Read only via `kitchen-fire/kds-delivery.util.ts`.
+   */
+  paper_delivery_mode?: KdsDeliveryMode;
   /**
    * QUI-1313 — «No permitir cerrar mesa sin pago» (absent/null => off). When
    * on, closing a table session or freeing its table is rejected while its

@@ -187,13 +187,19 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
   });
 
   describe('QUI-1507 — cocina física: solo sale el papel', () => {
-    const paperTx = (over: { kitchen_auto_fire?: unknown; schedule?: unknown } = {}) => {
-      const tx = buildTx({ mode: 'selected', lines: [line(1, true, null), line(2, null, null)] }) as any;
+    const paperTx = (over: { kitchen_auto_fire?: unknown; restaurant?: Record<string, unknown> } = {}) => {
+      const chosen = (id: number, paper_delivery: boolean | null) => {
+        const row = line(id, null, null);
+        return { ...row, products: { ...row.products, paper_delivery } };
+      };
+      const tx = buildTx({ mode: 'selected', lines: [chosen(1, true), chosen(2, null)] }) as any;
       const settings = {
         restaurant: {
-          kds_delivery_mode: 'selected', kitchen_mode: 'physical', kitchen_auto_fire: over.kitchen_auto_fire,
+          paper_delivery_mode: 'selected', kitchen_mode: 'physical', kitchen_auto_fire: over.kitchen_auto_fire,
+          ...over.restaurant,
         },
       };
+      tx.kds.findMany = jest.fn().mockResolvedValue([{ id: 1 }, { id: 2 }]);
       tx.store_settings.findFirst.mockResolvedValue({ settings });
       tx.order_events = { findMany: jest.fn().mockResolvedValue([]) };
       tx.kitchen_tickets.updateMany = jest.fn();
@@ -243,6 +249,61 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       expect(tx.kitchen_print_tasks.createMany.mock.calls[0][0].data).toMatchObject([
         { kitchen_ticket_id: 500, document_id: '500:round' },
       ]);
+    });
+
+    describe('QUI-1518 — cocina híbrida: el KDS y la comanda se eligen por separado', () => {
+      const send = async (restaurant: Record<string, unknown>) => {
+        const tx = paperTx({
+          kitchen_auto_fire: { enabled: true },
+          restaurant: {
+            kitchen_mode: 'hybrid',
+            hybrid_printing: { print_trigger: 'on_fire', screen_only_kds_ids: [] },
+            ...restaurant,
+          },
+        });
+        const { service } = withHistory();
+        const res = await service.sendDeliveryLinesInTx(tx, 1, 7, { paper: true });
+        return {
+          res,
+          tickets: tx.kitchen_tickets.create.mock.calls.map(([a]: any) => a.data),
+          printed: tx.kitchen_print_tasks.createMany.mock.calls.flatMap(([a]: any) =>
+            a.data.map((task: any) => task.kitchen_ticket_id),
+          ),
+        };
+      };
+
+      it('KDS sí y comanda no: va a la pantalla y no imprime', async () => {
+        const { res, tickets, printed } = await send({ kds_delivery_mode: 'all', paper_delivery_mode: 'off' });
+        expect(res.orderItemIds).toEqual([1, 2]);
+        expect(res.paperItemIds).toBeUndefined();
+        expect(tickets).toHaveLength(1);
+        expect(tickets[0].status).toBe('pending');
+        expect(printed).toEqual([]);
+      });
+
+      it('comanda sí y KDS no: solo sale la hoja, sin nada esperando en la pantalla', async () => {
+        const { res, tickets, printed } = await send({ kds_delivery_mode: 'off' });
+        expect(res).toMatchObject({ orderItemIds: [], paperItemIds: [1] });
+        expect(tickets).toHaveLength(1);
+        expect(tickets[0]).toMatchObject({ status: 'delivered', kds_id: 1 });
+        expect(tickets[0]).not.toHaveProperty('items');
+        expect(printed).toEqual([500]);
+      });
+
+      it('las dos: cada una con lo que se eligió en su opción', async () => {
+        const { res, tickets, printed } = await send({ kds_delivery_mode: 'all' });
+        expect(res).toMatchObject({ orderItemIds: [1, 2], paperItemIds: [1], createdTicketIds: [500, 501] });
+        expect(tickets.map((t: any) => t.status)).toEqual(['pending', 'delivered']);
+        expect(printed).toEqual([501]);
+      });
+
+      it('la hoja sale en una estación que imprima', async () => {
+        const { tickets } = await send({
+          kds_delivery_mode: 'off',
+          hybrid_printing: { print_trigger: 'on_fire', screen_only_kds_ids: [1] },
+        });
+        expect(tickets[0].kds_id).toBe(2);
+      });
     });
 
     it('dryRun solo cuenta', async () => {

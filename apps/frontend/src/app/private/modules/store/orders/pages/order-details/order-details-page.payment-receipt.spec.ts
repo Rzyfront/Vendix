@@ -166,4 +166,14 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       'Comprobante de pago reemplazado (el anterior queda guardado)',
     );
   });
+
+  it('QUI-1519: el historial dice qué pasó con un aviso de pago; los demás anulados siguen igual', () => {
+    const label = (payload: object | null) =>
+      orderEventLabel({ event_type: 'payment_cancelled', from_state: null, to_state: null, amount: null, payload } as any, String);
+    expect(label({ reported: true, registered_as_payment_id: 90 })).toBe('Aviso de pago registrado por caja');
+    expect(label({ reported: true, registered_as_payment_id: null })).toBe(
+      'Aviso de pago anulado: caja registró la cuenta de otra forma',
+    );
+    expect(label(null)).toBe('Pago anulado');
+  });
 });

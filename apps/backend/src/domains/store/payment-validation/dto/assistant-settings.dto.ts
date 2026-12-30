@@ -26,6 +26,7 @@ export class UpdateAssistantSettingsDto {
   @IsBoolean()
   notices_email_enabled?: boolean;
 
+  /** En `auto` es obligatoria: se enciende sola al activarlo y no se puede apagar (QUI-1522). */
   @IsOptional()
   @IsBoolean()
   ai_enabled?: boolean;
@@ -35,12 +36,12 @@ export class UpdateAssistantSettingsDto {
   @IsBoolean()
   auto_finish_orders?: boolean;
 
-  /** Pasar a `auto` exige `acknowledge_auto_risk`, `disclaimer_version` y el asistente encendido (QUI-1449). */
+  /** Pasar a `auto` exige `acknowledge_auto_risk`, `disclaimer_version`, el asistente encendido (QUI-1449) y un plan que la incluya (QUI-1522). */
   @IsOptional()
   @IsIn(['indicator', 'auto'])
   mode?: 'indicator' | 'auto';
 
-  /** La persona aceptó el riesgo de la validación automática (en pruebas): al activarla, subir el tope, bajar el umbral o apagar la IA. */
+  /** La persona aceptó el riesgo de la validación automática (en pruebas): al activarla, subir el tope o bajar el umbral. */
   @IsOptional()
   @IsBoolean()
   acknowledge_auto_risk?: boolean;

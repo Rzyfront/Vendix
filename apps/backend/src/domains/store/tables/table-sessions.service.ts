@@ -12,6 +12,7 @@ import {
   table_status_enum,
 } from '@prisma/client';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
+import { isReportedPayment, reportedMark } from '../reported-payments/reported-payment.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -273,6 +274,8 @@ export interface TableSessionView {
     kitchen_paper_ticket_ids?: number[];
     /** QUI-1488 — la cuenta espera que Pagos verifique su transferencia (booleano, sin montos). */
     awaiting_transfer: boolean;
+    /** QUI-1519 — hay pagos avisados que caja no ha registrado. Ausente para cocina. */
+    has_reported_payments?: boolean;
     /** QUI-1440 — lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
     delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
@@ -3299,18 +3302,23 @@ export class TableSessionsService {
           order_id: orderId,
           state: 'pending',
           financial_account_id: null,
-          store_payment_method: {
-            system_payment_method: { type: { in: [...STAFF_CONFIRMED_METHODS] } },
-          },
         },
-        select: { id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true },
+        select: {
+          id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true,
+          store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
+        },
       })
-    ).filter(
-      (payment) =>
-        !isAwaitingBank(payment) &&
-        (payment.gateway_response as { table_session_id?: number } | null)
-          ?.table_session_id != null,
-    );
+    ).filter((payment) => {
+      if (isAwaitingBank(payment)) return false;
+      // QUI-1519: también los avisos, con cualquier método.
+      if (isReportedPayment(payment)) return true;
+      const type = payment.store_payment_method?.system_payment_method?.type;
+      return (
+        !!type &&
+        STAFF_CONFIRMED_METHODS.has(type) &&
+        (payment.gateway_response as { table_session_id?: number } | null)?.table_session_id != null
+      );
+    });
     if (!pending.length) return 0;
 
     const order = await client.orders.findUnique({
@@ -4018,11 +4026,14 @@ export class TableSessionsService {
         forStaff ? withCreditReceivable(this.prisma, order) : null,
         this.signLineImages(signImages ? (order?.order_items ?? []) : []),
         forStaff ? readDeliveredCancelGate(this.prisma, order) : null,
-        // QUI-1507 — cocina física: lo elegido que va en la comanda sin prepararse.
-        // Sin una línea viva que no pase por cocina no hay nada que leer.
+        // QUI-1507 — lo elegido que va en la comanda sin prepararse. Sin una línea
+        // viva que no se cocine no hay nada que leer.
         forStaff &&
         order.order_items.some(
-          (it) => it.product_id != null && !it.cancelled_at && !it.kitchen_ticket_items?.length,
+          (it) =>
+            it.product_id != null &&
+            !it.cancelled_at &&
+            !it.kitchen_ticket_items?.some((row) => !row.is_delivery_only),
         )
           ? loadKitchenPaperView(this.prisma, order.store_id, order.id, settings)
           : null,
@@ -4126,6 +4137,9 @@ export class TableSessionsService {
             ...(!creditOrder
               ? {}
               : {
+                  has_reported_payments: (order.payments ?? []).some(
+                    (payment) => isReportedPayment(payment) && !isAwaitingBank(payment),
+                  ),
                   balance_due: tableOrderBalanceDue(
                     creditOrder,
                     order.payments,
@@ -4642,6 +4656,9 @@ export class TableSessionsService {
       state: p.state,
       awaiting_bank: isAwaitingBank(p),
       bank_rejected: isRejectedAwaitedTransfer(p),
+      reported: isReportedPayment(p)
+        ? { source: reportedMark(p)?.source, by_name: reportedMark(p)?.by_name ?? null }
+        : null,
       created_at: p.created_at,
       paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,
@@ -4835,7 +4852,8 @@ export class TableSessionsService {
         payment.store_payment_method?.system_payment_method?.type ?? null;
       // 3. Manual-only gate. Wompi/webhook payments are finalized by the
       //    gateway; staff must not re-confirm them.
-      if (!methodType || !STAFF_CONFIRMED_METHODS.has(methodType)) {
+      const reported = isReportedPayment(payment);
+      if (!methodType || !(STAFF_CONFIRMED_METHODS.has(methodType) || reported)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_METHOD_DISABLED_001,
           `El método de pago (${methodType ?? 'desconocido'}) no puede ser confirmado por staff. Use el webhook del procesador.`,
@@ -4851,7 +4869,7 @@ export class TableSessionsService {
       }
 
       // Bajo el bloqueo: otro equipo pudo confirmarla o rechazarla en Pagos.
-      if (bank && !isAwaitingBank(payment)) {
+      if (bank && !isAwaitingBank(payment) && (!reported || isRejectedAwaitedTransfer(payment))) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
       if (!bank && isAwaitingBank(payment)) {

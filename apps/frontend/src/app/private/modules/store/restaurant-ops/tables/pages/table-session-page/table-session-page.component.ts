@@ -1,6 +1,8 @@
 import { Component, computed, effect, inject, OnInit, signal, untracked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ReportPaymentLauncherComponent } from '../../../../reported-payments/components/report-payment-launcher.component';
+import { reportedByLabel } from '../../../../reported-payments/reported-payments.model';
 import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
 import {
   PAYMENT_CONFIRM_BY_CASHIER,
@@ -61,6 +63,7 @@ import {
   lineServicePhase,
   LineServicePhase,
 } from '../../../kds/utils/order-item-service-state.util';
+import { printableKitchenTicketIds } from '../../../kds/utils/printable-tickets.util';
 import {
   GroupedTableItem,
   TableItemGroupsComponent,
@@ -151,6 +154,7 @@ const HEADER_MENU_ACTIONS: readonly TableAccountActionId[] = [
     TableAccountWindowsComponent,
     AlertBannerComponent,
     VexFabClearDirective,
+    ReportPaymentLauncherComponent,
   ],
   templateUrl: './table-session-page.component.html',
   styleUrl: './table-session-page.component.scss',
@@ -304,6 +308,27 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   readonly pendingPayments = signal<PaymentPendingView[]>([]);
   /** QUI-1488 — todos ya se confirmaron aquí y solo falta verificarlos en Pagos. */
   readonly onlyAwaitingBank = computed(() => this.pendingPayments().every((payment) => payment.awaiting_bank));
+  /** QUI-1519 — caja registra lo avisado en el cobro de la mesa, que abre con todo puesto. */
+  protected readonly canRegisterReports = computed(() => this.canConfirmPayments());
+  protected readonly hasReports = computed(() => this.pendingPayments().some((payment) => payment.reported));
+  /** «Avisar pago» se vuelve a consultar cuando cambian la cuenta o sus pagos. */
+  protected readonly reportsKey = computed(() =>
+    [
+      this.orderTotal(),
+      this.session()?.order?.balance_due,
+      ...this.pendingPayments().map((payment) => `${payment.id}:${payment.amount}:${payment.awaiting_bank}:${payment.bank_rejected}`),
+    ].join('|'),
+  );
+
+  protected reporterOf(payment: PaymentPendingView): string | null {
+    const mark = payment.reported;
+    return mark ? reportedByLabel({ source: mark.source, reported_by: mark.by_name }) : null;
+  }
+
+  protected override registerReports(): void {
+    this.isPendingPaymentsOpen.set(false);
+    super.registerReports();
+  }
   /** QUI-1351 — pagos ya recibidos: se les puede adjuntar el comprobante después. */
   readonly receivedPayments = signal<PaymentPendingView[]>([]);
   /** Solo confirma quien maneja caja; los demás leen «Lo confirma caja». */
@@ -496,6 +521,16 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     interval(60_000)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.now.set(Date.now()));
+
+    // QUI-1519 — se llegó desde un aviso de pago (`?cobrar=1`): se abre el cobro una vez.
+    let payOnLoad = this.route.snapshot.queryParamMap?.get('cobrar') === '1';
+    effect(() => {
+      if (!payOnLoad || this.isLoading() || !this.session()?.order_id) return;
+      payOnLoad = false;
+      untracked(() => {
+        if (this.canRegisterReports() && this.checkoutEnabled()) this.openPay();
+      });
+    });
 
     // QUI-1347: sin pagos no hay lista que mostrar.
     effect(() => {
@@ -897,18 +932,13 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   }
 
   /** Ids distintos de tickets de cocina no cancelados de la cuenta actual. */
-  readonly printableTicketIds = computed<number[]>(() => {
-    const ids = new Set<number>();
-    for (const item of this.items()) {
-      for (const row of item.kitchen_ticket_items ?? []) {
-        if (row.status === 'cancelled' || row.kitchen_ticket?.status === 'cancelled') continue;
-        ids.add(row.kitchen_ticket_id);
-      }
-    }
-    // QUI-1507 — física imprime la primera: los platos van antes.
-    for (const id of this.session()?.order?.kitchen_paper_ticket_ids ?? []) ids.add(id);
-    return Array.from(ids);
-  });
+  readonly printableTicketIds = computed<number[]>(() =>
+    printableKitchenTicketIds(
+      this.items(),
+      this.session()?.order?.kitchen_paper_ticket_ids,
+      this.kitchenTicketPrint.isHybridKitchen(),
+    ),
+  );
 
   /** Boton "Imprimir comanda" (cocina fisica o hibrida, QUI-1301): reimprime los tickets de la cuenta. */
   printKitchenTickets(): void {

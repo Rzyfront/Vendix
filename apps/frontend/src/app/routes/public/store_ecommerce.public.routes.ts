@@ -250,6 +250,20 @@ export const storeEcommercePublicRoutes: Routes = [
           ),
       },
       {
+        path: 'fidelidad',
+        loadComponent: () =>
+          import('../../public/ecommerce/pages/loyalty/loyalty-enroll.component').then(
+            (c) => c.LoyaltyEnrollComponent,
+          ),
+      },
+      {
+        path: 'fidelidad/:token',
+        loadComponent: () =>
+          import('../../public/ecommerce/pages/loyalty/loyalty-card.component').then(
+            (c) => c.LoyaltyCardComponent,
+          ),
+      },
+      {
         path: 'seguimiento-servicio/:token',
         loadComponent: () =>
           import('../../public/ecommerce/pages/service-session-progress/service-session-progress.component').then(

@@ -134,6 +134,9 @@ src/common/workflows/contract/workflow-validator.spec.ts
 src/domains/api-v1/api-v1-support-documents.controller.spec.ts
 src/domains/ecommerce/account/account-order-stream.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
+src/domains/ecommerce/loyalty/ecommerce-loyalty.service.spec.ts
+src/domains/ecommerce/loyalty/loyalty-limits.service.spec.ts
+src/domains/ecommerce/loyalty/loyalty-site.service.spec.ts
 src/domains/ecommerce/payment-requests/payment-requests-public.service.spec.ts
 src/domains/ecommerce/shared/order-progress-stream.util.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
@@ -231,6 +234,7 @@ src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
 src/domains/store/analytics/utils/reversal-reason.util.spec.ts
 src/domains/store/brands/brands.service.spec.ts
 src/domains/store/bulk-import/bulk-import.module.spec.ts
+src/domains/store/bulk-import/handlers/products-bulk-import.handler.kitchen.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
 src/domains/store/cash-registers/cash-registers.service.spec.ts
@@ -389,6 +393,7 @@ src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/cards/card-link.rules.spec.ts
 src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
 src/domains/store/loyalty/passes/issuer-key.spec.ts
@@ -499,6 +504,7 @@ src/domains/store/payment-validation/inbound/email-signature-verifier.service.sp
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
 src/domains/store/payment-validation/insights/payment-insights.spec.ts
+src/domains/store/payment-validation/services/order-payment-seal.service.spec.ts
 src/domains/store/payment-validation/services/payment-assistant-settings.service.spec.ts
 src/domains/store/payment-validation/services/payment-assistant-test.service.spec.ts
 src/domains/store/payment-validation/services/payment-bank-guide.service.spec.ts
@@ -603,6 +609,8 @@ src/domains/store/promotions/promotion-engine/promotion-engine.service.spec.ts
 src/domains/store/promotions/promotion-usage.util.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
+src/domains/store/reported-payments/reported-payment.util.spec.ts
+src/domains/store/reported-payments/reported-payments.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
 src/domains/store/reservations/booking-order-paid.util.spec.ts
 src/domains/store/reservations/order-line-bookings.service.spec.ts

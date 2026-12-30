@@ -132,7 +132,7 @@ import {
   withoutTaxFromMap,
 } from '../../utils/product-tax-inclusive.util';
 import { ProductUtils } from '../../utils/product.utils';
-import { kdsDeliveryPayload } from '../../utils/product-kds-delivery.util';
+import { deliveryChoiceOf, deliveryPayload } from '../../utils/product-kds-delivery.util';
 import { getVariantStockRequirements } from '../../utils/variant-stock-requirements.util';
 import {
   describePriceTierRule,
@@ -745,6 +745,7 @@ export class ProductCreatePageComponent {
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   /** Cocina fisica: la estacion KDS se oculta en el form (el dato se conserva). */
   readonly isPhysicalKitchen = this.kitchenTicketPrint.isPhysicalKitchen;
+  readonly isHybridKitchen = this.kitchenTicketPrint.isHybridKitchen;
   private barcodeService = inject(PosBarcodeService);
   private readonly authFacade = inject(AuthFacade);
   private readonly fiscalGate = inject(FiscalGateService);
@@ -3375,6 +3376,8 @@ export class ProductCreatePageComponent {
         // QUI-1278 — entrega por KDS de un producto que no se prepara:
         // 'inherit' = según la tienda (null), 'yes' = true, 'no' = false.
         kds_delivery: ['inherit' as 'inherit' | 'yes' | 'no'],
+        // QUI-1518 — igual, para la comanda impresa. No depende del anterior.
+        paper_delivery: ['inherit' as 'inherit' | 'yes' | 'no'],
         // Multi-tarifa (Phase 4). Empaque ahora vive en cada tarifa.
         has_multiple_price_tiers: [false],
         // Si la tienda en línea ofrece TAMBIÉN la unidad suelta junto a las
@@ -3819,12 +3822,8 @@ export class ProductCreatePageComponent {
         (product as any).preconsultation_template_id || null,
       preparation_time_minutes: product.preparation_time_minutes || null,
       kds_id: (product as any).kds_id ?? null,
-      kds_delivery:
-        product.kds_delivery === true
-          ? 'yes'
-          : product.kds_delivery === false
-            ? 'no'
-            : 'inherit',
+      kds_delivery: deliveryChoiceOf(product.kds_delivery),
+      paper_delivery: deliveryChoiceOf(product.paper_delivery),
       // Multi-tarifa (Phase 4). Empaque ahora vive en cada tarifa.
       has_multiple_price_tiers: !!product.has_multiple_price_tiers,
       // `undefined` en un producto anterior a la columna ⇒ true (se ofrece).
@@ -5572,6 +5571,7 @@ export class ProductCreatePageComponent {
       preparation_time_minutes: 'Tiempo de preparación',
       kds_id: 'Estación de preparación',
       kds_delivery: 'Entrega por KDS',
+      paper_delivery: 'Incluir en la comanda',
     };
 
     // (a) Errores de FormControl ------------------------------------------
@@ -6386,10 +6386,16 @@ export class ProductCreatePageComponent {
         : { kds_id: formValue.kds_id ? Number(formValue.kds_id) : null }),
       // QUI-1278 — null = según la tienda. Solo aplica a productos físicos de
       // tiendas restaurante.
-      // Solo viaja si la persona lo cambió (ver `kdsDeliveryPayload`).
+      // Solo viaja si la persona lo cambió (ver `deliveryPayload`).
       ...(this.showKdsDeliveryField()
-        ? kdsDeliveryPayload(formValue.kds_delivery, {
+        ? deliveryPayload('kds_delivery', formValue.kds_delivery, {
             dirty: !!this.productForm.get('kds_delivery')?.dirty,
+            editing: this.isEditMode(),
+          })
+        : {}),
+      ...(this.showPaperDeliveryField()
+        ? deliveryPayload('paper_delivery', formValue.paper_delivery, {
+            dirty: !!this.productForm.get('paper_delivery')?.dirty,
             editing: this.isEditMode(),
           })
         : {}),
@@ -7825,22 +7831,7 @@ export class ProductCreatePageComponent {
     return this.productForm?.get('product_type')?.value === 'prepared';
   });
 
-  /** Texto del campo: el tablero, o la comanda de papel en cocina física (QUI-1507). */
-  readonly kdsDeliveryText = computed(() =>
-    this.isPhysicalKitchen()
-      ? {
-          label: 'Incluir en la comanda',
-          tooltip:
-            'Para productos que no se preparan (agua, gaseosa): si salen al final de la comanda, en «Para entregar». «Según la tienda» sigue el ajuste de la tienda. En un preparado solo aplica cuando se vende de su inventario.',
-        }
-      : {
-          label: 'Entrega por KDS',
-          tooltip:
-            'Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
-        },
-  );
-
-  /** QUI-1278 — opciones del campo «Entrega por KDS». */
+  /** Opciones de «Entrega por KDS» (QUI-1278) e «Incluir en la comanda» (QUI-1518). */
   readonly kdsDeliveryOptions: SelectorOption[] = [
     { value: 'inherit', label: 'Según la tienda' },
     { value: 'yes', label: 'Sí' },
@@ -7848,13 +7839,12 @@ export class ProductCreatePageComponent {
   ];
 
   /**
-   * QUI-1278 — «Entrega por KDS» aplica a productos físicos que no se preparan
-   * (ni servicio ni insumo puro) en tiendas restaurante, y
-   * también a un preparado (punto 15): solo cuenta cuando se vende de su
-   * inventario; si va a cocina a prepararse sigue su flujo de siempre. En cocina
-   * física decide si va en la comanda de papel (QUI-1507).
+   * QUI-1278 — aplica a productos físicos que no se preparan (ni servicio ni
+   * insumo puro) en tiendas restaurante, y también a un preparado (punto 15):
+   * solo cuenta cuando se vende de su inventario; si va a cocina a prepararse
+   * sigue su flujo de siempre.
    */
-  readonly showKdsDeliveryField = computed<boolean>(() => {
+  private readonly deliversFromKitchen = computed<boolean>(() => {
     this.formUpdateTrigger();
     if (!this.isRestaurant()) return false;
     if (this.isPureIngredient()) return false;
@@ -7862,17 +7852,31 @@ export class ProductCreatePageComponent {
     return type === 'physical' || type === 'prepared';
   });
 
+  /** «Entrega por KDS»: con pantalla (Virtual e Híbrida). */
+  readonly showKdsDeliveryField = computed<boolean>(
+    () => this.deliversFromKitchen() && !this.isPhysicalKitchen(),
+  );
+
+  /** QUI-1518 — «Incluir en la comanda»: donde se imprime (Física e Híbrida). */
+  readonly showPaperDeliveryField = computed<boolean>(
+    () =>
+      this.deliversFromKitchen() &&
+      (this.isPhysicalKitchen() || this.isHybridKitchen()),
+  );
+
   /**
-   * Estación: platos preparados, o un físico cuya entrega por KDS no está
-   * apagada (`kds_delivery !== false`).
+   * Estación: platos preparados, o un físico que puede salir por el KDS o por la
+   * comanda de esa estación (alguna de las dos opciones visibles no es «No»).
    */
   readonly showKdsStationField = computed<boolean>(() => {
     this.formUpdateTrigger();
     if (this.isPhysicalKitchen() || this.kdsStationOptions().length === 0) return false;
     if (this.isPreparedProduct()) return true;
+    const allows = (field: 'kds_delivery' | 'paper_delivery') =>
+      this.productForm?.get(field)?.value !== 'no';
     return (
-      this.showKdsDeliveryField() &&
-      this.productForm?.get('kds_delivery')?.value !== 'no'
+      (this.showKdsDeliveryField() && allows('kds_delivery')) ||
+      (this.showPaperDeliveryField() && allows('paper_delivery'))
     );
   });
 

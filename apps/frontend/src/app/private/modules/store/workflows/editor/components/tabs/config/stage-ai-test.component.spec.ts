@@ -140,6 +140,7 @@ describe('StageAiTestComponent', () => {
       ai_workflow_nodes_enabled: false,
       vex_editor_enabled: true,
       auto_accounting_enabled: true,
+      auto_payment_validation_enabled: true,
     });
     gate.planSwitchOffers.set({
       ai_workflow_nodes_enabled: [
