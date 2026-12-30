@@ -230,6 +230,7 @@ export class VexiUiCommandService {
     if (!entry) return this.unknownModule(rawKey);
 
     const diagnosis = this.menuFilter.diagnoseModule(entry.key);
+    if (diagnosis.unlisted) return this.unknownModule(rawKey);
 
     // QUI-1392: it is available, the person took it out of their own menu.
     if (diagnosis.visible && this.menuFilter.isHiddenByPerson?.(entry.key)) {
@@ -279,6 +280,7 @@ export class VexiUiCommandService {
     if (!entry) return this.unknownModule(rawKey);
 
     const diagnosis = this.menuFilter.diagnoseModule(entry.key);
+    if (diagnosis.unlisted) return this.unknownModule(rawKey);
     if (!diagnosis.visible) {
       return JSON.stringify({
         status: 'blocked',

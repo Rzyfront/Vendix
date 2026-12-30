@@ -16,6 +16,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import { LOYALTY_PRODUCT_USES, type LoyaltyProductUse } from '../programs/loyalty-catalog.service';
 import type { LoyaltyProgramRules, LoyaltyRewardType } from '../programs/program-rules';
 import type { LoyaltyEarnMode } from '../rules/loyalty-rules.types';
 import { Raw } from './loyalty-admin.dto';
@@ -233,6 +234,11 @@ export class LoyaltyProductsQueryDto {
   @IsInt()
   @Min(1)
   product_id?: number;
+
+  /** `earn`: también los que se venden por peso. Vacío: solo los que sirven de premio. */
+  @IsOptional()
+  @IsIn(LOYALTY_PRODUCT_USES)
+  use?: LoyaltyProductUse;
 
   @IsOptional()
   @IsString()

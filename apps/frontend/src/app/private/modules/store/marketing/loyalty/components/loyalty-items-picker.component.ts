@@ -67,7 +67,7 @@ export class LoyaltyItemsPickerComponent {
         switchMap((text) => {
           const rows: Observable<LoyaltyNamed[]> =
             this.kind() === 'products'
-              ? this.api.products(text, this.storeId())
+              ? this.api.earnProducts(text, this.storeId())
               : this.api.categories(text);
           return rows.pipe(catchError(() => of(null)));
         }),

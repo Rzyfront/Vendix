@@ -11,6 +11,7 @@ import {
   type StickyHeaderTab,
 } from '../../../../../shared/components';
 import { UNSAVED_CHANGES_DIALOG } from '../../../../../shared/components/dialog/dialog.service';
+import { warnOnUnload } from '../../settings/templates/shared/unsaved-changes.guard';
 import { LoyaltyCardsComponent } from './components/loyalty-cards.component';
 import { LoyaltyConfigureComponent } from './components/loyalty-configure.component';
 import { LoyaltyEditorStore } from './services/loyalty-editor.store';
@@ -172,7 +173,10 @@ export class LoyaltyComponent {
     () => this.brand() && this.editor.estimate() !== undefined && !this.editor.pending(),
   );
 
+  private readonly unsaved = computed(() => this.editor.editable() && this.editor.dirty());
+
   constructor() {
+    warnOnUnload(this.unsaved);
     this.editor.load();
   }
 
@@ -184,7 +188,7 @@ export class LoyaltyComponent {
 
   /** The route asks before leaving: what was written lives in this screen. */
   canLeave(): boolean | Promise<boolean> {
-    if (!this.editor.editable() || !this.editor.dirty()) return true;
+    if (!this.unsaved()) return true;
     return this.dialog.confirm(
       {
         title: 'Salir sin guardar',

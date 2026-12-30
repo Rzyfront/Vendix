@@ -21,9 +21,16 @@ const PRICED = {
 } satisfies Prisma.productsInclude;
 type PricedProduct = Prisma.productsGetPayload<{ include: typeof PRICED }>;
 
-/** Lo que se puede vender: por peso no, porque un premio es una unidad. */
+/** Lo que se puede vender: suma sellos aunque se venda por peso. */
 const sellable = (store_id: number) =>
-  ({ store_id, state: 'active', is_sellable: true, pricing_type: 'unit' }) satisfies Prisma.productsWhereInput;
+  ({ store_id, state: 'active', is_sellable: true }) satisfies Prisma.productsWhereInput;
+/** Por peso no: un premio es una unidad. */
+const rewardable = (store_id: number) =>
+  ({ ...sellable(store_id), pricing_type: 'unit' }) satisfies Prisma.productsWhereInput;
+
+/** Para qué se escoge el producto: ganarlo o que sume sellos. */
+export const LOYALTY_PRODUCT_USES = ['reward', 'earn'] as const;
+export type LoyaltyProductUse = (typeof LOYALTY_PRODUCT_USES)[number];
 
 export interface LoyaltyProductOption {
   id: number;
@@ -110,11 +117,16 @@ export class LoyaltyCatalogService {
   }
 
   /** Con `product_id`, solo ese: buscarlo por nombre puede dejarlo fuera de los 30. */
-  async products(store_id: number, search = '', product_id?: number): Promise<LoyaltyProductOption[]> {
+  async products(
+    store_id: number,
+    search = '',
+    product_id?: number,
+    use: LoyaltyProductUse = 'reward',
+  ): Promise<LoyaltyProductOption[]> {
     const name = search.trim();
     const rows = await this.db.products.findMany({
       where: {
-        ...sellable(store_id),
+        ...(use === 'earn' ? sellable(store_id) : rewardable(store_id)),
         ...(product_id ? { id: product_id } : {}),
         ...(name ? { name: { contains: name, mode: 'insensitive' } } : {}),
       },
@@ -159,7 +171,7 @@ export class LoyaltyCatalogService {
     const invalid = (message: string) => new VendixHttpException(ErrorCodes.LOYALTY_RULES_INVALID, message);
     if (items.reward_product_id) {
       const reward = await tx.products.findFirst({
-        where: { id: items.reward_product_id, ...sellable(store_id) },
+        where: { id: items.reward_product_id, ...rewardable(store_id) },
         select: { product_variants: { select: { id: true } } },
       });
       if (!reward) throw invalid('El producto del premio no está disponible para la venta o se vende por peso.');

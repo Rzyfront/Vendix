@@ -204,6 +204,13 @@ export class LoyaltyProgramsService {
     const version = program.current_version!;
     const rules = rulesOf(version);
     const db = this.db;
+    // Lo que se gana en la tienda que mira: su equivalente, como al entregar el premio.
+    const equivalent =
+      rules.reward_type === 'product'
+        ? version.store_items.find((item) => item.store_id === actor.store_id && item.role === 'reward')
+        : undefined;
+    const reward_product_id = equivalent ? equivalent.product_id : rules.reward_product_id;
+    const reward_variant_id = equivalent ? equivalent.variant_id : rules.reward_variant_id;
     const product_ids = [
       ...rules.earn_product_ids,
       ...version.store_items.map((item) => item.product_id),
@@ -216,9 +223,9 @@ export class LoyaltyProgramsService {
         select: { id: true, name: true, state: true, is_sellable: true },
       }),
       db.categories.findMany({ where: { id: { in: rules.earn_category_ids } }, select: { id: true, name: true } }),
-      rules.reward_variant_id
+      reward_variant_id
         ? db.product_variants.findUnique({
-            where: { id: rules.reward_variant_id },
+            where: { id: reward_variant_id },
             select: { id: true, name: true, sku: true },
           })
         : null,
@@ -238,7 +245,7 @@ export class LoyaltyProgramsService {
             name: named.get(id)?.name ?? 'Producto eliminado',
             available: named.get(id)?.state === 'active' && named.get(id)?.is_sellable === true,
           };
-    const reward = option(rules.reward_product_id);
+    const reward = option(reward_product_id);
     const reward_name = reward && (variant ? `${reward.name} · ${variant.name ?? variant.sku}` : reward.name);
     return {
       id: program.id,

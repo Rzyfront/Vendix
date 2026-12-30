@@ -272,6 +272,11 @@ export class LoyaltyService {
     });
   }
 
+  /** The products that can earn a stamp: also the ones sold by weight. */
+  earnProducts(search: string, store_id?: number): Observable<LoyaltyProduct[]> {
+    return this.get('products', { search, use: 'earn', ...(store_id ? { store_id } : {}) });
+  }
+
   categories(search: string): Observable<LoyaltyNamed[]> {
     return this.get('categories', { search });
   }

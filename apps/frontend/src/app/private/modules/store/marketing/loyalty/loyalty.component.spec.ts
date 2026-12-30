@@ -7,6 +7,7 @@ import { DialogService, ToastService } from '../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { LoyaltyConfigureComponent } from './components/loyalty-configure.component';
 import { LoyaltyDesignComponent } from './components/loyalty-design.component';
+import { LoyaltyItemsPickerComponent } from './components/loyalty-items-picker.component';
 import { LoyaltyOfferComponent } from './components/loyalty-offer.component';
 import { LoyaltyStoresComponent } from './components/loyalty-stores.component';
 import { LoyaltyComponent } from './loyalty.component';
@@ -88,12 +89,13 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     };
     api = jasmine.createSpyObj<LoyaltyService>('LoyaltyService', [
       'overview', 'settings', 'saveSettings', 'ownQr', 'create', 'update', 'estimate', 'activate', 'pause', 'end',
-      'clearEnd', 'candidates', 'share', 'unshare', 'products', 'categories', 'cards',
+      'clearEnd', 'candidates', 'share', 'unshare', 'products', 'earnProducts', 'categories', 'cards',
     ]);
     api.overview.and.returnValue(of(overview));
     api.settings.and.returnValue(of(settings));
     api.estimate.and.returnValue(of(ESTIMATE));
     api.products.and.returnValue(of([]));
+    api.earnProducts.and.returnValue(of([]));
     api.categories.and.returnValue(of([]));
     api.cards.and.returnValue(of({ cards: [], total: 0 }));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
@@ -125,6 +127,15 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     await fixture.whenStable();
   }
   const find = (id: string) => el.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const warns = () => {
+    // Karma toma cualquier `beforeunload` como una recarga de la página de pruebas.
+    const karmaUnload = window.onbeforeunload;
+    window.onbeforeunload = null;
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    window.onbeforeunload = karmaUnload;
+    return event.defaultPrevented;
+  };
   const child = <T>(type: new (...args: never[]) => T): T =>
     fixture.debugElement.query(By.directive(type)).componentInstance as T;
 
@@ -200,6 +211,36 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
   it('abrir la pantalla con el ejemplo y salir no pregunta', async () => {
     await mount(null);
     expect(page.canLeave()).toBeTrue();
+  });
+
+  it('recargar o cerrar la pestaña avisa solo si hay cambios que se pueden guardar', async () => {
+    await mount();
+    expect(warns()).toBeFalse();
+    editor.form.patchValue({ stamps_required: 12 });
+    expect(warns()).toBeTrue();
+    editor.fill();
+    expect(warns()).toBeFalse();
+    editor.form.patchValue({ stamps_required: 12 });
+    fixture.destroy();
+    expect(warns()).toBeFalse();
+  });
+
+  it('quien no puede cambiar la tarjeta no recibe el aviso al recargar', async () => {
+    await mount({ ...PROGRAM, is_owner: false });
+    editor.form.patchValue({ stamps_required: 12 });
+    expect(warns()).toBeFalse();
+  });
+
+  it('los productos que suman se buscan aparte de los que sirven de premio', async () => {
+    await mount({ ...PROGRAM, rules: { ...RULES, earn_mode: 'product' } });
+    api.products.calls.reset();
+    const picker = fixture.debugElement.queryAll(By.directive(LoyaltyItemsPickerComponent))
+      .map(({ componentInstance }) => componentInstance as LoyaltyItemsPickerComponent)
+      .find((item) => item.kind() === 'products')!;
+    picker['search$'].next('queso');
+    await new Promise((done) => setTimeout(done, 300));
+    expect(api.earnProducts).toHaveBeenCalledOnceWith('queso', undefined);
+    expect(api.products).not.toHaveBeenCalled();
   });
 
   it('muestra el costo antes de activar y pide aceptar el uso de la marca', async () => {

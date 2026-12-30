@@ -131,11 +131,11 @@ export class LoyaltyController {
 
   @Get('products')
   @Permissions(LOYALTY_MANAGE_PERMISSION)
-  async products(@Query() { store_id, search, product_id }: LoyaltyProductsQueryDto) {
+  async products(@Query() { store_id, search, product_id, use }: LoyaltyProductsQueryDto) {
     const actor = loyaltyActor();
     await this.programs.assertAvailable(actor.store_id);
     if (store_id && store_id !== actor.store_id) await this.catalog.assertManages(actor, store_id);
-    return this.response.success(await this.catalog.products(store_id ?? actor.store_id, search, product_id));
+    return this.response.success(await this.catalog.products(store_id ?? actor.store_id, search, product_id, use));
   }
 
   @Get('categories')

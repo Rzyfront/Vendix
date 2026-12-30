@@ -325,7 +325,12 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
 
     // La otra sede la ve, pero no la cambia.
     const guest = { ...actor, store_id: branch };
-    expect((await programs.overview(guest, NOW)).program).toMatchObject({ id: program.id, is_owner: false });
+    const seen = (await programs.overview(guest, NOW)).program!;
+    expect(seen).toMatchObject({
+      id: program.id, is_owner: false, reward_label: 'Hamburguesa Norte gratis', reward_product: { id: equal },
+    });
+    expect(seen.conditions).toContain('Con 8 sellos ganas: Hamburguesa Norte gratis.');
+    expect((await programs.overview(actor, NOW)).program).toMatchObject({ reward_label: 'Hamburguesa gratis' });
     await expect(programs.pause(guest, program.id, NOW)).rejects.toEqual(code('LOYALTY_PROGRAM_NOT_OWNER'));
 
     // Otro premio: cada sede escoge el suyo. Otra regla: conserva el que tenía.
@@ -374,6 +379,14 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     const id = rules.reward_product_id!;
     expect((await catalog.products(store_id, '', id)).map((product) => product.id)).toEqual([id]);
     expect(await catalog.products(await newStore(), '', id)).toEqual([]);
+  });
+
+  it('lo que se vende por peso puede sumar sellos, pero no ser el premio', async () => {
+    const { store_id } = await newShop();
+    const cheese = await newProduct(store_id, 'Queso', { pricing_type: 'weight' });
+    await newProduct(store_id, 'Queso viejo', { pricing_type: 'weight', state: 'archived' });
+    expect(await catalog.products(store_id, 'queso')).toEqual([]);
+    expect((await catalog.products(store_id, 'queso', undefined, 'earn')).map(({ id }) => id)).toEqual([cheese]);
   });
 
   it('una sede de otro dueño no ve ni toca el programa ni sus tarjetas', async () => {
