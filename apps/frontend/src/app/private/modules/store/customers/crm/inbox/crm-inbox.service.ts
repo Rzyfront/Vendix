@@ -275,10 +275,11 @@ export class CrmInboxService {
   }
 
   /** QUI-1312 · Reads only the given messages and proposes the order; creates nothing. */
-  orderDraft(id: number, messageIds: number[]): Observable<ChatOrderDraft> {
+  orderDraft(id: number, messageIds: number[], noteIds: number[] = []): Observable<ChatOrderDraft> {
     return this.http
       .post<ApiResponse<ChatOrderDraft>>(`${this.baseUrl}/${id}/order-draft`, {
         message_ids: messageIds,
+        ...(noteIds.length ? { note_ids: noteIds } : {}),
       })
       .pipe(map((response) => response.data));
   }

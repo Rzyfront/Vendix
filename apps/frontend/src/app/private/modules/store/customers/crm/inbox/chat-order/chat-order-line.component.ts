@@ -49,6 +49,11 @@ import {
               «{{ l.phrase }}»
             </p>
           }
+          @if (l.internal_note) {
+            <p class="break-words text-xs text-[var(--color-text-secondary)]" data-testid="line-internal-note">
+              Nota interna: «{{ l.internal_note }}»
+            </p>
+          }
         </div>
         @if (badge(); as b) {
           <span

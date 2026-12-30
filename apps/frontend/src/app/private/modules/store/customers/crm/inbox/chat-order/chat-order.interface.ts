@@ -30,6 +30,8 @@ export interface ChatOrderDraftLine {
   key: string;
   phrase: string;
   message_id: number | null;
+  /** QUI-1529 · Internal note that explained the product; it is not saved in the order. */
+  internal_note?: string | null;
   product_text: string;
   variant_text: string | null;
   quantity: number;
