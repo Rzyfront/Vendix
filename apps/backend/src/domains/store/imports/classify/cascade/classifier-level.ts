@@ -111,6 +111,8 @@ function targetCriteria(
   for (const kind of IMPORT_ARCHIVE_KINDS) {
     // Set by the reader (u6-21a), never by the content of the table.
     if (kind === 'hidden_sheet') continue;
+    // Its module is on (warehouses, u6-07): one choice, never two for the same data.
+    if (kind in criteria) continue;
     criteria[`${UNSUPPORTED_CHOICE_PREFIX}${kind}`] =
       `${IMPORT_UNSUPPORTED_LABELS[kind]}: ${IMPORT_UNSUPPORTED_DESCRIPTIONS[kind]}`;
   }

@@ -1,5 +1,14 @@
+import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
+import { InventoryAdjustmentsImportTarget } from '../../adapters/inventory-adjustments.import-target';
+import { LocationsImportTarget } from '../../adapters/locations/locations.import-target';
+import { TableNormalizer } from '../../normalize/table-normalizer';
+import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import type { CascadeTableInput } from './cascade.types';
+import { buildKQuestions } from './classifier-level';
 import { decisionStatus } from './decision-rule';
-import { formatSignature, headerSignature, historyEvidence, isSupplierDataHeader, offModuleSignature } from './signatures';
+import { ruleLevel } from './rule-level';
+import { formatSignature, headerSignature, historyEvidence, isSupplierDataHeader, offModuleSignature, warehouseList } from './signatures';
+import { RegistryCascadeTargetCatalog } from './target-catalog';
 
 /** The kind a table says it is, or `null`; `'weak'` when it only may be. */
 const decisiveHeaderSignature = (headers: string[], sheet?: string, rows: string[][] = []) => {
@@ -324,5 +333,76 @@ describe('regla confianza × impacto (§3.3)', () => {
 
   it('alto impacto: siempre abierta', () => {
     expect(decisionStatus({ confidence: 0.99, impact: 'high', suggested: true, matchesDeterministic: true })).toBe('open');
+  });
+});
+
+/**
+ * u6-07 · Como dueño de una tienda, quiero que la hoja «Bodegas» de mi archivo
+ * vaya al módulo de bodegas en cuanto exista, para no crearlas a mano; mientras
+ * no exista, se sigue guardando para consulta, igual que hoy.
+ */
+describe('hojas de bodegas (u6-07)', () => {
+  const catalog = (withLocations: boolean) => {
+    const registry = new ImportTargetRegistry();
+    registry.register(new InventoryAdjustmentsImportTarget({} as never, {} as never, {} as never, {} as never) as never);
+    if (withLocations) registry.register(new LocationsImportTarget({} as never, {} as never));
+    return new RegistryCascadeTargetCatalog(registry).list();
+  };
+  const { locations: _on, ...others } = IMPORT_DEFERRED_KINDS as Record<string, never>;
+  const ON = { catalog: catalog(true), deferredKinds: others };
+  /** The registrar is mounted and the module is still off, as it will be until u6-31. */
+  const OFF = { catalog: catalog(true), deferredKinds: IMPORT_DEFERRED_KINDS };
+  const TODAY = { catalog: catalog(false), deferredKinds: IMPORT_DEFERRED_KINDS };
+
+  const input = (sheet: string, headers: string, row: string): CascadeTableInput => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: sheet, rows: [headers.split(', '), row.split('|'), row.split('|')] });
+    return { table_id: 's1', source_id: 1, table_key: 's1', locator: sheet, format: 'sheet', table, sheet_name: sheet };
+  };
+  const LISTS: [string, string, string][] = [
+    ['Bodegas', 'Bodega, Dirección, Responsable', 'Norte|Calle 1|Ana'],
+    ['Bodegas', 'Código, Nombre, Dirección', 'N1|Norte|Calle 1'],
+    ['Bodegas', 'Código, Nombre', 'N1|Norte'],
+    ['Hoja1', 'Código bodega, Nombre bodega, Tipo, Dirección, Ciudad', 'N1|Norte|Bodega|Calle 1|Cali'],
+    ['Hoja1', 'Bodega, Dirección, Teléfono', 'Norte|Calle 1|3001234567'],
+    ['Sucursales', 'Sede, Ciudad, Responsable, Horario', 'Norte|Cali|Ana|8 a 5'],
+  ];
+
+  it.each(LISTS)('con el módulo encendido, «%s» (%s) va a Bodegas', (sheet, headers, row) => {
+    expect(ruleLevel(input(sheet, headers, row), ON)).toMatchObject({ kind: 'target', target: 'locations', movement: 'create' });
+  });
+
+  it.each(LISTS)('con el módulo apagado, «%s» (%s) queda igual que hoy, también si ya está registrado', (sheet, headers, row) => {
+    const table = input(sheet, headers, row);
+    const now = ruleLevel(table, TODAY);
+    expect(ruleLevel(table, OFF)).toEqual(now);
+    expect(now).not.toMatchObject({ target: 'locations' });
+  });
+
+  it.each([
+    ['Inventario', 'SKU, Bodega, Cantidad', 'A1|Norte|10'],
+    ['Hoja1', 'Código, Nombre, Bodega', 'A1|Camiseta|Norte'],
+    ['Bodega', 'Código, Descripción, Valor', 'A1|Camiseta|1000'],
+    ['Bodegas', 'SKU, Producto, Cantidad', 'A1|Camiseta|10'],
+    ['Hoja1', 'Nombre, Dirección, Ciudad', 'Ana Gómez|Calle 1|Cali'],
+  ])('dónde está cada producto o persona no es una lista de bodegas: «%s» (%s)', (sheet, headers, row) => {
+    expect(ruleLevel(input(sheet, headers, row), ON)).not.toMatchObject({ target: 'locations' });
+  });
+
+  it('la firma deja de mandarlas al archivo solo con el módulo encendido', () => {
+    const headers = ['Bodega', 'Dirección', 'Ciudad'];
+    expect(headerSignature(headers)).toMatchObject({ outcome: 'unsupported', kind: 'locations' });
+    expect(headerSignature(headers, { warehouses: true })).toBeNull();
+    expect(historyEvidence(['Bodega', 'Dirección', 'Responsable'], 'Bodegas', [])).toMatchObject({ kind: 'locations' });
+    expect(historyEvidence(['Bodega', 'Dirección', 'Responsable'], 'Bodegas', [], { warehouses: true })?.kind).not.toBe('locations');
+    expect([warehouseList(headers), warehouseList(['Código', 'Nombre', 'Bodega']), warehouseList(['Nombre', 'Precio'])]).toEqual(['says', 'may', null]);
+  });
+
+  it('el clasificador ve Bodegas una sola vez: como módulo encendido o como dato para consulta, nunca los dos', () => {
+    const offered = ({ catalog: list, deferredKinds }: typeof ON | typeof OFF) => {
+      const plan = { table: input('Hoja1', 'Desc art, Ref int', 'x|y').table!, askTarget: true, fieldSpecs: [], movements: [], columns: [], doubts: [] };
+      const { questions } = buildKQuestions(plan as never, list, deferredKinds);
+      return Object.keys(questions.target.criteria).filter((choice) => choice.endsWith('locations'));
+    };
+    expect([offered(ON), offered(OFF), offered(TODAY)]).toEqual([['locations'], ['unsupported:locations'], ['unsupported:locations']]);
   });
 });
