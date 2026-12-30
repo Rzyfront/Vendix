@@ -3,6 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { localDateString, resolveStoreTimezoneOrDefault } from '../../../../../common/utils/store-timezone.util';
 import { geoNamesMatch } from '../../../../../common/utils/geo-name.util';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
 import { parseAiJson } from '../../../../../ai-engine/utils/ai-json.util';
@@ -23,9 +24,11 @@ import { NEVER_SELLABLE_WHERE } from '../../../products/services/product-usage-n
 import { ScheduleValidationService } from '../../../settings/schedule-validation.service';
 import { CrmConversationsService } from '../conversations/crm-conversations.service';
 import { resolveInboxViewer } from '../conversations/crm-inbox-viewer';
+import { assertWhatsappMessages, ChatBookingsService, variantLabel } from './chat-bookings.service';
 import {
   buildExtractionInput,
   CHAT_ORDER_APP_KEY,
+  ChatOrderCalendar,
   ChatOrderExtraction,
   ChatOrderSource,
   emptyExtraction,
@@ -82,24 +85,6 @@ interface CatalogProduct {
   variants: CatalogVariant[];
 }
 
-/** «Roja / M» from the name of the variant or, without one, its attributes. */
-function variantLabel(variant: {
-  name: string | null;
-  sku: string;
-  attributes: Prisma.JsonValue;
-}): string {
-  if (variant.name?.trim()) return variant.name.trim();
-  const attributes = variant.attributes;
-  if (attributes && typeof attributes === 'object' && !Array.isArray(attributes)) {
-    const values = Object.values(attributes).filter(
-      (value): value is string | number =>
-        typeof value === 'string' || typeof value === 'number',
-    );
-    if (values.length) return values.join(' / ');
-  }
-  return variant.sku;
-}
-
 /**
  * Only what «Crear orden» of the POS sends. Everything about charging, tables,
  * other orders or another seller is left out: this lane creates an unpaid
@@ -147,14 +132,16 @@ export class ChatOrdersService {
     private readonly productOptions: ProductOptionsService,
     private readonly ai: AIEngineService,
     private readonly schedule: ScheduleValidationService,
+    private readonly bookings: ChatBookingsService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async draft(conversationId: number, dto: DraftChatOrderDto, user: ChatOrderUser) {
     this.assertAllowed();
     const { store_id } = resolveInboxViewer();
-    await this.assertWhatsapp(conversationId);
     const messages = await this.selectedMessages(conversationId, dto.message_ids);
+    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, store_id);
+    const today = localDateString(new Date(), timezone);
 
     const sources: ChatOrderSource[] = [];
     const skipped: Array<{ message_id: number; types: string[] }> = [];
@@ -175,14 +162,15 @@ export class ChatOrdersService {
     }
 
     const [reading, methods, orders] = await Promise.all([
-      this.read(sources),
+      this.read(sources, { today, dayOf: (date) => localDateString(date, timezone) }),
       this.paymentOptions(store_id, user),
       findChatOrders(this.prisma, store_id, conversationId, firstDate(messages)),
     ]);
     const { extraction, status } = reading;
-    const [lines, area] = await Promise.all([
+    const [lines, area, booking] = await Promise.all([
       extraction.lines.length ? this.matchLines(store_id, extraction.lines) : [],
       extraction.delivery.address ? this.storeArea(store_id, extraction.delivery.city) : null,
+      this.bookings.propose(extraction.reservation),
     ]);
 
     return {
@@ -202,13 +190,16 @@ export class ChatOrdersService {
         store_payment_method_id: matchPaymentMethod(payment.method, methods)?.id ?? null,
       })),
       order_note: extraction.order_note,
+      order_note_phrase: extraction.order_note_phrase,
+      today,
+      reservation: booking.reservation,
+      booking_options: booking.options,
     };
   }
 
   async create(conversationId: number, dto: CreateChatOrderDto, user: ChatOrderUser) {
     this.assertAllowed();
     const { store_id } = resolveInboxViewer();
-    await this.assertWhatsapp(conversationId);
     const messages = await this.selectedMessages(conversationId, dto.message_ids);
     const first_message_at = firstDate(messages);
 
@@ -311,42 +302,21 @@ export class ChatOrdersService {
     }
   }
 
-  /** The inbox's own visibility rule: a hidden conversation answers 404. */
-  private async assertWhatsapp(conversationId: number): Promise<void> {
-    const conversation = await this.conversations.findOne(conversationId);
-    if (conversation.channel !== 'whatsapp') {
-      throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_001);
-    }
-  }
-
-  /** Exactly the selected ones, all of them received in this conversation. */
-  private async selectedMessages(conversationId: number, ids: number[]) {
-    const messages = await this.prisma.crm_messages.findMany({
-      where: {
-        id: { in: ids },
-        conversation_id: conversationId,
-        direction: 'inbound',
-        channel: 'whatsapp',
-      },
-      orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
-      select: { id: true, body: true, media: true, created_at: true },
-    });
-    if (messages.length !== ids.length) {
-      throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_001);
-    }
-    return messages;
+  private selectedMessages(conversationId: number, ids: number[]) {
+    return assertWhatsappMessages(this.prisma, this.conversations, conversationId, ids);
   }
 
   /** One AI call with only the selected texts. Any failure opens the form empty. */
   private async read(
     sources: ChatOrderSource[],
+    calendar: ChatOrderCalendar,
   ): Promise<{ extraction: ChatOrderExtraction; status: ChatOrderAiStatus }> {
     if (!sources.length) return { extraction: emptyExtraction(), status: 'no_text' };
     try {
       const response = await this.ai.run(
         CHAT_ORDER_APP_KEY,
         {},
-        [{ role: 'user', content: buildExtractionInput(sources) }],
+        [{ role: 'user', content: buildExtractionInput(sources, calendar) }],
         { deadlineMs: Date.now() + AI_DEADLINE_MS },
       );
       if (!response.success || !response.content?.trim()) {

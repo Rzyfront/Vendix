@@ -12217,6 +12217,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'El punto de venta está fuera del horario de atención.',
   },
+  // QUI-1516: reserva desde los mensajes seleccionados.
+  CRM_CHAT_BOOKING_001: {
+    code: 'CRM_CHAT_BOOKING_001',
+    httpStatus: 422,
+    devMessage: 'El servicio elegido ya no se puede reservar en la tienda.',
+  },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',
     httpStatus: 422,

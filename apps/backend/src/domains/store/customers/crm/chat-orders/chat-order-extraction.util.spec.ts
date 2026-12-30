@@ -154,6 +154,52 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     const prompt = /\$prompt\$([\s\S]+)\$prompt\$/.exec(migration)![1];
     expect(prompt).toContain('te abono 50 mil');
     expect(seed).toContain(prompt);
+    const reservations = readFileSync(
+      join(__dirname, '../../../../../../prisma/migrations/20270627090000_crm_chat_order_reservation_prompt/migration.sql'),
+      'utf8',
+    );
+    const added = /\$prompt\$([\s\S]+)\$prompt\$/.exec(reservations)![1];
+    expect(added).toContain('llámame al');
+    expect(seed).toContain(prompt + added);
+  });
+
+  describe('QUI-1516 · reserva', () => {
+    const message = 'Quiero una mesa en la terraza para el viernes a las 8:00 p. m. para 4 personas';
+    const said = {
+      service: 'mesa', date: '2026-12-25', time: '20:00', people: 4, place: 'terraza', note: null, phrase: message,
+    };
+
+    it('lee fecha, hora, personas y lugar con su frase', () => {
+      const result = readExtraction({ reservation: said }, sources(message));
+      expect(result.reservation).toEqual(said);
+      expect(result.unconfirmed).toEqual([]);
+    });
+
+    it('sin las palabras del cliente no hay reserva', () => {
+      expect(readExtraction({ reservation: { ...said, phrase: 'reservar un salón' } }, sources(message)).reservation).toBeNull();
+      expect(readExtraction({ reservation: null }, sources(message)).reservation).toBeNull();
+    });
+
+    it('lo que nadie escribió queda vacío y se dice', () => {
+      const result = readExtraction(
+        { reservation: { ...said, date: '2026-12-24', time: '21:00', people: 6 } },
+        sources(message),
+      );
+      expect(result.reservation).toMatchObject({ date: null, time: null, people: null, place: 'terraza' });
+      expect(result.unconfirmed).toEqual([
+        'Reserva: fecha 2026-12-24', 'Reserva: hora 21:00', 'Reserva: personas 6',
+      ]);
+    });
+
+    it('pedido y reserva en el mismo mensaje se leen los dos', () => {
+      const text = `${message} y dos hamburguesas`;
+      const result = readExtraction(
+        { lines: [{ phrase: 'dos hamburguesas', product: 'hamburguesa', quantity: 2 }], reservation: said },
+        sources(text),
+      );
+      expect(result.lines).toHaveLength(1);
+      expect(result.reservation?.people).toBe(4);
+    });
   });
 
   it('nunca falla con una respuesta rara y corrige cantidades imposibles', () => {
