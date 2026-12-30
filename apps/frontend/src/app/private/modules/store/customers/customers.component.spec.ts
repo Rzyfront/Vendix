@@ -2,7 +2,7 @@ import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { VexiUiHostRegistry } from '../../../../core/services/vexi-ui-host.registry';
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
@@ -309,7 +309,7 @@ describe('CustomersComponent · «Ver lo importado» (e2-11)', () => {
     await fixture.whenStable();
     const list = () => fixture.debugElement.query(By.css('app-customer-list')).nativeElement;
     const asked = () => getCustomers.calls.mostRecent().args[2];
-    return { fixture, navigate, list, asked };
+    return { fixture, navigate, list, asked, getCustomers };
   }
 
   it('la URL filtra desde la primera carga; quitar el chip vuelve a todos y limpia la URL', async () => {
@@ -324,6 +324,23 @@ describe('CustomersComponent · «Ver lo importado» (e2-11)', () => {
     expect(navigate.calls.mostRecent().args[1].queryParams).toEqual(
       jasmine.objectContaining({ import_run: null, page: null }),
     );
+  });
+
+  it('la respuesta tardía de una consulta anterior no pisa la lista sin el filtro', async () => {
+    const { fixture, list, getCustomers } = await open({ import_run: RUN });
+    const answers: Subject<unknown>[] = [];
+    getCustomers.and.callFake(() => {
+      answers.push(new Subject());
+      return answers[answers.length - 1];
+    });
+    const page = (id: number) => ({ data: [{ id }], meta: { total: 1, page: 1, limit: 10, totalPages: 1 } });
+
+    list().dispatchEvent(new CustomEvent('crmFilter', { detail: {} }));
+    list().dispatchEvent(new CustomEvent('importRunRemoved'));
+    answers[1].next(page(2));
+    answers[0].next(page(1));
+
+    expect(fixture.componentInstance.customers().map((c) => c.id)).toEqual([2]);
   });
 
   it('un valor inventado en la URL se ignora', async () => {

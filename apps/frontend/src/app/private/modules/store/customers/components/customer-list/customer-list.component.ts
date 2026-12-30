@@ -131,7 +131,9 @@ const SEGMENT_BULK_MAX = 500;
         <div class="p-12 text-center text-gray-500">
           <app-icon name="users" [size]="48" class="mx-auto mb-4 text-gray-300"></app-icon>
           <h3 class="text-lg font-medium text-gray-900">No se encontraron clientes</h3>
-          <p class="mt-1 text-sm">Comienza creando un nuevo cliente.</p>
+          <p class="mt-1 text-sm">
+            {{ importRun() ? 'Quita el filtro de la importación para ver los demás.' : 'Comienza creando un nuevo cliente.' }}
+          </p>
           <div class="mt-6 flex justify-center">
             <app-button variant="primary" (clicked)="create.emit()">
               <app-icon slot="icon" name="plus" [size]="16"></app-icon>
@@ -628,9 +630,10 @@ export class CustomerListComponent implements OnInit {
     this.locationTouched = true;
     this.filterValues.set({});
     this.municipalities.set([]);
+    // Primero la importación: cada aviso recarga, y ninguno debe llevarla ya.
+    if (this.importRun()) this.importRunRemoved.emit();
     this.emitLocationFilter();
     this.crmFilter.emit({});
-    if (this.importRun()) this.importRunRemoved.emit();
   }
 
   private loadMunicipalities(departmentCode: string | null, restoreCity?: string): void {

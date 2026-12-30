@@ -135,6 +135,28 @@ describe('CustomerListComponent · Importar y Carga con plantilla (u5-08)', () =
     expect(removed).toBe(2);
   });
 
+  it('e2-11: «Limpiar» quita la importación antes que los demás filtros', async () => {
+    await render([]);
+    const list = fixture.componentInstance;
+    fixture.componentRef.setInput('importRun', '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b');
+    await settle(fixture);
+    const order: string[] = [];
+    list.importRunRemoved.subscribe(() => order.push('import'));
+    list.locationFilter.subscribe(() => order.push('location'));
+    list.crmFilter.subscribe(() => order.push('crm'));
+    list.clearFilters();
+    expect(order).toEqual(['import', 'location', 'crm']);
+  });
+
+  it('e2-11: una importación sin clientes lo dice, sin invitar a crear uno', async () => {
+    const host = await render([]);
+    expect(host.textContent).toContain('Comienza creando un nuevo cliente.');
+    fixture.componentRef.setInput('importRun', '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b');
+    await settle(fixture);
+    expect(host.textContent).toContain('Quita el filtro de la importación para ver los demás.');
+    expect(host.textContent).not.toContain('Comienza creando un nuevo cliente.');
+  });
+
   it('orden: Importar · Carga con plantilla · Cargar con IA · Edición masiva · Agregar a segmento · Nuevo Cliente', async () => {
     await render(FULL);
     expect(menuLabels(await openActionsMenu(fixture))).toEqual([

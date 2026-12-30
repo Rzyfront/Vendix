@@ -1,7 +1,7 @@
 import { Component, inject, signal, computed, DestroyRef, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, catchError, finalize, map, of, switchMap } from 'rxjs';
+import { Observable, Subscription, catchError, finalize, map, of, switchMap } from 'rxjs';
 import { CustomerListComponent, CustomerCrmFilter, CustomerLocationFilter, CustomerModalComponent, CustomerBulkUploadModalComponent, CustomerAiImportModalComponent } from './components';
 import {
   CUSTOMER_MODAL_FILLABLE_FIELDS,
@@ -477,9 +477,13 @@ export class CustomersComponent {
       });
   }
 
+  /** Consulta en curso de la lista: una nueva la reemplaza, para que no responda después. */
+  private listRequest?: Subscription;
+
   loadCustomers() {
     this.loading.set(true);
-    this.customersService
+    this.listRequest?.unsubscribe();
+    this.listRequest = this.customersService
       .getCustomers(this.page(), this.limit(), {
         search: this.searchQuery(),
         ...this.locationFilter(),
