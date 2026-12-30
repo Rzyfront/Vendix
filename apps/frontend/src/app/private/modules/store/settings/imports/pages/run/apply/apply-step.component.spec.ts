@@ -89,6 +89,7 @@ const stockEntry = (patch: Partial<ImportStockEntryView> = {}): ImportStockEntry
   created: 367,
   in_process: 0,
   missing: 0,
+  unclassified: 0,
   ...patch,
 });
 const done = (patch: Partial<ImportRunView> = {}): ImportRunView =>
@@ -572,7 +573,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         expect(shown).toContain('y 1 más');
       });
 
-      it('en «Partidas por clasificar»: dice cuántos; en 0 o ausente no se ve', async () => {
+      it('en «Partidas por clasificar»: dice cuántos; en 0 no se ve', async () => {
         expect(await entries({ unclassified: 5 })).toContain('5 asientos quedaron en «Partidas por clasificar»');
         fixture.destroy();
         expect(await entries({ unclassified: 0 })).not.toContain('Partidas por clasificar');
@@ -602,6 +603,14 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         });
         expect(shown).toContain('después de «Cargar». Tienda Norte: 1');
         expect(shown).toContain('No pudimos comprobar si quedaron asientos en «Partidas por clasificar» en Tienda Sur.');
+      });
+
+      it('la única tienda no se pudo leer: también lo dice; sin asientos no hay nada que comprobar (u5-57)', async () => {
+        expect(await entries({ created: 2, missing: 0, unclassified: undefined })).toContain('No pudimos comprobar si quedaron asientos en «Partidas por clasificar». Recarga');
+        fixture.destroy();
+        expect(await entries({ created: 0, missing: 1, unclassified: undefined })).not.toContain('No pudimos comprobar');
+        fixture.destroy();
+        expect(await entries({ created: 2, missing: 0, unclassified: 0 })).not.toContain('No pudimos comprobar');
       });
 
       it('una tienda que no lleva esa contabilidad no ve asientos', async () => {

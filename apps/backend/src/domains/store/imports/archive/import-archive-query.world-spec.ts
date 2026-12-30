@@ -14,6 +14,8 @@ import { ImportArchiveExportService, type ImportArchiveExportJobData } from './i
 import { ImportArchiveQueryService } from './import-archive-query.service';
 import { ImportArchiveWriterService } from './import-archive-writer.service';
 import { ImportArchiveRepository } from './import-archive.repository';
+import { CustomerSalesHistoryController } from './sales-history/customer-sales-history.controller';
+import { CustomerSalesHistoryService } from './sales-history/customer-sales-history.service';
 import { ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
 
 /**
@@ -92,10 +94,11 @@ export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number)
     Object.assign(who, { store_id: store.store_id, organization_id: store.organization_id, user_id, permissions });
 
   const module = await Test.createTestingModule({
-    controllers: [ImportArchiveController],
+    controllers: [ImportArchiveController, CustomerSalesHistoryController],
     providers: [
       { provide: ImportArchiveQueryService, useValue: query },
       { provide: ImportArchiveExportService, useValue: downloads },
+      { provide: CustomerSalesHistoryService, useValue: new CustomerSalesHistoryService(prisma, access, query, new AuditService(prisma)) },
       ResponseService,
     ],
   }).compile();

@@ -17,6 +17,8 @@ import { IMPORT_ARCHIVE_EXPORT_QUEUE, ImportArchiveExportService } from './archi
 import { ImportArchiveQueryService } from './archive/import-archive-query.service';
 import { ImportFromArchiveController } from './archive/import-from-archive.controller';
 import { ImportFromArchiveService } from './archive/import-from-archive.service';
+import { CustomerSalesHistoryController } from './archive/sales-history/customer-sales-history.controller';
+import { CustomerSalesHistoryService } from './archive/sales-history/customer-sales-history.service';
 import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
@@ -158,6 +160,8 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
  * - u6-16: the archive of the imports made before u6-02 (`archive/backfill/`,
  *   every minute, worker only) and «Importar ahora»
  *   (`ImportFromArchiveController`): a new import of a kept original.
+ * - u6-06: the sales it keeps, in the profile of their customer
+ *   (`CustomerSalesHistoryController`).
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
  * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
@@ -209,6 +213,7 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportHistoryController,
     ImportArchiveController,
     ImportFromArchiveController,
+    CustomerSalesHistoryController,
     ImportsController,
     ImportReportsController,
     ImportAiController,
@@ -267,6 +272,7 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportHistoryService,
     ImportDuplicateFileCheck,
     ImportArchiveQueryService,
+    CustomerSalesHistoryService,
     ImportArchiveExportService,
     ImportArchiveExportProcessor,
     ImportArchiveBackfillRepository,

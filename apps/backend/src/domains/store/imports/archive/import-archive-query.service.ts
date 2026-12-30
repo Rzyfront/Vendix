@@ -302,7 +302,8 @@ export function importArchiveLabel(kind: string): string {
 export const importArchiveColumnName = (columns: readonly string[], at: number): string => columns[at] ?? `Columna ${at + 1}`;
 
 const dayOf = (date: Date | null): string | null => (date ? date.toISOString().slice(0, 10) : null);
-const columnNames = (columns: unknown): string[] =>
+/** Names of the columns of a set, as Postgres has them: the ones with a document, masked. */
+export const columnNames = (columns: unknown): string[] =>
   (Array.isArray(columns) ? columns : []).flatMap((c) => (typeof (c as { name?: unknown })?.name === 'string' ? [(c as { name: string }).name] : []));
 
 /**
@@ -544,6 +545,16 @@ export class ImportArchiveQueryService {
     })) as ImportArchiveSet[];
   }
 
+  /** The sets of these types the person may open: one that asks for more than they have is left out. */
+  async openSets(kinds: readonly string[]): Promise<ImportArchiveSet[]> {
+    const sets = (await this.prisma.import_archives.findMany({
+      where: { ...this.visible(), kind: { in: [...kinds] } },
+      select: SET_SELECT,
+      orderBy: { id: 'asc' },
+    })) as ImportArchiveSet[];
+    return unlocked(sets, await this.missingPermissions(sets)).open;
+  }
+
   /** Rows of each set: a whole one says how many it has; of the rest, the ones already indexed. */
   private async rowCounts(sets: readonly ImportArchiveSet[]): Promise<Map<number, number>> {
     const counts = new Map(sets.map((set) => [set.id, set.status === 'complete' ? set.row_count : 0]));
@@ -767,7 +778,8 @@ export class ImportArchiveQueryService {
     }
   }
 
-  private unreadable(set: ImportArchiveSet, error: unknown, lost: boolean): VendixHttpException {
+  /** What could not be read, told to the platform; `lost`: trying again gives the same. */
+  unreadable(set: ImportArchiveSet, error: unknown, lost: boolean): VendixHttpException {
     const message = (error as Error)?.message ?? String(error);
     this.logger.error(`Archive ${set.id} of import run ${set.run.public_id} not read: ${message}`);
     this.tell(set, 'IMPORT_ARCHIVE_UNREADABLE', 'El importador no pudo leer filas del archivo histórico', message);

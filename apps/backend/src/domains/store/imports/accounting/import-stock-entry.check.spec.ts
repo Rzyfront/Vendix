@@ -1047,6 +1047,17 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 1, missing: 0, unclassified: 1 });
   });
 
+  it('la única tienda no se pudo leer: hay asientos y no dice cuántos quedaron por clasificar, para que la pantalla lo diga (u5-57)', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await confirm(a, run);
+    await execute(a, run);
+    const { mappings } = app.get(ImportStockEntryCheck, { strict: false }) as any;
+    jest.spyOn(mappings, 'previewSuspenseAccount').mockRejectedValue(new Error('no se pudo leer'));
+    const { stock_entry } = await see(a, run);
+    expect([stock_entry?.created, stock_entry?.by_store, stock_entry?.unclassified]).toEqual([1, undefined, undefined]);
+  });
+
   it('«Continuar» sin inventario pendiente no se bloquea por la cuenta, aunque falten asientos de una fila que falló', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5), item(1_000, 5)])]);
