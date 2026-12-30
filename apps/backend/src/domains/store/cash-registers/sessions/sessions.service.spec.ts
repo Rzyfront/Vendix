@@ -275,6 +275,14 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       ).rejects.toThrow('Esta caja ya tiene una sesión abierta');
     });
 
+    it('QUI-1509: si la desactivaron justo antes, no abre el turno', async () => {
+      prismaMock.$queryRaw.mockResolvedValueOnce([]);
+      await expect(
+        service.openSession({ cash_register_id: 3, opening_amount: 0 } as any),
+      ).rejects.toThrow('no encontrada o inactiva');
+      expect(prismaMock.cash_register_sessions.create).not.toHaveBeenCalled();
+    });
+
     it('un error distinto de P2002 se propaga sin traducir', async () => {
       prismaMock.cash_register_sessions.create.mockRejectedValueOnce(new Error('boom'));
       await expect(

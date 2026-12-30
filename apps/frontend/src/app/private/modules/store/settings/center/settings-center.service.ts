@@ -118,6 +118,7 @@ export class SettingsCenterService {
     const isOwner = this.authFacade.isOwner();
     if (group.ownerOnly && !isOwner) return false;
     if (group.industry === 'restaurant' && !this.authFacade.isRestaurant()) return false;
+    if (group.paperKitchen && this.authFacade.storeSettings()?.restaurant?.kitchen_mode !== 'physical') return false;
     if (group.industry === 'hospitality' && !this.authFacade.isHospitality()) return false;
     if (group.industry === 'gym' && !this.authFacade.isGym()) return false;
     if (group.industryModule && !this.menuFilter.industryAllowsModule(group.industryModule)) return false;

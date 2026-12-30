@@ -90,6 +90,7 @@ import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { couponDiscountByLine } from '../../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
+import { isAwaitedTablePayment } from '../../payment-validation/awaited-transfer.util';
 import { resolveGrossPromotionByLine } from '../../taxes/utils/order-discount-tax.util';
 
 type Client = Prisma.TransactionClient | StorePrismaService;
@@ -719,6 +720,17 @@ export class OrderItemChangesService {
               ? { discountOverride: plan.discountOverride }
               : undefined,
           );
+          // QUI-1488 — si la cuenta baja, lo que la mesa espera del banco debe seguir cabiendo.
+          const { before, after } = plan.preview.totals;
+          if (
+            after.grand_total < before.grand_total &&
+            (freshOrder?.payments ?? []).some(isAwaitedTablePayment)
+          ) {
+            await this.orderFlowService.assertAwaitedTransfersStillFitInTx(
+              tx,
+              orderId,
+            );
+          }
         }
 
         await this.orderHistoryService?.recordChanges(tx, {

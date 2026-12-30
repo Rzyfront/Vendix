@@ -13,8 +13,12 @@ const MINUTE = 60_000;
 /** Más atrás no se alerta: conectar los avisos no destapa lo viejo. */
 const LOOKBACK_MS = 24 * 60 * MINUTE;
 
-/** Desde cuándo se espera el dinero: el cobro o, si el cliente subió su comprobante, esa hora. */
-const waitingSince = (payment: LoadedPayment): number => (payment.resubmitted_at ?? payment.registered_at).getTime();
+/**
+ * Desde cuándo se espera el dinero: el cobro o, si el cliente subió su comprobante, esa hora.
+ * El pago por QR de una mesa, no antes de que el mesero lo confirme.
+ */
+const waitingSince = (payment: LoadedPayment): number =>
+  Math.max((payment.resubmitted_at ?? payment.registered_at).getTime(), payment.awaiting_since?.getTime() ?? 0);
 
 /**
  * QUI-1488 — «No hemos visto este pago en el banco». Cada minuto revisa las tiendas

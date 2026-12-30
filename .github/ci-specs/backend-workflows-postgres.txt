@@ -11,10 +11,12 @@ src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/fiscal-scope-previous-book.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/intercompany-stock-transfer.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/transfer-shortage.postgres.integration.spec.ts
+src/domains/store/accounting/auto-entries/wallet-topup-entries.postgres.integration.spec.ts
 src/domains/store/analytics/services/cash-profit-returned-money.postgres.integration.spec.ts
 src/domains/store/analytics/services/matching-reports.postgres.integration.spec.ts
 src/domains/store/attendance/attendance.postgres.integration.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
+src/domains/store/cash-registers/deactivate-register.postgres.integration.spec.ts
 src/domains/store/cash-registers/sessions/voided-payment-reversals.postgres.integration.spec.ts
 src/domains/store/customers/crm/campaigns/campaign-recipients.postgres.integration.spec.ts
 src/domains/store/customers/crm/segments/segment-customer-search.postgres.integration.spec.ts
@@ -28,6 +30,7 @@ src/domains/store/inventory/shared/services/oversell-available.postgres.integrat
 src/domains/store/inventory/shared/services/stock-batch.postgres.integration.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
 src/domains/store/layaway/layaway-accounting.postgres.integration.spec.ts
+src/domains/store/loyalty/ledger/loyalty-ledger.postgres.integration.spec.ts
 src/domains/store/loyalty/loyalty.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
 src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
@@ -52,5 +55,9 @@ src/domains/store/tables/tables-order.postgres.integration.spec.ts
 src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
 src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
 src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts
+src/domains/superadmin/learning-routes/ai/learning-route-media-jobs.postgres.integration.spec.ts
+src/domains/video-library/learning-routes/community/learning-community.postgres.integration.spec.ts
+src/domains/video-library/learning-routes/learning-routes-journey.postgres.integration.spec.ts
+src/domains/video-library/learning-routes/learning-routes.postgres.integration.spec.ts
 src/testing/query-budget/query-budget.postgres.integration.spec.ts
 src/vendix-whatsapp/vendix-whatsapp.postgres.integration.spec.ts

@@ -887,6 +887,9 @@ export class TablesService {
    * canonical events downstream. Manual methods only — gateway-issued
    * payments are finalized by the webhook, not by staff.
    *
+   * QUI-1488: when the store waits for the bank, a transfer stays `pending`
+   * (`awaiting_transfer`) and Pagos completes it.
+   *
    * `tip_amount` is optional (the `payments` table doesn't carry a tip
    * column, but the C3 DTO accepts it for echo-back).
    *

@@ -1,11 +1,13 @@
 import { Injectable, Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 import { Cron } from '@nestjs/schedule';
+import type { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { EmailService } from '../../../email/email.service';
 import type { OutboundEmailLogContext } from '../../../email/interfaces/email.interface';
 import { OutboundEmailContext } from '../../../email/outbound-log/outbound-email-context';
@@ -95,6 +97,7 @@ export class ServiceRemindersService {
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
     private readonly customerFlows: CustomerFlowSenderService,
+    private readonly orderHistory: OrderHistoryService,
   ) {}
 
   private requireStoreId(): number {
@@ -695,13 +698,23 @@ export class ServiceRemindersService {
       select: { id: true },
     });
     if (!customer) throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
-    const updated = await this.prisma.orders.updateMany({
-      where: { id: dto.source_order_id, store_id: storeId, customer_id: null },
-      data: { customer_id: dto.customer_id, updated_at: new Date() },
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const updated = await tx.orders.updateMany({
+        where: { id: dto.source_order_id, store_id: storeId, customer_id: null },
+        data: { customer_id: dto.customer_id, updated_at: new Date() },
+      });
+      if (updated.count !== 1) {
+        throw new BadRequestException('Esta atención ya tiene un cliente asignado.');
+      }
+      // Como las demás pantallas que cambian el cliente de una orden.
+      await this.orderHistory.record(tx, {
+        orderId: dto.source_order_id,
+        storeId,
+        organizationId: RequestContextService.getContext()?.organization_id ?? null,
+        type: 'customer_changed',
+        payload: { from_customer_id: null, to_customer_id: dto.customer_id },
+      });
     });
-    if (updated.count !== 1) {
-      throw new BadRequestException('Esta atención ya tiene un cliente asignado.');
-    }
     return { success: true, source_order_id: dto.source_order_id, customer_id: dto.customer_id };
   }
 

@@ -47,6 +47,7 @@ const ORIGIN_TYPE: Record<PaymentListSource, string> = {
   service_deposit: 'booking',
   ar_payment: 'accounts_receivable',
   route_stop: 'dispatch_route',
+  wallet_topup: 'customer',
 };
 
 export interface PaymentCenterItem {

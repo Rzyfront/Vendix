@@ -254,6 +254,15 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
         },
       });
     }],
+    ['recarga de billetera que todavía no tiene su aviso', async (amount) => {
+      const wallet = await db.wallets.findFirstOrThrow({ where: { store_id: storeId } });
+      return db.wallet_transactions.create({
+        data: {
+          wallet_id: wallet.id, type: 'credit', state: 'completed', amount, balance_before: 0, balance_after: amount,
+          reference_type: 'topup', description: 'Abono de Ana', metadata: { payment_method: 'bank_transfer' },
+        },
+      });
+    }],
     ...(['refunded', 'partially_refunded'] as const).map((state): [string, (amount: number) => Promise<unknown>] => [
       `pago de otra orden en estado ${state}`,
       async (amount) => {
@@ -484,6 +493,13 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
       data: {
         wallet_id: wallet.id, type: 'credit', state: 'completed', amount, balance_before: 0, balance_after: amount,
         reference_type: 'topup', description: 'Top-up via cash',
+      },
+    });
+    // QUI-1499: escrita a mano, pero con su medio guardado.
+    await db.wallet_transactions.create({
+      data: {
+        wallet_id: wallet.id, type: 'credit', state: 'completed', amount, balance_before: 0, balance_after: amount,
+        reference_type: 'topup', description: 'Abono de Ana', metadata: { payment_method: 'cash' },
       },
     });
     await db.lodging_reservation_payments.create({

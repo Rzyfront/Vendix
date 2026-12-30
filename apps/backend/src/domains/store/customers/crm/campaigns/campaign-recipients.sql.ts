@@ -46,19 +46,20 @@ const CONSENT_COLUMN: Record<string, Prisma.Sql> = {
 const arrival = (alias: Prisma.Sql) =>
   Prisma.sql`COALESCE(${alias}."sent_at", ${alias}."delivered_at", ${alias}."read_at", ${alias}."created_at")`;
 
-/** Inbound messages that are not an answer: an opt-out or an automatic email. */
-const NOT_AN_ANSWER_KEYS = [...OPT_OUT_ORIGIN_KEYS, EMAIL_AUTO_REPLY_ORIGIN_KEY];
-
 /**
- * Whether an inbound message answers something. Messages from before the
+ * Whether an inbound message only asks to stop. Messages from before the
  * marks existed are told by their text, normalized as `isOptOutKeyword` does.
  */
-const isAnswer = (alias: Prisma.Sql) => Prisma.sql`(
-  COALESCE(${alias}."origin_key", '') <> ALL(${NOT_AN_ANSWER_KEYS}::text[])
-  AND (char_length(COALESCE(${alias}."body", '')) > ${OPT_OUT_MAX_LENGTH}::int
-    OR btrim(regexp_replace(
+const asksToStop = (alias: Prisma.Sql) => Prisma.sql`(
+  COALESCE(${alias}."origin_key", '') = ANY(${[...OPT_OUT_ORIGIN_KEYS]}::text[])
+  OR (char_length(COALESCE(${alias}."body", '')) <= ${OPT_OUT_MAX_LENGTH}::int
+    AND btrim(regexp_replace(
       upper(regexp_replace(normalize(COALESCE(${alias}."body", ''), NFD), ${'[\\u0300-\\u036f]'}, '', 'g')),
-      '[^A-Z]+', ' ', 'g')) <> ALL(${[...OPT_OUT_KEYWORDS]}::text[])))`;
+      '[^A-Z]+', ' ', 'g')) = ANY(${[...OPT_OUT_KEYWORDS]}::text[])))`;
+
+/** Whether an inbound message answers something: not an opt-out nor an automatic email. */
+const isAnswer = (alias: Prisma.Sql) => Prisma.sql`(
+  COALESCE(${alias}."origin_key", '') <> ${EMAIL_AUTO_REPLY_ORIGIN_KEY}::text AND NOT ${asksToStop(alias)})`;
 
 /**
  * Recipients of a send with their first answer and their opt-out, both read
@@ -69,7 +70,8 @@ const isAnswer = (alias: Prisma.Sql) => Prisma.sql`(
  * {@link CAMPAIGN_REPLY_DAYS}, and before the next campaign got there: with
  * two campaigns, the answer counts for the last one. «BAJA» and automatic
  * emails are not answers (see {@link isAnswer}). Opted out follows the
- * same window, and only when the customer did it.
+ * same window, and only when the customer did it: writing «BAJA» is enough,
+ * also when no change of permission was recorded for it.
  *
  * Raw SQL: the store is filtered here, the scope of Prisma does not apply.
  */
@@ -95,7 +97,7 @@ function recipientsCte(storeId: number, campaignId: number, channel: string): Pr
   ), recipients AS (
     SELECT w."id", w."status", w."conversation_id", w."customer_id",
       reply."id" AS "reply_id", reply."at" AS "replied_at",
-      COALESCE(told."at", CASE
+      COALESCE(told."at", asked."at", CASE
         WHEN w."status" IN ${LEFT} AND ${consent}::text = 'opted_out'
           AND su."consent_updated_at" > w."since" AND su."consent_updated_at" <= w."until"
           AND NOT EXISTS (
@@ -123,6 +125,16 @@ function recipientsCte(storeId: number, campaignId: number, channel: string): Pr
         AND e."source" IN ('whatsapp_keyword', 'whatsapp_button', 'unsubscribe_link')
         AND e."created_at" > w."since" AND e."created_at" <= w."until"
     ) told ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT MIN(COALESCE(i."sent_at", i."created_at")) AS "at"
+      FROM "crm_messages" i
+      WHERE ${channel === 'whatsapp' ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
+        AND w."status" IN ${LEFT}
+        AND i."conversation_id" = w."conversation_id" AND i."direction"::text = 'inbound'
+        AND ${asksToStop(Prisma.sql`i`)}
+        AND COALESCE(i."sent_at", i."created_at") > w."since"
+        AND COALESCE(i."sent_at", i."created_at") <= w."until"
+    ) asked ON TRUE
     LEFT JOIN "store_users" su ON su."store_id" = ${storeId} AND su."user_id" = w."customer_id"
   )`;
 }

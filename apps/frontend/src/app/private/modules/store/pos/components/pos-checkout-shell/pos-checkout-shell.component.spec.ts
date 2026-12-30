@@ -4854,6 +4854,29 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(update.calls.mostRecent().args[1].coupon_code).toBeNull();
   });
 
+  for (const [label, own, expected] of [
+    ['la línea que ya la tiene la conserva', true, [undefined, 31]],
+    ['sin dueña, la toma una sola línea', false, [31, undefined]],
+  ] as const) {
+    it(`QUI-1501: el mismo servicio dos veces no comparte la cita guardada: ${label}`, () => {
+      const { state, update } = prepareShippingEdit();
+      const saved = { date: '2026-12-10', start_time: '10:00', end_time: '11:00' };
+      const line = { itemType: 'service', product: { id: '7', name: 'Corte' }, quantity: 1,
+        unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 };
+      fixture.componentRef.setInput('cartState', {
+        ...state,
+        items: [line, own ? { ...line, booking: { ...saved, booking_id: 31 } } : line],
+        pendingBookings: [{ ...saved, id: 31, product_id: 7 }],
+      });
+      fixture.detectChanges();
+
+      component.onPrimaryConfirm();
+
+      const items = update.calls.mostRecent().args[1].items;
+      expect(items.map((item: any) => item.booking?.booking_id)).toEqual([...expected]);
+    });
+  }
+
   it('QUI-1357: el editor recibe el motivo solo en la línea con precio cambiado', () => {
     const { state, update } = prepareShippingEdit();
     const base = { itemType: 'product', quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 };

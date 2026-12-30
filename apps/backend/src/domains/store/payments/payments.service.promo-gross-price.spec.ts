@@ -191,6 +191,77 @@ describe('PaymentsService — promoción sobre el precio con IVA (QUI-1404)', ()
     });
   });
 
+  /**
+   * QUI-1501 — como cajero, quiero cobrar a crédito o con envío una orden de
+   * $50.000 con $20.000 cancelados y que me cobre los $30.000 vigentes.
+   */
+  it.each([
+    ['a crédito', { requires_payment: false, delivery_type: 'direct_delivery' }, 0],
+    ['con envío', { requires_payment: true, delivery_type: 'home_delivery', shipping_cost: 8000 }, 8000],
+  ])('orden guardada con un producto cancelado, %s: el IVA cancelado no se cobra', async (_name, sale, shipping) => {
+    const svc = service([]);
+    svc.promotionEngine.resolveDiscountCode = jest.fn().mockResolvedValue({ kind: 'none' });
+    const serialized = jest.spyOn(svc, 'orderHasSerializedItems').mockResolvedValue(false);
+    jest.spyOn(svc, 'buildPosOrderItem').mockResolvedValue({
+      quantity: 1, final_unit_price: 30000, total_price: 25210.08, order_item_taxes: { create: [] },
+    });
+    jest.spyOn(svc, 'calculatePosCouponDiscount').mockResolvedValue({
+      coupon_id: null, coupon_code: null, discount_amount: 0,
+    });
+    // La tarifa y su impuesto tienen sus propias pruebas (shipping-tax).
+    jest.spyOn(svc, 'posPersistedShippingGuard').mockResolvedValue({});
+    jest.spyOn(svc, 'resolvePosShippingTax').mockResolvedValue({
+      gross_cost: shipping, snapshot: {}, is_inclusive: null, rate_id: null, manual_audit: null,
+    });
+    const row = (id: number, gross: number, base: number, cancelled_at: Date | null) => ({
+      id, product_id: 1, product_variant_id: null, quantity: 1, cancelled_at,
+      final_unit_price: gross, total_price: base, tax_amount_item: gross - base, discount_amount: 0,
+      order_item_taxes: [{ id: id * 10, tax_rate: 0.19, tax_amount: gross - base, tax_type: 'iva', is_inclusive: true }],
+    });
+    const rows = [row(70, 20000, 16806.72, new Date('2026-12-29')), row(71, 30000, 25210.08, null)];
+    // Se comporta como la base: solo aparta lo cancelado si la consulta lo pide.
+    const read = (where: any) => rows.filter((r) => where?.cancelled_at !== null || !r.cancelled_at);
+    const order = { id: 41, order_number: 'POS-41', state: 'draft', subtotal_amount: 25210.08, tax_amount: 4789.92 };
+    const tx: any = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 41, state: 'draft' }]),
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue(order),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockImplementation(({ data, include }: any) =>
+          Promise.resolve({
+            ...order, ...data, id: 41, store_id: 1, order_items: read(include?.order_items?.where), stores: { id: 1 },
+          }),
+        ),
+      },
+      payments: { findFirst: jest.fn().mockResolvedValue(null) },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
+      bookings: { updateMany: jest.fn() },
+      order_items: { findMany: jest.fn().mockImplementation(({ where }: any) => Promise.resolve(read(where))), update: jest.fn() },
+      order_item_options: { count: jest.fn().mockResolvedValue(0) },
+      order_item_taxes: { update: jest.fn() },
+      stores: { findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      products: { findMany: jest.fn().mockResolvedValue([]) },
+      order_promotions: { findMany: jest.fn().mockResolvedValue([]), upsert: jest.fn(), deleteMany: jest.fn() },
+      promotions: { updateMany: jest.fn(), update: jest.fn() },
+    };
+    const result = await svc.createOrUpdateOrderFromPos(
+      tx,
+      {
+        store_id: 1, order_id: 41, currency: 'COP', expected_total: 30000, ...sale,
+        items: [{ product_id: 1, product_name: 'Jabón', quantity: 1, unit_price: 25210.08 }],
+      },
+      { id: 1, roles: ['super_admin'] },
+    );
+
+    expect(tx.orders.update.mock.calls[0][0].data).toMatchObject({
+      tax_amount: 4789.92, grand_total: 30000 + shipping,
+    });
+    // Seriales, inventario y reservas de estación leen estas líneas.
+    expect(result.order.order_items.map((line: any) => line.id)).toEqual([71]);
+    expect(serialized).toHaveBeenCalledWith(tx, [{ product_id: 1 }]);
+  });
+
   it('tienda que acumula, dos automáticas: $36.130', async () => {
     const cookiePromo = promotion({
       id: 2,

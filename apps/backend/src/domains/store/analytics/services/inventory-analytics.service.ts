@@ -6,6 +6,8 @@ import {
 } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
+import { isUnknownCostLayer } from '../../inventory/shared/helpers/cost-layer-units.helper';
 import {
   InventoryAnalyticsQueryDto,
   Granularity,
@@ -397,8 +399,8 @@ interface ValuedStockRow {
   /** `stock_levels.cost_per_unit` when one was recorded; `null` otherwise. */
   unit_cost: number | null;
   value: number;
-  /** `false` = no cost layer and no unit cost: entered the value at 0. */
-  costed: boolean;
+  /** Units with no known cost: entered the value at 0. */
+  units_without_cost: number;
 }
 
 /**
@@ -499,6 +501,7 @@ export class InventoryAnalyticsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly responseService: ResponseService,
+    private readonly costingMethodResolver: CostingMethodResolverService,
   ) {
     // Logger kept as an instance field (not via @InjectLogger) so the class
     // declares its logging surface at construction time — easier to grep and
@@ -563,8 +566,8 @@ export class InventoryAnalyticsService {
     for (const row of stockRows) {
       totalValue += row.value;
       totalQuantity += row.quantity;
-      if (!row.costed && row.quantity > 0) {
-        unitsWithoutCost += row.quantity;
+      if (row.units_without_cost > 0) {
+        unitsWithoutCost += row.units_without_cost;
         // Only SKUs of the counts' universe; an untracked product still
         // enters the value and the unit coverage, never a SKU figure.
         if (skuIds.has(row.product_id)) productsWithoutCost.add(row.product_id);
@@ -648,8 +651,12 @@ export class InventoryAnalyticsService {
       store_id: context.store_id,
     };
 
-    // Both reads are independent (QUI-616 review, P3-2).
-    const [stockLevels, layers] = await Promise.all([
+    // Independent reads (QUI-616 review, P3-2).
+    const [costingMethod, stockLevels, layers] = await Promise.all([
+      this.costingMethodResolver.resolveCostingMethod(
+        context.organization_id,
+        context.store_id,
+      ),
       baseClient.stock_levels.findMany({
         where: {
           ...(locationId && { location_id: locationId }),
@@ -682,34 +689,46 @@ export class InventoryAnalyticsService {
           location_id: true,
           quantity_remaining: true,
           unit_cost: true,
+          purchase_order_id: true,
         },
       }),
     ]);
 
-    const layerValueByStockKey = new Map<string, number>();
+    const layersByStockKey = new Map<
+      string,
+      { value: number; units: number; unitsWithoutCost: number }
+    >();
     for (const layer of layers) {
       const key = this.getStockKey(
         layer.location_id,
         layer.product_id,
         layer.product_variant_id,
       );
-      const value =
-        Number(layer.quantity_remaining || 0) * Number(layer.unit_cost || 0);
-      layerValueByStockKey.set(
-        key,
-        (layerValueByStockKey.get(key) || 0) + value,
-      );
+      const units = Number(layer.quantity_remaining || 0);
+      const entry = layersByStockKey.get(key) ?? {
+        value: 0,
+        units: 0,
+        unitsWithoutCost: 0,
+      };
+      entry.value += units * Number(layer.unit_cost || 0);
+      entry.units += units;
+      if (isUnknownCostLayer(layer)) entry.unitsWithoutCost += units;
+      layersByStockKey.set(key, entry);
     }
 
     return stockLevels.map((sl: any): ValuedStockRow => {
       const quantity = Number(sl.quantity_on_hand || 0);
       const unitCost = sl.cost_per_unit ? Number(sl.cost_per_unit) : null;
-      const { value, costed } = resolveStockRowValue({
+      const rowLayers = layersByStockKey.get(
+        this.getStockKey(sl.location_id, sl.product_id, sl.product_variant_id),
+      );
+      const { value, unitsWithoutCost } = resolveStockRowValue({
         quantity,
-        layerValue: layerValueByStockKey.get(
-          this.getStockKey(sl.location_id, sl.product_id, sl.product_variant_id),
-        ),
+        layerValue: rowLayers?.value,
+        layerUnits: rowLayers?.units ?? 0,
+        layerUnitsWithoutCost: rowLayers?.unitsWithoutCost ?? 0,
         unitCost,
+        costingMethod,
       });
       return {
         location_id: sl.inventory_locations?.id || 0,
@@ -719,7 +738,7 @@ export class InventoryAnalyticsService {
         reserved: Number(sl.quantity_reserved || 0),
         unit_cost: unitCost,
         value,
-        costed,
+        units_without_cost: unitsWithoutCost,
       };
     });
   }
@@ -748,8 +767,8 @@ export class InventoryAnalyticsService {
       entry.quantity += row.quantity;
       entry.reserved += row.reserved;
       entry.value += row.value;
-      if (!row.costed && row.quantity > 0) {
-        entry.units_without_cost += row.quantity;
+      if (row.units_without_cost > 0) {
+        entry.units_without_cost += row.units_without_cost;
       }
       if (row.unit_cost !== null) entry.recorded_unit_costs.push(row.unit_cost);
       byProduct.set(row.product_id, entry);
@@ -1655,11 +1674,11 @@ export class InventoryAnalyticsService {
       // qty into `unauditable_quantity`, so the UI renders "X unidades sin
       // costo registrado — este valor no es auditable" instead of a silent,
       // mixed number. See resolveStockRowValue in the metrics contract.
-      const unauditableQty = row.costed ? 0 : row.quantity;
+      const unauditableQty = row.units_without_cost;
       totalValue += row.value;
       totalQuantity += row.quantity;
-      if (!row.costed && row.quantity > 0) {
-        unitsWithoutCost += row.quantity;
+      if (row.units_without_cost > 0) {
+        unitsWithoutCost += row.units_without_cost;
       }
 
       const existing = locationMap.get(row.location_id) || {

@@ -141,3 +141,27 @@ describe('PosCashRegisterService cash-sessions report invalidation', () => {
     });
   }
 });
+
+// QUI-1509 — los selectores siguen pidiendo solo las activas.
+describe('PosCashRegisterService.getCashRegisters', () => {
+  it('pide las desactivadas solo cuando se lo dicen', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: ReportsDataService,
+          useValue: jasmine.createSpyObj('ReportsDataService', ['clearCache']),
+        },
+      ],
+    });
+    const service = TestBed.inject(PosCashRegisterService);
+    const http = TestBed.inject(HttpTestingController);
+    const list = () => http.expectOne((r) => r.url.endsWith('/store/cash-registers'));
+
+    service.getCashRegisters().subscribe();
+    expect(list().request.params.keys()).toEqual([]);
+    service.getCashRegisters({ include_inactive: true }).subscribe();
+    expect(list().request.params.get('include_inactive')).toBe('true');
+  });
+});

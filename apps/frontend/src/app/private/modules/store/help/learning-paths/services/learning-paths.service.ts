@@ -21,7 +21,8 @@ export class LearningPathsService {
     return this.http.get<LearningPathDetail>(`${this.api_url}/learning-paths/${id}`);
   }
 
-  saveProgress(payload: LearningProgressPayload): Observable<unknown> {
-    return this.http.post(`${this.api_url}/learning-progress`, payload);
+  /** `leaving`: the page is closing and the request must outlive it. */
+  saveProgress(payload: LearningProgressPayload, leaving = false): Observable<unknown> {
+    return this.http.post(`${this.api_url}/learning-progress`, payload, { keepalive: leaving });
   }
 }

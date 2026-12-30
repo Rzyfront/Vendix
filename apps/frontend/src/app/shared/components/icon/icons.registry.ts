@@ -365,6 +365,8 @@ import {
   // silencio a un icono equivocado, que es por qué sobrevivió al deploy.
   Mic,
   AudioLines,
+  Captions,
+  CaptionsOff,
   Volume2,
   VolumeX,
   Video,
@@ -475,6 +477,8 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   // Modo voz de Vexi / Vex
   mic: Mic,
   'audio-lines': AudioLines,
+  captions: Captions,
+  'captions-off': CaptionsOff,
   'volume-2': Volume2,
   'volume-x': VolumeX,
 

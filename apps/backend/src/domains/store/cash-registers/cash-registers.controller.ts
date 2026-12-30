@@ -6,6 +6,7 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   HttpCode,
   HttpStatus,
   UseGuards,
@@ -28,8 +29,11 @@ export class CashRegistersController {
 
   @Get()
   @Permissions('store:cash_registers:read')
-  async findAll() {
-    const result = await this.cash_registers_service.findAll();
+  async findAll(@Query('include_inactive') include_inactive?: string) {
+    // Solo la pantalla de Cajas las pide todas; los selectores usan las activas.
+    const result = await this.cash_registers_service.findAll({
+      include_inactive: include_inactive === 'true',
+    });
     return this.response_service.success(result);
   }
 

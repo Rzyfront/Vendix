@@ -582,6 +582,9 @@ export class TableSessionsController {
       id,
       paymentId,
     );
-    return this.responseService.updated(result, 'Pago confirmado por staff');
+    return this.responseService.updated(
+      result,
+      result.state === 'pending' ? 'Transferencia por verificar en Pagos' : 'Pago confirmado por staff',
+    );
   }
 }

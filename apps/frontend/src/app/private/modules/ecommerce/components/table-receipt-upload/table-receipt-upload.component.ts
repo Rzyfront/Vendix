@@ -113,7 +113,9 @@ export class TableReceiptUploadComponent {
   protected readonly accept = 'image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf,.heic,.heif,.pdf';
   readonly uploading = signal(false);
   readonly error = signal<string | null>(null);
-  readonly sent = computed(() => this.table.receiptSentFor().has(this.paymentId()));
+  readonly sent = computed(
+    () => this.table.receiptSentFor().has(this.paymentId()) && !this.table.pendingBankRejected(),
+  );
 
   onSelected(event: Event): void {
     const target = event.target as HTMLInputElement;

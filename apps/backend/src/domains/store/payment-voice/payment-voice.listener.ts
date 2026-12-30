@@ -80,6 +80,11 @@ export class PaymentVoiceListener {
     this.received(event.store_id, `service_deposit:${event.deposit_id}`);
   }
 
+  @OnEvent('wallet.credited')
+  onWalletTopUp(event: { store_id: number; reference_type: string; wallet_transaction_id: number }): void {
+    if (event.reference_type === 'topup') this.received(event.store_id, `wallet_topup:${event.wallet_transaction_id}`);
+  }
+
   private received(store_id: number, payment_ref: string): void {
     void this.safely({ event_id: payment_ref, store_id }, () =>
       this.voice.publishReceived(store_id, payment_ref),

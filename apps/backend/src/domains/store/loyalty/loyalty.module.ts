@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { LoyaltySecretsService } from './loyalty-secrets.service';
+import { LoyaltyLedgerService } from './ledger/loyalty-ledger.service';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
 import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 
@@ -9,7 +10,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 @Module({
   imports: [PrismaModule, ResponseModule],
   controllers: [LoyaltyAdminController],
-  providers: [LoyaltySettingsService, LoyaltySecretsService],
-  exports: [LoyaltySettingsService, LoyaltySecretsService],
+  providers: [LoyaltySettingsService, LoyaltySecretsService, LoyaltyLedgerService],
+  exports: [LoyaltySettingsService, LoyaltySecretsService, LoyaltyLedgerService],
 })
 export class LoyaltyModule {}

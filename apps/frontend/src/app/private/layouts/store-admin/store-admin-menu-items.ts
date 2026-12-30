@@ -1042,6 +1042,15 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/help/center',
       },
       {
+        // Vivía dentro del Centro de Ayuda: responde al mismo interruptor.
+        label: 'Rutas de aprendizaje',
+        orderKey: 'help_learning_routes',
+        icon: 'book-open',
+        route: '/admin/help/learning-routes',
+        panelUiOptOut: true,
+        panelUiKey: 'help_center',
+      },
+      {
         label: 'Videos de Capacitación',
         orderKey: 'help_videos',
         icon: 'video',

@@ -32,14 +32,24 @@ import { LearningPathsSectionComponent } from '../learning-paths/components/lear
           <p class="help-subtitle">Encuentra respuestas, tutoriales y guías para aprovechar Vendix al máximo</p>
         </div>
 
+        <div class="flex flex-wrap gap-2 self-start sm:self-auto">
+        <a
+          routerLink="/admin/help/learning-routes"
+          class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary/10 hover:bg-primary/15 text-primary text-xs font-semibold border border-primary/20 transition-all group no-underline"
+        >
+          <app-icon name="book-open" [size]="16" class="text-primary group-hover:scale-110 transition-transform"></app-icon>
+          <span>Rutas de aprendizaje</span>
+          <app-icon name="arrow-right" [size]="14"></app-icon>
+        </a>
         <a
           routerLink="/admin/help/videos"
-          class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary/10 hover:bg-primary/15 text-primary text-xs font-semibold border border-primary/20 transition-all self-start sm:self-auto group no-underline"
+          class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary/10 hover:bg-primary/15 text-primary text-xs font-semibold border border-primary/20 transition-all group no-underline"
         >
           <app-icon name="video" [size]="16" class="text-primary group-hover:scale-110 transition-transform"></app-icon>
           <span>Videos de Capacitación</span>
           <app-icon name="arrow-right" [size]="14"></app-icon>
         </a>
+        </div>
       </div>
     
       <!-- Learning paths (published video series) -->

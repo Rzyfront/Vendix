@@ -794,7 +794,7 @@ const REQUIRED_ENUM_VALUES = {
   product_type_enum: ['manufactured', 'semi_finished'],
   // CRM PR 6: aviso del tope de SMS (20261106100300) y reclamo de la fila
   // antes de enviar (20261106100400).
-  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval', 'stock_transfer_shortage'],
+  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval', 'stock_transfer_shortage', 'learning_question_new', 'learning_question_answered'],
   // QUI-1380 (20270505090000).
   notification_channel_enum: ['vendix_whatsapp'],
   crm_message_status_enum: ['sending'],
