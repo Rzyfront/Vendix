@@ -19,13 +19,14 @@ export async function subledgersPlaces(registry: Pick<ImportTargetRegistry, 'get
   return org?.initialStockStores?.(run);
 }
 
-export async function comingSubledgers(registry: Pick<ImportTargetRegistry, 'get'>, run: Run): Promise<SubledgersComing> {
+/** `balance_day`: the one of the balance the portfolio is compared with. */
+export async function comingSubledgers(registry: Pick<ImportTargetRegistry, 'get'>, run: Run, balance_day?: string): Promise<SubledgersComing> {
   const own = registry.get('inventory_adjustments') as unknown as Partial<Pick<InventoryAdjustmentsImportTarget, 'initialStockPlan'>> | undefined;
   const org = registry.get('org_inventory_adjustments') as unknown as Partial<Pick<OrgInventoryAdjustmentsImportTarget, 'orgStockPlan'>> | undefined;
   const lines = [...((await own?.initialStockPlan?.(run.store_id, run.id)) ?? []), ...((await org?.orgStockPlan?.(run, { waiting: true }))?.initial ?? [])];
   const documents = async (key: ImportTargetKey): Promise<Prisma.Decimal> => {
     const target = registry.get(key) as unknown as Partial<Pick<OpeningPortfolioImportTarget, 'comingDocuments'>> | undefined;
-    return (await target?.comingDocuments?.(run, run.id)) ?? new Prisma.Decimal(0);
+    return (await target?.comingDocuments?.(run, run.id, balance_day)) ?? new Prisma.Decimal(0);
   };
   return {
     stock: lines.map((line) => ({

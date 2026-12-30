@@ -741,7 +741,7 @@ export class ImportStagingValidationService {
       JSON.stringify(cards.map((card) => this.decisions.toView(card)).flatMap(({ column, chosen }) => (chosen ? [[column, chosen]] : [])).sort());
     const before = await this.decisions.ofRun(run.id, [IMPORT_SUBLEDGERS_KIND]);
     const tenant = { store_id: run.store_id, organization_id: run.organization_id };
-    const cards = await target.subledgersCards(tenant, run.id, await subledgersPlaces(this.registry, run), () => comingSubledgers(this.registry, run));
+    const cards = await target.subledgersCards(tenant, run.id, await subledgersPlaces(this.registry, run), (balance_day) => comingSubledgers(this.registry, run, balance_day));
     for (const card of before) {
       const column = decisionColumn(card.suggested);
       if (!cards.some((c) => c.column === column)) await this.decisions.obsolete(run.id, null, IMPORT_SUBLEDGERS_KIND, column);

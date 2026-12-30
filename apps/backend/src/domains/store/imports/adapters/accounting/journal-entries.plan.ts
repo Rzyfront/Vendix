@@ -280,7 +280,7 @@ export interface JournalPlanInput {
   /** Load only: rows the preview left out. They stay out although the reason is gone. */
   kept_out?: ReadonlySet<number>;
   /** Load only: what the cards said when the person answered them. */
-  answered?: { cutoff_date: string | null; new_periods: readonly string[]; periods: readonly number[]; groups: readonly string[] };
+  answered?: { cutoff_date: string | null; new_periods: readonly string[]; periods: readonly number[]; groups: readonly string[]; difference_account?: string | null };
 }
 
 // ─── Plan ───────────────────────────────────────────────────────────────────
@@ -946,7 +946,9 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
     }
   }
   const difference = differenceCard(drafts, input);
-  if (difference) add(difference, decisions.stock_difference === difference.options[0].value);
+  // An answer about one account is only its amount: the card it answered says which one.
+  const other = input.answered?.difference_account && difference?.details?.account && input.answered.difference_account !== difference.details.account;
+  if (difference) add(difference, !other && decisions.stock_difference === difference.options[0].value);
   const stock_choice = overlap?.choice.stock ?? readAutoEntriesChoice(decisions.auto_entries_overlap)?.stock;
 
   leftOutLines(drafts, input.excluded_rows ?? [], (row_id, said) => rows.get(row_id)?.issues.push(said));
@@ -1103,18 +1105,29 @@ function differenceCard(drafts: readonly Draft[], input: JournalPlanInput): Omit
     }))
     .filter((g) => !g.left.isZero());
   if (open.length === 0) return null;
-  const [{ run_number, left }] = open;
-  const total = open.reduce((sum, g) => sum.plus(g.left), ZERO);
-  // One account, the usual: the answer is only its amount.
-  const several = pending.length > 1;
-  const what = several ? both(open.map((g) => `${lessOrMore(g.left)} en la cuenta ${g.prefix}`)) : lessOrMore(left);
+  const [{ prefix, run_number, left }] = open;
+  // What is missing in one account is not made up for by what another one has left over.
+  const short = open.filter((g) => g.left.gt(0));
+  const total = (short.length > 0 ? short : open).reduce((sum, g) => sum.plus(g.left), ZERO);
+  // One account, the usual: the answer is only its amount. The ones pending without a difference have nothing to accept.
+  const several = open.length > 1;
+  const runs = [...new Set(open.map((g) => g.run_number))];
+  const what = several || prefix !== input.stock?.prefix
+    ? both(open.map((g) => `${lessOrMore(g.left)} en la cuenta ${g.prefix}${runs.length > 1 ? ` (importación #${g.run_number})` : ''}`))
+    : lessOrMore(left);
   const value = stockDifferenceValue(several ? open : left);
+  const who = runs.length > 1 ? `Las importaciones ${both(runs.map((n) => `#${n}`))} revirtieron` : `La importación #${run_number} revirtió`;
   return {
     kind: 'stock_difference',
-    message: `La importación #${run_number} revirtió tu inventario inicial y, con esta hoja como está, el inventario queda en ${what} de lo que traían sus asientos. Mientras tanto ese mes no se puede cerrar. Corrige la hoja o acepta la diferencia`,
+    message: `${who} tu inventario inicial y, con esta hoja como está, el inventario queda en ${what} de lo que traían sus asientos. Mientras tanto ese mes no se puede cerrar. Corrige la hoja o acepta la diferencia`,
     options: [{ value, label: 'Aceptar la diferencia', description: `Entiendo que mi inventario en contabilidad queda en ${what} y que lo ajusta mi contador.` }],
-    details: { missing: total.toFixed(2), run_number, ...(several ? { accounts: open.map((g) => ({ account: g.prefix, missing: g.left.toFixed(2) })) } : {}) },
-    subject: several ? value : left.toFixed(2),
+    details: {
+      missing: total.toFixed(2),
+      run_number,
+      ...(several ? { accounts: open.map((g) => ({ account: g.prefix, missing: g.left.toFixed(2), run_number: g.run_number })) } : { account: prefix }),
+    },
+    // The same amount in another account is another question.
+    subject: stockDifferenceValue(open),
   };
 }
 

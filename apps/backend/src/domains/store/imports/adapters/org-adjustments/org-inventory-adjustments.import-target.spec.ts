@@ -155,6 +155,8 @@ interface World {
   posts: jest.Mock;
   /** Stores whose balance D17 asks about, of the ones the file goes to (`null`: nothing to ask). */
   balances: { stores: { id: number | null; name: string }[] | null };
+  /** Turns of the balances asked for, and how much was written by then. */
+  turns: { stores: (number | null)[]; writes: number }[];
   /** The staging that decides the repeated rows of a file. */
   staging: ImportStagingValidationService;
   as<T>(store: HarnessStore, fn: () => Promise<T>): Promise<T>;
@@ -238,10 +240,11 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   );
   const posts = jest.fn(async (_place: { store_id: number | null }) => true);
   const balances: World['balances'] = { stores: null };
+  const turns: World['turns'] = [];
   const balanceNow = async (_tx: unknown, _tenant: unknown, _run: number, _column: string, asked: readonly (number | null)[]) =>
     (balances.stores ?? []).some(({ id }) => asked.includes(id)) ? { subject: 'x', left: null } : null;
   const target = new OrgInventoryAdjustmentsImportTarget(
-    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow }) as never,
+    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow, takeTurns: async (_tx: unknown, _tenant: unknown, stores: readonly (number | null)[]) => void turns.push({ stores: [...stores], writes: writes.length }) }) as never,
   );
   const registry = new ImportTargetRegistry();
   registry.register(target);
@@ -270,7 +273,7 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   const q = <T>(sql: Prisma.Sql) => tx.$queryRaw<T[]>(sql);
 
   const w: World = {
-    h, central, target, adjustments, redis, perms, runner, registry, writes, events, reversal, accountsBlock, posts, balances, as, q,
+    h, central, target, adjustments, redis, perms, runner, registry, writes, events, reversal, accountsBlock, posts, balances, turns, as, q,
     staging: new ImportStagingValidationService(
       prisma, new ImportStagingRepository(prisma), registry, new ImportStagingDecisionsService(prisma),
     ),
@@ -1268,6 +1271,20 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
           Prisma.sql`UPDATE import_staging_rows SET errors = errors || '[{"code":"required","message":"x","severity":"error"}]'::jsonb WHERE table_id = ${other.run.table_id}`,
         );
         expect(await placesAsked(w, other.run)).toEqual([]);
+      });
+    });
+
+    it('u5-57 · con varias tiendas en la página pide todos los turnos de una vez, antes de escribir la primera fila', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const [north, south] = [`TUR-${uid()}`, `TUR-${uid()}`];
+        await w.product(h.a, north);
+        await w.product(h.c, south);
+        const load = await w.open('initial_stock', [{ sku: south, location: 'Bodega Sur', quantity: 4 }, { sku: north, location: 'Bodega Norte', quantity: 3 }]);
+        await load.execute();
+        expect(await load.errors()).toEqual([null, null]);
+        expect(w.writes).toHaveLength(2);
+        expect(w.turns).toEqual([{ stores: expect.arrayContaining([h.a.store_id, h.c.store_id]), writes: 0 }]);
       });
     });
 

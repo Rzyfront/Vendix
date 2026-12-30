@@ -431,6 +431,11 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(answers).toEqual([]);
     });
 
+    it('el «Sí» se lee igual que en el servidor: lo que se carga nunca es negativo (u5-57)', () => {
+      const typed = (value: string) => importNeedsTyped({ kind: 'opening_includes_subledgers', requires_typed_confirmation: true }, value);
+      expect(['yes:80.00:100.00', 'yes:-5.00:100.00', 'yes:100.00:100.00', 'yes:80.00:-5.00', 'no'].map(typed)).toEqual([true, true, false, false, false]);
+    });
+
     it('la misma cuenta de 4 dígitos con una sola subcuenta: se ofrece y nada queda marcado', () => {
       const el = show({
         kind: 'opening_double_count', impact: 'high', suggested: null,

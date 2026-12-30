@@ -1026,7 +1026,7 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
 };
 
 /** «Sí» of D17, `yes:<balance>:<load>` per set of books, read like the server does (`adapters/import-subledgers-answer.ts`). */
-const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:-?\d+\.\d{2}(?:\+-?\d+\.\d{2}:-?\d+\.\d{2})*)$/;
+const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:\d+\.\d{2}(?:\+-?\d+\.\d{2}:\d+\.\d{2})*)$/;
 function needsTypedSubledgers(value: string): boolean {
   const pairs = SUBLEDGERS_YES.exec(value)?.[1].split('+') ?? [];
   return pairs.some((pair) => {

@@ -75,3 +75,7 @@ export interface ImportStoredTableTally extends ImportTableTally {
 export interface ImportRunTally extends Omit<ImportRunTallyView, 'tables'> {
   tables: ImportStoredTableTally[];
 }
+
+/** What to do with a stock the answer about the balance left out: the same words in the load and in its result. */
+export const STOCK_BY_HAND =
+  'Carga su cantidad en Inventario → Ajustes → Carga con plantilla. Esa carga crea su asiento: si tu balance ya trae este inventario, quedaría dos veces en tu contabilidad y tendrías que ajustarlo con un asiento';
