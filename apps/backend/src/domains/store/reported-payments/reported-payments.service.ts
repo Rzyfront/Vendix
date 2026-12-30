@@ -12,6 +12,7 @@ import {
   cancelRejectedAwaitedTransfers,
   isAwaitingBank,
   isRejectedAwaitedTransfer,
+  withoutBankWait,
 } from '../payment-validation/awaited-transfer.util';
 import { getPaidTowardSale } from '../payments/services/payment-validator.service';
 import { canConfirmTablePayments } from '../payments/utils/payment-confirm-permission.util';
@@ -24,6 +25,7 @@ import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-
 import { formatTableMoney } from '../tables/utils/table-charge-guard.util';
 import { ReportPaymentDto } from './dto/report-payment.dto';
 import {
+  findRepeatedReport,
   isReportableMethod,
   isReportedPayment,
   needsReceipt,
@@ -272,15 +274,7 @@ export class ReportedPaymentsService {
     const { payment, order, repeated } = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await lockOrderLifecycle(tx, orderId, storeId);
       const locked = await this.loadOrder(orderId, tx);
-      const same = mark.request_key
-        ? locked.payments.find(
-            (row) =>
-              isReportedPayment(row) &&
-              reportedMark(row)?.request_key === mark.request_key &&
-              row.store_payment_method_id === method.id &&
-              money(Number(row.amount)) === money(dto.amount),
-          )
-        : undefined;
+      const same = findRepeatedReport(locked.payments, dto);
       if (same) return { payment: { id: same.id }, order: locked, repeated: true };
       this.assertFits(locked, dto.amount);
       // Los que Pagos rechazó no apartan saldo. Si el nuevo aviso ocupa el lugar de uno, lo reemplaza.
@@ -363,8 +357,6 @@ export class ReportedPaymentsService {
       if (!file && lacksReceipt(report)) {
         throw new VendixHttpException(ErrorCodes.REPORTED_PAYMENT_RECEIPT_REQUIRED_001);
       }
-      const { bank_rejected_at, ...metadata } = ((report.gateway_response as Prisma.JsonObject | null)?.metadata ??
-        {}) as Prisma.JsonObject;
       const { count } = await tx.payments.updateMany({
         where: { id: paymentId, order_id: orderId, state: 'pending' },
         data: {
@@ -374,10 +366,11 @@ export class ReportedPaymentsService {
           amount: dto.amount,
           gateway_reference: dto.payment_reference?.trim() || null,
           gateway_response: {
-            ...((report.gateway_response ?? {}) as Prisma.JsonObject),
+            // Solo una transferencia espera al banco: con otro método, la mesa se vuelve a cobrar.
+            ...(method.type === 'bank_transfer'
+              ? ((report.gateway_response ?? {}) as Prisma.InputJsonObject)
+              : withoutBankWait(report.gateway_response)),
             method_type: method.type,
-            // Pasó a efectivo por cobrar: ya no hay transferencia que no haya llegado.
-            ...(bank_rejected_at && !receiptNeeded ? { metadata } : {}),
           },
           updated_at: new Date(),
         },

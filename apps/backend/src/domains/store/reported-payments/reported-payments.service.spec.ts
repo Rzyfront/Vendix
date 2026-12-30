@@ -1,4 +1,6 @@
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { isAwaitingBank } from '../payment-validation/awaited-transfer.util';
+import { assertNoTransferAwaited } from '../tables/utils/table-charge-guard.util';
 import { ReportedPaymentsService } from './reported-payments.service';
 
 const FILE = { buffer: Buffer.from('x') } as Express.Multer.File;
@@ -217,6 +219,48 @@ describe('ReportedPaymentsService (QUI-1519)', () => {
         .rejects.toEqual(code('REPORTED_PAYMENT_RECEIPT_REQUIRED_001'));
       await as(() => h.service.correctAsStaff(1, 50, DTO, FILE));
       expect(h.uploads.uploadForOrderPayment).toHaveBeenCalledWith(1, 50, FILE, expect.any(Function));
+    });
+  });
+
+  describe('el que esperaba al banco y Pagos rechazó', () => {
+    const awaitedAndRejected = (source: string) => report(50, 40, source, {
+      receipt_uploaded_at: new Date('2026-12-29T09:00:00Z'),
+      gateway_response: {
+        reported_payment: mark(source), table_session_id: 77,
+        metadata: {
+          is_pos_payment: true, awaiting_bank: true, awaiting_since: '2026-12-29T09:30:00.000Z',
+          bank_rejected_at: '2026-12-29T10:00:00.000Z',
+        },
+      },
+    });
+    /** El aviso como queda guardado después de corregirlo. */
+    const corrected = async (source: 'staff' | 'diner', methodId: number, file?: Express.Multer.File) => {
+      const before = awaitedAndRejected(source);
+      const h = build({ payments: [before] });
+      const save = async (_order: number, _payment: number, _file: unknown, alongside: any) => alongside(h.prisma);
+      h.uploads.uploadForDiner.mockImplementation(save);
+      h.uploads.uploadForOrderPayment.mockImplementation(save);
+      await as(() => h.service.correct(1, 50, { ...DTO, store_payment_method_id: methodId }, file, source));
+      const { data } = h.prisma.payments.updateMany.mock.calls[0][0];
+      return { ...before, ...data, ...(file ? { receipt_uploaded_at: new Date() } : {}) };
+    };
+
+    it.each([
+      ['el comensal pasa a efectivo', 'diner' as const, undefined],
+      ['el mesero cambia de método con otro comprobante', 'staff' as const, FILE],
+    ])('%s: deja de esperar al banco y se puede corregir o retirar', async (_name, source, file) => {
+      const row = await corrected(source, 11, file);
+      expect(row.gateway_response).toMatchObject({ method_type: 'cash', table_session_id: 77, reported_payment: { source } });
+      expect(row.gateway_response.metadata).toEqual({ is_pos_payment: true });
+      expect(isAwaitingBank(row)).toBe(false);
+      expect(() => assertNoTransferAwaited([row])).not.toThrow();
+      const again = build({ payments: [row] });
+      await as(() => again.service.withdraw(1, 50, source));
+      expect(again.prisma.payments.updateMany.mock.calls[0][0].data.state).toBe('cancelled');
+    });
+
+    it('sigue siendo transferencia, con otro comprobante: vuelve a esperar al banco', async () => {
+      expect(isAwaitingBank(await corrected('staff', 10, FILE))).toBe(true);
     });
   });
 

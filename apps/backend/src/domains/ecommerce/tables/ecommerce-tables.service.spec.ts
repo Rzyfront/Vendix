@@ -857,6 +857,25 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         ).rejects.toMatchObject({ errorCode: 'REPORTED_PAYMENT_NOT_ALLOWED_001' });
       });
 
+      it('si la red repite el envío, responde con el aviso que ya quedó', async () => {
+        const row = reported(TOTAL);
+        const sent = {
+          ...row, store_payment_method_id: 1,
+          gateway_response: { ...row.gateway_response, reported_payment: { ...row.gateway_response.reported_payment, request_key: 'k-1' } },
+        };
+        arrange({ payments: [sent] });
+        method('bank_transfer');
+        for (const amount of [TOTAL, undefined]) {
+          await expect(
+            service.payTable(TOKEN, { store_payment_method_id: 1, amount, idempotency_key: 'k-1' } as any, undefined, FILE),
+          ).resolves.toEqual({ payment_id: 5, state: 'pending' });
+        }
+        expect(reportedPayments.report).not.toHaveBeenCalled();
+        await expect(
+          service.payTable(TOKEN, { store_payment_method_id: 1, amount: TOTAL, idempotency_key: 'k-2' } as any, undefined, FILE),
+        ).rejects.toMatchObject({ errorCode: 'REPORTED_PAYMENT_NOT_ALLOWED_001' });
+      });
+
       it('lo avisado que no llegó al banco se puede volver a pagar', async () => {
         const row = reported(TOTAL);
         const gateway_response = {

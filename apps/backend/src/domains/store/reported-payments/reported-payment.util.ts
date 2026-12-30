@@ -44,6 +44,23 @@ export function isReportedPayment(payment: ReportablePayment | null | undefined)
   return payment?.state === 'pending' && reportedMark(payment) !== null;
 }
 
+/** El aviso que ya creó este mismo envío. Sin `amount` (pagar todo el saldo) basta la clave y el método. */
+export function findRepeatedReport<
+  P extends ReportablePayment & { id: number; store_payment_method_id?: number | null; amount?: unknown },
+>(
+  payments: readonly P[] | null | undefined,
+  sent: { idempotency_key?: string; store_payment_method_id: number; amount?: number },
+): P | undefined {
+  if (!sent.idempotency_key) return undefined;
+  return payments?.find(
+    (row) =>
+      isReportedPayment(row) &&
+      reportedMark(row)?.request_key === sent.idempotency_key &&
+      row.store_payment_method_id === sent.store_payment_method_id &&
+      (sent.amount == null || cents(row.amount) === cents(sent.amount)),
+  );
+}
+
 /** «Pagaré en efectivo» del comensal: pide que le cobren, aún no hay qué mostrar. */
 export function needsReceipt(source: ReportedPaymentSource, methodType: string): boolean {
   return source !== 'diner' || methodType !== 'cash';

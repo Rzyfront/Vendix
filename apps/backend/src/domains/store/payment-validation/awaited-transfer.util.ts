@@ -73,6 +73,14 @@ export function withBankRejection(gatewayResponse: unknown, at: Date): Prisma.In
   };
 }
 
+/** `gateway_response` de un pago que dejó de ser transferencia: el banco ya no tiene nada que confirmar ni rechazar. */
+export function withoutBankWait(gatewayResponse: unknown): Prisma.InputJsonObject {
+  const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;
+  if (!response.metadata) return response;
+  const { awaiting_bank, awaiting_since, bank_rejected_at, ...metadata } = response.metadata as Prisma.InputJsonObject;
+  return { ...response, metadata };
+}
+
 /**
  * Antes de volver a cobrar: anula las transferencias en espera y los avisos que Pagos rechazó.
  * Si quedaran pendientes, la nueva no se podría verificar.

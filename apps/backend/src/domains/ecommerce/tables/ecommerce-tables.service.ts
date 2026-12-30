@@ -46,6 +46,7 @@ import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-
 import { ReportedPaymentsService } from '../../store/reported-payments/reported-payments.service';
 import { ReportPaymentDto } from '../../store/reported-payments/dto/report-payment.dto';
 import {
+  findRepeatedReport,
   isReportableMethod,
   isReportedPayment,
   needsReceipt,
@@ -315,6 +316,7 @@ const DINER_PAID_SELECT = {
       paid_at: true,
       gateway_response: true,
       receipt_uploaded_at: true,
+      store_payment_method_id: true,
     },
   },
 } satisfies Prisma.ordersSelect;
@@ -1644,6 +1646,10 @@ export class EcommerceTablesService {
     }
     // Cuenta dividida: la orden principal es informativa; se cobra por cuenta.
     assertNoActiveFinancialSplit(order);
+
+    // La red repitió el envío: ese aviso ya quedó, no es un pago de más.
+    const repeated = findRepeatedReport(order.payments, { ...dto, store_payment_method_id: storeMethod.id });
+    if (repeated) return { payment_id: repeated.id, state: 'pending' };
 
     // Outstanding balance, same as getBill. `remaining_balance` stays 0 on an
     // unpaid draft tab, so only a credit order uses it.
