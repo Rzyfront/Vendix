@@ -397,6 +397,8 @@ const TRANSACTIONAL: Record<string, string> = {
     SALES_DOC,
   'domains/store/layaway/layaway.controller.ts#LayawayController.modifyInstallments':
     SALES_DOC,
+  'domains/store/loyalty/sales/loyalty-sales.controller.ts#LoyaltySalesController.preview':
+    CART,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.create':
     BOM_DOC,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.replaceItems':

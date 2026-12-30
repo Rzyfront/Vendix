@@ -1,3 +1,4 @@
+import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
@@ -14,6 +15,14 @@ import { GooglePassPlatform } from './passes/google/google-pass.platform';
 import { GooglePassService } from './passes/google/google-pass.service';
 import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
 import { GoogleWalletLimiter } from './passes/google/google-wallet.limiter';
+import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
+import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
+import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalty-evaluate.queue';
+import { LoyaltyEvaluatorJob } from './evaluator/loyalty-evaluator.job';
+import { LoyaltyEvaluatorService } from './evaluator/loyalty-evaluator.service';
+import { LoyaltyBalanceAlert } from './ledger/loyalty-balance.alert';
+import { LoyaltySalesController } from './sales/loyalty-sales.controller';
+import { LoyaltySalesService } from './sales/loyalty-sales.service';
 import { IssuerHealthService } from './passes/issuer-health.service';
 import { IssuerResolver } from './passes/issuer-resolver.service';
 import { IssuerWatchJob } from './passes/issuer-watch.job';
@@ -28,15 +37,35 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 
 /** QUI-1492 — tarjeta de fidelidad (`odd/tasks/fidelidad.md`). */
 @Module({
-  imports: [PrismaModule, ResponseModule, S3Module, CustomersModule, OrderHistoryModule],
-  controllers: [LoyaltyAdminController, LoyaltyCardsController, LoyaltyIssuersController, PassLogoController],
+  imports: [
+    PrismaModule,
+    ResponseModule,
+    S3Module,
+    CustomersModule,
+    OrderHistoryModule,
+    BullModule.registerQueue({ name: LOYALTY_EVALUATE_QUEUE }),
+  ],
+  controllers: [
+    LoyaltyAdminController,
+    LoyaltyCardsController,
+    LoyaltySalesController,
+    LoyaltyIssuersController,
+    PassLogoController,
+  ],
   providers: [
     LoyaltySettingsService,
     LoyaltySecretsService,
     LoyaltyLedgerService,
     LoyaltyTurnService,
     LoyaltyCardsService,
+    LoyaltyBalanceAlert,
     PlatformOrgService,
+    LoyaltyEvaluateQueue,
+    LoyaltyEvaluateProcessor,
+    LoyaltyEvaluateListener,
+    LoyaltyEvaluatorService,
+    LoyaltyEvaluatorJob,
+    LoyaltySalesService,
     IssuerHealthService,
     IssuerResolver,
     IssuersService,
