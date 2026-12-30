@@ -54,6 +54,11 @@ export const selectSearch = createSelector(
   (state) => state.search,
 );
 
+export const selectOpeningQuestion = createSelector(
+  selectExpensesState,
+  (state) => state.openingQuestion,
+);
+
 export const selectPage = createSelector(
   selectExpensesState,
   (state) => state.page,

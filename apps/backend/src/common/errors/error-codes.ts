@@ -11259,6 +11259,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Abre tu caja para registrar pagos.',
   },
+  // Importador (u5-41): el gasto importado podría contar dos veces.
+  EXPENSE_BEFORE_OPENING_BALANCE: {
+    code: 'EXPENSE_BEFORE_OPENING_BALANCE',
+    httpStatus: 409,
+    devMessage:
+      'Este gasto es anterior a tus saldos iniciales. Si ya está incluido, anúlalo. Si no, continúa.',
+  },
   // QUI-1423: de dónde salió el dinero de un gasto.
   EXPENSE_CASH_SESSION_REQUIRED: {
     code: 'EXPENSE_CASH_SESSION_REQUIRED',

@@ -181,6 +181,7 @@ describe('governed domain services (P1.3)', () => {
     };
     const svc = bare(ExpenseFlowService, {
       prisma,
+      opening: { cutoffToConfirm: async () => null },
       logger: { log: jest.fn() },
     });
     await expect(inStore(() => svc.approve(8))).rejects.toMatchObject({

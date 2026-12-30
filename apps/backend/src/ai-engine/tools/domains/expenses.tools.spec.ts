@@ -190,7 +190,7 @@ describe('expenses.tools · gastos', () => {
       verificado: true,
       quedo: { estado: 'approved', monto: 250000 },
     });
-    expect(deps.expenseFlowService.approve).toHaveBeenCalledWith(9);
+    expect(deps.expenseFlowService.approve).toHaveBeenCalledWith(9, {});
   });
 
   it('approve_expense: si ya espera aprobación, no pide otra', async () => {
@@ -238,6 +238,54 @@ describe('expenses.tools · gastos', () => {
     const { deps, byName } = buildTools();
     deps.expenseFlowService.approve.mockRejectedValue(new VendixHttpException(code));
     expect((await run(byName.approve_expense, { expense_id: 9 })).error).toMatch(message);
+  });
+
+  describe('approve_expense: gasto importado anterior a los saldos iniciales (u5-41)', () => {
+    const before = (will_request = false) => {
+      const built = buildTools();
+      built.deps.expenseFlowService.previewApproval.mockResolvedValue({
+        held: null,
+        will_request,
+        opening_cutoff: '2026-12-31',
+      });
+      return built;
+    };
+    const TEXT =
+      'Este gasto es anterior a tus saldos iniciales (corte 31/12/2026). Si ya está incluido, anúlalo. Si no, continúa.';
+
+    it.each([[{}], [{ opening_cutoff: '2026-06-30' }], [{ opening_cutoff: true }]])(
+      'sin la respuesta de la persona para ese corte (%j) no hay tarjeta que aprobar: se lo pregunta',
+      async (args) => {
+        const { byName } = before();
+        const prev = await preview(byName.approve_expense, { expense_id: 9, ...args });
+        expect(prev.status).toBe('error');
+        expect(prev.message).toContain(TEXT);
+        expect(prev.message).toContain('no respondas por ella');
+      },
+    );
+
+    it.each([[false], [true]])('con ella, la tarjeta lo dice y la persona la confirma (con flujo: %s)', async (flow) => {
+      const { byName } = before(flow);
+      const prev = await preview(byName.approve_expense, { expense_id: 9, opening_cutoff: '2026-12-31' });
+      expect(prev.status).toBe('warning');
+      expect(prev.message).toContain(TEXT);
+      expect(prev.changes).toContainEqual(
+        expect.objectContaining({ field: 'opening_cutoff', to: 'No incluyen este gasto (corte 31/12/2026)' }),
+      );
+      expect(byName.approve_expense.requiresConfirmation).toBe(true);
+    });
+
+    it('la respuesta llega al servicio; sin ella, el servicio decide', async () => {
+      const { deps, byName } = before();
+      await run(byName.approve_expense, { expense_id: 9, opening_cutoff: '2026-12-31' });
+      expect(deps.expenseFlowService.approve).toHaveBeenLastCalledWith(9, { opening_cutoff: '2026-12-31' });
+      deps.expenseFlowService.approve.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.EXPENSE_BEFORE_OPENING_BALANCE, TEXT),
+      );
+      const out = await run(byName.approve_expense, { expense_id: 9 });
+      expect(out.error).toContain(TEXT);
+      expect(out.verificado).toBeUndefined();
+    });
   });
 
   it('create_expense rechaza una categoría inexistente antes de aprobar', async () => {

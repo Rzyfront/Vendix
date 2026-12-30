@@ -557,6 +557,13 @@ export const IMPORT_REVIEW_COPY = {
     origin: { sheet: '', pdf_text: 'Leído del PDF', ai: 'Leído por IA', manual: 'Escrito a mano' },
   },
 
+  // Corrections that go with the pages left out (how many: `reread.replaced`)
+  editsLost: {
+    exclude: { title: '¿Excluir y perder tus correcciones?', confirm: 'Excluir' },
+    skip_ai: { title: '¿Seguir sin IA y perder tus correcciones?', confirm: 'Seguir sin IA' },
+    error: 'No pudimos revisar si perderías correcciones; intenta de nuevo',
+  },
+
   // Reading again with AI
   reread: {
     improveTitle: 'Mejorar con IA',
@@ -824,6 +831,10 @@ const MESSAGE_CARDS: Readonly<Partial<Record<ImportDecisionView['kind'], ImportD
     title: '¿Tu balance ya incluye los anticipos de clientes?',
     name: 'Anticipos de clientes',
   },
+  opening_includes_expenses: {
+    title: '¿Tus saldos iniciales ya incluyen estos gastos?',
+    name: 'Gastos anteriores a tus saldos iniciales',
+  },
   layaway_stock: {
     title: 'No hay unidades suficientes para reservar los productos de estos planes separe',
     name: 'Unidades para planes separe',
@@ -965,8 +976,11 @@ export function importDecisionText(
     }
     case 'segment':
       return { title: '¿A qué segmento entran estos clientes?', name: 'Segmento' };
-    case 'relation':
-      return { title: detail(decision, 'message') || `¿Con qué se relaciona «${where.column || where.sheet}»?`, name: `Relación de «${where.column || where.sheet}»` };
+    case 'relation': {
+      // A service of the opening bookings is not a column of the file: the card says which one it is.
+      const about = detail(decision, 'service') || where.column || where.sheet;
+      return { title: detail(decision, 'message') || `¿Con qué se relaciona «${about}»?`, name: `Relación de «${about}»` };
+    }
     case 'duplicate':
       return {
         title: keys > 0 ? `${plural(keys, 'registro se repite', 'registros se repiten')} en el archivo` : 'Hay registros repetidos en el archivo',
@@ -1021,7 +1035,7 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
 };
 
 /** «Sí» of D17, `yes:<balance>:<load>` per set of books, read like the server does (`adapters/import-subledgers-answer.ts`). */
-const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:-?\d+\.\d{2}(?:\+-?\d+\.\d{2}:-?\d+\.\d{2})*)$/;
+const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:\d+\.\d{2}(?:\+-?\d+\.\d{2}:\d+\.\d{2})*)$/;
 function needsTypedSubledgers(value: string): boolean {
   const pairs = SUBLEDGERS_YES.exec(value)?.[1].split('+') ?? [];
   return pairs.some((pair) => {

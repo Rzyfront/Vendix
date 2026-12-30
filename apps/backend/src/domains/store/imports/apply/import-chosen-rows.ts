@@ -37,8 +37,12 @@ const REPEATED_MESSAGE = 'Otra fila de esta importación ya cambió este registr
 const BUSY_MESSAGE = 'Otra operación estaba usando este registro. Reintenta la fila.';
 const NO_TIME_MESSAGE = 'Esta fila no se alcanzó a cargar. Reintenta las filas con error.';
 
-/** Failures of a row that has nothing to correct: loading it again is enough. */
-export const IMPORT_MISSED_TURN_CODES = ['record_busy', 'page_time_exhausted'] as const;
+/**
+ * Failures of a row that has nothing to correct: reading it again is enough.
+ * `opening_changed` (u5-41): the opening balances were others when it loaded;
+ * reading it again asks about the ones of today.
+ */
+export const IMPORT_MISSED_TURN_CODES = ['record_busy', 'page_time_exhausted', 'opening_changed'] as const;
 
 /** What the file changes in a record, worked out with the record locked. */
 export interface ChosenUnitPlan {

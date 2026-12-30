@@ -17,6 +17,7 @@ import { IconComponent } from '../../../../../../../../shared/components/icon/ic
 import type { ImportProgressEvent, ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
 import { AiTopupModalComponent } from '../../../../../subscription/components/ai-topup/ai-topup-modal.component';
 import { ImportAiConsentCardComponent } from '../../../components/import-ai-consent-card/import-ai-consent-card.component';
+import { ImportEditsLostConfirmComponent } from '../../../components/import-reread-confirm/import-edits-lost-confirm.component';
 import { ImportAiUsageChipComponent } from '../../../components/import-ai-usage-chip/import-ai-usage-chip.component';
 import { ImportProgressBarComponent } from '../../../components/import-progress-bar/import-progress-bar.component';
 import { ImportVexComponent } from '../../../components/import-vex/import-vex.component';
@@ -78,6 +79,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
     IconComponent,
     ImportAiConsentCardComponent,
     ImportAiUsageChipComponent,
+    ImportEditsLostConfirmComponent,
     ImportProgressBarComponent,
     ImportVexComponent,
     NgTemplateOutlet,
@@ -204,6 +206,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
       }
     </ng-template>
 
+    @if (losing(); as edits) {
+      <app-import-edits-lost-confirm by="skip_ai" [edits]="edits" (confirmed)="skipAnyway()" (closed)="losing.set(null)" />
+    }
     @if (waiting() || topupOpen()) {
       <app-ai-topup-modal [isOpen]="topupOpen()" (isOpenChange)="onTopupOpen($event)" (purchased)="store.refresh()" />
     }
@@ -216,6 +221,9 @@ export class AnalyzeStepComponent {
 
   readonly copy = IMPORT_ANALYZE_COPY;
   readonly topupOpen = signal(false);
+  /** Corrections «Seguir sin IA» would take, waiting for the person to accept it. */
+  readonly losing = signal<number | null>(null);
+  private countingEdits = false;
   readonly manual = viewChild(AnalyzeManualEntryComponent);
 
   readonly analyzing = computed(() => this.store.view()?.status === 'analyzing');
@@ -398,7 +406,28 @@ export class AnalyzeStepComponent {
     });
   }
 
+  /** «Seguir sin IA» leaves out the pages read in part: with corrections in their rows, it says so before. */
   async answer(answer: ImportAiReadAnswer): Promise<void> {
+    if (answer.mode === 'skip') {
+      if (this.countingEdits) return;
+      this.countingEdits = true;
+      const edits = await this.store.editsLost();
+      this.countingEdits = false;
+      if (edits === null) return;
+      if (edits > 0) {
+        this.losing.set(edits);
+        return;
+      }
+    }
+    await this.send(answer);
+  }
+
+  async skipAnyway(): Promise<void> {
+    this.losing.set(null);
+    await this.send({ mode: 'skip' });
+  }
+
+  private async send(answer: ImportAiReadAnswer): Promise<void> {
     const result = await this.store.readWithAi(answer);
     if (result && answer.at_reset) this.remember(result);
     this.keepFocus();

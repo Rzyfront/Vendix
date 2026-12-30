@@ -10,6 +10,7 @@ src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.s
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.import-target.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.review.postgres.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.runner.postgres.spec.ts
+src/domains/store/imports/adapters/expenses/expenses-opening.runner.postgres.spec.ts
 src/domains/store/imports/adapters/interrupted-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts
 src/domains/store/imports/adapters/layaway/layaway-opening.runner.postgres.spec.ts
@@ -35,11 +36,14 @@ src/domains/store/imports/apply/import-apply.products.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.reconciler.spec.ts
 src/domains/store/imports/apply/import-apply.runner.spec.ts
 src/domains/store/imports/apply/import-archive-job.spec.ts
+src/domains/store/imports/archive/backfill/import-archive-backfill.spec.ts
 src/domains/store/imports/archive/import-archive-export.processor.spec.ts
 src/domains/store/imports/archive/import-archive-folded.postgres.spec.ts
 src/domains/store/imports/archive/import-archive-query.service.spec.ts
 src/domains/store/imports/archive/import-archive-writer.service.spec.ts
+src/domains/store/imports/archive/import-from-archive.controller.spec.ts
 src/domains/store/imports/archive/import-rows-archive.postgres.spec.ts
+src/domains/store/imports/archive/sales-history/customer-sales-history.postgres.spec.ts
 src/domains/store/imports/cleanup/import-retention.service.spec.ts
 src/domains/store/imports/cleanup/import-source-disposal.pg.spec.ts
 src/domains/store/imports/cleanup/import-store-purge.spec.ts

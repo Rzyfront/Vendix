@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ExpensesService } from '../../../expenses/expenses.service';
 import { ExpenseFlowService } from '../../../expenses/expense-flow/expense-flow.service';
+import { openingDay } from '../../../expenses/expense-flow/expense-opening.service';
 import { CreateExpenseDto } from '../../../expenses/dto/create-expense.dto';
 import { PurchaseOrdersService } from '../../../orders/purchase-orders/purchase-orders.service';
 import { CreatePurchaseOrderDto } from '../../../orders/purchase-orders/dto/create-purchase-order.dto';
@@ -76,8 +78,24 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
 
   private async approveExpense(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const id = must(actionInputs('vendix.expense.approve', ctx.map).id('expense_id'), 'expense_id');
-    const updated = await ctx.asPublisher(() => this.expenseFlow.approve(id));
-    return { record_id: returnedId(updated, 'Expense approval') };
+    try {
+      const updated = await ctx.asPublisher(() => this.expenseFlow.approve(id));
+      return { record_id: returnedId(updated, 'Expense approval') };
+    } catch (error) {
+      // u5-41: only a person can say whether the opening balances include it.
+      if (
+        !(error instanceof VendixHttpException) ||
+        error.errorCode !== ErrorCodes.EXPENSE_BEFORE_OPENING_BALANCE.code
+      ) {
+        throw error;
+      }
+      // The details travel in the body of the answer, not in the exception.
+      const { details } = error.getResponse() as { details: { opening_cutoff: string } };
+      const { opening_cutoff } = details;
+      throw new WorkflowActionInputError(
+        `El gasto #${id} sigue pendiente: es anterior a tus saldos iniciales (corte ${openingDay(opening_cutoff)}) y un flujo no puede confirmar si ya está incluido. Si lo está, anúlalo; si no, apruébalo desde Gastos.`,
+      );
+    }
   }
 
   private async payExpense(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {

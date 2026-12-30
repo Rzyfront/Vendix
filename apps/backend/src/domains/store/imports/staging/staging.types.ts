@@ -40,15 +40,21 @@ export interface ImportTargetCard {
   column?: string;
 }
 
+/** `column` of the cards that ask which service of Vendix a name of the file is (`service:corte`, u6-11): never the ref of a column. */
+export const BOOKING_SERVICE_CARD = 'service:';
+
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
  * and `opening_includes_advances` ask one card per account, and
  * `opening_includes_subledgers` one for the stock, the receivables and the
- * payables: there it carries which (§6.4, §18.6.1). Next to the `location` card
- * of a table, `location:new` asks whether to create the warehouses it names (u6-07).
+ * payables: there it carries which (§6.4, §18.6.1). So does the `relation` card
+ * of a booking, one per service the store does not have by that name (u6-11).
+ * Next to the `location` card of a table, `location:new` asks whether to create
+ * the warehouses it names (u6-07).
  */
 const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers', 'location'];
-export const importDecisionKey = (kind: string, column?: string | null): string => (column && COLUMN_KINDS.includes(kind) ? `${kind}:${column}` : kind);
+export const importDecisionKey = (kind: string, column?: string | null): string =>
+  column && (COLUMN_KINDS.includes(kind) || (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD))) ? `${kind}:${column}` : kind;
 
 /**
  * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
@@ -83,6 +89,8 @@ export const IMPORT_TARGET_NOTICES = {
   inventoryOtherAccounts: 'imports.notice.inventory_other_accounts',
   /** Using a wallet books nothing in this store: the opening advances would stay open (PERLA-O6 e.9). */
   walletFlowOff: 'imports.notice.wallet_flow_off',
+  /** Nobody hears of the bookings today, the usual reminders go out later, and what the file brings paid in advance (u6-11). */
+  bookings: 'imports.notice.bookings',
   /** The payments and the delivery of a layaway plan book nothing in this store (PERLA-O6 e.9). */
   layawayFlowOff: 'imports.notice.layaway_flow_off',
 } as const;

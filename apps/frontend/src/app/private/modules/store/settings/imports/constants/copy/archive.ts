@@ -10,6 +10,8 @@ interface KindCopy {
   found_many: string;
   number: string;
   party: string;
+  /** Who a row is of, when it is not a customer. */
+  who?: string;
 }
 
 /** How the most common types are called here; the rest use the name the server gives them. */
@@ -31,6 +33,7 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
     found_many: 'encontradas',
     number: 'Factura',
     party: 'Proveedor',
+    who: 'proveedor',
   },
   payments_history: {
     label: 'Pagos',
@@ -64,6 +67,8 @@ const OTHER: KindCopy = {
 
 export const importArchiveKindCopy = (kind: string): KindCopy => KINDS[kind] ?? OTHER;
 
+const who = (kind: string): string => importArchiveKindCopy(kind).who ?? 'cliente';
+
 /** Names of the systems a file is recognized from; any other is shown without its code. */
 const SYSTEMS: Readonly<Record<string, string>> = {
   siigo: 'Siigo',
@@ -86,8 +91,8 @@ export const IMPORT_ARCHIVE_COPY = {
   lockedSome: 'Hay más datos de este tipo que piden un permiso que no tienes. Pídeselo al dueño del negocio.',
   lockedTitle: 'No tienes permiso para ver estos datos',
   lockedDescription: 'Pídele al dueño del negocio el permiso de Nómina.',
-  searchPlaceholder: 'Número, cliente, documento o fecha',
-  searchLabel: (kind: string): string => `Buscar en ${kind}: número, cliente, documento o fecha`,
+  searchPlaceholder: (kind: string): string => `Número, ${who(kind)}, documento o fecha`,
+  searchLabel: (label: string, kind: string): string => `Buscar en ${label}: número, ${who(kind)}, documento o fecha`,
   searching: 'Buscando',
   count: (kind: string, total: number, searched: boolean): string => {
     const copy = importArchiveKindCopy(kind);
@@ -131,9 +136,12 @@ export const IMPORT_ARCHIVE_COPY = {
   emptyKindTitle: 'Todavía no hay filas de este tipo',
   emptyKindDescription: 'Si acabas de importar, espera unos minutos: las estamos guardando.',
   notFoundTitle: 'No encontramos nada con esa búsqueda',
-  notFoundNumber:
-    'Hay registros guardados sin número. Busca por el nombre del cliente, su documento, la fecha o el total.',
+  notFoundNumber: (kind: string): string =>
+    `Hay registros guardados sin número. Busca por el nombre del ${who(kind)}, su documento, la fecha o el total.`,
   notFoundDocument: 'Escribe el documento completo, o busca por número, nombre, fecha o total.',
+  /** What was typed is a date outside the ones of «Filtrar». */
+  notFoundPeriod: (typed: string, period: string): string =>
+    `Buscaste ${typed} y en «Filtrar» elegiste «${period}»: ninguna fecha cumple las dos. Cambia una de las dos.`,
   notFoundOther: 'Prueba con el número o el documento, o cambia los filtros.',
   errorTitle: 'No pudimos cargar estos datos',
   errorDescription: 'Revisa tu conexión e intenta de nuevo.',
@@ -150,6 +158,7 @@ export const IMPORT_ARCHIVE_COPY = {
     customers: 'Ver el cliente en Vendix',
     suppliers: 'Ver el proveedor en Vendix',
     purchase_orders: 'Ver la compra en Vendix',
+    inventory_adjustments: 'Ver el ajuste en Vendix',
   } as Readonly<Record<string, string>>,
 
   filesTitle: (kind: string): string => `Descargar ${kind.toLocaleLowerCase('es')}`,
@@ -168,7 +177,17 @@ export const IMPORT_ARCHIVE_COPY = {
   filesAboveError: 'No pudimos cargar lo que la hoja traía encima de la tabla',
   filesLocked: 'Para ver este archivo necesitas permiso para ver Nómina',
   seeImport: (n: number): string => `Ver la importación #${n}`,
+  seeThatImport: 'Ver esa importación',
   system: (code: string): string => SYSTEMS[code] ?? code.replace(/_/g, ' '),
+
+  importReady: 'Vendix ya puede importar estos datos, sin volver a subir el archivo.',
+  importOf: (name: string, n: number): string => `${name} · Importación #${n}`,
+  importMore: (n: number): string => (n === 1 ? 'Hay 1 archivo más en «Descargar».' : `Hay ${importThousands(n)} archivos más en «Descargar».`),
+  importNow: 'Importar ahora',
+  importNowOf: (name: string): string => `Importar ahora: ${name}`,
+  importAgain: 'Importar otra vez',
+  importAgainOf: (name: string): string => `Importar otra vez: ${name}`,
+  importError: 'No pudimos preparar la importación; intenta de nuevo',
 
   exportAsk: 'Descargar en Excel',
   exportAskOf: (name: string): string => `Descargar ${name} en Excel`,
@@ -196,6 +215,7 @@ export const IMPORT_ARCHIVE_STATE_OPTIONS: readonly { value: ImportArchiveState;
   { value: 'archive_only', label: 'Solo se guardó para consulta' },
   { value: 'loaded', label: 'Se cargó' },
   { value: 'reverted', label: 'Se cargó y se deshizo' },
+  { value: 'erased', label: 'Dato eliminado' },
 ];
 
 /** «12 nov. 2026» of a `YYYY-MM-DD`. */

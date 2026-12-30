@@ -95,6 +95,9 @@ export function halfReadOf(source: Pick<Source, 'ai_batches'>, pages: readonly n
   return pages.filter((page) => saved.some((b) => b.pages.includes(page)));
 }
 
+/** Key of a table the AI read in one of `pages`. */
+export const aiTableKeyOf = (pages: readonly number[]): RegExp => new RegExp(`^ai-p(?:${pages.join('|')})(?:-t\\d+)?$`);
+
 /** `pages_failed_ai` with `pages` too: they have to be solved, whoever had them. */
 export function withUnsolvedPages(failed: unknown, pages: readonly number[]): { page: number; code: ImportAiBatchReason }[] {
   const now = (Array.isArray(failed) ? failed : []) as { page: number; code: ImportAiBatchReason }[];
@@ -115,7 +118,7 @@ export function withUnsolvedPages(failed: unknown, pages: readonly number[]): { 
 export async function dropUnfinishedPages(db: Db, mine: Mine, source: Source, pages: readonly number[]): Promise<number[]> {
   const half = halfReadOf(source, pages);
   if (!half.length) return half;
-  const key = new RegExp(`^ai-p(?:${half.join('|')})(?:-t\\d+)?$`);
+  const key = aiTableKeyOf(half);
   const tables = (
     (await db.import_tables.findMany({
       where: { ...mine, source_id: source.id, is_manual: false },

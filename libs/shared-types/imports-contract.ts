@@ -1586,6 +1586,8 @@ export const IMPORT_DECISION_KINDS = [
   'opening_includes_subledgers',
   /** Customer balances and layaway plans against the balance: one card per account (§18.6.1). */
   'opening_includes_advances',
+  /** Expenses dated up to the cut-off of the opening balances: one card for the whole import (§5.3.3, u5-41). */
+  'opening_includes_expenses',
   'opening_double_count',
   'opening_exists',
   'opening_overlap',
@@ -1696,6 +1698,25 @@ export interface ImportOpeningAdvancesDetails {
    * than it brings: choosing one of them asks for the typed confirmation.
    */
   missing: Partial<Record<ImportOpeningAdvancesAnswer, number>>;
+}
+
+/**
+ * Answers of `opening_includes_expenses` (§5.3.3, u5-41). The value carries the
+ * cut-off it was given for: `included:2026-12-31`.
+ */
+export const IMPORT_OPENING_EXPENSES_ANSWERS = ['included', 'not_included'] as const;
+
+export type ImportOpeningExpensesAnswer = (typeof IMPORT_OPENING_EXPENSES_ANSWERS)[number];
+
+/** `details` of `opening_includes_expenses`. */
+export interface ImportOpeningExpensesDetails {
+  /** The whole question, with its figures. */
+  message: string;
+  /** Expenses of the import dated up to the cut-off, and what they add up to. */
+  count: number;
+  amount: number;
+  /** AAAA-MM-DD. */
+  cutoff_date: string;
 }
 
 /** `GET store/imports/:public_id/decisions` */

@@ -147,6 +147,16 @@ function retryDecidedBy(value: unknown): { decided_by?: Prisma.InputJsonValue } 
 }
 
 /**
+ * A receipt keeps its date and its total in the header of its table: without
+ * it, the retry of its lines could never load (u5-41). It is erased with the
+ * child's staging, like the cells the retry copies (§4.4).
+ */
+function retryExpenseHeader(table: { target_key: string | null; document_header: Prisma.JsonValue | null }): { document_header?: Prisma.InputJsonValue } {
+  if (table.target_key !== 'expenses' || table.document_header === null) return {};
+  return { document_header: table.document_header as Prisma.InputJsonValue };
+}
+
+/**
  * Run controls around the load (u2-07, §13.2–§13.5), kept out of
  * `ImportRunsService` because they reach `apply/` (locks, load queue), which
  * the analysis workers must never reach (`architecture.spec.ts`):
@@ -607,6 +617,7 @@ export class ImportRunControlService {
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
               ...retryDecidedBy(table.decided_by),
+              ...retryExpenseHeader(table),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,

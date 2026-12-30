@@ -23,6 +23,7 @@ import { IMPORTS_BASE_ROUTE } from '../../constants/import-return';
 import { ImportArchiveApi, type ImportArchiveFilter, type ImportArchiveSet } from '../../services/archive.api';
 import { archiveErrorText } from './archive-error';
 import { ImportArchiveExportComponent } from './archive-export.component';
+import { ImportArchiveImportNowComponent } from './archive-import-now.component';
 import { ImportArchiveOriginalComponent } from './archive-original.component';
 
 /** What a sheet had above its table: the lines, or why they are not there. */
@@ -43,6 +44,7 @@ interface Above {
     ButtonComponent,
     IconComponent,
     ImportArchiveExportComponent,
+    ImportArchiveImportNowComponent,
     ImportArchiveOriginalComponent,
     ModalComponent,
     RouterLink,
@@ -113,6 +115,9 @@ interface Above {
                         {{ copy.filesAboveLoading }}
                       </p>
                     }
+                    @if (canImport() && set.can_import) {
+                      <app-import-archive-import-now [archiveId]="set.id" [name]="set.name" />
+                    }
                     @if (set.kind !== 'document') {
                       <app-import-archive-export [archiveId]="set.id" [name]="set.name" [filter]="filter()" />
                     }
@@ -152,6 +157,8 @@ export class ImportArchiveFilesModalComponent {
   readonly sets = input.required<readonly ImportArchiveSet[] | null>();
   readonly failed = input(false);
   readonly filter = input<ImportArchiveFilter>({});
+  /** This person may start an import. */
+  readonly canImport = input(false);
   readonly closed = output<void>();
   readonly retry = output<void>();
 

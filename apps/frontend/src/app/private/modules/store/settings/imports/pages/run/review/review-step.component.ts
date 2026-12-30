@@ -88,6 +88,10 @@ import {
   ImportRereadConfirmComponent,
   type ImportRereadKind,
 } from '../../../components/import-reread-confirm/import-reread-confirm.component';
+import {
+  type ImportEditsLostBy,
+  ImportEditsLostConfirmComponent,
+} from '../../../components/import-reread-confirm/import-edits-lost-confirm.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
 import {
   IMPORT_CREATES_REFERENCE,
@@ -121,6 +125,7 @@ import type {
   ImportReviewRow,
   ImportReviewTable,
 } from '../../../services/review.api';
+import type { ImportPagesOfSource } from '../../../services/import-run.api';
 import { canDiscardImport, importInLoadOrder } from '../../../state/import-run-screen';
 import { ImportRunStore, importRowLimited } from '../../../state/import-run.store';
 import { importAiOn } from '../analyze/analyze-ai-model';
@@ -212,6 +217,13 @@ interface PageProblem {
   pages: number[];
 }
 
+/** Leaving pages out takes corrections with it: how many, and what goes on if the person accepts. */
+interface EditsLostAsk {
+  by: ImportEditsLostBy;
+  edits: number;
+  go: () => void;
+}
+
 /** Reading again with AI, waiting for the person to accept it. */
 interface RereadAsk {
   kind: ImportRereadKind;
@@ -254,6 +266,7 @@ interface RereadAsk {
     ImportPanoramaComponent,
     ImportRelationModalComponent,
     ImportRelationsMapComponent,
+    ImportEditsLostConfirmComponent,
     ImportRereadConfirmComponent,
     ImportRowChoiceComponent,
     ImportTableEditorComponent,
@@ -1220,6 +1233,14 @@ interface RereadAsk {
         (closed)="reread.set(null)"
       />
     }
+    @if (losing(); as ask) {
+      <app-import-edits-lost-confirm
+        [by]="ask.by"
+        [edits]="ask.edits"
+        (confirmed)="losing.set(null); ask.go()"
+        (closed)="losing.set(null)"
+      />
+    }
     @if (discarding(); as other) {
       <app-confirmation-modal
         [isOpen]="true"
@@ -1746,6 +1767,10 @@ export class ReviewStepComponent {
         case 'imports.notice.layaway_flow_off':
           if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
           break;
+        // Who hears of the future bookings, and what they bring paid in advance.
+        case 'imports.notice.bookings':
+          if (params?.['message']) lines.push({ icon: 'info', text: params['message'] });
+          break;
         case 'imports.notice.initial_stock_waiting':
         case 'imports.notice.initial_stock_missing':
         case 'imports.notice.initial_stock_elsewhere':
@@ -1875,6 +1900,8 @@ export class ReviewStepComponent {
   private prefill: Readonly<Record<string, string>> | null = null;
   readonly reread = signal<RereadAsk | null>(null);
   readonly asking = signal<ImportRereadKind | null>(null);
+  readonly losing = signal<EditsLostAsk | null>(null);
+  private countingEdits = false;
   readonly discarding = signal<ActionCard['runs'][number] | null>(null);
 
   readonly columnsOpen = signal(false);
@@ -2312,7 +2339,27 @@ export class ReviewStepComponent {
     return !this.review.readOnly() && !!this.review.view()?.available_actions.includes(action);
   }
 
-  async skipAi(): Promise<void> {
+  skipAi(): Promise<void> {
+    return this.warnEditsLost('skip_ai', undefined, () => this.skipAiNow());
+  }
+
+  /** With corrections in those rows, the person accepts losing them first; without them, it goes straight on. */
+  private async warnEditsLost(
+    by: ImportEditsLostBy,
+    asked: readonly ImportPagesOfSource[] | undefined,
+    go: () => Promise<void>,
+  ): Promise<void> {
+    if (this.countingEdits) return;
+    this.countingEdits = true;
+    const edits = await this.review.editsLost(asked);
+    this.countingEdits = false;
+    if (edits === null) return;
+    if (edits === 0) return go();
+    if (!this.panel()) this.viewerOpen.set(false);
+    this.losing.set({ by, edits, go: () => void go() });
+  }
+
+  private async skipAiNow(): Promise<void> {
     const waiting = this.unread().map(({ source, page }) => ({ source_id: source.source_id, page }));
     if (await this.run.readWithAi({ mode: 'skip' })) this.skipped.set(waiting);
   }
@@ -2378,21 +2425,30 @@ export class ReviewStepComponent {
     this.wantedRow.set(await this.review.addRow(tableId));
   }
 
-  async excludePage(sourceId: number, page: number): Promise<void> {
+  excludePage(sourceId: number, page: number): Promise<void> {
+    return this.warnEditsLost('exclude', [{ source_id: sourceId, pages: [page] }], () => this.excludePageNow(sourceId, page));
+  }
+
+  private async excludePageNow(sourceId: number, page: number): Promise<void> {
     const removed = await this.review.excludePages(sourceId, [page]);
     if (removed === null) return;
     this.review.announcement.set(this.copy.viewer.excluded(removed));
     this.toast.info(this.copy.viewer.excluded(removed));
   }
 
-  async excludeFailed(): Promise<void> {
-    const failed = (this.review.view()?.sources ?? []).filter((source) => source.pages_failed_ai.length > 0);
+  excludeFailed(): Promise<void> {
+    const failed = (this.review.view()?.sources ?? [])
+      .filter((source) => source.pages_failed_ai.length > 0)
+      .map(({ source_id, file_name, pages_failed_ai }) => ({ source_id, file_name, pages: pages_failed_ai.map(({ page }) => page) }));
+    return this.warnEditsLost('exclude', failed, () => this.excludeFailedNow(failed));
+  }
+
+  private async excludeFailedNow(failed: readonly (ImportPagesOfSource & { file_name: string })[]): Promise<void> {
     const left: string[] = [];
     // One file that could not be saved does not stop the others, and it is named.
-    for (const source of failed) {
-      const pages = source.pages_failed_ai.map(({ page }) => page);
-      if ((await this.review.excludePages(source.source_id, pages)) === null) {
-        left.push(this.copy.pagesOf(importPageList(pages), source.file_name));
+    for (const { source_id, file_name, pages } of failed) {
+      if ((await this.review.excludePages(source_id, pages)) === null) {
+        left.push(this.copy.pagesOf(importPageList(pages), file_name));
       }
     }
     if (left.length > 0) this.toast.warning(left.length < failed.length ? this.copy.failedLeft(left) : this.copy.failedLeftAll(left));

@@ -1,14 +1,16 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -105,6 +107,27 @@ export class RereadPageDto {
   @IsInt()
   @Min(1)
   n: number;
+}
+
+/** `GET store/imports/:public_id/edits-lost`: the pages to leave out, or nothing for the ones waiting for the AI. */
+export class EditsLostQueryDto {
+  @ApiPropertyOptional({ minimum: 1 })
+  @ValidateIf((o: EditsLostQueryDto) => o.source_id !== undefined || o.pages !== undefined)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  source_id?: number;
+
+  /** `1,2,5` */
+  @ApiPropertyOptional({ type: String })
+  @ValidateIf((o: EditsLostQueryDto) => o.source_id !== undefined || o.pages !== undefined)
+  @Transform(({ value }) => (typeof value === 'string' ? value.split(',').map(Number) : value))
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(IMPORT_LIMITS.maxPagesTotal)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  pages?: number[];
 }
 
 /** `POST store/imports/:public_id/pages/reread` (§7.6): `pages` or `selector`, never both. */
@@ -228,6 +251,15 @@ export class ImportAiController {
       result,
       dto.confirm_replace ? 'Estamos volviendo a leer las páginas' : 'Esto costaría volver a leer',
     );
+  }
+
+  /** u5-41: the corrections «Excluir página» or «Seguir sin IA» would take, to say it before. It changes nothing. */
+  @Get(':public_id/edits-lost')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  @ApiOperation({ summary: 'Correcciones que se perderían al excluir páginas o seguir sin IA' })
+  async editsLost(@Param('public_id') publicId: string, @Query() dto: EditsLostQueryDto) {
+    const asked = dto.source_id !== undefined && dto.pages ? { source_id: dto.source_id, pages: dto.pages } : undefined;
+    return this.responseService.success(await this.pages.editsLost(publicId, asked), 'Correcciones que se perderían');
   }
 
   /** u4-06 (§7.6, §11.2): one page of the original, for its author or `store:imports:read`. */

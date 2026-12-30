@@ -266,7 +266,7 @@ describe('DocumentLinesImportTarget · classification without AI (competing targ
     const registry = new ImportTargetRegistry();
     registry.register(new ProductsImportTargetAdapter({ entity: 'products' } as never, {} as never, {} as never, mapper));
     registry.register(new InventoryAdjustmentsImportTarget({} as never, {} as never));
-    registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never));
+    registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never, {} as never));
     registry.register(new PriceTierOverridesImportTarget({} as never, {} as never));
     registry.register(
       new MenuItemsImportTarget(new MenuItemsImportTargetAdapter({ entity: 'menu_items' } as never, {} as never)),

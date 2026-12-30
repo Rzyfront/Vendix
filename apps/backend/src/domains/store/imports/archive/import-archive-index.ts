@@ -309,6 +309,16 @@ const SECOND_FIGURE_LENGTH = 6;
 /** Shorter than this it may be a code («CC» of a cost centre). */
 const DOCUMENT_LENGTH = 5;
 
+/**
+ * Which columns of a table hold a document: of its third party, or of somebody
+ * else of the row («Cédula vendedor»), who is only in the index of the rows
+ * that say nothing of the first one ({@link ImportArchiveIndexer}).
+ */
+export function archiveDocumentColumns(columns: readonly string[]): { party: number[]; others: number[] } {
+  const documents = columns.flatMap((header, at) => (headerSemantic(header) === 'document' || has(header, OTHER_IDENTITY) || (has(header, PERSON_ID) && !has(header, COMMERCIAL)) ? [at] : []));
+  return { party: documents.filter((at) => !has(columns[at], SOMEBODY_ELSE)), others: documents.filter((at) => has(columns[at], SOMEBODY_ELSE)) };
+}
+
 /** Values looked at to know how a column writes its dates and figures. */
 const SAMPLE_ROWS = 200;
 

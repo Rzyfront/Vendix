@@ -55,6 +55,9 @@ export interface SubledgersBook {
 const RUN_SUBJECT = 'run';
 export const subledgersSubject = (entry_ids: readonly number[], with_run: boolean): string =>
   [...(entry_ids.length > 0 ? [`live:${entry_ids.join(',')}`] : []), ...(with_run ? [RUN_SUBJECT] : [])].join('+');
+/** The entries in the books a subject names. */
+export const subledgersEntries = (subject: string): number[] =>
+  subject.startsWith('live:') ? subject.slice('live:'.length).split('+')[0].split(',').map(Number) : [];
 /** The balance of this same import is part of it: at the load its stock goes first, so there is nothing to compare yet. */
 export const countsOnRun = (subject: string): boolean => subject === RUN_SUBJECT || subject.endsWith(`+${RUN_SUBJECT}`);
 /** The balance of the import and the ones the books already had, together. */
@@ -93,20 +96,36 @@ export interface SubledgersSeen {
   subject: string | null;
   /** What it brought, without what other imports had used. */
   left: Prisma.Decimal;
+  /** Of both balances together, what the one already in the books left by itself. `null` = it is not both, or the card does not say. */
+  live: Prisma.Decimal | null;
 }
 
 /** `null` = the card does not say. */
 export function subledgersSeenOf(suggested: unknown, store_id: number | null): SubledgersSeen | null {
-  if (subledgersPostsIn(suggested, store_id)) return { stores: [store_id], subject: null, left: new Prisma.Decimal(0) };
-  const { books } = detailsOf(suggested) as { books?: (SubledgersBook & { balance: string; used: string })[] };
+  if (subledgersPostsIn(suggested, store_id)) return { stores: [store_id], subject: null, left: new Prisma.Decimal(0), live: null };
+  const { books } = detailsOf(suggested) as { books?: (SubledgersBook & { balance: string; used: string; live?: string })[] };
   const book = Array.isArray(books) ? books.find((b) => b.stores.includes(store_id)) : undefined;
-  return book ? { stores: book.stores, subject: book.subject, left: new Prisma.Decimal(book.balance).minus(book.used) } : null;
+  return book ? { stores: book.stores, subject: book.subject, left: new Prisma.Decimal(book.balance).minus(book.used), live: book.live === undefined ? null : new Prisma.Decimal(book.live) } : null;
 }
 
 /** At the load: the balance in the books of a store. `left: null` = the one of this same import is part of it. */
 export interface SubledgersNow {
   subject: string;
   left: Prisma.Decimal | null;
+  /** With the one of this import beside others: what those leave, the only part that can be compared yet. */
+  live?: Prisma.Decimal;
+}
+
+/**
+ * After a «No» to a balance that brought nothing: what the one there is now
+ * leaves for it, or `null` when it still brings nothing. Beside the balance of
+ * this import only the others can be compared: one that was not in sight, or
+ * that leaves another amount than it did. The same ones were already answered.
+ */
+export function newlyBrought(seen: SubledgersSeen, now: SubledgersNow): Prisma.Decimal | null {
+  if (now.left) return now.left.gt(0) ? now.left : null;
+  if (!now.live?.gt(0)) return null;
+  return now.subject === seen.subject && seen.live?.eq(now.live) ? null : now.live;
 }
 
 type Client = Parameters<typeof importScopedQueryRaw>[0];

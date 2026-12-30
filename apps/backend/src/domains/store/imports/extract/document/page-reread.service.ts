@@ -9,6 +9,7 @@ import { ImportSourceArchiveService } from '../../archive/import-source-archive.
 import { AiConsentService, composeProviderNote } from '../../ai/ai-consent.service';
 import { freeTextFallbackTokens, IMPORT_AI_FALLBACK_TOKENS, withAiMargin } from '../../ai/import-ai-cost-estimator';
 import { AiEstimatePort, type ImportAiWork } from '../../analysis/ai-estimate.port';
+import { aiTableKeyOf, halfReadOf } from '../../analysis/import-half-read';
 import { ImportAiLaneDispatcher } from '../../analysis/import-ai-lane.dispatcher';
 import type { ImportRereadMark } from '../../analysis/import-reread-rescue.service';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
@@ -190,6 +191,38 @@ export class PageRereadService {
     const preview = await this.preview(run, selection, left);
     if (!body.confirm_replace) return preview.view;
     return this.start(run, body.revision, selection, preview);
+  }
+
+  // ─── GET …/edits-lost ─────────────────────────────────────────────────────
+
+  /**
+   * What the person corrected in the read rows that «Excluir página» (`asked`)
+   * or «Seguir sin IA» (without it: the pages still waiting for the AI, of
+   * which only the half read ones have rows) would take away. Counted row by
+   * row like {@link ImportPageRereadPreview.edits_lost}; a row added
+   * to what the AI read, or a table written by hand, stays: it does not count. It writes nothing, and it does
+   * not need balance nor the original, unlike the dry reread.
+   */
+  async editsLost(publicId: string, asked?: { source_id: number; pages: readonly number[] }): Promise<{ edits_lost: number }> {
+    const run = await this.access.authored(publicId);
+    const sources = (await this.prisma.import_sources.findMany({
+      where: { run_id: run.id, ...(asked ? { id: asked.source_id } : {}) },
+      orderBy: { id: 'asc' },
+      select: { id: true, pages_pending: true, ai_batches: true },
+    })) as { id: number; pages_pending: number[] | null; ai_batches: unknown }[];
+    if (asked && !sources.length) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
+    let edits = 0;
+    for (const source of sources) {
+      const pages = asked ? asked.pages : halfReadOf(source, source.pages_pending ?? []);
+      if (!pages.length) continue;
+      const read = await stagedTablesOfPages(this.prisma, run.id, source.id, new Set(pages), true);
+      for (const { table, rows } of read) {
+        // The same tables `dropUnfinishedPages` empties.
+        if (!asked && !aiTableKeyOf(pages).test(table.table_key)) continue;
+        for (const row of rows) if (row.keyed) edits += row.edits;
+      }
+    }
+    return { edits_lost: edits };
   }
 
   private async sourcesOf(run: StagingRunRecord): Promise<RereadSourceRow[]> {

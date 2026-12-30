@@ -8,6 +8,8 @@ export interface ExpensesState {
   currentExpense: Expense | null;
   currentExpenseLoading: boolean;
   error: string | null;
+  /** Gasto por aprobar que podría estar ya en los saldos iniciales (AAAA-MM-DD). */
+  openingQuestion: { id: number; opening_cutoff: string } | null;
   meta: {
     total: number;
     page: number;
@@ -39,6 +41,7 @@ export const initialExpensesState: ExpensesState = {
   currentExpense: null,
   currentExpenseLoading: false,
   error: null,
+  openingQuestion: null,
   meta: null,
 
   summary: null,

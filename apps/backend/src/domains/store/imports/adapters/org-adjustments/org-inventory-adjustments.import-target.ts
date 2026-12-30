@@ -712,10 +712,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
       catalog.costs ??= this.costsOf(db, organizationId, productsOf(catalog)).then(({ of }) => of);
       return (await catalog.costs)(product) > 0;
     }
-    const runStore = Number(RequestContextService.getStoreId());
-    const storeId = await this.productStoreId(db, organizationId, product.product_id, runStore);
-    const costs = await this.costColumns(db, { organizationId, storeId }, product.product_id, product.variant_id, locationId);
-    return costs.some((c) => c.ref_table !== 'stock_levels' && Number(c.value ?? 0) > 0);
+    return this.costsSomething(db, organizationId, Number(RequestContextService.getStoreId()), product, locationId, own);
   }
 
   /** The guard of the organization panel, once per location and page. */
@@ -1120,7 +1117,12 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     page.loading = true;
     this.pages.set(ctx.tx, page);
     try {
-      for (const [store, group] of await this.rowsByStore(ctx.tx, rows, page)) {
+      const groups = await this.rowsByStore(ctx.tx, rows, page);
+      // Each part takes the turn of its own books: with several, all of them go first and in one order.
+      if (groups.size > 1 && ctx.options?.movement === 'initial_stock') {
+        await this.takeTurns(ctx.tx, { store_id: ctx.snapshot.store_id, organization_id: page.organization_id }, [...groups.keys()].filter((id) => id === null || locked.has(id)));
+      }
+      for (const [store, group] of groups) {
         const part =
           store === null || locked.has(store)
             ? await this.inStoreTenant(store, () => super.applyPage(group, ctx))
