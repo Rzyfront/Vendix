@@ -500,8 +500,8 @@ export class ReportedPaymentsService {
       where: { source_type: 'order_payment', source_id: { in: rows.map((row) => row.id) }, status: 'rejected' },
       select: { source_id: true, rejected_at: true },
     });
-    const rejectedAt = new Map(
-      rejections.map((row) => [row.source_id, row.rejected_at ? new Date(row.rejected_at).getTime() : 0]),
+    const rejectedAt = new Map<number, number>(
+      rejections.map((row): [number, number] => [row.source_id, row.rejected_at ? new Date(row.rejected_at).getTime() : 0]),
     );
     return rows.map((row) => {
       const mark = reportedMark(row) as ReportedPaymentMark;

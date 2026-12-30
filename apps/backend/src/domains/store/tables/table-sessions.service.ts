@@ -3286,14 +3286,17 @@ export class TableSessionsService {
           store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
         },
       })
-    ).filter(
-      (payment) =>
-        !isAwaitingBank(payment) &&
-        // QUI-1519: también los avisos, con cualquier método.
-        (isReportedPayment(payment) ||
-          (STAFF_CONFIRMED_METHODS.has(payment.store_payment_method?.system_payment_method?.type ?? '') &&
-            (payment.gateway_response as { table_session_id?: number } | null)?.table_session_id != null)),
-    );
+    ).filter((payment) => {
+      if (isAwaitingBank(payment)) return false;
+      // QUI-1519: también los avisos, con cualquier método.
+      if (isReportedPayment(payment)) return true;
+      const type = payment.store_payment_method?.system_payment_method?.type;
+      return (
+        !!type &&
+        STAFF_CONFIRMED_METHODS.has(type) &&
+        (payment.gateway_response as { table_session_id?: number } | null)?.table_session_id != null
+      );
+    });
     if (!pending.length) return 0;
 
     const order = await client.orders.findUnique({
