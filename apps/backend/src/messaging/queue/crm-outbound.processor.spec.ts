@@ -122,6 +122,20 @@ describe('CrmOutboundProcessor', () => {
       expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
       expect(messaging.send).not.toHaveBeenCalled();
     });
+
+    it('the last attempt without a link marks it failed and tells the inbox', async () => {
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const s3 = { getPresignedUrl: jest.fn().mockRejectedValue(new Error('no credentials')) };
+      const { processor, prisma, messaging, events } = setup(row({ media }), undefined, s3);
+      await processor.process(job(4));
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: 77, status: 'queued' },
+        data: expect.objectContaining({ status: 'failed', error_code: 'MEDIA_UNAVAILABLE' }),
+      });
+      expect(events.publish).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+      expect(messaging.send).not.toHaveBeenCalled();
+    });
   });
 
   it('publishes nothing when the guarded update changed no row', async () => {

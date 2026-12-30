@@ -162,8 +162,31 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
+    const maxAttempts = job.opts.attempts ?? 1;
+    const isLastAttempt = job.attemptsMade + 1 >= maxAttempts;
+
     // Before the claim: if the link cannot be signed, the job just retries.
-    const media = await this.signStoredMedia(message.media);
+    // The last attempt says it failed: nothing else would move the message.
+    let media: unknown;
+    try {
+      media = await this.signStoredMedia(message.media);
+    } catch (error) {
+      if (!isLastAttempt) throw error;
+      this.logger.error(
+        `crm-outbound message ${messageId}: its file could not be signed: ${(error as Error)?.message}`,
+      );
+      const unsigned = await this.prisma.crm_messages.updateMany({
+        where: { id: messageId, status: 'queued' },
+        data: {
+          status: 'failed',
+          error_code: 'MEDIA_UNAVAILABLE',
+          error_message: 'No pudimos abrir el archivo para enviarlo. Adjúntalo y envíalo de nuevo.',
+          failed_at: new Date(),
+        },
+      });
+      if (unsigned.count > 0) await this.notify(message, 'failed');
+      return;
+    }
 
     const claimed = await this.prisma.crm_messages.updateMany({
       where: { id: messageId, status: 'queued' },
@@ -230,8 +253,6 @@ export class CrmOutboundProcessor extends WorkerHost {
     }
 
     const errorMessage = this.errorMessage(result);
-    const maxAttempts = job.opts.attempts ?? 1;
-    const isLastAttempt = job.attemptsMade + 1 >= maxAttempts;
 
     if (result.retryable && !isLastAttempt) {
       await this.prisma.crm_messages.updateMany({
