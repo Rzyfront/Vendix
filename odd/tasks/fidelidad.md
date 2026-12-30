@@ -112,6 +112,14 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - A las 2 horas sin pago el pedido se cancela y el premio vuelve. Uno de $0 con premio no se cancela solo; con cualquier otro cupón, sí.
 - IVA e INC: la misma regla de los cupones (`coupon-line-discount.util`, `order-discount-tax.util`); se cambia ahí.
 
+**En la tienda en línea** (`public/ecommerce/pages/loyalty/`, `ecommerce/loyalty/`)
+- La franja va en el flujo de la página, entre el encabezado y el contenido: solo en `/`, `/cartas` y `/catalog`, y solo si se abrió por el QR de una mesa o directo a la portada. Cerrarla la quita 30 días en ese teléfono.
+- El QR de la tienda no lleva marca y ya está impreso: «directo a la portada» (sin página de origen) es la señal. Quien escribe la dirección también la ve.
+- `GET order-offer` decide si una compra en línea se puede juntar. Al invitado nunca se le dice si su celular ya tenía tarjeta.
+- `GET rewards` da los premios al pagar: con sesión, los de la cuenta; sin ella, los del enlace que recuerda el teléfono, si está confirmado.
+- El premio ocupa el lugar del cupón (`coupon_code`): no se juntan. Si falta su producto se avisa, no se agrega solo.
+- El teléfono recuerda el enlace solo sin sesión, y lo olvida al eliminar la tarjeta o si deja de abrir.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -129,7 +137,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [x] T4a Activar y ver la tarjeta por enlace (`fidelidad-activar`)
 - [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
-- [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
+- [x] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
 - [x] T5b Saldo a favor con su asiento (`fidelidad-saldo`)
 - [ ] T5c Pedidos en línea y por WhatsApp (`fidelidad-premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
@@ -204,3 +212,5 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Por confirmar con el contador antes de encender: 523560 «Propaganda y Publicidad» como cuenta del premio. Es la de fábrica y se cambia en Mapeos; el catálogo ya tenía 529515 «Publicidad y Propaganda».
 - 2026-12-30 · T2, corrección 10. Al activar otra tarjeta, el enlace de la anterior dejaba de abrir, la caja no listaba sus premios y el barrido nocturno ya no los vencía: cuatro sitios miraban solo `active`. La regla «sede que cuenta para ver y entregar» vive ahora en `programs/program-stores.ts` (`keepsRewards`, `rewardStores`); sumar sellos, activar, compartir y unir siguen exigiendo `active`. Una sede que se retiró antes del final responde `LOYALTY_CARD_STORE_LEFT` con las tiendas donde se reclaman los premios. En pausa, el enlace y el pase dicen «Tu tarjeta está en pausa». Al quitar la presentación equivalente de una sede también se cuentan los premios ganados en otra. `loyalty_paused_at` pasa a `20270704100000`.
 - 2026-12-30 · Condición para encender: el interruptor «Fidelidad» no aparece en tres editores de módulos, que no pasan `loyaltyAvailable`: usuarios de la organización (`user-config-modal.component.ts`), superadmin (`tenant-modules.component.ts`) y configuración general (`general-settings-form.component.html`). Va en otro PR. Sigue vigente la de los tres interruptores de «Dónde se ofrece» que se guardan y no hacen nada.
+- 2026-12-30 · T4c. Sin migraciones. «QR de la tienda y de las mesas» y «Al terminar una compra en línea» ya se leen. El QR propio se registra como `own_qr` y la franja como `store_qr`.
+- 2026-12-30 · En la mesa no hay pago en línea del pedido, así que el premio se usa ahí con el mesero o en la caja.
