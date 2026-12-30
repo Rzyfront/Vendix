@@ -94,6 +94,13 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     expect(el.querySelector<HTMLInputElement>('[data-testid="promotions"]')?.checked).toBeFalse();
   });
 
+  it('un premio en saldo a favor entra solo: no pone días para usarlo', async () => {
+    const reward = { ...PROGRAM.reward, type: 'store_credit' as const, name: null, value: 10000 };
+    const { el } = await render(LoyaltyEnrollComponent, { offer: () => of({ ...OFFER, reward }) });
+    expect(el.textContent).toContain('tu premio entra a tu saldo a favor en la tienda y no vence.');
+    expect(el.textContent).not.toContain('para usar tu premio');
+  });
+
   it('enlaza la política de datos de la tienda y la abre', async () => {
     const legal = () =>
       of([
