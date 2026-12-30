@@ -1581,6 +1581,8 @@ export type OrderEventType =
   // QUI-1197 — la tienda subió o reemplazó el comprobante de un pago.
   | 'payment_receipt_uploaded'
   | 'payment_receipt_replaced'
+  // QUI-1519 — se corrigió un aviso de pago antes de que caja lo registrara.
+  | 'payment_report_corrected'
   | 'refund_created'
   | 'refund_resolved'
   // QUI-1397 — una devolución que dejó deuda pasó a ser descuento.

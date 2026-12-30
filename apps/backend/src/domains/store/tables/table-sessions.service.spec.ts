@@ -533,6 +533,21 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       await expect(service.confirmPayment(77, 8)).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED' });
       expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
     });
+
+    it('QUI-1519: el aviso que Pagos rechazó no se confirma en la mesa', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 9001, closed_at: null } as any);
+      prismaMock.payments.findFirst.mockResolvedValue({
+        id: 8, state: 'pending', amount: 100, receipt_uploaded_at: new Date('2026-12-29T09:00:00Z'),
+        gateway_response: {
+          reported_payment: { source: 'staff', by_user_id: 4, by_name: 'M', at: 'x' },
+          metadata: { bank_rejected_at: '2026-12-29T10:00:00.000Z' },
+        },
+        store_payment_method: { system_payment_method: { type: 'bank_transfer' } },
+        orders: { id: 9001, store_id: STORE_ID, grand_total: 100, total_paid: 0 },
+      });
+      await expect(service.confirmPayment(77, 8)).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+      expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+    });
   });
 
   describe('QUI-1343: pago en línea que entra solo por el webhook', () => {

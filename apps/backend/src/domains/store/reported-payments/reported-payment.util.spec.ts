@@ -70,6 +70,23 @@ describe('QUI-1519: aviso de pago', () => {
     expect(tx.payments.update).toHaveBeenCalledWith({ where: { id: 90 }, data: expect.objectContaining({ receipt_s3_key: 'k' }) });
   });
 
+  it('si el cobro queda esperando al banco cierra todos, y no hereda del que otro ya cerró', async () => {
+    const updateMany = jest.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });
+    const tx = { payments: { updateMany, update: jest.fn() } };
+    const closed = await settleReportsWithPayments(
+      tx as never,
+      [
+        { id: 1, store_payment_method_id: 10, amount: 50, receipt_s3_key: 'k' },
+        { id: 2, store_payment_method_id: 20, amount: 20 },
+      ],
+      [{ id: 90, store_payment_method_id: 10, amount: 70 }],
+      true,
+    );
+    expect(updateMany.mock.calls.map(([args]) => args.where.id)).toEqual([1, 2]);
+    expect(closed.map((report) => report.id)).toEqual([2]);
+    expect(tx.payments.update).not.toHaveBeenCalled();
+  });
+
   it('viene apagado y para el rol Mesero; solo avisa quien tiene un rol elegido', () => {
     expect(resolveReportedPayments(undefined)).toEqual({ enabled: false, roles: ['waiter'] });
     expect(rolesCanReport(undefined, ['waiter'])).toBe(false);

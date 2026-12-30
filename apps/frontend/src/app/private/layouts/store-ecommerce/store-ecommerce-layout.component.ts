@@ -1488,7 +1488,9 @@ export class StoreEcommerceLayoutComponent {
     () =>
       (this.table_context_service.pendingAwaitsBank() ||
         // QUI-1519 — pago mixto: lo ya avisado con comprobante está apartado.
-        (!!this.awaited_payment()?.editable && !!this.awaited_payment()?.has_receipt)) &&
+        (!!this.awaited_payment()?.editable &&
+          !!this.awaited_payment()?.has_receipt &&
+          !this.awaited_payment()?.bank_rejected)) &&
       (this.table_context_service.bill()?.payable_amount ?? 0) > 0,
   );
 

@@ -239,6 +239,8 @@ export interface PayTableRequestPayload {
   amount?: number;
   payment_reference?: string;
   tip_amount?: number;
+  /** QUI-1519 — repetir el mismo envío no crea otro aviso. */
+  idempotency_key?: string;
 }
 
 /**
@@ -1023,7 +1025,7 @@ export class TableContextService {
                 ? {}
                 : { payable_amount: Math.max(bill.payable_amount - rejected.amount, 0) }),
               pending_payments: bill.pending_payments?.map((p) =>
-                p === rejected ? { ...p, bank_rejected: false, awaiting_bank: true } : p,
+                p === rejected ? { ...p, bank_rejected: false, awaiting_bank: !p.editable } : p,
               ),
             };
           });
@@ -1397,6 +1399,7 @@ export class TableContextService {
     form.append('store_payment_method_id', String(dto.store_payment_method_id));
     if (dto.amount != null) form.append('amount', String(dto.amount));
     if (dto.payment_reference) form.append('payment_reference', dto.payment_reference);
+    if (dto.idempotency_key) form.append('idempotency_key', dto.idempotency_key);
     if (receipt) form.append('file', receipt, receipt.name || 'comprobante');
     return form;
   }

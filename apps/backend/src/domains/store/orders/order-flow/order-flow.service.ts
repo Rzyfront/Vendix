@@ -836,6 +836,19 @@ function requiresFulfillmentAfterCharge(deliveryType: string | null | undefined)
   return deliveryType !== 'direct_delivery' && deliveryType !== 'other';
 }
 
+/** La orden hay que despacharla y nadie eligió cómo: no se cobra (`ORD_SHIP_CHARGE_001`). */
+function lacksShippingMethod(
+  order: {
+    delivery_type?: order_delivery_type_enum | null;
+    shipping_method_id?: number | null;
+    order_items?: ReadonlyArray<{ products?: { product_type?: string | null } | null }> | null;
+  } | null | undefined,
+): boolean {
+  if (order?.shipping_method_id != null) return false;
+  if (order?.delivery_type && SHIPPING_METHOD_EXEMPT_DELIVERY_TYPES.has(order.delivery_type)) return false;
+  return (order?.order_items ?? []).some((item) => !item.products || item.products.product_type !== 'service');
+}
+
 /** QUI-1351 — pago manual pendiente que pidió el comensal desde su mesa. */
 function isPendingTablePayment(
   payment: Parameters<typeof isManualConfirmationPending>[0] & {
@@ -3171,15 +3184,7 @@ export class OrderFlowService {
         // QUI-1519: lo que avisó un mesero también lo registra caja.
         if (requestedAtTable || (probe.payments ?? []).some(isReportedPayment)) assertCanConfirmTablePayments();
       }
-      const needsDispatch =
-        (!probe?.delivery_type ||
-          !SHIPPING_METHOD_EXEMPT_DELIVERY_TYPES.has(probe.delivery_type)) &&
-        (probe?.order_items ?? []).some((item: any) => {
-          const product = item.products;
-          if (!product) return true;
-          return product.product_type !== 'service';
-        });
-      if (needsDispatch && probe?.shipping_method_id == null) {
+      if (lacksShippingMethod(probe)) {
         throw new VendixHttpException(ErrorCodes.ORD_SHIP_CHARGE_001);
       }
     }
@@ -3766,7 +3771,10 @@ export class OrderFlowService {
     const isManualSettlement = manualPendingPayments.length > 0;
     // QUI-1519: cada tramo que caja confirma toma el aviso de su mismo método, con su
     // comprobante. Lo que avisaron con otro método no se convierte: se anula.
-    const reports = manualPendingPayments.filter(isReportedPayment);
+    // El que Pagos rechazó no respalda nada: también se anula.
+    const reports = manualPendingPayments.filter(
+      (payment) => isReportedPayment(payment) && !isRejectedAwaitedTransfer(payment),
+    );
     const reportsByLeg = matchReportsToLegs(
       reports,
       dto.payments?.length
@@ -3782,9 +3790,8 @@ export class OrderFlowService {
     // Comprobante del pago manual anulado → metadata del pago real. Gana el
     // primer marcador (el checkout crea uno por orden); sólo viaja si al menos
     // un campo trae valor.
-    const firstManualMarker = reports.length
-      ? (reportsByLeg[0] ?? manualPendingPayments.find((payment) => !isReportedPayment(payment)))
-      : manualPendingPayments[0];
+    const firstManualMarker =
+      reportsByLeg[0] ?? manualPendingPayments.find((payment) => !isReportedPayment(payment));
     const settlementReceipt =
       firstManualMarker &&
       (firstManualMarker.receipt_s3_key != null ||
@@ -4088,10 +4095,17 @@ export class OrderFlowService {
     });
     if (awaitedLeg) {
       const paidLegs = legs.filter((leg) => leg !== awaitedLeg);
+      // QUI-1519: cada tramo hereda el comprobante de su aviso; los avisos se cierran
+      // cuando la transferencia ya quedó esperando.
+      const awaitedReport = reportsByLeg[legs.indexOf(awaitedLeg)] ?? null;
+      const reportIds = reports.map((report) => report.id);
       const accounts = await this.resolveLegBankAccounts([awaitedLeg], order.store_id);
       const legPayments = paidLegs.length
         ? await this.createLegPayments(orderId, order.currency, paidLegs, change, {
             ...paymentHistoryCtx,
+            confirmInPlacePayment: null,
+            settlementReceipt: null,
+            reportsByLeg: paidLegs.map((leg) => reportsByLeg[legs.indexOf(leg)] ?? null),
             deferCashMovementUntilFinish: false,
             deferCashSignalRequired: false,
             deferredCashReadyState: null,
@@ -4123,11 +4137,18 @@ export class OrderFlowService {
             state: 'pending',
             collected_by_user_id: currentCollectorUserId(),
             transaction_id: transactionId,
-            gateway_reference: awaitedLeg.payment_reference ?? null,
+            gateway_reference: awaitedLeg.payment_reference ?? awaitedReport?.gateway_reference ?? null,
             gateway_response: { payment_type: 'direct', metadata: { awaiting_bank: true } },
+            ...(awaitedReport?.receipt_s3_key
+              ? {
+                  receipt_s3_key: awaitedReport.receipt_s3_key,
+                  receipt_uploaded_at: awaitedReport.receipt_uploaded_at ?? null,
+                }
+              : {}),
           },
           select: { id: true },
         });
+        await this.voidSettlementPendingMarkers(reportIds);
         if (preClaimState === 'pending_payment') {
           await this.prisma.orders.update({
             where: { id: orderId },
@@ -4145,6 +4166,13 @@ export class OrderFlowService {
           where: { order_id: orderId, transaction_id: transactionId, state: 'pending' },
           data: { state: 'cancelled', updated_at: new Date() },
         });
+        // Los avisos siguen por registrar.
+        if (reportIds.length) {
+          await this.prisma.payments.updateMany({
+            where: { id: { in: reportIds }, order_id: orderId, state: 'cancelled' },
+            data: { state: 'pending', updated_at: new Date() },
+          });
+        }
         if (legPayments.length) {
           await this.cancelLegPayments(legPayments, 'awaiting_transfer_blocked');
           paymentCompensated = true;
@@ -4153,6 +4181,21 @@ export class OrderFlowService {
       }
       paymentPersisted = true;
       paymentCompensated = false;
+      try {
+        for (const report of reports) {
+          await this.orderHistoryService?.record(this.prisma, {
+            orderId,
+            storeId: order.store_id,
+            organizationId: order.stores?.organization_id,
+            type: 'payment_cancelled',
+            paymentId: report.id,
+            amount: Number(report.amount),
+          });
+        }
+      } catch (error) {
+        // El cobro ya quedó guardado: no se deshace porque falte una línea del historial.
+        this.logger.warn(`Order #${orderId}: reports closed without history: ${(error as Error)?.message}`);
+      }
       if (legPayments.length) await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
       this.eventEmitter.emit('payment.awaiting_transfer', { store_id: order.store_id, payment_id: pendingPayment.id });
       this.logger.log(`Order #${orderId} waits for the bank to confirm payment #${pendingPayment.id}`);
@@ -5594,6 +5637,10 @@ export class OrderFlowService {
         order.state === 'created' &&
         !!opts?.manualValidation &&
         order.payments.some((payment) => payment.id === opts.paymentId && isReportedPayment(payment));
+      // Igual que «Registrar pago»: sin método de envío, un domicilio no se cobra.
+      if (reportedOnSaved && lacksShippingMethod(order)) {
+        throw new VendixHttpException(ErrorCodes.ORD_SHIP_CHARGE_001);
+      }
       if (!['pending_payment', 'shipped'].includes(order.state) && !reportedOnSaved) {
         return {
           order,
@@ -6089,7 +6136,8 @@ export class OrderFlowService {
         source: 'http',
       });
       // QUI-1488: la venta deja de esperar al banco y se puede volver a cobrar.
-      if (isAwaitingBank(payment)) {
+      // QUI-1519: el aviso queda marcado, para que nadie lo registre como recibido.
+      if (isAwaitingBank(payment) || isReportedPayment(payment)) {
         await tx.payments.update({
           where: { id: payment.id },
           data: { gateway_response: withBankRejection(payment.gateway_response, new Date()) },
@@ -18169,8 +18217,13 @@ export class OrderFlowService {
       throw new VendixHttpException(ErrorCodes.PAY_AWAIT_ONE_TRANSFER_001);
     }
     // La transferencia que pidió el cliente la confirma quien la registra, como siempre.
-    // La que Pagos rechazó no cuenta: se anula al dejar esperando la nueva.
-    return input.manualPendingPayments.every(isRejectedAwaitedTransfer) ? transfers[0] : null;
+    // La que Pagos rechazó no cuenta: se anula al dejar esperando la nueva. Un aviso de
+    // pago tampoco (QUI-1519): este cobro lo cierra, y avisarla no es verla en el banco.
+    return input.manualPendingPayments.every(
+      (payment) => isRejectedAwaitedTransfer(payment) || isReportedPayment({ state: 'pending', ...payment }),
+    )
+      ? transfers[0]
+      : null;
   }
 
   /**
@@ -18220,9 +18273,19 @@ export class OrderFlowService {
     ) {
       return only;
     }
+    // QUI-1519: si todos son avisos, el cobro del saldo completo los cierra y deja
+    // esperando su transferencia, como en una orden sin mesa.
+    const unpaid = getUnpaidBalanceForFinish(order);
+    if (
+      requested.every(isReportedPayment) &&
+      ['draft', 'created', 'pending_payment', 'processing'].includes(order.state) &&
+      (dto.amount == null || Number(dto.amount) >= unpaid - 0.01)
+    ) {
+      return null;
+    }
     throw new VendixHttpException(
       ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
-      'Esta mesa tiene pagos que pidió un comensal y no coinciden con este cobro. Confírmalos en la mesa, o cobra ahí con «Cobrar»: la transferencia debe esperar al banco.',
+      'Esta mesa tiene pagos por confirmar que no coinciden con este cobro. Confírmalos en la mesa, o cobra ahí con «Cobrar»: la transferencia debe esperar al banco.',
     );
   }
 

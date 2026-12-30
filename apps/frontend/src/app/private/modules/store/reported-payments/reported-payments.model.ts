@@ -45,6 +45,8 @@ export interface ReportPaymentInput {
   store_payment_method_id: number;
   amount: number;
   payment_reference?: string;
+  /** Repetir el mismo envío no crea otro aviso. */
+  idempotency_key?: string;
 }
 
 export function reportedByLabel(report: Pick<ReportedPayment, 'source' | 'reported_by'>): string {
@@ -56,10 +58,10 @@ export function tableLabel(name: string): string {
   return /^mesa\b/i.test(name.trim()) ? name.trim() : `Mesa ${name.trim()}`;
 }
 
-/** Con qué abre el cobro de caja. */
+/** Con qué abre el cobro de caja. Lo que no llegó al banco no se pone. */
 export function presetsOf(reports: readonly ReportedPayment[]): PresetPaymentLeg[] {
   return reports
-    .filter((report) => report.store_payment_method_id != null && report.amount > 0)
+    .filter((report) => !report.rejected && report.store_payment_method_id != null && report.amount > 0)
     .map((report) => ({
       storePaymentMethodId: Number(report.store_payment_method_id),
       amount: report.amount,
@@ -71,8 +73,13 @@ export function presetsOf(reports: readonly ReportedPayment[]): PresetPaymentLeg
 export function reportOf(payment: Payment): ReportedPayment | null {
   const response = payment.gateway_response;
   const mark = response?.reported_payment;
+  const rejectedAt = response?.metadata?.bank_rejected_at;
+  // Con un comprobante posterior al rechazo, vuelve a estar por revisar.
+  const rejected =
+    !!rejectedAt &&
+    (!payment.receipt_uploaded_at || new Date(payment.receipt_uploaded_at).getTime() <= new Date(rejectedAt).getTime());
   // Caja ya lo confirmó y espera al banco: no se registra otra vez, salvo que no haya llegado.
-  const awaiting = response?.metadata?.awaiting_bank === true && !response.metadata.bank_rejected_at;
+  const awaiting = response?.metadata?.awaiting_bank === true && !rejected;
   if (payment.state !== 'pending' || !mark?.source || awaiting) return null;
   const method = payment.store_payment_method;
   const system = method?.system_payment_method;
@@ -88,7 +95,7 @@ export function reportOf(payment: Payment): ReportedPayment | null {
     source: mark.source,
     reported_by: mark.by_name ?? null,
     reported_at: mark.at,
-    rejected: false,
+    rejected,
   };
 }
 

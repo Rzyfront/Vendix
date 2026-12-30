@@ -4813,7 +4813,7 @@ export class TableSessionsService {
       }
 
       // Bajo el bloqueo: otro equipo pudo confirmarla o rechazarla en Pagos.
-      if (bank && !isAwaitingBank(payment) && !reported) {
+      if (bank && !isAwaitingBank(payment) && (!reported || isRejectedAwaitedTransfer(payment))) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
       if (!bank && isAwaitingBank(payment)) {

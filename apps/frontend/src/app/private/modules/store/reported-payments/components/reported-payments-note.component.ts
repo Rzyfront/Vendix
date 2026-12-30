@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
@@ -31,7 +31,9 @@ import { type ReportedPayment, reportedByLabel } from '../reported-payments.mode
           <app-icon name="bell-ring" [size]="14" class="shrink-0" />
           {{ reports().length === 1 ? 'Pago avisado' : reports().length + ' pagos avisados' }}
         </p>
-        <p class="mt-0.5 text-xs text-text-secondary">Ya está puesto en el cobro. Si recibiste otra cosa, cámbialo.</p>
+        @if (hasValid()) {
+          <p class="mt-0.5 text-xs text-text-secondary">El cobro abre con esto puesto. Si recibiste otra cosa, cámbialo.</p>
+        }
         <ul class="mt-2 space-y-2">
           @for (report of reports(); track report.payment_id) {
             <li>
@@ -43,6 +45,11 @@ import { type ReportedPayment, reportedByLabel } from '../reported-payments.mode
                   <p class="break-words text-xs text-text-secondary">
                     Avisó {{ byLabel(report) }}@if (report.reference) { · Ref. {{ report.reference }} }
                   </p>
+                  @if (report.rejected) {
+                    <p class="text-xs font-medium text-warning" data-testid="report-rejected">
+                      No llegó al banco, por eso no está en el cobro. Pide otro comprobante o cobra de nuevo.
+                    </p>
+                  }
                 </div>
                 @if (report.has_receipt) {
                   <app-button
@@ -84,6 +91,7 @@ export class ReportedPaymentsNoteComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly byLabel = reportedByLabel;
+  protected readonly hasValid = computed(() => this.reports().some((report) => !report.rejected));
   protected readonly opening = signal<number | null>(null);
   protected readonly opened = signal<{ paymentId: number; link: PaymentReceiptLink } | null>(null);
 

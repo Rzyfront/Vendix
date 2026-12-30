@@ -178,6 +178,31 @@ describe('Cobro en una sola vista — comportamiento', () => {
       fixture.detectChanges();
       expect(c.selectedMethod()?.id).toBe('1');
     });
+
+    it('un aviso que llega con el cobro ya tocado se ofrece, no lo cambia; «Usar lo avisado» lo pone', () => {
+      mount();
+      const host = fixture.nativeElement as HTMLElement;
+      const offer = () => host.querySelector<HTMLElement>('[data-testid="preset-offer"]');
+      c.selectMethod(cash);
+      host.click();
+      fixture.componentRef.setInput('presetLegs', [preset(3, 200000, 'REF-1'), preset(4, 49000)]);
+      fixture.detectChanges();
+      expect(c.selectedMethod()?.id).toBe('1');
+      expect(offer()).not.toBeNull();
+      offer()!.querySelector('button')!.click();
+      fixture.detectChanges();
+      expect(offer()).toBeNull();
+      expect(amounts()).toEqual([200000, 49000]);
+    });
+
+    it('si cambian los avisos ya puestos, los ofrece', () => {
+      mount({ presetLegs: [preset(3, 249000)] });
+      expect(c.presetOffered()).toBeFalse();
+      fixture.componentRef.setInput('presetLegs', [preset(4, 249000)]);
+      fixture.detectChanges();
+      expect(c.selectedMethod()?.id).toBe('3');
+      expect(c.presetOffered()).toBeTrue();
+    });
   });
 
   it('2 · la referencia nunca bloquea; escrita viaja, vacía no', () => {

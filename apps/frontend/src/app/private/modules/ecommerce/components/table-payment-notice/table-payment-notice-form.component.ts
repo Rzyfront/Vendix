@@ -19,6 +19,7 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { InputComponent } from '../../../../../shared/components/input/input.component';
 import { ReceiptFilePickerComponent } from '../../../../../shared/components/receipt-file-picker/receipt-file-picker.component';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
+import { randomUuid } from '../../../../../shared/utils/random-uuid.util';
 import { type DinerPendingPayment, TableContextService, methodNeedsReceipt } from '../../services/table-context.service';
 
 /** El mismo tope de los comprobantes de la tienda en línea. */
@@ -77,9 +78,9 @@ const cents = (value: number | null | undefined): number => Math.round((Number(v
         />
         <div>
           <p class="mb-2 text-sm font-medium text-text-primary">
-            Comprobante{{ payment()?.has_receipt ? '' : ' (obligatorio)' }}
+            Comprobante{{ keepsReceipt() ? '' : ' (obligatorio)' }}
           </p>
-          @if (payment()?.has_receipt && !file()) {
+          @if (keepsReceipt() && !file()) {
             <p class="mb-2 text-xs text-text-secondary">Ya enviaste uno. Súbelo de nuevo solo si cambió.</p>
           }
           <app-receipt-file-picker [(file)]="file" [maxMb]="maxMb" [compress]="true" [disabled]="saving()" />
@@ -142,12 +143,14 @@ export class TablePaymentNoticeFormComponent {
     const method = this.method();
     return !method || methodNeedsReceipt(method);
   });
+  /** El comprobante enviado sirve; si no llegó al banco, hace falta otro. */
+  protected readonly keepsReceipt = computed(() => !!this.payment()?.has_receipt && !this.payment()?.bank_rejected);
   /** Lo que falta por pagar; al corregir vuelve a caber lo que ese aviso tenía apartado. */
   protected readonly limit = computed(() => {
     const bill = this.table.bill();
     const payment = this.payment();
     const free = bill?.payable_amount ?? bill?.balance_due ?? bill?.grand_total ?? 0;
-    return (cents(free) + (payment?.has_receipt ? cents(payment.amount) : 0)) / 100;
+    return (cents(free) + (payment && this.keepsReceipt() ? cents(payment.amount) : 0)) / 100;
   });
   protected readonly amountError = computed(() =>
     cents(this.amount()) > cents(this.limit()) ? 'Es más de lo que falta por pagar.' : null,
@@ -156,17 +159,21 @@ export class TablePaymentNoticeFormComponent {
     if (!this.method()) return 'Elige cómo pagaste';
     if (cents(this.amount()) <= 0) return 'Escribe cuánto pagaste';
     if (this.amountError()) return this.amountError();
-    if (this.receiptRequired() && !this.file() && !this.payment()?.has_receipt) {
+    if (this.receiptRequired() && !this.file() && !this.keepsReceipt()) {
       return 'Sube el comprobante para avisar';
     }
     return null;
   });
+
+  /** Una por formulario: reintentar el mismo aviso no lo repite. */
+  private requestKey = randomUuid();
 
   constructor() {
     effect(() => {
       const payment = this.payment();
       const methodId = this.initialMethodId() ?? payment?.store_payment_method_id ?? null;
       untracked(() => {
+        this.requestKey = randomUuid();
         this.methodId.set(methodId);
         this.amountControl.setValue(payment?.has_receipt ? payment.amount : this.limit() || null);
         this.referenceControl.setValue(payment?.reference ?? '');
@@ -189,7 +196,7 @@ export class TablePaymentNoticeFormComponent {
     const payment = this.payment();
     const request: Observable<unknown> = payment
       ? this.table.correctPayment(payment.payment_id, dto, receipt)
-      : this.table.payTable(token, dto, receipt);
+      : this.table.payTable(token, { ...dto, idempotency_key: this.requestKey }, receipt);
     this.failure.set(null);
     request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => this.sent.emit(),

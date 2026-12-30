@@ -388,7 +388,13 @@ function dinerBalanceDue(
 function dinerPayable(payments: Parameters<typeof awaitingBankAmount>[0], balanceDue: number) {
   const awaited = awaitingBankAmount(payments);
   const reported = payments
-    .filter((payment) => isReportedPayment(payment) && !isAwaitingBank(payment) && payment.receipt_uploaded_at)
+    .filter(
+      (payment) =>
+        isReportedPayment(payment) &&
+        !isAwaitingBank(payment) &&
+        !isRejectedAwaitedTransfer(payment) &&
+        payment.receipt_uploaded_at,
+    )
     .reduce((sum, payment) => sum + Number(payment.amount), 0);
   return {
     awaited,
@@ -1709,7 +1715,12 @@ export class EcommerceTablesService {
       const suggestedTip = methodType === 'cash' ? null : suggestedTipFor(order, amount);
       const { payment_id } = await this.reportedPayments.report(
         session.order_id,
-        { store_payment_method_id: storeMethod.id, amount, payment_reference: dto.payment_reference },
+        {
+          store_payment_method_id: storeMethod.id,
+          amount,
+          payment_reference: dto.payment_reference,
+          idempotency_key: dto.idempotency_key,
+        },
         file,
         {
           source: 'diner',

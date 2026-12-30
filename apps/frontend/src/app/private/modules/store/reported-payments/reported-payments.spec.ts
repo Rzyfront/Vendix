@@ -94,6 +94,18 @@ describe('Pagos avisados (QUI-1519)', () => {
       ).toEqual([]);
     });
 
+    it('el que no llegó al banco se ve, pero no se pone en el cobro; con otro comprobante vuelve', () => {
+      const gateway_response = {
+        reported_payment: { source: 'staff', by_name: 'Ana', at: 'x' },
+        metadata: { bank_rejected_at: '2026-12-29T10:00:00.000Z' },
+      };
+      const rejected = reportsOfOrder([payment({ gateway_response, receipt_uploaded_at: '2026-12-29T09:00:00.000Z' })]);
+      expect(rejected.map((row) => row.rejected)).toEqual([true]);
+      expect(presetsOf(rejected)).toEqual([]);
+      const resent = reportsOfOrder([payment({ gateway_response, receipt_uploaded_at: '2026-12-29T11:00:00.000Z' })]);
+      expect(presetsOf(resent).length).toBe(1);
+    });
+
     it('nombra la mesa sin repetir «Mesa»', () => {
       expect([tableLabel('5'), tableLabel('Mesa 5')]).toEqual(['Mesa 5', 'Mesa 5']);
     });
@@ -124,6 +136,12 @@ describe('Pagos avisados (QUI-1519)', () => {
 
     it('con un aviso dice cuánto espera a caja', async () => {
       expect(await mount(true, view({ reports: [report()], available: 50000 }))).toContain('Pago avisado · $30000');
+    });
+
+    it('dice que un pago avisado no llegó al banco y no lo suma', async () => {
+      const text = await mount(true, view({ reports: [report({ rejected: true })] }));
+      expect(text).toContain('no llegó al banco');
+      expect(text).not.toContain('Pago avisado · $30000');
     });
 
     it('no aparece para los demás roles', async () => {
@@ -183,6 +201,28 @@ describe('Pagos avisados (QUI-1519)', () => {
       modal.methodId.set(3);
       modal.amountControl.setValue(50001);
       expect(modal.missing()).toBe('Es más de lo que falta por avisar.');
+    });
+
+    it('corregir uno que no llegó al banco pide otro comprobante', async () => {
+      await open(view({ reports: [report({ amount: 80000, rejected: true })] }));
+      modal.edit(modal.view().reports[0]);
+      expect(modal.missing()).toBe('Sube el comprobante para avisar');
+      modal.file.set(new File(['x'], 'otro.png', { type: 'image/png' }));
+      expect(modal.missing()).toBeNull();
+    });
+
+    it('reintentar el mismo aviso manda la misma clave', async () => {
+      await open(view());
+      modal.methodId.set(3);
+      modal.file.set(new File(['x'], 'recibo.png', { type: 'image/png' }));
+      const keys = [1, 2].map(() => {
+        modal.send();
+        const request = http.expectOne((r) => r.method === 'POST');
+        request.flush(null, { status: 503, statusText: 'x' });
+        return (request.request.body as FormData).get('idempotency_key');
+      });
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).toBe(keys[0]);
     });
 
     it('corrige un aviso sin volver a subir el comprobante', async () => {

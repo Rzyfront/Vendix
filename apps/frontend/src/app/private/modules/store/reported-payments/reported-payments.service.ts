@@ -56,6 +56,7 @@ export class ReportedPaymentsService {
     form.append('store_payment_method_id', String(input.store_payment_method_id));
     form.append('amount', String(input.amount));
     if (input.payment_reference) form.append('payment_reference', input.payment_reference);
+    if (input.idempotency_key) form.append('idempotency_key', input.idempotency_key);
     if (receipt) form.append('file', receipt, receipt.name || 'comprobante');
     return form;
   }

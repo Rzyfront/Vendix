@@ -12,6 +12,8 @@ export interface ReportedPaymentMark {
   by_user_id: number | null;
   by_name: string | null;
   at: string;
+  /** Clave del envío: repetirlo no crea otro aviso. */
+  request_key?: string;
 }
 
 interface ReportablePayment {
@@ -115,11 +117,12 @@ export function evidenceFromReport(
 /**
  * El cobro de la mesa crea pagos nuevos: cada uno hereda el comprobante de su aviso
  * y ese aviso se cierra, en la misma transacción. Los que no se usaron se anulan al
- * quedar saldada la cuenta.
+ * quedar saldada la cuenta, o aquí con `closeRest`: el cobro cubre todo el saldo pero
+ * espera al banco, y con otro pago pendiente no se podría verificar. Devuelve los cerrados.
  */
-export async function settleReportsWithPayments(
+export async function settleReportsWithPayments<R extends ReportEvidence & { gateway_response?: unknown }>(
   tx: Pick<Prisma.TransactionClient, 'payments'>,
-  reports: ReadonlyArray<ReportEvidence & { gateway_response?: unknown }>,
+  reports: ReadonlyArray<R>,
   payments: ReadonlyArray<{
     id: number;
     store_payment_method_id: number;
@@ -127,27 +130,39 @@ export async function settleReportsWithPayments(
     receipt_s3_key?: string | null;
     gateway_reference?: string | null;
   }>,
-): Promise<void> {
+  closeRest = false,
+): Promise<R[]> {
   const matched = matchReportsToLegs(reports, payments);
-  for (const [index, report] of matched.entries()) {
-    if (!report) continue;
-    const payment = payments[index];
+  const closed: R[] = [];
+  const close = async (report: R, extra: Prisma.InputJsonObject): Promise<boolean> => {
     const { count } = await tx.payments.updateMany({
       where: { id: report.id, state: 'pending' },
       data: {
         state: 'cancelled',
         updated_at: new Date(),
-        gateway_response: {
-          ...((report.gateway_response ?? {}) as Prisma.JsonObject),
-          registered_as_payment_id: payment.id,
-          cancellation_reason: `Caja lo registró en el pago #${payment.id}`,
-        },
+        gateway_response: { ...((report.gateway_response ?? {}) as Prisma.JsonObject), ...extra },
       },
     });
-    if (count !== 1) continue;
+    if (count === 1) closed.push(report);
+    return count === 1;
+  };
+  for (const [index, report] of matched.entries()) {
+    if (!report) continue;
+    const payment = payments[index];
+    const taken = await close(report, {
+      registered_as_payment_id: payment.id,
+      cancellation_reason: `Caja lo registró en el pago #${payment.id}`,
+    });
+    if (!taken) continue;
     const evidence = evidenceFromReport(report, payment);
     if (Object.keys(evidence).length) {
       await tx.payments.update({ where: { id: payment.id }, data: evidence });
     }
   }
+  if (closeRest) {
+    for (const report of reports.filter((row) => !matched.includes(row))) {
+      await close(report, { cancellation_reason: 'Caja cobró la cuenta de otra forma' });
+    }
+  }
+  return closed;
 }

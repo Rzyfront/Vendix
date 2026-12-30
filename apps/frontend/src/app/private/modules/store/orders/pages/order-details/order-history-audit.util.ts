@@ -46,6 +46,7 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   kitchen_corrected: 'items',
   payment_registered: 'payments',
   payment_cancelled: 'payments',
+  payment_report_corrected: 'payments',
   refund_created: 'payments',
   refund_resolved: 'payments',
   refund_discounted: 'payments',

@@ -47,6 +47,11 @@ import { ReportPaymentModalComponent } from './report-payment-modal.component';
             {{ account.available > 0 ? 'Caja lo registra. Aún falta avisar una parte.' : 'Caja lo registra.' }}
           </p>
         }
+        @if (rejected()) {
+          <p class="mt-1 text-center text-xs font-medium text-warning" role="status" data-testid="launcher-rejected">
+            Un pago avisado no llegó al banco. Envía otro comprobante o corrígelo.
+          </p>
+        }
         <app-report-payment-modal [(open)]="open" [view]="account" (changed)="onChanged($event)" (stale)="load(orderId())" />
       }
     }
@@ -67,8 +72,9 @@ export class ReportPaymentLauncherComponent {
   protected readonly open = signal(false);
   protected readonly visible = computed(() => this.enabled() && this.view()?.can_report === true);
   protected readonly reported = computed(() =>
-    (this.view()?.reports ?? []).reduce((sum, report) => sum + report.amount, 0),
+    (this.view()?.reports ?? []).reduce((sum, report) => sum + (report.rejected ? 0 : report.amount), 0),
   );
+  protected readonly rejected = computed(() => (this.view()?.reports ?? []).some((report) => report.rejected));
   /** Solo vale la última consulta. */
   private request = 0;
 

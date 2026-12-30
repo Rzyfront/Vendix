@@ -1531,6 +1531,14 @@ export function orderEventLabel(
     const named = typeof product === 'string' && product ? `${base} — ${product}` : base;
     return typeof reason === 'string' && reason ? `${named}: ${reason}` : named;
   }
+  if (evt.event_type === 'payment_report_corrected') {
+    const from_method = evt.payload?.['from_method'];
+    const to_method = evt.payload?.['to_method'];
+    const from_amount = evt.payload?.['from_amount'];
+    const before = `${typeof from_method === 'string' ? `${from_method} ` : ''}${formatAmount(Number(from_amount) || 0)}`;
+    const after = `${typeof to_method === 'string' ? `${to_method} ` : ''}${formatAmount(evt.amount)}`;
+    return `Aviso de pago corregido: de ${before} a ${after}`;
+  }
   if (evt.event_type === 'credit_debt_reduced') {
     return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
   }
@@ -2714,7 +2722,8 @@ export class OrderDetailsPageComponent {
     computed<OrderPendingPaymentPreset | null>(() => {
       if (!this.isManualPayPending() || this.isCodPending()) return null;
       const pending = this.order()?.payments?.find((payment) => {
-        if (payment.state !== 'pending') return false;
+        // QUI-1519: un aviso que no llegó al banco no propone su método.
+        if (payment.state !== 'pending' || reportOf(payment)?.rejected) return false;
         const system = payment.store_payment_method?.system_payment_method as
           | { type?: string; processing_mode?: string }
           | null
@@ -4721,6 +4730,10 @@ export class OrderDetailsPageComponent {
   protected reportedBy(payment: Payment): string | null {
     const report = reportOf(payment);
     return report && reportedByLabel(report);
+  }
+
+  protected reportRejected(payment: Payment): boolean {
+    return reportOf(payment)?.rejected === true;
   }
 
   openPayModal(): void {

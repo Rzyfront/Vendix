@@ -24,6 +24,7 @@ import { ModalComponent } from '../../../../../shared/components/modal/modal.com
 import { ReceiptFilePickerComponent } from '../../../../../shared/components/receipt-file-picker/receipt-file-picker.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
+import { randomUuid } from '../../../../../shared/utils/random-uuid.util';
 import { type OrderReportedPayments, type ReportedPayment, reportedByLabel } from '../reported-payments.model';
 import { ReportedPaymentsService } from '../reported-payments.service';
 
@@ -71,7 +72,9 @@ const cents = (value: number | string | null | undefined): number => Math.round(
                     <span class="min-w-0 text-sm font-medium text-text-primary">{{ report.method_name }}</span>
                     <strong class="shrink-0 text-sm tabular-nums text-text-primary">{{ report.amount | currency }}</strong>
                   </div>
-                  <p class="text-xs text-text-secondary">Avisó {{ byLabel(report) }} · Caja lo registra</p>
+                  <p class="text-xs text-text-secondary">
+                    Avisó {{ byLabel(report) }}{{ report.rejected ? '' : ' · Caja lo registra' }}
+                  </p>
                   @if (report.rejected) {
                     <p class="mt-1 text-xs font-medium text-warning" role="status">
                       No llegó al banco: envía otro comprobante o corrígelo.
@@ -140,9 +143,9 @@ const cents = (value: number | string | null | undefined): number => Math.round(
             />
             <div>
               <p class="mb-2 text-sm font-medium text-text-primary">
-                Comprobante{{ editing()?.has_receipt ? '' : ' (obligatorio)' }}
+                Comprobante{{ keepsReceipt() ? '' : ' (obligatorio)' }}
               </p>
-              @if (editing()?.has_receipt && !file()) {
+              @if (keepsReceipt() && !file()) {
                 <p class="mb-2 text-xs text-text-secondary">Ya hay uno guardado. Súbelo de nuevo solo si cambió.</p>
               }
               <app-receipt-file-picker [(file)]="file" [disabled]="saving()" />
@@ -212,10 +215,13 @@ export class ReportPaymentModalComponent {
     initialValue: 0,
   });
 
-  /** Lo que cabe en este aviso. */
-  protected readonly limit = computed(
-    () => (cents(this.view().available) + cents(this.editing()?.amount)) / 100,
-  );
+  /** Lo que cabe en este aviso: el que no llegó al banco ya no aparta saldo. */
+  protected readonly limit = computed(() => {
+    const editing = this.editing();
+    return (cents(this.view().available) + (editing?.rejected ? 0 : cents(editing?.amount))) / 100;
+  });
+  /** El comprobante guardado sirve; si no llegó al banco, hace falta otro. */
+  protected readonly keepsReceipt = computed(() => !!this.editing()?.has_receipt && !this.editing()?.rejected);
   protected readonly formVisible = computed(() => this.editing() !== null || cents(this.view().available) > 0);
   protected readonly amountError = computed(() =>
     cents(this.amount()) > cents(this.limit()) ? 'Es más de lo que falta por avisar.' : null,
@@ -225,7 +231,7 @@ export class ReportPaymentModalComponent {
     if (this.methodId() === null) return 'Elige cómo pagó';
     if (cents(this.amount()) <= 0) return 'Escribe cuánto pagó';
     if (this.amountError()) return this.amountError();
-    if (!this.file() && !this.editing()?.has_receipt) return 'Sube el comprobante para avisar';
+    if (!this.file() && !this.keepsReceipt()) return 'Sube el comprobante para avisar';
     return null;
   });
 
@@ -266,7 +272,7 @@ export class ReportPaymentModalComponent {
     this.save(
       editing
         ? this.api.correct(orderId, editing.payment_id, input, this.file())
-        : this.api.report(orderId, input, this.file()),
+        : this.api.report(orderId, { ...input, idempotency_key: this.requestKey }, this.file()),
       editing ? 'Aviso corregido' : 'Listo: le avisamos a caja',
       // Con un pago mixto se sigue con el siguiente método.
       (view) => editing === null && cents(view.available) === 0,
@@ -311,7 +317,11 @@ export class ReportPaymentModalComponent {
     });
   }
 
+  /** Una por aviso nuevo: reintentar el mismo no lo repite. */
+  private requestKey = randomUuid();
+
   private startNew(view: OrderReportedPayments): void {
+    this.requestKey = randomUuid();
     this.editing.set(null);
     this.failure.set(null);
     this.methodId.set(view.methods.length === 1 ? view.methods[0].id : null);

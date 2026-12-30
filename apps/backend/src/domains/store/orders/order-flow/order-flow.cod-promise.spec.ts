@@ -308,6 +308,43 @@ describe('payOrder — con una transferencia que espera al banco', () => {
     expect(h.payments).toHaveLength(1);
     expect(h.payments[0]).toMatchObject({ state: 'pending', amount: TOTAL });
   });
+
+  describe('QUI-1519: con un aviso de pago', () => {
+    const report = (metadata?: object) => ({
+      id: 41, state: 'pending', amount: TOTAL, withheld_amount: 0, store_payment_method_id: TRANSFER,
+      receipt_s3_key: 'r/41.png', receipt_uploaded_at: new Date('2026-12-29T09:00:00Z'), gateway_reference: 'REF-41',
+      gateway_response: { reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' }, ...(metadata ? { metadata } : {}) },
+    });
+    const charge = async (metadata?: object, method = TRANSFER, on_charge = 'wait') => {
+      const h = harness(
+        { state: 'pending_payment', delivery_type: 'direct_delivery', remaining_balance: TOTAL, payments: [report(metadata)] },
+        { transfer_verification: { on_charge } },
+      );
+      mockRequestContext({ store_id: 4, organization_id: 1, user_id: 7, permissions: ['store:cash_registers:movements'] } as any);
+      const result: any = await h.pay(method);
+      return { h, result };
+    };
+
+    it('la transferencia avisada también espera al banco, con su comprobante, y el aviso se cierra', async () => {
+      const { h, result } = await charge();
+      expect(result.awaiting_transfer).toBe(true);
+      expect(settled(h.payments)).toBe(0);
+      expect(h.row.state).toBe('pending_payment');
+      expect(h.payments.map((p) => p.state)).toEqual(['cancelled', 'pending']);
+      expect(h.payments[1]).toMatchObject({
+        amount: TOTAL, receipt_s3_key: 'r/41.png', gateway_reference: 'REF-41',
+        gateway_response: { metadata: { awaiting_bank: true } },
+      });
+    });
+
+    it('el que Pagos rechazó se anula y no le presta su comprobante al cobro nuevo', async () => {
+      const { h } = await charge({ bank_rejected_at: '2026-12-29T10:00:00.000Z' }, TRANSFER, 'close');
+      expect(settled(h.payments)).toBe(TOTAL);
+      expect(h.payments.map((p) => p.state)).toEqual(['cancelled', 'succeeded']);
+      expect(h.payments[1].receipt_s3_key ?? null).toBeNull();
+      expect(h.payments[1].gateway_reference ?? null).toBeNull();
+    });
+  });
 });
 
 /** QUI-1484 — el `payOrder` real pide el envío a cocina; el aviso de estado no alcanza. */

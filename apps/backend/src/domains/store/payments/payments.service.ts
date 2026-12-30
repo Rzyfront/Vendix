@@ -140,7 +140,7 @@ import {
   type ReportEvidence,
 } from '../reported-payments/reported-payment.util';
 import { assertCanConfirmTablePayments } from './utils/payment-confirm-permission.util';
-import { cancelRejectedAwaitedTransfers } from '../payment-validation/awaited-transfer.util';
+import { cancelRejectedAwaitedTransfers, isRejectedAwaitedTransfer } from '../payment-validation/awaited-transfer.util';
 import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import {
   awaitKitchenAutoFire,
@@ -2995,11 +2995,22 @@ export class PaymentsService {
           }
           // QUI-1519: cada pago hereda el comprobante del aviso que registra.
           if ('tableReportedPayments' in orderCreation && orderCreation.tableReportedPayments.length && payment) {
-            await settleReportsWithPayments(
+            const closedReports = await settleReportsWithPayments(
               tx,
               orderCreation.tableReportedPayments,
               payment.leg_payments?.length ? payment.leg_payments : [payment],
+              awaitTransfer,
             );
+            for (const report of closedReports) {
+              await this.orderHistory?.record(tx, {
+                orderId: order.id,
+                storeId: order.store_id,
+                organizationId: order.stores?.organization_id ?? undefined,
+                type: 'payment_cancelled',
+                paymentId: report.id,
+                amount: Number(report.amount),
+              });
+            }
           }
           if (
             orderCreation.tableSessionOrderId != null &&
@@ -7842,10 +7853,15 @@ export class PaymentsService {
       closedSessionId,
       tableSessionOrderId: session.order_id,
       tableBalanceDue: balanceDue,
+      // QUI-1519: un aviso no cuenta. Este cobro lo cierra, y su transferencia espera
+      // al banco igual que la que nadie avisó.
       tableHasDinerPayment: pendingPayments.some(
-        (payment: any) => payment.gateway_response?.table_session_id != null,
+        (payment: any) => payment.gateway_response?.table_session_id != null && !isReportedPayment(payment),
       ),
-      tableReportedPayments: pendingPayments.filter(isReportedPayment),
+      // El que Pagos rechazó ya se anuló arriba: no respalda ningún pago.
+      tableReportedPayments: pendingPayments.filter(
+        (payment: any) => isReportedPayment(payment) && !isRejectedAwaitedTransfer(payment),
+      ),
       // Regla de negocio (owner, 2026-09-28): `orders.tax_amount` ya salió
       // post-descuento y `orders.discount_amount` ya es BASE-only (ver
       // `retaxMergedPosOrderItemsForTableClose`). Consumidores que recalculan

@@ -840,10 +840,10 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         method(type);
         allowAttempts();
         await expect(
-          service.payTable(TOKEN, { store_payment_method_id: 1, amount: 20000 } as any, undefined, FILE),
+          service.payTable(TOKEN, { store_payment_method_id: 1, amount: 20000, idempotency_key: 'k-1' } as any, undefined, FILE),
         ).resolves.toEqual({ payment_id: 9, state: 'pending' });
         expect(reportedPayments.report).toHaveBeenCalledWith(
-          ORDER_ID, expect.objectContaining({ store_payment_method_id: 1, amount: 20000 }), FILE,
+          ORDER_ID, expect.objectContaining({ store_payment_method_id: 1, amount: 20000, idempotency_key: 'k-1' }), FILE,
           expect.objectContaining({ source: 'diner' }),
         );
         expect(prismaMock.payments.create).not.toHaveBeenCalled();
@@ -855,6 +855,15 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         await expect(
           service.payTable(TOKEN, { store_payment_method_id: 1, amount: TOTAL } as any),
         ).rejects.toMatchObject({ errorCode: 'REPORTED_PAYMENT_NOT_ALLOWED_001' });
+      });
+
+      it('lo avisado que no llegó al banco se puede volver a pagar', async () => {
+        const row = reported(TOTAL);
+        const gateway_response = {
+          ...row.gateway_response, metadata: { bank_rejected_at: new Date(Date.now() + 1000).toISOString() },
+        };
+        arrange({ payments: [{ ...row, gateway_response }] });
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({ payable_amount: TOTAL });
       });
 
       it('pedir que cobren en efectivo no le impide pagar en línea', async () => {

@@ -29,7 +29,6 @@ describe('ReportedPaymentsService (QUI-1519)', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       users: { findFirst: jest.fn().mockResolvedValue({ first_name: 'Ana', last_name: 'P' }) },
-      payment_validation_records: { findMany: jest.fn().mockResolvedValue([]) },
       store_payment_methods: {
         findMany: jest.fn().mockResolvedValue([
           { id: 10, display_name: 'Nequi', system_payment_method: { type: 'bank_transfer', display_name: 'T', processing_mode: 'DIRECT' } },
@@ -143,6 +142,64 @@ describe('ReportedPaymentsService (QUI-1519)', () => {
     await expect(as(() => closed.service.correctAsStaff(1, 50, DTO))).rejects.toEqual(code('REPORTED_PAYMENT_CLOSED_001'));
     const staff = build({ payments: [report(50, 40)] });
     await expect(as(() => staff.service.withdraw(1, 50, 'diner'))).rejects.toEqual(code('PAYVAL_PAYMENT_NOT_FOUND'));
+  });
+
+  it('corregir deja en el historial qué cambió y le vuelve a avisar a caja', async () => {
+    const h = build({ payments: [report(50, 40)] });
+    await as(() => h.service.correctAsStaff(1, 50, { ...DTO, store_payment_method_id: 11, amount: 60 }));
+    expect(h.history.record).toHaveBeenCalledWith(h.prisma, expect.objectContaining({
+      type: 'payment_report_corrected', paymentId: 50, amount: 60,
+      payload: { from_amount: 40, from_method: 'Nequi', to_method: 'Efectivo' },
+    }));
+    expect(h.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    expect(h.notifications.createAndBroadcast.mock.calls[0][2]).toContain('corregido');
+  });
+
+  it('repetir el mismo envío no crea otro aviso; con otro monto sí es otro', async () => {
+    const sent = report(50, 40, 'staff', {
+      gateway_response: { reported_payment: { ...mark('staff'), request_key: 'k-1' } },
+    });
+    const h = build({ payments: [sent] });
+    await as(() => h.service.reportAsStaff(1, { ...DTO, idempotency_key: 'k-1' }, FILE));
+    expect(h.prisma.payments.create).not.toHaveBeenCalled();
+    expect(h.uploads.uploadForOrderPayment).not.toHaveBeenCalled();
+    expect(h.notifications.createAndBroadcast).not.toHaveBeenCalled();
+    await as(() => h.service.reportAsStaff(1, { ...DTO, amount: 30, idempotency_key: 'k-1' }, FILE));
+    expect(h.prisma.payments.create).toHaveBeenCalledTimes(1);
+  });
+
+  describe('el que Pagos rechazó', () => {
+    const rejected = (id: number, amount: number) => report(id, amount, 'staff', {
+      receipt_uploaded_at: new Date('2026-12-29T09:00:00Z'),
+      gateway_response: { reported_payment: mark('staff'), metadata: { bank_rejected_at: '2026-12-29T10:00:00.000Z' } },
+    });
+
+    it('se ve como rechazado y no aparta saldo', async () => {
+      const h = build({ payments: [rejected(50, 100)] });
+      const view = await as(() => h.service.forOrder(1));
+      expect(view).toMatchObject({ available: 100, reports: [{ payment_id: 50, rejected: true }] });
+    });
+
+    it('un aviso nuevo por el mismo dinero lo reemplaza', async () => {
+      const h = build({ payments: [rejected(50, 100)] });
+      await as(() => h.service.reportAsStaff(1, { ...DTO, amount: 100 }, FILE));
+      expect(h.prisma.payments.create).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(h.prisma.payments.updateMany.mock.calls)).toContain('"state":"cancelled"');
+    });
+
+    it('si el nuevo cabe sin ocupar su lugar, los dos quedan', async () => {
+      const h = build({ payments: [rejected(50, 40)] });
+      await as(() => h.service.reportAsStaff(1, { ...DTO, amount: 60 }, FILE));
+      expect(h.prisma.payments.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('corregirlo pide otro comprobante', async () => {
+      const h = build({ payments: [rejected(50, 40)] });
+      await expect(as(() => h.service.correctAsStaff(1, 50, DTO)))
+        .rejects.toEqual(code('REPORTED_PAYMENT_RECEIPT_REQUIRED_001'));
+      await as(() => h.service.correctAsStaff(1, 50, DTO, FILE));
+      expect(h.uploads.uploadForOrderPayment).toHaveBeenCalledWith(1, 50, FILE);
+    });
   });
 
   it('retirarlo lo anula y queda en el historial', async () => {

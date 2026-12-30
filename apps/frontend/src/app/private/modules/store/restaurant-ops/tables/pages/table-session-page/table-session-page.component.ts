@@ -308,14 +308,14 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   /** QUI-1488 — todos ya se confirmaron aquí y solo falta verificarlos en Pagos. */
   readonly onlyAwaitingBank = computed(() => this.pendingPayments().every((payment) => payment.awaiting_bank));
   /** QUI-1519 — caja registra lo avisado en el cobro de la mesa, que abre con todo puesto. */
-  protected readonly canRegisterReports = computed(() => this.canConfirmPayments() && this.checkoutEnabled());
+  protected readonly canRegisterReports = computed(() => this.canConfirmPayments());
   protected readonly hasReports = computed(() => this.pendingPayments().some((payment) => payment.reported));
   /** «Avisar pago» se vuelve a consultar cuando cambian la cuenta o sus pagos. */
   protected readonly reportsKey = computed(() =>
     [
       this.orderTotal(),
       this.session()?.order?.balance_due,
-      ...this.pendingPayments().map((payment) => `${payment.id}:${payment.amount}:${payment.awaiting_bank}`),
+      ...this.pendingPayments().map((payment) => `${payment.id}:${payment.amount}:${payment.awaiting_bank}:${payment.bank_rejected}`),
     ].join('|'),
   );
 
@@ -326,7 +326,13 @@ export class TableSessionPageComponent extends TableAccountActions implements On
 
   protected registerReports(): void {
     this.isPendingPaymentsOpen.set(false);
-    this.openPay();
+    if (this.checkoutEnabled()) {
+      this.openPay();
+      return;
+    }
+    // La tienda no cobra en la mesa: el mismo cobro, desde la orden.
+    const orderId = this.session()?.order_id;
+    if (orderId) void this.router.navigate(['/admin/orders', orderId], { queryParams: { pagar: 1 } });
   }
   /** QUI-1351 — pagos ya recibidos: se les puede adjuntar el comprobante después. */
   readonly receivedPayments = signal<PaymentPendingView[]>([]);
@@ -527,7 +533,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
       if (!payOnLoad || this.isLoading() || !this.session()?.order_id) return;
       payOnLoad = false;
       untracked(() => {
-        if (this.canRegisterReports()) this.openPay();
+        if (this.canRegisterReports() && this.checkoutEnabled()) this.openPay();
       });
     });
 

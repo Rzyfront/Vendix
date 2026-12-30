@@ -129,6 +129,18 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
     }));
   });
 
+  it('QUI-1519: un domicilio guardado sin método de envío no se cobra validando su aviso', async () => {
+    const { service } = buildHarness();
+    const gateway_response = { reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' } };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment({ gateway_response })], {
+      state: 'created', delivery_type: 'home_delivery', shipping_method_id: null,
+      order_items: [{ products: { product_type: 'physical' } }],
+    }));
+    await expect(service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }))
+      .rejects.toMatchObject({ errorCode: 'ORD_SHIP_CHARGE_001' });
+    expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
   describe('QUI-1449: validación automática', () => {
     const confirmAlone = (service: OrderFlowService, guard: jest.Mock) =>
       service.confirmPayment(ORDER_ID, { source: 'job', paymentId: 5001, manualValidation: true, automatic: { guard } });
@@ -413,6 +425,16 @@ describe('OrderFlowService.rejectManualPayment (QUI-1197)', () => {
           change: 0, metadata: { awaiting_bank: true, register_id: 3, bank_rejected_at: expect.any(String) },
         },
       },
+    });
+  });
+
+  it('QUI-1519: rechazar un aviso de pago lo marca, para que nadie lo registre como recibido', async () => {
+    const reported_payment = { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' };
+    const { service } = buildHarness(pendingOrder([manualPayment({ gateway_response: { reported_payment } })]));
+    await service.rejectManualPayment(ORDER_ID, 5001, 'No llegó');
+    expect(prismaMock.payments.update).toHaveBeenCalledWith({
+      where: { id: 5001 },
+      data: { gateway_response: { reported_payment, metadata: { bank_rejected_at: expect.any(String) } } },
     });
   });
 

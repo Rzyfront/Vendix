@@ -139,6 +139,8 @@ interface MultiLegRowValue {
     StoreUserSelectComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  // Un aviso de pago que llega tarde no pisa lo que la persona ya tocó (QUI-1519).
+  host: { '(click)': 'personTouched = true', '(input)': 'personTouched = true' },
   templateUrl: './payment-collector.component.html',
   styleUrl: './payment-collector.component.scss',
 })
@@ -247,7 +249,8 @@ export class PaymentCollectorComponent implements OnInit {
   /**
    * QUI-1519 — pagos avisados con los que abre el cobro (métodos, montos,
    * referencia y cuenta). Se ponen una vez por apertura ({@link paymentResetKey});
-   * desde ahí manda la persona. Lo que no se avisó queda como «Falta».
+   * desde ahí manda la persona. Si llegan o cambian después de que tocó algo, se
+   * ofrecen con «Usar lo avisado». Lo que no se avisó queda como «Falta».
    */
   readonly presetLegs = input<readonly PresetPaymentLeg[]>([]);
 
@@ -1289,11 +1292,19 @@ export class PaymentCollectorComponent implements OnInit {
       const opening = `${this.context()}:${this.paymentResetKey()}`;
       const legs = this.presetLegs();
       const ready = this.resolvedMethods().length > 0;
-      if (!legs.length || !ready || this.mode() !== 'contado' || this.noChargeActive()) return;
+      if (!legs.length) {
+        untracked(() => this.presetOffered.set(false));
+        return;
+      }
+      if (!ready || this.mode() !== 'contado' || this.noChargeActive()) return;
       untracked(() => {
-        if (this.presetAppliedTo === opening) return;
+        const content = JSON.stringify(legs);
+        const first = this.presetAppliedTo !== opening;
+        if (!first && content === this.presetSeen) return;
         this.presetAppliedTo = opening;
-        this.applyPresetLegs(legs);
+        this.presetSeen = content;
+        if (first && !this.personTouched) this.applyPresetLegs(legs);
+        else this.presetOffered.set(true);
       });
     });
 
@@ -2118,6 +2129,21 @@ export class PaymentCollectorComponent implements OnInit {
 
   /** Apertura en la que ya se pusieron los pagos avisados. */
   private presetAppliedTo: string | null = null;
+  /** Los últimos avisos puestos u ofrecidos: recargar la cuenta no los ofrece otra vez. */
+  private presetSeen = '';
+  /** La persona ya tocó o escribió algo en esta apertura. */
+  protected personTouched = false;
+  /** Hay pagos avisados que no se pusieron, para no cambiar lo que la persona llenó. */
+  readonly presetOffered = signal(false);
+
+  /** «Usar lo avisado»: reemplaza lo que hay en el cobro; la propina no cambia. */
+  usePresets(): void {
+    this.presetOffered.set(false);
+    this.multiEnabled.set(false);
+    this.legsForm.clear();
+    this.amountOverrideControl.setValue(null);
+    this.applyPresetLegs(this.presetLegs());
+  }
 
   /** Un aviso va como pago único; varios, o uno que no cubre el total, como tramos. */
   private applyPresetLegs(presets: readonly PresetPaymentLeg[]): void {
@@ -2403,6 +2429,8 @@ export class PaymentCollectorComponent implements OnInit {
     if (this.flashTimeout) clearTimeout(this.flashTimeout);
     this.flashSection.set(null);
     this.flashMessage.set('');
+    this.personTouched = false;
+    this.presetOffered.set(false);
     this.selectedMethod.set(null);
     this.preferredCreditType.set('installments');
     // 5a2 — salir del modo multi y destruir sus controles (fuera del contexto

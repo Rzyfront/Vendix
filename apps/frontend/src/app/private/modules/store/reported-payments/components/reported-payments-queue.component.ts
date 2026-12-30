@@ -41,9 +41,16 @@ import { ReportedPaymentsService } from '../reported-payments.service';
                   Avisó {{ byLabel(row) }} · {{ date(row.reported_at) }} ·
                   {{ row.has_receipt ? 'Con comprobante' : 'Sin comprobante' }}
                 </p>
+                @if (row.rejected) {
+                  <p class="text-xs font-medium text-warning" data-testid="queue-rejected">
+                    No llegó al banco: pide otro comprobante o cobra de nuevo.
+                  </p>
+                }
               </div>
               @if (canRegister) {
-                <app-button variant="outline" size="sm" (clicked)="register(row)">Registrar pago</app-button>
+                <app-button variant="outline" size="sm" (clicked)="register(row)">
+                  {{ row.rejected ? 'Cobrar de nuevo' : 'Registrar pago' }}
+                </app-button>
               }
             </li>
           }

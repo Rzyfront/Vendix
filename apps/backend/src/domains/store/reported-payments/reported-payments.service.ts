@@ -8,7 +8,11 @@ import { SettingsService } from '../settings/settings.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import { PaymentReceiptUploadService } from '../payment-validation/services/payment-receipt-upload.service';
-import { isAwaitingBank } from '../payment-validation/awaited-transfer.util';
+import {
+  cancelRejectedAwaitedTransfers,
+  isAwaitingBank,
+  isRejectedAwaitedTransfer,
+} from '../payment-validation/awaited-transfer.util';
 import { getPaidTowardSale } from '../payments/services/payment-validator.service';
 import { canConfirmTablePayments } from '../payments/utils/payment-confirm-permission.util';
 import { getUnpaidBalanceForFinish } from '../orders/order-flow/order-action-policy.util';
@@ -150,11 +154,7 @@ export class ReportedPaymentsService {
 
   async forOrder(orderId: number): Promise<OrderReportsView> {
     const order = await this.loadOrder(orderId, this.prisma);
-    const [canReport, methods, reports] = await Promise.all([
-      this.actorCanReport(),
-      this.reportableMethods(),
-      this.toViews(order.payments.filter(toRegister)),
-    ]);
+    const [canReport, methods] = await Promise.all([this.actorCanReport(), this.reportableMethods()]);
     const { balanceDue, available } = this.balanceOf(order);
     return {
       order_id: order.id,
@@ -163,7 +163,7 @@ export class ReportedPaymentsService {
       balance_due: balanceDue,
       available,
       methods,
-      reports,
+      reports: this.toViews(order.payments.filter(toRegister)),
     };
   }
 
@@ -173,6 +173,8 @@ export class ReportedPaymentsService {
       where: {
         store_id: this.storeId(),
         state: { in: [...REPORTABLE_ORDER_STATES] as order_state_enum[] },
+        active_financial_split_id: null,
+        lodging_folio: { is: null },
         payments: {
           some: {
             state: 'pending',
@@ -190,7 +192,7 @@ export class ReportedPaymentsService {
       // Pagada por otro lado (en línea, por ejemplo): ya no hay nada que registrar.
       .filter((order) => this.blockedReason(order, this.balanceOf(order).balanceDue) === null)
       .flatMap((order) => order.payments.filter(toRegister).map((row) => ({ order, row })));
-    const views = await this.toViews(open.map(({ row }) => row));
+    const views = this.toViews(open.map(({ row }) => row));
     return open
       .map(({ order }, index) => ({
         ...views[index],
@@ -264,13 +266,34 @@ export class ReportedPaymentsService {
       by_user_id: RequestContextService.getUserId() ?? null,
       by_name: actor.name,
       at: now.toISOString(),
+      ...(dto.idempotency_key ? { request_key: dto.idempotency_key } : {}),
     };
 
-    const { payment, order } = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const { payment, order, repeated } = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await lockOrderLifecycle(tx, orderId, storeId);
       const locked = await this.loadOrder(orderId, tx);
+      const same = mark.request_key
+        ? locked.payments.find(
+            (row) =>
+              isReportedPayment(row) &&
+              reportedMark(row)?.request_key === mark.request_key &&
+              row.store_payment_method_id === method.id &&
+              money(Number(row.amount)) === money(dto.amount),
+          )
+        : undefined;
+      if (same) return { payment: { id: same.id }, order: locked, repeated: true };
       this.assertFits(locked, dto.amount);
-      if (locked.payments.filter(isReportedPayment).length >= MAX_OPEN_REPORTS) {
+      // Los que Pagos rechazó no apartan saldo. Si el nuevo aviso ocupa el lugar de uno, lo reemplaza.
+      const rejected = locked.payments.filter((row) => isReportedPayment(row) && isRejectedAwaitedTransfer(row));
+      const rejectedAmount = rejected.reduce((sum, row) => sum + Number(row.amount), 0);
+      if (rejected.length && dto.amount > this.balanceOf(locked).available - rejectedAmount + 0.01) {
+        await cancelRejectedAwaitedTransfers(
+          tx,
+          this.history,
+          { id: orderId, store_id: storeId, organization_id: locked.stores?.organization_id },
+          rejected,
+        );
+      } else if (locked.payments.filter(isReportedPayment).length >= MAX_OPEN_REPORTS) {
         throw new VendixHttpException(ErrorCodes.REPORTED_PAYMENT_LIMIT_001);
       }
       const session = locked.table_sessions[0];
@@ -292,8 +315,10 @@ export class ReportedPaymentsService {
         },
         select: { id: true },
       });
-      return { payment: created, order: locked };
+      return { payment: created, order: locked, repeated: false };
     });
+    // El primer envío sube el comprobante y le avisa a caja.
+    if (repeated) return { payment_id: payment.id, amount: dto.amount };
 
     try {
       if (file) await this.uploadReceipt(orderId, payment.id, file, diner);
@@ -323,15 +348,25 @@ export class ReportedPaymentsService {
     const current = await this.findOpen(orderId, paymentId, by, this.prisma);
     this.assertFits(current.order, dto.amount, paymentId);
     const source = reportedMark(current.report)?.source ?? by;
-    if (!file && !current.report.receipt_s3_key && needsReceipt(source, method.type)) {
+    const receiptNeeded = needsReceipt(source, method.type);
+    // El comprobante de un aviso que no llegó al banco ya no sirve: hace falta otro.
+    const lacksReceipt = (report: ReportRow) =>
+      receiptNeeded && (!report.receipt_s3_key || isRejectedAwaitedTransfer(report));
+    if (!file && lacksReceipt(current.report)) {
       throw new VendixHttpException(ErrorCodes.REPORTED_PAYMENT_RECEIPT_REQUIRED_001);
     }
     // Primero el archivo: si no se puede guardar, el aviso queda como estaba.
     if (file) await this.uploadReceipt(orderId, paymentId, file, by === 'diner');
-    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const order = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await lockOrderLifecycle(tx, orderId, storeId);
       const { order, report } = await this.findOpen(orderId, paymentId, by, tx);
       this.assertFits(order, dto.amount, paymentId);
+      // En Pagos pudieron rechazarlo mientras se corregía.
+      if (!file && lacksReceipt(report)) {
+        throw new VendixHttpException(ErrorCodes.REPORTED_PAYMENT_RECEIPT_REQUIRED_001);
+      }
+      const { bank_rejected_at, ...metadata } = ((report.gateway_response as Prisma.JsonObject | null)?.metadata ??
+        {}) as Prisma.JsonObject;
       const { count } = await tx.payments.updateMany({
         where: { id: paymentId, order_id: orderId, state: 'pending' },
         data: {
@@ -340,13 +375,35 @@ export class ReportedPaymentsService {
           ...(report.store_payment_method_id !== method.id ? { bank_account_id: null } : {}),
           amount: dto.amount,
           gateway_reference: dto.payment_reference?.trim() || null,
-          gateway_response: { ...((report.gateway_response ?? {}) as Prisma.JsonObject), method_type: method.type },
+          gateway_response: {
+            ...((report.gateway_response ?? {}) as Prisma.JsonObject),
+            method_type: method.type,
+            // Pasó a efectivo por cobrar: ya no hay transferencia que no haya llegado.
+            ...(bank_rejected_at && !receiptNeeded ? { metadata } : {}),
+          },
           updated_at: new Date(),
         },
       });
       if (count !== 1) throw new VendixHttpException(ErrorCodes.REPORTED_PAYMENT_CLOSED_001);
+      const system = report.store_payment_method;
+      await this.history.record(tx, {
+        orderId,
+        storeId,
+        organizationId: order.stores?.organization_id ?? undefined,
+        type: 'payment_report_corrected',
+        paymentId,
+        amount: dto.amount,
+        payload: {
+          from_amount: Number(report.amount),
+          from_method: system?.display_name || system?.system_payment_method?.display_name || null,
+          to_method: method.name,
+        },
+        ...this.dinerActor(by),
+      });
+      return order;
     });
-    this.changed(orderId);
+    const actor = { source: by, name: by === 'staff' ? await this.actorName() : null };
+    await this.announce(order, paymentId, dto, method, actor, receiptNeeded, true);
   }
 
   async withdraw(orderId: number, paymentId: number, by: ReportedPaymentSource): Promise<void> {
@@ -374,12 +431,17 @@ export class ReportedPaymentsService {
         type: 'payment_cancelled',
         paymentId,
         amount: Number(report.amount),
-        ...(by === 'diner' && !RequestContextService.getUserId()
-          ? { actorLabel: 'Comensal', actorType: 'customer' as const, source: 'http' as const }
-          : {}),
+        ...this.dinerActor(by),
       });
     });
     this.changed(orderId);
+  }
+
+  /** Sin sesión iniciada, el historial dice «Comensal». */
+  private dinerActor(by: ReportedPaymentSource) {
+    return by === 'diner' && !RequestContextService.getUserId()
+      ? { actorLabel: 'Comensal', actorType: 'customer' as const, source: 'http' as const }
+      : {};
   }
 
   // ------------------------------------------------------------------ reglas
@@ -401,7 +463,12 @@ export class ReportedPaymentsService {
       : getUnpaidBalanceForFinish(order);
     const balanceDue = Math.max(money(owed), 0);
     const committed = order.payments
-      .filter((payment) => payment.id !== exceptId && (isReportedPayment(payment) || isAwaitingBank(payment)))
+      .filter(
+        (payment) =>
+          payment.id !== exceptId &&
+          (isReportedPayment(payment) || isAwaitingBank(payment)) &&
+          !isRejectedAwaitedTransfer(payment),
+      )
       .reduce((sum, payment) => sum + Number(payment.amount), 0);
     return { balanceDue, available: Math.max(money(balanceDue - committed), 0) };
   }
@@ -494,19 +561,10 @@ export class ReportedPaymentsService {
       : this.uploads.uploadForOrderPayment(orderId, paymentId, file);
   }
 
-  private async toViews(rows: ReportRow[]): Promise<ReportedPaymentView[]> {
-    if (!rows.length) return [];
-    const rejections = await this.prisma.payment_validation_records.findMany({
-      where: { source_type: 'order_payment', source_id: { in: rows.map((row) => row.id) }, status: 'rejected' },
-      select: { source_id: true, rejected_at: true },
-    });
-    const rejectedAt = new Map<number, number>(
-      rejections.map((row): [number, number] => [row.source_id, row.rejected_at ? new Date(row.rejected_at).getTime() : 0]),
-    );
+  private toViews(rows: ReportRow[]): ReportedPaymentView[] {
     return rows.map((row) => {
       const mark = reportedMark(row) as ReportedPaymentMark;
       const system = row.store_payment_method?.system_payment_method;
-      const rejected = rejectedAt.get(row.id);
       return {
         payment_id: row.id,
         amount: Number(row.amount),
@@ -518,7 +576,7 @@ export class ReportedPaymentsService {
         source: mark.source,
         reported_by: mark.by_name,
         reported_at: mark.at,
-        rejected: rejected != null && (row.receipt_uploaded_at?.getTime() ?? 0) <= rejected,
+        rejected: isRejectedAwaitedTransfer(row),
       };
     });
   }
@@ -531,6 +589,7 @@ export class ReportedPaymentsService {
     method: { type: string; name: string },
     actor: ReportActor,
     hasReceipt: boolean,
+    corrected = false,
   ): Promise<void> {
     const session = order.table_sessions[0];
     const place = session?.table ? `Mesa ${session.table.name}` : `Orden #${order.order_number}`;
@@ -556,8 +615,8 @@ export class ReportedPaymentsService {
       await this.notifications.createAndBroadcast(
         order.store_id,
         'table_payment_pending',
-        `Aviso de pago · ${place}`,
-        `${who} avisó ${formatTableMoney(dto.amount)} por ${method.name}. ${hasReceipt ? 'Revisa el comprobante y registra el pago.' : 'Cóbralo y registra el pago.'}`,
+        `${corrected ? 'Aviso de pago corregido' : 'Aviso de pago'} · ${place}`,
+        `${who} ${corrected ? 'corrigió el aviso: ahora son' : 'avisó'} ${formatTableMoney(dto.amount)} por ${method.name}. ${hasReceipt ? 'Revisa el comprobante y registra el pago.' : 'Cóbralo y registra el pago.'}`,
         {
           order_id: order.id,
           payment_id: paymentId,

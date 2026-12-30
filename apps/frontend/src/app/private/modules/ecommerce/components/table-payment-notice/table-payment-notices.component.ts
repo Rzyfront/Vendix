@@ -21,9 +21,13 @@ import { type DinerPendingPayment, TableContextService } from '../../services/ta
               <span class="min-w-0 text-sm font-medium text-text-primary">{{ notice.method_name || 'Pago' }}</span>
               <strong class="shrink-0 text-sm tabular-nums text-text-primary">{{ notice.amount | currency }}</strong>
             </div>
-            <p class="text-xs text-text-secondary">
-              {{ notice.has_receipt ? 'Comprobante enviado' : 'Pasan a cobrarte' }}
-            </p>
+            @if (notice.bank_rejected) {
+              <p class="text-xs font-medium text-warning" role="status">No llegó al banco: envía otro comprobante.</p>
+            } @else {
+              <p class="text-xs text-text-secondary">
+                {{ notice.has_receipt ? 'Comprobante enviado' : 'Pasan a cobrarte' }}
+              </p>
+            }
             <div class="mt-1 flex gap-2">
               <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="edit.emit(notice)">
                 <app-icon slot="icon" name="pencil" [size]="14" />

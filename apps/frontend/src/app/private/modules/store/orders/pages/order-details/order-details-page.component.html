@@ -4015,7 +4015,7 @@
                     </div>
                     @if (reportedBy(payment); as who) {
                       <p class="text-[11px] font-semibold text-primary mt-1" data-testid="payment-reported-by">
-                        Avisado por {{ who }} · Caja lo registra
+                        Avisado por {{ who }} · {{ reportRejected(payment) ? 'No llegó al banco' : 'Caja lo registra' }}
                       </p>
                     }
                     @if (paymentCollectorLabel(payment); as collectedBy) {

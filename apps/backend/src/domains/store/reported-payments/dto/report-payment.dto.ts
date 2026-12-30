@@ -17,4 +17,10 @@ export class ReportPaymentDto {
   @IsString()
   @MaxLength(255)
   payment_reference?: string;
+
+  /** Clave de este envío: si la red lo repite, no se crea otro aviso. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  idempotency_key?: string;
 }

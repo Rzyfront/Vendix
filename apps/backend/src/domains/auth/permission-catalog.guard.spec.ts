@@ -76,6 +76,11 @@ const REVIEWED_ROUTES = new Set([
   'POST /store/kds/voice',
   // Fija un embudo solo para la persona que lo pide.
   'PUT /store/customers/crm/pipelines/pin',
+  // QUI-1519: avisar un pago no cobra ni mueve caja o saldo. El permiso de ver solo abre
+  // la cuenta: el servicio exige el ajuste de la tienda, apagado de fábrica, y un rol elegido.
+  'POST /store/orders/:orderId/reported-payments',
+  'PATCH /store/orders/:orderId/reported-payments/:paymentId',
+  'DELETE /store/orders/:orderId/reported-payments/:paymentId',
 ]);
 
 /** DELETE que solo descartan un borrador o quitan una etiqueta. */
@@ -87,6 +92,8 @@ const REVIEWED_DELETES = new Set([
   // Solo su autor y antes de cargar: un archivo o una fila escrita a mano.
   'DELETE /store/imports/:public_id/sources/:source_id',
   'DELETE /store/imports/:public_id/tables/:table_id/rows/:row_ref',
+  // QUI-1519: retira un aviso que caja no ha registrado; queda en el historial de la orden.
+  'DELETE /store/orders/:orderId/reported-payments/:paymentId',
 ]);
 
 describe('guard de CI · catálogo de permisos (QUI-1393)', () => {
