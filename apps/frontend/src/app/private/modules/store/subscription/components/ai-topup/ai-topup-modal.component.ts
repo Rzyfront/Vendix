@@ -902,7 +902,6 @@ export class AiTopupModalComponent {
     this.cardRevoked.set(false);
     this.billingRequired.set(false);
     this.billingProfile.set(null);
-    this.confirmingLeave.set(false);
     this.stillWaiting.set(false);
     this.step.set(this.initialView());
 
