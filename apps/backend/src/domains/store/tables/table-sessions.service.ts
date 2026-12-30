@@ -1022,7 +1022,7 @@ export class TableSessionsService {
     dto: AddItemsToTableSessionDto,
     // QUI-1277: the diner's QR is an online channel (`allow_online` applies).
     options: { channel?: 'ecommerce' } = {},
-  ): Promise<TableSessionView> {
+  ): Promise<TableSessionView & { loyalty_reward_released?: true }> {
     // requireStoreContext (not requireContext) so anonymous QR diners
     // (@OptionalAuth, no user_id) can self-order via EcommerceTablesService.
     // userId is not consumed in this method, and the POS controller path is
@@ -1153,6 +1153,7 @@ export class TableSessionsService {
     let kdsDeliveryTicketIds: number[] = [];
     // QUI-1458 — ajustes que leyó ese envío: la entrega automática los reutiliza.
     let storeSettings: unknown;
+    let rewardReleased = false;
     const createdItemIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
@@ -1501,6 +1502,7 @@ export class TableSessionsService {
       const repriced = this.openOrderPromotion
         ? await this.openOrderPromotion.repriceInTx(tx, session.order_id)
         : null;
+      rewardReleased = repriced?.loyalty_reward_released === true;
       const discount = repriced?.discount_amount ?? 0;
       // Filtra cancelados: el seam compartido (`OrderFlowService.cancelOrderItem`)
       // marca `cancelled_at` y NO pone `total_price`/`tax_amount_item` a cero
@@ -1655,6 +1657,8 @@ export class TableSessionsService {
         storeSettings !== undefined && {
           auto_fire_on_add: restaurant?.tables_auto_fire_on_add === true,
         }),
+      ...(options.channel !== 'ecommerce' &&
+        rewardReleased && { loyalty_reward_released: true as const }),
     };
   }
 

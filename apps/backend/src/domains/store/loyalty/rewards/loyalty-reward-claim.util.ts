@@ -167,6 +167,11 @@ export interface ClaimLoyaltyReward {
   discount_gross?: number;
   /** Entró el dinero, quedó en $0 o se confirmó a crédito: queda usado. */
   settled: boolean;
+  /**
+   * Cobrar de nuevo una venta ya entregada: si el producto del premio volvió, no lo toma
+   * otra vez. El cupón sigue en la orden solo como historia de la venta.
+   */
+  unless_returned?: boolean;
 }
 
 /**
@@ -174,7 +179,8 @@ export interface ClaimLoyaltyReward {
  * pago o llamar a la pasarela. Repetirlo no cambia nada y nunca devuelve un premio usado
  * a apartado. Suelta el otro premio que tuviera la orden.
  *
- * Con un cupón normal no hace nada y devuelve `false`.
+ * Con un cupón normal, o con `unless_returned` y el producto ya devuelto, no hace nada y
+ * devuelve `false`.
  */
 export async function claimLoyaltyRewardInTx(
   tx: LoyaltyTx,
@@ -198,6 +204,10 @@ export async function claimLoyaltyRewardInTx(
   const now = new Date();
   const reward = await lockLoyaltyReward(tx, reward_id);
   const held = isHeldByOrder(reward, claim.order_id);
+  if (!held && claim.unless_returned) {
+    const { lines, store_id } = await readSoldLines(tx, claim.order_id);
+    if (isRewardReturned(lines, await rewardedProduct(tx, reward, store_id))) return false;
+  }
   assertRewardUsable(
     reward,
     {

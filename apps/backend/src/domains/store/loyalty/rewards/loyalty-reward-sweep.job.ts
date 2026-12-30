@@ -60,7 +60,8 @@ export class LoyaltyRewardSweepJob {
           coupon_id: { not: null },
           updated_at: { lt: ago(SETTLED_AFTER_MS) },
           OR: [
-            { state: { in: [...SOLD_STATES] } },
+            // Contra entrega y por confirmar: el dinero no ha llegado y sigue apartado.
+            { state: { in: [...SOLD_STATES] }, payments: { none: { state: 'pending' } } },
             { payment_form: '2', state: { notIn: ['draft', 'cancelled', 'refunded'] } },
           ],
         },

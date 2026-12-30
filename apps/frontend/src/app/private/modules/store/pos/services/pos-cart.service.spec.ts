@@ -4540,6 +4540,7 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     applyTen();
     const { items, cart_subtotal } = lastRequest();
     expect(items.map((i: any) => i.line_total)).toEqual([10000, 11900, 108000, 11900]);
+    expect(items.map((i: any) => i.variant_id)).toEqual([null, 8, null, null]);
     expect(cart_subtotal).toBe(141800);
     expect(items[2]).toEqual(jasmine.objectContaining({ applied_price_tier_id: 6, unit_price: 54000, quantity: 2 }));
     expect(summary().total).toBe(127620);

@@ -857,6 +857,7 @@ export class PosCartService {
         const stockUnits = isPresentationLine(item) ? resolveStockUnitsConsumed(item) : null;
         return {
           product_id: Number(item.product.id),
+          variant_id: item.variant_id != null ? Number(item.variant_id) : null,
           category_ids: this.getItemCategoryIds(item),
           line_total: cartLineGross(item),
           ...(promotionOf.get(item)! > 0 ? { promotion_discount: promotionOf.get(item) } : {}),

@@ -3354,7 +3354,12 @@ export class OrderFlowService {
     // llamar a la pasarela. Si no se puede, la orden queda como estaba.
     if (order.coupon_id) {
       await this.prisma.$transaction((tx) =>
-        claimLoyaltyRewardInTx(tx, { coupon_id: order.coupon_id!, order_id: orderId, settled: false }),
+        claimLoyaltyRewardInTx(tx, {
+          coupon_id: order.coupon_id!,
+          order_id: orderId,
+          settled: false,
+          unless_returned: true,
+        }),
       );
     }
 
@@ -19252,6 +19257,7 @@ export class OrderFlowService {
         order_id: orderId,
         user_id: RequestContextService.getUserId() ?? null,
         settled,
+        unless_returned: true,
       });
     if (transaction) await claimReward(transaction);
     else await this.prisma.$transaction(claimReward);

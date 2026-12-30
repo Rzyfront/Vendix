@@ -31,6 +31,8 @@ export interface OpenOrderRepriceResult {
   items_total: number;
   /** Solo con `keepCoupon`: el descuento que conserva, o por qué ya no aplica. */
   coupon?: KeptCouponResult;
+  /** QUI-1492 — el premio dejó de aplicar y volvió a la tarjeta del cliente. */
+  loyalty_reward_released?: true;
 }
 
 /** QUI-1440 — cupón que hoy descuenta en una cuenta abierta. */
@@ -118,23 +120,37 @@ export class OpenOrderPromotionService {
           customer_id: true,
           state: true,
           coupon_id: true,
-          coupon_code: true,
-          coupon: { select: { code: true, loyalty_reward_id: true } },
         },
       }),
       this.readLines(tx, orderId),
     ]);
-    const reward: OpenOrderCoupon | null =
-      order?.coupon?.loyalty_reward_id != null
-        ? { id: order.coupon_id, code: order.coupon.code, state: order.state }
-        : null;
+    // Aparte y solo con cupón: una mesa sin él no paga la consulta.
+    const saved =
+      order?.coupon_id == null
+        ? null
+        : await tx.coupons.findFirst({
+            where: { id: order.coupon_id, loyalty_reward_id: { not: null } },
+            select: { code: true, loyalty_reward_id: true },
+          });
+    const reward: OpenOrderCoupon | null = saved
+      ? { id: order.coupon_id, code: saved.code, state: order.state }
+      : null;
     const kept = reward ?? keepCoupon;
 
     const quote = await this.quote(tx, orderId, order?.customer_id ?? null, lines);
     const coupon = kept
       ? await this.quoteCoupon(tx, orderId, order?.customer_id ?? null, lines, quote, kept)
       : undefined;
-    if (reward && !(Number(coupon?.discount) > 0)) await dropLoyaltyRewardInTx(tx, orderId);
+    const reward_released = reward != null && !(Number(coupon?.discount) > 0);
+    if (reward_released) {
+      await dropLoyaltyRewardInTx(tx, orderId);
+    } else if (saved) {
+      // Un premio de porcentaje vale más o menos según lo que haya en la cuenta.
+      await tx.loyalty_rewards.updateMany({
+        where: { id: saved.loyalty_reward_id, order_id: orderId, status: { in: ['reserved', 'used'] } },
+        data: { discount_gross: coupon!.discount },
+      });
+    }
     const retax = await this.retax(
       tx,
       lines,
@@ -157,6 +173,7 @@ export class OpenOrderPromotionService {
         Math.max(0, subtotal + retax.tax_amount - retax.discount_amount_base),
       ),
       ...(coupon ? { coupon } : {}),
+      ...(reward_released ? { loyalty_reward_released: true as const } : {}),
     };
   }
 

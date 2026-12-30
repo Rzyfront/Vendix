@@ -440,10 +440,10 @@ export class TablesService {
   addItems(
     sessionId: number,
     items: TableSessionAddItem[],
-  ): Observable<TableSession> {
+  ): Observable<TableSession & { loyalty_reward_released?: boolean }> {
     const dto: AddItemsToTableSessionDto = { items };
     return this.http
-      .post<ApiResponse<TableSession>>(
+      .post<ApiResponse<TableSession & { loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/add-items`,
         dto,
       )

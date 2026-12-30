@@ -109,7 +109,7 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
   const engine = new PromotionEngineService(prisma);
   const loyalty = new LoyaltySettingsService(globalPrisma, quiet());
   const rewards = new LoyaltyRewardsService(globalPrisma, loyalty);
-  const sweep = new LoyaltyRewardSweepJob(globalPrisma, new LoyaltyLedgerService(globalPrisma, loyalty));
+  const sweep = new LoyaltyRewardSweepJob(globalPrisma, new LoyaltyLedgerService(globalPrisma, loyalty, quiet()));
   const refundFlow = new RefundFlowService(
     prisma, events, new RefundCalculationService(prisma), stock, settings, quiet(), quiet(), serialRules, serials,
     quiet(), quiet(), quiet(), quiet(), undefined, undefined, undefined, history,
@@ -546,6 +546,48 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     expect(await rewardOf(reward_id)).toMatchObject({ status: 'used', order_id: again.order.id });
   });
 
+  it('devolver la hamburguesa, anular el otro pago y volver a cobrar: no toma el premio otra vez', async () => {
+    const w = await newWorld();
+    /** Entregada con dos pagos ($5.000 y $3.000), sin la hamburguesa y con el segundo pago anulado. */
+    const reopened = async () => {
+      const { reward_id, coupon_code, order } = await sellPrize(w);
+      await db.payments.update({ where: { id: order.payments[0].id }, data: { amount: 5_000 } });
+      await db.payments.create({
+        data: {
+          order_id: order.id, store_payment_method_id: w.shop.cash_id, amount: 3_000, currency: 'COP',
+          state: 'succeeded', paid_at: new Date(),
+        } as any,
+      });
+      await db.orders.update({ where: { id: order.id }, data: { state: 'delivered' } });
+      await giveBack(w, await saved(order.id), [w.burger]);
+      expect((await rewardOf(reward_id)).status).toBe('available');
+      await as(w.shop, () => orderFlow.cancelPayment(order.id, { reason: 'Prueba' } as any, 'Cajero'));
+      return { reward_id, coupon_code, order_id: order.id, coupon_id: order.coupon_id };
+    };
+    const payAgain = async (order_id: number) => {
+      const before = (await saved(order_id)).payments.map((p) => p.id);
+      await as(w.shop, () =>
+        orderFlow.payOrder(order_id, {
+          store_payment_method_id: w.shop.cash_id, payment_type: 'direct', amount_received: 10_000,
+        } as any),
+      );
+      const { payments: rows } = await saved(order_id);
+      return rows.filter((p) => !before.includes(p.id)).map((p) => [Number(p.amount), p.state]);
+    };
+
+    // Sigue libre: el cliente lo conserva y el cupón queda en la orden como historia.
+    const free = await reopened();
+    expect((await payAgain(free.order_id)).map(([, state]) => state)).toEqual(['succeeded']);
+    expect(await rewardOf(free.reward_id)).toMatchObject({ status: 'available', order_id: null });
+    expect((await saved(free.order_id)).coupon_id).toBe(free.coupon_id);
+
+    // Ya lo usó en otra compra: el cobro del saldo no se frena.
+    const spent = await reopened();
+    const other = await charge(w, [{ item: w.burger }], { coupon_code: spent.coupon_code });
+    expect((await payAgain(spent.order_id)).map(([, state]) => state)).toEqual(['succeeded']);
+    expect(await rewardOf(spent.reward_id)).toMatchObject({ status: 'used', order_id: other.order.id });
+  });
+
   it('un premio apartado antes de vencer se cobra después, también con la función apagada', async () => {
     const w = await newWorld();
     const id = await newReward(w);
@@ -594,6 +636,34 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     );
     expect(view.loyalty_reward_released).toBeUndefined();
     expect([(await rewardOf(id)).status, (await saved(check.order_id)).total]).toEqual(['reserved', 0]);
+  });
+
+  it('mesa: al agregar productos actualiza lo que vale un premio de porcentaje', async () => {
+    const w = await newWorld();
+    const id = await newReward(w, { reward_type: 'percent', reward_value: 10, product_id: null, fallback_value: null });
+    const { coupon_code } = await prepare(w.shop, id);
+    const check = await openCheck(w, [w.burger], coupon_code);
+    expect(pesos((await rewardOf(id)).discount_gross)).toBe(2_200);
+    const view = await as(w.shop, () =>
+      tables.addItems(check.session_id, { items: [{ product_id: w.lemonade.id, quantity: 1 }] } as any),
+    );
+    expect(view.loyalty_reward_released).toBeUndefined();
+    expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id: check.order_id });
+    expect([pesos((await rewardOf(id)).discount_gross), pesos((await saved(check.order_id)).total)]).toEqual([3_000, 27_000]);
+  });
+
+  it('mesa: si al agregar un producto el premio deja de aplicar, vuelve y lo dice', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const check = await openCheck(w, [w.burger], coupon_code);
+    await newPromotion(w, 100, w.burger); // la promoción ya la deja gratis
+    const view = await as(w.shop, () =>
+      tables.addItems(check.session_id, { items: [{ product_id: w.lemonade.id, quantity: 1 }] } as any),
+    );
+    expect(view.loyalty_reward_released).toBe(true);
+    expect((await rewardOf(id)).status).toBe('available');
+    expect(await saved(check.order_id)).toMatchObject({ coupon_id: null, coupon_code: null, total: 8_000 });
   });
 
   it.each([
@@ -681,6 +751,12 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     const { reward_id, order } = await sellPrize(w);
     await db.loyalty_rewards.update({ where: { id: reward_id }, data: { status: 'reserved', used_at: null } });
     await db.$executeRaw`UPDATE orders SET updated_at = now() at time zone 'utc' - interval '1 hour' WHERE id = ${order.id}`;
+    // Contra entrega: mientras el dinero no llegue, sigue apartado.
+    const payment = { where: { id: order.payments[0].id } };
+    await db.payments.update({ ...payment, data: { state: 'pending' } });
+    await sweep.run();
+    expect((await rewardOf(reward_id)).status).toBe('reserved');
+    await db.payments.update({ ...payment, data: { state: 'succeeded' } });
     await sweep.run();
     expect((await rewardOf(reward_id)).status).toBe('used');
     await db.$executeRaw`UPDATE orders SET state = 'cancelled' WHERE id = ${order.id}`;
