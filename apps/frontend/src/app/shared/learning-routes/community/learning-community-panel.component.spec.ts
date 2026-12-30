@@ -1,6 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Observable, Subject, of, throwError } from 'rxjs';
+import { parseApiError } from '../../../core/utils/parse-api-error';
 import { DialogService } from '../../components/dialog/dialog.service';
 import { ToastService } from '../../components/toast/toast.service';
 import { LearningComment, LearningCommunity, LearningQuestion } from '../learning-routes.contract';
@@ -141,6 +142,21 @@ describe('LearningCommunityPanelComponent (QUI-1503)', () => {
     await fixture.whenStable();
     expect(el().querySelector('[role=alert]')?.textContent).toContain(message);
     expect(el().querySelector('textarea')!.value).toBe('Mira www.example.com');
+  });
+
+  it('las frases del servidor llegan tal cual, sin cambiarse por la genérica', () => {
+    for (const message of [
+      'Ya habías publicado ese comentario.',
+      'Ya enviaste esa pregunta. Te avisamos cuando esté respondida.',
+      'Ya habías enviado esa pregunta.',
+      'Escribe algo antes de enviar.',
+      'Quita el nombre de tu tienda: los demás te ven solo con tu alias.',
+      'Quita tu nombre: los demás te ven solo con tu alias.',
+      'Esa diapositiva no es de esta ruta.',
+    ])
+      expect(
+        parseApiError({ error: { error_code: 'SYS_VALIDATION_001', message } }).userMessage,
+      ).toBe(message);
   });
 
   it('solo se puede borrar lo mío, y pide confirmación', async () => {

@@ -132,6 +132,24 @@ describe('LearningInboxPage (QUI-1503)', () => {
     expect(api.answer).not.toHaveBeenCalled();
   });
 
+  it('ocultar con una respuesta a medias pide confirmación', async () => {
+    api.setQuestionHidden.and.returnValue(of(item({ status: 'hidden' })));
+    await open();
+    type('A medias');
+    await fixture.whenStable();
+    confirm.and.resolveTo(false);
+    button('Ocultar').click();
+    await fixture.whenStable();
+    expect(api.setQuestionHidden).not.toHaveBeenCalled();
+    expect(area().value).toBe('A medias');
+
+    confirm.and.resolveTo(true);
+    button('Ocultar').click();
+    await fixture.whenStable();
+    await fixture.whenStable();
+    expect(api.setQuestionHidden).toHaveBeenCalledOnceWith('q1', true);
+  });
+
   it('si otra persona ya respondió, lo dice y conserva el texto', async () => {
     const message = 'Otra persona del equipo ya respondió esta pregunta.';
     api.answer.and.returnValue(

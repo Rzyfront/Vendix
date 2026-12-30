@@ -4,6 +4,7 @@ import {
   communityTextProblem,
   excerpt,
   mentionsFullName,
+  mentionsStore,
   readCommunityText,
 } from './community-text';
 
@@ -39,6 +40,23 @@ describe('Filtro de comentarios y preguntas (QUI-1503)', () => {
     'La página es clara.Me gustó mucho.',
     'Sirve para la compra . Como dice, es fácil.',
     '👩‍🍳 ¡Excelente!',
+    'Vendí 1.250.500 en el día.',
+    'Cobré $ 1.250.000 y 2.300.500',
+    'Cobré 1.250.000 2.300.500 y 50.000.',
+    'Me costó 3.500.000,00',
+    'Me costó 3,500,000.00',
+    'Vendí un celular en 1.250.500.',
+    '¿Cómo cobro el IVA del 19% en la orden 12345678?',
+    'La factura FV-1234567 no sale',
+    'El pedido #1234567 y la factura número 7654321.',
+    'Las mesas 10, 11, 12, 13 y 14.',
+    'Las habitaciones 101, 102, 103 y 104.',
+    'Las habitaciones 301, 302, 303 y 304.',
+    'Mesa uno, dos, tres y cuatro.',
+    'El documento de 500.000 pesos no cuadra.',
+    'El documento soporte 100001 no sale.',
+    'El documento 10001 no imprime.',
+    'Vendí una arroba de papa y otra arroba de yuca.',
   ])('deja pasar: %s', (text) => {
     expect(problem(text)).toBeNull();
   });
@@ -101,6 +119,22 @@ describe('Filtro de comentarios y preguntas (QUI-1503)', () => {
     ['mi cédula es 10001', PROBLEM.number],
     ['C.C. 10.001', PROBLEM.number],
     ['pasaporte XX00001', PROBLEM.number],
+    ['mi cédula de extranjería 100001', PROBLEM.number],
+    ['cédula de ciudadanía número 100001', PROBLEM.number],
+    ['CE 100001', PROBLEM.number],
+    ['mi documento es 100001', PROBLEM.number],
+    ['mi documento de identidad es 1.000.001', PROBLEM.number],
+    ['mi identificación es 100001', PROBLEM.number],
+    ['cc 1.250.500', PROBLEM.number],
+    ['mi cel es 3.001.234', PROBLEM.number],
+    ['llámame al 3.001.234', PROBLEM.number],
+    ['1.250.500 1234', PROBLEM.number],
+    ['pedido 3000000000', PROBLEM.number],
+    ['pedido 300 000 0000', PROBLEM.number],
+    ['factura cc 10001000', PROBLEM.number],
+    ['escríbeme a persona arroba gmail', PROBLEM.email],
+    ['tres cero cero, cero cero cero, cero cero, cero cero', PROBLEM.number],
+    ['300, 000, 0000', PROBLEM.number],
     ['<b>hola</b>', PROBLEM.html],
     ['<img src=x onerror=alert(1)>', PROBLEM.html],
     ['<script', PROBLEM.html],
@@ -116,6 +150,15 @@ describe('Filtro de comentarios y preguntas (QUI-1503)', () => {
       expect(communityTextProblem(text, person)).toBe(PROBLEM.name);
     expect(communityTextProblem('El botón rosa de la demo', person)).toBeNull();
     expect(mentionsFullName('Rosa', { first_name: 'Rosa', last_name: null })).toBe(false);
+  });
+
+  it('no deja salir el nombre de la tienda, y sí una frase corriente', () => {
+    const author = { first_name: null, last_name: null, store_name: 'Tienda Demo' };
+    expect(communityTextProblem('Trabajo en TIENDA  démo.', author)).toBe(PROBLEM.store);
+    expect(communityTextProblem('En la tienda hay una demo', author)).toBeNull();
+    expect(mentionsStore('Soy de El Rincón de Prueba', 'El Rincón de Prueba')).toBe(true);
+    for (const name of ['Mi Tienda', 'La Mesa', 'Café Bar', 'Demo', '', null])
+      expect(mentionsStore(`Abro la mesa en mi tienda, café bar demo ${name}`, name)).toBe(false);
   });
 
   it('limpia sin cambiar lo que se quiso decir', () => {

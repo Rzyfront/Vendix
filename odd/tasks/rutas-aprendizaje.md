@@ -141,6 +141,7 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Comunidad, corrección 4: las tres copias del contrato vuelven a ser iguales; el filtro reconoce más documentos, correos y teléfonos, deja pasar montos y números de orden corrientes y frena el nombre de la tienda propia; ocultar con una respuesta a medias pide confirmación.
 - 2026-12-29 · Comunidad, corrección 1: el filtro reconoce más enlaces y no toma por plata un número de diez cifras; responder una pregunta oculta ya no la publica; las respondidas se ven todas, sin tope.
 - 2026-12-29 · Comunidad: calificaciones, comentarios, preguntas, bandeja de Súper Admin, avisos y borrador con IA. Para el cierre: enlazar el panel desde el visor y la página de comunidad desde la ruta.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.

@@ -20,6 +20,7 @@ import {
   cleanCommunityText,
   excerpt,
   mentionsFullName,
+  mentionsStore,
 } from '../../../video-library/learning-routes/community/community-text';
 import type { FrozenContent } from '../../../video-library/learning-routes/learning-route-content';
 import type {
@@ -139,6 +140,8 @@ export class LearningCommunityAdminService {
       this.refuse(`La respuesta admite hasta ${LEARNING_LIMITS.answer} caracteres.`);
     if (mentionsFullName(answer, question.learner.user))
       this.refuse('Quita el nombre de quien preguntó: esta respuesta la ven todas las tiendas.');
+    if (mentionsStore(answer, question.learner.store?.name))
+      this.refuse('Quita la tienda de quien preguntó: esta respuesta la ven todas las tiendas.');
 
     const now = new Date();
     // La condición va en la escritura: si dos responden a la vez, solo entra una; y si

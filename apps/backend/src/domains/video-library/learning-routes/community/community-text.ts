@@ -12,11 +12,16 @@ export const COMMUNITY_TEXT_PROBLEMS = {
   number:
     'Quita el teléfono, el documento o el número largo: esto lo leen personas de otras tiendas.',
   name: 'Quita tu nombre: los demás te ven solo con tu alias.',
+  store: 'Quita el nombre de tu tienda: los demás te ven solo con tu alias.',
 } as const;
 
 export interface PersonName {
   first_name: string | null;
   last_name: string | null;
+}
+/** Quien escribe, con la tienda desde la que escribe. */
+export interface CommunityAuthor extends PersonName {
+  store_name?: string | null;
 }
 
 /** Una línea corta, para el cuerpo de un aviso. */
@@ -29,6 +34,11 @@ const NUMBER_WORDS: Record<string, string> = {
   cero: '0', uno: '1', dos: '2', tres: '3', cuatro: '4', cinco: '5', seis: '6', siete: '7',
   ocho: '8', nueve: '9',
 };
+
+const NUMBERS_SAID = new RegExp(
+  `\\b(?:${Object.keys(NUMBER_WORDS).join('|')})(?:\\s+(?:${Object.keys(NUMBER_WORDS).join('|')}))*\\b`,
+  'g',
+);
 
 /** Sin caracteres invisibles ni de control; máximo una línea en blanco seguida. */
 export function cleanCommunityText(raw: string): string {
@@ -57,6 +67,7 @@ const EMAIL = [
   /@\s*[a-z][\w.]+/,
   /[([]\s*(at|arroba)\s*[)\]]/,
   /\barroba\s+[\w-]+\s*(\.|\bpunto\b|\bdot\b)\s*[a-z]{2,}/,
+  /\barroba\s+(gmail|hotmail|outlook|yahoo)\b/,
 ];
 /**
  * Alcance: las terminaciones corrientes en la región, no todas las que existen. Lo que se
@@ -77,8 +88,14 @@ const LINK = [
 ];
 /** Siete cifras o más, aunque vengan separadas por espacios, puntos o guiones. */
 const LONG_NUMBER = /\p{Nd}(?:(?:,|[\s.\-_()/*+]{0,3})\p{Nd}){6,}/u;
-const DOCUMENT =
-  /\b(cc|c\.\s?c\.?|cedula|nit|pasaporte|dni|tarjeta de identidad)[^a-z0-9]{0,6}(?:(?:numero|nro|num|no|es|de|la|mi|n)\b[^a-z0-9]{0,4}){0,3}[a-z]{0,3}\d(?:[.\-\s]?\d){4,}/;
+/** Un celular o un fijo dictado por grupos: «300, 000, 0000». Otras listas con comas pasan. */
+const SPACED_PHONE =
+  /(?<!\d[\s,]{0,2})(?:3\d{2}|60\d)[\s.,-]{1,3}\d{3}[\s.,-]{1,3}\d{2}[\s.,-]{0,3}\d{2}(?![\s,]{0,2}\d)/;
+const DOCUMENT = [
+  /\b(cc|c\.\s?c\.?|ce|c\.\s?e\.?|cedula|nit|pasaporte|dni|tarjeta de identidad)[^a-z0-9]{0,6}(?:(?:numero|nro|num|no|es|de|la|mi|n|ciudadania|extranjeria)\b[^a-z0-9]{0,4}){0,5}[a-z]{0,3}\d(?:[.\-\s]?\d){4,}/,
+  // «documento» también es una factura: pide seis cifras y que no sean plata.
+  /\b(documento|identificacion)[^a-z0-9$]{0,6}(?:(?:numero|nro|num|no|es|de|la|mi|n|identidad|identificacion)\b[^a-z0-9$]{0,4}){0,5}\d(?:[.\-\s]?\d){5,}(?![.\-\s]?\d|\s*(?:de\s+)?(?:pesos|cop)\b)/,
+];
 
 /**
  * Un monto de hasta nueve cifras, con o sin centavos. Con diez ya puede ser un celular o
@@ -90,6 +107,15 @@ const GROUPED =
 const UNGROUPED = /(?:\d{1,7}[.,]\d{1,2}|\d{1,8})/.source;
 /** Miles o millones cerrados («50.000», «1.250.000»): se leen como plata aunque no lo digan. */
 const ROUND = /[1-9](?:\d{0,2}\.000(?:\.000)?|\.\d{3}\.000|\d{0,2},000(?:,000)?|,\d{3},000)/.source;
+/** Siete cifras bien agrupadas («1.250.500»): con ocho ya tiene la forma de una cédula. */
+const MILLIONS = /[1-9](?:\.\d{3}\.\d{3}|,\d{3},\d{3})/.source;
+const CENTS = /(?:(?<=\.\d{3}),\d{2}|(?<=,\d{3})\.\d{2})?/.source;
+/** Justo antes de la cifra, dice que es un teléfono y no plata. */
+const PHONE_WORD =
+  /\b(?:tel|telefono|cel|celular|movil|fijo|whatsapp|wasap|llama(?:me|r)?|escribe(?:me)?|contacto|mi numero)[^a-z0-9]{0,4}(?:(?:numero|es|al?|el|mi)\b[^a-z0-9]{0,4}){0,3}/.source;
+/** El número de una orden o factura. Con diez cifras ya puede ser un celular. */
+const REFERENCE =
+  /\b(?:orden|factura|pedido|remision|cotizacion|recibo)\s+(?:(?:numero|nro|num|no|n)\b[.°º]?\s*)?#?\s?(?:[a-z]{1,4}-?)?\d{1,9}(?![\s.,\-_()/*+]{0,3}\d)/g;
 const PESOS = /\s*(?:de\s+)?(?:pesos|cop)\b/.source;
 const MONEY = [
   // «$ 300.123 4567» no es plata; «$ 1.250.000 3 veces» y «$ 35.000 45.000» sí.
@@ -99,7 +125,12 @@ const MONEY = [
   new RegExp(`(?<![\\d.,]|\\d\\s)${UNGROUPED}${PESOS}`, 'g'),
   // Uno o varios seguidos, sin otras cifras pegadas: «50.000 30.000», no «300.000 0000».
   new RegExp(
-    `(?<!\\d[\\s.,\\-_()/*+]{0,3})${ROUND}(?:(?:\\s|\\s?[-+/]\\s?)${ROUND})*(?![\\s.,\\-_()/*+]{0,3}\\d)`,
+    `(?<!\\d[\\s.,\\-_()/*+]{0,3})${ROUND}${CENTS}(?:(?:\\s|\\s?[-+/]\\s?)${ROUND}${CENTS})*(?![\\s.,\\-_()/*+]{0,3}\\d)`,
+    'g',
+  ),
+  // Lo mismo sin ser redondo: «1.250.500», si antes no dice que es un teléfono.
+  new RegExp(
+    `(?<!\\d[\\s.,\\-_()/*+]{0,3}|${PHONE_WORD})(?:${ROUND}|${MILLIONS})${CENTS}(?:(?:\\s|\\s?[-+/]\\s?)(?:${ROUND}|${MILLIONS})${CENTS})*(?![\\s.,\\-_()/*+]{0,3}\\d)`,
     'g',
   ),
 ];
@@ -116,21 +147,27 @@ function withoutDates(text: string): string {
 }
 
 /** La frase con el problema, o `null` si se puede publicar. `author`: quien escribe. */
-export function communityTextProblem(text: string, author?: PersonName | null): string | null {
+export function communityTextProblem(text: string, author?: CommunityAuthor | null): string | null {
   if (!text) return COMMUNITY_TEXT_PROBLEMS.empty;
   const probe = plain(text);
   const has = (patterns: RegExp[]) => patterns.some((pattern) => pattern.test(probe));
   if (has(HTML)) return COMMUNITY_TEXT_PROBLEMS.html;
   if (has(EMAIL)) return COMMUNITY_TEXT_PROBLEMS.email;
   if (has(LINK)) return COMMUNITY_TEXT_PROBLEMS.link;
-  const digits = withoutDates(probe).replace(
-    /\b(cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b/g,
-    (word) => NUMBER_WORDS[word],
+  // Las palabras seguidas forman un grupo: «tres cero cero, cero…» queda «300, 0…».
+  const digits = withoutDates(probe).replace(NUMBERS_SAID, (group) =>
+    group.replace(/[a-z]+\s*/g, (word) => NUMBER_WORDS[word.trim()]),
   );
   // El documento va antes de quitar la plata: «cc 10.001.000 pesos» sigue siendo una cédula.
-  if (DOCUMENT.test(digits) || LONG_NUMBER.test(withoutMoney(digits)))
+  const rest = withoutMoney(digits).replace(REFERENCE, ' referencia ');
+  if (
+    DOCUMENT.some((pattern) => pattern.test(digits)) ||
+    LONG_NUMBER.test(rest) ||
+    SPACED_PHONE.test(rest)
+  )
     return COMMUNITY_TEXT_PROBLEMS.number;
-  return mentionsFullName(text, author) ? COMMUNITY_TEXT_PROBLEMS.name : null;
+  if (mentionsFullName(text, author)) return COMMUNITY_TEXT_PROBLEMS.name;
+  return mentionsStore(text, author?.store_name) ? COMMUNITY_TEXT_PROBLEMS.store : null;
 }
 
 const words = (value: string): string[] =>
@@ -148,8 +185,25 @@ export function mentionsFullName(text: string, person?: PersonName | null): bool
   return [first.join(' '), first[0]].some((name) => said.includes(` ${name} ${last[0]} `));
 }
 
+const LINKING_WORDS = new Set(['a', 'al', 'de', 'del', 'el', 'en', 'la', 'las', 'los', 'mi', 'mis', 'tu', 'y']);
+const PLACE_WORDS = new Set([
+  'almacen', 'bar', 'cafe', 'cafeteria', 'comidas', 'negocio', 'panaderia', 'restaurante', 'rapidas',
+  'tienda', 'tiendas', 'virtual',
+]);
+
+/**
+ * El nombre completo de la tienda, si tiene dos palabras propias o más. «Mi Tienda», «La Mesa»
+ * o «Café Bar» son frases corrientes y no se frenan.
+ */
+export function mentionsStore(text: string, storeName?: string | null): boolean {
+  const name = words(storeName ?? '');
+  const own = name.filter((word) => !LINKING_WORDS.has(word));
+  if (own.length < 2 || own.every((word) => PLACE_WORDS.has(word))) return false;
+  return ` ${words(text).join(' ')} `.includes(` ${name.join(' ')} `);
+}
+
 /** Limpia, mide y filtra. Lanza la frase para la persona. */
-export function readCommunityText(raw: string, max: number, author?: PersonName | null): string {
+export function readCommunityText(raw: string, max: number, author?: CommunityAuthor | null): string {
   const text = cleanCommunityText(raw);
   const problem =
     text.length > max

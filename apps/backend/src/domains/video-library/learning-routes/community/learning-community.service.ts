@@ -13,7 +13,7 @@ import { PlatformNotificationsService } from '../../../superadmin/platform-notif
 import type { OutlineItem } from '../learning-route-content';
 import { LearningRouteMediaService, NO_RATINGS } from '../learning-route-media.service';
 import { LearnerService, type Learner, type LearningSession } from '../learner.service';
-import { excerpt, readCommunityText, type PersonName } from './community-text';
+import { excerpt, readCommunityText, type CommunityAuthor } from './community-text';
 import type { LearningQuestionDto } from './dto/learning-community.dto';
 
 const COMMENTS_PAGE = 20;
@@ -58,7 +58,7 @@ type Tx = Prisma.TransactionClient;
  * Estrellas, comentarios y preguntas de una ruta, compartidos entre todas las tiendas.
  * De otra persona solo sale su alias: ningún `select` de aquí lee nombre, usuario ni
  * tienda ajenos, y `learner_id` se usa para saber qué es mío, nunca se devuelve. El nombre
- * propio se lee solo para no dejarlo publicar.
+ * y la tienda propios se leen solo para no dejarlos publicar.
  */
 @Injectable()
 export class LearningCommunityService {
@@ -133,13 +133,13 @@ export class LearningCommunityService {
     const body = readCommunityText(
       raw,
       LEARNING_LIMITS.comment,
-      await this.nameOf(session.user_id),
+      await this.authorOf(session),
     );
     const me = await this.learners.ensure(session);
     const row: CommentRow = await this.prisma.$transaction(async (tx: Tx) => {
       const recent = await this.recent(tx, 'comments', me);
       if (recent.some((item) => item.route_id === routeId && item.body === body && item.status !== 'deleted'))
-        this.refuse('Ya publicaste ese comentario.');
+        this.refuse('Ya habías publicado ese comentario.');
       return tx.learning_route_comments.create({
         data: { route_id: routeId, learner_id: me.id, body, created_at: new Date() },
         select: COMMENT_SELECT,
@@ -180,7 +180,7 @@ export class LearningCommunityService {
     const body = readCommunityText(
       dto.body,
       LEARNING_LIMITS.question,
-      await this.nameOf(session.user_id),
+      await this.authorOf(session),
     );
     const slideTitle = dto.slide_key
       ? await this.slideTitle(routeId, route.outline, dto.slide_key)
@@ -192,8 +192,8 @@ export class LearningCommunityService {
       if (same)
         this.refuse(
           same.status === 'pending'
-            ? 'Ya enviaste esa pregunta. Te avisamos cuando tenga respuesta.'
-            : 'Ya enviaste esa pregunta.',
+            ? 'Ya enviaste esa pregunta. Te avisamos cuando esté respondida.'
+            : 'Ya habías enviado esa pregunta.',
         );
       return tx.learning_route_questions.create({
         data: {
@@ -342,11 +342,19 @@ export class LearningCommunityService {
     return (await this.media.ratings([routeId])).get(routeId) ?? NO_RATINGS;
   }
 
-  private nameOf(userId: number): Promise<PersonName | null> {
-    return this.prisma.users.findFirst({
-      where: { id: userId },
-      select: { first_name: true, last_name: true },
-    });
+  private async authorOf({ user_id, store_id }: LearningSession): Promise<CommunityAuthor> {
+    const [person, store] = await Promise.all([
+      this.prisma.users.findFirst({
+        where: { id: user_id },
+        select: { first_name: true, last_name: true },
+      }),
+      this.prisma.stores.findFirst({ where: { id: store_id }, select: { name: true } }),
+    ]);
+    return {
+      first_name: person?.first_name ?? null,
+      last_name: person?.last_name ?? null,
+      store_name: store?.name ?? null,
+    };
   }
 
   private refuse(message: string): never {

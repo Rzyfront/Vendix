@@ -299,6 +299,7 @@ describeDestructiveE2E('Comunidad de las rutas contra Postgres real (QUI-1503)',
       ['Mira https://example.com', COMMUNITY_TEXT_PROBLEMS.link],
       ['<b>Hola</b>', COMMUNITY_TEXT_PROBLEMS.html],
       [`Soy Personaana ${SECRET}`, COMMUNITY_TEXT_PROBLEMS.name],
+      [`Trabajo en Tienda ${SECRET}`, COMMUNITY_TEXT_PROBLEMS.store],
       ['a'.repeat(601), 'Es muy largo: puedes escribir hasta 600 caracteres.'],
       ['   ', COMMUNITY_TEXT_PROBLEMS.empty],
     ];
@@ -385,6 +386,9 @@ describeDestructiveE2E('Comunidad de las rutas contra Postgres real (QUI-1503)',
     await expect(answer(asked!.id, `Hola Personaana ${SECRET}`)).rejects.toMatchObject({
       errorCode: 'SYS_VALIDATION_001',
     });
+    await expect(answer(asked!.id, `En Tienda ${SECRET} sí se puede.`)).rejects.toMatchObject({
+      errorCode: 'SYS_VALIDATION_001',
+    });
     // Dos personas del equipo responden a la vez: queda una y hay un solo aviso.
     const both = await Promise.allSettled([
       answer(asked!.id, 'Sí. Abre la mesa y toca «Mover».'),
@@ -435,7 +439,7 @@ describeDestructiveE2E('Comunidad de las rutas contra Postgres real (QUI-1503)',
     await inbox.hideQuestion(asked!.id);
     // Repetirla no promete una respuesta que quizá no llegue.
     await expect(ask(anaHere(), route, '¿Y si no hay mesas?')).rejects.toMatchObject({
-      response: expect.objectContaining({ message: 'Ya enviaste esa pregunta.' }),
+      response: expect.objectContaining({ message: 'Ya habías enviado esa pregunta.' }),
     });
     // Quien tenía la bandeja abierta desde antes no la publica al responder.
     await expect(answer(asked!.id, 'Sí.')).rejects.toMatchObject({

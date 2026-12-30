@@ -147,8 +147,17 @@ export class LearningQuestionCardComponent {
       });
   }
 
-  protected setHidden(hidden: boolean): void {
+  protected async setHidden(hidden: boolean): Promise<void> {
     if (this.busy()) return;
+    if (hidden && this.text().trim()) {
+      const discard = await this.dialog.confirm({
+        title: 'Ocultar sin responder',
+        message: 'Vas a perder la respuesta que estás escribiendo.',
+        confirmText: 'Ocultar',
+        cancelText: 'Cancelar',
+      });
+      if (!discard || this.busy()) return;
+    }
     this.start('hide');
     this.api
       .setQuestionHidden(this.item().id, hidden)
