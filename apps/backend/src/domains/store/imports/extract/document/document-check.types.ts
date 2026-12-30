@@ -118,7 +118,7 @@ export interface DocumentCheckTable {
   photo: boolean;
   /** Written by the person: its lines count, but there is no reading to doubt. */
   manual?: boolean;
-  /** Only some rows of the document («Reintentar errores»): they do not add up to its total. */
+  /** Only some rows of the document («Corregir ahora»): they do not add up to its total. */
   partial?: boolean;
   columns: readonly DocumentCheckColumn[];
   rows: readonly DocumentCheckRow[];
