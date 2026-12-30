@@ -63,7 +63,9 @@ const GENERAL_CODES: ReadonlySet<string> = new Set(['writer_rejected', 'writer_f
 const MESSAGE_MAX_CHARS = 400;
 /** Of a program, not for a person: «Failed to create row», «Invalid `prisma.products.create()` invocation», «base_price». */
 const INTERNAL_TEXT =
-  /[\n`{}<>=]|\b(?!https?:)\w+:\/\/|\b\d{1,3}(\.\d{1,3}){3}\b|\w_\w|\b\w+\(\)|\berror interno\b|\bservidor\b|\bhas no\b|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|or|failed|cannot|must|found|missing|invalid|valid|unknown|required|empty|file|data|record|default|provider|provided|returned|available|configured)\b/i;
+  /[\n`{}<>=]|\b(?!https?:)\w+:\/\/|\b\d{1,3}(\.\d{1,3}){3}\b|\w_\w|\b\w+\(\)|\berror interno\b|\bservidor\b|\bhas no\b|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|or|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
+/** The same, as a program writes them: with a capital inside the message («La marca Default») they are a name of the file. */
+const INTERNAL_WORD = /\b(valid|empty|file|data|record|default|provider|provided|returned|available|configured)\b|^(Valid|Empty|File|Data|Record|Default|Provider)\b/;
 /** «productType», «quantity»: the name of a field, as a program writes it. In small letters only: «Price» may be a brand. */
 const FIELD_NAME = /\b[a-z]{2,}[A-Z]\w*|\b(action|kind|type|state|status|key|filter|cursor|token|value|name|field|price|description|quantity|amount|date|code|phone|address)\b/;
 /** «ECONNREFUSED», «ETIMEDOUT»: in capitals only, or it would be «empleado» and «existencias». */
@@ -73,7 +75,8 @@ const SPANISH = /(^|[\s(])(el|la|los|las|un|una|de|del|que|ya|es|en|se|con|para|
 /** Data of the file a message names without quotes, by its shape: a mail, the code after «SKU», the number after «documento». */
 const UNQUOTED_DATA: readonly RegExp[] = [
   /(?<![\w./:@+-])[\w.+-]+@[a-z\d-]+(\.[a-z\d-]+)*\.[a-z]{2,}(?![\w:/])/gi,
-  /(?<=\b(?:SKU|sku|[Rr]eferencia|[Cc][oó]digo de barras):? )(?=[\w-]*[\dA-Z])\w[\w-]*/g,
+  // «CAF_01», not «TAX_ID» nor «productType»: those are names of a program.
+  /(?<=\b(?:SKU|sku|[Rr]eferencia|[Cc][oó]digo de barras)(?: (?:repetid|duplicad)[oa])?:? )(?:(?=[\w-]*\d)\w[\w-]*|[A-Z][A-Za-z-]*(?!\w))/g,
   /(?<=\b(?:documento|c[eé]dula|nit|identificaci[oó]n|c\.?c\.?)(?: n[uú]mero| no\.?)?:? )\d{1,3}(\.\d{3}){3}(?![\d.:])/gi,
 ];
 /** «1.090.000.900» is a document or an amount: no address has a part over 255 or that starts with zero. */
@@ -87,7 +90,7 @@ function personText(message: unknown): string | null {
   const own = withoutBigNumbers(UNQUOTED_DATA.reduce((text, data) => text.replace(data, ' '), unquoted)).trim();
   // Without its accents: «país» does not end in «s» nor «encontró» in «encontr».
   const bare = own.normalize('NFD').replace(/\p{M}/gu, '');
-  const internal = INTERNAL_TEXT.test(bare) || FIELD_NAME.test(bare) || ERROR_NAME.test(bare);
+  const internal = INTERNAL_TEXT.test(bare) || INTERNAL_WORD.test(bare) || FIELD_NAME.test(bare) || ERROR_NAME.test(bare);
   return message.length <= MESSAGE_MAX_CHARS && SPANISH.test(own) && !internal ? sentence(message) : null;
 }
 /** The text already says what to do: an order that opens a clause («…: corrígelo»), not «lo usa otro producto». */

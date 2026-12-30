@@ -128,6 +128,9 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
     'Cliente duplicado',
     'Sin existencias',
     'Producto no encontrado',
+    'SKU repetido: CAF_01',
+    'La marca Default no existe',
+    'El servicio de Data Center no existe',
   ])('«%s» dice qué dato falló: se muestra', async (message) => {
     for (const code of ['writer_failed', 'writer_rejected', 'IMPORT_ROW_INVALID'])
       expect((await reasonOf([failed(code, { stage: 'apply', message })], code)).reason).toContain(message);
@@ -140,6 +143,9 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
     'No record',
     'El campo tax_id ya existe',
     'El SKU product_id no existe',
+    'El SKU TAX_ID no existe',
+    'La referencia FK_PRODUCTS no existe',
+    'Default provider no existe',
     'Ya existe la columna document_number del cliente',
     'No se pudo guardar: INV_STOCK_001',
     'El código P2002_A no se reconoce',
