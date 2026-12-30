@@ -130,7 +130,7 @@ export class LocationsService {
     const context = RequestContextService.getContext();
     const { address, ...locationData } = updateLocationDto;
 
-    const data: any = { ...locationData };
+    const data: any = { ...locationData, updated_at: new Date() };
 
     if (address) {
       // Check if location already has an address
@@ -184,7 +184,7 @@ export class LocationsService {
   remove(id: number) {
     return this.prisma.inventory_locations.update({
       where: { id },
-      data: { is_active: false },
+      data: { is_active: false, updated_at: new Date() },
     });
   }
 
