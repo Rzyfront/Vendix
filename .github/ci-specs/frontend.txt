@@ -783,6 +783,8 @@
 **/shared/learning-routes/ai/learning-ai-panel.component.spec.ts
 **/shared/learning-routes/ai/learning-ai.service.spec.ts
 **/shared/learning-routes/ai/learning-ai.session.spec.ts
+**/shared/learning-routes/community/learning-community-panel.component.spec.ts
+**/shared/learning-routes/community/learning-community.services.spec.ts
 **/shared/learning-routes/learning-routes.services.spec.ts
 **/shared/official-fiscal/official-fiscal.model.spec.ts
 **/shared/pipes/currency/currency.pipe.spec.ts
@@ -975,6 +977,7 @@
 **/super-admin/learning-routes/pages/learning-routes-list.page.spec.ts
 **/super-admin/learning-routes/state/learning-route-doc.spec.ts
 **/super-admin/learning-routes/state/learning-route-editor.store.spec.ts
+**/super-admin/learning-routes/questions/learning-inbox.page.spec.ts
 **/super-admin/loyalty/loyalty-admin.component.spec.ts
 **/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts
 **/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts

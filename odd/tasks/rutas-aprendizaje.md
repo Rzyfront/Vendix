@@ -108,7 +108,7 @@ Tienda, en `/api/store/help/learning-routes/:id`:
 
 | Método | Ruta | Recibe | Devuelve |
 | --- | --- | --- | --- |
-| GET | `/community` | `cursor?` | `LearningCommunity` |
+| GET | `/community` | `cursor?` | `LearningCommunity`; con `cursor` solo trae más comentarios (`questions` vacío) |
 | PUT | `/rating` | `{ stars }` de 1 a 5 | `LearningRatingSummary` |
 | POST | `/comments` | `{ body }` | `LearningComment` |
 | DELETE | `/comments/:publicId` | | |
@@ -118,9 +118,12 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 
 | Método | Ruta | Recibe | Devuelve |
 | --- | --- | --- | --- |
-| GET | `/questions` | `status?, route_id?, page?` | `LearningQuestionInboxItem[]` + `meta` |
-| POST | `/questions/:publicId/answer` | `{ answer }` | `LearningQuestionInboxItem` |
-| POST | `/questions/:publicId/hide` | | |
+| GET | `/questions/summary` | | `LearningCommunitySummary` (contador del menú y filtro por ruta) |
+| GET | `/questions` | `status?, route_id?, id?, page?` | `LearningQuestionInboxItem[]` + `meta` |
+| POST | `/questions/:publicId/answer` | `{ answer, edit? }` | `LearningQuestionInboxItem`; `edit` corrige sin volver a avisar |
+| POST | `/questions/:publicId/draft` | | `LearningAnswerDraft`: la IA propone, no guarda ni envía |
+| POST | `/questions/:publicId/hide` y `/show` | | `LearningQuestionInboxItem` |
+| GET | `/comments` | `status?, route_id?, page?` | `LearningCommentAdminItem[]` + `meta` |
 | GET | `/:id/comments` | `page?` | `LearningCommentAdminItem[]` + `meta` |
 | POST | `/comments/:publicId/hide` y `/show` | | |
 
@@ -128,6 +131,11 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - Quién escribe: `LearnerService.session(req.user)` y `LearnerService.ensure(session)`. Nunca del cuerpo.
 - `LearningQuestionInboxItem` es solo de Súper Admin: ningún endpoint, aviso ni evento de tienda lo usa.
 - Una pregunta guarda `industries` y `roles` de la sesión al enviarse, y el título de la diapositiva.
+- Filtro de lo que escriben las tiendas: `community-text.ts`. Límites por persona y tienda: `COMMUNITY_RATE`.
+- El aviso de respuesta va sin las copias que la tienda tenga configuradas: dirían a otros quién preguntó.
+- La IA recibe la pregunta, la diapositiva, la industria y el rol; nunca el nombre, la tienda ni el alias. Corre sin tienda, para no cobrarle a ninguna.
+- El visor monta `<app-learning-community-panel [routeId] [slideKey] [slideTitle] [(tab)] />` (`shared/learning-routes/community/`). La página `/admin/help/learning-routes/:id/community?pregunta=<id>` muestra el mismo panel y es el destino del aviso.
+- La bandeja vive en `/super-admin/learning-routes/questions`, declarada antes de `learning-routes/:id`.
 - Estados: comentario `visible`, `hidden` (Súper Admin), `deleted` (su autor); pregunta `pending`, `answered`, `hidden`.
 
 ## Tasks
@@ -135,10 +143,13 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [x] T2 Editor (`rutas-editor`)
 - [x] T3 IA (`rutas-ia`)
 - [x] T4 Visor (`rutas-visor`)
-- [ ] T5 Comunidad (`rutas-comunidad`)
+- [x] T5 Comunidad (`rutas-comunidad`)
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Comunidad, corrección 4: las tres copias del contrato vuelven a ser iguales; el filtro reconoce más documentos, correos y teléfonos, deja pasar montos y números de orden corrientes y frena el nombre de la tienda propia; ocultar con una respuesta a medias pide confirmación.
+- 2026-12-29 · Comunidad, corrección 1: el filtro reconoce más enlaces y no toma por plata un número de diez cifras; responder una pregunta oculta ya no la publica; las respondidas se ven todas, sin tope.
+- 2026-12-29 · Comunidad: calificaciones, comentarios, preguntas, bandeja de Súper Admin, avisos y borrador con IA. Para el cierre: enlazar el panel desde el visor y la página de comunidad desde la ruta.
 - 2026-12-29 · Visor: `/admin/help/learning-routes` (lista), `/:id` (ruta) y `/videos/:id` (series anteriores, mismo visor). El espacio lateral lo llena `rutas-comunidad` registrando `LEARNING_VIEWER_PANEL` en los `providers` de la ruta `help/learning-routes`; recibe `routeId`, `slideKey` y `slideTitle`, y sin proveedor no se ve. `saveProgress` acepta `leaving` para terminar de guardar al cerrar la página.
 - 2026-12-29 · IA, corrección 2: «Deshacer» también frena la imagen que se reintentó; si el cambio deja la diapositiva sin imagen, no se crea ni se paga; cambiar solo la imagen no vuelve a pedir la voz.
 - 2026-12-29 · IA, corrección 1: la imagen de Vex no reemplaza la que puso la persona ni llega después de «Deshacer»; un corte de red o de almacenamiento no vuelve a pagar; la propuesta dice qué quita y muestra el examen.

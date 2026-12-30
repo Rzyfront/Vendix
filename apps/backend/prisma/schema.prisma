@@ -6552,6 +6552,10 @@ enum notification_type_enum {
   payment_not_seen
   /// QUI-1482 — terminó (o no pudo salir) un envío de campaña: a quien lo confirmó.
   crm_campaign_finished
+  /// QUI-1503 — pregunta en una ruta de aprendizaje. Solo el feed de súper admin.
+  learning_question_new
+  /// QUI-1503 — Vendix respondió esa pregunta: solo a quien la hizo, en esa tienda.
+  learning_question_answered
 }
 
 model notifications {

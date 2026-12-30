@@ -53,6 +53,7 @@ src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.i
 src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
 src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts
 src/domains/superadmin/learning-routes/ai/learning-route-media-jobs.postgres.integration.spec.ts
+src/domains/video-library/learning-routes/community/learning-community.postgres.integration.spec.ts
 src/domains/video-library/learning-routes/learning-routes.postgres.integration.spec.ts
 src/testing/query-budget/query-budget.postgres.integration.spec.ts
 src/vendix-whatsapp/vendix-whatsapp.postgres.integration.spec.ts

@@ -1,0 +1,129 @@
+<article
+  class="flex flex-col gap-3 rounded-2xl border bg-surface p-4"
+  [class]="highlighted() ? 'border-primary ring-2 ring-primary/20' : 'border-border'"
+  [attr.data-question]="item().id"
+>
+  <header class="flex flex-wrap items-center justify-between gap-2">
+    <p class="min-w-0 break-words text-xs font-medium text-text-secondary">{{ where() }}</p>
+    <div class="flex items-center gap-2">
+      @switch (item().status) {
+        @case ('pending') {
+          <app-badge variant="warning" size="xs">Nueva</app-badge>
+        }
+        @case ('answered') {
+          <app-badge variant="success" size="xs">Respondida</app-badge>
+        }
+        @default {
+          <app-badge variant="neutral" size="xs">Oculta</app-badge>
+        }
+      }
+      <time class="text-xs text-text-secondary" [attr.datetime]="item().created_at">{{
+        item().created_at | panelDate: 'd MMM y, h:mm a'
+      }}</time>
+    </div>
+  </header>
+
+  <p class="whitespace-pre-line break-words text-base font-bold text-text-primary">{{ item().body }}</p>
+
+  <div class="flex flex-col gap-0.5 text-sm">
+    <p class="break-words text-text-primary">
+      <span class="font-semibold">{{ item().alias }}</span> · {{ profile() }}
+    </p>
+    <p class="flex items-start gap-1.5 break-words text-xs text-text-secondary">
+      <app-icon name="eye-off" [size]="14" class="mt-0.5 shrink-0"></app-icon>
+      <span>
+        {{ item().person_name ?? 'Persona que ya no está' }} ·
+        {{ item().store_name ?? 'Tienda que ya no está' }} (solo lo ve el equipo de Vendix)
+      </span>
+    </p>
+  </div>
+
+  @if (item().answer && !editing()) {
+    <div class="rounded-xl bg-primary/10 p-3">
+      <p class="text-xs font-semibold text-text-secondary">Respuesta de Vendix</p>
+      <p class="mt-1 whitespace-pre-line break-words text-sm text-text-primary">{{ item().answer }}</p>
+    </div>
+  }
+
+  @if (!item().route_published) {
+    <app-alert-banner variant="warning" tone="token" icon="alert-triangle">
+      Esta ruta no está publicada: nadie puede leer la respuesta hasta que la publiques otra vez.
+    </app-alert-banner>
+  }
+
+  @if (writing()) {
+    <div class="flex flex-col gap-1.5">
+      <label class="text-sm font-medium text-text-primary" [for]="fieldId()">Respuesta</label>
+      <textarea
+        class="w-full resize-y rounded-xl border border-border bg-surface px-3 py-2.5 text-base text-text-primary placeholder:text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:opacity-60 md:text-sm"
+        rows="4"
+        placeholder="Escribe la respuesta…"
+        [id]="fieldId()"
+        [attr.aria-describedby]="fieldId() + '-note'"
+        [attr.aria-invalid]="!!error()"
+        [attr.maxlength]="max"
+        [disabled]="busy() === 'answer' || busy() === 'draft'"
+        [value]="text()"
+        (input)="write($event)"
+      ></textarea>
+      <p [id]="fieldId() + '-note'" class="text-xs text-text-secondary">
+        @if (suggested()) {
+          Es un borrador de la IA: revísalo antes de enviarlo.
+        }
+        La verán todas las tiendas en la ruta. No escribas el nombre ni la tienda de quien preguntó.
+      </p>
+    </div>
+  }
+
+  @if (error(); as message) {
+    <p role="alert" class="text-sm text-error">{{ message }}</p>
+  }
+
+  <footer class="flex flex-wrap items-center gap-2">
+    @if (writing()) {
+      <app-button
+        size="sm"
+        [disabled]="!text().trim() || !!busy()"
+        [loading]="busy() === 'answer'"
+        (clicked)="send()"
+        >{{ editing() ? 'Guardar respuesta' : 'Responder' }}</app-button
+      >
+      <app-button
+        variant="ai"
+        size="sm"
+        [disabled]="!!busy()"
+        [loading]="busy() === 'draft'"
+        (clicked)="suggest()"
+      >
+        <app-icon slot="icon" name="sparkles" [size]="16"></app-icon>
+        Sugerir con IA
+      </app-button>
+      @if (editing()) {
+        <app-button variant="ghost" size="sm" [disabled]="!!busy()" (clicked)="cancelEdit()">Cancelar</app-button>
+      }
+    } @else if (item().status === 'answered') {
+      <app-button variant="outline" size="sm" [disabled]="!!busy()" (clicked)="edit()">Corregir respuesta</app-button>
+    }
+    @if (item().status === 'hidden') {
+      <app-button
+        variant="outline"
+        size="sm"
+        [loading]="busy() === 'hide'"
+        [disabled]="!!busy()"
+        (clicked)="setHidden(false)"
+        >Volver a mostrar</app-button
+      >
+    } @else if (!editing()) {
+      <app-button
+        variant="ghost"
+        size="sm"
+        [loading]="busy() === 'hide'"
+        [disabled]="!!busy()"
+        (clicked)="setHidden(true)"
+      >
+        <app-icon slot="icon" name="eye-off" [size]="16"></app-icon>
+        Ocultar
+      </app-button>
+    }
+  </footer>
+</article>

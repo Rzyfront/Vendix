@@ -1177,32 +1177,10 @@ export const storeAdminRoutes: Routes = [
           },
           {
             path: 'learning-routes',
-            children: [
-              {
-                path: '',
-                pathMatch: 'full',
-                loadComponent: () =>
-                  import('../../private/modules/store/help/learning-routes/pages/learning-routes.page').then(
-                    (c) => c.LearningRoutesPage,
-                  ),
-              },
-              {
-                // Series anteriores de solo video, en el mismo visor.
-                path: 'videos/:id',
-                data: { source: 'videos' },
-                loadComponent: () =>
-                  import('../../private/modules/store/help/learning-routes/pages/learning-viewer.page').then(
-                    (c) => c.LearningViewerPage,
-                  ),
-              },
-              {
-                path: ':id',
-                loadComponent: () =>
-                  import('../../private/modules/store/help/learning-routes/pages/learning-viewer.page').then(
-                    (c) => c.LearningViewerPage,
-                  ),
-              },
-            ],
+            loadChildren: () =>
+              import('../../private/modules/store/help/learning-routes/learning-routes.routes').then(
+                (m) => m.LEARNING_ROUTES_STORE_ROUTES,
+              ),
           },
         ],
       },

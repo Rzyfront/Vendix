@@ -338,6 +338,9 @@ export class NotificationsDropdownComponent {
       new_customer: 'user-plus',
       payment_received: 'credit-card',
       new_review: 'star',
+      // QUI-1503 — preguntas de las rutas de aprendizaje.
+      learning_question_new: 'help-circle',
+      learning_question_answered: 'message-circle',
       layaway_payment_received: 'credit-card',
       // QUI-1197 F4 — «Comprobante sospechoso» (IA del asistente de pagos).
       payment_receipt_suspicious: 'shield-alert',

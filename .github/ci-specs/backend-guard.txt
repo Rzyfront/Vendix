@@ -213,6 +213,7 @@ src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-pdf.ser
 src/domains/superadmin/learning-routes/ai/learning-route-designer.service.spec.ts
 src/domains/superadmin/learning-routes/ai/learning-route-proposal.spec.ts
 src/domains/superadmin/learning-routes/ai/learning-routes-ai.guard.spec.ts
+src/domains/superadmin/learning-routes/community/learning-community-admin.guard.spec.ts
 src/domains/superadmin/monitoring/interceptors/performance.interceptor.spec.ts
 src/domains/superadmin/organizations/organizations.service.identity.spec.ts
 src/domains/superadmin/stores/stores-settings-event.spec.ts
@@ -227,6 +228,7 @@ src/domains/superadmin/subscriptions/fiscal/subscription-fiscal-notes.spec.ts
 src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
 src/domains/superadmin/users/users.remove.spec.ts
+src/domains/video-library/learning-routes/community/community-text.spec.ts
 src/domains/video-library/learning-routes/learning-route-content.spec.ts
 src/messaging/advertising-window.spec.ts
 src/messaging/queue/crm-outbound.processor.spec.ts
