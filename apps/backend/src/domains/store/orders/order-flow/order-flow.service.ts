@@ -3775,7 +3775,7 @@ export class OrderFlowService {
     const reports = manualPendingPayments.filter(
       (payment) => isReportedPayment(payment) && !isRejectedAwaitedTransfer(payment),
     );
-    const reportsByLeg = matchReportsToLegs(
+    const reportsByLeg: Array<ReportEvidence | null> = matchReportsToLegs<ReportEvidence>(
       reports,
       dto.payments?.length
         ? dto.payments
@@ -3815,7 +3815,14 @@ export class OrderFlowService {
       dto.amount != null &&
       preClaimState === 'pending_payment' &&
       Math.round(Number(dto.amount) * 100) < Math.round(amountToCharge * 100);
-    const settlementPendingPaymentIds = settlementPendingIds(order.payments).filter(
+    // QUI-1519: el aviso que Pagos rechazó no respalda nada; al cobrar queda anulado
+    // como los demás marcadores pendientes.
+    const rejectedReportIds = manualPendingPayments
+      .filter((payment) => isRejectedAwaitedTransfer(payment))
+      .map((payment) => payment.id);
+    const settlementPendingPaymentIds = [
+      ...new Set([...settlementPendingIds(order.payments), ...rejectedReportIds]),
+    ].filter(
       (id) =>
         !keepsOtherReports ||
         !reports.some((report) => report.id === id) ||

@@ -367,7 +367,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
         });
       const open = await report({});
       const rejected = await report({ bank_rejected_at: new Date().toISOString() });
-      const applied = await asStaff(() =>
+      const applied: any = await asStaff(() =>
         db.$transaction((tx) => payments.applyPosPaymentToTableSession(
           tx, { table_session_id: check.sessionId, expected_amount_due: TOTAL }, { id: userId }, storeId,
         )),
