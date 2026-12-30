@@ -11,6 +11,7 @@ const MAX_ROUNDS = 25;
 
 type ImportTablesClient = Pick<
   PrismaClient,
+  | 'import_archive_attachments'
   | 'import_archive_entries'
   | 'import_archives'
   | 'import_run_effects'
@@ -40,6 +41,7 @@ type ImportTablesClient = Pick<
 export function storeImportsCleanup(client: ImportTablesClient, store_id: number) {
   const where = { store_id };
   return [
+    client.import_archive_attachments.deleteMany({ where }),
     client.import_archive_entries.deleteMany({ where }),
     client.import_archives.deleteMany({ where }),
     client.import_run_effects.deleteMany({ where }),

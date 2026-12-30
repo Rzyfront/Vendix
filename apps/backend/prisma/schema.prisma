@@ -3158,6 +3158,8 @@ model import_sources {
   // Lo eliminó el dueño: vale para todas las fuentes con esa clave.
   archive_deleted_at      DateTime?       @db.Timestamptz(6)
   archive_deleted_by      Int?
+  // El dueño eliminó los datos guardados de este archivo (u6-14): no se vuelven a escribir.
+  archive_tables_deleted_at DateTime? @db.Timestamptz(6)
   // Filas tal como se leyeron de PDF, foto o texto y tablas a mano (§18.2,
   // u6-23): <archivo>.rows.ndjson.gz de esta fuente. Se borra con el original.
   archive_rows_key        String?         @db.VarChar(512)
@@ -3425,6 +3427,7 @@ model import_archives {
   run             import_runs              @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   source          import_sources           @relation(fields: [source_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
   entries         import_archive_entries[]
+  attachments     import_archive_attachments[]
 
   // Destino de la FK compuesta de las entradas.
   @@unique([id, store_id])
@@ -3468,6 +3471,34 @@ model import_archive_entries {
   @@index([store_id, document_number])
   @@index([name_hmacs], type: Gin)
   @@map("import_archive_entries")
+}
+
+// PDF o imagen del sistema anterior (u6-14), cifrado en S3. Nunca se abre ni se
+// ejecuta: solo se guarda y se descarga.
+model import_archive_attachments {
+  id              Int             @id @default(autoincrement())
+  archive_id      Int
+  store_id        Int
+  organization_id Int
+  // El de import_archive_entries con el que se enlazó por el nombre del archivo; NULL = sin vincular.
+  document_number String?         @db.VarChar(64)
+  file_name       String          @db.VarChar(255)
+  mime            String          @db.VarChar(64)
+  size_bytes      Int
+  sha256          String          @db.Char(64)
+  // Se escribe antes que el objeto: nada queda en S3 sin una fila que lo nombre.
+  s3_key          String          @db.VarChar(255)
+  // NULL = el objeto todavía no está completo.
+  stored_at       DateTime?       @db.Timestamptz(6)
+  // Pedido de borrado: ya no se ve; la fila sigue hasta que S3 suelta todas las versiones.
+  deleted_at      DateTime?       @db.Timestamptz(6)
+  created_by      Int?
+  created_at      DateTime        @default(now()) @db.Timestamptz(6)
+  archive         import_archives @relation(fields: [archive_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([archive_id, sha256, file_name])
+  @@index([store_id, archive_id, document_number])
+  @@map("import_archive_attachments")
 }
 
 // Sin FK a tablas de negocio, a propósito (§4.2 regla 5): la integridad se
