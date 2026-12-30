@@ -31,7 +31,10 @@ import {
   type ImportSetExistingChoiceResult,
   type ImportSetExistingChoicesRequest,
   type RelationSpec,
+  importTargetEnabled,
 } from '../contracts/imports-contract';
+import { NEW_LOCATION_COLUMN } from '../adapters/locations/run-locations';
+import { nameKey } from '../match/import-existing.core';
 import { closeSolvedNotice } from '../split/import-split-notice';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
@@ -182,12 +185,17 @@ export class ImportStagingService {
 
   /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
   private async locationsChanged(run: StagingRunRecord, seen: Pick<Awaited<ReturnType<ImportRunViewService['view']>>, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
-    const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
-    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
+    const open = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
+    // «Crear esta bodega» offers no warehouse: it changes when somebody created one of its names.
+    const cards = open.filter((d) => d.column !== NEW_LOCATION_COLUMN);
+    const missing = new Set(open.filter((d) => d.column === NEW_LOCATION_COLUMN).flatMap((d) => (d.details?.names as string[] | undefined) ?? []).map(nameKey));
+    if (cards.length === 0 && missing.size === 0 && !seen.stock_entry?.without_location) return false;
     const active = await this.prisma.inventory_locations.findMany({
       where: { store_id: run.store_id, is_active: true },
-      select: { id: true },
+      select: { id: true, name: true, code: true },
     });
+    if (missing.size > 0 && active.some((l) => missing.has(nameKey(l.name)) || missing.has(nameKey(l.code)))) return true;
+    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
     if (cards.length === 0) return active.length > 0;
     const ids = new Set(active.map((l) => String(l.id)));
     return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
@@ -1150,7 +1158,9 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock')) &&
+      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock') ||
+        // The removed file may have brought its warehouse (u6-07).
+        (t.target_key === 'inventory_adjustments' && importTargetEnabled('locations'))) &&
       (await this.decisions.ofRun(run.id, [OPENING_EXPENSES_KIND])).length === 0
     ) {
       return { revision };

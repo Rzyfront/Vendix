@@ -14,7 +14,9 @@ import {
   type ImportRowValidation,
   type ImportStagingRow,
   type MovementKind,
+  importTargetEnabled,
 } from '../contracts/imports-contract';
+import { NEW_LOCATION_ANSWER, NEW_LOCATION_COLUMN, NEW_LOCATION_DECISION } from '../adapters/locations/run-locations';
 import { decideHomonyms, derivedIssues, type HomonymRow } from '../match/import-existing.core';
 import {
   IMPORT_EXISTING_CODES,
@@ -213,7 +215,7 @@ const STOCK_TARGET = 'inventory_adjustments';
 const INITIAL_STOCK = 'initial_stock';
 
 /** The stock target says which warehouses a table has to choose from. */
-type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
+type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard' | 'newLocationsCard'>;
 
 /** The stock target says what counting a product the store already has does to its stock. */
 type CountsExisting = Pick<InventoryAdjustmentsImportTarget, 'existingCounts' | 'approvalCard'>;
@@ -474,6 +476,8 @@ export class ImportStagingValidationService {
       personInactive += await this.validatePage(ctx, rows);
     });
     await this.syncReactivationCard(ctx, personInactive, true);
+    // The answer the rows were told with no longer holds: they are told without it (once, the card is open now).
+    if (await this.syncNewLocationsCard(ctx)) return this.validateTable(run, tableId, checkpoint);
 
     // 5. Homonyms inside the file, in the order of its sheets and rows, among
     //    the rows that will be created (§18.4.1, R21-6): decided here once,
@@ -524,12 +528,13 @@ export class ImportStagingValidationService {
     // What the rows said before the edit also decided the ones with their name.
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
+    if (await this.syncNewLocationsCard(ctx)) await this.validateTable(run, tableId);
     if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
     await this.syncFileRepeats(run, ctx.table);
     await this.syncLocationCard(ctx);
     await this.syncCounts(ctx);
     // The same table with other cells: no stock sheet reads the customers.
-    if (['products', 'customers', 'suppliers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) {
+    if (['products', 'customers', 'suppliers', 'locations'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) {
       await this.revalidateStockSheets(run, ctx.table, undefined, { stock: ctx.table.target_key !== 'customers' });
     }
     if (ctx.table.target_key === EXPENSES_TARGET && !batch) await this.revalidateOpeningExpenses(run);
@@ -666,6 +671,8 @@ export class ImportStagingValidationService {
    * the ones after it. `null`: a whole file left the run. `answered`: the
    * person answered D17, which every stock and portfolio sheet reads.
    * `stock: false`: nothing the stock sheets read changed, only the others go.
+   * The counts and adjustments create nothing, but they may go to a warehouse
+   * of the file (u6-07): they are read again when its sheet changes.
    */
   async revalidateStockSheets(
     run: StagingRunRecord,
@@ -690,6 +697,9 @@ export class ImportStagingValidationService {
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
       again = true;
+    }
+    if (importTargetEnabled('locations') && !answered && (!table || table.target_key === 'locations')) {
+      await this.revalidateSheets(run, checkpoint, (sheet) => sheet.movement !== INITIAL_STOCK, [STOCK_TARGET]);
     }
     if (!answered) await this.revalidateOpeningBalances(run, table, checkpoint);
     // Those sheets may load another amount now. An answer that no longer holds leaves its card open: nothing loads until it is answered.
@@ -909,6 +919,39 @@ export class ImportStagingValidationService {
       options,
       ...(unavailable ? { details: { unavailable } } : {}),
     });
+  }
+
+  /**
+   * Card «Crear esta bodega» (§5.3.2, u6-07): the warehouses a stock sheet
+   * names and nobody has. A name the card had not listed asks again. Returns
+   * whether the rows were told that they will be created and it is no longer
+   * so.
+   */
+  private async syncNewLocationsCard(ctx: TableValidationContext): Promise<boolean> {
+    const { run, table, handler } = ctx;
+    if (!handler || table.target_key !== STOCK_TARGET) return false;
+    const target = this.registry.get(STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
+    const card = await target?.newLocationsCard?.(run.store_id, run.id, table);
+    const told = (ctx.decisions as Partial<Record<string, string>>)[NEW_LOCATION_DECISION];
+    if (!card) {
+      await this.decisions.obsolete(run.id, table.id, 'location', NEW_LOCATION_COLUMN);
+    } else {
+      const { column, names, options } = card;
+      const before = dataOf((await this.decisions.find(run.id, table.id, 'location', column))?.suggested);
+      const listed = typeof before.subject === 'string' ? before.subject.split('\n') : [];
+      await this.decisions.ensure(run, {
+        kind: 'location',
+        column,
+        table_id: table.id,
+        impact: 'low',
+        options,
+        details: { names },
+        // The person answered about all of these: fewer of them is the same question.
+        subject: names.every((name) => listed.includes(name)) ? listed.join('\n') : names.join('\n'),
+      });
+    }
+    ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
+    return told === NEW_LOCATION_ANSWER.create && (ctx.decisions as Partial<Record<string, string>>)[NEW_LOCATION_DECISION] !== told;
   }
 
   /**
