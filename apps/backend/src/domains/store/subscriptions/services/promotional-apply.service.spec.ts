@@ -17,6 +17,19 @@ describe('PromotionalApplyService', () => {
   let evaluatorMock: any;
   let stateServiceMock: any;
 
+  const ELIGIBLE_CARD = {
+    id: 900,
+    type: 'card',
+    state: 'active',
+    provider_token: 'tok_test_x',
+    provider_payment_source_id: 'ps_test_x',
+    cof_registered_at: new Date('2026-01-01T00:00:00.000Z'),
+    expiry_month: '12',
+    expiry_year: '2999',
+    consecutive_failures: 0,
+    is_default: true,
+  };
+
   const baseFlags = {
     text_generation: {
       enabled: true,
@@ -148,6 +161,10 @@ describe('PromotionalApplyService', () => {
       },
       subscription_plans: {
         findUnique: jest.fn(async () => ({ billing_cycle: 'monthly' })),
+      },
+      // Reactivating only turns `auto_renew` on with a card that can renew.
+      subscription_payment_methods: {
+        findMany: jest.fn(async () => [ELIGIBLE_CARD]),
       },
     };
 
@@ -365,17 +382,20 @@ describe('PromotionalApplyService', () => {
       expect(h.hops()).toEqual(['no_plan->active']);
     });
 
-    it('coupon on an already `active` store is idempotent: no transition, no window rewrite', async () => {
+    it('coupon on an already `active` store: no transition, and the period is the one of the coupon', async () => {
       const h = withStoreInState('active');
 
       await service.apply(10, 99);
 
       expect(h.row.state).toBe('active');
       expect(h.hops()).toEqual([]);
-      // A no-op must not write anything at all — not even the period window,
-      // otherwise re-redeeming a coupon would gift a fresh cycle.
-      expect(h.tx.store_subscriptions.update).not.toHaveBeenCalled();
       expect(h.emitter.emit).not.toHaveBeenCalled();
+      // An explicit `periodEnd` always wins in the seam: the store gets the
+      // period of the coupon (see `keepPaidPeriod` for the exception).
+      const days = Math.round(
+        (h.row.current_period_end.getTime() - Date.now()) / 86400000,
+      );
+      expect(days).toBe(30);
       // The feature overlay itself is still applied.
       expect(prismaMock.store_subscriptions.update).toHaveBeenCalled();
     });
