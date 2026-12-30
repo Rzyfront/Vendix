@@ -444,10 +444,12 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
           noteEditorItem: signal<any>(null),
           noteEditorText: signal(''),
           noteEditorOpen: signal(false),
+          noteEditorForOrder: signal(true),
         });
         self.openItemNoteEditor(item);
         expect(self.noteEditorText()).toBe('Llevar bloqueador');
         expect(self.noteEditorOpen()).toBeTrue();
+        expect(self.noteEditorForOrder()).toBeFalse();
       });
 
       describe('P2: la reserva vigente manda; la nota es solo el respaldo', () => {
