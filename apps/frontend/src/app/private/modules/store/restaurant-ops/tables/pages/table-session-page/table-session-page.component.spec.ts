@@ -2287,7 +2287,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(TestBed.inject(LoyaltyCounterService).prepare).not.toHaveBeenCalled();
     });
 
-    it('al cobrar dice qué sumó y olvida la tarjeta mostrada', () => {
+    it('al cobrar dice qué sumó y olvida la tarjeta mostrada', async () => {
       const loyalty = TestBed.inject(LoyaltyCounterService);
       Object.assign(loyalty, { open: signal(true) });
       spyOn(loyalty, 'forget');
@@ -2299,9 +2299,11 @@ describe('TableSessionPageComponent waiter delivery', () => {
       );
       component.session.set(withCustomer([item(9, false)]));
       const paid = { ...withCustomer([item(9, false)]), paid_at: '2026-12-30T12:00:00Z' };
+      dialog.confirm.and.resolveTo(false);
       api.payTableSession.and.returnValue(of(paid));
       api.getSession.and.returnValue(of(paid));
       component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await Promise.resolve();
       expect(saleResult).toHaveBeenCalledOnceWith(30);
       expect(loyalty.forget).toHaveBeenCalledOnceWith(5);
       expect(toast.info).toHaveBeenCalledWith('Sumó 1 sello. Tarjeta de fidelidad: 4 de 8');

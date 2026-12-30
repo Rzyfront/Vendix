@@ -1391,7 +1391,8 @@ export abstract class TableAccountActions {
 
   /** Lo que la cuenta cobrada dejó en la tarjeta. La caja lo dice en su confirmación. */
   private announceLoyalty(session: TableSession): void {
-    const customer_id = session.order?.customer?.id;
+    const customer = session.order?.customer;
+    const customer_id = customer && !customer.is_final_consumer ? customer.id : null;
     if (!this.loyalty.open() || !customer_id || !(session.paid_at || session.closed_at)) return;
     this.loyalty.forget(customer_id);
     // Sin `takeUntilDestroyed`: al cobrar se vuelve al plano y el aviso llega después. Termina solo.
