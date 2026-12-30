@@ -23,7 +23,7 @@ import {
   SendCrmMessageDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
-import { CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
+import { CRM_CAPTIONLESS_TYPES, CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
 import { resolveInboxTemplate } from './crm-inbox-template-send';
 import { whatsappFailureText } from './whatsapp-failure-text';
 import {
@@ -312,11 +312,13 @@ export class CrmConversationsService {
           : 'Los archivos solo se envían por WhatsApp.',
       );
     }
-    // WhatsApp drops the text of an audio: better to say it than to lose it.
-    if (attachment?.type === 'audio' && body) {
+    // WhatsApp drops the text of these files: better to say it than to lose it.
+    if (attachment && CRM_CAPTIONLESS_TYPES.includes(attachment.type) && body) {
       throw new VendixHttpException(
         ErrorCodes.CRM_INBOX_012,
-        'Una nota de voz no lleva texto. Envíalo en otro mensaje.',
+        attachment.type === 'sticker'
+          ? 'Un sticker no lleva texto. Envíalo en otro mensaje.'
+          : 'Una nota de voz no lleva texto. Envíalo en otro mensaje.',
       );
     }
     if (attachment && body && body.length > CRM_CAPTION_MAX_LENGTH) {

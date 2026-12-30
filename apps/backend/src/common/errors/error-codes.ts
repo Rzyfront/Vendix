@@ -12040,13 +12040,13 @@ export const ErrorCodes = {
     code: 'CRM_INBOX_012',
     httpStatus: 422,
     devMessage:
-      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio o un documento PDF, Word, Excel, PowerPoint o TXT.',
+      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio, un sticker WebP o un documento PDF, Word, Excel, PowerPoint o TXT.',
   },
   CRM_INBOX_013: {
     code: 'CRM_INBOX_013',
     httpStatus: 413,
     devMessage:
-      'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB y los documentos hasta 100 MB.',
+      'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB, los documentos hasta 100 MB y los stickers hasta 500 KB.',
   },
   // La key no existe o no se subió para esta conversación.
   CRM_INBOX_014: {

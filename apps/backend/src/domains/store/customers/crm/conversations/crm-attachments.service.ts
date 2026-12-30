@@ -15,6 +15,7 @@ import { resolveInboxViewer } from './crm-inbox-viewer';
 import {
   CRM_ATTACHMENT_MAX_BYTES,
   CRM_DOCUMENT_MIMES,
+  CRM_STILL_STICKER_MAX_BYTES,
   CrmAttachmentType,
   attachmentDisplayName,
   documentMatchesExtension,
@@ -25,6 +26,8 @@ import { isWhatsappVideo } from './crm-video-format';
 const IMAGE_MAX_PX = 4096;
 /** Decoding bomb guard, the same of the thumbnails of incoming photos. */
 const IMAGE_MAX_INPUT_PIXELS = 40_000_000;
+/** Side of a WhatsApp sticker. */
+const STICKER_PX = 512;
 const HEAD_BYTES = 4096;
 
 /** The file `FileInterceptor` left in the temporary folder. */
@@ -82,7 +85,9 @@ export class CrmAttachmentsService {
           ? await this.checkVideo(file, original)
           : type === 'audio'
             ? await this.checkAudio(file, original)
-            : await this.checkDocument(file, original);
+            : type === 'sticker'
+              ? await this.prepareSticker(file, original)
+              : await this.checkDocument(file, original);
     const key = `${folder}/${randomUUID()}-${sanitizeUploadFileName(filename)}`;
     try {
       if (body) {
@@ -152,6 +157,40 @@ export class CrmAttachmentsService {
     throw new VendixHttpException(ErrorCodes.CRM_INBOX_013);
   }
 
+  /**
+   * WhatsApp stickers are WebP squares of 512 px. One that already is goes out
+   * untouched; another is fitted on a transparent square, moving or not.
+   */
+  private async prepareSticker(file: CrmUploadedFile, original: string) {
+    const source = await readFile(file.path);
+    const filename = `${fileStem(original) || 'sticker'}.webp`;
+    // `animated` reads every frame: without it only the first one is left.
+    const options = { animated: true, limitInputPixels: IMAGE_MAX_INPUT_PIXELS };
+    const metadata = await sharp(source, options).metadata().catch(unreadableSticker);
+    if (metadata.format !== 'webp') return unreadableSticker();
+    const moves = (metadata.pages ?? 1) > 1;
+    const maxBytes = moves ? CRM_ATTACHMENT_MAX_BYTES.sticker : CRM_STILL_STICKER_MAX_BYTES;
+    const height = metadata.pageHeight ?? metadata.height;
+    if (metadata.width === STICKER_PX && height === STICKER_PX && source.length <= maxBytes) {
+      return { mime: 'image/webp', filename, body: source };
+    }
+    for (const quality of [90, 70, 50]) {
+      const body = await sharp(source, options)
+        .resize(STICKER_PX, STICKER_PX, {
+          fit: 'contain',
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+        })
+        .webp({ quality })
+        .toBuffer()
+        .catch(unreadableSticker);
+      if (body.length <= maxBytes) return { mime: 'image/webp', filename, body };
+    }
+    throw new VendixHttpException(
+      ErrorCodes.CRM_INBOX_013,
+      'El sticker es muy pesado para WhatsApp: hasta 100 KB si está quieto y 500 KB si se mueve.',
+    );
+  }
+
   /** The codecs are read from the file: a renamed or HEVC video never goes out. */
   private async checkVideo(file: CrmUploadedFile, original: string) {
     const body = await readFile(file.path);
@@ -214,6 +253,13 @@ function unreadableImage(): never {
   throw new VendixHttpException(
     ErrorCodes.UPLOAD_IMAGE_UNREADABLE_001,
     'No pudimos leer esta foto. Guárdala como JPG o PNG y vuelve a intentarlo.',
+  );
+}
+
+function unreadableSticker(): never {
+  throw new VendixHttpException(
+    ErrorCodes.CRM_INBOX_012,
+    'No pudimos leer este sticker. WhatsApp solo recibe stickers WebP; una imagen JPG o PNG envíala como foto.',
   );
 }
 
