@@ -19,8 +19,11 @@ import {
   attachmentDisplayName,
   documentMatchesExtension,
 } from './crm-message-attachments';
+import { isWhatsappVideo } from './crm-video-format';
 
 const IMAGE_MAX_PX = 4096;
+/** Decoding bomb guard, the same of the thumbnails of incoming photos. */
+const IMAGE_MAX_INPUT_PIXELS = 40_000_000;
 const HEAD_BYTES = 4096;
 
 /** The file `FileInterceptor` left in the temporary folder. */
@@ -74,7 +77,9 @@ export class CrmAttachmentsService {
     const { mime, filename, body } =
       type === 'image'
         ? await this.prepareImage(file, original)
-        : await this.checkDocument(file, original);
+        : type === 'video'
+          ? await this.checkVideo(file, original)
+          : await this.checkDocument(file, original);
     const key = `${folder}/${randomUUID()}-${sanitizeUploadFileName(filename)}`;
     try {
       if (body) {
@@ -102,47 +107,58 @@ export class CrmAttachmentsService {
   }
 
   /**
-   * JPEG and PNG travel as they are. WebP is not a WhatsApp photo, so it
-   * becomes JPEG; a JPEG with EXIF is turned upright and loses it (it may
-   * carry the GPS position of whoever took it).
+   * An 8-bit RGB JPEG or PNG travels as it is. WebP is not a WhatsApp photo and
+   * other colors (CMYK of a print shop, 16 bits) are rejected by it, so they
+   * become JPEG; a JPEG with EXIF is turned upright and loses it (it may carry
+   * the GPS position of whoever took it).
    */
   private async prepareImage(file: CrmUploadedFile, original: string) {
     const source = await readFile(file.path);
-    const stem = original.replace(/\.[^.]*$/, '') || 'foto';
-    let format: string | undefined;
-    try {
-      const metadata = await sharp(source).metadata();
-      format = metadata.format;
-      if (format === 'png') {
-        return { mime: 'image/png', filename: `${stem}.png`, body: source };
-      }
-      if (format === 'jpeg' && !metadata.exif) {
-        return { mime: 'image/jpeg', filename: `${stem}.jpg`, body: source };
-      }
-      if (format === 'jpeg' || format === 'webp') {
-        for (const quality of [90, 75, 60]) {
-          const body = await sharp(source)
-            .rotate()
-            .resize(IMAGE_MAX_PX, IMAGE_MAX_PX, { fit: 'inside', withoutEnlargement: true })
-            .flatten({ background: '#ffffff' })
-            .jpeg({ quality })
-            .toBuffer();
-          if (body.length <= CRM_ATTACHMENT_MAX_BYTES.image) {
-            return { mime: 'image/jpeg', filename: `${stem}.jpg`, body };
-          }
-        }
-      }
-    } catch {
+    const stem = fileStem(original) || 'foto';
+    const metadata = await sharp(source).metadata().catch(unreadableImage);
+    const { format } = metadata;
+    if (format !== 'png' && format !== 'jpeg' && format !== 'webp') {
+      throw new VendixHttpException(ErrorCodes.CRM_INBOX_012);
+    }
+    const standardColor = metadata.space === 'srgb' && metadata.depth === 'uchar';
+    if (standardColor && format === 'png') {
+      return { mime: 'image/png', filename: `${stem}.png`, body: source };
+    }
+    if (standardColor && format === 'jpeg' && !metadata.exif) {
+      return { mime: 'image/jpeg', filename: `${stem}.jpg`, body: source };
+    }
+    if (metadata.width * metadata.height > IMAGE_MAX_INPUT_PIXELS) {
       throw new VendixHttpException(
-        ErrorCodes.UPLOAD_IMAGE_UNREADABLE_001,
-        'No pudimos leer esta foto. Guárdala como JPG o PNG y vuelve a intentarlo.',
+        ErrorCodes.CRM_INBOX_013,
+        'La foto tiene más de 40 megapíxeles. Reduce su tamaño y vuelve a intentarlo.',
       );
     }
-    throw new VendixHttpException(
-      format === 'jpeg' || format === 'webp'
-        ? ErrorCodes.CRM_INBOX_013
-        : ErrorCodes.CRM_INBOX_012,
-    );
+    for (const quality of [90, 75, 60]) {
+      const body = await sharp(source, { limitInputPixels: IMAGE_MAX_INPUT_PIXELS })
+        .rotate()
+        .resize(IMAGE_MAX_PX, IMAGE_MAX_PX, { fit: 'inside', withoutEnlargement: true })
+        .flatten({ background: '#ffffff' })
+        .toColourspace('srgb')
+        .jpeg({ quality })
+        .toBuffer()
+        .catch(unreadableImage);
+      if (body.length <= CRM_ATTACHMENT_MAX_BYTES.image) {
+        return { mime: 'image/jpeg', filename: `${stem}.jpg`, body };
+      }
+    }
+    throw new VendixHttpException(ErrorCodes.CRM_INBOX_013);
+  }
+
+  /** The codecs are read from the file: a renamed or HEVC video never goes out. */
+  private async checkVideo(file: CrmUploadedFile, original: string) {
+    const body = await readFile(file.path);
+    if (!isWhatsappVideo(body)) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        'WhatsApp solo recibe videos MP4 con imagen H.264 y sonido AAC. Este usa otro formato: conviértelo y vuelve a intentarlo.',
+      );
+    }
+    return { mime: 'video/mp4', filename: `${fileStem(original) || 'video'}.mp4`, body };
   }
 
   private async checkDocument(file: CrmUploadedFile, original: string) {
@@ -172,6 +188,17 @@ export class CrmAttachmentsService {
     if (!store) throw new VendixHttpException(ErrorCodes.UPLOAD_STORE_001);
     return this.paths.buildCrmOutboundMediaPath(store.organizations, store, conversationId);
   }
+}
+
+function fileStem(name: string): string {
+  return name.replace(/\.[^.]*$/, '');
+}
+
+function unreadableImage(): never {
+  throw new VendixHttpException(
+    ErrorCodes.UPLOAD_IMAGE_UNREADABLE_001,
+    'No pudimos leer esta foto. Guárdala como JPG o PNG y vuelve a intentarlo.',
+  );
 }
 
 /** Multer reads the name as latin1: without this «Cotización» arrives broken. */

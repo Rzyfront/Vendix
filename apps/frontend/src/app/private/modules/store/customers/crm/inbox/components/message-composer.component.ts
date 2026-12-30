@@ -12,7 +12,7 @@ import {
   ElementRef,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { firstValueFrom } from 'rxjs';
+import { Subject, filter, firstValueFrom, takeUntil } from 'rxjs';
 import { IconComponent, ToastService, formatFileSize } from '../../../../../../../shared/components';
 import { parseApiError, readApiErrorStatus } from '../../../../../../../core/utils/parse-api-error';
 import { ERROR_MESSAGES } from '../../../../../../../core/utils/error-messages';
@@ -71,11 +71,22 @@ function windowKey(conversation: CrmConversation): string {
   return `${conversation.id}:${conversation.last_inbound_at}`;
 }
 
-/** A proxy may stop a heavy file before the API can explain it. */
-function sendErrorText(error: unknown): string {
+/** From this size a failed upload without an answer may be a proxy's limit. */
+const HEAVY_FILE_BYTES = 20 * 1024 * 1024;
+const HEAVY_FILE_TEXT =
+  'No se pudo subir el archivo. Puede ser muy pesado o haber fallado la conexión: revisa tu internet o elige uno más liviano.';
+
+/**
+ * A proxy may stop a heavy file before the API can explain it. The browser
+ * hides that answer when it has no CORS headers: it arrives without a status.
+ */
+function sendErrorText(error: unknown, uploading: File | null): string {
   const parsed = parseApiError(error);
-  return !parsed.errorCode && readApiErrorStatus(error) === 413
-    ? ERROR_MESSAGES['CRM_INBOX_013']
+  if (parsed.errorCode) return parsed.userMessage;
+  const status = readApiErrorStatus(error);
+  if (status === 413) return ERROR_MESSAGES['CRM_INBOX_013'];
+  return status === null && uploading && uploading.size > HEAVY_FILE_BYTES
+    ? HEAVY_FILE_TEXT
     : parsed.userMessage;
 }
 
@@ -87,7 +98,7 @@ function sendErrorText(error: unknown): string {
  * Each draft keeps one `client_request_id` until it is accepted, so a double
  * click or a retry after a network error never sends twice.
  *
- * QUI-1524: one photo or document per message, with the text as its caption.
+ * QUI-1524: one photo, video or document per message, with the text as its caption.
  * The file is uploaded when it is sent, not when it is chosen.
  */
 @Component({
@@ -212,7 +223,7 @@ function sendErrorText(error: unknown): string {
             />
           } @else {
             <span class="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <app-icon name="file-text" [size]="24"></app-icon>
+              <app-icon [name]="pending.type === 'video' ? 'video' : 'file-text'" [size]="24"></app-icon>
             </span>
           }
           <div class="min-w-0 flex-1">
@@ -229,10 +240,10 @@ function sendErrorText(error: unknown): string {
           <button
             type="button"
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-primary/5 disabled:opacity-50"
-            aria-label="Quitar archivo"
-            title="Quitar archivo"
-            [disabled]="sending()"
-            (click)="clearAttachment()"
+            [attr.aria-label]="uploading() ? 'Cancelar envío' : 'Quitar archivo'"
+            [title]="uploading() ? 'Cancelar envío' : 'Quitar archivo'"
+            [disabled]="sending() && !uploading()"
+            (click)="removeAttachment()"
           >
             <app-icon name="x" [size]="16"></app-icon>
           </button>
@@ -249,7 +260,7 @@ function sendErrorText(error: unknown): string {
               type="button"
               class="flex h-10 w-10 items-center justify-center rounded-md text-primary hover:bg-primary/10 disabled:opacity-50"
               aria-label="Adjuntar archivo"
-              title="Adjuntar foto o documento"
+              title="Adjuntar foto, video o documento"
               aria-haspopup="menu"
               [attr.aria-expanded]="attachMenuOpen()"
               [disabled]="textDisabled()"
@@ -276,6 +287,15 @@ function sendErrorText(error: unknown): string {
                   type="button"
                   role="menuitem"
                   class="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[var(--color-text-primary)] hover:bg-primary/5"
+                  (click)="attachMenuOpen.set(false); videoInput.click()"
+                >
+                  <app-icon name="video" [size]="16" class="text-primary"></app-icon>
+                  Video
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[var(--color-text-primary)] hover:bg-primary/5"
                   (click)="attachMenuOpen.set(false); documentInput.click()"
                 >
                   <app-icon name="file-text" [size]="16" class="text-primary"></app-icon>
@@ -290,6 +310,14 @@ function sendErrorText(error: unknown): string {
               data-testid="photo-input"
               [accept]="accept.image"
               (change)="onFile('image', photoInput)"
+            />
+            <input
+              #videoInput
+              type="file"
+              class="hidden"
+              data-testid="video-input"
+              [accept]="accept.video"
+              (change)="onFile('video', videoInput)"
             />
             <input
               #documentInput
@@ -388,6 +416,10 @@ export class MessageComposerComponent {
   private uploaded: CrmUploadedAttachment | null = null;
   /** Changes with the conversation: a slow upload never touches the next chat. */
   private sendRun = 0;
+  /** The file is on its way to the API; the message does not exist yet. */
+  protected readonly uploading = signal(false);
+  /** Run whose upload the person cancelled. */
+  private readonly cancelledRun = new Subject<number>();
   /** Window (conversation + last customer message) the API already rejected. */
   private readonly rejectedWindow = signal<string | null>(null);
 
@@ -413,7 +445,9 @@ export class MessageComposerComponent {
       this.rejectedWindow() === windowKey(this.conversation()),
   );
 
-  protected readonly canAttach = computed(() => this.conversation().channel === 'whatsapp');
+  protected readonly canAttach = computed(
+    () => this.conversation().channel === 'whatsapp' && !this.windowClosed(),
+  );
 
   private readonly sendsAttachment = computed(
     () => this.mode() === 'message' && this.attachment() !== null,
@@ -484,6 +518,7 @@ export class MessageComposerComponent {
         this.attachMenuOpen.set(false);
         this.sendRun++;
         this.sending.set(false);
+        this.uploading.set(false);
         this.templateRequestId = newClientRequestId();
         this.templateOpen.set(false);
       });
@@ -530,13 +565,13 @@ export class MessageComposerComponent {
         : pending
           ? await this.sendAttachment(id, pending, body, requestId, run)
           : await firstValueFrom(this.inbox.send(id, { body, client_request_id: requestId }));
-      // Another chat is open now: its draft and its thread stay as they are.
-      if (run !== this.sendRun) return;
+      // Cancelled, or another chat is open now: its draft and thread stay as they are.
+      if (!message || run !== this.sendRun) return;
       this.resetDraft();
       if (pending) this.clearAttachment();
       this.sent.emit(message);
     } catch (error) {
-      const text = sendErrorText(error);
+      const text = sendErrorText(error, pending && !this.uploaded ? pending.file : null);
       this.toast.error(text);
       if (parseApiError(error).errorCode === 'CRM_WINDOW_CLOSED') {
         this.rejectedWindow.set(windowKey(conversation));
@@ -544,22 +579,38 @@ export class MessageComposerComponent {
         this.attachmentError.set(text);
       }
     } finally {
-      if (run === this.sendRun) this.sending.set(false);
+      if (run === this.sendRun) {
+        this.sending.set(false);
+        this.uploading.set(false);
+      }
     }
   }
 
-  /** Uploads the file once and sends it with the text as its caption. */
+  /**
+   * Uploads the file once and sends it with the text as its caption. Null when
+   * the person cancels the upload.
+   */
   private async sendAttachment(
     id: number,
     pending: PendingAttachment,
     body: string,
     requestId: string,
     run: number,
-  ): Promise<CrmMessage> {
+  ): Promise<CrmMessage | null> {
     let stored = this.uploaded;
     if (!stored) {
-      stored = await firstValueFrom(this.inbox.uploadAttachment(id, pending.type, pending.file));
-      if (run === this.sendRun) this.uploaded = stored;
+      this.uploading.set(true);
+      stored = await firstValueFrom(
+        this.inbox
+          .uploadAttachment(id, pending.type, pending.file)
+          .pipe(takeUntil(this.cancelledRun.pipe(filter((cancelled) => cancelled === run)))),
+        { defaultValue: null },
+      );
+      if (!stored) return null;
+      if (run === this.sendRun) {
+        this.uploaded = stored;
+        this.uploading.set(false);
+      }
     }
     const { type, key, filename, mime } = stored;
     return firstValueFrom(
@@ -589,6 +640,16 @@ export class MessageComposerComponent {
       size: formatFileSize(file.size),
     });
     this.textarea()?.nativeElement.focus();
+  }
+
+  /** The X: also stops an upload in progress. The text stays. */
+  protected removeAttachment(): void {
+    if (this.uploading()) {
+      this.cancelledRun.next(this.sendRun++);
+      this.uploading.set(false);
+      this.sending.set(false);
+    }
+    this.clearAttachment();
   }
 
   protected clearAttachment(): void {

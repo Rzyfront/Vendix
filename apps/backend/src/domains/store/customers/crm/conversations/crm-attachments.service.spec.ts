@@ -10,6 +10,26 @@ import { CrmAttachmentsService } from './crm-attachments.service';
 import { CRM_ATTACHMENT_MAX_BYTES, isConversationAttachmentKey } from './crm-message-attachments';
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports
 
+/** Smallest MP4 structure the codec check reads. */
+const box = (type: string, ...content: Buffer[]) => {
+  const body = Buffer.concat(content);
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(body.length + 8);
+  head.write(type, 4, 'latin1');
+  return Buffer.concat([head, body]);
+};
+const track = (kind: string, codec: string) =>
+  box('trak', box('mdia',
+    box('hdlr', Buffer.alloc(8), Buffer.from(kind), Buffer.alloc(12)),
+    box('minf', box('stbl', box('stsd', Buffer.alloc(8), box(codec, Buffer.alloc(16))))),
+  ));
+const mp4 = (tracks: [string, string][], brand = 'isom') =>
+  Buffer.concat([
+    box('ftyp', Buffer.from(brand), Buffer.alloc(4)),
+    box('mdat', Buffer.alloc(32)),
+    box('moov', box('mvhd', Buffer.alloc(8)), ...tracks.map(([kind, codec]) => track(kind, codec))),
+  ]);
+
 describe('CrmAttachmentsService (QUI-1524)', () => {
   let dir: string;
 
@@ -115,6 +135,76 @@ describe('CrmAttachmentsService (QUI-1524)', () => {
     const plain = await jpeg().toBuffer();
     const second = await service.upload(7, 'image', fileOf('b.jpg', plain));
     expect(stored.get(second.key)!.body.equals(plain)).toBe(true);
+  });
+
+  it('foto que WhatsApp no acepta por su color (CMYK o 16 bits): sale como JPG normal', async () => {
+    const { service, stored } = setup();
+    const cmyk = await jpeg().toColourspace('cmyk').toBuffer();
+    const deep = await jpeg().toColourspace('rgb16').png().toBuffer();
+    expect((await sharp(cmyk).metadata()).space).toBe('cmyk');
+    expect((await sharp(deep).metadata()).depth).toBe('ushort');
+    for (const [name, content] of [['imprenta.jpg', cmyk], ['16.png', deep]] as const) {
+      const result = await service.upload(7, 'image', fileOf(name, content));
+      expect(result.mime).toBe('image/jpeg');
+      expect(await sharp(stored.get(result.key)!.body).metadata()).toMatchObject({
+        format: 'jpeg',
+        space: 'srgb',
+        depth: 'uchar',
+      });
+    }
+    const png = await jpeg().png().toBuffer();
+    const plain = await service.upload(7, 'image', fileOf('b.png', png));
+    expect(stored.get(plain.key)!.body.equals(png)).toBe(true);
+  });
+
+  it('foto liviana con demasiados píxeles: no se convierte y dice por qué', async () => {
+    const { service, stored } = setup();
+    const huge = await sharp({
+      create: { width: 8000, height: 5001, channels: 3, background: '#fff' },
+    }).webp({ effort: 0 }).toBuffer();
+    await expect(service.upload(7, 'image', fileOf('g.webp', huge))).rejects.toMatchObject({
+      errorCode: 'CRM_INBOX_013',
+      message: expect.stringContaining('40 megapíxeles'),
+    });
+    expect(stored.size).toBe(0);
+  });
+
+  it('video MP4 con H.264 y AAC, o sin sonido: se guarda tal cual', async () => {
+    const { service, stored } = setup();
+    for (const content of [mp4([['vide', 'avc1'], ['soun', 'mp4a']]), mp4([['vide', 'avc1']])]) {
+      const result = await service.upload(7, 'video', fileOf('Demostración.mp4', content));
+      expect(result).toMatchObject({
+        type: 'video',
+        mime: 'video/mp4',
+        filename: 'Demostración.mp4',
+        size_bytes: content.length,
+      });
+      expect(stored.get(result.key)).toEqual({ body: content, mime: 'video/mp4' });
+    }
+  });
+
+  it.each([
+    ['HEVC', mp4([['vide', 'hvc1'], ['soun', 'mp4a']])],
+    ['otro sonido', mp4([['vide', 'avc1'], ['soun', 'Opus']])],
+    ['dos pistas de sonido', mp4([['vide', 'avc1'], ['soun', 'mp4a'], ['soun', 'mp4a']])],
+    ['solo sonido', mp4([['soun', 'mp4a']])],
+    ['MOV renombrado', mp4([['vide', 'avc1']], 'qt  ')],
+    ['cortado', mp4([['vide', 'avc1']]).subarray(0, 60)],
+    ['otra cosa', Buffer.from('no es un video')],
+  ])('rechaza y explica un video con %s', async (_name, content) => {
+    const { service, stored } = setup();
+    await expect(service.upload(7, 'video', fileOf('v.mp4', content))).rejects.toMatchObject({
+      errorCode: 'CRM_INBOX_012',
+      message: expect.stringContaining('H.264'),
+    });
+    expect(stored.size).toBe(0);
+  });
+
+  it('rechaza un video de más de 16 MB', async () => {
+    const { service } = setup();
+    await expect(
+      service.upload(7, 'video', fileOf('v.mp4', mp4([['vide', 'avc1']]), 16 * 1024 * 1024 + 1)),
+    ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_013' });
   });
 
   it.each([

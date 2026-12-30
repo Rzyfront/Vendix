@@ -4,14 +4,16 @@ import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 
 /**
  * QUI-1524 · Files a person sends from the inbox. Limits and formats are the
- * ones of the WhatsApp Cloud API: images up to 5 MB, documents up to 100 MB.
+ * ones of the WhatsApp Cloud API: images up to 5 MB, videos up to 16 MB and
+ * documents up to 100 MB.
  */
-export const CRM_ATTACHMENT_TYPES = ['image', 'document'] as const;
+export const CRM_ATTACHMENT_TYPES = ['image', 'video', 'document'] as const;
 export type CrmAttachmentType = (typeof CRM_ATTACHMENT_TYPES)[number];
 
 const MB = 1024 * 1024;
 export const CRM_ATTACHMENT_MAX_BYTES: Record<CrmAttachmentType, number> = {
   image: 5 * MB,
+  video: 16 * MB,
   document: 100 * MB,
 };
 
@@ -32,6 +34,12 @@ export const CRM_DOCUMENT_MIMES: Record<string, string> = {
   ppt: 'application/vnd.ms-powerpoint',
   pptx: `${OOXML}.presentationml.presentation`,
   txt: 'text/plain',
+};
+
+const SENDABLE_MIMES: Record<CrmAttachmentType, string[]> = {
+  image: SENDABLE_IMAGE_MIMES,
+  video: ['video/mp4'],
+  document: Object.values(CRM_DOCUMENT_MIMES),
 };
 
 /** `media[0]` of an outbound message. The key is stored, never a signed URL. */
@@ -89,9 +97,7 @@ export async function resolveOutboundMedia(
   if (!stored) throw new VendixHttpException(ErrorCodes.CRM_INBOX_014);
   // The type comes from the stored file, not from what the client says.
   const mime = stored.contentType ?? '';
-  const allowed =
-    ref.type === 'image' ? SENDABLE_IMAGE_MIMES : Object.values(CRM_DOCUMENT_MIMES);
-  if (!allowed.includes(mime)) throw new VendixHttpException(ErrorCodes.CRM_INBOX_012);
+  if (!SENDABLE_MIMES[ref.type].includes(mime)) throw new VendixHttpException(ErrorCodes.CRM_INBOX_012);
   return {
     type: ref.type,
     mime,

@@ -945,6 +945,23 @@ describe('CrmConversationsService', () => {
         expect(row.media[0]).toMatchObject({ type: 'document', filename: 'Cotización 5.pdf' });
       });
 
+      it('video: sale como video, y no con un archivo que no lo es', async () => {
+        const { service, prisma, s3 } = setup();
+        as('ownerA');
+        const video = { type: 'video' as const, key: keyOf(STORE_A, 1, 'v.mp4'), filename: 'v.mp4' };
+        await expect(
+          service.send(1, { attachments: [video], client_request_id: 'req-00001530' }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'video/mp4', contentLength: 9 });
+        const message = await service.send(1, {
+          body: 'Así funciona',
+          attachments: [video],
+          client_request_id: 'req-00001531',
+        });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: 'Así funciona', media: [{ type: 'video', mime: 'video/mp4' }] });
+      });
+
       it('fuera de la ventana de 24 h no sale: CRM_WINDOW_CLOSED', async () => {
         const { service, outbound, s3 } = setup();
         as('ownerA');

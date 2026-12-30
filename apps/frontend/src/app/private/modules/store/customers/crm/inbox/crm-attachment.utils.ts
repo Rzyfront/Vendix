@@ -4,10 +4,16 @@ import { CrmAttachmentType } from './crm-inbox.interface';
 const MB = 1024 * 1024;
 const RULES: Record<CrmAttachmentType, { extensions: string[]; maxBytes: number; format: string; size: string }> = {
   image: {
-    extensions: ['jpg', 'jpeg', 'png', 'webp'],
+    extensions: ['jpg', 'jpeg', 'jfif', 'png', 'webp'],
     maxBytes: 5 * MB,
     format: 'Elige una foto JPG, PNG o WebP.',
     size: 'La foto pesa más de 5 MB, el máximo de WhatsApp. Elige una más liviana o envíala dentro de un PDF.',
+  },
+  video: {
+    extensions: ['mp4'],
+    maxBytes: 16 * MB,
+    format: 'Elige un video MP4.',
+    size: 'El video pesa más de 16 MB, el máximo de WhatsApp. Recórtalo o elige uno más liviano.',
   },
   document: {
     extensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'],
@@ -23,6 +29,7 @@ export const CAPTION_MAX_LENGTH = 1024;
 /** `accept` of the file input. MIME types make iPhone hand its photos as JPG. */
 export const ATTACHMENT_ACCEPT: Record<CrmAttachmentType, string> = {
   image: 'image/jpeg,image/png,image/webp',
+  video: 'video/mp4',
   document: RULES.document.extensions.map((ext) => `.${ext}`).join(','),
 };
 

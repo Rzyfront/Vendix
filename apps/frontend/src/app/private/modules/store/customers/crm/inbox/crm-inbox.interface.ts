@@ -471,7 +471,7 @@ export interface CrmInboxTemplates {
 }
 
 /** QUI-1524 · What a person can attach to a WhatsApp message. */
-export type CrmAttachmentType = 'image' | 'document';
+export type CrmAttachmentType = 'image' | 'video' | 'document';
 
 /** File stored by `POST :id/attachments`, ready to be sent. */
 export interface CrmUploadedAttachment {

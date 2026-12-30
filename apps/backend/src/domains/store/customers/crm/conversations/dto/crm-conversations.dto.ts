@@ -206,7 +206,7 @@ export class SendCrmMessageDto {
   @Type(() => CrmTemplateDto)
   template?: CrmTemplateDto;
 
-  /** QUI-1524 · One photo or document; `body` becomes its caption. */
+  /** QUI-1524 · One photo, video or document; `body` becomes its caption. */
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(1)

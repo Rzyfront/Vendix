@@ -43,7 +43,7 @@ import {
  *   GET   /store/customers/crm/conversations/:id          detail + 24 h window
  *   GET   /store/customers/crm/conversations/:id/messages cursor pagination
  *   POST  /store/customers/crm/conversations/:id/messages text, file or template (202)
- *   POST  /store/customers/crm/conversations/:id/attachments photo or document to send
+ *   POST  /store/customers/crm/conversations/:id/attachments photo, video or document to send
  *   POST  /store/customers/crm/conversations/:id/notes    internal note
  *   POST  /store/customers/crm/conversations/:id/read
  *   POST  /store/customers/crm/conversations/:id/close

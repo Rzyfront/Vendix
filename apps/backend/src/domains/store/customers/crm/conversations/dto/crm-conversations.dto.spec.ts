@@ -72,8 +72,10 @@ describe('SendCrmMessageDto · adjuntos (QUI-1524)', () => {
     }
   });
 
-  it('la subida solo admite foto o documento', async () => {
-    expect((await checkAs(UploadCrmAttachmentDto, { type: 'document' })).invalid).toEqual([]);
-    expect((await checkAs(UploadCrmAttachmentDto, { type: 'video' })).invalid).toEqual(['type']);
+  it('la subida solo admite foto, video o documento', async () => {
+    for (const type of ['image', 'video', 'document']) {
+      expect((await checkAs(UploadCrmAttachmentDto, { type })).invalid).toEqual([]);
+    }
+    expect((await checkAs(UploadCrmAttachmentDto, { type: 'audio' })).invalid).toEqual(['type']);
   });
 });

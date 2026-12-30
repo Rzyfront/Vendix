@@ -294,14 +294,14 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
     expect(next[2]).not.toBe(failed[2]);
   });
 
-  describe('QUI-1524 · fotos y documentos', () => {
+  describe('QUI-1524 · fotos, videos y documentos', () => {
     const preview = (host: HTMLElement) => host.querySelector('[data-testid="attachment-preview"]');
     const photo = () => new File(['foto'], 'foto.png', { type: 'image/png' });
     const pdf = () => new File(['%PDF-1.7'], 'Cotización.pdf', { type: 'application/pdf' });
 
     async function choose(
       fixture: ComponentFixture<MessageComposerComponent>,
-      kind: 'photo' | 'document',
+      kind: 'photo' | 'video' | 'document',
       file: File,
     ) {
       await settle(fixture);
@@ -320,13 +320,13 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       await settle(fixture);
     }
 
-    it('the clip offers Foto and Documento, and a click outside closes the menu', async () => {
+    it('the clip offers Foto, Video and Documento, and a click outside closes the menu', async () => {
       const { fixture, host } = setup();
       await settle(fixture);
       button(host, 'Adjuntar archivo')!.click();
       await settle(fixture);
       const items = Array.from(host.querySelectorAll('[role="menuitem"]')).map((i) => i.textContent?.trim());
-      expect(items).toEqual(['Foto', 'Documento']);
+      expect(items).toEqual(['Foto', 'Video', 'Documento']);
       document.body.click();
       await settle(fixture);
       expect(host.querySelector('[role="menu"]')).toBeNull();
@@ -375,6 +375,61 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       expect(request.attachments[0].filename).toBe('Cotización.pdf');
     });
 
+    it('a video goes out as a video; another format or more than 16 MB does not', async () => {
+      const { fixture, host, inbox, toast } = setup();
+      await choose(fixture, 'video', new File(['x'], 'clip.mov'));
+      await choose(fixture, 'video', new File([new Uint8Array(16 * 1024 * 1024 + 1)], 'largo.mp4'));
+      expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(preview(host)).toBeNull();
+
+      await choose(fixture, 'video', new File(['x'], 'demo.mp4', { type: 'video/mp4' }));
+      await send(fixture);
+      expect(inbox.uploadAttachment).toHaveBeenCalledOnceWith(5, 'video', jasmine.any(File));
+      expect(inbox.send.calls.mostRecent().args[1].attachments[0].type).toBe('video');
+    });
+
+    it('a heavy file stopped without an answer talks about its size; a light one does not', async () => {
+      const { fixture, host, inbox } = setup();
+      const problem = () => host.querySelector('[data-testid="attachment-error"]')?.textContent;
+      inbox.uploadAttachment.and.returnValue(throwError(() => ({ status: 0, error: new ProgressEvent('error') })));
+      await choose(fixture, 'document', new File([new Uint8Array(21 * 1024 * 1024)], 'plano.pdf'));
+      await send(fixture);
+      expect(problem()).toContain('muy pesado');
+
+      await choose(fixture, 'document', pdf());
+      await send(fixture);
+      expect(problem()).toBeTruthy();
+      expect(problem()).not.toContain('muy pesado');
+    });
+
+    it('the X cancels an upload in progress: nothing is sent and the text stays', async () => {
+      const { fixture, host, inbox, toast } = setup();
+      const upload = new Subject<unknown>();
+      inbox.uploadAttachment.and.returnValue(upload);
+      await choose(fixture, 'photo', photo());
+      await type(fixture, 'Mira');
+      await send(fixture);
+      expect(textarea(host).disabled).toBeTrue();
+
+      button(host, 'Cancelar envío')!.click();
+      await settle(fixture);
+      expect(upload.observed).toBeFalse();
+      expect(preview(host)).toBeNull();
+      expect(textarea(host).disabled).toBeFalse();
+      expect(textarea(host).value).toBe('Mira');
+      expect(inbox.send).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('once the file is stored and the message is going out, it can no longer be cancelled', async () => {
+      const { fixture, host, inbox } = setup();
+      inbox.send.and.returnValue(new Subject<unknown>());
+      await choose(fixture, 'photo', photo());
+      await send(fixture);
+      expect(button(host, 'Cancelar envío')).toBeNull();
+      expect(button(host, 'Quitar archivo')!.disabled).toBeTrue();
+    });
+
     it('a failed send says why, keeps the file, and the retry neither uploads nor sends twice', async () => {
       const { fixture, host, inbox } = setup();
       inbox.send.and.returnValues(
@@ -403,6 +458,7 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       await send(fixture);
       expect(inbox.send).not.toHaveBeenCalled();
       expect(host.textContent).toContain('Pasaron más de 24 horas desde el último mensaje del cliente');
+      expect(button(host, 'Adjuntar archivo')).toBeNull();
       const templates = host.querySelector('[data-testid="window-closed-templates"]') as HTMLButtonElement;
       templates.click();
       await settle(fixture);
@@ -455,6 +511,13 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       const { fixture, host } = setup({ conversation: conversation({ channel: 'sms' }) });
       await settle(fixture);
       expect(button(host, 'Adjuntar archivo')).toBeNull();
+    });
+
+    it('outside the 24 h window there is no clip', async () => {
+      const { fixture, host } = setup({ conversation: conversation({ window_open: false }) });
+      await settle(fixture);
+      expect(button(host, 'Adjuntar archivo')).toBeNull();
+      expect(host.querySelector('[data-testid="window-closed-templates"]')).not.toBeNull();
     });
   });
 });

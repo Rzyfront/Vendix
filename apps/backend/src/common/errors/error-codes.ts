@@ -12007,17 +12007,18 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Completa todos los datos de la plantilla antes de enviarla.',
   },
-  // QUI-1524: fotos y documentos desde la Bandeja.
+  // QUI-1524: fotos, videos y documentos desde la Bandeja.
   CRM_INBOX_012: {
     code: 'CRM_INBOX_012',
     httpStatus: 422,
     devMessage:
-      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, o un documento PDF, Word, Excel, PowerPoint o TXT.',
+      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4 o un documento PDF, Word, Excel, PowerPoint o TXT.',
   },
   CRM_INBOX_013: {
     code: 'CRM_INBOX_013',
     httpStatus: 413,
-    devMessage: 'El archivo es muy pesado. Las fotos van hasta 5 MB y los documentos hasta 100 MB.',
+    devMessage:
+      'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos hasta 16 MB y los documentos hasta 100 MB.',
   },
   // La key no existe o no se subió para esta conversación.
   CRM_INBOX_014: {
