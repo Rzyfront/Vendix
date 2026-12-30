@@ -50,6 +50,8 @@ export const IMAGE_REFERENCE_COLUMNS = [
   'learning_route_slides.content',
   'learning_route_versions.thumbnail_url',
   'learning_route_versions.content',
+  'learning_route_media.s3_key',
+  'learning_route_media_requests.base_image_key',
   'support_attachments.thumbnail_url',
   'support_attachments.thumbnail_key',
   'store_app_media.thumb_key',

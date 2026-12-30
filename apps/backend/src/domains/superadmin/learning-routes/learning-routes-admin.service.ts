@@ -44,7 +44,7 @@ import type {
   SaveLearningRouteDto,
 } from './dto/learning-route.dto';
 
-const IMAGES_PATH = 'global/learning-routes/images';
+export const LEARNING_IMAGES_PATH = 'global/learning-routes/images';
 export const LEARNING_AUDIO_PATH = 'global/learning-routes/audio';
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const NO_EXAM: LearningExam = { enabled: false, questions: [] };
@@ -483,11 +483,35 @@ export class LearningRoutesAdminService {
     }, TX);
   }
 
+  /**
+   * Pone la imagen recién creada, solo si la diapositiva sigue con la que tenía al
+   * pedirla. Como la voz, no cambia la revisión.
+   */
+  async attachImage(
+    id: number,
+    slideKey: string,
+    imageKey: string,
+    previousKey: string | null,
+  ): Promise<void> {
+    if (!isLearningImageKey(imageKey)) this.invalid('Una imagen no es de Vendix.');
+    await this.prisma.$transaction(async (tx: Tx) => {
+      await tx.video_series.updateMany({
+        where: { id, kind: 'slides' },
+        data: { updated_at: new Date() },
+      });
+      const { count } = await tx.learning_route_slides.updateMany({
+        where: { route_id: id, key: slideKey, image_key: previousKey },
+        data: { image_key: imageKey, updated_at: new Date() },
+      });
+      if (count) await this.markChanged(tx, id);
+    }, TX);
+  }
+
   async uploadImage(file: Express.Multer.File | undefined) {
     if (!file) throw new VendixHttpException(ErrorCodes.MEDIA_FILE_REQUIRED_001);
     if (!IMAGE_TYPES.includes(file.mimetype))
       throw new VendixHttpException(ErrorCodes.MEDIA_FILE_TYPE_001);
-    const { key } = await this.s3.uploadImage(file.buffer, `${IMAGES_PATH}/${randomUUID()}.webp`, {
+    const { key } = await this.s3.uploadImage(file.buffer, `${LEARNING_IMAGES_PATH}/${randomUUID()}.webp`, {
       context: ImageContext.HELP_CENTER,
     });
     return { key, url: await this.media.sign(key) };

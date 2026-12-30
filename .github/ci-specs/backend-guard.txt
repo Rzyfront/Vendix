@@ -210,6 +210,9 @@ src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documen
 src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.flow.spec.ts
 src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-fiscal.service.spec.ts
 src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-pdf.service.spec.ts
+src/domains/superadmin/learning-routes/ai/learning-route-designer.service.spec.ts
+src/domains/superadmin/learning-routes/ai/learning-route-proposal.spec.ts
+src/domains/superadmin/learning-routes/ai/learning-routes-ai.guard.spec.ts
 src/domains/superadmin/monitoring/interceptors/performance.interceptor.spec.ts
 src/domains/superadmin/organizations/organizations.service.identity.spec.ts
 src/domains/superadmin/stores/stores-settings-event.spec.ts

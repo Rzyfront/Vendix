@@ -96,6 +96,8 @@ export const LEARNING_LIMITS = {
   button_label: 60,
   href: 500,
   image_alt: 240,
+  image_prompt: 1200,
+  ai_instruction: 2000,
   note: 160,
   exam_min_questions: 3,
   exam_max_questions: 5,
@@ -508,23 +510,52 @@ export interface LearningAiProposal {
   draft: LearningRouteDraftInput;
   changed_slides: string[];
   video_ids: number[];
+  /** Los de `video_ids`, con lo que hace falta para mostrarlos antes de aplicar. */
+  videos: { id: number; title: string }[];
+  /** Tiempo aproximado de toda la ruta, con sus videos. */
+  duration_seconds: number;
   /** Imágenes por crear después de aplicar. */
   image_prompts: { slide_key: string; prompt: string }[];
+}
+
+/** Crear una propuesta tarda más que una petición: corre aparte y se consulta. */
+export interface LearningAiJob {
+  status: 'pending' | 'ready' | 'failed';
+  /** Solo en `ready`. */
+  proposal: LearningAiProposal | null;
+  /** Frase para la persona, solo si falló. */
+  error: string | null;
 }
 
 export interface LearningMediaRequest {
   kind: 'audio' | 'image';
   slide_key: string;
-  /** Solo imagen. La voz siempre lee el guion guardado. */
+  /**
+   * Solo imagen: qué se debe ver. Sin ella se repite la última que se pidió para
+   * esa diapositiva. La voz siempre lee el guion guardado.
+   */
   prompt?: string;
 }
 
+/** Lo último que se pidió para una diapositiva. */
 export interface LearningMediaJob {
   slide_key: string;
   kind: 'audio' | 'image';
   status: 'pending' | 'ready' | 'failed';
   /** Frase para la persona, solo si falló. */
   error: string | null;
+  /** Solo imagen: lo que se pidió ver. */
+  prompt?: string;
+  /** Solo imagen lista. */
+  image?: {
+    key: string;
+    url: string | null;
+    /**
+     * La que tenía la diapositiva al pedirla. Solo se pone sola si sigue igual; vacío
+     * (`''`) = ya no se espera, porque se deshizo la propuesta que la pidió.
+     */
+    replaces: string | null;
+  };
 }
 
 // ── Reglas puras ────────────────────────────────────────────────────────────

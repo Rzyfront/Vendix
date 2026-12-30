@@ -775,6 +775,9 @@
 **/shared/directives/currency-input.directive.spec.ts
 **/shared/directives/no-pull-refresh-zones.spec.ts
 **/shared/directives/pull-to-refresh.directive.spec.ts
+**/shared/learning-routes/ai/learning-ai-panel.component.spec.ts
+**/shared/learning-routes/ai/learning-ai.service.spec.ts
+**/shared/learning-routes/ai/learning-ai.session.spec.ts
 **/shared/learning-routes/learning-routes.services.spec.ts
 **/shared/official-fiscal/official-fiscal.model.spec.ts
 **/shared/pipes/currency/currency.pipe.spec.ts

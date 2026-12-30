@@ -9769,6 +9769,7 @@ model video_series {
   ratings           learning_route_ratings[]
   comments          learning_route_comments[]
   questions         learning_route_questions[]
+  media_requests    learning_route_media_requests[]
 
   @@index([status])
   @@index([module])
@@ -9863,7 +9864,34 @@ model learning_route_media {
   created_at   DateTime  @default(now()) @db.Timestamp(6)
   updated_at   DateTime  @default(now()) @db.Timestamp(6)
 
+  requests learning_route_media_requests[]
+
   @@unique([kind, fingerprint])
+}
+
+/// QUI-1503: la última voz y la última imagen que se pidió para cada diapositiva. Dos
+/// diapositivas pueden compartir el mismo archivo ya pagado.
+model learning_route_media_requests {
+  id             Int      @id @default(autoincrement())
+  route_id       Int
+  slide_key      String   @db.Uuid
+  /// audio | image
+  kind           String   @db.VarChar(10)
+  media_id       Int
+  /// Solo imagen: lo que se pidió ver, para reintentar sin escribirlo otra vez.
+  prompt         String?  @db.VarChar(1200)
+  /// Imagen que tenía la diapositiva al pedirla: si alguien la cambió, no se pisa.
+  base_image_key String?  @db.Text
+  /// Solo voz: huella del guion que lee.
+  script_hash    String?  @db.Char(64)
+  created_at     DateTime @default(now()) @db.Timestamp(6)
+  updated_at     DateTime @default(now()) @db.Timestamp(6)
+
+  route video_series         @relation(fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  media learning_route_media @relation(fields: [media_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([route_id, slide_key, kind])
+  @@index([media_id])
 }
 
 /// QUI-1503: una persona EN una tienda, con su alias al azar. Es el único lugar de

@@ -832,6 +832,10 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
+  'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.propose':
+    SINGLE_RECORD,
+  'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.requestMedia':
+    SELECTION_ACTION,
   'domains/superadmin/learning-routes/learning-routes-admin.controller.ts#LearningRoutesAdminController.saveDraft':
     SINGLE_RECORD,
   'domains/superadmin/learning-routes/learning-routes-admin.controller.ts#LearningRoutesAdminController.uploadImage':
