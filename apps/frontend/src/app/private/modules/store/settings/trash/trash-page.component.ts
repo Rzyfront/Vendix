@@ -78,7 +78,14 @@ const elements = (count: number) => (count === 1 ? '1 elemento' : `${count.toLoc
       />
 
       <div class="px-2 pb-2 pt-3 md:p-4">
-        @if (failed()) {
+        @if (forbidden()) {
+          <app-empty-state
+            icon="lock"
+            title="No tienes permiso para ver la papelera"
+            description="Solo el dueño o un administrador puede consultar y eliminar datos definitivamente."
+            [showActionButton]="false"
+          />
+        } @else if (failed()) {
           <app-empty-state
             mode="error"
             icon="alert-circle"
@@ -168,6 +175,7 @@ export class TrashPageComponent {
   readonly page = signal(1);
   readonly loading = signal(true);
   readonly failed = signal(false);
+  readonly forbidden = signal(false);
   readonly search = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly toDelete = signal<TrashItem | null>(null);
@@ -252,6 +260,7 @@ export class TrashPageComponent {
     this.request?.unsubscribe();
     this.loading.set(true);
     this.failed.set(false);
+    this.forbidden.set(false);
     this.request = this.api
       .list({
         page: this.page(),
@@ -268,9 +277,10 @@ export class TrashPageComponent {
           // The last row of the last page was deleted: go to the page that exists.
           if (!result.items.length && result.total > 0 && this.page() > this.totalPages()) this.onPage(this.totalPages());
         },
-        error: () => {
+        error: (err: { status?: number }) => {
           this.loading.set(false);
-          this.failed.set(true);
+          if (err?.status === 403) this.forbidden.set(true);
+          else this.failed.set(true);
         },
       });
   }

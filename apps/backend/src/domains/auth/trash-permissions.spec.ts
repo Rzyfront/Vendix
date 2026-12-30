@@ -12,7 +12,7 @@ const NONE = [
 ];
 const MIGRATION = resolve(
   __dirname,
-  '../../../prisma/migrations/20270704153000_trash_permissions/migration.sql',
+  '../../../prisma/migrations/20270706090000_trash_permissions/migration.sql',
 );
 
 /** QUI-1530 — solo el dueño y el administrador ven la papelera y eliminan para siempre. */

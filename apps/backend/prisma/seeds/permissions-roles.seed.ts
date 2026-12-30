@@ -2093,7 +2093,7 @@ export async function seedPermissionsAndRoles(
       method: 'DELETE',
     },
     // Papelera de reciclaje (QUI-1530): borra para siempre; solo dueño y admin.
-    // Mismas filas y pares en 20270704153000_trash_permissions; los compara
+    // Mismas filas y pares en 20270706090000_trash_permissions; los compara
     // `src/domains/auth/trash-permissions.spec.ts`.
     {
       name: 'store:trash:read',

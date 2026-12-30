@@ -161,4 +161,13 @@ describe('Papelera de reciclaje', () => {
     expect(page().actions[0].show!(page().rows()[0])).toBeFalse();
     expect(page().barActions()).toEqual([]);
   });
+
+  it('si el servidor responde 403 muestra falta de permiso en vez de error de conexión', async () => {
+    fixture = TestBed.createComponent(TrashPageComponent);
+    await fixture.whenStable();
+    listRequest().flush({ message: 'Forbidden' }, { status: 403, statusText: 'Forbidden' });
+    await fixture.whenStable();
+    expect(text()).toContain('No tienes permiso para ver la papelera');
+    expect(text()).not.toContain('Revisa tu conexión');
+  });
 });
