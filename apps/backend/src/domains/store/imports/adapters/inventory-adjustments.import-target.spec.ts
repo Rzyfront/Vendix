@@ -239,6 +239,19 @@ interface World {
   all<T>(sql: Prisma.Sql): Promise<T[]>;
 }
 
+interface PlanNode {
+  'Actual Rows': number;
+  'Actual Loops': number;
+  'Rows Removed by Filter'?: number;
+  'Rows Removed by Join Filter'?: number;
+  Plans?: PlanNode[];
+}
+
+/** Rows every node of a measured plan went through. */
+const rowsRead = (node: PlanNode): number =>
+  (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Join Filter'] ?? 0)) * node['Actual Loops'] +
+  (node.Plans ?? []).reduce((sum, child) => sum + rowsRead(child), 0);
+
 let seq = 0;
 const uid = () => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
 
@@ -681,6 +694,40 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const entry = (await effectsOf(w, items[0].id)).find((e) => e.kind === 'accounting_entry');
       expect(entry?.ref_status).toBe('pending');
       expect(productId).toBeGreaterThan(0);
+    });
+  });
+
+  it('en una tienda que las estadísticas no conocen, buscar los asientos por emitir no recorre todos los ajustes por cada uno', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku, cost_price: 10 });
+      const { items } = await w.load('initial_stock', [{ sku, quantity: 12, unit_cost: 15 }]);
+      // Las estadísticas son de antes de la carga, que ya va por 2.000 ajustes emitidos.
+      await h.tx.$executeRaw(Prisma.sql`ANALYZE import_run_effects, inventory_adjustments`);
+      await h.tx.$executeRaw(Prisma.sql`
+        WITH made AS (
+          INSERT INTO inventory_adjustments (organization_id, product_id, location_id, adjustment_type, quantity_before, quantity_after, quantity_change)
+          SELECT a.organization_id, a.product_id, a.location_id, a.adjustment_type, 0, 1, 1
+          FROM inventory_adjustments a, generate_series(1, 2000) WHERE a.id = ${items[0].entity_id} RETURNING id)
+        INSERT INTO import_run_effects (run_id, store_id, organization_id, item_id, kind, ref_table, ref_id, ref_status)
+        SELECT ${w.run.id}, ${w.store.store_id}, ${w.store.organization_id}, ${items[0].id}, 'accounting_entry', 'inventory_adjustments', made.id, 'pending' FROM made`);
+      const asked: Prisma.Sql[] = [];
+      (w.target as unknown as { prisma: unknown }).prisma = {
+        withoutScope: () => ({
+          $queryRaw: (sql: Prisma.Sql) => (asked.push(sql), h.tx.$queryRaw(sql)),
+          $executeRaw: (sql: Prisma.Sql) => h.tx.$executeRaw(sql),
+        }),
+      };
+      const plan = async () => {
+        const [row] = await w.all<Record<string, [{ Plan: PlanNode }]>>(
+          Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${asked[0]}`,
+        );
+        return rowsRead(row['QUERY PLAN'][0].Plan);
+      };
+      const snapshot = { store_id: w.store.store_id, organization_id: w.store.organization_id, user_id: w.store.user_id };
+      await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 1 });
+      expect(await plan()).toBeLessThan(20_000);
     });
   });
 

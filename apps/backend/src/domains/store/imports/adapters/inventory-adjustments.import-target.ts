@@ -3316,6 +3316,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    *
    * One at a time, waiting for each entry: the engine numbers entries with
    * «last + 1», so a page emitted at once collides on its unique number.
+   *
+   * Each adjustment is looked up by its id (`OFFSET 0`, `+ 0`): in a store the
+   * statistics do not know yet, the planner expects one adjustment and pairs
+   * every one of the organization with every effect of the run, on each page.
    */
   async afterCommit(
     runPublicId: string,
@@ -3339,8 +3343,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           l."store_id" AS location_store_id
         FROM "import_run_effects" f
         JOIN "import_runs" r ON r."id" = f."run_id" AND r."store_id" = f."store_id"
-        JOIN "inventory_adjustments" a ON a."id" = f."ref_id"
-          AND a."organization_id" = ${snapshot.organization_id}
+        CROSS JOIN LATERAL (
+          SELECT x."adjustment_type", x."quantity_change", x."location_id"
+          FROM "inventory_adjustments" x
+          WHERE x."id" = f."ref_id" AND x."organization_id" + 0 = ${snapshot.organization_id}
+          OFFSET 0
+        ) a
         JOIN "inventory_locations" l ON l."id" = a."location_id"
         WHERE ${tenantSql(store, 'f')} AND r."public_id" = ${runPublicId}::uuid
           AND f."kind" = 'accounting_entry' AND f."ref_status" = 'emit_pending'

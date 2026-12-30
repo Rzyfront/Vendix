@@ -997,8 +997,8 @@ export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'ki
   };
 }
 
-/** Records undone in one transaction when they are several products (u5-38). */
-const TOGETHER_ITEMS = 20;
+/** Records undone in one transaction when they are several products (u5-38; lowered to five products in u6-12 so entry numbering stays under 5 s). */
+const TOGETHER_ITEMS = 10;
 
 /**
  * The units of a page as they are undone: consecutive products, each with its
