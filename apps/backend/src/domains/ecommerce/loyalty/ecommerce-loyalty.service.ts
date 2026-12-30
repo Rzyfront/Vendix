@@ -100,6 +100,7 @@ export class EcommerceLoyaltyService {
         terms_version: dto.terms_version,
         source: dto.source,
         order_id,
+        at_table: table !== null,
         session_customer_id: site.customer_id,
       });
       // El plano de mesas muestra el nombre del cliente.

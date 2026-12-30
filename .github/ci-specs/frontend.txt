@@ -573,6 +573,7 @@
 **/public/service-page/service-page-home.component.spec.ts
 **/public/service-page/service-page.util.spec.ts
 **/public/store-home/store-home.component.spec.ts
+**/public/vexi-public/vexi-public-widget.component.spec.ts
 **/public/tools/margin-calculator/margin-calculator-page.component.spec.ts
 **/public/tools/margin-calculator/margin-calculator.spec.ts
 **/public/vendix-whatsapp.spec.ts

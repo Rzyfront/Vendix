@@ -221,7 +221,7 @@ export class LoyaltyCardComponent {
   });
   readonly removal = computed(
     () =>
-      'Este enlace deja de abrir y borramos tu nombre y tu celular de la tarjeta. Tus sellos y premios dejan de estar disponibles. ' +
+      'Este enlace deja de abrir y borramos tu nombre y tu celular de la tarjeta. Tus sellos y premios dejan de estar disponibles; si la activas otra vez y la confirmas en la caja o con tu cuenta, vuelve tu avance. ' +
       `Eliminarla no cambia tu permiso de promociones de ${this.card()?.signup_store_name ?? 'la tienda'}: si no las quieres, apágalas antes en «Mis datos».`,
   );
   private readonly format = (value: number) => this.money.format(value);

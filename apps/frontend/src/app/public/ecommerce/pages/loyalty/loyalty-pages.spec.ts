@@ -88,6 +88,7 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     expect(el.textContent).toContain('Empiezas con un sello de regalo.');
     expect(el.textContent).not.toMatch(/Apple|Google/);
     expect(el.textContent).not.toContain('Si ya tenías tarjeta');
+    expect(el.textContent).not.toContain('Si la mesa está');
     expect(el.querySelector<HTMLInputElement>('[data-testid="promotions"]')?.checked).toBeFalse();
   });
 
@@ -127,6 +128,7 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     const enroll = jasmine.createSpy().and.returnValue(of({ card_token: TOKEN }));
     const { page, el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll }, { table: 'mesa-1', pedido: 'pedido-1' });
     expect(el.textContent).toContain('Si ya tenías tarjeta, una compra que pagaste sin tus datos no suma sellos después.');
+    expect(el.textContent).toContain('Si la mesa está a nombre de otra persona, esta compra no suma en tu tarjeta.');
     spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
     page.name.set('Ana');
     page.phone.set('3000000001');
@@ -221,6 +223,7 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
   it('las promociones son de la sede donde se activó, y al eliminar avisa que siguen', async () => {
     const { page, el } = await render(LoyaltyCardComponent, { card: () => of(CARD) });
     expect(el.textContent).toContain('Quiero recibir promociones de Sede Centro');
+    expect(page.removal()).toContain('vuelve tu avance');
     expect(page.removal()).toContain('no cambia tu permiso de promociones de Sede Centro');
   });
 

@@ -81,6 +81,8 @@ export interface EnrollInput {
   source: CardSource;
   /** La orden desde la que se activa: la de la mesa o la que acaba de hacer. */
   order_id?: number | null;
+  /** La orden es la de una mesa abierta, no la de un enlace impreso. */
+  at_table?: boolean;
   /** Quien entró con su cuenta en esta tienda. */
   session_customer_id?: number | null;
 }
@@ -113,6 +115,15 @@ const confirmedByAccount = (customer_id: number) => ({
   confirmed_at: new Date(),
   confirmed_how: 'account',
 });
+
+/** Un nombre de relleno: en la mesa no escribió el suyo. */
+const PLACEHOLDER_NAMES: readonly string[] = ['invitado', 'cliente'];
+
+const firstWord = (name: string): string =>
+  name.normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase().split(/\s+/)[0];
+
+/** Cuánto antes que la orden pudo identificarse: en algunas mesas la abre después el mesero. */
+const SAME_VISIT_MS = 3_600_000;
 
 /** Otra activación con el mismo celular ganó el puesto. */
 class HolderMoved extends Error {}
@@ -169,11 +180,12 @@ export class LoyaltyCardsService {
     // La tarjeta ya existe: un fallo de los sellos no la quita.
     const failed = (error: Error) =>
       this.logger.error(`Tarjeta ${card.id}: activada sin sellos al día: ${error.message}`);
-    if (input.order_id) {
-      await this.linkOrder(card, input.order_id, input.store_id, born).catch(async (error: Error) => {
+    const { order_id } = input;
+    if (order_id) {
+      await this.linkOrder(card, { ...input, order_id }, born).catch(async (error: Error) => {
         failed(error);
         // El barrido no ve una inscripción: si la venta alcanzó a enlazarse, se vuelve a pedir.
-        await this.evaluator.wake(input.store_id, { type: 'order', id: input.order_id! });
+        await this.evaluator.wake(input.store_id, { type: 'order', id: order_id });
       });
     }
     await this.ledger.welcome(card.account_id).catch(failed);
@@ -228,17 +240,57 @@ export class LoyaltyCardsService {
       if (owners.length) return known(await this.pickOwner(owners, input));
     }
 
+    // Como lo escribe la gente aquí, para que las demás búsquedas lo encuentren.
+    const saved_phone = phone.startsWith('+57') ? phone.slice(3) : phoneDigits(phone);
+    const diner = await this.tableGuest(this.prisma, input);
+    if (diner?.same_name) {
+      // En la mesa ya había dado su nombre: se completa esa ficha, no se crea otra.
+      const { count } = await this.prisma.users.updateMany({
+        where: { id: diner.id, OR: [{ phone: null }, { phone: '' }] },
+        data: { phone: saved_phone, updated_at: new Date() },
+      });
+      if (count > 0) return { customer_id: diner.id, status: 'new', phone_key };
+    }
+
     const guest = await this.inStore(store_id, program.organization_id, () =>
       this.customers.resolveTableGuestCustomer(store_id, {
         first_name: input.first_name,
         last_name: input.last_name,
-        // Como lo escribe la gente aquí, para que las demás búsquedas lo encuentren.
-        phone: phone.startsWith('+57') ? phone.slice(3) : phoneDigits(phone),
+        phone: saved_phone,
       }),
     );
     return guest.was_created
       ? { customer_id: guest.customer_id, status: 'new', phone_key }
       : known(guest.customer_id);
+  }
+
+  /**
+   * Quien en esta mesa se identificó sin celular en esta misma visita: una ficha con un
+   * nombre o un correo y nada más. Con otro nombre es otra persona: no cuenta.
+   */
+  private async tableGuest(
+    db: Pick<Tx, 'orders'>,
+    { at_table, order_id, store_id, first_name }: EnrollInput,
+  ): Promise<{ id: number; same_name: boolean } | null> {
+    if (!at_table || !order_id) return null;
+    const order = await db.orders.findFirst({
+      where: {
+        id: order_id,
+        store_id,
+        users: { OR: [{ phone: null }, { phone: '' }], loyalty_accounts: { none: {} } },
+      },
+      select: {
+        created_at: true,
+        users: { select: { id: true, first_name: true, created_at: true } },
+      },
+    });
+    const guest = order?.users;
+    if (!order?.created_at || !guest?.created_at) return null;
+    if (guest.created_at.getTime() < order.created_at.getTime() - SAME_VISIT_MS) return null;
+    if ((await db.orders.count({ where: { customer_id: guest.id, id: { not: order_id } } })) > 0) return null;
+    const name = firstWord(guest.first_name);
+    const same_name = name === firstWord(first_name);
+    return same_name || PLACEHOLDER_NAMES.includes(name) ? { id: guest.id, same_name } : null;
   }
 
   /** Varios clientes con el mismo celular: el de esta orden, el que ya tiene tarjeta o el más antiguo. */
@@ -382,15 +434,19 @@ export class LoyaltyCardsService {
    * toca, como al editarla: esa compra no se enlaza ni da sello. `order_id` lo da el
    * servidor, a partir del enlace de la mesa o del pedido.
    *
+   * Sin confirmar, la orden sigue sin cliente: la factura y las reseñas saldrían a
+   * nombre del dueño del celular. El sello llega por el enlace (`loyaltyCustomer`) y la
+   * compra pasa a su nombre cuando la caja lo confirma.
+   *
    * Una venta ya pagada solo se toma si la tarjeta nace con ella (`born`): el tiquete
    * trae ese enlace impreso, y con una tarjeta de antes se juntarían sellos ajenos.
    */
   private async linkOrder(
-    card: { id: number; account_id: number },
-    order_id: number,
-    store_id: number,
+    card: { id: number; account_id: number; link_status: string },
+    input: EnrollInput & { order_id: number },
     born: boolean,
   ): Promise<void> {
+    const { order_id, store_id } = input;
     const source = { type: 'order', id: order_id } as const;
     const { customer_id, organization_id } = await this.prisma.loyalty_accounts.findUniqueOrThrow({
       where: { id: card.account_id },
@@ -398,32 +454,32 @@ export class LoyaltyCardsService {
     });
     const outcome = await this.inStore(store_id, organization_id, () =>
       this.prisma.$transaction(async (tx: Tx): Promise<'linked' | 'paid_before' | 'not_own'> => {
+        // Con la orden tomada: un cobro u otra activación a la vez espera a saber de quién es.
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE`;
         if (!born) {
-          // Con la orden tomada: un cobro a la vez espera a saber de quién es.
-          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE`;
           const sale = await readLoyaltySale(tx, source);
           if (sale?.paid_at && sale.balance_due <= 0) return 'paid_before';
         }
-        const open_receivables = await tx.accounts_receivable.count({
-          where: {
-            store_id,
-            source_type: { in: ['credit_sale', 'order'] },
-            source_id: order_id,
-            balance: { gt: 0 },
-            status: { notIn: ['paid', 'cancelled', 'written_off'] },
+        const order = await tx.orders.findFirst({
+          where: { id: order_id, store_id },
+          select: {
+            customer_id: true,
+            loyalty_card_orders: { select: { card: { select: { account_id: true } } } },
           },
         });
-        const count = open_receivables ? 0 : await this.takeOrder(tx, order_id, store_id, customer_id);
-        if (count > 0) {
-          await this.history.record(tx, {
-            orderId: order_id,
-            storeId: store_id,
-            type: 'customer_changed',
-            payload: { from_customer_id: null, to_customer_id: customer_id },
-          });
-        } else {
-          const own = await tx.orders.count({ where: { id: order_id, store_id, customer_id } });
-          if (own === 0) return 'not_own';
+        if (!order) return 'not_own';
+        if (order.customer_id !== customer_id) {
+          // Otra persona ya la sumó a su tarjeta.
+          if (order.loyalty_card_orders.some((row) => row.card.account_id !== card.account_id)) {
+            return 'not_own';
+          }
+          const allowed =
+            order.customer_id !== null
+              ? (await this.tableGuest(tx, input)) !== null
+              : card.link_status === 'unconfirmed'
+                ? await this.isFree(tx, order_id, store_id)
+                : await this.takeOrder(tx, order_id, store_id, customer_id);
+          if (!allowed) return 'not_own';
         }
         await tx.loyalty_card_orders.createMany({ data: [{ card_id: card.id, order_id }] });
         return 'linked';
@@ -437,19 +493,68 @@ export class LoyaltyCardsService {
     }
   }
 
-  /** Pone el cliente solo si no hay otro ni factura viva, en una misma escritura. */
-  private async takeOrder(tx: Tx, order_id: number, store_id: number, customer_id: number) {
-    const { count } = await tx.orders.updateMany({
+  /** Sin cliente, ni factura viva, ni cartera abierta. */
+  private async isFree(tx: Tx, order_id: number, store_id: number): Promise<boolean> {
+    const open_receivables = await tx.accounts_receivable.count({
       where: {
-        id: order_id,
         store_id,
-        customer_id: null,
-        invoices: { none: LIVE_TITULAR_INVOICE_WHERE },
+        source_type: { in: ['credit_sale', 'order'] },
+        source_id: order_id,
+        balance: { gt: 0 },
+        status: { notIn: ['paid', 'cancelled', 'written_off'] },
       },
+    });
+    if (open_receivables > 0) return false;
+    return (await tx.orders.count({ where: this.freeOrder(order_id, store_id) })) > 0;
+  }
+
+  private freeOrder(id: number, store_id: number) {
+    return { id, store_id, customer_id: null, invoices: { none: LIVE_TITULAR_INVOICE_WHERE } };
+  }
+
+  /** Pone el cliente solo si la orden está libre, y lo anota en su historial. */
+  private async takeOrder(
+    tx: Tx,
+    order_id: number,
+    store_id: number,
+    customer_id: number,
+  ): Promise<boolean> {
+    if (!(await this.isFree(tx, order_id, store_id))) return false;
+    // Se vuelve a mirar en la misma escritura: la factura pudo nacer entre tanto.
+    const { count } = await tx.orders.updateMany({
+      where: this.freeOrder(order_id, store_id),
       // Una orden lleva cliente o alias, nunca los dos (`orders_customer_xor_alias`).
       data: { customer_id, customer_alias: null, updated_at: new Date() },
     });
-    return count;
+    if (count === 0) return false;
+    await this.history.record(tx, {
+      orderId: order_id,
+      storeId: store_id,
+      type: 'customer_changed',
+      payload: { from_customer_id: null, to_customer_id: customer_id },
+    });
+    return true;
+  }
+
+  /** Confirmada la persona, las compras de ese enlace que seguían sin cliente pasan a su nombre. */
+  private async takeLinkedOrders(
+    card_id: number,
+    customer_id: number,
+    organization_id: number,
+  ): Promise<void> {
+    const orders = await this.prisma.orders.findMany({
+      where: { customer_id: null, loyalty_card_orders: { some: { card_id } } },
+      orderBy: { id: 'asc' },
+      select: { id: true, store_id: true },
+    });
+    for (const { id, store_id } of orders) {
+      await this.inStore(store_id, organization_id, () =>
+        this.prisma.$transaction(async (tx: Tx) => {
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id} FOR UPDATE`;
+          await this.takeOrder(tx, id, store_id, customer_id);
+        }),
+      );
+    }
   }
 
   // ── El enlace ──────────────────────────────────────────────────────────────
@@ -678,6 +783,12 @@ export class LoyaltyCardsService {
         },
       });
       const signup_store_id = card.store_id ?? store_id;
+      // El permiso es de la sede donde se activó: ahí también tiene que ser cliente.
+      await tx.store_users.upsert({
+        where: { store_id_user_id: { store_id: signup_store_id, user_id: customer_id } },
+        create: { store_id: signup_store_id, user_id: customer_id },
+        update: {},
+      });
       const row = await this.consentOf(tx, signup_store_id, customer_id);
       await this.saveConsent(tx, {
         store_id: signup_store_id,
@@ -687,6 +798,10 @@ export class LoyaltyCardsService {
       });
       return target;
     });
+    // La tarjeta ya quedó confirmada: un fallo aquí no la devuelve.
+    await this.takeLinkedOrders(id, customer_id, account.program.organization_id).catch((error: Error) =>
+      this.logger.error(`Tarjeta ${id}: confirmada con compras sin cliente: ${error.message}`),
+    );
     if (final_account_id !== account_id) {
       await this.ledger
         .welcome(final_account_id)
