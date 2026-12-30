@@ -1,7 +1,7 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
 import { CrmInboxService, CrmQuickRepliesService } from '../crm-inbox.service';
 import { CrmConversation, CrmQuickReply } from '../crm-inbox.interface';
@@ -56,6 +56,11 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
     const inbox = {
       send: jasmine.createSpy('send').and.returnValue(of({ id: 800, channel: 'whatsapp' })),
       addNote: jasmine.createSpy('addNote').and.returnValue(of({ id: 801, channel: 'internal_note' })),
+      uploadAttachment: jasmine
+        .createSpy('uploadAttachment')
+        .and.callFake((_id: number, type: string, file: File) =>
+          of({ type, key: `k/${file.name}`, filename: file.name, mime: file.type, size_bytes: file.size, url: null }),
+        ),
     };
     const toast = {
       success: jasmine.createSpy('success'),
@@ -287,6 +292,170 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
     expect(retried).toEqual([5, 'Pidió envío a Medellín', failed[2]]);
     expect(next[1]).toBe('Otra nota');
     expect(next[2]).not.toBe(failed[2]);
+  });
+
+  describe('QUI-1524 · fotos y documentos', () => {
+    const preview = (host: HTMLElement) => host.querySelector('[data-testid="attachment-preview"]');
+    const photo = () => new File(['foto'], 'foto.png', { type: 'image/png' });
+    const pdf = () => new File(['%PDF-1.7'], 'Cotización.pdf', { type: 'application/pdf' });
+
+    async function choose(
+      fixture: ComponentFixture<MessageComposerComponent>,
+      kind: 'photo' | 'document',
+      file: File,
+    ) {
+      await settle(fixture);
+      const input = (fixture.nativeElement as HTMLElement).querySelector(
+        `[data-testid="${kind}-input"]`,
+      ) as HTMLInputElement;
+      const files = new DataTransfer();
+      files.items.add(file);
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+      await settle(fixture);
+    }
+
+    async function send(fixture: ComponentFixture<MessageComposerComponent>) {
+      button(fixture.nativeElement as HTMLElement, 'Enviar mensaje')!.click();
+      await settle(fixture);
+    }
+
+    it('the clip offers Foto and Documento, and a click outside closes the menu', async () => {
+      const { fixture, host } = setup();
+      await settle(fixture);
+      button(host, 'Adjuntar archivo')!.click();
+      await settle(fixture);
+      const items = Array.from(host.querySelectorAll('[role="menuitem"]')).map((i) => i.textContent?.trim());
+      expect(items).toEqual(['Foto', 'Documento']);
+      document.body.click();
+      await settle(fixture);
+      expect(host.querySelector('[role="menu"]')).toBeNull();
+    });
+
+    it('a photo shows its thumbnail, name and size, and the X removes it', async () => {
+      const { fixture, host, inbox } = setup();
+      await choose(fixture, 'photo', photo());
+      expect(preview(host)?.querySelector('img')?.getAttribute('src')).toMatch(/^blob:/);
+      expect(preview(host)?.textContent).toContain('foto.png');
+      expect(preview(host)?.textContent).toContain('4 B');
+      expect(inbox.uploadAttachment).not.toHaveBeenCalled();
+
+      button(host, 'Quitar archivo')!.click();
+      await settle(fixture);
+      expect(preview(host)).toBeNull();
+      expect(button(host, 'Enviar mensaje')!.disabled).toBeTrue();
+    });
+
+    it('sends the file with the text as its caption and clears the box', async () => {
+      const { fixture, host, inbox } = setup();
+      const sent = jasmine.createSpy('sent');
+      fixture.componentInstance.sent.subscribe(sent);
+      await choose(fixture, 'photo', photo());
+      await type(fixture, ' Mira ');
+      await send(fixture);
+
+      expect(inbox.uploadAttachment).toHaveBeenCalledOnceWith(5, 'image', jasmine.any(File));
+      expect(inbox.send).toHaveBeenCalledOnceWith(5, {
+        body: 'Mira',
+        attachments: [{ type: 'image', key: 'k/foto.png', filename: 'foto.png', mime: 'image/png' }],
+        client_request_id: jasmine.any(String),
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(preview(host)).toBeNull();
+      expect(textarea(host).value).toBe('');
+    });
+
+    it('a document goes out without text', async () => {
+      const { fixture, host, inbox } = setup();
+      await choose(fixture, 'document', pdf());
+      expect(preview(host)?.querySelector('img')).toBeNull();
+      await send(fixture);
+      const request = inbox.send.calls.mostRecent().args[1];
+      expect(request.body).toBeUndefined();
+      expect(request.attachments[0].filename).toBe('Cotización.pdf');
+    });
+
+    it('a failed send says why, keeps the file, and the retry neither uploads nor sends twice', async () => {
+      const { fixture, host, inbox } = setup();
+      inbox.send.and.returnValues(
+        throwError(() => ({
+          error: { error_code: 'CRM_INBOX_004', message: 'No pudimos poner el mensaje en cola. Intenta de nuevo.' },
+        })),
+        of({ id: 800, channel: 'whatsapp' }),
+      );
+      await choose(fixture, 'photo', photo());
+      await send(fixture);
+      expect(host.querySelector('[data-testid="attachment-error"]')?.textContent).toContain('No pudimos poner');
+
+      await send(fixture);
+      expect(inbox.uploadAttachment).toHaveBeenCalledTimes(1);
+      const [first, second] = inbox.send.calls.allArgs().map(([, request]) => request.client_request_id);
+      expect(second).toBe(first);
+      expect(preview(host)).toBeNull();
+    });
+
+    it('when the API says the 24 h window closed, it explains it and offers the templates', async () => {
+      const { fixture, host, inbox } = setup();
+      inbox.uploadAttachment.and.returnValue(
+        throwError(() => ({ error: { error_code: 'CRM_WINDOW_CLOSED', message: 'Pasaron más de 24 horas.' } })),
+      );
+      await choose(fixture, 'photo', photo());
+      await send(fixture);
+      expect(inbox.send).not.toHaveBeenCalled();
+      expect(host.textContent).toContain('Pasaron más de 24 horas desde el último mensaje del cliente');
+      const templates = host.querySelector('[data-testid="window-closed-templates"]') as HTMLButtonElement;
+      templates.click();
+      await settle(fixture);
+      const composer = fixture.componentInstance as unknown as { templateOpen(): boolean };
+      expect(composer.templateOpen()).toBeTrue();
+
+      // The customer writes again: the window is open.
+      fixture.componentRef.setInput(
+        'conversation',
+        conversation({ last_inbound_at: new Date(Date.now() + 1000).toISOString() }),
+      );
+      await settle(fixture);
+      expect(button(host, 'Enviar mensaje')!.disabled).toBeFalse();
+    });
+
+    it('rejects another format or a heavy photo, and a text too long for a caption', async () => {
+      const { fixture, host, toast } = setup();
+      await choose(fixture, 'document', new File(['x'], 'virus.exe'));
+      await choose(fixture, 'photo', new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'grande.jpg'));
+      expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(preview(host)).toBeNull();
+
+      await type(fixture, 'a'.repeat(1025));
+      await choose(fixture, 'photo', photo());
+      expect(host.querySelector('[data-testid="caption-too-long"]')).not.toBeNull();
+      expect(button(host, 'Enviar mensaje')!.disabled).toBeTrue();
+    });
+
+    it('changing the chat during the upload never touches the new one', async () => {
+      const { fixture, host, inbox } = setup();
+      const sent = jasmine.createSpy('sent');
+      fixture.componentInstance.sent.subscribe(sent);
+      const upload = new Subject<unknown>();
+      inbox.uploadAttachment.and.returnValue(upload);
+      await choose(fixture, 'photo', photo());
+      await send(fixture);
+      expect(preview(host)?.textContent).toContain('Enviando…');
+
+      fixture.componentRef.setInput('conversation', conversation({ id: 6 }));
+      await type(fixture, 'Para el otro');
+      upload.next({ type: 'image', key: 'k', filename: 'foto.png', mime: 'image/png' });
+      await settle(fixture);
+
+      expect(inbox.send.calls.mostRecent().args[0]).toBe(5);
+      expect(sent).not.toHaveBeenCalled();
+      expect(textarea(host).value).toBe('Para el otro');
+    });
+
+    it('there is no clip in an internal note nor outside WhatsApp', async () => {
+      const { fixture, host } = setup({ conversation: conversation({ channel: 'sms' }) });
+      await settle(fixture);
+      expect(button(host, 'Adjuntar archivo')).toBeNull();
+    });
   });
 });
 

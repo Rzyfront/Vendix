@@ -1,0 +1,39 @@
+import { CrmAttachmentType } from './crm-inbox.interface';
+
+/** QUI-1524 · Same limits as the API (WhatsApp Cloud API). */
+const MB = 1024 * 1024;
+const RULES: Record<CrmAttachmentType, { extensions: string[]; maxBytes: number; format: string; size: string }> = {
+  image: {
+    extensions: ['jpg', 'jpeg', 'png', 'webp'],
+    maxBytes: 5 * MB,
+    format: 'Elige una foto JPG, PNG o WebP.',
+    size: 'La foto pesa más de 5 MB, el máximo de WhatsApp. Elige una más liviana o envíala dentro de un PDF.',
+  },
+  document: {
+    extensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'],
+    maxBytes: 100 * MB,
+    format: 'Elige un documento PDF, Word, Excel, PowerPoint o TXT.',
+    size: 'El documento pesa más de 100 MB, el máximo de WhatsApp.',
+  },
+};
+
+/** WhatsApp's limit for the text that goes with a file. */
+export const CAPTION_MAX_LENGTH = 1024;
+
+/** `accept` of the file input. MIME types make iPhone hand its photos as JPG. */
+export const ATTACHMENT_ACCEPT: Record<CrmAttachmentType, string> = {
+  image: 'image/jpeg,image/png,image/webp',
+  document: RULES.document.extensions.map((ext) => `.${ext}`).join(','),
+};
+
+/** Why the file cannot be sent, or null when it can. */
+export function attachmentProblem(
+  type: CrmAttachmentType,
+  file: Pick<File, 'name' | 'size'>,
+): string | null {
+  const rule = RULES[type];
+  const extension = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
+  if (!rule.extensions.includes(extension)) return rule.format;
+  if (file.size === 0) return 'El archivo está vacío. Elige otro.';
+  return file.size > rule.maxBytes ? rule.size : null;
+}

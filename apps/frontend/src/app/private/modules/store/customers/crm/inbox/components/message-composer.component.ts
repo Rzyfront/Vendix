@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -12,16 +13,20 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { IconComponent, ToastService } from '../../../../../../../shared/components';
-import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { IconComponent, ToastService, formatFileSize } from '../../../../../../../shared/components';
+import { parseApiError, readApiErrorStatus } from '../../../../../../../core/utils/parse-api-error';
+import { ERROR_MESSAGES } from '../../../../../../../core/utils/error-messages';
 import { CrmInboxService, CrmQuickRepliesService } from '../crm-inbox.service';
 import {
+  CrmAttachmentType,
   CrmConversation,
   CrmMessage,
   CrmQuickReply,
   CrmTemplateInput,
+  CrmUploadedAttachment,
 } from '../crm-inbox.interface';
 import { newClientRequestId } from '../crm-inbox.utils';
+import { ATTACHMENT_ACCEPT, CAPTION_MAX_LENGTH, attachmentProblem } from '../crm-attachment.utils';
 import {
   filterQuickReplies,
   insertQuickReply,
@@ -30,6 +35,15 @@ import {
 import { TemplatePickerModalComponent } from './template-picker-modal.component';
 
 type ComposerMode = 'message' | 'note';
+
+/** QUI-1524 · File chosen but not sent yet. */
+interface PendingAttachment {
+  type: CrmAttachmentType;
+  file: File;
+  /** Local thumbnail of a photo. */
+  preview: string | null;
+  size: string;
+}
 
 const MAX_LENGTH = 4096;
 /** Rows of the «/» list; typing narrows it. */
@@ -52,6 +66,19 @@ export function isWhatsappWindowClosed(
   return conversation.channel === 'whatsapp' && !conversation.window_open;
 }
 
+/** Changes when the customer writes again, which reopens the window. */
+function windowKey(conversation: CrmConversation): string {
+  return `${conversation.id}:${conversation.last_inbound_at}`;
+}
+
+/** A proxy may stop a heavy file before the API can explain it. */
+function sendErrorText(error: unknown): string {
+  const parsed = parseApiError(error);
+  return !parsed.errorCode && readApiErrorStatus(error) === 413
+    ? ERROR_MESSAGES['CRM_INBOX_013']
+    : parsed.userMessage;
+}
+
 /**
  * Reply box of a conversation: free text, WhatsApp template or internal note.
  * The payment link and the quotation live in their modules and in the
@@ -59,6 +86,9 @@ export function isWhatsappWindowClosed(
  *
  * Each draft keeps one `client_request_id` until it is accepted, so a double
  * click or a retry after a network error never sends twice.
+ *
+ * QUI-1524: one photo or document per message, with the text as its caption.
+ * The file is uploaded when it is sent, not when it is chosen.
  */
 @Component({
   selector: 'app-crm-message-composer',
@@ -68,6 +98,10 @@ export function isWhatsappWindowClosed(
     IconComponent,
     TemplatePickerModalComponent,
   ],
+  host: {
+    '(document:click)': 'closeAttachMenu($event)',
+    '(keydown.escape)': 'attachMenuOpen.set(false)',
+  },
   template: `
     <div class="border-t border-[var(--color-border)] bg-surface p-3">
       <div class="mb-2 flex items-center gap-2" role="tablist" aria-label="Tipo de mensaje">
@@ -104,6 +138,15 @@ export function isWhatsappWindowClosed(
           <span>
             Pasaron más de 24 horas desde el último mensaje del cliente. En
             WhatsApp solo puedes enviarle una plantilla aprobada.
+            @if (canReply()) {
+              <button
+                type="button"
+                class="-my-2 py-2 font-semibold text-primary underline underline-offset-2 disabled:opacity-50"
+                data-testid="window-closed-templates"
+                [disabled]="sending()"
+                (click)="templateOpen.set(true)"
+              >Elegir plantilla</button>
+            }
           </span>
         </div>
       }
@@ -156,15 +199,113 @@ export function isWhatsappWindowClosed(
         </div>
       }
 
+      @if (mode() === 'message' && attachment(); as pending) {
+        <div
+          class="mb-2 flex items-center gap-3 rounded-xl border border-[var(--color-border)] bg-surface p-2"
+          data-testid="attachment-preview"
+        >
+          @if (pending.preview) {
+            <img
+              [src]="pending.preview"
+              alt="Foto por enviar"
+              class="h-14 w-14 shrink-0 rounded-lg object-cover"
+            />
+          } @else {
+            <span class="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <app-icon name="file-text" [size]="24"></app-icon>
+            </span>
+          }
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-sm font-semibold text-[var(--color-text-primary)]" [title]="pending.file.name">
+              {{ pending.file.name }}
+            </p>
+            <p class="text-xs text-[var(--color-text-secondary)]" role="status">
+              {{ sending() ? 'Enviando…' : pending.size }}
+            </p>
+            @if (attachmentError(); as problem) {
+              <p class="text-xs text-error" role="alert" data-testid="attachment-error">{{ problem }}</p>
+            }
+          </div>
+          <button
+            type="button"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-primary/5 disabled:opacity-50"
+            aria-label="Quitar archivo"
+            title="Quitar archivo"
+            [disabled]="sending()"
+            (click)="clearAttachment()"
+          >
+            <app-icon name="x" [size]="16"></app-icon>
+          </button>
+        </div>
+      }
+
       <div
         class="flex items-end gap-2 rounded-xl border p-2 focus-within:ring-2"
         [class]="mode() === 'note' ? 'border-warning/25 bg-warning/5 focus-within:ring-warning/20' : 'border-[var(--color-border)] bg-surface focus-within:ring-primary/20'"
       >
+        @if (mode() === 'message' && canAttach()) {
+          <div class="relative shrink-0" data-attach-menu>
+            <button
+              type="button"
+              class="flex h-10 w-10 items-center justify-center rounded-md text-primary hover:bg-primary/10 disabled:opacity-50"
+              aria-label="Adjuntar archivo"
+              title="Adjuntar foto o documento"
+              aria-haspopup="menu"
+              [attr.aria-expanded]="attachMenuOpen()"
+              [disabled]="textDisabled()"
+              (click)="attachMenuOpen.set(!attachMenuOpen())"
+            >
+              <app-icon name="paperclip" [size]="16"></app-icon>
+            </button>
+            @if (attachMenuOpen()) {
+              <div
+                class="absolute bottom-full left-0 z-20 mb-2 w-44 rounded-xl border border-[var(--color-border)] bg-surface p-1 shadow-md"
+                role="menu"
+                aria-label="Adjuntar"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[var(--color-text-primary)] hover:bg-primary/5"
+                  (click)="attachMenuOpen.set(false); photoInput.click()"
+                >
+                  <app-icon name="image" [size]="16" class="text-primary"></app-icon>
+                  Foto
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[var(--color-text-primary)] hover:bg-primary/5"
+                  (click)="attachMenuOpen.set(false); documentInput.click()"
+                >
+                  <app-icon name="file-text" [size]="16" class="text-primary"></app-icon>
+                  Documento
+                </button>
+              </div>
+            }
+            <input
+              #photoInput
+              type="file"
+              class="hidden"
+              data-testid="photo-input"
+              [accept]="accept.image"
+              (change)="onFile('image', photoInput)"
+            />
+            <input
+              #documentInput
+              type="file"
+              class="hidden"
+              data-testid="document-input"
+              [accept]="accept.document"
+              (change)="onFile('document', documentInput)"
+            />
+          </div>
+        }
         <textarea
           #textarea
           class="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-1 py-2 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)] focus:outline-none disabled:cursor-not-allowed"
           rows="1"
-          [attr.maxlength]="maxLength"
+          [attr.maxlength]="maxLength()"
           [attr.aria-label]="mode() === 'note' ? 'Nota interna' : 'Mensaje'"
           [placeholder]="placeholder()"
           [disabled]="textDisabled()"
@@ -207,6 +348,8 @@ export function isWhatsappWindowClosed(
           Solo la ve tu equipo; el cliente no la recibe.
         } @else if (windowClosed()) {
           Usa «Enviar plantilla» para escribirle.
+        } @else if (captionTooLong()) {
+          <span class="text-error" data-testid="caption-too-long">El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo para enviar.</span>
         } @else {
           Ctrl + Enter para enviar · escribe «/» para usar una respuesta rápida.
         }
@@ -232,11 +375,21 @@ export class MessageComposerComponent {
   /** A message or note was accepted by the API. */
   readonly sent = output<CrmMessage>();
 
-  protected readonly maxLength = MAX_LENGTH;
+  protected readonly accept = ATTACHMENT_ACCEPT;
   protected readonly mode = signal<ComposerMode>('message');
   protected readonly draft = signal('');
   protected readonly sending = signal(false);
   protected readonly templateOpen = signal(false);
+
+  protected readonly attachMenuOpen = signal(false);
+  protected readonly attachment = signal<PendingAttachment | null>(null);
+  protected readonly attachmentError = signal<string | null>(null);
+  /** Already stored: a retry of the send does not upload it again. */
+  private uploaded: CrmUploadedAttachment | null = null;
+  /** Changes with the conversation: a slow upload never touches the next chat. */
+  private sendRun = 0;
+  /** Window (conversation + last customer message) the API already rejected. */
+  private readonly rejectedWindow = signal<string | null>(null);
 
   /** QUI-1218 · Active quick replies, loaded the first time «/» is typed. */
   protected readonly quickReplies = signal<CrmQuickReply[] | null>(null);
@@ -253,7 +406,27 @@ export class MessageComposerComponent {
   /** Only the id: a refreshed copy of the same conversation keeps the draft. */
   private readonly conversationId = computed(() => this.conversation().id);
 
-  protected readonly windowClosed = computed(() => isWhatsappWindowClosed(this.conversation()));
+  /** The window may close with the chat open; then the API says so. */
+  protected readonly windowClosed = computed(
+    () =>
+      isWhatsappWindowClosed(this.conversation()) ||
+      this.rejectedWindow() === windowKey(this.conversation()),
+  );
+
+  protected readonly canAttach = computed(() => this.conversation().channel === 'whatsapp');
+
+  private readonly sendsAttachment = computed(
+    () => this.mode() === 'message' && this.attachment() !== null,
+  );
+
+  protected readonly maxLength = computed(() =>
+    this.sendsAttachment() ? CAPTION_MAX_LENGTH : MAX_LENGTH,
+  );
+
+  /** Text written before choosing the file. */
+  protected readonly captionTooLong = computed(
+    () => this.sendsAttachment() && this.draft().trim().length > CAPTION_MAX_LENGTH,
+  );
 
   protected readonly canUseTemplates = computed(
     () => this.conversation().channel === 'whatsapp',
@@ -267,7 +440,10 @@ export class MessageComposerComponent {
   );
 
   protected readonly canSubmit = computed(
-    () => !this.textDisabled() && this.draft().trim().length > 0,
+    () =>
+      !this.textDisabled() &&
+      !this.captionTooLong() &&
+      (this.sendsAttachment() || this.draft().trim().length > 0),
   );
 
   protected readonly slash = computed(() =>
@@ -288,10 +464,12 @@ export class MessageComposerComponent {
   protected readonly placeholder = computed(() => {
     if (this.mode() === 'note') return 'Escribe una nota para tu equipo…';
     if (this.windowClosed()) return 'Usa una plantilla para escribirle';
+    if (this.attachment()) return 'Agrega un texto (opcional)…';
     return 'Escribe un mensaje…';
   });
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => this.clearAttachment());
     // A reply created, edited or deleted in the manager: the «/» list reloads.
     effect(() => {
       void this.quickRepliesApi.version();
@@ -302,6 +480,10 @@ export class MessageComposerComponent {
       void this.conversationId();
       untracked(() => {
         this.resetDraft();
+        this.clearAttachment();
+        this.attachMenuOpen.set(false);
+        this.sendRun++;
+        this.sending.set(false);
         this.templateRequestId = newClientRequestId();
         this.templateOpen.set(false);
       });
@@ -334,21 +516,94 @@ export class MessageComposerComponent {
   protected async submit(): Promise<void> {
     if (!this.canSubmit()) return;
     const body = this.draft().trim();
-    const id = this.conversation().id;
+    const conversation = this.conversation();
+    const id = conversation.id;
+    const requestId = this.requestId;
+    const note = this.mode() === 'note';
+    const pending = note ? null : this.attachment();
+    const run = ++this.sendRun;
     this.sending.set(true);
+    this.attachmentError.set(null);
     try {
-      const message =
-        this.mode() === 'note'
-          ? await firstValueFrom(this.inbox.addNote(id, body, this.requestId))
-          : await firstValueFrom(
-              this.inbox.send(id, { body, client_request_id: this.requestId }),
-            );
+      const message = note
+        ? await firstValueFrom(this.inbox.addNote(id, body, requestId))
+        : pending
+          ? await this.sendAttachment(id, pending, body, requestId, run)
+          : await firstValueFrom(this.inbox.send(id, { body, client_request_id: requestId }));
+      // Another chat is open now: its draft and its thread stay as they are.
+      if (run !== this.sendRun) return;
       this.resetDraft();
+      if (pending) this.clearAttachment();
       this.sent.emit(message);
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      const text = sendErrorText(error);
+      this.toast.error(text);
+      if (parseApiError(error).errorCode === 'CRM_WINDOW_CLOSED') {
+        this.rejectedWindow.set(windowKey(conversation));
+      } else if (pending && run === this.sendRun) {
+        this.attachmentError.set(text);
+      }
     } finally {
-      this.sending.set(false);
+      if (run === this.sendRun) this.sending.set(false);
+    }
+  }
+
+  /** Uploads the file once and sends it with the text as its caption. */
+  private async sendAttachment(
+    id: number,
+    pending: PendingAttachment,
+    body: string,
+    requestId: string,
+    run: number,
+  ): Promise<CrmMessage> {
+    let stored = this.uploaded;
+    if (!stored) {
+      stored = await firstValueFrom(this.inbox.uploadAttachment(id, pending.type, pending.file));
+      if (run === this.sendRun) this.uploaded = stored;
+    }
+    const { type, key, filename, mime } = stored;
+    return firstValueFrom(
+      this.inbox.send(id, {
+        ...(body ? { body } : {}),
+        attachments: [{ type, key, filename, mime }],
+        client_request_id: requestId,
+      }),
+    );
+  }
+
+  protected onFile(type: CrmAttachmentType, input: HTMLInputElement): void {
+    const file = input.files?.[0];
+    // Choosing the same file again must fire `change` too.
+    input.value = '';
+    if (!file) return;
+    const problem = attachmentProblem(type, file);
+    if (problem) {
+      this.toast.error(problem);
+      return;
+    }
+    this.clearAttachment();
+    this.attachment.set({
+      type,
+      file,
+      preview: type === 'image' ? URL.createObjectURL(file) : null,
+      size: formatFileSize(file.size),
+    });
+    this.textarea()?.nativeElement.focus();
+  }
+
+  protected clearAttachment(): void {
+    const preview = this.attachment()?.preview;
+    if (preview) URL.revokeObjectURL(preview);
+    this.attachment.set(null);
+    this.attachmentError.set(null);
+    this.uploaded = null;
+    // Another content is another send.
+    this.requestId = newClientRequestId();
+  }
+
+  protected closeAttachMenu(event: Event): void {
+    if (!(event.target as Element | null)?.closest?.('[data-attach-menu]')) {
+      this.attachMenuOpen.set(false);
     }
   }
 
