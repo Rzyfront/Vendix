@@ -521,13 +521,12 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       counts_stock = found.length + coming_stock.length > 0;
       const groups = moves_inventory ? [...this.describeGroups(this.groupsOf(loads), tenant.store_id, info.run_id), ...coming_stock] : [];
       const last_sheet = info.siblings.every((s) => s.status === 'applied' || BigInt(s.id) < BigInt(table_id));
-      const ownSiblings = async () => (siblings ??= await this.siblingsOf(db, tenant, entity_id, info, table_id, prefix, base, loading));
-      if (groups.length > 0) await ownSiblings();
+      if (groups.length > 0 || owing.length > 0) siblings = await this.siblingsOf(db, tenant, entity_id, info, table_id, prefix, base, loading);
       // Every account it took them out of: the mapping may have changed since (u5-51).
-      if (owing.length > 0) {
+      if (owing.length > 0 && siblings) {
         const owed = await initialStockGaps(db, run);
         debts = [...owed.gaps.values()];
-        gap_lines = [...owed.lines, ...(await ownSiblings()).lines];
+        gap_lines = [...owed.lines, ...siblings.lines];
         for (const debt of last_sheet ? debts : []) gaps.push({ ...debt, run_number: await this.numberOfRegister(db, tenant, owing, debt.prefix) });
       }
       if (groups.length > 0 && siblings) {

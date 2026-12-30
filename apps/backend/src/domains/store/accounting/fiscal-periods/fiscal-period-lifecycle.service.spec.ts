@@ -213,11 +213,14 @@ describe('FiscalPeriodLifecycleService · C1', () => {
         .mockResolvedValueOnce([{ run_id: 3, number: 12, status: 'partial', prefix: '1435', entry_id: 5, entity_id: 77 }])
         // An entry of the import counts; it said 1.000 and brought 700.
         .mockResolvedValueOnce([{ item_id: 1n, entry_id: 9, table_id: 1n, entity_id: 77 }])
-        .mockResolvedValueOnce([{ expected: '1000.00', accepted: null }])
-        .mockResolvedValueOnce([{ net: '700.00' }])
+        .mockResolvedValueOnce([{ prefix: '1435', entry_id: 5, entity_id: 77, amount: '1000.00', expected: '1000.00', accepted: null, stock_undone: false, period_id: 6, month: 'Octubre 2026', starts: new Date('2026-10-01') }])
+        .mockResolvedValueOnce([{ code: '143505', net: '700.00', undone_at: null }])
         .mockResolvedValueOnce([{ id: 3 }])
         .mockResolvedValueOnce([ways]);
+      // The chain of the load is read for the gap, and again to know that it is still out.
       tx.accounting_entries.findMany = jest.fn()
+        .mockResolvedValueOnce([{ id: 5, status: 'voided', reversal_of_entry_id: null }])
+        .mockResolvedValueOnce([{ id: 6, status: 'posted', reversal_of_entry_id: 5 }])
         .mockResolvedValueOnce([{ id: 5, status: 'voided', reversal_of_entry_id: null }])
         .mockResolvedValueOnce([{ id: 6, status: 'posted', reversal_of_entry_id: 5 }]);
       const error: any = await run(manager, () => service.closePeriod(6, { source: 'accounting' })).catch((e) => e);

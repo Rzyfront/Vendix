@@ -244,7 +244,7 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   const balanceNow = async (_tx: unknown, _tenant: unknown, _run: number, _column: string, asked: readonly (number | null)[]) =>
     (balances.stores ?? []).some(({ id }) => asked.includes(id)) ? { subject: 'x', left: null } : null;
   const target = new OrgInventoryAdjustmentsImportTarget(
-    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow, takeTurns: async (_tx: unknown, _tenant: unknown, stores: readonly (number | null)[]) => void turns.push({ stores: [...stores], writes: writes.length }) }) as never,
+    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow, readsBooks: async () => true, takeTurns: async (_tx: unknown, _tenant: unknown, stores: readonly (number | null)[]) => void turns.push({ stores: [...stores], writes: writes.length }) }) as never,
   );
   const registry = new ImportTargetRegistry();
   registry.register(target);
@@ -1174,6 +1174,8 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         const [north, south] = [`UNA-${uid()}`, `UNA-${uid()}`];
         await w.product(h.a, north);
         await w.product(h.c, south);
+        // Without a balance of A, its stock would not load (u5-61).
+        w.balances.stores = [{ id: h.a.store_id, name: 'Tienda Norte' }];
         const load = await w.open('initial_stock', [
           { sku: north, location: 'Bodega Norte', quantity: 3 },
           { sku: south, location: 'Bodega Sur', quantity: 4 },

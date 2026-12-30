@@ -1511,7 +1511,7 @@ export class ImportRunViewService {
         const view = this.decisionView(d, tables);
         if (view.kind !== SUBLEDGERS_KIND) return view;
         if (await this.readsBooksOf(run, d)) return subledgersCardWithFigures(view);
-        return { ...subledgersCardWithoutFigures(view), requires_typed_confirmation: false };
+        return subledgersCardWithoutFigures(view);
       }),
     );
   }

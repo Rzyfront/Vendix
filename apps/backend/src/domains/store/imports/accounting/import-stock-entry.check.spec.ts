@@ -21,6 +21,7 @@ import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.servi
 import { ModuleRef } from '@nestjs/core';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
 import { CENTRAL_NOT_CHECKED_WARNING, CENTRAL_WITHOUT_ENTRY_WARNING } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
 import { OrgAdjustmentsImportTargetsRegistrar } from '../adapters/org-adjustments/org-adjustments-import-targets.registrar';
 import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
@@ -246,6 +247,9 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     await confirm(store, run);
     return execute(store, run);
   };
+
+  /** The opening balances are off here: their sheet was waiting its turn, behind the stock, when it loaded (without one, «Sí» loads nothing: u5-61). */
+  const balanceAboutToLoad = () => jest.spyOn(OpeningBalancesImportTarget.prototype, 'balanceNow').mockResolvedValue({ subject: 'run', left: null } as never);
 
   const adjustmentsOf = (store: SpecStore) => db().inventory_adjustments.count({ where: { organization_id: store.organization_id } });
   const entriesOf = (store: SpecStore): Promise<any[]> =>
@@ -528,11 +532,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
   it('los saldos iniciales ya incluyen el inventario: carga las existencias sin anunciar ni crear asiento', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5)])]);
-    // Without a balance to be in, the stock does not load (u5-61).
-    const { source_id } = await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[0] } });
-    await db().import_tables.create({
-      data: { store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'ready' },
-    });
+    const balance_ahead = balanceAboutToLoad();
     await db().import_decisions.create({
       data: {
         store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, table_id: null,
@@ -541,6 +541,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     });
     expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 0, total: '0.00', without_cost: 0, block: null });
     await load(a, run);
+    balance_ahead.mockRestore();
     expect(await adjustmentsOf(a)).toBe(1);
     expect(await entriesOf(a)).toHaveLength(0);
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 0, missing: 0, in_process: 0 });
@@ -569,7 +570,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       await confirm(a, run);
       const { source_id } = await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[0] } });
       const balance = await db().import_tables.create({
-        data: { ...tenant, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'ready' },
+        data: { ...tenant, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'failed' },
       });
       await db().import_decisions.create({
         data: { ...tenant, run_id: run.id, kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: d17 === 'yes' ? 'yes:5000.00:5000.00' : d17 }, suggested: { value: null, column: 'stock' }, chosen_by: 'user' },
@@ -578,12 +579,14 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       await db().import_tables.update({ where: { id: balance.id }, data: { status } });
       return see(a, run);
     };
+    const balance_ahead = balanceAboutToLoad();
     const silent = await loaded('yes', 'failed');
     expect(await entriesOf(a)).toEqual([]);
     expect(silent.inventory_reconciliation).toEqual({ inventory: '5000.00', account_code: '1435', balance: '0.00', matches: false, opening_missing: true });
     // The balance did load: the figures are compared, without that notice.
     expect((await loaded('yes', 'applied')).inventory_reconciliation).toEqual({ inventory: '10000.00', account_code: '1435', balance: '0.00', matches: false });
     // Its stock has its own entry: a balance that failed left nothing out of the books.
+    balance_ahead.mockRestore();
     const own = await loaded('no', 'failed');
     expect(await entriesOf(a)).toHaveLength(1);
     expect(own).not.toHaveProperty('inventory_reconciliation');

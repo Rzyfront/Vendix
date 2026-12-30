@@ -745,7 +745,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
   it('un balance publicado después de revisar, sin respuesta de D17: la fila falla con la pregunta y no escribe; respondida, carga', async () => {
     await withTwoStores(async (h) => {
       const balanceNow = jest.fn(async () => ({ subject: 'live:1', left: new Prisma.Decimal(15) }));
-      const w = await world(h, { opening: () => ({ balanceNow }) });
+      const w = await world(h, { opening: () => ({ balanceNow, readsBooks: jest.fn(async () => true) }) });
       const sku = `SKU-${uid()}`;
       const productId = await w.product({ sku });
       const other = `SKU-${uid()}`;

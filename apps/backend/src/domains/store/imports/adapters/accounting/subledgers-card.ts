@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import type { ImportDecisionOption } from '../../contracts/imports-contract';
+import type { ImportDecisionOption, ImportDecisionView } from '../../contracts/imports-contract';
 import { ASK_WHO_READS_BOOKS, SUBLEDGERS_NO, countsOnBoth, isSubledgersYes, subledgersYesValue, type SubledgerColumn, type SubledgersBook } from '../import-subledgers-answer';
 import { formatAmount } from './opening-balances.plan';
 
@@ -104,15 +104,14 @@ function noneText(b: SubledgersFigures, column: SubledgerColumn): string {
  * sees it (PERLA-ASIENTOS 8): no figures, and no «Sí» to give without them. An
  * answer already given is told in words, because its value has the amounts.
  */
-export function subledgersCardWithoutFigures<T extends { chosen: string | null; suggested: string | null; options: ImportDecisionOption[]; details?: Record<string, unknown> }>(
-  view: T,
-): T {
+export function subledgersCardWithoutFigures(view: ImportDecisionView): ImportDecisionView {
   const { general, books: _books, ...details } = (view.details ?? {}) as Record<string, unknown> & { general?: Partial<SubledgersCard['details']['general']> };
   const answered = isSubledgersYes(view.chosen);
   const message = general?.message ?? `¿Tus saldos contables ya incluyen lo que vas a cargar? ${ASK_WHO_READS_BOOKS}.`;
   return {
     ...view,
     chosen: answered ? null : view.chosen,
+    requires_typed_confirmation: false,
     suggested: isSubledgersYes(view.suggested) ? null : view.suggested,
     options: view.options.filter((o) => !isSubledgersYes(o.value)).map((o) => ({ ...o, description: general?.no ?? '' })),
     details: { ...details, message: answered ? `${message} Ya se respondió que sí los incluyen.` : message },
