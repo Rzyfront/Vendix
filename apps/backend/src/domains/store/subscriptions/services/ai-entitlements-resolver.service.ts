@@ -13,6 +13,7 @@ import {
   partnerOverrideToPatch,
   planAIEntitlements,
 } from './ai-entitlements.logic';
+import { PLAN_RANK_SELECT, rewardPlanInForce } from '../types/reward-plan';
 import { computePromoOverlayState } from './subscription-resolver.service';
 
 const CACHE_PREFIX = 'sub:entitlements';
@@ -140,7 +141,9 @@ export class AIEntitlementsResolverService {
         paid_plan_id: true,
         promotional_applied_at: true,
         plan: { select: PLAN_SELECT },
-        paid_plan: { select: PLAN_SELECT },
+        paid_plan: { select: { ...PLAN_SELECT, ...PLAN_RANK_SELECT } },
+        reward_plan_until: true,
+        reward_plan: { select: { ...PLAN_SELECT, ...PLAN_RANK_SELECT } },
         promotional_plan: { select: { ...PLAN_SELECT, promo_rules: true } },
         partner_override: { select: { feature_overrides: true } },
       },
@@ -160,7 +163,8 @@ export class AIEntitlementsResolverService {
     }
 
     const effectivePlan =
-      sub.state === 'trial' ? sub.plan : (sub.paid_plan ?? null);
+      rewardPlanInForce(sub) ??
+      (sub.state === 'trial' ? sub.plan : (sub.paid_plan ?? null));
     if (!effectivePlan) {
       return {
         found: true,

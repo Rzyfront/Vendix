@@ -545,4 +545,45 @@ describe('SubscriptionResolverService', () => {
       );
     });
   });
+
+  it('QUI-1531: a given plan rules features and AI while it lasts; billing stays', async () => {
+    const gift = {
+      ...makeSubscription().plan,
+      id: 2,
+      code: 'turbo',
+      base_price: 100_000,
+      billing_cycle: 'monthly',
+      ai_tier: 'turbo',
+      ai_monthly_tokens: 900,
+      grace_period_soft_days: 99,
+      ai_feature_flags: {
+        text_generation: { enabled: true, monthly_tokens_cap: 999_999, degradation: 'warn' },
+      },
+    };
+    const sub = (until: Date) =>
+      makeSubscription({
+        paid_plan_id: 1,
+        paid_plan: { ...makeSubscription().plan, base_price: 60_000, billing_cycle: 'monthly' },
+        reward_plan: gift,
+        reward_plan_until: until,
+        resolved_at: new Date(0),
+      });
+
+    prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+      sub(new Date(Date.now() + 86_400_000)),
+    );
+    const during = await service.resolveSubscription(10);
+    expect(during.planCode).toBe('turbo');
+    expect(during.features.text_generation?.monthly_tokens_cap).toBe(999_999);
+    expect(during.aiPool).toMatchObject({ tier: 'turbo', monthly_tokens: 900 });
+    expect(during.paidPlanId).toBe(1);
+    expect(during.gracePeriodSoftDays).toBe(5);
+
+    prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+      sub(new Date(Date.now() - 1000)),
+    );
+    const after = await service.resolveSubscription(10);
+    expect(after.planCode).toBe('core-free');
+    expect(after.features.text_generation?.monthly_tokens_cap).toBe(200000);
+  });
 });

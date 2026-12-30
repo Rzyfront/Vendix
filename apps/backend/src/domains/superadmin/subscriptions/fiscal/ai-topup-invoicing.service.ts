@@ -13,6 +13,7 @@ import { DIAN_CREDIT_NOTE_CONCEPTS } from '../../../store/invoicing/providers/di
 import {
   AI_TOPUP_INVOICE_DUE_EVENT,
   AI_TOPUP_INVOICING_SETTINGS_KEY,
+  AI_TOPUP_REWARD_METHOD,
   AI_TOPUP_VAT_TREATMENTS,
   AiTopupVatTreatment,
 } from '../../../store/subscriptions/config/ai-topup.config';
@@ -666,7 +667,7 @@ export class AiTopupInvoicingService {
     const held = view === 'attention' ? await this.heldBack() : [];
     const where: Prisma.store_ai_topupsWhereInput =
       view === 'undecided'
-        ? { state: 'paid', invoice: { is: null } }
+        ? { state: 'paid', payment_method: { not: AI_TOPUP_REWARD_METHOD }, invoice: { is: null } }
         : view === 'attention'
           ? {
               invoice: {
@@ -740,9 +741,15 @@ export class AiTopupInvoicingService {
       await tx.$queryRaw`SELECT id FROM store_ai_topups WHERE id = ${topupId} FOR UPDATE`;
       const topup = await tx.store_ai_topups.findUnique({
         where: { id: topupId },
-        select: { state: true, invoice: { select: { state: true } } },
+        select: { state: true, payment_method: true, invoice: { select: { state: true } } },
       });
       if (!topup) throw new VendixHttpException(ErrorCodes.AI_TOPUP_002);
+      if (topup.payment_method === AI_TOPUP_REWARD_METHOD) {
+        throw new VendixHttpException(
+          ErrorCodes.AI_TOPUP_012,
+          'Esta recarga fue una recompensa: no se cobró y no lleva factura.',
+        );
+      }
       const undecided = !topup.invoice || topup.invoice.state === 'skipped';
       if (topup.state !== 'paid' || !undecided) {
         throw new VendixHttpException(

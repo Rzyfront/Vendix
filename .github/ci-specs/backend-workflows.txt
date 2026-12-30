@@ -652,6 +652,7 @@ src/domains/store/subscriptions/services/ai-topup.service.spec.ts
 src/domains/store/subscriptions/services/subscription-billing-profile.service.spec.ts
 src/domains/store/subscriptions/types/ai-pool-rates.spec.ts
 src/domains/store/subscriptions/types/ai-pool.spec.ts
+src/domains/store/subscriptions/types/reward-plan.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts
 src/domains/store/tables/order-table-assignment.spec.ts
@@ -781,6 +782,9 @@ src/domains/superadmin/ai-engine/ai-engine.service.spec.ts
 src/domains/superadmin/subscriptions/fiscal/ai-topup-invoicing.service.spec.ts
 src/domains/superadmin/subscriptions/fiscal/platform-invoice-fiscal-phase2.spec.ts
 src/domains/superadmin/subscriptions/fiscal/platform-invoice-payments.service.spec.ts
+src/domains/superadmin/subscriptions/rewards/reward-notices.service.spec.ts
+src/domains/superadmin/subscriptions/rewards/rewards.service.spec.ts
+src/domains/superadmin/subscriptions/rewards/store-coupon.service.spec.ts
 src/domains/superadmin/subscriptions/services/active-subscriptions.service.spec.ts
 src/domains/superadmin/subscriptions/services/ai-pool-rates-admin.service.spec.ts
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts

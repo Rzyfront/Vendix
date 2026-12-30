@@ -417,4 +417,39 @@ describe('PromotionalApplyService', () => {
       expect(prismaMock.store_subscriptions.update).not.toHaveBeenCalled();
     });
   });
+
+  describe('keepPaidPeriod (QUI-1531)', () => {
+    const paidUntil = new Date(Date.now() + 300 * 86_400_000);
+    beforeEach(() => {
+      prismaMock.subscription_plans.findUnique.mockResolvedValue(promoPlan());
+    });
+
+    it('keeps the dates of an active store that paid past the coupon', async () => {
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        subFixture({ current_period_end: paidUntil }),
+      );
+      await service.apply(10, 99, { keepPaidPeriod: true });
+      expect(stateServiceMock.ensureOperational).not.toHaveBeenCalled();
+      expect(prismaMock.store_subscriptions.update).toHaveBeenCalledTimes(1);
+      const { data } = prismaMock.store_subscriptions.update.mock.calls[0][0];
+      expect(data.promotional_plan_id).toBe(99);
+      expect(data).not.toHaveProperty('current_period_end');
+    });
+
+    it('still reactivates a store that is not active', async () => {
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        subFixture({ state: 'cancelled', current_period_end: paidUntil }),
+      );
+      await service.apply(10, 99, { keepPaidPeriod: true });
+      expect(stateServiceMock.ensureOperational).toHaveBeenCalledTimes(1);
+    });
+
+    it('without the option nothing changes', async () => {
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        subFixture({ current_period_end: paidUntil }),
+      );
+      await service.apply(10, 99);
+      expect(stateServiceMock.ensureOperational).toHaveBeenCalledTimes(1);
+    });
+  });
 });

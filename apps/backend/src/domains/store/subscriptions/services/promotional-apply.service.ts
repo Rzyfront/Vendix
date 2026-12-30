@@ -64,6 +64,11 @@ export interface CouponValidationResult {
   expires_at?: string | null;
 }
 
+export interface CouponApplyOptions {
+  /** Never shorten the period of an active store that already paid past the coupon. */
+  keepPaidPeriod?: boolean;
+}
+
 @Injectable()
 export class PromotionalApplyService {
   private readonly logger = new Logger(PromotionalApplyService.name);
@@ -180,6 +185,7 @@ export class PromotionalApplyService {
     storeId: number,
     code: string,
     triggeredByUserId: number | null,
+    options: CouponApplyOptions = {},
   ): Promise<void> {
     const normalized = (code ?? '').trim();
     if (!normalized) {
@@ -211,7 +217,7 @@ export class PromotionalApplyService {
       return;
     }
 
-    await this.apply(storeId, promoPlan.id);
+    await this.apply(storeId, promoPlan.id, options);
 
     const rules = (promoPlan.promo_rules ?? {}) as {
       duration_days?: number;
@@ -236,7 +242,11 @@ export class PromotionalApplyService {
     });
   }
 
-  async apply(storeId: number, promoPlanId: number): Promise<void> {
+  async apply(
+    storeId: number,
+    promoPlanId: number,
+    options: CouponApplyOptions = {},
+  ): Promise<void> {
     const promoPlan = await this.prisma.subscription_plans.findUnique({
       where: { id: promoPlanId },
     });
@@ -334,16 +344,26 @@ export class PromotionalApplyService {
     // store already consumed) — so none of it is duplicated in the overlay
     // update below. Two writers computing the same window is exactly how they
     // drift apart again.
-    await this.stateService.ensureOperational(storeId, {
-      reason: 'promotional_coupon_reactivation',
-      periodEnd,
-      payload: {
-        promo_plan_id: effectivePromoPlan.id,
-        previous_state: currentState,
-        duration_days: durationDays,
-        current_period_end: periodEnd.toISOString(),
-      },
-    });
+    //
+    // QUI-1531: with `keepPaidPeriod`, a store that already paid past the
+    // coupon keeps its dates; the coupon only adds its features.
+    const paidPastCoupon =
+      options.keepPaidPeriod === true &&
+      currentState === 'active' &&
+      !!sub.current_period_end &&
+      sub.current_period_end.getTime() > periodEnd.getTime();
+    if (!paidPastCoupon) {
+      await this.stateService.ensureOperational(storeId, {
+        reason: 'promotional_coupon_reactivation',
+        periodEnd,
+        payload: {
+          promo_plan_id: effectivePromoPlan.id,
+          previous_state: currentState,
+          duration_days: durationDays,
+          current_period_end: periodEnd.toISOString(),
+        },
+      });
+    }
 
     await this.prisma.store_subscriptions.update({
       where: { id: sub.id },

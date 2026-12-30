@@ -440,6 +440,8 @@ export class TenantDirectoryService {
         auto_renew: true,
         lock_reason: true,
         plan: { select: { id: true, name: true, code: true } },
+        reward_plan_until: true,
+        reward_plan: { select: { id: true, name: true } },
       },
     });
 

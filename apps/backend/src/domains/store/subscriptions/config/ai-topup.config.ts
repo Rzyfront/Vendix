@@ -9,6 +9,9 @@
 export const AI_TOPUP_PAYMENT_METHODS = ['card', 'checkout'] as const;
 export type AiTopupPaymentMethod = (typeof AI_TOPUP_PAYMENT_METHODS)[number];
 
+/** QUI-1531 — given by Vendix as a reward: nothing was charged, no invoice. */
+export const AI_TOPUP_REWARD_METHOD = 'reward';
+
 /** Limits of what the super admin may save (`tokens` is a 32-bit column). */
 export const AI_TOPUP_OFFER_LIMITS = Object.freeze({
   min_tokens: 1_000_000,

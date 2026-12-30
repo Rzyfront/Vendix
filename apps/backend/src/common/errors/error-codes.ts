@@ -9184,6 +9184,18 @@ export const ErrorCodes = {
     devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
   },
 
+  // Rewards given by Vendix (QUI-1531)
+  REWARD_001: {
+    code: 'REWARD_001',
+    httpStatus: 409,
+    devMessage: 'La tienda no tiene una suscripción activa',
+  },
+  REWARD_002: {
+    code: 'REWARD_002',
+    httpStatus: 409,
+    devMessage: 'No se puede dar esa recompensa a esta tienda',
+  },
+
   // Partner / reseller
   PARTNER_001: {
     code: 'PARTNER_001',
