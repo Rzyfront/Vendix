@@ -303,6 +303,7 @@ src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
+src/domains/store/hospitality/reservations/check-out/check-out.service.spec.ts
 src/domains/store/hospitality/reservations/room-charges/room-charges.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
@@ -392,6 +393,7 @@ src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
 src/domains/store/loyalty/cards/card-link.rules.spec.ts
+src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
 src/domains/store/loyalty/passes/issuer-key.spec.ts
 src/domains/store/loyalty/passes/pass-images.service.spec.ts

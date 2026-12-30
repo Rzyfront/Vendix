@@ -45,6 +45,8 @@ export interface ChatOrderDraftCustomer {
   phone: string | null;
   email: string | null;
   phrase: string | null;
+  /** What was written around the phone (QUI-1516). */
+  phone_phrase?: string | null;
 }
 
 export interface ChatOrderDraftDelivery {
@@ -63,6 +65,70 @@ export interface ChatOrderDraftPayment {
   store_payment_method_id: number | null;
 }
 
+/** QUI-1516 · A service of the store that is booked, as the shared calendar needs it. */
+export interface ChatBookingService {
+  id: number;
+  name: string;
+  product_type?: string | null;
+  requires_booking?: boolean | null;
+  requires_station?: boolean | null;
+  booking_mode?: string | null;
+  /** It has professionals: it is only booked at an hour one of them is free. */
+  needs_provider?: boolean;
+  service_duration_minutes?: number | null;
+  service_duration_unit?: string | null;
+  service_pricing_type?: string | null;
+  service_arrival_time?: string | null;
+  rental_pricing_mode?: string | null;
+  is_eligible_for_home_service?: boolean | null;
+  plan_duration_days?: number | null;
+  plan_departure_mode?: string | null;
+  plan_min_pax?: number | null;
+  plan_max_pax?: number | null;
+  product_variants: Array<{
+    id: number;
+    name: string;
+    service_pricing_type?: string | null;
+    service_duration_minutes?: number | null;
+  }>;
+}
+
+export interface ChatBookingTable {
+  id: number;
+  name: string;
+  zone: string | null;
+  capacity: number | null;
+}
+
+export interface ChatBookingOptions {
+  services: ChatBookingService[];
+  tables: ChatBookingTable[];
+}
+
+/** Reservation the messages ask for; null in whatever nobody wrote. */
+export interface ChatOrderDraftReservation {
+  service: string | null;
+  product_id: number | null;
+  /** `YYYY-MM-DD` */
+  date: string | null;
+  /** `HH:mm` */
+  time: string | null;
+  people: number | null;
+  place: string | null;
+  table_id: number | null;
+  note: string | null;
+  phrase: string;
+  /** What was written where each datum comes from. */
+  phrases?: Partial<Record<'service' | 'date' | 'time' | 'people' | 'place' | 'note', string>>;
+}
+
+export interface ChatBookingRef {
+  booking_id: number;
+  booking_number: string;
+  date: string;
+  start_time: string;
+}
+
 export interface ChatOrderDraft {
   conversation_id: number;
   ai_status: ChatOrderAiStatus;
@@ -78,6 +144,14 @@ export interface ChatOrderDraft {
   delivery: ChatOrderDraftDelivery;
   payments: ChatOrderDraftPayment[];
   order_note: string | null;
+  order_note_phrase?: string | null;
+  /** Today in the store. */
+  today?: string;
+  reservation?: ChatOrderDraftReservation | null;
+  /** Null: this person cannot create reservations. */
+  booking_options?: ChatBookingOptions | null;
+  /** Live reservations already made from this conversation after these messages. */
+  existing_bookings?: ChatBookingRef[];
 }
 
 export interface CreateChatOrderRequest {
@@ -90,6 +164,32 @@ export interface CreateChatOrderRequest {
 }
 
 export interface CreateChatOrderResult extends ChatOrderRef {
+  /** The same request had already created it. */
+  replayed: boolean;
+}
+
+export interface CreateChatBookingRequest {
+  message_ids: number[];
+  client_request_id: string;
+  confirm_duplicate?: boolean;
+  customer_id: number;
+  product_id: number;
+  product_variant_id?: number;
+  date: string;
+  start_time?: string;
+  end_time?: string;
+  people?: number;
+  table_id?: number;
+  provider_id?: number;
+  station_id?: number;
+  service_location_type?: 'home' | 'shop';
+  departure_id?: number;
+  pax_adults?: number;
+  pax_children?: number;
+  notes?: string;
+}
+
+export interface CreateChatBookingResult extends ChatBookingRef {
   /** The same request had already created it. */
   replayed: boolean;
 }

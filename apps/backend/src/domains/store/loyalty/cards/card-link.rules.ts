@@ -66,11 +66,12 @@ export function consentFromCard(
 
 /** La respuesta que esperaba en el enlace, al confirmarlo. */
 export function consentAtConfirmation(
-  link: { marketing_opt_in: boolean | null; created_at: Date },
+  link: { marketing_opt_in: boolean | null; marketing_answered_at: Date | null; created_at: Date },
   consent_updated_at: Date | null,
 ): ConsentChanges {
   if (link.marketing_opt_in === null) return {};
   if (!link.marketing_opt_in) return every('opted_out');
   // Respondió algo más reciente por otro lado: manda lo último.
-  return consent_updated_at && consent_updated_at > link.created_at ? {} : every('opted_in');
+  const answered_at = link.marketing_answered_at ?? link.created_at;
+  return consent_updated_at && consent_updated_at > answered_at ? {} : every('opted_in');
 }

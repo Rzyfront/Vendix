@@ -156,7 +156,8 @@ function resolveThrottleSetting(
         limit: resolveThrottleSetting(process.env.THROTTLE_LIMIT, 300),
       },
     ]),
-    EventEmitterModule.forRoot(),
+    // Solo es desde cuándo avisa de una posible fuga: `order.status_changed` ya tiene 11 escuchas.
+    EventEmitterModule.forRoot({ maxListeners: 20 }),
     AuthModule,
     PrismaModule,
     // Flujos P7.2: WorkflowAuditInterceptor (global) writes through it.

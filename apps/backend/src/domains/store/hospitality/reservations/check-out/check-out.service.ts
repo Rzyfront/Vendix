@@ -265,6 +265,16 @@ export class LodgingCheckOutService {
           fromState: order.state,
           toState: 'finished',
         });
+        // Quién estaba al pagar sale del historial: el sello es del huésped, no de la
+        // empresa que recibe la factura (QUI-1492).
+        if (billTo !== null && billTo !== order.customer_id) {
+          await this.orderHistory.record(tx, {
+            orderId: order.id,
+            storeId: store_id,
+            type: 'customer_changed',
+            payload: { from_customer_id: order.customer_id ?? null, to_customer_id: billTo },
+          });
+        }
 
         const moved = await tx.lodging_reservations.updateMany({
           where: { id: reservation_id, status: 'checked_in' },

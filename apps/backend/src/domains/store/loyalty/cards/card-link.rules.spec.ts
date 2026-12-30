@@ -39,15 +39,22 @@ describe('permiso de promociones al activar (plan §11.3)', () => {
 describe('permiso al confirmar el enlace', () => {
   const created_at = new Date('2027-07-05T12:00:00Z');
   it('aplica el «sí» que esperaba', () => {
-    expect(consentAtConfirmation({ marketing_opt_in: true, created_at }, null)).toEqual(IN);
+    expect(consentAtConfirmation({ marketing_opt_in: true, created_at, marketing_answered_at: null }, null)).toEqual(IN);
   });
   it('una respuesta posterior del cliente manda sobre ese «sí»', () => {
     const later = new Date('2027-07-05T13:00:00Z');
-    expect(consentAtConfirmation({ marketing_opt_in: true, created_at }, later)).toEqual({});
+    expect(consentAtConfirmation({ marketing_opt_in: true, created_at, marketing_answered_at: null }, later)).toEqual({});
   });
   it('sin marcar no cambia nada; apagarla en la tarjeta sí', () => {
-    expect(consentAtConfirmation({ marketing_opt_in: null, created_at }, null)).toEqual({});
-    expect(consentAtConfirmation({ marketing_opt_in: false, created_at }, null)).toEqual(OUT);
+    expect(consentAtConfirmation({ marketing_opt_in: null, created_at, marketing_answered_at: null }, null)).toEqual({});
+    expect(consentAtConfirmation({ marketing_opt_in: false, created_at, marketing_answered_at: null }, null)).toEqual(OUT);
+  });
+  it('el «sí» de «Mis datos» manda sobre la baja que dejó al activar', () => {
+    const declined_at = new Date('2027-07-05T12:00:01Z');
+    const link = { marketing_opt_in: true, created_at, marketing_answered_at: new Date('2027-07-05T12:05:00Z') };
+    expect(consentAtConfirmation(link, declined_at)).toEqual(IN);
+    // Se dio de baja por otro medio después de ese «sí».
+    expect(consentAtConfirmation(link, new Date('2027-07-05T12:06:00Z'))).toEqual({});
   });
 });
 
