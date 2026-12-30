@@ -20,8 +20,12 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = {
   pareja: 2, docena: 12,
 };
 
+/** Plain words; the search keeps the «ñ», here «mañana» is compared as `manana`. */
 const words = (text: string): string[] =>
-  text.split(/\s+/).flatMap((word) => normalizeSearchText(word).split(' ')).filter(Boolean);
+  text
+    .split(/\s+/)
+    .flatMap((word) => normalizeSearchText(word).replace(/ñ/g, 'n').split(' '))
+    .filter(Boolean);
 
 /** Numbers written with digits or words, in the order they appear. */
 function numbersIn(text: string): number[] {

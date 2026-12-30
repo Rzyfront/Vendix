@@ -54,7 +54,7 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(result.delivery.address).toBeNull();
     expect(result.delivery.type).toBeNull();
     expect(result.payments).toEqual([]);
-    expect(result.customer).toEqual({ name: null, document: null, phone: null, email: null, phrase: null });
+    expect(result.customer).toEqual({ name: null, document: null, phone: null, email: null, phrase: null, phone_phrase: null });
   });
 
   it('la nota y la variante de la línea también salen de los mensajes', () => {
@@ -155,7 +155,7 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(prompt).toContain('te abono 50 mil');
     expect(seed).toContain(prompt);
     const reservations = readFileSync(
-      join(__dirname, '../../../../../../prisma/migrations/20270627090000_crm_chat_order_reservation_prompt/migration.sql'),
+      join(__dirname, '../../../../../../prisma/migrations/20270629090000_crm_chat_order_reservation_prompt/migration.sql'),
       'utf8',
     );
     const added = /\$prompt\$([\s\S]+)\$prompt\$/.exec(reservations)![1];

@@ -351,6 +351,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
               ...(!state.customer && alias ? { customer_alias: alias } : {}),
               items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes, ...(i.option_ids?.length ? { option_ids: i.option_ids } : {}), ...(i.option_notes?.length ? { option_notes: i.option_notes } : {}), ...(takeaway ? { is_takeaway: true } : {}) })),
               tiers: state.items.map((i) => i.applied_price_tier_id ?? null),
+              ...(state.notes ? { notes: state.notes } : {}),
               ...(shipping ? { delivery_type: shipping.deliveryType } : {}),
             }),
           },
@@ -1835,9 +1836,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(text('phone-note')).toContain('en la nota');
       expect(text('note-phrase')).toBe('«no timbren»');
       await press('create-order');
-      const body = JSON.stringify(sent().sale);
-      expect(body).toContain('sin timbre');
-      expect(body).toContain('Teléfono de contacto: 311 000 0000');
+      expect(sent().sale['notes']).toBe('sin timbre\nTeléfono de contacto: 311 000 0000');
     });
 
     it('the name of the message is the alias when there is no customer', async () => {

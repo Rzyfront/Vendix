@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { of, throwError } from 'rxjs';
 import { BookingSchedulerModalComponent } from '../../../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { ReservationsService } from '../../../../reservations/services/reservations.service';
 import { ChatOrderBookingComponent } from './chat-order-booking.component';
 import { ChatBookingForm, emptyBooking } from './chat-order-booking.utils';
@@ -40,6 +41,10 @@ describe('ChatOrderBookingComponent (QUI-1516)', () => {
       imports: [ChatOrderBookingComponent],
       providers: [
         provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyDecimals: () => 0, currencyFormatStyle: () => 'dot_comma' },
+        },
         { provide: ReservationsService, useValue: { getAvailability: availability } },
       ],
     });
