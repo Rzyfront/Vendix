@@ -134,7 +134,7 @@ export class ImportPersonRows {
     if (mine.some((at) => this.documents.includes(at)) || (mine.length > 0 && this.isWholeRow(mine, cells))) return { role: 'party', cells: [] };
     // «Cédula vendedor»: their name is in the other columns of the seller.
     const roles = new Set(found.map((at) => this.others[at]).filter((role) => role !== null));
-    const theirs = this.columns.flatMap((_, at) => (roles.has(this.others[at]) ? [at] : []));
+    const theirs = this.others.flatMap((role, at) => (role !== null && roles.has(role) ? [at] : []));
     return { role: 'mention', cells: [...new Set([...found, ...theirs])].sort((a, b) => a - b) };
   }
 
