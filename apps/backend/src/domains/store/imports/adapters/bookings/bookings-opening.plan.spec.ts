@@ -39,10 +39,11 @@ interface Setup {
   agenda?: AgendaEntry[];
   hours?: BookingsCatalog['hours'];
   off?: BookingsCatalog['off'];
+  advances?: BookingsCatalog['advances'];
 }
-const catalog = ({ services = [service(10, 'Corte'), service(11, 'Tinte completo')], coming_services = [], providers = [ana, luis], customers = [juan], agenda = [], hours = null, off }: Setup = {}): BookingsCatalog => ({
+const catalog = ({ services = [service(10, 'Corte'), service(11, 'Tinte completo')], coming_services = [], providers = [ana, luis], customers = [juan], agenda = [], hours = null, off, advances }: Setup = {}): BookingsCatalog => ({
   services: new ServiceDirectory(services), coming_services: new Set(coming_services), providers, customers: new CustomerDirectory(customers), agenda: new Agenda(agenda),
-  today: '2026-12-29', now: '15:00', hours, off,
+  today: '2026-12-29', now: '15:00', hours, off, advances,
 });
 const BASE = { date: '2027-01-15', time: '10:00', service: 'corte', provider: 'ana ruiz', customer_name: 'Juan Pérez' };
 const row = (data: Record<string, unknown>, n = 1): ImportStagingRow => ({
@@ -286,6 +287,19 @@ describe('u6-11 · reglas de las reservas futuras', () => {
   it('el anticipo de quien no es cliente dice que primero hay que crearlo', () => {
     const [guest] = plan([{ advance: 50000, customer_name: 'Marta' }]).all;
     expect(guest.issues.find((i) => i.code === 'advance_apart')?.message).toContain('Primero créalo en Clientes');
+  });
+
+  it('u6-38 · el anticipo dice a dónde va: a la tabla de esta importación, a ninguna por permiso, o aparte', () => {
+    const said = (route: 'table' | 'denied' | 'apart') => {
+      const [found] = plan([{ advance: 50000 }], { advances: () => route }).all;
+      expect(found).toMatchObject({ action: 'create', route });
+      return found.issues.find((i) => i.code === 'advance_apart')!.message;
+    };
+    expect(said('table')).toBe('El anticipo de $50.000 va en «Saldos a favor», en esta misma importación: revísalo en esa tabla.');
+    expect(said('denied')).toContain('no tienes permiso para cargar saldos a favor. La cita sí entra');
+    expect(said('apart')).toBe('El anticipo de $50.000 no entra con la cita: cárgalo como «Saldos a favor» para que el cliente lo pueda usar.');
+    // Without a booking there is no route.
+    expect(plan([{ advance: 50000, date: '2026-12-28' }], { advances: () => 'table' }).all[0].route).toBeUndefined();
   });
 
   it('una tabla de miles de citas se decide en segundos', () => {

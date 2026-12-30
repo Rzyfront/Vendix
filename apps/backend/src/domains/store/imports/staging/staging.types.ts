@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   Decider,
   ImportDecisionKind,
@@ -124,6 +125,8 @@ export interface StagingRaw {
   file?: Record<string, string>;
   /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
   added_from?: string;
+  /** Row of {@link isAdvancesTable}: `row_ref` of the booking that brought the money. */
+  booking?: string;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   /** What the preview showed that a chosen row changes; the load compares it. */
@@ -364,6 +367,33 @@ export const STAGING_REPLACED_BY_KEY = 'replaced_by';
 export function isStagingTableReplaced(table: { decided_by: unknown }): boolean {
   const d = table.decided_by;
   return !!d && typeof d === 'object' && !Array.isArray(d) && (d as Record<string, unknown>)[STAGING_REPLACED_BY_KEY] != null;
+}
+
+// ─── Advances of the bookings (u6-38) ───────────────────────────────────────
+
+const ADVANCES_KEY_PREFIX = 'adv-';
+/** Width of `import_tables.table_key`. */
+const TABLE_KEY_MAX = 64;
+
+/** `table_key` of the balances in favour a sheet of bookings brings; it survives «Reintentar» and «Dividir». */
+export function advancesTableKey(sheet_key: string): string {
+  const key = `${ADVANCES_KEY_PREFIX}${sheet_key}`;
+  if (key.length <= TABLE_KEY_MAX) return key;
+  return `${ADVANCES_KEY_PREFIX}${createHash('sha256').update(sheet_key).digest('hex').slice(0, 40)}`;
+}
+
+/** A table of balances the importer made from the advances of a sheet of bookings: it follows that sheet. */
+export const isAdvancesTable = (table: { is_manual?: boolean | null; table_key: string }): boolean =>
+  !!table.is_manual && table.table_key.startsWith(ADVANCES_KEY_PREFIX);
+
+/** {@link isAdvancesTable} for Prisma: `NOT: ADVANCES_TABLE_WHERE` leaves them out. */
+export const ADVANCES_TABLE_WHERE = { is_manual: true, table_key: { startsWith: ADVANCES_KEY_PREFIX } };
+
+/** One balance of that table: the booking it comes from and its cells, in the order of its columns. */
+export interface BookingAdvance {
+  booking: string;
+  row_number: number;
+  cells: string[];
 }
 
 /** Table statuses that never load nor count (§4.6). */

@@ -101,6 +101,37 @@ describe('u6-09 · plan de los saldos a favor', () => {
     });
   });
 
+  describe('u6-38 · los anticipos de las reservas', () => {
+    const in_file = new Map([['#7', D(20_000)]]);
+
+    it('el de una cita que no entró se omite con su motivo; los demás cargan', () => {
+      const found = plan([row(1, 50_000), row(2, 10_000, '52000002')], { without_booking: new Set([1]) });
+      expect([said(found, 1), said(found, 2), +found.total]).toEqual([['skip', ['booking_not_loaded']], ['create', []], 10_000]);
+    });
+
+    it('cada hoja dice lo que trae de cada cliente, también sin poder cargar todavía', () => {
+      const closed = { cutoff: { date: '2026-12-31', period_id: null, create: null, error: 'Diciembre 2026 está cerrado', card: null } };
+      expect([...plan([row(1, 50_000), row(2, 5_000), row(3, 0, '52000002')], closed).brings].map(([key, amount]) => [key, +amount])).toEqual([['#7', 55_000]]);
+    });
+
+    it('si el cliente también viene en la hoja de saldos del archivo pregunta, y la respuesta manda', () => {
+      const rows = [row(1, 50_000), row(2, 10_000, '52000002')];
+      const asked = plan(rows, { in_file });
+      expect(asked.pending).toMatchObject({ kind: 'opening_double_count', details: { count: 1, wallets: 1 } });
+      expect(asked.pending!.message).toContain('Juan Pérez, $50.000 de su cita y $20.000 en la hoja');
+      const out = plan(rows, { in_file, decisions: { opening_double_count: 'exclude' } });
+      expect([said(out, 1), said(out, 2), +out.total]).toEqual([['skip', ['excluded_by_decision']], ['create', []], 10_000]);
+      const both = plan(rows, { in_file, decisions: { opening_double_count: 'load_anyway' } });
+      expect([both.pending, +both.total]).toEqual([null, 60_000]);
+    });
+
+    it('si además ya tenía una apertura, la pregunta dice las dos cosas', () => {
+      const { pending } = plan([row(1, 50_000)], { in_file, wallets: [wallet({ opened: { amount: D(20_000), run_number: 12 } })] });
+      expect(pending!.message).toContain('de la importación #12');
+      expect(pending!.message).toContain('en la hoja');
+    });
+  });
+
   it.each([true, false])('una llave rota bloquea la tabla, también cuando carga sin asiento (con asiento: %s)', (posts) => {
     const found = plan([row(1, 50_000)], { posts, broken_accounts: [{ label: 'Anticipos de clientes', configured_code: '280505' }] });
     expect(found.table_errors[0]).toContain('Anticipos de clientes');

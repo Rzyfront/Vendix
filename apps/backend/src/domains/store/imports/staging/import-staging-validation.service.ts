@@ -5,6 +5,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_LIMITS, type ImportExistingChoice } from '../contracts/import-decisions';
 import {
+  importTargetEnabled,
   isImportTargetKey,
   type ImportTargetKey,
   type FieldSpec,
@@ -77,6 +78,7 @@ import {
   type StagingDuplicateGroup,
   type StagingTenant,
 } from './import-staging.repository';
+import { BOOKINGS_TARGET, BOOKING_ADVANCES_TARGET, advancesTables, saveBookingAdvances, type BringsAdvances } from './import-booking-advances';
 import {
   applyStructural,
   columnRef,
@@ -101,6 +103,8 @@ import {
   importDecisionKey,
   isTargetNotice,
   STAGING_IGNORED_TABLE_STATUSES,
+  advancesTableKey,
+  isAdvancesTable,
   isStagingTableReplaced,
   type StagingRaw,
   type StagingRowRecord,
@@ -656,13 +660,15 @@ export class ImportStagingValidationService {
    * the ones after it. `null`: a whole file left the run. `answered`: the
    * person answered D17, which every stock and portfolio sheet reads.
    * `stock: false`: nothing the stock sheets read changed, only the others go.
+   * `advances: false`: the call comes from {@link syncBookingAdvances}.
    */
   async revalidateStockSheets(
     run: StagingRunRecord,
     table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'> | null,
     checkpoint?: () => Promise<void>,
-    { answered = false, stock = true } = {},
+    { answered = false, stock = true, advances = true } = {},
   ): Promise<void> {
+    if (advances && !answered) await this.syncBookingAdvances(run, table, checkpoint);
     const asked = (await this.syncSubledgersCards(run)) || answered;
     // With another answer, no sheet keeps what it said before.
     const from = asked ? null : table;
@@ -694,8 +700,59 @@ export class ImportStagingValidationService {
     // After them: it compares what every sheet of advances loads with the books.
     if (await this.syncAdvancesCards(run)) await this.revalidateAdvances(run, checkpoint);
     // «Antes y después» of a customer, and the stock left for a plan, count what the sheets before it bring.
-    else if (from && ADVANCES_TARGETS.some((key) => key === from.target_key)) await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id, [from.target_key as string]);
+    else if (from && ADVANCES_TARGETS.some((key) => key === from.target_key)) {
+      // The advances of the bookings also look at the sheets after them: the customer may come in both.
+      await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id || (sheet.id !== from.id && isAdvancesTable(sheet)), [from.target_key as string]);
+    }
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
+  }
+
+  /**
+   * The balances in favour the bookings of the run bring (u6-38), each sheet
+   * with its own table: written, corrected or taken out after `table` changed
+   * or left the load, before whatever looks at the advances. The sheets that
+   * read who the customers are, or where the money goes, are told first.
+   */
+  async syncBookingAdvances(run: StagingRunRecord, table: Pick<StagingTableRecord, 'id' | 'target_key'> | null, checkpoint?: () => Promise<void>): Promise<void> {
+    const wallets = this.registry.get(BOOKING_ADVANCES_TARGET) as { atomicity?: string } | undefined;
+    const target = this.registry.get(BOOKINGS_TARGET) as unknown as Partial<BringsAdvances> | undefined;
+    if (!wallets || !target?.advancesSheet || !importTargetEnabled(BOOKING_ADVANCES_TARGET)) return;
+    const sheets = ((await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: BOOKINGS_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[]).filter((t) => !isStagingTableReplaced(t) && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+    const tables = await advancesTables(this.prisma, run.id);
+    if (sheets.length + tables.length === 0) return;
+    const deps = { prisma: this.prisma, repo: this.repo, atomicity: wallets.atomicity ?? 'table' };
+    const keyOf = (t: Pick<StagingTableRecord, 'source_id' | 'table_key'>) => `${t.source_id}|${t.table_key}`;
+    const own = new Map(tables.map((t) => [keyOf(t), t]));
+    const tell = !table || table.target_key === 'customers' || table.target_key === 'services';
+    for (const sheet of sheets) {
+      const mine = own.get(keyOf({ source_id: sheet.source_id, table_key: advancesTableKey(sheet.table_key) })) ?? null;
+      if (mine) own.delete(keyOf(mine));
+      // Loaded already: «Continuar» finds them as they were.
+      if (sheet.status === 'applied' || mine?.status === 'applied') continue;
+      if (tell || (mine && table?.id === mine.id)) await this.validateTable(run, sheet.id, checkpoint);
+      // Left out by the person: it stays there, and the sheet of bookings says how to load them later.
+      if (mine && STAGING_IGNORED_TABLE_STATUSES.includes(mine.status)) continue;
+      const wanted = (await target.advancesSheet({ table_id: sheet.id.toString(), run_id: run.id })) ?? [];
+      const { table_id, changed } = await saveBookingAdvances(deps, run, sheet, mine, wanted);
+      if (changed || (table_id !== null && table?.id === sheet.id)) await this.advancesChanged(run, mine?.id ?? table_id, table_id, checkpoint);
+    }
+    // Their sheet is gone, was left out or is of another module now.
+    for (const orphan of own.values()) {
+      if (orphan.status === 'applied') continue;
+      const { table_id, changed } = await saveBookingAdvances(deps, run, null, orphan, []);
+      if (changed) await this.advancesChanged(run, orphan.id, table_id, checkpoint);
+    }
+  }
+
+  /** A table of advances has other rows, or is gone (`table_id: null`). */
+  private async advancesChanged(run: StagingRunRecord, id: bigint | null, table_id: bigint | null, checkpoint?: () => Promise<void>): Promise<void> {
+    if (table_id !== null) await this.validateTable(run, table_id, checkpoint);
+    if (id === null) return;
+    await this.revalidateStockSheets(run, { id, target_key: BOOKING_ADVANCES_TARGET, movement: 'opening_balance' }, checkpoint, { advances: false });
   }
 
   /** Validates again the sheets of `targets` that `depends` picks. */
