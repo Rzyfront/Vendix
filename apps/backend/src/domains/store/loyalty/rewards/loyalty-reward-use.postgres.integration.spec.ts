@@ -1006,6 +1006,69 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     });
   });
 
+  describe('cambiar el cliente de una orden sin cobrar que tiene el premio', () => {
+    /** Orden con el premio, ya a nombre de otro cliente; `sent` = su estado tras elegir contra entrega. */
+    const reassigned = async (sent?: 'pending_payment' | 'shipped') => {
+      const w = await newWorld();
+      const { id, coupon_code, order_id } = await looseOrder(w, [[w.burger, 1], [w.lemonade, 1]]);
+      if (sent) {
+        const cod = await db.system_payment_methods.create({
+          data: {
+            name: `cod-${run}-${++next}`, display_name: 'Contra entrega', type: 'cash', provider: 'internal',
+            processing_mode: 'ON_DELIVERY',
+          },
+        });
+        const { id: cod_id } = await db.store_payment_methods.create({
+          data: { store_id: w.shop.store_id, system_payment_method_id: cod.id, state: 'enabled' },
+        });
+        const shipping = await db.shipping_methods.create({
+          data: { store_id: w.shop.store_id, name: 'Domicilio', type: 'own_fleet' },
+        });
+        await db.orders.update({
+          where: { id: order_id }, data: { delivery_type: 'home_delivery', shipping_method_id: shipping.id },
+        });
+        await as(w.shop, () =>
+          orderFlow.payOrder(
+            order_id, { store_payment_method_id: cod_id, payment_type: 'direct' } as any, { allowCodPromise: true },
+          ),
+        );
+        expect((await saved(order_id)).state).toBe('pending_payment');
+        await db.orders.update({ where: { id: order_id }, data: { state: sent } });
+      }
+      const company = await newCustomer('Empresa');
+      await db.store_users.create({ data: { store_id: w.shop.store_id, user_id: company } });
+      await as(w.shop, () => orders.update(order_id, { customer_id: company } as any));
+      expect((await saved(order_id)).customer_id).toBe(company);
+      expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+      return { w, id, coupon_code, order_id };
+    };
+    const pay = (w: World, order_id: number) =>
+      as(w.shop, () =>
+        orderFlow.payOrder(order_id, {
+          store_payment_method_id: w.shop.cash_id, payment_type: 'direct', amount_received: 50_000,
+        } as any),
+      );
+    const received = async (order_id: number) =>
+      (await saved(order_id)).payments.filter((p) => p.state === 'succeeded').map((p) => pesos(p.amount));
+
+    it.each(['pending_payment', 'shipped'] as const)('contra entrega en %s: el pago se registra y el premio queda usado', async (sent) => {
+      const { w, id, order_id } = await reassigned(sent);
+      await pay(w, order_id);
+      expect(await received(order_id)).toEqual([8_000]);
+      expect(await rewardOf(id)).toMatchObject({ status: 'used', order_id });
+    });
+
+    it('sin confirmar la venta: no se cobra con el premio de otro; al quitar el código, sí', async () => {
+      const { w, id, order_id } = await reassigned();
+      await expect(pay(w, order_id)).rejects.toMatchObject({ errorCode: 'LOYALTY_REWARD_OTHER_CUSTOMER' });
+      expect([(await saved(order_id)).state, await received(order_id)]).toEqual(['created', []]);
+      await as(w.shop, () => orders.applyOrderCoupon(order_id, { coupon_code: null }));
+      expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+      await pay(w, order_id);
+      expect(await received(order_id)).toEqual([30_000]);
+    });
+  });
+
   describe('dos renglones de la misma hamburguesa a distinto precio', () => {
     /** Dos con queso a $26.000 y dos sencillas a $22.000: el premio va en las sencillas. */
     const lines = (w: World): Array<[Item, number]> => [[{ ...w.burger, price: 26_000 }, 2], [w.burger, 2]];

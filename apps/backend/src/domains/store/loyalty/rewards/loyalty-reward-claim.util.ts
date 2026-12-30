@@ -177,6 +177,11 @@ export interface ClaimLoyaltyReward {
   /** Entró el dinero, quedó en $0 o se confirmó a crédito: queda usado. */
   settled: boolean;
   /**
+   * La venta ya se confirmó y solo falta el dinero (contra entrega): si el premio sigue
+   * apartado para ella, cambiar el cliente de la orden no frena el cobro.
+   */
+  confirmed?: boolean;
+  /**
    * Cobrar de nuevo una venta ya entregada: si el producto del premio volvió, no lo toma
    * otra vez. El cupón sigue en la orden solo como historia de la venta.
    */
@@ -223,9 +228,10 @@ export async function claimLoyaltyRewardInTx(
     {
       order_id: claim.order_id,
       store_id: order.store_id,
-      // El dueño se miró al apartarlo: aquí ya entró el dinero y nada puede frenarlo.
+      // El dueño se miró al apartarlo: aquí ya entró el dinero, o la venta ya se
+      // confirmó, y nada puede frenarlo.
       customer_id:
-        held && claim.settled
+        held && (claim.settled || claim.confirmed)
           ? undefined
           : claim.customer_id === undefined
             ? order.customer_id

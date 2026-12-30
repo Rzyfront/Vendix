@@ -156,8 +156,9 @@ export function rewardedLine<T extends SoldLine>(
 
 /**
  * ¿Volvió lo que entregó el premio? De un producto, la línea completa donde iba; de un
- * porcentaje o un valor (también el de un producto archivado), todas las líneas. Que la orden diga `refunded` no basta:
- * devolver solo la limonada devuelve todo el dinero y la hamburguesa ya se comió.
+ * porcentaje o un valor (también el de un producto archivado), todas las líneas. Que la
+ * orden diga `refunded` no basta: devolver solo la limonada devuelve todo el dinero y la
+ * hamburguesa ya se comió.
  */
 export function isRewardReturned(
   lines: ReadonlyArray<SoldLine>,

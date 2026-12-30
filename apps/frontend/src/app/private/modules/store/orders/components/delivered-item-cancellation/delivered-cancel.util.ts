@@ -95,6 +95,8 @@ const COUPON_LOSS_REASON: Record<string, string> = {
   CPN_EXPIRED_001: 'ya no está vigente',
   CPN_LIMIT_001: 'ya se usó el máximo de veces',
   CPN_LIMIT_002: 'este cliente ya lo usó',
+  LOYALTY_REWARD_PRODUCT_MISSING: 'lo que queda no trae el producto del premio',
+  LOYALTY_REWARD_OTHER_CUSTOMER: 'el premio es de otro cliente',
 };
 
 export function readCouponLoss(

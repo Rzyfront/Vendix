@@ -193,7 +193,7 @@ const COUPON_FORBIDDEN_MESSAGE =
   'Tu rol no tiene permiso para calcular cupones. Pídele a un administrador que lo habilite, o quita el cupón para seguir.';
 /** Rechazos del código en sí: un error de red, de sesión o de permiso no lo es. */
 const isCodeRejection = (error: unknown): boolean =>
-  /^(CPN|PROMOTION)_/.test(String(parseApiError(error).errorCode ?? ''));
+  /^(CPN|PROMOTION|LOYALTY)_/.test(String(parseApiError(error).errorCode ?? ''));
 /** Con respuesta del servidor la conexión sirve: el problema es otro. */
 const couponFailureMessage = (error: unknown): string =>
   Number(readApiErrorStatus(error)) > 0 ? COUPON_SERVER_MESSAGE : COUPON_UNREACHABLE_MESSAGE;

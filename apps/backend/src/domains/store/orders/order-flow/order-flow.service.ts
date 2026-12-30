@@ -3375,6 +3375,7 @@ export class OrderFlowService {
           coupon_id: order.coupon_id!,
           order_id: orderId,
           settled: false,
+          confirmed: preClaimState !== 'draft' && preClaimState !== 'created',
           unless_returned: true,
         }),
       );
