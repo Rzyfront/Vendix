@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   BULK_ENTITY_PROFILES,
   type EntityColumnProfile,
@@ -74,9 +75,30 @@ export const IMPORT_TARGET_YIELDS_TO: Partial<
   Record<ImportTargetKey, { to: ImportTargetKey; fields: readonly string[] }>
 > = {
   crm_segment_members: { to: 'customers', fields: ['customer_name'] },
-  // Stock with a batch is of the module that keeps it, once it is on (u6-08).
+  // Stock with a batch is of the module that keeps it, once it is on (u6-08), unless it is a count ({@link movesStock}).
   inventory_adjustments: { to: 'inventory_batches', fields: ['batch'] },
 };
+
+/** Words of a sheet that counts or corrects the stock instead of opening it. */
+const MOVES_STOCK = /\b(conteos?|contad[oa]s?|counts?|ajustes?|adjustments?|bajas?|mermas?|danos?|danad[oa]s?|averias?|averiad[oa]s?|perdidas?|robos?|hurtos?)\b/;
+/** Only as the reason of a row: «Vencimiento» is also the date of a batch. */
+const REASON_OF_MOVE = /\b(vencimientos?|vencid[oa]s?|correccion(es)?|manual)\b/;
+/** A file of one sheet nobody named: the name of the file speaks for it. */
+const UNNAMED_SHEET = /^(hoja|sheet|libro)? ?\d*$/;
+
+/**
+ * Whether a table with stock counts or corrects it («Bajas», «Conteo», «Tipo
+ * de ajuste», a reason of adjustment in its cells). Batches only open the
+ * stock, so that table stays in inventory, which asks which of the three it is
+ * (u6-08): taken as initial stock, five damaged units would add up.
+ * `names`: the one of the sheet first, then its headers and those of the files.
+ */
+export function movesStock(names: { sheet: string; headers: readonly string[]; files: readonly string[] }, reasons: readonly string[]): boolean {
+  const sheet = headerKey(names.sheet);
+  const files = UNNAMED_SHEET.test(sheet) ? names.files.map((file) => headerKey(file.replace(/[_.-]+/g, ' '))) : [];
+  const said = reasons.map(headerKey);
+  return [sheet, ...names.headers.map(headerKey), ...files, ...said].some((name) => MOVES_STOCK.test(name)) || said.some((reason) => REASON_OF_MOVE.test(reason));
+}
 
 /**
  * Modules that are off and whose data an enabled one takes meanwhile: stock

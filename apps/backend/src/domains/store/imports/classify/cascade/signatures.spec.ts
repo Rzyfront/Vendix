@@ -492,7 +492,33 @@ describe('existencias con lote (u6-08)', () => {
     const table = input(sheet, headers, row);
     const now = ruleLevel(table, TODAY);
     expect(ruleLevel(table, OFF)).toEqual(now);
-    expect(now.kind).toBe('target');
+    expect(now).toMatchObject({ kind: 'target', target: 'inventory_adjustments' });
+  });
+
+  it.each<[string, string, string, Partial<CascadeTableInput>?]>([
+    ['Bajas', 'SKU, Cantidad, Tipo de ajuste, Lote, Vencimiento', 'A1|5|daño|L1|2027-05-01'],
+    ['Conteo', 'SKU, Conteo, Bodega, Lote', 'A1|5|Norte|L1'],
+    ['Hoja1', 'SKU, Cantidad contada, Bodega, Lote', 'A1|5|Norte|L1'],
+    ['Inventario', 'SKU, Cantidad, Tipo, Lote', 'A1|5|Corrección manual|L1'],
+    ['Hoja1', 'SKU, Cantidad, Bodega, Lote', 'A1|5|Norte|L1', { file_names: ['conteo_junio.xlsx'] }],
+  ])('un conteo o una baja con lote («%s»: %s) sigue en inventario, que pregunta qué es: nunca entra como inventario inicial', (sheet, headers, row, extra = {}) => {
+    const found = ruleLevel({ ...input(sheet, headers, row), ...extra }, ON);
+    expect(found).toMatchObject({ kind: 'target', target: 'inventory_adjustments' });
+    expect(ON.catalog.find(({ key }) => key === 'inventory_adjustments')!.movements).toEqual(['initial_stock', 'stock_count', 'stock_adjustment']);
+  });
+
+  it.each<[string, string, string, Partial<CascadeTableInput>?]>([
+    ['Inventario físico', 'SKU, Cantidad, Tipo, Lote, Vencimiento', 'A1|5|Lácteo|L1|2027-05-01'],
+    ['Inventario', 'SKU, Cantidad, Bodega, Lote', 'A1|5|Norte|L1', { file_names: ['inventario y ajustes.xlsx'] }],
+  ])('«%s» (%s) no es un conteo: va a lotes', (sheet, headers, row, extra = {}) => {
+    expect(ruleLevel({ ...input(sheet, headers, row), ...extra }, ON)).toMatchObject({ kind: 'target', target: 'inventory_batches' });
+  });
+
+  it.each([['Motivo', 'vencimiento'], ['Tipo', 'Avería']])('una lista de bajas («%s: %s») con lote sigue en solo consulta, igual que con el módulo apagado', (column, reason) => {
+    const table = input('Inventario', `SKU, Cantidad, ${column}, Lote`, `A1|5|${reason}|L1`);
+    const now = ruleLevel(table, TODAY);
+    expect(ruleLevel(table, ON)).toEqual(now);
+    expect(now).toMatchObject({ kind: 'unsupported', unsupported_kind: 'inventory_movements' });
   });
 
   it('sin columna de lote sigue en inventario, igual que hoy', () => {

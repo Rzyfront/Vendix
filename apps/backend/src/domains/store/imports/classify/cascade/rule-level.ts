@@ -66,6 +66,7 @@ import {
   IMPORT_TARGET_SIGNAL_NAMES,
   IMPORT_TARGET_SPECIALIZES,
   IMPORT_TARGET_YIELDS_TO,
+  movesStock,
   type CascadeTargetSpec,
 } from './target-catalog';
 import { IMPORT_IGNORE_COLUMN, IMPORT_STOCK_FIELDS } from './target-labels';
@@ -747,6 +748,12 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
     const named = IMPORT_TARGET_SIGNAL_NAMES[candidate.key];
     if (named && ![...headers, input.sheet_name ?? ''].some((name) => named.test(headerKey(name)))) candidate.missing_signal = true;
     if (candidate.key === 'locations' && !isWarehouses(candidate, headers, tableName(input))) candidate.missing_signal = true;
+  }
+  const batches = scored.find((c) => c.key === 'inventory_batches');
+  if (batches) {
+    const reason = [...(scored.find((c) => c.key === 'inventory_adjustments')?.columns ?? [])].find(([, field]) => field === 'adjustment_type')?.[0];
+    const reasons = reason === undefined ? [] : table.rows.map((row) => row.cells[reason]?.raw ?? '');
+    if (movesStock({ sheet: tableName(input), headers, files: input.file_names ?? [] }, reasons)) batches.missing_signal = true;
   }
   for (const candidate of scored) {
     const yields = IMPORT_TARGET_YIELDS_TO[candidate.key];
