@@ -585,7 +585,7 @@ describe('DocumentPrintService Print Formats gates', () => {
       const result = await service.print(sheet);
       expect(result.format).toBe('thermal_80');
       const [sent] = sendLocal.calls.mostRecent().args;
-      expect(sent).toEqual(jasmine.objectContaining({ widthMm: 80, contentWidthMm: 72 }));
+      expect(sent).toEqual(jasmine.objectContaining({ widthMm: 80, printableWidthMm: 72, contentWidthMm: 69 }));
       expect(sent.html).toContain('.hoja{}.rollo{}');
       expect(printer()).toHaveBeenCalledTimes(1);
     });
@@ -822,30 +822,36 @@ describe('DocumentPrintService Print Formats gates', () => {
     const withPrinting = (printing: Record<string, unknown>) =>
       settings.receipts.and.returnValue({ printing });
 
-    it('resolves thermal_80 to a 72 mm content width and emits it in the HTML', () => {
+    it('resolves thermal_80 to a 69 mm content width (72 printable, 1.5 per side) and emits it in the HTML', () => {
       withPrinting({ pos_ticket: { format: 'thermal_80', copies: 1 } });
       const config = service.resolveConfig('pos_ticket');
       expect(config.paperWidthMm).toBe(80);
       expect(config.widthMm).toBe(80);
-      expect(config.contentWidthMm).toBe(72);
+      expect(config.contentWidthMm).toBe(69);
       const html = service.buildDocumentHtml(config, '<p>x</p>');
-      expect(html).toContain('width: 72mm');
+      expect(html).toContain('width: 69mm');
       expect(html).toContain('class="vx-print-root"');
     });
 
-    it('resolves thermal_58 to a 48 mm content width', () => {
+    it('resolves thermal_58 to a 45 mm content width', () => {
       withPrinting({ pos_ticket: { format: 'thermal_58', copies: 1 } });
       const config = service.resolveConfig('pos_ticket');
-      expect(config.contentWidthMm).toBe(48);
-      expect(service.buildDocumentHtml(config, '<p>x</p>')).toContain('width: 48mm');
+      expect(config.contentWidthMm).toBe(45);
+      expect(service.buildDocumentHtml(config, '<p>x</p>')).toContain('width: 45mm');
     });
 
     it('honours a stored printable_width_mm on a roll', () => {
       withPrinting({ pos_ticket: { format: 'thermal_80', printable_width_mm: 64, copies: 1 } });
       const config = service.resolveConfig('pos_ticket');
       expect(config.printableWidthMm).toBe(64);
-      expect(config.contentWidthMm).toBe(64);
-      expect(service.buildDocumentHtml(config, '<p>x</p>')).toContain('width: 64mm');
+      expect(config.contentWidthMm).toBe(61);
+      expect(service.buildDocumentHtml(config, '<p>x</p>')).toContain('width: 61mm');
+    });
+
+    it('the calibration ruler uses the whole printable width (QUI-1508)', () => {
+      withPrinting({ pos_ticket: { format: 'thermal_80', copies: 1 } });
+      const config = service.resolveConfig('pos_ticket', { printableWidthMm: 76, marginMm: 0, edgeToEdge: true });
+      expect(config.contentWidthMm).toBe(76);
     });
 
     it('never lets a sheet margin go below 5 mm', () => {

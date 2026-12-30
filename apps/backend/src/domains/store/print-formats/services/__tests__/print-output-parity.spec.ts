@@ -22,6 +22,10 @@
  * QUI-1455 changed on purpose the factory dispatch note: its shipping block, which
  * came out empty, now names the note, the customer, the address and the carrier.
  *
+ * QUI-1508 changed on purpose the side margins of every roll: nothing prints closer
+ * than 1.5 mm to the printable edge (content 69 mm on 80 mm paper, 45 mm on 58 mm),
+ * and the values of the cash close are never clipped. Sheets keep their old bytes.
+ *
  * Regenerate ONLY on purpose (never to hide a difference):
  *   PRINT_PARITY_UPDATE=1 npm run test:path -w apps/backend -- src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
  */

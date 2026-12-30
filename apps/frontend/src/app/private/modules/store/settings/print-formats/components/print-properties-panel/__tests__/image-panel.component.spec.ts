@@ -177,7 +177,7 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
     expect(byTestId('print-image-store-logo-note')).not.toBeNull();
   });
 
-  it('el ancho se guarda en mm y se acota al ancho imprimible del rollo de 58 mm (48 mm)', async () => {
+  it('el ancho se guarda en mm y se acota al ancho de contenido del rollo de 58 mm (45 mm)', async () => {
     await setup(
       definition([imageSection('img_a', { source: 'media', media_id: 7 })], {
         format: 'thermal_58',
@@ -186,14 +186,14 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
       }),
     );
     const range = byTestId<HTMLInputElement>('print-image-width-range')!;
-    expect(range.max).toBe('48');
-    expect(byTestId('print-image-width-note')!.textContent).toContain('48 mm');
+    expect(range.max).toBe('45');
+    expect(byTestId('print-image-width-note')!.textContent).toContain('45 mm');
 
     await setRange('print-image-width-range', '25');
     expect(lastImage().width_mm).toBe(25);
 
     fixture.componentInstance.setWidth(120);
-    expect(lastImage().width_mm).toBe(48);
+    expect(lastImage().width_mm).toBe(45);
     fixture.componentInstance.setWidth(1);
     expect(lastImage().width_mm).toBe(5);
   });
