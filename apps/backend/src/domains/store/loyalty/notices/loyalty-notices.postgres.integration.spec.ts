@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
 import { Client } from 'pg';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -450,8 +451,11 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     const off = await card(w);
     const no_promos = await card(w, { wallet: false, consent: { email_consent: 'opted_in' } });
     const during = await card(w);
-    const notices = [];
-    for (const c of [off, no_promos, during]) notices.push(await schedule('one_left', w, c));
+    const notices = [
+      await schedule('one_left', w, off),
+      await schedule('one_left', w, no_promos),
+      await schedule('one_left', w, during),
+    ];
     await prisma.loyalty_accounts.update({ where: { id: off.account_id }, data: { notices_enabled: false } });
     await prisma.store_users.updateMany({ where: { user_id: no_promos.customer_id }, data: { email_consent: 'opted_out' } });
     // Este la apaga cuando su aviso ya estaba apartado.
@@ -517,7 +521,7 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     const by_email = await schedule('one_left', w, e, { status: 'sending', channel: 'email', attempts: 1, sent_at: now });
     await job.handle();
     expect((await all()).map(({ status }) => status)).toEqual(['sending', 'sending']);
-    await prisma.$executeRaw`UPDATE loyalty_notices SET updated_at = now() - interval '6 minutes'`;
+    await prisma.$executeRaw(Prisma.sql`UPDATE loyalty_notices SET updated_at = now() - interval '6 minutes'`);
     await job.handle();
     await job.handle();
     expect(await noticeOf(by_google.id)).toMatchObject({ status: 'sent' });
