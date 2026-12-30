@@ -44,7 +44,10 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
   const actions = new PaymentValidationActionsService(
     prisma, orderFlow as any, requests as any, matching, audit as any, undefined, events as any,
   );
-  const server = () => new PaymentAutoValidationService(prisma, matching, actions, notifications as any);
+  const server = () => new PaymentAutoValidationService(
+    prisma, matching, actions, notifications as any,
+    { isGranted: async () => true } as any, { check: async () => ({ allowed: true }) } as any,
+  );
   const revert = new PaymentValidationRevertService(prisma, orderFlow as any, audit as any, events as any);
   const alerts = () => new UnseenTransfersJob(prisma, matching, notifications as any);
 
@@ -79,6 +82,18 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     });
     const paymentId = order.payments[0].id;
     return { orderId: order.id, paymentId, ref: `order_payment:${paymentId}` };
+  }
+
+  /** Comprobante ya leído y avalado por la IA (QUI-1522) con cada aviso de ese valor que ya llegó. */
+  async function reviewedReceipt(paymentId: number, amount: number) {
+    const done = { store_id: storeId, source_type: 'order_payment', source_id: paymentId, status: 'done', attempts: 1, receipt_sha256: `sha-${paymentId}` };
+    await db.payments.update({ where: { id: paymentId }, data: { receipt_s3_key: `prueba/${paymentId}.jpg` } });
+    await db.payment_ai_analyses.create({ data: { ...done, kind: 'receipt_read', dedup_key: `read:${paymentId}`, result: { amount } } });
+    for (const { id } of await db.bank_payment_notices.findMany({ where: { store_id: storeId, amount }, select: { id: true } })) {
+      await db.payment_ai_analyses.create({
+        data: { ...done, kind: 'classification', dedup_key: `cls:${paymentId}:${id}`, notice_id: id, verdict: 'CONSISTENT' },
+      });
+    }
   }
 
   /** Con «Esperar»: cobrada por la tienda, sin comprobante y pendiente hasta verificarse. */
@@ -166,7 +181,7 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     ).id;
     await db.payment_assistant_settings.create({
       data: {
-        store_id: storeId, enabled: true, mode: 'auto', notices_email_enabled: true,
+        store_id: storeId, enabled: true, ai_enabled: true, mode: 'auto', notices_email_enabled: true,
         auto_enabled_at: new Date(Date.now() - 5 * 60 * MINUTE),
         destination_accounts: { create: [{ store_id: storeId, bank_account_id: accountId }] },
       },
@@ -288,6 +303,9 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     const { orderId, paymentId, ref } = await soldAtCounter(amount);
     const notice = await bankNotice(amount);
     const before = await money(orderId);
+    // Sin comprobante la IA no tiene qué revisar: no se verifica sola (QUI-1522).
+    expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    await reviewedReceipt(paymentId, amount);
     const results = await Promise.all([1, 2].map(() => asOwner(() => server().validateOne(ref))));
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await money(orderId)).toEqual(before);
@@ -348,7 +366,10 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     const first = await soldAtCounter(amount);
     const second = await soldAtCounter(amount);
     await bankNotice(amount);
-    for (const { ref } of [first, second]) expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    for (const { ref, paymentId } of [first, second]) {
+      await reviewedReceipt(paymentId, amount);
+      expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    }
   });
 
   it('«No llegó» y quitar la verificación solo anotan; después se puede verificar', async () => {

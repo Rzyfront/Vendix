@@ -24,7 +24,7 @@ describe('automatic validation risk on the approval card', () => {
     ['activating it', { mode: 'auto' }, { ...auto, mode: 'indicator' }, 'Vas a activar'],
     ['raising the cap', { auto_max_amount: 5_000_000 }, auto, '$5.000.000'],
     ['lowering the threshold', { auto_threshold: 60 }, auto, 'puntaje de 60 o más'],
-    ['turning the AI off', { ai_enabled: false }, auto, 'no se revisa el comprobante'],
+    ['activating it with the AI off', { mode: 'auto' }, { ...auto, mode: 'indicator', ai: { enabled: false } }, 'La IA de validación se enciende'],
   ])('%s explains the risk', (_name, body, current, expected) => {
     const text = warn(body, current);
     expect(text).toContain(expected);
@@ -41,7 +41,7 @@ describe('automatic validation risk on the approval card', () => {
   });
 
   it('warns when the current settings could not be read', () => {
-    expect(warn({ ai_enabled: false }, null)).toContain('Puede equivocarse');
+    expect(warn({ auto_max_amount: 5_000_000 }, null)).toContain('Puede equivocarse');
   });
 
   it('activating it, or accepting the notice, shows the approved text; another change does not', () => {

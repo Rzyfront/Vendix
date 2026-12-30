@@ -9484,6 +9484,8 @@ export const ErrorCodes = {
   // QUI-1449 — validación automática (en pruebas).
   PAYVAL_AUTO_ACK_REQUIRED: { code: 'PAYVAL_AUTO_ACK_REQUIRED', httpStatus: 409, devMessage: 'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.' },
   PAYVAL_AUTO_REQUIRES_ASSISTANT: { code: 'PAYVAL_AUTO_REQUIRES_ASSISTANT', httpStatus: 409, devMessage: 'Activa el asistente de validación antes de elegir la validación automática.' },
+  // QUI-1522 — la automática valida con la comparación de datos y la IA juntas.
+  PAYVAL_AUTO_REQUIRES_AI: { code: 'PAYVAL_AUTO_REQUIRES_AI', httpStatus: 409, devMessage: 'La validación automática requiere IA. Para apagar la IA, vuelve primero a «Solo indicador».' },
   // QUI-1464 — aviso de responsabilidad del asistente.
   PAYVAL_DISCLAIMER_REQUIRED: { code: 'PAYVAL_DISCLAIMER_REQUIRED', httpStatus: 409, devMessage: 'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.' },
   PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },

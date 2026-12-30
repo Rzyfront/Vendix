@@ -1825,6 +1825,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_AUTO_REQUIRES_AI:
+    'La validación automática requiere IA. Para apagar la IA, vuelve primero a «Solo indicador».',
   PAYVAL_DISCLAIMER_REQUIRED:
     'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.',
   PAYVAL_SOURCE_NOT_FOUND:

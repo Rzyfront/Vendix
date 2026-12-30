@@ -17,6 +17,7 @@ import {
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
 import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { lastDigits } from './payment-matching.service';
 import { assertCanEditSource, syncStoreAccounts, visibleAccountIds } from '../sources/notice-source.access';
 import {
@@ -51,7 +52,8 @@ const toIso = (v: unknown): string | null =>
 /**
  * Configuración del asistente de validación (S5, S9, S10, S11). Todo apagado
  * por defecto (D12). El modo automático está en pruebas: activarlo exige aceptar
- * el riesgo y guarda quién y cuándo (QUI-1449); la IA es opcional (F4).
+ * el riesgo y guarda quién y cuándo (QUI-1449). La IA es opcional con «Solo
+ * indicador» (F4) y obligatoria en automático, que además depende del plan (QUI-1522).
  *
  * QUI-1467: la configuración es una sola por tienda; la dirección, el correo,
  * el código de Gmail y sus cuentas son de cada correo (`payment_notice_sources`).
@@ -66,6 +68,7 @@ export class PaymentAssistantSettingsService {
     private readonly audit: AuditService,
     private readonly config: ConfigService,
     private readonly disclaimer: PaymentDisclaimerService,
+    private readonly plan: PlanFeatureGateService,
   ) {}
 
   private getStoreId(): number {
@@ -139,6 +142,7 @@ export class PaymentAssistantSettingsService {
     const row = this.withSource(await this.loadRow(storeId), source, sourceId != null);
     const s = this.resolve(row);
     const usable = await this.usableAccountIds(storeId, s.destination_bank_account_ids);
+    const autoIncluded = await this.plan.isGranted('auto_payment_validation', storeId);
     return {
       exists: s.exists,
       enabled: s.enabled,
@@ -190,10 +194,15 @@ export class PaymentAssistantSettingsService {
         {
           value: 'auto',
           label: 'Automático',
-          available: true,
+          available: autoIncluded,
           testing: true,
         },
       ],
+      // QUI-1522: ¿el plan incluye la automática? Si no, en qué planes a la venta está.
+      auto_plan: {
+        included: autoIncluded,
+        plans: autoIncluded ? [] : await this.plan.planNamesWith('auto_payment_validation'),
+      },
       auto: s.mode === 'auto'
         ? { enabled_at: toIso(s.auto_enabled_at), enabled_by: await this.userName(row?.auto_enabled_by_user_id) }
         : null,
@@ -216,14 +225,19 @@ export class PaymentAssistantSettingsService {
    * QUI-1449 — cambio de modo. Activar exige el asistente encendido, aceptar
    * el riesgo y el aviso de responsabilidad vigente (QUI-1464); la fecha marca desde qué pagos aplica. Apagar el asistente
    * también apaga el modo automático: volver a encenderlo pide confirmar otra vez.
-   * Con el modo activo, subir el tope, bajar el umbral o apagar la IA (deja de
-   * revisarse el comprobante) también pide aceptar el riesgo; la fecha y quién la
-   * activó no cambian.
+   * Con el modo activo, subir el tope o bajar el umbral también pide aceptar el
+   * riesgo; la fecha y quién la activó no cambian.
+   * QUI-1522: la automática siempre va con IA. Al pedirla queda encendida, y no se
+   * puede apagar sin volver antes (o en el mismo cambio) a «Solo indicador».
    */
   private modeChange(dto: UpdateAssistantSettingsDto, before: ResolvedAssistantSettings): Record<string, unknown> {
     const enabled = dto.enabled ?? before.enabled;
     if (dto.mode === 'auto' && !enabled) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_AUTO_REQUIRES_ASSISTANT);
+    }
+    const staysAuto = enabled && before.mode === 'auto' && dto.mode !== 'indicator';
+    if ((dto.mode === 'auto' || staysAuto) && dto.ai_enabled === false) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_AUTO_REQUIRES_AI);
     }
     if (dto.mode === 'auto' && before.mode !== 'auto') {
       if (dto.acknowledge_auto_risk !== true) {
@@ -232,20 +246,20 @@ export class PaymentAssistantSettingsService {
       this.disclaimer.assertCurrent(dto.disclaimer_version);
       return {
         mode: 'auto',
+        ai_enabled: true,
         auto_enabled_at: new Date(),
         auto_enabled_by_user_id: RequestContextService.getUserId() ?? null,
       };
     }
     if (!enabled && before.mode === 'auto') return { mode: 'indicator' };
-    const staysAuto = before.mode === 'auto' && dto.mode !== 'indicator';
     const widens =
       (dto.auto_max_amount ?? before.auto_max_amount) > before.auto_max_amount ||
-      (dto.auto_threshold ?? before.auto_threshold) < before.auto_threshold ||
-      (dto.ai_enabled === false && before.ai_enabled);
+      (dto.auto_threshold ?? before.auto_threshold) < before.auto_threshold;
     if (staysAuto && widens && dto.acknowledge_auto_risk !== true) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_AUTO_ACK_REQUIRED);
     }
-    return dto.mode !== undefined ? { mode: dto.mode } : {};
+    if (dto.mode === undefined) return {};
+    return dto.mode === 'auto' ? { mode: 'auto', ai_enabled: true } : { mode: dto.mode };
   }
 
   private assertRange(value: number | undefined, min: number, max: number): void {
@@ -371,6 +385,8 @@ export class PaymentAssistantSettingsService {
       ? [...new Set(dto.destination_bank_account_ids)]
       : undefined;
     if (ids) await this.assertBankAccounts(storeId, ids);
+    // Cualquier pantalla o Vex que la pida: sin el interruptor en el plan no se activa (QUI-1522).
+    if (dto.mode === 'auto') await this.plan.assertGranted('auto_payment_validation', storeId);
     const name = dto.source_name?.trim();
 
     // Un correo compartido también cambia a sus otras tiendas: se bloquean todas, siempre en el mismo orden.
