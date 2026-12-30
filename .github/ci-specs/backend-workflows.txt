@@ -665,6 +665,7 @@ src/domains/store/taxes/utils/order-discount-tax.util.spec.ts
 src/domains/store/template-flows/customer-notices.listener.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
+src/domains/store/trash/trash.spec.ts
 src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
 src/domains/store/vex/services/plan-approval.service.spec.ts
 src/domains/store/vex/services/vex-block.service.spec.ts
