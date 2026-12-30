@@ -1,5 +1,5 @@
 import { PrintFormatDefinition } from '../../../../../../../core/models/print-formats.model';
-import { catalogFieldsForSectionType, defaultFieldsForSectionType, mergeSectionFields, preparePosSaleTicketDraft } from '../section-field-catalog';
+import { catalogFieldsForSectionType, defaultFieldsForSectionType, mergeSectionFields, preparePosSaleTicketDraft, withoutUnprintedFields } from '../section-field-catalog';
 
 describe('POS print section field catalog', () => {
   const definition = (sections: PrintFormatDefinition['sections'], extra: Partial<PrintFormatDefinition> = {}): PrintFormatDefinition => ({
@@ -20,6 +20,18 @@ describe('POS print section field catalog', () => {
     expect(defaultFieldsForSectionType('document_info').map((f) => f.id)).not.toContain('f_seller');
     const stored = [{ id: 'f_num', key: 'document.number' }, { id: 'f_cashier', key: 'order.cashier_name' }];
     expect(mergeSectionFields(stored, 'document_info').map((f) => f.id)).toContain('f_seller');
+  });
+
+  it('offers the order shipping fields only on the formats that print them, off by default', () => {
+    const offered = (format: string) =>
+      withoutUnprintedFields(catalogFieldsForSectionType('document_info'), format)
+        .map((f) => f.id)
+        .filter((id) => id.startsWith('f_shipping_'));
+    for (const format of ['pos_sale_ticket', 'pos_electronic_invoice', 'fiscal_electronic_invoice', 'sales_order_invoice']) {
+      expect(offered(format)).toEqual(['f_shipping_name', 'f_shipping_address', 'f_shipping_address_line1', 'f_shipping_address_line2', 'f_shipping_city', 'f_shipping_phone']);
+    }
+    for (const format of ['credit_note', 'kitchen_ticket']) expect(offered(format)).toEqual([]);
+    expect(defaultFieldsForSectionType('document_info').some((f) => f.id.startsWith('f_shipping_'))).toBe(false);
   });
 
   it('exposes the disclaimer in the footer catalog', () => {

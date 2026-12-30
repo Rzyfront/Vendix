@@ -7,7 +7,7 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, ROLL_TEXT_MARGIN_MM, resolvePrintGeometry } from '../lib/print-geometry';
-import { shippingAlreadyPrinted } from '../lib/order-shipping-address';
+import { shippingAlreadyPrinted, shippingKeysInSections } from '../lib/order-shipping-address';
 import { KitchenSheet, kitchenSheetVariables } from '../lib/kitchen-sheet';
 import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
 import { ROUTE_SHEET_TITLE, routeArticlesBlock, routeSheetBlock } from '../lib/route-sheet-html';
@@ -342,9 +342,7 @@ export class PrintLayoutComposerService {
     // de `document.shipping_address_line1` es la compuerta: solo la publican el
     // tiquete POS y las facturas; sin envío la salida queda byte-idéntica.
     const shippingHtml =
-      mode === 'tokenized'
-        ? ''
-        : this.renderOrderShippingSection(data, rendered.map((r) => r.html).join('\n'));
+      mode === 'tokenized' ? '' : this.renderOrderShippingSection(data, rendered);
     if (shippingHtml) {
       const before = ['items_table', 'totals_summary', 'footer']
         .map((type) => rendered.findIndex((r) => r.section?.type === type))
@@ -2301,10 +2299,14 @@ export class PrintLayoutComposerService {
 
   /**
    * QUI-1526 — bloque ENVÍO: a nombre de quién, dirección, ciudad y teléfono.
-   * `printed` es lo ya compuesto: si el bloque del cliente dice lo mismo no se
-   * repite. Solo reusa clases CSS existentes (el texto largo se ajusta al rollo).
+   * `rendered` es lo ya compuesto: no se repite lo que dice el bloque del
+   * cliente ni los datos que la tienda puso en una sección. Solo reusa clases
+   * CSS existentes (el texto largo se ajusta al rollo).
    */
-  private renderOrderShippingSection(data: StandardPrintDataModel, printed: string): string {
+  private renderOrderShippingSection(
+    data: StandardPrintDataModel,
+    rendered: Array<{ section: any; html: string }>,
+  ): string {
     const doc = data.document;
     if (!doc?.shipping_address_line1) return '';
     const esc = (v?: string): string | undefined => (v ? this.compiler.escapeHtml(v) : undefined);
@@ -2315,10 +2317,11 @@ export class PrintLayoutComposerService {
       shipping_city: esc(doc.shipping_city),
       shipping_phone: esc(doc.shipping_phone),
     };
-    if (shippingAlreadyPrinted(shipping, printed)) return '';
+    if (shippingAlreadyPrinted(shipping, rendered.map((r) => r.html).join('\n'))) return '';
+    const inSections = shippingKeysInSections(rendered);
 
     const row = (key: keyof typeof shipping, label: string): string =>
-      shipping[key]
+      shipping[key] && !inSections.has(key)
         ? `<div class="field-row" data-element-id="f_${key}" data-section-id="sec_order_shipping" data-token="document.${key}"><span class="field-label">${label}:</span> <span class="field-val">${shipping[key]}</span></div>`
         : '';
     const rows = [
@@ -2328,6 +2331,7 @@ export class PrintLayoutComposerService {
       row('shipping_city', 'Ciudad'),
       row('shipping_phone', 'Tel'),
     ].filter(Boolean);
+    if (rows.length === 0) return '';
 
     return `
       <div class="print-section section-order-shipping" data-section-id="sec_order_shipping">

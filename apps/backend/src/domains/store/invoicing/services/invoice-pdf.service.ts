@@ -88,7 +88,7 @@ const INVOICE_PDF_INCLUDE = {
       store_settings: { select: { settings: true } },
     },
   },
-  // Propina y datos de envío (informativos en el PDF); sin query extra.
+  // Propina y datos de envío (informativos en el PDF).
   order: { select: { tip_amount: true, ...ORDER_SHIPPING_SELECT } },
   // Factura de cuenta dividida: la propina es la de ESA cuenta, no la de la orden origen.
   financial_account: { select: { tip_amount: true } },

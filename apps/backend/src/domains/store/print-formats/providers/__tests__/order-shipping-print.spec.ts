@@ -139,6 +139,47 @@ describe('tiquete POS: datos de envío (QUI-1526)', () => {
     expect(composer.compose(definition(), map(other))).toContain('Calle 100 # 1-1');
   });
 
+  describe('la plantilla ya trae datos de envío en una sección', () => {
+    const withDocInfo = (over: object): PrintFormatDefinition => {
+      const def = definition();
+      Object.assign(def.sections[0], over);
+      return def;
+    };
+    const field = (key: string, enabled = true) => ({ id: `f_${key}`, key: `document.${key}`, label: key, enabled });
+    const times = (html: string, text: string) => html.split(text).length - 1;
+    const model = map(SHIPPED);
+
+    it('todos los datos en la sección: sin bloque automático', () => {
+      const html = composer.compose(
+        withDocInfo({ fields: ['shipping_name', 'shipping_address', 'shipping_phone'].map((key) => field(key)) }),
+        model,
+      );
+      expect(html).not.toContain('section-order-shipping"');
+      expect(times(html, 'Carrera 15 # 88-64')).toBe(1);
+      expect(times(html, '3009998877')).toBe(1);
+    });
+
+    it('solo el teléfono: el bloque conserva lo demás sin repetirlo', () => {
+      const html = composer.compose(withDocInfo({ fields: [field('shipping_phone')] }), model);
+      expect(html).toContain('section-order-shipping"');
+      expect(times(html, 'Carrera 15 # 88-64')).toBe(1);
+      expect(times(html, '3009998877')).toBe(1);
+    });
+
+    it('en el contenido propio de la sección tampoco se repite', () => {
+      const custom_content = '<p>{{document.shipping_name}} · {{document.shipping_address}} · {{document.shipping_phone}}</p>';
+      const html = composer.compose(withDocInfo({ custom_content }), model);
+      expect(html).not.toContain('section-order-shipping"');
+      expect(times(html, '3009998877')).toBe(1);
+    });
+
+    it('campo apagado: el bloque sale completo', () => {
+      const html = composer.compose(withDocInfo({ fields: [field('shipping_phone', false)] }), model);
+      expect(times(html, '3009998877')).toBe(1);
+      expect(html.slice(html.indexOf('section-order-shipping"'))).toContain('3009998877');
+    });
+  });
+
   it('el texto del pedido se escapa', () => {
     const html = composer.compose(definition(), map({ ...SHIPPED, customer_alias: '<b>x</b>' }));
     const block = html.slice(html.indexOf('section-order-shipping"'));

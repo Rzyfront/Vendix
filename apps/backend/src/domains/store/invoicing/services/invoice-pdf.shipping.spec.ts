@@ -62,6 +62,16 @@ describe('InvoicePdfBuilder: datos de envío', () => {
     );
   });
 
+  it('cliente registrado que recibe en su dirección: no la repite y conserva el teléfono', async () => {
+    const same = { ...SHIPPING, shipping_name: undefined, customer_address: `${SHIPPING.shipping_address}, Colombia` };
+    const t = await texts(data(same));
+    expect(t.filter((line) => line.includes('Carrera 15 # 88-64'))).toHaveLength(1);
+    expect(t).toContain('Telefono: 3009998877');
+
+    const noPhone = await texts(data({ ...same, shipping_phone: undefined }));
+    expect(noPhone.join('\n')).not.toMatch(/ENVIO|Telefono/);
+  });
+
   it('sin envío no pinta nada', async () => {
     expect((await texts(data())).join('\n')).not.toMatch(/ENVIO|Entregar a|Telefono/);
   });

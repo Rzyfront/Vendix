@@ -24,6 +24,17 @@ export interface OrderShippingFields {
   shipping_phone?: string;
 }
 
+/** Formatos que publican `document.shipping_*`: los demás no ofrecen esos campos. */
+export const ORDER_SHIPPING_PRINT_FORMATS: ReadonlySet<string> = new Set([
+  'pos_sale_ticket',
+  'pos_electronic_invoice',
+  'fiscal_electronic_invoice',
+  'sales_order_invoice',
+]);
+
+/** Ids de esos campos en el editor por secciones (`section-field-catalog.ts`). */
+export const isOrderShippingField = (id: string): boolean => id.startsWith('f_shipping_');
+
 /** Columnas de la orden que lee `orderShippingFields`. */
 export const ORDER_SHIPPING_SELECT = {
   delivery_type: true,
@@ -132,6 +143,25 @@ export function invoiceShippingFields(invoice: any): OrderShippingFields {
   return INVOICE_TYPES_WITH_SHIPPING.includes(invoice?.invoice_type)
     ? orderShippingFields(invoice.order)
     : {};
+}
+
+/**
+ * Datos de envío que la plantilla ya imprime en una sección (como campo o en su
+ * contenido propio): el bloque automático no los repite. La dirección completa
+ * incluye línea 1, complemento y ciudad.
+ */
+export function shippingKeysInSections(
+  rendered: ReadonlyArray<{ section?: { custom_content?: string }; html: string }>,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const { section, html } of rendered) {
+    for (const [, key] of html.matchAll(/data-token="document\.(shipping_\w+)"/g)) keys.add(key);
+    for (const [, key] of (section?.custom_content ?? '').matchAll(/\bdocument\.(shipping_\w+)/g)) keys.add(key);
+  }
+  if (keys.has('shipping_address')) {
+    for (const key of ['shipping_address_line1', 'shipping_address_line2', 'shipping_city']) keys.add(key);
+  }
+  return keys;
 }
 
 /**

@@ -1203,21 +1203,28 @@ export class InvoicePdfBuilder {
     }
   }
 
-  /** QUI-1526 — bloque informativo; sin envío (o si repite al cliente) no pinta nada. */
+  /**
+   * QUI-1526 — bloque informativo; sin envío no pinta nada. Si el bloque del
+   * cliente ya trae la misma dirección, queda solo el teléfono (ese bloque no lo lleva).
+   */
   private static drawShippingInfo(
     doc: PDFKit.PDFDocument,
     L: PdfLayout,
     data: InvoicePdfData,
   ): void {
     if (!data.shipping_address_line1) return;
-    if (shippingAlreadyPrinted(data, data.customer_address ?? '')) return;
+    const addressPrinted = shippingAlreadyPrinted(
+      { ...data, shipping_phone: undefined },
+      data.customer_address ?? '',
+    );
+    if (addressPrinted && !data.shipping_phone) return;
 
     doc.moveDown(0.5);
     this.drawSectionTitle(doc, L, 'DATOS DE ENVIO');
     doc.font('Helvetica').fontSize(this.fs(L, 9));
     const rows: Array<[string, string | undefined]> = [
       ['Entregar a', data.shipping_name],
-      ['Direccion', data.shipping_address],
+      ['Direccion', addressPrinted ? undefined : data.shipping_address],
       ['Telefono', data.shipping_phone],
     ];
     for (const [label, value] of rows) {
