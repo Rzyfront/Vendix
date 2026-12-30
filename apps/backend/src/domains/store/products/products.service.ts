@@ -3670,8 +3670,11 @@ export class ProductsService {
           : undefined,
       );
     } else if (chosenSort && isComputedSort(chosenSort)) {
-      totalPromise = this.prisma.products.count({ where: listWhere });
-      if ((await totalPromise) <= ProductsService.SORT_SCAN_CAP) {
+      const countPromise: Promise<number> = this.prisma.products.count({
+        where: listWhere,
+      });
+      totalPromise = countPromise;
+      if ((await countPromise) <= ProductsService.SORT_SCAN_CAP) {
         sortedPageIds = (await loadSortedIds(chosenSort, listWhere)).slice(
           skip,
           skip + limit,
