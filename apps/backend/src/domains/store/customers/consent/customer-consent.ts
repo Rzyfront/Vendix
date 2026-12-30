@@ -41,6 +41,8 @@ export const CONSENT_SOURCES = [
   'unsubscribe_link',
   // QUI-1411: edición masiva; de dónde salió la autorización va en `note`.
   'bulk_edit',
+  // QUI-1492: al activar la tarjeta de fidelidad o desde «Mis datos».
+  'loyalty_signup',
 ] as const;
 export type ConsentSource = (typeof CONSENT_SOURCES)[number];
 
