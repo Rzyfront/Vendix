@@ -102,7 +102,7 @@ describe('Ventas anteriores en dos hojas · cascada real (u6-06)', () => {
     ])('«%s» con %j va a donde iba sola, y la de productos vendidos sigue con las ventas', async (name, headers) => {
       const returned = lines(name, headers, ['FV-1']);
       const [[alone], found] = [await classify([returned]), await classify([sales, lines('Detalle'), returned])];
-      expect(found[2]).toEqual({ ...alone, table_id: 't2', decisions: expect.anything() });
+      expect(found[2]).toEqual({ ...alone, table_id: 't2', table_key: 's2', decisions: expect.anything() });
       expect(found[2].decisions.map((d) => [d.kind, d.status])).toEqual(alone.decisions.map((d) => [d.kind, d.status]));
       isSales(found[1]);
     });
