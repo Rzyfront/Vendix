@@ -4,6 +4,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import type { LoyaltyPreviewDto } from '../dto/loyalty-sales.dto';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { type LoyaltySale, readLoyaltySale } from '../ledger/sale-facts.reader';
 import type { LoyaltyReason } from '../rules/loyalty-rules.types';
 import { isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 
@@ -56,30 +57,42 @@ export class LoyaltySalesService {
 
   async order(store_id: number, id: number): Promise<LoyaltyOrderResult> {
     await this.assertOpen(store_id);
-    const order = await this.findOrder(store_id, id);
+    await this.assertOrder(store_id, id);
+    const sale = await readLoyaltySale(this.prisma.withoutScope(), { type: 'order', id });
+    if (!sale) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     const evaluation = await this.prisma.loyalty_evaluations.findUnique({
       where: { source_type_source_id: { source_type: 'order', source_id: id } },
-      select: { account_id: true, desired_stamps: true, reason_code: true },
+      select: { account_id: true, desired_stamps: true, reason_code: true, paid_at: true },
     });
-    const account_id = evaluation?.account_id ?? (await this.accountOf(store_id, order.customer_id));
-    const done = evaluation != null && evaluation.reason_code !== 'not_paid';
+    const done = evaluation != null && this.isCurrent(evaluation, sale);
+    // Mientras se calcula, la tarjeta es la de quien pagó: la medida pudo ser de otro.
+    const account_id =
+      (done ? evaluation.account_id : null) ?? (await this.accountOf(store_id, sale.customer_id));
     return {
       status: done ? 'done' : 'pending',
       has_card: account_id != null,
-      stamps: evaluation?.desired_stamps ?? 0,
-      reason: (evaluation?.reason_code ?? null) as LoyaltyReason | null,
+      stamps: done ? evaluation.desired_stamps : 0,
+      reason: done ? (evaluation.reason_code as LoyaltyReason | null) : null,
       card: await this.progress(account_id),
-      rewards: await this.prisma.loyalty_rewards.findMany({
-        where: { earned_source_type: 'order', earned_source_id: id, status: { not: 'voided' } },
-        orderBy: { id: 'asc' },
-        select: REWARD,
-      }),
+      rewards:
+        !done || account_id == null
+          ? []
+          : await this.prisma.loyalty_rewards.findMany({
+              where: {
+                account_id,
+                earned_source_type: 'order',
+                earned_source_id: id,
+                status: { not: 'voided' },
+              },
+              orderBy: { id: 'asc' },
+              select: REWARD,
+            }),
     };
   }
 
   async preview(store_id: number, dto: LoyaltyPreviewDto): Promise<LoyaltyPreviewResult> {
     await this.assertOpen(store_id);
-    if (dto.order_id) await this.findOrder(store_id, dto.order_id);
+    if (dto.order_id) await this.assertOrder(store_id, dto.order_id);
     const { stamps, reason, account_id } = await this.ledger.preview({
       store_id,
       customer_id: dto.customer_id,
@@ -112,13 +125,26 @@ export class LoyaltySalesService {
   }
 
   /** Con la tienda en la búsqueda: la orden de otra no existe para esta. */
-  private async findOrder(store_id: number, id: number) {
+  private async assertOrder(store_id: number, id: number): Promise<void> {
     const order = await this.prisma.orders.findFirst({
       where: { id, store_id },
-      select: { customer_id: true },
+      select: { id: true },
     });
     if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
-    return order;
+  }
+
+  /** ¿La medición ya vio cómo está hoy el pago de la venta? Si no, falta pagarla o medirla. */
+  private isCurrent(
+    evaluation: { desired_stamps: number; reason_code: string | null; paid_at: Date | null },
+    sale: LoyaltySale,
+  ): boolean {
+    if (evaluation.reason_code === 'not_paid') return false;
+    if (sale.void) return evaluation.desired_stamps === 0;
+    return (
+      evaluation.reason_code !== 'sale_void' &&
+      sale.balance_due <= 0.01 &&
+      (sale.paid_at == null || sale.paid_at.getTime() === evaluation.paid_at?.getTime())
+    );
   }
 
   private async accountOf(store_id: number, customer_id: number | null): Promise<number | null> {

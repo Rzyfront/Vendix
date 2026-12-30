@@ -39,6 +39,12 @@ interface LockedCard {
   changed: boolean;
 }
 
+/** A qué tarjeta va la venta, o por qué a ninguna. */
+type Owner = ({ account_id: number } | { account_id: null; reason: LoyaltyReason }) & {
+  /** La tarjeta que la tenía y debe soltarla: se volvió a cobrar con otro cliente. */
+  leaves: number | null;
+};
+
 /** Qué venta mueve la tarjeta: queda como origen del premio que se gane. */
 interface Trigger {
   store_id: number;
@@ -131,25 +137,47 @@ export class LoyaltyLedgerService {
     const sale = await readLoyaltySale(db, source);
     if (!sale) return null;
     const found = await this.findCard(db, sale);
-    if ('reason' in found) return this.skip(sale, found.reason, now);
+    if (found.account_id == null && found.leaves == null) {
+      return this.skip(db, sale, found.reason, now);
+    }
 
-    return this.withCard(found.account_id, now, async (locked) => {
-      const { tx, card } = locked;
+    const ids = [found.leaves, found.account_id].filter((id): id is number => id != null);
+    return this.withCards(ids, now, async (tx, cards) => {
       const fresh = await readLoyaltySale(tx, source);
       if (!fresh) return null;
       const again = await this.findCard(tx, fresh);
-      if (!('account_id' in again) || again.account_id !== card.id) throw new CardMoved();
+      if (again.account_id !== found.account_id || again.leaves !== found.leaves) {
+        throw new CardMoved();
+      }
+      if (again.leaves != null) await this.release(cards.get(again.leaves)!, fresh);
+      if (again.account_id == null) return this.skip(tx, fresh, again.reason, now);
 
-      const outcome = await this.applySale(locked, fresh);
-      await this.applyFollowing(locked, source, outcome.window);
-      const trigger = { store_id: fresh.store_id, source };
-      if (await this.settle(locked, trigger)) await this.reopenFullCard(locked);
+      const locked = cards.get(again.account_id)!;
+      const outcome = await this.applyAndSettle(locked, fresh);
       return {
-        account_id: card.id,
+        account_id: again.account_id,
         stamps: outcome.stamps,
         reason: outcome.reason,
         balance: locked.balance,
       };
+    });
+  }
+
+  /** Escribe la venta en la tarjeta y deja al día las ventas y premios que dependen de ella. */
+  private async applyAndSettle(locked: LockedCard, sale: LoyaltySale) {
+    const outcome = await this.applySale(locked, sale);
+    await this.applyFollowing(locked, sale.source, outcome.window);
+    const trigger = { store_id: sale.store_id, source: sale.source };
+    if (await this.settle(locked, trigger)) await this.reopenFullCard(locked);
+    return outcome;
+  }
+
+  /** Quita de la tarjeta los sellos de la venta, que queda como si nadie la hubiera medido. */
+  private async release(locked: LockedCard, sale: LoyaltySale): Promise<void> {
+    await this.applyAndSettle(locked, { ...sale, paid_at: null, payment_dates: [] });
+    await locked.tx.loyalty_evaluations.update({
+      where: { source_type_source_id: sourceKey(sale.source) },
+      data: { account_id: null, version: 0 },
     });
   }
 
@@ -171,10 +199,11 @@ export class LoyaltyLedgerService {
       void: false,
       balance_due: 0,
       paid_at: now,
+      payment_dates: [now],
       undelivered_amount: 0,
     };
     const found = await this.findCard(db, paid);
-    if ('reason' in found) return { stamps: 0, reason: found.reason, account_id: null };
+    if (found.account_id == null) return { stamps: 0, reason: found.reason, account_id: null };
     const card = await db.loyalty_accounts.findUniqueOrThrow({
       where: { id: found.account_id },
       include: CARD,
@@ -270,29 +299,47 @@ export class LoyaltyLedgerService {
     now: Date,
     work: (locked: LockedCard) => Promise<T>,
   ): Promise<T> {
+    return this.withCards([account_id], now, (_tx, cards) => work(cards.get(account_id)!));
+  }
+
+  /** El turno de una o dos tarjetas, siempre de menor a mayor: dos ventas no se traban. */
+  private withCards<T>(
+    account_ids: number[],
+    now: Date,
+    work: (tx: Tx, cards: ReadonlyMap<number, LockedCard>) => Promise<T>,
+  ): Promise<T> {
     return this.prisma.$transaction(async (tx: Tx) => {
-      await tx.$queryRaw`SELECT id FROM loyalty_accounts WHERE id = ${account_id} FOR UPDATE`;
-      const card = await tx.loyalty_accounts.findUniqueOrThrow({
-        where: { id: account_id },
-        include: CARD,
-      });
-      const { _sum } = await tx.loyalty_ledger.aggregate({
-        where: { account_id },
-        _sum: { stamps: true },
-      });
-      const balance = _sum.stamps ?? 0;
-      if (balance !== card.stamps_balance) {
-        this.logger.error(
-          `Tarjeta ${account_id}: el avance guardado (${card.stamps_balance}) no es la suma del libro (${balance}); manda el libro`,
-        );
-        // Sin esperarlo: el turno de la tarjeta no se alarga por un aviso.
-        void this.alert.report(card.organization_id, [account_id]);
+      const cards = new Map<number, LockedCard>();
+      for (const id of [...account_ids].sort((a, b) => a - b)) {
+        cards.set(id, await this.lockCard(tx, id, now));
       }
-      const locked: LockedCard = { tx, card, balance, now, changed: balance !== card.stamps_balance };
-      const result = await work(locked);
-      if (locked.changed) await this.saveCard(locked);
+      const result = await work(tx, cards);
+      for (const locked of cards.values()) {
+        if (locked.changed) await this.saveCard(locked);
+      }
       return result;
     }, TRANSACTION);
+  }
+
+  private async lockCard(tx: Tx, account_id: number, now: Date): Promise<LockedCard> {
+    await tx.$queryRaw`SELECT id FROM loyalty_accounts WHERE id = ${account_id} FOR UPDATE`;
+    const card = await tx.loyalty_accounts.findUniqueOrThrow({
+      where: { id: account_id },
+      include: CARD,
+    });
+    const { _sum } = await tx.loyalty_ledger.aggregate({
+      where: { account_id },
+      _sum: { stamps: true },
+    });
+    const balance = _sum.stamps ?? 0;
+    if (balance !== card.stamps_balance) {
+      this.logger.error(
+        `Tarjeta ${account_id}: el avance guardado (${card.stamps_balance}) no es la suma del libro (${balance}); manda el libro`,
+      );
+      // Sin esperarlo: el turno de la tarjeta no se alarga por un aviso.
+      void this.alert.report(card.organization_id, [account_id]);
+    }
+    return { tx, card, balance, now, changed: balance !== card.stamps_balance };
   }
 
   private async saveCard({ tx, card, balance }: LockedCard): Promise<void> {
@@ -346,33 +393,52 @@ export class LoyaltyLedgerService {
     return row?.store_id ?? null;
   }
 
-  /** Una venta ya medida se queda en su tarjeta aunque cambien el cliente o el programa. */
-  private async findCard(
-    tx: Tx,
-    sale: LoyaltySale,
-  ): Promise<{ account_id: number } | { reason: LoyaltyReason }> {
+  /**
+   * Una venta ya medida se queda en su tarjeta aunque cambien el cliente o el programa,
+   * mientras siga vigente el pago con que se midió. Si ese pago ya no está y se cobró de
+   * nuevo con otro cliente, es de quien estaba en el cobro nuevo.
+   */
+  private async findCard(tx: Tx, sale: LoyaltySale): Promise<Owner> {
     const prior = await tx.loyalty_evaluations.findUnique({
       where: { source_type_source_id: sourceKey(sale.source) },
-      select: { account_id: true, version: true },
+      select: {
+        account_id: true,
+        version: true,
+        paid_at: true,
+        account: { select: { customer_id: true } },
+      },
     });
-    if (prior?.account_id != null && prior.version > 0) return { account_id: prior.account_id };
+    let leaves: number | null = null;
+    if (prior?.account_id != null && prior.version > 0) {
+      const measured_at = prior.paid_at?.getTime() ?? 0;
+      const paid_again =
+        sale.paid_at != null &&
+        sale.paid_at.getTime() > measured_at &&
+        !sale.payment_dates.some((date) => date.getTime() === measured_at);
+      if (!paid_again || prior.account?.customer_id === sale.customer_id) {
+        return { account_id: prior.account_id, leaves };
+      }
+      leaves = prior.account_id;
+    }
+    const none = (reason: LoyaltyReason): Owner => ({ account_id: null, reason, leaves });
     const joined = await tx.loyalty_program_stores.findFirst({
       where: { store_id: sale.store_id, active: true },
       select: { program_id: true },
     });
-    if (!joined) return { reason: 'no_program' };
-    if (sale.customer_id == null) return { reason: 'no_customer' };
+    if (!joined) return none('no_program');
+    if (sale.customer_id == null) return none('no_customer');
     const account = await tx.loyalty_accounts.findUnique({
       where: {
         program_id_customer_id: { program_id: joined.program_id, customer_id: sale.customer_id },
       },
       select: { id: true },
     });
-    return account ? { account_id: account.id } : { reason: 'no_card' };
+    return account ? { account_id: account.id, leaves } : none('no_card');
   }
 
   /** Deja dicho por qué la venta no llegó a ninguna tarjeta. */
   private async skip(
+    tx: Tx,
     sale: LoyaltySale,
     reason: LoyaltyReason,
     now: Date,
@@ -390,12 +456,12 @@ export class LoyaltyLedgerService {
       evaluated_at: now,
       version: 0,
     };
-    const { count } = await this.prisma.loyalty_evaluations.updateMany({
+    const { count } = await tx.loyalty_evaluations.updateMany({
       where: { ...sourceKey(sale.source), version: 0 },
       data,
     });
     if (count === 0) {
-      await this.prisma.loyalty_evaluations.createMany({
+      await tx.loyalty_evaluations.createMany({
         data: { ...sourceKey(sale.source), ...data },
         skipDuplicates: true,
       });
@@ -408,9 +474,11 @@ export class LoyaltyLedgerService {
   /** Lo que la venta merece hoy y lo que ya tiene en el libro. Solo lee. */
   private async measure(locked: LockedCard, sale: LoyaltySale) {
     const { tx, card } = locked;
-    const prior = await tx.loyalty_evaluations.findUnique({
+    const saved = await tx.loyalty_evaluations.findUnique({
       where: { source_type_source_id: sourceKey(sale.source) },
     });
+    // Lo que se midió para la tarjeta de otro cliente no cuenta para esta.
+    const prior = saved?.account_id === card.id ? saved : null;
     const measured = prior != null && prior.version > 0;
     const gate = measured ? null : await this.gate(locked, sale, prior);
     const version = measured
@@ -423,7 +491,7 @@ export class LoyaltyLedgerService {
 
     const rows = await tx.loyalty_ledger.findMany({
       where: { account_id: card.id, ...sourceKey(sale.source) },
-      select: { id: true, stamps: true, source_seq: true, benefit_id: true },
+      select: { stamps: true, benefit_id: true },
       orderBy: { id: 'asc' },
     });
     const net = rows.reduce((sum, row) => sum + row.stamps, 0);
@@ -468,7 +536,12 @@ export class LoyaltyLedgerService {
 
     const difference = owed.stamps - net;
     if (difference !== 0) {
-      const source_seq = Math.max(0, ...rows.map((row) => row.source_seq)) + 1;
+      // La secuencia es de la venta, no de la tarjeta: pudo pasar antes por otra.
+      const { _max } = await tx.loyalty_ledger.aggregate({
+        where: sourceKey(sale.source),
+        _max: { source_seq: true },
+      });
+      const source_seq = (_max.source_seq ?? 0) + 1;
       const movement = `${sale.source.type}:${sale.source.id}:${source_seq}`;
       await this.append(locked, {
         store_id: sale.store_id,
@@ -485,6 +558,8 @@ export class LoyaltyLedgerService {
     }
 
     const counted = measured || (gate == null && sale.paid_at != null && !UNMEASURED.has(owed.reason));
+    // Sin pagar del todo, conserva la fecha del pago con que se midió (ver `findCard`).
+    const measured_at = measured ? (prior?.paid_at ?? null) : null;
     const data = {
       store_id: sale.store_id,
       account_id: card.id,
@@ -493,7 +568,7 @@ export class LoyaltyLedgerService {
       qualifying_amount: owed.qualifying_amount,
       desired_stamps: owed.stamps,
       net_stamps: owed.stamps,
-      paid_at: sale.paid_at ?? (measured ? (prior?.paid_at ?? null) : null),
+      paid_at: owed.reason === 'not_paid' ? (measured_at ?? sale.paid_at) : (sale.paid_at ?? measured_at),
       customer_id_at_payment: card.customer_id,
       evaluated_at: locked.now,
       version: counted ? version.version : 0,

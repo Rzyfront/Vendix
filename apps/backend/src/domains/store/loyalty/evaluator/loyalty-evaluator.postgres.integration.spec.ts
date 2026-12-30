@@ -141,7 +141,7 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
     await evaluator.sweep(window);
     return asked;
   };
-  const setState = (order: Order, state: 'cancelled' | 'finished') =>
+  const setState = (order: { id: number }, state: 'cancelled' | 'finished') =>
     raw.orders.update({ where: { id: order.id }, data: { state } });
   const verification = async (w: World, source_type: string, source_id: number, status: 'rejected' | 'pending') => {
     const { id } = await raw.payment_validation_records.upsert({
@@ -255,6 +255,145 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
       });
       await wake(w, sale);
       expect(await sales.order(w.store_id, sale.id)).toMatchObject({ status: 'done', stamps: 0, reason: 'no_customer' });
+    });
+  });
+
+  describe('cobrar de nuevo con otro cliente', () => {
+    /** Otro cliente con tarjeta en el mismo programa. */
+    const another = async (w: World): Promise<World> => {
+      const customer_id = await newCustomer();
+      const { id } = await prisma.loyalty_accounts.create({
+        data: {
+          organization_id, program_id: w.program_id, customer_id, cycle_version_id: w.version_id,
+          enrolled_store_id: w.store_id, created_at: ago(300 * DAY),
+        },
+      });
+      return { ...w, customer_id, account_id: id };
+    };
+    const annul = async (order: Order) => {
+      await raw.payments.updateMany({ where: { order_id: order.id }, data: { state: 'cancelled' } });
+      await raw.orders.update({ where: { id: order.id }, data: { remaining_balance: order.grand_total, state: 'created' } });
+    };
+    const changeCustomer = async (w: World, order: Order, from: number | null, to: number | null, created_at: Date) => {
+      await raw.orders.update({ where: { id: order.id }, data: { customer_id: to } });
+      await raw.order_events.create({
+        data: {
+          order_id: order.id, store_id: w.store_id, event_type: 'customer_changed', actor_source: 'http', created_at,
+          payload: { from_customer_id: from, to_customer_id: to },
+        },
+      });
+    };
+    const pay = async (order: Order, paid_at: Date, amount = 30_000) => {
+      await raw.payments.create({ data: { order_id: order.id, amount, state: 'succeeded', paid_at } });
+      await raw.orders.update({ where: { id: order.id }, data: { remaining_balance: 0, state: 'finished' } });
+    };
+    /** Lo que dice el libro y lo que guarda la tarjeta, que deben ser iguales. */
+    const balance = async (w: World) => {
+      const { stamps_balance } = await prisma.loyalty_accounts.findUniqueOrThrow({ where: { id: w.account_id } });
+      const { _sum } = await prisma.loyalty_ledger.aggregate({ where: { account_id: w.account_id }, _sum: { stamps: true } });
+      expect(stamps_balance).toBe(_sum.stamps ?? 0);
+      return stamps_balance;
+    };
+
+    it.each([
+      ['midiendo cada paso', true],
+      ['si solo se mide al final', false],
+    ])('el sello es de quien pagó y vuelve si se corrige otra vez, %s', async (_name, each_step) => {
+      const ana = await world();
+      const beto = await another(ana);
+      const sale = await sell(ana);
+      await wake(ana, sale);
+      expect([await balance(ana), await balance(beto)]).toEqual([1, 0]);
+
+      await annul(sale);
+      if (each_step) await wake(ana, sale);
+      await changeCustomer(ana, sale, ana.customer_id, beto.customer_id, ago(30_000));
+      await pay(sale, ago(20_000));
+      // Pagada y sin medir todavía: la tarjeta que se muestra es la de Beto.
+      expect(await sales.order(ana.store_id, sale.id)).toMatchObject({
+        status: 'pending', has_card: true, stamps: 0, rewards: [], card: { id: beto.account_id, stamps_balance: 0 },
+      });
+      await Promise.all([wake(ana, sale), wake(ana, sale), wake(ana, sale)]);
+      expect([await balance(ana), await balance(beto)]).toEqual([0, 1]);
+      expect(await sales.order(ana.store_id, sale.id)).toMatchObject({
+        status: 'done', stamps: 1, card: { id: beto.account_id, stamps_balance: 1 },
+      });
+
+      await annul(sale);
+      if (each_step) await wake(ana, sale);
+      await changeCustomer(ana, sale, beto.customer_id, ana.customer_id, ago(10_000));
+      await pay(sale, ago(5_000));
+      await wake(ana, sale);
+      expect([await balance(ana), await balance(beto)]).toEqual([1, 0]);
+    });
+
+    it.each(['sin tarjeta', 'sin cliente'])('si se cobra a alguien %s, el primero no conserva el sello', async (who) => {
+      const ana = await world();
+      const sale = await sell(ana);
+      await wake(ana, sale);
+      await annul(sale);
+      const to = who === 'sin cliente' ? null : await newCustomer();
+      await changeCustomer(ana, sale, ana.customer_id, to, ago(30_000));
+      await pay(sale, ago(20_000));
+      await wake(ana, sale);
+      expect(await balance(ana)).toBe(0);
+      expect(await sales.order(ana.store_id, sale.id)).toMatchObject({
+        status: 'done', has_card: false, stamps: 0, reason: to == null ? 'no_customer' : 'no_card', card: null,
+      });
+    });
+
+    it('el premio que ganó con esa compra se anula, y el otro no lo ve', async () => {
+      const ana = await world({ stamps_required: 3, earn_mode: 'amount', amount_per_stamp: 10_000, max_stamps_per_sale: 10 });
+      const beto = await another(ana);
+      const sale = await sell(ana);
+      await wake(ana, sale);
+      const ask = () =>
+        sales.preview(ana.store_id, { customer_id: beto.customer_id, order_id: sale.id, items: [{ quantity: 1, total: 30_000 }] });
+      expect(await ask()).toMatchObject({ stamps: 3, card: { id: beto.account_id }, rewards: [] });
+
+      await annul(sale);
+      await changeCustomer(ana, sale, ana.customer_id, beto.customer_id, ago(30_000));
+      await pay(sale, ago(20_000));
+      await wake(ana, sale);
+      const rewards = await prisma.loyalty_rewards.findMany({
+        where: { earned_source_type: 'order', earned_source_id: sale.id }, orderBy: { id: 'asc' },
+      });
+      expect(rewards.map((row) => [row.account_id, row.status])).toEqual([
+        [ana.account_id, 'voided'], [beto.account_id, 'available'],
+      ]);
+      expect([await balance(ana), await balance(beto)]).toEqual([0, 0]);
+    });
+
+    it('cambiar el cliente después de pagar y cobrar algo más no le quita el sello al primero', async () => {
+      const ana = await world();
+      const beto = await another(ana);
+      const sale = await sell(ana);
+      await wake(ana, sale);
+      await changeCustomer(ana, sale, ana.customer_id, beto.customer_id, ago(30_000));
+      await raw.orders.update({ where: { id: sale.id }, data: { grand_total: 32_000, subtotal_amount: 32_000, remaining_balance: 2_000 } });
+      await wake(ana, sale);
+      await pay(sale, ago(20_000), 2_000);
+      await wake(ana, sale);
+      expect([await balance(ana), await balance(beto)]).toEqual([1, 0]);
+    });
+
+    it('dos ventas que se cruzan entre las mismas tarjetas, a la vez, no se traban', async () => {
+      const ana = await world();
+      const beto = await another(ana);
+      const pairs = [[ana, beto], [beto, ana]] as const;
+      const orders = [await sell(ana), await sell(beto)];
+      for (const [index, [from, to]] of pairs.entries()) {
+        await wake(from, orders[index]);
+        await annul(orders[index]);
+        await changeCustomer(from, orders[index], from.customer_id, to.customer_id, ago(30_000));
+        await pay(orders[index], ago(20_000));
+      }
+      await Promise.all(orders.flatMap((order) => [1, 2, 3].map(() => ledger.evaluate({ type: 'order', id: order.id }))));
+      expect([await balance(ana), await balance(beto)]).toEqual([1, 1]);
+      const saved = await prisma.loyalty_evaluations.findMany({
+        where: { source_type: 'order', source_id: { in: orders.map(({ id }) => id) } }, orderBy: { source_id: 'asc' },
+      });
+      expect(saved.map((row) => row.account_id)).toEqual([beto.account_id, ana.account_id]);
     });
   });
 
@@ -398,6 +537,27 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
   });
 
   describe('lo que preguntan las pantallas', () => {
+    it('medida antes de pagarse o cancelada y reactivada: espera, no dice «0 sellos»', async () => {
+      const w = await world();
+      const sale = await sell(w, 30_000, { pays: [], order: { customer_id: null, remaining_balance: 30_000, state: 'created' } });
+      await wake(w, sale);
+      expect(await sales.order(w.store_id, sale.id)).toMatchObject({ status: 'pending', has_card: false });
+      await raw.payments.create({ data: { order_id: sale.id, amount: 30_000, state: 'succeeded', paid_at: ago(1_000) } });
+      await raw.orders.update({
+        where: { id: sale.id }, data: { customer_id: w.customer_id, remaining_balance: 0, state: 'finished' },
+      });
+      expect(await sales.order(w.store_id, sale.id)).toMatchObject({ status: 'pending', has_card: true, stamps: 0, reason: null });
+      await wake(w, sale);
+      expect(await sales.order(w.store_id, sale.id)).toMatchObject({ status: 'done', stamps: 1 });
+
+      await setState(sale, 'cancelled');
+      expect(await sales.order(w.store_id, sale.id)).toMatchObject({ status: 'pending', stamps: 0 });
+      await wake(w, sale);
+      expect(await sales.order(w.store_id, sale.id)).toMatchObject({ status: 'done', stamps: 0, reason: 'sale_void' });
+      await setState(sale, 'finished');
+      expect(await sales.order(w.store_id, sale.id)).toMatchObject({ status: 'pending', has_card: true });
+    });
+
     it('preview dice cuántos sellos daría, reparte el descuento y no escribe nada', async () => {
       const w = await world();
       const written = async () => [

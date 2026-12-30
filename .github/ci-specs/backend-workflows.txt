@@ -299,6 +299,7 @@ src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
+src/domains/store/hospitality/reservations/check-out/check-out.service.spec.ts
 src/domains/store/hospitality/reservations/room-charges/room-charges.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
