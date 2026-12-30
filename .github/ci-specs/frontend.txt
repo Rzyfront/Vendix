@@ -706,6 +706,7 @@
 **/shared/components/update-notice/update-notice.component.spec.ts
 **/shared/components/user-dropdown/user-dropdown.component.spec.ts
 **/shared/components/vex-floating-avatar/vex-floating-avatar.component.spec.ts
+**/shared/components/vexi-dock/vexi-panel.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts
 **/shared/constants/module-industries.spec.ts
