@@ -143,6 +143,15 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - Vendix silencia «Premio listo» o «Premio por vencer» en Sistema › Tarjeta de fidelidad.
 - La tienda elige medio, plantilla, tope y días en `GET/PATCH store/loyalty/notice-settings`.
 
+**Campañas** (T6d)
+- «Tarjeta de fidelidad» es un canal más de Clientes › Campañas: solo aparece con la función encendida. Entrega doble sello, premio adelantado o un cupón existente, con un mensaje de hasta 160 caracteres sin enlaces.
+- El beneficio queda en la tarjeta a la hora programada; solo su aviso espera el horario de la sede. En iPhone no suena.
+- Doble sello: ×2 solo para los destinatarios, en la tienda de la campaña y por la hora del pago; hasta 7 días. Premio adelantado: la tarjeta vuelve a 0 y se dice antes de confirmar.
+- El envío cuesta $0; aparte se muestra el costo estimado de los premios. «Volvió» es comprar con la tarjeta hasta 7 días después.
+- Segmentos `loyalty.has_card`, `loyalty.missing`, `loyalty.reward` y `loyalty.last_visit_days`; sirven también para WhatsApp, SMS y correo, que ahí respetan la baja y el tope semanal.
+- Cancelar detiene lo que falta y no quita lo entregado. Los mensajes `loyalty:{cuenta}` no están en la Bandeja.
+- Cada canal se describe en `Record` completos: uno nuevo no compila hasta escribirlo todo. `messaging` no depende de `loyalty`: lo une `LoyaltyCardChannelRegistry`.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -168,7 +177,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [x] T6c Avisos (`fidelidad-avisos`)
-- [ ] T6d Campañas (`fidelidad-campanas`)
+- [x] T6d Campañas (`fidelidad-campanas`)
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -258,3 +267,6 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6c, corrección 2. El aviso de un premio nombraba la sede donde se ganó aunque ya no lo entregara. Ahora `rewardStore` (`notices/loyalty-notice-planner.service.ts`) elige la que lo dio o, si ya no puede, otra que sí, y se vuelve a mirar al enviar; el saldo a favor sigue en su sede. La clave de «Premio por vencer» usa la fecha en UTC, para que no cambie con la sede. También: bajar el límite con la plantilla suspendida y el historial del correo que salió sin poder guardar sus datos. Sin migraciones.
 - 2026-12-30 · Condición para encender: ninguna parte tiene asignada la pantalla de los avisos de la tienda (medio, plantilla, límite y días). La de #2430 salió sin ella; hasta entonces solo salen por Google.
 - 2026-12-30 · T6c, corrección 3. Con varias sedes, el aviso prometía el producto de la tienda dueña aunque la sede nombrada diera otro. Lo que falta por ganar sale de `storeReward`; un premio ganado, de `rewardInStore` (`rewards/loyalty-reward-claim.util.ts`), que dice lo mismo que entrega la caja: el producto de esa sede o, si no lo tiene, el descuento de lo que valía. «Te falta 1 sello», «Te esperamos» y los beneficios exigen sede abierta y dentro de la tarjeta, al anotar y al enviar (`store_left`). El plazo de un beneficio anunciado a futuro corre desde esa fecha: su `created_at` es ese día.
+- 2026-12-30 · T6d. Migración `20270706100000_crm_channel_loyalty_card`: solo agrega el valor `loyalty_card` al canal. El beneficio vive en `loyalty_benefits.campaign_id`; `crm_campaigns` no cambia.
+- 2026-12-30 · T6d. El plan decía que las campañas no tenían horario legal; ya lo tienen (QUI-1495). La tarjeta no lo usa para entregar: el beneficio no interrumpe a nadie y el aviso tiene el suyo. La dirección lleva el número de la cuenta, no el de la tarjeta impresa, para que cambiar de enlace no parta el historial.
+- 2026-12-30 · T6d. Una campaña guardada que se envía otro día corre su doble sello a la misma hora de ese día, y la pantalla muestra hasta cuándo dura.

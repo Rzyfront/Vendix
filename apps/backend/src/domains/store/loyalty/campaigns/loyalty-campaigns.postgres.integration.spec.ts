@@ -88,8 +88,8 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     await db.connect();
     await db.query(migration('20270626090000_loyalty_core'));
     // Dos veces: se puede repetir.
-    await db.query(migration('20270706090000_crm_channel_loyalty_card'));
-    await db.query(migration('20270706090000_crm_channel_loyalty_card'));
+    await db.query(migration('20270706100000_crm_channel_loyalty_card'));
+    await db.query(migration('20270706100000_crm_channel_loyalty_card'));
     await db.end();
     const tag = `campanas-${run}`;
     organization_id = (

@@ -96,7 +96,7 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     // Dos veces: se puede repetir.
     await db.query(migration('20270705090000_loyalty_notice_delivery'));
     await db.query(migration('20270705090000_loyalty_notice_delivery'));
-    await db.query(migration('20270706090000_crm_channel_loyalty_card'));
+    await db.query(migration('20270706100000_crm_channel_loyalty_card'));
     await db.end();
     await google.start();
   });
