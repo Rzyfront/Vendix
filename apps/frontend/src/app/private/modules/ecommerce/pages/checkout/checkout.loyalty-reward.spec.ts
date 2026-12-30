@@ -140,7 +140,7 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
   it('un premio rechazado al confirmar se explica a quien compra', () => {
     const taken = new HttpErrorResponse({ status: 409, error: { error_code: 'LOYALTY_REWARD_TAKEN', message: '' } });
     expect(component.orderErrorText(taken)).toBe(
-      'Este premio ya se usó o está apartado en otro pedido.',
+      'Este premio ya se usó o está apartado en otro pedido. Si no terminaste de pagarlo, se libera cuando ese pedido se cancele.',
     );
   });
 
