@@ -1,3 +1,6 @@
+import type { LoyaltyReward, LoyaltySaleResult } from '../../../../loyalty-counter/loyalty-counter.model';
+import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -110,6 +113,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
           lastEvent: sseEvent, connect: () => {}, disconnect: () => {},
           currentSeq: () => received, accountChangeSeq: (orderId: number) => (orderId === 30 ? itemsSeq() : 0),
         } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => permissions(), userRoles: () => [] } },
         { provide: ToastService, useValue: toast },
@@ -2200,6 +2204,119 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.onAddItems(line);
       component.onAddItems(line);
       expect(api.addItems).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('QUI-1492: premio de la tarjeta de fidelidad', () => {
+    const reward = { id: 7, reward_type: 'product', product_id: 9, variant_id: null } as LoyaltyReward;
+    const withCustomer = (items: TableSessionOrderItem[]): TableSession => {
+      const opened = session(items);
+      return { ...opened, order: { ...opened.order!, customer: { id: 5, first_name: 'Ana', last_name: 'Prueba' } } };
+    };
+    let applyCoupon: jasmine.Spy;
+
+    beforeEach(() => {
+      applyCoupon = jasmine.createSpy('applyOrderCoupon').and.returnValue(of({}));
+      (orders as any).applyOrderCoupon = applyCoupon;
+      spyOn(TestBed.inject(LoyaltyCounterService), 'prepare').and.returnValue(
+        of({ coupon_code: 'PREMIO-ABCD2345', product_id: 9, variant_id: null }),
+      );
+      api.getSession.and.returnValue(of(withCustomer([])));
+    });
+
+    it('agrega el producto que falta, pone el premio y relee la cuenta', () => {
+      component.session.set(withCustomer([]));
+      api.addItems.and.returnValue(of(withCustomer([item(9, false)])));
+      component.onUseLoyaltyReward(reward);
+      expect(api.addItems).toHaveBeenCalledOnceWith(7, [
+        { product_id: 9, product_variant_id: undefined, quantity: 1 },
+      ]);
+      expect(applyCoupon).toHaveBeenCalledOnceWith(30, 'PREMIO-ABCD2345');
+      expect(api.getSession).toHaveBeenCalled();
+    });
+
+    it('si el producto no se pudo agregar, no pone el premio', () => {
+      component.session.set(withCustomer([]));
+      api.addItems.and.returnValue(throwError(() => 'Sin existencias'));
+      component.onUseLoyaltyReward(reward);
+      expect(applyCoupon).not.toHaveBeenCalled();
+    });
+
+    it('si pide variante u opciones, lo dice y se pone solo cuando lo agregan a mano', () => {
+      component.session.set(withCustomer([]));
+      api.addItems.and.returnValue(throwError(() => 'Elige una variante'));
+      component.onUseLoyaltyReward(reward);
+      expect(component.loyaltyNote()).toContain('Agrega');
+      // Sin el producto, la cuenta se puede cobrar sin el premio.
+      expect(component.chargeBlockedReason()).toBeNull();
+
+      api.addItems.and.returnValue(of(withCustomer([{ ...item(9, false), product_variant_id: 3 }])));
+      component.onAddItems([{ product_id: 9, product_variant_id: 3, quantity: 1 } as TableSessionAddItem]);
+      expect(applyCoupon).toHaveBeenCalledOnceWith(30, 'PREMIO-ABCD2345');
+      expect(component.loyaltyNote()).toBe('');
+    });
+
+    it('mientras se pone el premio no se cobra; al terminar o fallar, sí', () => {
+      component.session.set(withCustomer([]));
+      const added = new Subject<TableSession>();
+      const applied = new Subject<object>();
+      api.addItems.and.returnValue(added);
+      applyCoupon.and.returnValue(applied);
+      component.onUseLoyaltyReward(reward);
+      const tryToPay = () => {
+        component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+        expect(api.payTableSession).not.toHaveBeenCalled();
+        expect(component.chargeBlockedReason()).toContain('premio');
+      };
+      tryToPay();
+      added.next(withCustomer([item(9, false)]));
+      added.complete();
+      expect(applyCoupon).toHaveBeenCalledTimes(1);
+      tryToPay();
+      applied.error('Ya no sirve');
+      expect(component.chargeBlockedReason()).toBeNull();
+    });
+
+    it('«Consumidor final» no tiene tarjeta', () => {
+      const shared = withCustomer([]);
+      component.session.set({
+        ...shared, order: { ...shared.order!, customer: { ...shared.order!.customer!, is_final_consumer: true } },
+      });
+      expect(component.loyaltyCustomer()).toBeNull();
+      component.onUseLoyaltyReward(reward);
+      expect(TestBed.inject(LoyaltyCounterService).prepare).not.toHaveBeenCalled();
+    });
+
+    it('al cobrar dice qué sumó y olvida la tarjeta mostrada', async () => {
+      const loyalty = TestBed.inject(LoyaltyCounterService);
+      Object.assign(loyalty, { open: signal(true) });
+      spyOn(loyalty, 'forget');
+      const saleResult = spyOn(loyalty, 'saleResult').and.returnValue(
+        of({
+          status: 'done', has_card: true, stamps: 1, reason: null, reason_facts: null,
+          card: { stamps_balance: 4, stamps_required: 8 }, rewards: [],
+        } as unknown as LoyaltySaleResult),
+      );
+      component.session.set(withCustomer([item(9, false)]));
+      const paid = { ...withCustomer([item(9, false)]), paid_at: '2026-12-30T12:00:00Z' };
+      dialog.confirm.and.resolveTo(false);
+      api.payTableSession.and.returnValue(of(paid));
+      api.getSession.and.returnValue(of(paid));
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await Promise.resolve();
+      expect(saleResult).toHaveBeenCalledOnceWith(30);
+      expect(loyalty.forget).toHaveBeenCalledOnceWith(5);
+      expect(toast.info).toHaveBeenCalledWith('Sumó 1 sello. Tarjeta de fidelidad: 4 de 8');
+    });
+
+    it('quitarlo limpia el código, y en una cuenta dividida no se usa', () => {
+      component.session.set(withCustomer([]));
+      component.onRemoveLoyaltyReward();
+      expect(applyCoupon).toHaveBeenCalledOnceWith(30, null);
+      component.hasFinancialSplit.set(true);
+      component.onUseLoyaltyReward(reward);
+      expect(applyCoupon).toHaveBeenCalledTimes(1);
+      expect(api.addItems).not.toHaveBeenCalled();
     });
   });
 });

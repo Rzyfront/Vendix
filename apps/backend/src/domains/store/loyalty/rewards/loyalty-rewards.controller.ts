@@ -18,6 +18,6 @@ export class LoyaltyRewardsController {
   @HttpCode(200)
   @Permissions('store:loyalty:redeem')
   async prepare(@Param('id', ParseIntPipe) id: number, @Body() dto: PrepareLoyaltyRewardDto) {
-    return this.response.success(await this.rewards.prepare(id, dto.store_id), 'Premio listo para usar');
+    return this.response.success(await this.rewards.prepare(id, dto.store_id, dto.card_code), 'Premio listo para usar');
   }
 }

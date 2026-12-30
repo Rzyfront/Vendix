@@ -78,6 +78,7 @@ import {
   weighMaxFor,
 } from '../utils/manual-weigh.util';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
+import { PosLoyaltyComponent } from './pos-loyalty/pos-loyalty.component';
 import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-badge.component';
 import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 
@@ -99,6 +100,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
     BookingSchedulerModalComponent,
     StationDepositLegendComponent,
     PosCartCancelledLinesComponent,
+    PosLoyaltyComponent,
   ],
   template: `
     <!-- Overlay -->
@@ -768,6 +770,9 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         <!-- Summary Section (< 80px ultra-compact) -->
         @if (cartState()?.items?.length) {
           <div class="summary-section">
+            @if (!isQuotationMode() && !isLayawayMode()) {
+              <app-pos-loyalty [compact]="true" />
+            }
             <div class="summary-row">
               <span>Subtotal</span>
               <span class="font-medium">{{ formatCurrency(cartState()?.summary?.subtotal || 0) }}</span>

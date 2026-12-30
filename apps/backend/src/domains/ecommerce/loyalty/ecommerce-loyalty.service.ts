@@ -215,7 +215,8 @@ export class EcommerceLoyaltyService {
       select: { id: true },
     });
     if (!reward) throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_NOT_FOUND);
-    return this.rewards.prepare(reward.id, site.store_id);
+    // Su enlace confirmado o su cuenta valen por la tarjeta que se escanea en la caja.
+    return this.rewards.prepare(reward.id, site.store_id, true);
   }
 
   /**

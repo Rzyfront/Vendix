@@ -5673,6 +5673,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
             [tipPolicy]="tipPolicy()"
             [allowMultiTender]="true"
             [allowNoCharge]="allowNoCharge()"
+            [allowZeroPayment]="allowZeroPayment()"
             [paymentResetKey]="paymentResetKey()"
             (submit)="onCollectorSubmit($event)"
             (methodSelected)="onCollectorMethodSelected($event)"

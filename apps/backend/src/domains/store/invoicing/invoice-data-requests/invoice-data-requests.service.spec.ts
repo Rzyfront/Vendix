@@ -228,6 +228,35 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
     });
   });
 
+  describe('createRequestIfBillable (QUI-1528)', () => {
+    const run = async (billable: boolean) => {
+      const create = jest.fn().mockResolvedValue({ id: 9, token: 'tok-9' });
+      const orderHasBillableLines = jest.fn().mockResolvedValue(billable);
+      const ctx = createService({
+        invoice_data_requests: { create },
+        invoicing: { orderHasBillableLines },
+      });
+      const request = await ctx.service.createRequestIfBillable(STORE_ID, ORDER_ID);
+      expect(orderHasBillableLines).toHaveBeenCalledWith(ORDER_ID);
+      return { create, request, event_emitter: ctx.event_emitter };
+    };
+
+    it('un cupón cubre toda la venta: no crea la solicitud ni avisa', async () => {
+      const { create, request, event_emitter } = await run(false);
+      expect(request).toBeNull();
+      expect(create).not.toHaveBeenCalled();
+      expect(event_emitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('con algo que facturar la crea como siempre', async () => {
+      const { create, request } = await run(true);
+      expect(request).toEqual(expect.objectContaining({ token: 'tok-9' }));
+      expect(create.mock.calls[0][0].data).toEqual(
+        expect.objectContaining({ store_id: STORE_ID, order_id: ORDER_ID, status: 'pending' }),
+      );
+    });
+  });
+
   describe('createRequest — QUI-1227 datos de facturación del checkout', () => {
     const withCreate = () => {
       const create = jest

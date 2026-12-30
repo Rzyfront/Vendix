@@ -1,4 +1,6 @@
-import { Component, input } from '@angular/core';
+import { Component, inject, input, viewChild } from '@angular/core';
+import { LoyaltyCardWindowComponent } from '../../../../loyalty-counter/loyalty-card-window.component';
+import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import type { TableAccountActions } from '../../account/table-account-actions.base';
 import { AddItemsModalComponent } from '../add-items-modal/add-items-modal.component';
 import { AssignCustomerModalComponent } from '../assign-customer-modal/assign-customer-modal.component';
@@ -19,6 +21,7 @@ import { RoomChargeModalComponent } from '../../../../hospitality/reservations/c
   imports: [
     AddItemsModalComponent,
     AssignCustomerModalComponent,
+    LoyaltyCardWindowComponent,
     QuickStatusModalComponent,
     RoomChargeModalComponent,
     SplitOrderModalComponent,
@@ -88,7 +91,16 @@ import { RoomChargeModalComponent } from '../../../../hospitality/reservations/c
         [isProcessing]="a.isAssigningCustomer()"
         (isOpenChange)="a.isAssignCustomerOpen.set($event)"
         (assign)="a.onAssignCustomer($event)"
+        [loyaltyCard]="loyalty.canScan()"
+        (loyaltyCardRequested)="a.isAssignCustomerOpen.set(false); cardWindow()?.open()"
       />
+
+      @if (loyalty.canScan()) {
+        <app-loyalty-card-window
+          [customer]="a.loyaltyCustomer()"
+          (picked)="a.onLoyaltyCustomerPicked($event)"
+        />
+      }
 
       <app-quick-status-modal
         [isOpen]="a.isQuickStatusOpen()"
@@ -103,4 +115,10 @@ import { RoomChargeModalComponent } from '../../../../hospitality/reservations/c
 })
 export class TableAccountWindowsComponent {
   readonly account = input.required<TableAccountActions>();
+  protected readonly loyalty = inject(LoyaltyCounterService);
+  protected readonly cardWindow = viewChild(LoyaltyCardWindowComponent);
+
+  constructor() {
+    this.loyalty.load();
+  }
 }

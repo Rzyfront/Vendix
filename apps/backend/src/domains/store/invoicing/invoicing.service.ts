@@ -3890,8 +3890,8 @@ export class InvoicingService {
     // link, «Facturar» from the order detail): an order with no value at all
     // («Sin costo» services, $0 total and subtotal, no discount) never becomes
     // an electronic invoice. Same refusal as the all-$0-lines gate below
-    // (QUI-1161), only earlier. A 100 % coupon carries subtotal and discount,
-    // so it is not valueless and keeps invoicing as before.
+    // (QUI-1161), only earlier. A 100 % coupon is not valueless, but that gate
+    // refuses it too when every line ends in $0 and no shipping was charged.
     if (isValuelessOrder(order)) {
       throw new VendixHttpException(
         ErrorCodes.INVOICING_CREATE_004,

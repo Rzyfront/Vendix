@@ -296,6 +296,10 @@ export const DIAN_DEFAULT_TAX_RESPONSIBILITY = 'R-99-PN';
 /** Número oficial del adquiriente no identificado (Consumidor Final). */
 export const DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER = '222222222222';
 
+/** ¿Es la ficha «Consumidor final», la que comparten las ventas sin cliente? */
+export const isFinalConsumerDocument = (number: string | null | undefined): boolean =>
+  onlyDigits(number) === DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER;
+
 /** Tipo de identificación con el que la DIAN espera el Consumidor Final. */
 export const DIAN_FINAL_CONSUMER_TYPE_CODE = '13';
 

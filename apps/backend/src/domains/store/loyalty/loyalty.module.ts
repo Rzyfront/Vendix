@@ -17,6 +17,8 @@ import { GooglePassPlatform } from './passes/google/google-pass.platform';
 import { GooglePassService } from './passes/google/google-pass.service';
 import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
 import { GoogleWalletLimiter } from './passes/google/google-wallet.limiter';
+import { LoyaltyCounterController } from './counter/loyalty-counter.controller';
+import { LoyaltyCounterService } from './counter/loyalty-counter.service';
 import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
 import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
 import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalty-evaluate.queue';
@@ -61,6 +63,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyAdminController,
     LoyaltyController,
     LoyaltyCardsController,
+    LoyaltyCounterController,
     LoyaltySalesController,
     LoyaltyIssuersController,
     LoyaltyRewardsController,
@@ -72,6 +75,8 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyLedgerService,
     LoyaltyTurnService,
     LoyaltyCardsService,
+    LoyaltyCounterService,
+    QrService,
     LoyaltyBalanceAlert,
     LoyaltyRewardsService,
     LoyaltyCreditService,
@@ -104,7 +109,6 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyCatalogService,
     LoyaltyProgramsService,
     LoyaltyCustomersService,
-    QrService,
   ],
   exports: [
     LoyaltySettingsService,

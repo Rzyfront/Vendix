@@ -246,6 +246,23 @@
           </section>
         </app-card>
 
+        <!-- QUI-1492 — sellos y premio del cliente de la cuenta. -->
+        @if (loyalty.open() && showsLoyalty()) {
+          <app-loyalty-panel
+            [customer]="loyaltyCustomer()"
+            [lines]="loyaltyLines()"
+            [discounts]="loyaltyDiscounts()"
+            [orderId]="session()?.order_id ?? null"
+            [appliedCode]="session()?.order?.coupon?.code ?? null"
+            [split]="hasFinancialSplit()"
+            [busy]="loyaltyBusy() || isAddingItems()"
+            [allowUse]="canUseLoyaltyReward()"
+            [note]="loyaltyNote()"
+            (use)="onUseLoyaltyReward($event)"
+            (remove)="onRemoveLoyaltyReward()"
+          />
+        }
+
         <!-- QUI-1519 — el mesero avisa el pago a caja; solo si la tienda lo permite. -->
         @if (!isClosed()) {
           <app-report-payment-launcher
