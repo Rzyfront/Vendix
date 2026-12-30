@@ -141,6 +141,10 @@ function lightenBook(book, workbook_part) {
 function sharedStringsOf(entries, part) {
   const entry = part && entries.find((e) => e.entryName.toLowerCase() === part);
   if (!entry) return null;
+  // The only part held whole: a file without the caps of the analysis may bring any size.
+  if (opts.maxStringsBytes && Number(entry.header.size) > opts.maxStringsBytes) {
+    throw readableError('uncompressed_too_large', opts.tooBigMessage);
+  }
   const xml = inflateEntry(entry);
   const head = xml.toString('latin1', 0, 1024 * 1024);
   const open = /<((?:\w+:)?sst)\b[^<>]*>/.exec(head);
@@ -476,6 +480,7 @@ async function surveySheet(XLSX, book, s, whole) {
   const written = NO_SIZE();
   let cut = false;
   for await (const w of sheetWindows(XLSX, book, s, 0, cap)) {
+    if (opts.whole) await rest();
     addToStats(inside, w.ws, (r) => r < cap);
     addToStats(beyond, w.ws, (r) => r >= cap);
     if (w.from < cap && s.part) {
@@ -603,11 +608,16 @@ async function readStreamed(XLSX, wanted, whole) {
   if (!opts.windowBytes || !isZip()) return null;
   try {
     const book = openStreamed(XLSX);
+    if (book) parentPort.postMessage({ type: 'by_parts' });
     if (book) await surveyBook(XLSX, book, wanted, whole);
     return book;
   } catch (e) {
     // The reader of whole workbooks says what is wrong with it, if anything is.
     if (e && e.importReason) throw e;
+    // Read whole it takes several times its size: past the cap of the analysis nobody does.
+    if (opts.maxWholeBytes && zipEntries().reduce((sum, entry) => sum + (Number(entry.header.size) || 0), 0) > opts.maxWholeBytes) {
+      throw readableError('uncompressed_too_large', opts.tooBigMessage);
+    }
     // Only the kind of error: its text may carry data of the person.
     parentPort.postMessage({ type: 'read_whole', reason: e === NOT_STREAMABLE ? 'unusual_format' : String((e && e.name) || 'error') });
     return null;

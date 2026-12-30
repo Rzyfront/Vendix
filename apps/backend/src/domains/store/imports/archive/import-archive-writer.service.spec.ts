@@ -1056,6 +1056,35 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
       });
     });
 
+    it('con un archivo ilegible, los estados también ceden el turno y la falla se anota una sola vez por pasada (u6-12)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const { run, source } = await w.loaded(h.a, 'productos.csv', Buffer.from(['sku', ...Array.from({ length: 12_000 }, (_, i) => `A-${i + 1}`)].join('\n')), undefined, 'text/csv');
+        // Another file of the same import, whose original is not there.
+        const lost = await h.tx.import_sources.create({
+          data: { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, file_name: 'perdido.csv', sha256: sha(Buffer.from('y')), size_bytes: 1 },
+        });
+        await w.keep(run, lost.id, 'perdido.csv', Buffer.from('sku\nB-1\n'), 'text/csv');
+        await h.tx.import_sources.updateMany({ where: { id: lost.id, store_id: run.store_id }, data: { archive_key: `${importSourceArchiveKey(run, lost.id)}-perdido` } });
+        expect(await w.write(run)).toBe('failed');
+        const failures = async () => (await w.archives(run)).filter((a) => a.source_id === lost.id).map((a) => [a.status, a.row_count]);
+        expect(await failures()).toEqual([['failed', 1]]);
+
+        await h.tx.import_row_outcomes.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { outcome: 'excluded' } });
+        await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status: 'pending' } });
+        const writer = w.writer();
+        const turn = () => writer.execute({ id: run.id, store_id: run.store_id }, () => true);
+        const seen: string[] = [];
+        for (let i = 0; i < 6 && seen.at(-1) !== 'failed'; i += 1) seen.push(await turn());
+        expect(seen).toEqual(['chained', 'chained', 'failed']);
+        // The import changed, so the count starts again: three turns, one note.
+        expect(await failures()).toEqual([['failed', 1]]);
+        // With the entry that says why the other file could not be read.
+        expect(await w.states(run)).toMatchObject({ archive_only: 12_001 });
+        expect(await w.archives(run)).toContainEqual(expect.objectContaining({ source_id: source, status: 'complete', row_count: 12_000 }));
+      });
+    });
+
     // Each one leaves its own tables as they are: what an earlier test left does not count.
     it.each<[string, (load: (rows: number) => Promise<unknown>, tx: any) => Promise<unknown>]>([
       ['nada', async () => undefined],

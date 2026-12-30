@@ -2305,7 +2305,42 @@ export interface ImportRelationView {
   derived_preview: string[];
 }
 
-/** The parts of a divided import: 2 today, N in the big migrations (u6-12). */
+/**
+ * What the person does with a file over the reading cap (§18.2, u6-12):
+ * - `archive`: «Guardar todo para consulta», nothing is loaded;
+ * - `periods`: the entries of several years, shared out by year and month in
+ *   imports that load one after the other.
+ */
+export const IMPORT_LARGE_MODES = ['archive', 'periods'] as const;
+export type ImportLargeMode = (typeof IMPORT_LARGE_MODES)[number];
+
+/** Lines and sums of a file of entries, as the file brings them (amounts as text, two decimals). */
+export interface ImportPeriodTotals {
+  rows: number;
+  debit: string;
+  credit: string;
+}
+
+/** What one part of a file shared out by periods has. Months: `YYYY-MM`. */
+export interface ImportPeriodPart extends ImportPeriodTotals {
+  part: number;
+  /** `null`: lines without a date. */
+  from: string | null;
+  to: string | null;
+}
+
+/** A file of entries shared out by year and month: one confirmation and one progress for all of it. */
+export interface ImportPeriodsView {
+  parts: ImportPeriodPart[];
+  years: (ImportPeriodTotals & { year: string | null })[];
+  total: ImportPeriodTotals;
+  /** The person confirmed the first part: the others go on by themselves. */
+  started: boolean;
+  /** The part that waits for the person; the ones after it wait too. */
+  stopped_at?: number;
+}
+
+/** The parts of a divided import: 2 of «Dividir», N of a file shared out by periods (u6-12). */
 export interface ImportSplitView {
   group_id: string;
   /** From 1 to `total`. */
@@ -2323,6 +2358,8 @@ export interface ImportSplitView {
   }[];
   /** «Carga primero la parte 1»: the earlier part that has to end first. */
   blocked_by_part?: number;
+  /** Only a file shared out by year and month. */
+  periods?: ImportPeriodsView;
 }
 
 /** The count (`tally`, `retry_of`, `retries`) comes in `GET store/imports/:public_id`. */
@@ -2434,6 +2471,8 @@ export interface ImportSourceView {
     can_split: boolean | null;
     /** Only with `false`: the text to show (§14.9). */
     reason?: string;
+    /** What can still be done with a file over the cap, besides taking it out (§18.2, u6-12). */
+    large_options?: ImportLargeMode[];
   };
 }
 

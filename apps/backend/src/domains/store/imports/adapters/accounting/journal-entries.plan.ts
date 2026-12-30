@@ -447,6 +447,9 @@ function parseRow(row: ImportStagingRow): Parsed {
 /** Group every row of the table loads with: the same one in every page. */
 export const journalGroupKey = (row: ImportStagingRow): string => parseRow(row).key;
 
+/** What sharing a file of entries out by periods reads of a line (u6-12): the same as the plan. */
+export const journalLineOf = (row: Pick<ImportStagingRow, 'data'>): Pick<Parsed, 'key' | 'date' | 'debit' | 'credit' | 'total'> => parseRow(row as ImportStagingRow);
+
 interface Draft extends Omit<JournalEntryPlan, 'period_id'> {
   period_id: number | null;
   /** Voucher of the file it comes from: several entries may share it. */

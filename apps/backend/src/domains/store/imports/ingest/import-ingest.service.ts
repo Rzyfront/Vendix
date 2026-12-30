@@ -11,7 +11,7 @@ import type {
   ImportUploadUrlRequest,
   ImportUploadUrlResponse,
 } from '../contracts/imports-contract';
-import { importMaxBytesFor } from '../extract/tabular/tabular-limits';
+import { importLargeOn, importMaxBytesFor, importWholeMaxBytes } from '../extract/tabular/tabular-limits';
 
 /** §11.2 · Validity of a presigned PUT: 10 minutes. */
 export const IMPORT_UPLOAD_URL_TTL_SECONDS = 600;
@@ -119,6 +119,8 @@ function declaredMaxBytes(fileName: string | undefined, mime: string): number {
     return importMaxBytesFor('zip');
   }
   if (type === 'application/json' || ext === 'json') return importMaxBytesFor('json');
+  // Over the analysis cap it can only be kept to be looked up, or shared out by periods (u6-12).
+  if (importLargeOn()) return Math.max(importMaxBytesFor('sheet'), importWholeMaxBytes(fileName ?? ''));
   return importMaxBytesFor('sheet');
 }
 

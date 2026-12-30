@@ -20,8 +20,10 @@ import {
 } from 'class-validator';
 import { IMPORT_EXISTING_CHOICES, IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
+  IMPORT_LARGE_MODES,
   IMPORT_MOVEMENT_KINDS,
   IMPORT_TARGET_KEYS,
+  type ImportLargeMode,
   type ImportRowAction,
   type ImportRowChoice,
   type ImportRowStatus,
@@ -40,6 +42,12 @@ export class RevisionDto {
   @IsInt()
   @Min(0)
   revision: number;
+}
+
+export class ImportLargeDto extends RevisionDto {
+  @ApiProperty({ enum: IMPORT_LARGE_MODES })
+  @IsIn(IMPORT_LARGE_MODES)
+  mode: ImportLargeMode;
 }
 
 export class ImportRowsQueryDto {

@@ -112,9 +112,13 @@ export class ImportArchiveWriterService {
   private readonly reader: ImportArchiveReader;
   /**
    * Where each run stopped writing its states. A million rows take several
-   * turns and each one would start again; another worker just does so.
+   * turns and each one would start again; another worker just does so. With
+   * the files that could not be read: they are not read again for it, and
+   * their failure is noted once, when the states end.
    */
-  private readonly halfway = new Map<number, { version: string; next: ArchiveCursor }>();
+  private readonly halfway = new Map<number, { version: string; next: ArchiveCursor; unreadable: Unreadable[] }>();
+  /** Times the states of each run started over because its row changed in between. */
+  private readonly restarts = new Map<number, number>();
 
   constructor(
     private readonly repo: ImportArchiveRepository,
@@ -131,7 +135,10 @@ export class ImportArchiveWriterService {
    */
   async execute(ref: { id: number; store_id: number }, stop: () => boolean = () => false, deaths = 0): Promise<ImportArchiveOutcome> {
     const run = await this.repo.run(ref);
-    if (!run) this.halfway.delete(ref.id);
+    if (!run) {
+      this.halfway.delete(ref.id);
+      this.restarts.delete(ref.id);
+    }
     if (!run || run.archive_status === null || run.archive_status === 'complete') return 'skipped';
     if (deaths >= IMPORT_ARCHIVE_ALERT_DEATHS) {
       this.tell(run, 'IMPORT_ARCHIVE_INTERRUPTED', 'El archivo histórico de una importación se corta siempre antes de terminar', `Se cortó ${deaths} veces seguidas. La carga sí terminó y se sigue intentando.`);
@@ -143,15 +150,20 @@ export class ImportArchiveWriterService {
         const left = this.halfway.get(run.id);
         this.halfway.delete(run.id);
         const resumed = left ? await this.repo.begin(run, left.version) : null;
+        if (left && !resumed) {
+          const times = (this.restarts.get(run.id) ?? 0) + 1;
+          this.restarts.set(run.id, times);
+          this.logger.warn(`[ImportArchive] run=${run.public_id}: its import changed, its states start over (${times})`);
+        }
         const version = resumed ?? (await this.repo.begin(run));
         if (version === null) return 'skipped';
-        const unreadable = await this.write(run, stop);
-        // With a file that may still be read in the next turn there is no going on from here: it goes to the end.
-        const next = await this.repo.syncStates(run, unreadable.length > 0 ? undefined : stop, resumed && left ? left.next : null);
+        const unreadable = resumed && left?.unreadable.length ? left.unreadable : await this.write(run, stop);
+        const next = await this.repo.syncStates(run, stop, resumed && left ? left.next : null);
         if (next) {
-          this.halfway.set(run.id, { version, next });
+          this.halfway.set(run.id, { version, next, unreadable });
           return 'chained';
         }
+        this.restarts.delete(run.id);
         // Not when it went back to `pending` meanwhile: its results changed again.
         if (unreadable.length > 0) {
           if (await this.unreadable(run, unreadable)) return 'failed';

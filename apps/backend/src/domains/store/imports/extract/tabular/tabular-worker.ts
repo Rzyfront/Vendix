@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { setFlagsFromString } from 'node:v8';
 import { Worker } from 'node:worker_threads';
-import { IMPORT_LIMITS } from '../../contracts/import-decisions';
+import { IMPORT_ARCHIVE_MAX_STRINGS_BYTES, IMPORT_LIMITS } from '../../contracts/import-decisions';
 import { ImportParseSemaphore, importParseSemaphore } from './parse-semaphore';
 import {
   IMPORT_EXTRACT_CHUNK_ROWS,
@@ -31,6 +31,12 @@ export interface TabularWorkerJob {
   semaphore?: ImportParseSemaphore;
   timeoutMs?: number;
   heapMb?: number;
+  /**
+   * The turn of the process goes to whoever waits for it while the rows of
+   * this file are being written (u6-12). Only once it is read by parts: its
+   * thread, stopped between two chunks, keeps one window and not the workbook.
+   */
+  sharesTurn?: boolean;
 }
 
 export interface TabularWorkerOutcome {
@@ -53,6 +59,8 @@ type WorkerMessage =
   | { type: 'chunk'; chunk: TabularChunk }
   | { type: 'warning'; warning: TabularExtractWarning }
   | { type: 'read_whole'; reason: string }
+  | { type: 'by_parts' }
+  | { type: 'rest' }
   | { type: 'row_limit'; rows: number; at_least?: boolean }
   | { type: 'fail'; reason: ImportExtractReason; message: string }
   | {
@@ -60,6 +68,11 @@ type WorkerMessage =
       payload: Record<string, unknown>;
       peak_heap_bytes: number;
     };
+
+const WHOLE_TOO_BIG_MESSAGE =
+  'Este Excel es demasiado grande para leerlo por partes. Guárdalo como CSV y súbelo de nuevo, o divídelo en varios archivos.';
+/** Bytes of a workbook the thread reads, by far, in the time of one parse. */
+const WHOLE_FILE_TIMEOUT_BYTES = 8 * 1024 * 1024;
 
 /** What the thread leaves out of its caps to read a file whole (u6-02). */
 export const wholeFileOptions = (ctx: Pick<TabularExtractorContext, 'whole'>): Record<string, unknown> =>
@@ -69,8 +82,15 @@ export const wholeFileOptions = (ctx: Pick<TabularExtractorContext, 'whole'>): R
         maxRows: Number.POSITIVE_INFINITY,
         maxColumns: Number.POSITIVE_INFINITY,
         maxSheets: 0,
+        maxStringsBytes: IMPORT_ARCHIVE_MAX_STRINGS_BYTES,
+        maxWholeBytes: IMPORT_LIMITS.xlsxMaxUncompressedBytes,
+        tooBigMessage: WHOLE_TOO_BIG_MESSAGE,
       }
     : {};
+
+/** A file read whole has no cap of rows: its time grows with its size. */
+export const wholeFileTimeoutMs = (bytes: number): number =>
+  IMPORT_LIMITS.xlsxParseTimeoutMs * Math.max(1, Math.ceil(bytes / WHOLE_FILE_TIMEOUT_BYTES));
 
 /**
  * XML of a sheet the thread reads at a time (u5-18): its cells take about ten
@@ -145,7 +165,8 @@ function resolveLibraries(): Record<string, string> {
  * Runs one parse in its own `worker_thread` (§3.2): heap capped at
  * `IMPORT_LIMITS.xlsxWorkerHeapMb`, a time budget of
  * `IMPORT_LIMITS.xlsxParseTimeoutMs` and one slot of the process semaphore,
- * held until the thread ends. The event loop of the job never runs SheetJS.
+ * held until the thread ends (or lent while the consumer writes, `sharesTurn`).
+ * The event loop of the job never runs SheetJS.
  *
  * Chunks come out one at a time with backpressure: the thread posts a chunk
  * and waits for the ack the parent sends only when the consumer asks for the
@@ -161,13 +182,14 @@ export async function* runTabularWorker(
   onDone?: (outcome: TabularWorkerOutcome) => void,
 ): AsyncGenerator<TabularChunk> {
   const semaphore = job.semaphore ?? importParseSemaphore;
-  const release = await semaphore.acquire(job.signal);
+  let release = await semaphore.acquire(job.signal);
   let worker: Worker | null = null;
   let timer: NodeJS.Timeout | null = null;
   const queue: WorkerMessage[] = [];
   let failure: Error | null = null;
   let maxBuffered = 0;
   let readWhole: string | null = null;
+  let byParts = false;
   let wake: (() => void) | null = null;
   const notify = () => {
     const w = wake;
@@ -180,9 +202,13 @@ export async function* runTabularWorker(
     // thread ends and then the slot is freed (`release` is idempotent).
     // The slot is freed once the thread is gone, so a second parse never
     // runs alongside the heap of the first one.
-    if (worker) void worker.terminate().catch(() => undefined).finally(release);
+    if (worker) void worker.terminate().catch(() => undefined).finally(() => release());
     else release();
     notify();
+  };
+  /** Behind whoever was already waiting: the turns are first come, first served. */
+  const takeTurnAgain = async (): Promise<void> => {
+    release = await semaphore.acquire(job.signal);
   };
   try {
     const bytes = threadBytes(job.bytes);
@@ -263,7 +289,20 @@ export async function* runTabularWorker(
         job.onWarning?.(message.warning);
         continue;
       }
+      if (message.type === 'by_parts') {
+        byParts = true;
+        continue;
+      }
+      if (message.type === 'rest') {
+        if (job.sharesTurn && byParts && semaphore.stats().waiting > 0) {
+          release();
+          await takeTurnAgain();
+        }
+        worker.postMessage('ack');
+        continue;
+      }
       if (message.type === 'read_whole') {
+        byParts = false;
         // Logged now: the thread may run out of memory from here on.
         readWhole = message.reason;
         const run = job.run_id === undefined ? 'sin importación asociada' : `importación ${job.run_id}`;
@@ -271,7 +310,10 @@ export async function* runTabularWorker(
         continue;
       }
       if (message.type === 'chunk') {
+        const shared = !!job.sharesTurn && byParts;
+        if (shared) release();
         yield message.chunk;
+        if (shared) await takeTurnAgain();
         // The consumer asked for more: let the thread produce the next chunk.
         worker.postMessage('ack');
         continue;

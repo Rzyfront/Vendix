@@ -42,6 +42,7 @@ src/domains/store/imports/apply/import-archive-job.spec.ts
 src/domains/store/imports/archive/backfill/import-archive-backfill.spec.ts
 src/domains/store/imports/archive/import-archive-export.processor.spec.ts
 src/domains/store/imports/archive/import-archive-folded.postgres.spec.ts
+src/domains/store/imports/archive/import-archive-large.postgres.spec.ts
 src/domains/store/imports/archive/import-archive-query.service.spec.ts
 src/domains/store/imports/archive/import-archive-writer.service.spec.ts
 src/domains/store/imports/archive/import-from-archive.controller.spec.ts
@@ -60,5 +61,6 @@ src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts
 src/domains/store/imports/revert/import-revert.postgres.spec.ts
 src/domains/store/imports/revert/posterior-activity.probe.spec.ts
 src/domains/store/imports/runs/import-run-control.service.spec.ts
+src/domains/store/imports/runs/import-year-split.service.spec.ts
 src/domains/store/imports/split/import-split.load.postgres.spec.ts
 src/domains/store/imports/split/import-split.service.spec.ts

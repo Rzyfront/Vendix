@@ -8,7 +8,7 @@ import { cascadeTableRef } from './cascade.types';
 import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import type { MovementKind } from '../../contracts/imports-contract';
 import { columnsByHeader, movedRef } from '../../staging/staging-layout';
-import { STOCK_HISTORY_KEY } from '../../staging/staging.types';
+import { STAGING_REPLACED_BY_KEY, STOCK_HISTORY_KEY } from '../../staging/staging.types';
 import { RECEIVED_DOCUMENT_KEY } from '../../extract/xml-ubl-derive/received-xml-delivery';
 
 /**
@@ -105,6 +105,12 @@ const RE_ANALYSABLE_STATUSES = ['pending', 'pending_ai', 'rereading', 'ready', '
  * the same module.
  */
 const CASCADE_KINDS: readonly string[] = ['target', 'movement', 'column', 'column_movement', 'format'];
+/**
+ * What a part of a file shared out by periods takes from the first one: how it
+ * is read. Its dates and figures are already written one way (no `format`),
+ * and what was answered about the books of some months says nothing of others.
+ */
+const PERIOD_CARD_KINDS: readonly string[] = ['target', 'movement', 'column', 'column_movement', 'journal_grouping'];
 /** Kinds whose card is carried over without a column. */
 const TABLE_KINDS = new Set(['target', 'movement']);
 
@@ -191,6 +197,13 @@ function withoutDelivery(decidedBy: unknown): unknown {
   return rest;
 }
 
+/** The first part keeps the table of the whole file as replaced; its slices are not. */
+function withoutReplaced(decidedBy: unknown): unknown {
+  if (!isRecord(decidedBy)) return decidedBy;
+  const { [STAGING_REPLACED_BY_KEY]: _replaced, ...rest } = decidedBy;
+  return rest;
+}
+
 /** The person answered «No importar» for the whole table. */
 function leftOutByPerson(previous: PreviousTable | null): boolean {
   if (previous?.status !== 'skipped') return false;
@@ -266,12 +279,13 @@ export class ImportCascadePersistenceService {
       if (table.corrects === undefined) continue;
       const where = { run_id: run.run_id, store_id: run.store_id };
       const key = { source_id: table.source_id, table_key: table.table_key };
+      const from = table.corrects_period ? { ...where, run_id: table.corrects_period.run_id } : where;
       const mine = (await this.prisma.import_tables.findFirst({
         where: { ...where, ...key },
         select: { id: true, updated_at: true },
       })) as { id: bigint; updated_at: Date } | null;
       const old = (await this.prisma.import_tables.findFirst({
-        where: { ...where, id: table.corrects },
+        where: { ...from, id: table.corrects },
         select: {
           id: true,
           status: true,
@@ -285,7 +299,12 @@ export class ImportCascadePersistenceService {
       })) as (PreviousTable & { updated_at: Date }) | null;
       if (!old || (mine && mine.updated_at >= old.updated_at)) continue;
       const cards = await this.prisma.import_decisions.findMany({
-        where: { ...where, table_id: old.id, status: { not: 'obsolete' } },
+        where: {
+          ...from,
+          table_id: old.id,
+          status: { not: 'obsolete' },
+          ...(table.corrects_period ? { kind: { in: [...PERIOD_CARD_KINDS] } } : {}),
+        },
         select: {
           kind: true,
           impact: true,
@@ -315,11 +334,11 @@ export class ImportCascadePersistenceService {
       });
       await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const inherited = {
-          status: old.status,
+          status: table.corrects_period ? 'pending' : old.status,
           target_key: old.target_key,
           movement: old.movement,
           column_map: json(columns),
-          decided_by: old.decided_by === null ? Prisma.DbNull : json(withoutDelivery(old.decided_by)),
+          decided_by: old.decided_by === null ? Prisma.DbNull : json(withoutDelivery(table.corrects_period ? withoutReplaced(old.decided_by) : old.decided_by)),
           layout_ops: layout.length ? json(layout) : Prisma.DbNull,
         };
         if (mine) {

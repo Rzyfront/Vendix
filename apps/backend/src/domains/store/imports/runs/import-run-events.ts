@@ -3,6 +3,14 @@ import type { ImportRunStatus } from '../contracts/imports-contract';
 /** Event of the end of a run (u2-07 emits it, u5-12a listens). */
 export const IMPORT_RUN_FINISHED_EVENT = 'import.run.finished';
 
+/** A part of a file shared out by periods moved (u6-12): the next one may go on. */
+export const IMPORT_PERIOD_MOVED_EVENT = 'import.period.moved';
+
+export interface ImportPeriodMovedEvent {
+  store_id: number;
+  split_group_id: string;
+}
+
 /** `import_runs.vex_row_reservation` (§10.3): the rows Vex reserved at confirm. */
 export interface ImportVexRowReservation {
   key: string;

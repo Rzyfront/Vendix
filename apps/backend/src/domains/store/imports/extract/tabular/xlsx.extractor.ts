@@ -15,6 +15,8 @@ import type { ImportParseSemaphore } from './parse-semaphore';
 import {
   IMPORT_FINGERPRINT_MAX_ROWS,
   assertImportSourceSize,
+  assertImportWholeSize,
+  importWholeMaxBytes,
 } from './tabular-limits';
 import type {
   TabularChunk,
@@ -27,6 +29,7 @@ import {
   runTabularWorker,
   runTabularWorkerToEnd,
   wholeFileOptions,
+  wholeFileTimeoutMs,
 } from './tabular-worker';
 import { assertWorkbookFits } from './zip-guard';
 
@@ -35,7 +38,8 @@ const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
 /** xlsx / ods are ZIP containers: their directory is checked first. */
 function preCheckWorkbook(buffer: Buffer, whole = false): void {
-  assertImportSourceSize('sheet', buffer.length);
+  if (whole) assertImportWholeSize('.xlsx', buffer.length);
+  else assertImportSourceSize('sheet', buffer.length);
   if (buffer.subarray(0, 4).equals(ZIP_SIGNATURE)) assertWorkbookFits(buffer, whole);
 }
 
@@ -145,7 +149,7 @@ export class XlsxWorkerExtractor implements TabularExtractor {
     const buffer = await readWholeSource(
       input,
       this.deps,
-      IMPORT_LIMITS.maxBytesByFormat.sheet,
+      ctx.whole ? importWholeMaxBytes(input.file_name) : IMPORT_LIMITS.maxBytesByFormat.sheet,
       ctx.signal,
     );
     preCheckWorkbook(buffer, ctx.whole);
@@ -158,6 +162,7 @@ export class XlsxWorkerExtractor implements TabularExtractor {
         signal: ctx.signal,
         onWarning: ctx.onWarning,
         semaphore: this.options.semaphore,
+        ...(ctx.whole ? { sharesTurn: true, timeoutMs: wholeFileTimeoutMs(buffer.length) } : {}),
         // Same read cap as the count of `uploaded`: a sheet whose data runs
         // past row `maxRows` through blank rows is read as it was counted,
         // so the run never fails here with fewer rows than the cap.

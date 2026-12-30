@@ -837,8 +837,11 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     // Ya terminada, la pantalla compara el inventario con la contabilidad.
     anotar(`${caso}-abrir-terminada`, { filas, ...(await abrirMedido(imp)) });
     if (!conDeshacer) return;
-    const m3 = w.marcar();
-    anotar(`${caso}-deshacer`, { filas, ...(await deshacer(imp)), productos_vivos: await new Base(e, t).numero(`SELECT count(*) FROM products WHERE store_id = $1 AND state <> 'archived'`, [t.store_id]), existencias: await new Base(e, t).existencias(), ...m3() });
+    // Cuánto retiene la numeración cada grupo de productos: con más de 5 s hay que achicarlo.
+    const { rows: [entidad] } = await e.sql.query('SELECT id FROM accounting_entities WHERE organization_id = $1 AND (store_id = $2 OR store_id IS NULL) AND is_active ORDER BY store_id NULLS LAST LIMIT 1', [t.organization_id, t.store_id]);
+    let deshecho: Record<string, unknown> = {};
+    const vuelta = await conEsperas(entidad.id, async () => { deshecho = await deshacer(imp); });
+    anotar(`${caso}-deshacer`, { filas, ...deshecho, productos_vivos: await new Base(e, t).numero(`SELECT count(*) FROM products WHERE store_id = $1 AND state <> 'archived'`, [t.store_id]), existencias: await new Base(e, t).existencias(), ...vuelta });
   }
   fase('p10k', () => ciclo('P10K', n(10_000), true));
   fase('p50k', () => ciclo('P50K', n(50_000), true));

@@ -1,6 +1,8 @@
 import { gunzipSync } from 'node:zlib';
-import { detectImportFile } from '@common/ai-ingest/ingest-file.detector';
+import { detectImportFile, type DetectedImportFile } from '@common/ai-ingest/ingest-file.detector';
 import type { S3Service } from '@common/services/s3.service';
+import type { ExtractorInput } from '../contracts/import-target-handler.types';
+import { isLargeImportFile, openLargeSource } from '../extract/tabular/large-source';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
 import { IMPORT_FREE_TEXT_HEADER, ImportExtractError } from '../extract/tabular/tabular-limits';
 import { NORMALIZER_DEFAULT_LOCALE } from '../normalize';
@@ -58,6 +60,7 @@ export interface ArchiveFileParts extends AsyncIterable<ArchiveFilePart> {
 export interface ArchiveFile {
   file_name: string;
   mime: string | null;
+  size_bytes?: bigint | number | null;
 }
 
 /** Workbook inside a ZIP, by its locator («libro.xlsx · Hoja1»). */
@@ -80,9 +83,11 @@ export function archiveCells(row: readonly unknown[]): string[] {
 }
 
 export class ImportArchiveReader {
-  private readonly extractors = new TabularExtractorRegistry();
+  private readonly extractors: TabularExtractorRegistry;
 
-  constructor(private readonly s3: Pick<S3Service, 'downloadFile'>) {}
+  constructor(private readonly s3: Pick<S3Service, 'downloadFile' | 'downloadStream' | 'downloadHead'>) {
+    this.extractors = new TabularExtractorRegistry({ openSource: async (key) => (await s3.downloadStream(key)).body });
+  }
 
   /** The kept rows of a document, by table, in the order they were read. */
   async copy(key: string): Promise<Map<string, ImportReadRow[]>> {
@@ -103,21 +108,40 @@ export class ImportArchiveReader {
     return tables;
   }
 
-  /** The original, chunk by chunk; `null` when it has no columns of its own (PDF, photo). */
+  /**
+   * The original, chunk by chunk; `null` when it has no columns of its own (PDF,
+   * photo). One over the cap of the analysis never comes whole to the memory
+   * of the process (u6-12).
+   */
   async original(key: string, file: ArchiveFile, storeId: number, signal?: AbortSignal, runId?: number): Promise<ArchiveFileParts | null> {
+    if (isLargeImportFile(Number(file.size_bytes ?? 0))) {
+      const large = await openLargeSource(this.s3, key, file, signal);
+      return large && this.read(large.input, large.size_bytes, large.detected, file, storeId, signal, runId);
+    }
     return this.parts(await this.s3.downloadFile(key), file, storeId, signal, runId);
   }
 
   parts(buffer: Buffer, file: ArchiveFile, storeId: number, signal?: AbortSignal, runId?: number): ArchiveFileParts | null {
     const detected = detectImportFile({ buffer, originalName: file.file_name, mimeType: file.mime ?? undefined });
-    if (!detected) return null;
-    const meta = { source_id: 0, file_name: file.file_name, mime: detected.mime, format: detected.format, size_bytes: buffer.length };
+    return detected && this.read({ buffer }, buffer.length, detected, file, storeId, signal, runId);
+  }
+
+  private read(
+    input: Pick<ExtractorInput, 'buffer' | 's3_key'>,
+    size_bytes: number,
+    detected: DetectedImportFile,
+    file: ArchiveFile,
+    storeId: number,
+    signal?: AbortSignal,
+    runId?: number,
+  ): ArchiveFileParts | null {
+    const meta = { source_id: 0, file_name: file.file_name, mime: detected.mime, format: detected.format, size_bytes };
     const extractor = this.extractors.pick(meta);
     if (!extractor) return null;
     const workbook = extractor.key === 'xlsx';
     const read = { left_out: false, free_text: false };
     const chunks = extractor.extract(
-      { ...meta, buffer },
+      { ...meta, ...input },
       {
         store_id: storeId,
         run_id: runId,

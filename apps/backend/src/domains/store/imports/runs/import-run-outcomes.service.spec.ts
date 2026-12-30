@@ -3,7 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { importCancelKey } from '../contracts/imports-contract';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { FakeRedis } from '../apply/import-apply.fakes-spec';
-import { IMPORT_RUN_FINISHED_EVENT } from './import-run-events';
+import { IMPORT_PERIOD_MOVED_EVENT, IMPORT_RUN_FINISHED_EVENT } from './import-run-events';
 import { importRunMoveFinishes, type ImportRunMove } from './import-run-hooks';
 import {
   IMPORT_STAGING_DELETE_CHUNK,
@@ -136,6 +136,38 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     aiLane.removeResume.mockRejectedValue(new Error('redis'));
     await service.afterMove(move({ from: { status: 'needs_input', needs_input_reason: 'ai_quota' }, to: { status: 'cancelled' } }));
     expect(finished).toHaveLength(1);
+  });
+
+  describe('un libro de asientos por periodos (u6-12)', () => {
+    const part = (split_part: number, periods: object, over: Record<string, any> = {}) => {
+      const built = build({ split_group_id: 'g', split_part, context: { periods }, ...over });
+      const moved: any[] = [];
+      (built.service as any).events.on(IMPORT_PERIOD_MOVED_EVENT, (e: any) => moved.push(e));
+      return { ...built, moved, next: (n: number) => Object.assign(built.db.import_runs, { count: jest.fn(async () => n) }) };
+    };
+
+    it('la parte que sigue sola no pide revisión; la que se detuvo, sí', async () => {
+      const alone = part(2, { auto_revision: 3 });
+      await alone.service.afterMove(move({}));
+      expect(alone.dispatcher.notify).not.toHaveBeenCalled();
+      expect(alone.moved).toEqual([{ store_id: STORE, split_group_id: 'g' }]);
+
+      const stopped = part(2, { auto_revision: 3, stopped: true });
+      await stopped.service.afterMove(move({}));
+      expect(stopped.dispatcher.notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('un solo aviso de «terminada»: al cargar la última parte', async () => {
+      const loaded = move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true });
+      const middle = part(2, { auto_revision: 3 }, { completed_at: new Date() });
+      middle.next(1);
+      await middle.service.afterMove(loaded);
+      expect(middle.dispatcher.notify).not.toHaveBeenCalled();
+      const last = part(3, { auto_revision: 3 }, { completed_at: new Date() });
+      last.next(0);
+      await last.service.afterMove(loaded);
+      expect(last.dispatcher.notify).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('salir de applying: una llamada a notify import_completed con user_ids = [created_by], ninguna a otro usuario', async () => {

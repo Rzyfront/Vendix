@@ -10,6 +10,10 @@ import { XLSX_STREAM_SOURCE } from './xlsx-stream.source';
  *   { type: 'chunk', chunk }         one RawTableChunk (≤ chunkRows rows);
  *                                     the thread WAITS for 'ack' before the next
  *   { type: 'warning', warning }     no ack
+ *   { type: 'by_parts' }             an xlsx read by parts: from here on the
+ *                                     thread keeps little while it waits; no ack
+ *   { type: 'rest' }                 between two windows of the first reading of
+ *                                     a file read whole; WAITS for 'ack'
  *   { type: 'read_whole', reason }   an xlsx that could not be read by parts; no ack
  *   { type: 'row_limit', rows, at_least } data rows above the cap (`at_least`:
  *                                     a lower bound); the thread stops
@@ -60,6 +64,13 @@ function emit(chunk) {
   return new Promise((resolve) => {
     ackResolve = resolve;
     parentPort.postMessage({ type: 'chunk', chunk });
+  });
+}
+/** Nothing to hand over yet: another file may use the turn of the process. */
+function rest() {
+  return new Promise((resolve) => {
+    ackResolve = resolve;
+    parentPort.postMessage({ type: 'rest' });
   });
 }
 const warned = new Set();

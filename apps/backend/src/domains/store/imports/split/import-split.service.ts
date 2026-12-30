@@ -31,6 +31,8 @@ import { expenseTableMayBeDocument, MAX_DOCUMENT_LINES } from '../adapters/expen
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import {
+  importLargeOn,
+  importPeriodsOf,
   importRowLimitOptions,
   importSplitAsked,
   importSplitOn,
@@ -71,10 +73,11 @@ import {
   withoutRowLimit,
   type SplitSource,
 } from './import-split-notice';
+import { IMPORT_PERIODS_MESSAGE } from './import-periods.rules';
 import {
   IMPORT_DIVIDED_FILES_MESSAGE,
   IMPORT_DIVIDED_MESSAGE,
-  IMPORT_SPLIT_ORDER_MESSAGE,
+  importSplitOrderMessage,
   IMPORT_SPLIT_PREVIOUS_DONE,
   importFilesRowLimit,
   importSplitReviewChanges,
@@ -385,8 +388,10 @@ export class ImportSplitService implements ImportSplitStage {
   async assertAnalyzeRowLimit(publicId: string): Promise<void> {
     const run = await this.access.authored(publicId);
     if (await this.isDivided(run)) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `${IMPORT_DIVIDED_MESSAGE} No se puede analizar de nuevo.`);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `${importPeriodsOf(run.context) ? IMPORT_PERIODS_MESSAGE : IMPORT_DIVIDED_MESSAGE} No se puede analizar de nuevo.`);
     }
+    // Whether it loads, is only kept or goes by periods is told by its tables (u6-12).
+    if (importLargeOn()) return;
     // Past `uploaded`, only an analysis that stopped at the cap says the count
     // still holds: one asked to divide may have found that it fits.
     if (run.status !== 'uploaded' && !record(run.error_detail).row_limit) return;
@@ -402,8 +407,10 @@ export class ImportSplitService implements ImportSplitStage {
 
   /** The parts share their files: none is added to or taken out of only one of them. */
   async assertFilesEditable(publicId: string): Promise<void> {
-    if (await this.isDivided(await this.access.authored(publicId))) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_DIVIDED_FILES_MESSAGE);
+    const run = await this.access.authored(publicId);
+    if (await this.isDivided(run)) {
+      const said = importPeriodsOf(run.context) ? `${IMPORT_PERIODS_MESSAGE} Sus archivos no se cambian por separado.` : IMPORT_DIVIDED_FILES_MESSAGE;
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, said);
     }
   }
 
@@ -737,9 +744,11 @@ export class ImportSplitService implements ImportSplitStage {
     const previous = (await this.prisma.import_runs.findFirst({
       where: { store_id: run.store_id, split_group_id: run.split_group_id, split_part: (run.split_part as number) - 1 },
       select: { id: true, public_id: true, number: true, status: true, completed_at: true, apply_job_id: true },
+      // A part by periods made again takes the place of the one that failed (u6-12).
+      orderBy: { id: 'desc' },
     })) as { id: number; public_id: string; number: number; status: string; completed_at: Date | null; apply_job_id: string | null } | null;
     if (previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus)) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_SPLIT_ORDER, IMPORT_SPLIT_ORDER_MESSAGE, {
+      throw new VendixHttpException(ErrorCodes.IMPORT_SPLIT_ORDER, importSplitOrderMessage((run.split_part as number) - 1), {
         blocked_by_part: (run.split_part as number) - 1,
         sibling: { public_id: previous.public_id, number: previous.number, status: previous.status },
       });
@@ -791,7 +800,7 @@ export class ImportSplitService implements ImportSplitStage {
       if (changes) {
         throw new VendixHttpException(
           ErrorCodes.IMPORT_RUN_REVISION_CONFLICT,
-          `Revisamos de nuevo las relaciones con lo que cargó la parte 1: ${changes}. Revísalo antes de cargar.`,
+          `Revisamos de nuevo las relaciones con lo que cargó la parte ${(run.split_part as number) - 1}: ${changes}. Revísalo antes de cargar.`,
           { revision: bumped.revision, new_errors, now_loading, now_updating, now_skipped },
         );
       }

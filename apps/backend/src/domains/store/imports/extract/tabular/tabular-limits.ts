@@ -1,12 +1,17 @@
 import {
+  IMPORT_ARCHIVE_MAX_BYTES,
+  IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES,
   IMPORT_ENABLED_SCOPE,
   IMPORT_LIMITS,
   IMPORT_MAX_ROWS,
   IMPORT_SPLIT_MAX_ROWS,
 } from '../../contracts/import-decisions';
-import type {
-  ImportSourceErrorCode,
-  ImportSourceView,
+import {
+  IMPORT_LARGE_MODES,
+  type ImportLargeMode,
+  type ImportPeriodsView,
+  type ImportSourceErrorCode,
+  type ImportSourceView,
 } from '../../contracts/imports-contract';
 
 /**
@@ -115,6 +120,10 @@ const toMb = (bytes: number): number => Math.ceil(bytes / 1024 / 1024);
 
 export type ImportRowLimit = NonNullable<ImportSourceView['row_limit']>;
 
+export const IMPORT_LARGE_LABELS: Readonly<Record<ImportLargeMode, string>> = {
+  archive: 'Guardar todo para consulta',
+  periods: 'Cargar los asientos por periodos',
+};
 export const IMPORT_REMOVE_FILE_LABEL = 'Quitar archivo';
 /** The way out of any `row_limit` card: a smaller file (§14.9). */
 export const IMPORT_ROW_LIMIT_OPTIONS = [{ value: 'remove_file', label: IMPORT_REMOVE_FILE_LABEL }] as const;
@@ -122,7 +131,8 @@ export const IMPORT_ROW_LIMIT_OPTIONS = [{ value: 'remove_file', label: IMPORT_R
 /** What the card of `limit` offers: «Dividir» too while it may be possible (§12.1 point 5). */
 export function importRowLimitOptions(limit: ImportRowLimit): { value: string; label: string }[] {
   const split = limit.can_split === null ? [{ value: 'split', label: 'Dividir en 2 importaciones' }] : [];
-  return [...split, ...IMPORT_ROW_LIMIT_OPTIONS];
+  const large = (limit.large_options ?? []).map((value) => ({ value, label: IMPORT_LARGE_LABELS[value] }));
+  return [...split, ...large, ...IMPORT_ROW_LIMIT_OPTIONS];
 }
 
 /**
@@ -134,9 +144,58 @@ export function importSplitOn(): boolean {
   return IMPORT_ENABLED_SCOPE.max_rows >= IMPORT_MAX_ROWS;
 }
 
-/** The person asked to divide this run and it is still whole or its first part. */
-export function importSplitAsked(run: { split_group_id?: string | null; split_part?: number | null }): boolean {
-  return importSplitOn() && !!run.split_group_id && run.split_part === 1;
+/** «Dividir en 2» was asked for this run and it is still whole or its first part. */
+export function importSplitAsked(run: { split_group_id?: string | null; split_part?: number | null; context?: unknown }): boolean {
+  return importSplitOn() && !!run.split_group_id && run.split_part === 1 && !importPeriodsOf(run.context);
+}
+
+// ─── Files over the reading cap (§18.2, u6-12) ─────────────────────────────
+
+/** Switched on with O6: until then a file over the cap is refused as always. */
+export const importLargeOn = (): boolean => IMPORT_ENABLED_SCOPE.large_files;
+
+/** `import_runs.context` key: what the person chose for a file over the cap. */
+export const IMPORT_LARGE_MODE_KEY = 'large_mode';
+/** `import_runs.context` key: the part of a file shared out by year and month. */
+export const IMPORT_PERIODS_KEY = 'periods';
+
+const contextValue = (context: unknown, key: string): unknown =>
+  context && typeof context === 'object' && !Array.isArray(context) ? (context as Record<string, unknown>)[key] : undefined;
+
+export function importLargeModeOf(context: unknown): ImportLargeMode | null {
+  const mode = contextValue(context, IMPORT_LARGE_MODE_KEY);
+  return IMPORT_LARGE_MODES.find((m) => m === mode) ?? null;
+}
+
+/** What each part of a file shared out by periods knows of its group; the plan is only in the first one. */
+export interface ImportPeriodsContext {
+  plan?: Pick<ImportPeriodsView, 'parts' | 'years' | 'total'>;
+  /** Revision its analysis was asked with by the chain: once the person touches it, only they confirm. */
+  auto_revision?: number;
+  /** The chain left it for the person: the ones after it wait. */
+  stopped?: true;
+  /** «Continuar» went on without it: the person had discarded it. */
+  left_out?: true;
+  /** Another import took its place after it failed. */
+  made_again?: true;
+}
+
+export function importPeriodsOf(context: unknown): ImportPeriodsContext | null {
+  const value = contextValue(context, IMPORT_PERIODS_KEY);
+  return value && typeof value === 'object' ? (value as ImportPeriodsContext) : null;
+}
+
+/** The notice of a file over the cap whose tables are already known. */
+export function importLargeRowLimit(rows: number, reason: string, options: ImportLargeMode[]): ImportRowLimit {
+  const known = importRowLimit(rows);
+  return {
+    rows,
+    max: IMPORT_MAX_ROWS,
+    split_max: IMPORT_SPLIT_MAX_ROWS,
+    can_split: known?.can_split === null ? null : false,
+    reason,
+    ...(options.length ? { large_options: options } : {}),
+  };
 }
 
 const rowLimit = (rows: number, max: number, reason: string, splittable: boolean): ImportRowLimit => ({
@@ -276,6 +335,24 @@ export function assertImportSourceSize(
       `El archivo pesa ${toMb(sizeBytes)} MB y el máximo para este tipo es ${toMb(max)} MB. Divídelo en archivos más pequeños.`,
     );
   }
+}
+
+/**
+ * Bytes admitted for a file read whole, without the staging (§18.2, u6-12):
+ * a text goes by as it arrives from S3; a workbook is held while it is read.
+ * The rest (xls, ods, Word, JSON…) keep the cap of the analysis.
+ */
+export function importWholeMaxBytes(fileName: string): number {
+  if (/\.(csv|tsv|txt)$/i.test(fileName)) return IMPORT_ARCHIVE_MAX_BYTES;
+  if (/\.(xlsx|xlsm)$/i.test(fileName)) return IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES;
+  return IMPORT_LIMITS.maxBytesByFormat.sheet;
+}
+
+export function assertImportWholeSize(fileName: string, sizeBytes: number): void {
+  const max = importWholeMaxBytes(fileName);
+  if (sizeBytes <= max) return;
+  const way = max === IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES ? 'Guárdalo como CSV o divídelo' : 'Divídelo';
+  throw new ImportExtractError('file_too_large', `El archivo pesa ${toMb(sizeBytes)} MB y el máximo para guardarlo es ${toMb(max)} MB. ${way} en archivos más pequeños.`);
 }
 
 export function uncompressedTooLargeError(declared: number): ImportExtractError {

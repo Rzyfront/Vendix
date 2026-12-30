@@ -184,6 +184,22 @@ describe('ImportIngestService (u1-03 · §3.1 etapa 0, §11.2)', () => {
       expect(sign).not.toHaveBeenCalled();
     });
 
+    describe('con las migraciones grandes encendidas (u6-12)', () => {
+      useImportScope({ large_files: true });
+      const ask = (file_name: string, size_bytes: number, mime = 'text/csv') => {
+        const { service } = setup();
+        return inContext(() => service.presignUpload(TARGET, { file_name, size_bytes, mime, sha256: 'c'.repeat(64) }));
+      };
+      it('un CSV de 500 MB y un Excel de 200 MB se suben; un byte más, no; una foto sigue con su tope', async () => {
+        const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        await expect(ask('ventas.csv', 500 * MB)).resolves.toBeDefined();
+        await expect(ask('libro.xlsx', 200 * MB, xlsx)).resolves.toBeDefined();
+        await expectVendix(ask('ventas.csv', 500 * MB + 1), 'DOCUMENT_TOO_LARGE', 413);
+        await expectVendix(ask('libro.xlsx', 200 * MB + 1, xlsx), 'DOCUMENT_TOO_LARGE', 413);
+        await expectVendix(ask('foto.jpg', 16 * MB, 'image/jpeg'), 'DOCUMENT_TOO_LARGE', 413);
+      });
+    });
+
     it('rejects a size over the cap of the declared type and an invalid type', async () => {
       const { service, s3 } = setup();
       const sign = jest.spyOn(s3, 'getPresignedPutUrl');
