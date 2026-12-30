@@ -192,6 +192,8 @@ export interface TableSessionOrder {
   kitchen_paper_ticket_ids?: number[];
   /** QUI-1488: la cuenta espera que Pagos verifique su transferencia. */
   awaiting_transfer?: boolean;
+  /** QUI-1519: hay pagos avisados que caja no ha registrado. Ausente para el rol cocina. */
+  has_reported_payments?: boolean;
   /** QUI-1440: lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
   delivered_cancel?: 'available' | 'charged' | 'invoiced' | 'locked';
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
@@ -797,6 +799,8 @@ export interface PaymentPendingView {
   awaiting_bank?: boolean;
   /** QUI-1488 — en Pagos marcaron que no llegó y no hay un comprobante nuevo. */
   bank_rejected?: boolean;
+  /** QUI-1519 — lo avisó un mesero o el cliente; caja aún no lo registra. */
+  reported?: { source: 'staff' | 'diner'; by_name: string | null } | null;
   /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
   has_receipt?: boolean;
   receipt_uploaded_at?: string | Date | null;

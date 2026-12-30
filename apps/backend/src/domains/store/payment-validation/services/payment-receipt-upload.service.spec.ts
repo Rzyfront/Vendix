@@ -120,6 +120,15 @@ describe('PaymentReceiptUploadService (QUI-1197, comprobante que sube la tienda)
     });
   });
 
+  it('QUI-1519: si lo que se guarda junto falla, el comprobante no queda y se borra el archivo', async () => {
+    const { service, tx, s3 } = build();
+    const alongside = jest.fn().mockRejectedValue(new Error('ya no cabe'));
+    await expect(service.uploadForOrderPayment(9, 55, file(PNG), alongside)).rejects.toThrow('ya no cabe');
+    expect(alongside).toHaveBeenCalledWith(tx);
+    expect(tx.payments.updateMany).not.toHaveBeenCalled();
+    expect(s3.deleteFile).toHaveBeenCalledTimes(1);
+  });
+
   describe('QUI-1351: comprobante que sube el comensal desde su mesa', () => {
     it('queda en el pago pendiente, a nombre de «Comensal», y avisa a las pantallas de la orden', async () => {
       mockRequestContext({ store_id: 100, organization_id: 1, user_id: undefined });

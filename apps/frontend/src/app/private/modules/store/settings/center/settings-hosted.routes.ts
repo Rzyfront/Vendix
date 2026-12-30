@@ -137,6 +137,10 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
   }),
   fields('transferencias'),
   page({
+    path: 'avisos-pago',
+    loadComponent: () => import('./editors/reported-payments.editor').then((c) => c.ReportedPaymentsEditor),
+  }),
+  page({
     path: 'validacion-pagos',
     loadComponent: () =>
       import('../../payment-center/pages/payment-assistant-page/payment-assistant-page.component').then(

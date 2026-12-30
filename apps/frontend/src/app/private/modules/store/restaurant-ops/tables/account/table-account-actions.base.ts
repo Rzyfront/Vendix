@@ -11,6 +11,7 @@ import {
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { readInsufficientStockItems } from '../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../core/utils/stock-shortage.util';
+import { canConfirmTablePayments } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { resolvePosLayout } from '../../../../../../core/utils/layout-mode.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -473,6 +474,8 @@ export abstract class TableAccountActions {
     settled: this.isAccountSettled(),
     paidReason: this.accountPaidReason,
     awaitingTransfer: this.awaitsTransfer(),
+    reportsToRegister:
+      this.session()?.order?.has_reported_payments === true && canConfirmTablePayments(this.authFacade),
     pendingBalance: this.pendingBalance(),
     addItemsBlockedReason: this.addItemsBlockedReason(),
     hasCustomer: !!this.customer() || !!this.customerAlias()?.trim(),
@@ -1114,6 +1117,9 @@ export abstract class TableAccountActions {
       case 'pay':
         this.openPay();
         return;
+      case 'register-payment':
+        this.registerReports();
+        return;
       case 'add-items':
         this.openAddItems();
         return;
@@ -1164,6 +1170,16 @@ export abstract class TableAccountActions {
         this.closeSession();
         return;
     }
+  }
+
+  /** QUI-1519 — registra lo avisado en la mesa; si la tienda no cobra ahí, desde la orden. */
+  protected registerReports(): void {
+    if (this.checkoutEnabled()) {
+      this.openPay();
+      return;
+    }
+    const orderId = this.session()?.order_id;
+    if (orderId) void this.router.navigate(['/admin/orders', orderId], { queryParams: { pagar: 1 } });
   }
 
   /** Detalle de la orden, con regreso a la pantalla desde donde se abrió. */

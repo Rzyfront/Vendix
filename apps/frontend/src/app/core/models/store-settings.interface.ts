@@ -82,6 +82,8 @@ export interface StoreSettings {
   bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
   /** QUI-1488 — transferencias por verificar. Ausente = cerrar la venta y alertar a los 10 minutos. */
   transfer_verification?: { on_charge?: 'close' | 'wait'; alert_minutes?: number };
+  /** QUI-1519 — quién del equipo puede avisar pagos a caja (roles por nombre). Ausente = apagado. */
+  reported_payments?: { enabled?: boolean; roles?: string[] };
   /** QUI-1465 — anuncio de pagos en voz alta. Ausente = apagado. */
   payment_voice?: PaymentVoiceSettings;
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */

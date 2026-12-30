@@ -26,6 +26,8 @@ import {
 import { ReceiptViewerComponent } from '../../../payment-center/components/receipt-viewer/receipt-viewer.component';
 import { TablePaymentModalComponent } from '../../../restaurant-ops/tables/components/table-payment-modal/table-payment-modal.component';
 import type { PaymentPendingView } from '../../../restaurant-ops/tables/interfaces/table.interface';
+import { ReportPaymentLauncherComponent } from '../../../reported-payments/components/report-payment-launcher.component';
+import { reportOf, reportedByLabel, reportsOfOrder } from '../../../reported-payments/reported-payments.model';
 import {
   PAYMENT_CONFIRM_BY_CASHIER,
   canConfirmTablePayments,
@@ -1533,6 +1535,19 @@ export function orderEventLabel(
     const named = typeof product === 'string' && product ? `${base} — ${product}` : base;
     return typeof reason === 'string' && reason ? `${named}: ${reason}` : named;
   }
+  if (evt.event_type === 'payment_report_corrected') {
+    const from_method = evt.payload?.['from_method'];
+    const to_method = evt.payload?.['to_method'];
+    const from_amount = evt.payload?.['from_amount'];
+    const before = `${typeof from_method === 'string' ? `${from_method} ` : ''}${formatAmount(Number(from_amount) || 0)}`;
+    const after = `${typeof to_method === 'string' ? `${to_method} ` : ''}${formatAmount(evt.amount)}`;
+    return `Aviso de pago corregido: de ${before} a ${after}`;
+  }
+  if (evt.event_type === 'payment_cancelled' && evt.payload?.['reported'] === true) {
+    return evt.payload['registered_as_payment_id'] != null
+      ? 'Aviso de pago registrado por caja'
+      : 'Aviso de pago anulado: caja registró la cuenta de otra forma';
+  }
   if (evt.event_type === 'credit_debt_reduced') {
     return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
   }
@@ -1686,6 +1701,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     ItemCancellationModalComponent,
     DeliveredItemCancellationComponent,
     OrderPaymentModalComponent,
+    ReportPaymentLauncherComponent,
     OrderCouponSectionComponent,
     OrderPaymentSealComponent,
     CreditInvoiceModalComponent,
@@ -2723,7 +2739,8 @@ export class OrderDetailsPageComponent {
     computed<OrderPendingPaymentPreset | null>(() => {
       if (!this.isManualPayPending() || this.isCodPending()) return null;
       const pending = this.order()?.payments?.find((payment) => {
-        if (payment.state !== 'pending') return false;
+        // QUI-1519: un aviso que no llegó al banco no propone su método.
+        if (payment.state !== 'pending' || reportOf(payment)?.rejected) return false;
         const system = payment.store_payment_method?.system_payment_method as
           | { type?: string; processing_mode?: string }
           | null
@@ -2756,18 +2773,14 @@ export class OrderDetailsPageComponent {
     if (this.isCreditOrder()) return this.paymentMethods();
     if (!this.isCodPending() && !this.isManualPayPending())
       return this.paymentMethods();
-    const base = this.codActualMethods();
-    const originalId =
-      this.manualPendingPaymentPreset()?.store_payment_method_id;
-    if (
-      originalId == null ||
-      base.some((method) => Number(method.id) === originalId)
-    )
-      return base;
-    const original = this.paymentMethods().find(
-      (method) => Number(method.id) === originalId,
-    );
-    return original ? [...base, original] : base;
+    // QUI-1519: también los métodos avisados, para registrarlos tal cual.
+    const wanted = new Set([
+      this.manualPendingPaymentPreset()?.store_payment_method_id,
+      ...reportsOfOrder(this.order()?.payments).map((report) => report.store_payment_method_id),
+    ]);
+    const base = new Set(this.codActualMethods());
+    const added = this.paymentMethods().filter((method) => !base.has(method) && wanted.has(Number(method.id)));
+    return [...base, ...added];
   });
   readonly canCreateFinancialSplit = computed(() => {
     return (
@@ -4333,6 +4346,7 @@ export class OrderDetailsPageComponent {
           this.backRoute.set('/admin/orders');
           const back: Record<string, string> = {};
           for (const key of qp.keys) {
+            if (key === 'pagar') continue;
             const value = qp.get(key);
             if (value != null) back[key] = value;
           }
@@ -4340,6 +4354,7 @@ export class OrderDetailsPageComponent {
             Object.keys(back).length > 0 ? back : undefined,
           );
         }
+        this.payOnLoad = qp.get('pagar') === '1';
         if (this.orderId) {
           // Carril B - B3: abre el SSE del detalle filtrado por esta orden.
           // Idempotente: si navegamos a otra orden, connect() cierra la
@@ -4556,6 +4571,11 @@ export class OrderDetailsPageComponent {
 
           // B.2 — NC/ND de la factura para las cards (GET :id/notes).
           this.loadInvoiceNotes();
+
+          if (this.payOnLoad) {
+            this.payOnLoad = false;
+            if (this.canRegisterUnpaidPayment()) this.openPayModal();
+          }
         },
         error: (err) => {
           console.error('Error loading order data:', err);
@@ -4713,6 +4733,19 @@ export class OrderDetailsPageComponent {
   }
 
   // ── Flow Actions ───────────────────────────────────────────
+
+  /** QUI-1519 — se llegó desde un aviso de pago (`?pagar=1`): se abre el cobro una vez. */
+  private payOnLoad = false;
+
+  /** «Avisó Ana» en un pago que caja aún no registra. */
+  protected reportedBy(payment: Payment): string | null {
+    const report = reportOf(payment);
+    return report && reportedByLabel(report);
+  }
+
+  protected reportRejected(payment: Payment): boolean {
+    return reportOf(payment)?.rejected === true;
+  }
 
   openPayModal(): void {
     if (this.order()?.active_financial_split_id) {
@@ -6878,7 +6911,7 @@ export class OrderDetailsPageComponent {
       payment.state === 'pending' &&
       payment.financial_account_id == null &&
       !this.splitLocked() &&
-      isManualPaymentMethod(method) &&
+      (isManualPaymentMethod(method) || reportOf(payment) !== null) &&
       !confirmedAtTable(payment)
     );
   }

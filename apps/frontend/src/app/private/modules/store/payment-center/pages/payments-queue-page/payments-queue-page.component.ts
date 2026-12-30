@@ -32,6 +32,7 @@ import {
   PaymentCenterItem,
   rowNoticeId,
 } from '../../interfaces/payment-center.interface';
+import { ReportedPaymentsQueueComponent } from '../../../reported-payments/components/reported-payments-queue.component';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
@@ -69,6 +70,7 @@ export function isBatchValidatable(item: PaymentCenterItem): boolean {
     EmptyStateComponent,
     IconComponent,
     PaymentDisclaimerComponent,
+    ReportedPaymentsQueueComponent,
     RouterLink,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,

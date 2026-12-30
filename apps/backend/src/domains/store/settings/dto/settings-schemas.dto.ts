@@ -3006,6 +3006,22 @@ export class TransferVerificationSettingsDto {
   alert_minutes?: number;
 }
 
+/** Espejo de `store_settings.settings.reported_payments` (QUI-1519). */
+export class ReportedPaymentsSettingsDto {
+  @ApiProperty({ example: false, required: false, description: 'Los meseros pueden avisar pagos. No da permiso de cobro.' })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiProperty({ example: ['waiter'], required: false, description: 'Roles que pueden avisar pagos.' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  roles?: string[];
+}
+
 /** Espejo de `store_settings.settings.payment_voice` (QUI-1465). */
 export class PaymentVoiceSettingsDto {
   @ApiProperty({

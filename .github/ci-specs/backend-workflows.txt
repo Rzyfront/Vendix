@@ -603,6 +603,8 @@ src/domains/store/promotions/promotion-engine/promotion-engine.service.spec.ts
 src/domains/store/promotions/promotion-usage.util.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
+src/domains/store/reported-payments/reported-payment.util.spec.ts
+src/domains/store/reported-payments/reported-payments.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
 src/domains/store/reservations/booking-order-paid.util.spec.ts
 src/domains/store/reservations/order-line-bookings.service.spec.ts
