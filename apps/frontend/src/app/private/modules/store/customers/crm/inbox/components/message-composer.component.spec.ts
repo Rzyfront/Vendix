@@ -543,29 +543,6 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       expect(host.querySelector('[data-testid="window-closed-templates"]')).not.toBeNull();
     });
   });
-});
-
-describe('crm-quick-replies.utils', () => {
-  it('finds the «/» token at the end of the draft', () => {
-    expect(slashToken('/')).toEqual({ query: '', start: 0 });
-    expect(slashToken('Hola /env')).toEqual({ query: 'env', start: 5 });
-    expect(slashToken('Hola\n/env')).toEqual({ query: 'env', start: 5 });
-    expect(slashToken('Hola /env ')).toBeNull();
-    expect(slashToken('a/b')).toBeNull();
-  });
-
-  it('filters by shortcut, title or category without accents and skips inactive ones', () => {
-    expect(filterQuickReplies(REPLIES, 'envios').map((r) => r.id)).toEqual([2]);
-    expect(filterQuickReplies(REPLIES, 'SALUDO').map((r) => r.id)).toEqual([1]);
-    expect(filterQuickReplies(REPLIES, 'vieja')).toEqual([]);
-    expect(filterQuickReplies(REPLIES, '').map((r) => r.id)).toEqual([1, 2]);
-  });
-
-  it('replaces only the token', () => {
-    expect(insertQuickReply('Hola /env', { query: 'env', start: 5 }, 'Llega en 2 días')).toBe(
-      'Hola Llega en 2 días',
-    );
-  });
 
   describe('QUI-1524 · nota de voz', () => {
     const bar = (host: HTMLElement) => host.querySelector('[data-testid="voice-bar"]');
@@ -702,5 +679,28 @@ describe('crm-quick-replies.utils', () => {
       await settle(fixture);
       expect(button(host, 'Grabar nota de voz')).toBeNull();
     });
+  });
+});
+
+describe('crm-quick-replies.utils', () => {
+  it('finds the «/» token at the end of the draft', () => {
+    expect(slashToken('/')).toEqual({ query: '', start: 0 });
+    expect(slashToken('Hola /env')).toEqual({ query: 'env', start: 5 });
+    expect(slashToken('Hola\n/env')).toEqual({ query: 'env', start: 5 });
+    expect(slashToken('Hola /env ')).toBeNull();
+    expect(slashToken('a/b')).toBeNull();
+  });
+
+  it('filters by shortcut, title or category without accents and skips inactive ones', () => {
+    expect(filterQuickReplies(REPLIES, 'envios').map((r) => r.id)).toEqual([2]);
+    expect(filterQuickReplies(REPLIES, 'SALUDO').map((r) => r.id)).toEqual([1]);
+    expect(filterQuickReplies(REPLIES, 'vieja')).toEqual([]);
+    expect(filterQuickReplies(REPLIES, '').map((r) => r.id)).toEqual([1, 2]);
+  });
+
+  it('replaces only the token', () => {
+    expect(insertQuickReply('Hola /env', { query: 'env', start: 5 }, 'Llega en 2 días')).toBe(
+      'Hola Llega en 2 días',
+    );
   });
 });
