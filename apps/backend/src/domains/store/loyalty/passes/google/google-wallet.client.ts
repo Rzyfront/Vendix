@@ -37,6 +37,8 @@ interface GoogleCall {
   body?: object;
   /** Respuestas de error que quien llama sabe manejar. */
   accept?: number[];
+  /** Repetirla haría sonar el aviso dos veces: se intenta una sola vez. */
+  once?: boolean;
 }
 
 /**
@@ -104,6 +106,7 @@ export class GoogleWalletClient {
         body: call.body && JSON.stringify(call.body),
       },
       signal,
+      call.once ? 1 : TRIES,
     );
   }
 
@@ -145,11 +148,16 @@ export class GoogleWalletClient {
   }
 
   /** Repite 429, 5xx y cortes de red. Repetir no duplica: cada tarjeta tiene su identificador. */
-  private async send(url: string, init: RequestInit, signal: AbortSignal): Promise<GoogleAnswer> {
+  private async send(
+    url: string,
+    init: RequestInit,
+    signal: AbortSignal,
+    tries = TRIES,
+  ): Promise<GoogleAnswer> {
     try {
       for (let attempt = 1; ; attempt++) {
         await this.limiter.wait(signal);
-        const last = attempt === TRIES;
+        const last = attempt === tries;
         let wait = RETRY_MS * 2 ** (attempt - 1) * (1 + Math.random());
         try {
           const response = await fetch(url, { ...init, signal, redirect: 'error' });

@@ -1,0 +1,163 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { evaluateContactWindow } from '../../accounts-receivable/utils/ley-2300-contact-policy.util';
+import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
+import { noticeClass, type NoticeKind, PROMPT_MS, startOfDay } from './notice-rules';
+
+const DAY = 86_400_000;
+/** Se avisa cuando le faltan tres días al premio. */
+const EXPIRING_DAYS = 3;
+/**
+ * Solo quien acaba de llegar a esa situación: encender los avisos no le escribe de
+ * golpe a todos los que la cumplen desde hace meses.
+ */
+const FRESH_DAYS = 3;
+
+export async function noticeStore(prisma: Pick<Prisma.TransactionClient, 'stores'>, store_id: number) {
+  const store = await prisma.stores.findUniqueOrThrow({
+    where: { id: store_id },
+    select: {
+      name: true,
+      timezone: true,
+      store_settings: { select: { settings: true } },
+      store_loyalty_settings: {
+        select: {
+          notice_channel: true,
+          notices_per_week: true,
+          away_days: true,
+          notice_template: true,
+        },
+      },
+    },
+  });
+  const settings = store.store_settings?.settings as {
+    general?: { timezone?: string; currency?: string };
+  } | null;
+  return {
+    id: store_id,
+    name: store.name,
+    timezone: resolveTimezoneCascade(store.timezone, settings?.general?.timezone),
+    currency: settings?.general?.currency || 'COP',
+    notices: store.store_loyalty_settings,
+  };
+}
+export type NoticeStore = Awaited<ReturnType<typeof noticeStore>>;
+
+/**
+ * QUI-1492 §11 — anota los avisos que tocan; enviarlos es de `LoyaltyNoticesJob`. Mira el
+ * estado de cada tarjeta y no los eventos: repetirlo no anota nada dos veces.
+ */
+@Injectable()
+export class LoyaltyNoticePlanner {
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly settings: LoyaltySettingsService,
+  ) {}
+
+  /** Premios recién ganados. */
+  async rewardsReady(now = new Date()): Promise<void> {
+    const open = await this.settings.openStores();
+    if (!open.length) return;
+    const since = new Date(now.getTime() - DAY);
+    const stores = await this.prisma.$queryRaw<Array<{ store_id: number }>>(Prisma.sql`
+      SELECT DISTINCT r.earned_store_id AS store_id
+        FROM loyalty_rewards r
+       WHERE r.earned_store_id = ANY(${open}::int[]) AND r.status = 'available'
+         AND r.source = 'cycle' AND r.created_at > ${since}
+         AND NOT EXISTS (SELECT 1 FROM loyalty_notices n WHERE n.dedupe_key = 'reward_ready:' || r.id)`);
+    for (const { store_id } of stores) {
+      const { timezone } = await noticeStore(this.prisma, store_id);
+      // Una compra de hace rato que se midió tarde: ya no es «la que acaba de hacer».
+      const legal = evaluateContactWindow(now, timezone).next_allowed_at;
+      const paid_before = new Date(now.getTime() - PROMPT_MS);
+      await this.plan('reward_ready', Prisma.sql`
+        SELECT a.organization_id, r.earned_store_id AS store_id, a.id AS account_id, r.id AS reward_id,
+               NULL::int AS benefit_id, NULL::int AS campaign_id, 'reward_ready:' || r.id AS dedupe_key,
+               CASE WHEN COALESCE(
+                 (SELECT max(p.paid_at) FROM payments p
+                   WHERE r.earned_source_type = 'order' AND p.order_id = r.earned_source_id),
+                 (SELECT max(p.paid_at) FROM layaway_payments p
+                   WHERE r.earned_source_type = 'layaway' AND p.layaway_plan_id = r.earned_source_id)
+               ) < (${paid_before}::timestamptz AT TIME ZONE 'UTC') THEN ${legal}::timestamptz END AS not_before
+          FROM loyalty_rewards r
+          JOIN loyalty_accounts a ON a.id = r.account_id AND a.status = 'active' AND a.notices_enabled
+         WHERE r.earned_store_id = ${store_id}::int AND r.status = 'available'
+           AND r.source = 'cycle' AND r.created_at > ${since}`, now);
+    }
+  }
+
+  /** Los comerciales que dependen del paso de los días. */
+  async commercial(now = new Date()): Promise<void> {
+    for (const store_id of await this.settings.openStores()) {
+      const { timezone, notices } = await noticeStore(this.prisma, store_id);
+      const expiring_until = startOfDay(now, timezone, EXPIRING_DAYS + 1);
+      await this.plan('reward_expiring', Prisma.sql`
+        SELECT a.organization_id, r.earned_store_id AS store_id, a.id AS account_id, r.id AS reward_id,
+               NULL::int AS benefit_id, NULL::int AS campaign_id,
+               'reward_expiring:' || r.id || ':' || to_char(r.expires_at AT TIME ZONE ${timezone}, 'YYYY-MM-DD') AS dedupe_key,
+               NULL::timestamptz AS not_before
+          FROM loyalty_rewards r
+          JOIN loyalty_accounts a ON a.id = r.account_id AND a.status = 'active' AND a.notices_enabled
+         WHERE r.earned_store_id = ${store_id}::int AND r.status = 'available'
+           AND r.expires_at > ${now} AND r.expires_at < ${expiring_until}
+           -- Uno que nace casi vencido ya se avisó al ganarlo.
+           AND r.expires_at - r.created_at >= make_interval(days => ${EXPIRING_DAYS + 1}::int)`, now);
+
+      const fresh = new Date(now.getTime() - FRESH_DAYS * DAY);
+      await this.plan('one_left', this.cards(store_id, now, Prisma.sql`'one_left:' || a.id || ':' || a.cycle_no`, Prisma.sql`
+        a.last_earned_at > ${fresh} AND a.stamps_balance = v.stamps_required - 1`), now);
+
+      if (!notices?.away_days) continue;
+      const away = new Date(now.getTime() - notices.away_days * DAY);
+      const away_fresh = new Date(away.getTime() - FRESH_DAYS * DAY);
+      await this.plan('away', this.cards(store_id, now, Prisma.sql`'away:' || a.id || ':' || floor(extract(epoch FROM a.last_earned_at))::bigint`, Prisma.sql`
+        a.last_earned_at <= ${away} AND a.last_earned_at > ${away_fresh}
+        AND a.stamps_balance BETWEEN 1 AND v.stamps_required - 1`), now);
+    }
+  }
+
+  /**
+   * Anuncia un beneficio a quienes lo recibieron; lo llama la campaña que lo crea. `at`:
+   * cuándo, y de ahí el primer momento permitido. Repetirlo no avisa otra vez.
+   */
+  async announceBenefit(benefit_id: number, at: Date | null = null, now = new Date()): Promise<number> {
+    return this.plan('benefit', Prisma.sql`
+      SELECT a.organization_id, b.store_id, a.id AS account_id, NULL::int AS reward_id, b.id AS benefit_id,
+             b.campaign_id, 'benefit:' || b.id || ':' || a.id AS dedupe_key, ${at}::timestamptz AS not_before
+        FROM loyalty_benefits b
+        JOIN loyalty_benefit_accounts ba ON ba.benefit_id = b.id AND ba.status = 'active'
+        JOIN loyalty_accounts a ON a.id = ba.account_id AND a.status = 'active' AND a.notices_enabled
+       WHERE b.id = ${benefit_id}::int`, now);
+  }
+
+  /** Tarjetas de un programa en curso, en la sede de su última compra. */
+  private cards(store_id: number, now: Date, dedupe_key: Prisma.Sql, where: Prisma.Sql): Prisma.Sql {
+    return Prisma.sql`
+      SELECT a.organization_id, last.store_id, a.id AS account_id, NULL::int AS reward_id,
+             NULL::int AS benefit_id, NULL::int AS campaign_id, ${dedupe_key} AS dedupe_key,
+             NULL::timestamptz AS not_before
+        FROM loyalty_program_stores s
+        JOIN loyalty_programs p ON p.id = s.program_id AND p.status = 'active'
+         AND (p.ends_at IS NULL OR p.ends_at > ${now})
+        JOIN loyalty_accounts a ON a.program_id = p.id AND a.status = 'active' AND a.notices_enabled
+        JOIN loyalty_program_versions v ON v.id = a.cycle_version_id
+        JOIN LATERAL (SELECT l.store_id FROM loyalty_ledger l
+                       WHERE l.account_id = a.id AND l.kind = 'purchase'
+                       ORDER BY l.id DESC LIMIT 1) last ON last.store_id = s.store_id
+       WHERE s.store_id = ${store_id}::int AND s.active AND ${where}`;
+  }
+
+  private plan(kind: NoticeKind, due: Prisma.Sql, now: Date): Promise<number> {
+    return this.prisma.$executeRaw(Prisma.sql`
+      INSERT INTO loyalty_notices
+        (organization_id, store_id, account_id, kind, class, channel, campaign_id, reward_id, benefit_id,
+         dedupe_key, not_before, created_at, updated_at)
+      SELECT d.organization_id, d.store_id, d.account_id, ${kind}, ${noticeClass(kind)}, 'card', d.campaign_id,
+             d.reward_id, d.benefit_id, d.dedupe_key, d.not_before, ${now}, ${now}
+        FROM (${due}) d
+       WHERE NOT EXISTS (SELECT 1 FROM loyalty_notices n WHERE n.dedupe_key = d.dedupe_key)
+      ON CONFLICT (dedupe_key) DO NOTHING`);
+  }
+}

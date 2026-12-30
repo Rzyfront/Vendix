@@ -4,6 +4,7 @@ import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { CrmUnsubscribeService } from '../customers/crm/campaigns/crm-unsubscribe.service';
 import { CustomersModule } from '../customers/customers.module';
 import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 import { LoyaltyCardsController } from './cards/loyalty-cards.controller';
@@ -32,6 +33,11 @@ import { PassImagesService } from './passes/pass-images.service';
 import { PassLogoController } from './passes/pass-logo.controller';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
+import { LoyaltyNoticeMessages } from './notices/loyalty-notice-messages.service';
+import { LoyaltyNoticePlanner } from './notices/loyalty-notice-planner.service';
+import { LoyaltyNoticeSettingsController } from './notices/loyalty-notice-settings.controller';
+import { LoyaltyNoticeSettingsService } from './notices/loyalty-notice-settings.service';
+import { LoyaltyNoticesJob } from './notices/loyalty-notices.job';
 import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
 import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
 import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
@@ -55,6 +61,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltyIssuersController,
     LoyaltyRewardsController,
     PassLogoController,
+    LoyaltyNoticeSettingsController,
   ],
   providers: [
     LoyaltySettingsService,
@@ -89,6 +96,11 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
       useFactory: (google: GooglePassPlatform) => [google],
       inject: [GooglePassPlatform],
     },
+    LoyaltyNoticePlanner,
+    LoyaltyNoticeMessages,
+    LoyaltyNoticesJob,
+    LoyaltyNoticeSettingsService,
+    CrmUnsubscribeService,
   ],
   exports: [
     LoyaltySettingsService,
@@ -98,6 +110,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     IssuerResolver,
     PassImagesService,
     GooglePassService,
+    LoyaltyNoticePlanner,
   ],
 })
 export class LoyaltyModule {}

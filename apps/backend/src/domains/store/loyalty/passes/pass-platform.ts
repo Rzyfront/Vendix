@@ -22,8 +22,17 @@ export interface PassToSync {
   attempts: number;
 }
 
+/** Un aviso que suena. `id` lo distingue: repetirlo no vuelve a sonar. */
+export interface PassNotice {
+  id: string;
+  title: string;
+  body: string;
+  /** Hasta cuándo se ve en la tarjeta. */
+  until: Date;
+}
+
 /**
- * QUI-1492 — lo que hace cada billetera. Las dos llamadas respetan `signal`: quien
+ * QUI-1492 — lo que hace cada billetera. Todas las llamadas respetan `signal`: quien
  * lo ignore puede pasarse del tiempo apartado y escribir encima de otro servidor.
  */
 export interface PassPlatform {
@@ -32,6 +41,13 @@ export interface PassPlatform {
   check(issuer: IssuerCredentials, signal: AbortSignal): Promise<void>;
   /** Deja el pase como está la tarjeta hoy. Repetirlo da lo mismo. */
   sync(pass: PassToSync, issuer: IssuerCredentials, signal: AbortSignal): Promise<void>;
+  /** Hace sonar un aviso. `not_saved`: la persona ya no la tiene ahí y no sonó. */
+  notify(
+    pass: { id: number },
+    issuer: IssuerCredentials,
+    notice: PassNotice,
+    signal: AbortSignal,
+  ): Promise<'sent' | 'not_saved'>;
 }
 
 /** Billeteras conectadas. Vacía hasta que exista una de verdad. */

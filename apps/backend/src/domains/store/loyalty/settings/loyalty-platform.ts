@@ -13,7 +13,19 @@ export interface LoyaltyPlatform {
   stores: number[];
   /** Guardar la tarjeta en Google Wallet. */
   google: boolean;
+  /** Avisos que Vendix puede callar en todas las tiendas sin publicar. */
+  mute_reward_ready: boolean;
+  mute_reward_expiring: boolean;
 }
+
+/** Los interruptores que enciende el súper administrador; `stores` va aparte. */
+export const PLATFORM_SWITCHES = [
+  'enabled',
+  'all_stores',
+  'google',
+  'mute_reward_ready',
+  'mute_reward_expiring',
+] as const satisfies ReadonlyArray<keyof LoyaltyPlatform>;
 
 /** Solo `true` enciende: un valor raro o ausente es apagado. */
 export function parseLoyaltyPlatform(value: unknown): LoyaltyPlatform {
@@ -25,6 +37,8 @@ export function parseLoyaltyPlatform(value: unknown): LoyaltyPlatform {
       ? raw.stores.filter((id): id is number => Number.isInteger(id))
       : [],
     google: raw.google === true,
+    mute_reward_ready: raw.mute_reward_ready === true,
+    mute_reward_expiring: raw.mute_reward_expiring === true,
   };
 }
 

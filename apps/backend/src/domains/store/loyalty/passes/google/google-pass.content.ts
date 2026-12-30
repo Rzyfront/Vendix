@@ -1,5 +1,6 @@
 import { formatMoney, formatNumber } from '../../../documents/templates/template-tokens';
 import type { CardProgress } from '../../cards/loyalty-cards.service';
+import type { PassNotice } from '../pass-platform';
 
 /** Una base copiada a otro ambiente nunca escribe sobre las tarjetas de producción. */
 const environment = (): string =>
@@ -105,7 +106,17 @@ export const googleExpiredObject = {
   barcode: null,
   textModulesData: [],
   linksModuleData: null,
+  messages: [],
 };
+
+/** Un mensaje del objeto. `TEXT_AND_NOTIFY` es lo único que hace sonar el teléfono. */
+export const googleMessage = ({ id, title, body, until }: PassNotice) => ({
+  id,
+  header: title,
+  body,
+  messageType: 'TEXT_AND_NOTIFY',
+  displayInterval: { end: { date: until.toISOString() } },
+});
 
 /** «Laura Gómez» → «Laura G.» */
 export function shortName(name: string | null): string | null {
@@ -132,5 +143,5 @@ export function rewardText(
   }
 }
 
-const dayText = (date: Date, timeZone: string): string =>
+export const dayText = (date: Date, timeZone: string): string =>
   new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'long', timeZone }).format(date);
