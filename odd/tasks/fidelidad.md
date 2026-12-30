@@ -40,10 +40,18 @@
 - La espera solo mira ventas anteriores; si una cambia, las siguientes se vuelven a medir en orden.
 - Una venta conserva las reglas con que se midió (`loyalty_evaluations.version`; 0 = sin medir). La tarjeta empezada conserva las suyas hasta completarla.
 - El cliente es el que estaba al pagar, según el historial de la orden.
+- La venta se queda en su tarjeta mientras siga vigente el pago con que se midió. Si ese pago se anuló y se cobró de nuevo con otro cliente, el sello pasa al del cobro nuevo. Las dos tarjetas se bloquean juntas, de menor a mayor.
 - Un premio se anula solo si faltan sellos y nadie lo ha usado ni apartado. Si no, la tarjeta queda en negativo.
 - Devolver una compra cuyos sellos ya vencieron no deja debiendo esos sellos. Vencen los más nuevos; los que ya gastó un premio sí se deben.
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
+
+**Cuándo se mide una venta** (`loyalty/evaluator/`)
+- El cobro solo deja un aviso en la cola `loyalty-evaluate`; no espera ni falla por esto. La venta se mide aparte.
+- Si el aviso se pierde, lo recoge un barrido cada 5 minutos (72 horas) y otro cada noche (90 días).
+- De noche vencen los premios sin reclamar y las tarjetas sin uso. Un premio apartado no vence.
+- Si el avance de una tarjeta no es la suma de su libro, Vendix recibe un aviso por negocio.
+- `GET store/loyalty/orders/:id` y `POST store/loyalty/preview` solo leen. La primera responde `pending` si la última medición no vio el pago o el estado actual de la venta.
 
 **Usar el premio** (`loyalty/rewards/`)
 - Manda la fila de `loyalty_rewards`; el cupón personal (`loyalty_reward_id`) es solo la forma de descontarlo. Vigencia, cupo y dueño salen del premio, no del cupón.
@@ -51,6 +59,7 @@
 - `claimLoyaltyRewardInTx` y `releaseLoyaltyRewardInTx` son las únicas que lo cambian. Repetirlas no cambia nada y nunca pasan de usado a apartado.
 - Descuenta una unidad de una sola línea, hasta su precio de catálogo y después de la promoción. Los adicionales se pagan. Sin su producto en esa sede, descuenta lo que valía al ganarlo.
 - Vuelve a la tarjeta cuando se cancela la orden o se devuelve completa la línea que entregó, no porque la orden diga `refunded`. Le queda su vencimiento o una semana, lo que sea más tarde.
+- Si el producto del premio ya volvió, cobrar otra vez esa orden no lo vuelve a tomar; el cupón queda en la orden como historia.
 - Un premio que ya es de una orden abierta se cobra aunque venza o se apague la función.
 - `validate` solo acepta un premio de quien también lo aparta (`opts.loyalty`); para los demás el código no existe.
 - `loyalty-reward-sweep`, cada 5 minutos, pone cada premio como dice su orden.
@@ -70,7 +79,7 @@
 - [x] T1 Tablas, interruptores y permisos (`fidelidad-base`)
 - [ ] T2 Configurar el programa (`fidelidad-config`)
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
-- [ ] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
+- [x] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [ ] T4 Tarjeta del cliente y caja
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
 - [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
@@ -91,7 +100,12 @@
 - 2026-12-29 · T3a, corrección 1. El sello de regalo puede completar la tarjeta: el premio queda a nombre de la última compra que dio sello.
 - 2026-12-29 · Pendiente en `fidelidad-config`: guardar la hora de la pausa (y del bloqueo de una tarjeta). Hoy una compra pagada antes de la pausa y evaluada después se queda sin sello, porque nadie sabe cuándo se pausó.
 - 2026-12-29 · Por confirmar en `fidelidad-config`: pasar de «Termina» a «Empieza otra» no reabre las tarjetas ya completas. Si se deja así, la pantalla debe avisarlo.
-- 2026-12-29 · Pendiente en `fidelidad-sellos`: si el avance guardado no es la suma del libro, abrir un incidente; hoy solo queda en el registro del servidor.
+- 2026-12-29 · T3b. Se conecta el cálculo a las ventas. Marcar «No llegó» o deshacerlo emite `payment_validation.collected_changed`; el dinero no se mueve.
+- 2026-12-29 · T3b. El barrido mira también abonos de Cartera, separados y verificaciones, no solo pagos y devoluciones. No mira lo anterior a la entrada de la sede al programa.
+- 2026-12-29 · T3b. El descuadre entre avance y libro ya abre un incidente (`loyalty_ledger`).
+- 2026-12-29 · Pendiente en `fidelidad-activar`: al inscribirse desde el enlace de una compra ya pagada, llamar a `LoyaltyEvaluatorService.wake` con esa compra. Ni los avisos de venta ni el barrido ven una inscripción.
+- 2026-12-30 · T3b, corrección 1. Anular el pago, corregir el cliente y cobrar de nuevo dejaba el sello en la tarjeta del primero, y `preview` mostraba sus premios al segundo. La salida del hotel anota `customer_changed` al facturar a una empresa: el sello es del huésped que pagó.
 - 2026-12-30 · T5a. Sin migraciones. La pantalla de caja pide el código con `POST store/loyalty/rewards/:id/prepare` y lo manda como cualquier cupón.
+- 2026-12-30 · T5a, corrección 1. Una orden entregada, con el premio devuelto y un pago anulado, lo volvía a gastar al cobrarse. La mesa avisa también si pierde el premio al agregar productos. Un borrador abandonado sigue reteniendo el premio hasta que se cancele.
 - 2026-12-30 · Límites conocidos: devolver solo algunas unidades de la línea del premio no lo devuelve; cancelar algunas unidades fuera de una mesa reparte el descuento; con lista de precios menor al catálogo, un adicional puede quedar cubierto hasta el precio de catálogo.
 - 2026-12-30 · Encontrado, sin tocar: 20 cobros a la vez en un mismo proceso agotan las 20 conexiones a la base (`DATABASE_POOL_MAX`) y todos fallan a los 20 segundos, con premio o sin él.

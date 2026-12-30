@@ -68,6 +68,21 @@ export class LoyaltySettingsService {
     return readLoyaltySwitches(this.prisma, store_id);
   }
 
+  /** Las tiendas que hoy dan sellos: la misma regla que `isLoyaltyOpen`. */
+  async openStores(): Promise<number[]> {
+    const platform = await this.platform();
+    if (!platform.enabled) return [];
+    const rows = await this.prisma.store_loyalty_settings.findMany({
+      where: {
+        enabled: true,
+        blocked: false,
+        ...(platform.all_stores ? {} : { store_id: { in: platform.stores } }),
+      },
+      select: { store_id: true },
+    });
+    return rows.map((row) => row.store_id);
+  }
+
   /** Sin búsqueda, solo las de la lista y las que la encendieron o están bloqueadas. */
   async listStores(page: number, limit: number, search = '') {
     const platform = await this.platform();
