@@ -465,14 +465,15 @@ export class CrmOutboundProcessor extends WorkerHost {
     const sendable = media.filter(
       (
         item,
-      ): item is { type: MessagingMediaType; url: string; filename?: string } =>
+      ): item is { type: MessagingMediaType; url: string; filename?: string; voice?: unknown } =>
         !!item && typeof item.url === 'string' && typeof item.type === 'string',
     );
     if (sendable.length) {
-      outbound.media = sendable.map(({ type, url, filename }) => ({
+      outbound.media = sendable.map(({ type, url, filename, voice }) => ({
         type,
         url,
         ...(filename ? { filename } : {}),
+        ...(voice === true ? { voice } : {}),
       }));
     }
     return outbound;

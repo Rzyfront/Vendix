@@ -6,6 +6,7 @@ import { ToastService } from '../../../../../../../shared/components';
 import { CrmInboxService, CrmQuickRepliesService } from '../crm-inbox.service';
 import { CrmConversation, CrmQuickReply } from '../crm-inbox.interface';
 import { filterQuickReplies, insertQuickReply, slashToken } from '../crm-quick-replies.utils';
+import { VoiceRecorder, VoiceRecorderState } from '../voice-recorder';
 import { MessageComposerComponent } from './message-composer.component';
 
 const REPLIES: CrmQuickReply[] = [
@@ -77,15 +78,36 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
         { provide: ToastService, useValue: toast },
       ],
     });
+    const state = signal<VoiceRecorderState>('idle');
+    const seconds = signal(0);
+    const voice = {
+      state,
+      seconds,
+      active: () => state() !== 'idle',
+      longEnough: () => seconds() >= 1,
+      start: jasmine.createSpy('start').and.callFake(async () => {
+        state.set('recording');
+        return null as string | null;
+      }),
+      finish: jasmine.createSpy('finish').and.callFake(async () => {
+        state.set('idle');
+        return new File(['OggS'], 'nota-de-voz.ogg', { type: 'audio/ogg' }) as File | null;
+      }),
+      cancel: jasmine.createSpy('cancel').and.callFake(() => state.set('idle')),
+    };
     // Modals and icons are stubs; the textarea keeps its real ngModel.
     TestBed.overrideComponent(MessageComposerComponent, {
-      set: { imports: [FormsModule], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+      set: {
+        imports: [FormsModule],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        providers: [{ provide: VoiceRecorder, useValue: voice }],
+      },
     });
     const fixture: ComponentFixture<MessageComposerComponent> =
       TestBed.createComponent(MessageComposerComponent);
     fixture.componentRef.setInput('conversation', options.conversation ?? conversation());
     fixture.componentRef.setInput('canReply', true);
-    return { fixture, quickReplies, inbox, toast, host: fixture.nativeElement as HTMLElement };
+    return { fixture, quickReplies, inbox, toast, voice, host: fixture.nativeElement as HTMLElement };
   }
 
   async function settle(fixture: ComponentFixture<unknown>) {
@@ -183,7 +205,7 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
 
   it('replying offers no payment link nor quotation, only the template and the send button', async () => {
     const { fixture, host } = setup();
-    await settle(fixture);
+    await type(fixture, 'Hola');
 
     expect(host.querySelector('[data-testid="payment-link-button"]')).toBeNull();
     expect(host.querySelector('[data-testid="quotation-button"]')).toBeNull();
@@ -343,7 +365,8 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       button(host, 'Quitar archivo')!.click();
       await settle(fixture);
       expect(preview(host)).toBeNull();
-      expect(button(host, 'Enviar mensaje')!.disabled).toBeTrue();
+      expect(button(host, 'Enviar mensaje')).toBeNull();
+      expect(button(host, 'Grabar nota de voz')).not.toBeNull();
     });
 
     it('sends the file with the text as its caption and clears the box', async () => {
@@ -518,6 +541,167 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       await settle(fixture);
       expect(button(host, 'Adjuntar archivo')).toBeNull();
       expect(host.querySelector('[data-testid="window-closed-templates"]')).not.toBeNull();
+    });
+  });
+
+  describe('QUI-1524 · nota de voz', () => {
+    const bar = (host: HTMLElement) => host.querySelector('[data-testid="voice-bar"]');
+    const pending = (host: HTMLElement) => host.querySelector('[data-testid="attachment-preview"]');
+
+    async function click(fixture: ComponentFixture<MessageComposerComponent>, label: string) {
+      button(fixture.nativeElement as HTMLElement, label)!.click();
+      await settle(fixture);
+    }
+
+    async function record(ctx: ReturnType<typeof setup>, seconds: number) {
+      await settle(ctx.fixture);
+      await click(ctx.fixture, 'Grabar nota de voz');
+      ctx.voice.seconds.set(seconds);
+      await settle(ctx.fixture);
+    }
+
+    it('the microphone gives way to «send» when there is text', async () => {
+      const { fixture, host } = setup();
+      await settle(fixture);
+      expect(button(host, 'Grabar nota de voz')).not.toBeNull();
+      await type(fixture, 'Hola');
+      expect(button(host, 'Grabar nota de voz')).toBeNull();
+      expect(button(host, 'Enviar mensaje')).not.toBeNull();
+    });
+
+    it('records with its time and sends the audio alone', async () => {
+      const ctx = setup();
+      const { fixture, host, inbox } = ctx;
+      const sent = jasmine.createSpy('sent');
+      fixture.componentInstance.sent.subscribe(sent);
+      await record(ctx, 0.5);
+      expect(bar(host)?.textContent).toContain('0:00');
+      expect(button(host, 'Enviar nota de voz')!.disabled).toBeTrue();
+
+      ctx.voice.seconds.set(67.8);
+      await settle(fixture);
+      expect(bar(host)?.textContent).toContain('1:07');
+      await click(fixture, 'Enviar nota de voz');
+
+      expect(inbox.uploadAttachment).toHaveBeenCalledOnceWith(5, 'audio', jasmine.any(File));
+      expect(inbox.send).toHaveBeenCalledOnceWith(5, {
+        attachments: [{ type: 'audio', key: 'k/nota-de-voz.ogg', filename: 'nota-de-voz.ogg', mime: 'audio/ogg' }],
+        client_request_id: jasmine.any(String),
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(bar(host)).toBeNull();
+      expect(pending(host)).toBeNull();
+    });
+
+    it('cancelling uploads and sends nothing', async () => {
+      const ctx = setup();
+      const { fixture, host, inbox, voice } = ctx;
+      await record(ctx, 5);
+      voice.cancel.calls.reset();
+      await click(fixture, 'Cancelar grabación');
+      expect(voice.cancel).toHaveBeenCalledTimes(1);
+      expect(bar(host)).toBeNull();
+      expect(pending(host)).toBeNull();
+      expect(voice.finish).not.toHaveBeenCalled();
+      expect(inbox.uploadAttachment).not.toHaveBeenCalled();
+      expect(inbox.send).not.toHaveBeenCalled();
+    });
+
+    it('a failed send keeps the note; text written meanwhile neither goes with it nor changes the retry', async () => {
+      const ctx = setup();
+      const { fixture, host, inbox } = ctx;
+      inbox.send.and.returnValues(
+        throwError(() => new Error('offline')),
+        of({ id: 800, channel: 'whatsapp' }),
+      );
+      await record(ctx, 7);
+      await click(fixture, 'Enviar nota de voz');
+      expect(pending(host)?.textContent).toContain('Nota de voz');
+      expect(pending(host)?.textContent).toContain('0:07');
+      expect(host.querySelector('[data-testid="attachment-error"]')).not.toBeNull();
+
+      await type(fixture, 'Otra cosa');
+      await click(fixture, 'Enviar mensaje');
+      const [first, second] = inbox.send.calls.allArgs().map(([, request]) => request);
+      expect(second).toEqual(first);
+      expect(second.body).toBeUndefined();
+      expect(inbox.uploadAttachment).toHaveBeenCalledTimes(1);
+      expect(pending(host)).toBeNull();
+      expect(textarea(host).value).toBe('Otra cosa');
+    });
+
+    it('says why it cannot record or save', async () => {
+      const ctx = setup();
+      const { fixture, inbox, toast, voice } = ctx;
+      voice.start.and.resolveTo('El navegador no tiene permiso para usar el micrófono.');
+      await settle(fixture);
+      await click(fixture, 'Grabar nota de voz');
+      expect(toast.error.calls.mostRecent().args[0]).toContain('permiso');
+
+      voice.start.and.callFake(async () => {
+        voice.state.set('recording');
+        return null;
+      });
+      voice.finish.and.callFake(async () => {
+        voice.state.set('idle');
+        return null;
+      });
+      await record(ctx, 3);
+      await click(fixture, 'Enviar nota de voz');
+      expect(toast.error.calls.mostRecent().args[0]).toContain('No se pudo guardar');
+      expect(inbox.uploadAttachment).not.toHaveBeenCalled();
+    });
+
+    it('says what it is waiting for, and does not offer to send a note that is too short', async () => {
+      const ctx = setup();
+      const { fixture, host, voice } = ctx;
+      const status = () => host.querySelector('[data-testid="voice-status"]')?.textContent;
+      await settle(fixture);
+      voice.state.set('starting');
+      await settle(fixture);
+      expect(status()).toContain('Permite el uso del micrófono');
+      voice.state.set('preparing');
+      await settle(fixture);
+      expect(status()).toContain('Preparando el micrófono');
+      expect(host.querySelector('[data-testid="voice-time"]')).toBeNull();
+
+      voice.seconds.set(0.4);
+      voice.state.set('stopped');
+      await settle(fixture);
+      expect(status()).toContain('Descártala y graba otra');
+      expect(status()).not.toContain('Envíala');
+      expect(button(host, 'Enviar nota de voz')!.disabled).toBeTrue();
+      voice.seconds.set(4);
+      await settle(fixture);
+      expect(status()).toContain('Envíala o descártala');
+    });
+
+    it('changing the chat throws the recording away', async () => {
+      const ctx = setup();
+      await record(ctx, 5);
+      ctx.voice.cancel.calls.reset();
+      ctx.fixture.componentRef.setInput('conversation', conversation({ id: 6 }));
+      await settle(ctx.fixture);
+      expect(ctx.voice.cancel).toHaveBeenCalledTimes(1);
+      expect(bar(ctx.host)).toBeNull();
+      expect(ctx.inbox.uploadAttachment).not.toHaveBeenCalled();
+    });
+
+    it('there is no microphone outside the 24 h window, outside WhatsApp nor in a note', async () => {
+      const { fixture, host } = setup({ conversation: conversation({ window_open: false }) });
+      await settle(fixture);
+      expect(button(host, 'Grabar nota de voz')).toBeNull();
+      fixture.componentRef.setInput('conversation', conversation({ channel: 'sms' }));
+      await settle(fixture);
+      expect(button(host, 'Grabar nota de voz')).toBeNull();
+      fixture.componentRef.setInput('conversation', conversation());
+      await settle(fixture);
+      expect(button(host, 'Grabar nota de voz')).not.toBeNull();
+      (Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) =>
+        tab.textContent?.includes('Nota interna'),
+      ) as HTMLButtonElement).click();
+      await settle(fixture);
+      expect(button(host, 'Grabar nota de voz')).toBeNull();
     });
   });
 });

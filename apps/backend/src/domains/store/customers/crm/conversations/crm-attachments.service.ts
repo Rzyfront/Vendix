@@ -19,6 +19,7 @@ import {
   attachmentDisplayName,
   documentMatchesExtension,
 } from './crm-message-attachments';
+import { detectAudioFormat } from './crm-audio-format';
 import { isWhatsappVideo } from './crm-video-format';
 
 const IMAGE_MAX_PX = 4096;
@@ -79,7 +80,9 @@ export class CrmAttachmentsService {
         ? await this.prepareImage(file, original)
         : type === 'video'
           ? await this.checkVideo(file, original)
-          : await this.checkDocument(file, original);
+          : type === 'audio'
+            ? await this.checkAudio(file, original)
+            : await this.checkDocument(file, original);
     const key = `${folder}/${randomUUID()}-${sanitizeUploadFileName(filename)}`;
     try {
       if (body) {
@@ -159,6 +162,19 @@ export class CrmAttachmentsService {
       );
     }
     return { mime: 'video/mp4', filename: `${fileStem(original) || 'video'}.mp4`, body };
+  }
+
+  /** The inbox records in Ogg/Opus, so nothing is converted here. */
+  private async checkAudio(file: CrmUploadedFile, original: string) {
+    const body = await readFile(file.path);
+    const format = detectAudioFormat(body);
+    if (!format) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        'WhatsApp no admite este audio. Envía una nota de voz o un audio MP3, M4A, AAC, AMR u OGG (Opus, mono).',
+      );
+    }
+    return { mime: format.mime, filename: `${fileStem(original) || 'audio'}.${format.extension}`, body };
   }
 
   private async checkDocument(file: CrmUploadedFile, original: string) {

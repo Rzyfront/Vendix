@@ -84,6 +84,14 @@ const s3Fake = () => ({
 const qrFake = () => ({
   generateBuffer: jest.fn().mockResolvedValue(Buffer.from('qr')),
 });
+/** QUI-1526 — dirección de entrega del pedido, con todas sus columnas. */
+const SHIPPING_ADDRESS = {
+  address_line1: 'Carrera 15 # 88-64',
+  address_line2: 'Apto 301',
+  city: 'Bogotá D.C.',
+  state_province: 'Cundinamarca',
+  phone_number: '3009998877',
+};
 const asProvider = (provider: unknown) => provider as IDocumentDataProvider;
 
 // ---------------------------------------------------------------------------
@@ -545,7 +553,9 @@ const salesOrderInvoice: ProviderFactory = async () => {
           },
         ],
         users: { id: 4, first_name: 'María', last_name: 'García', document_number: '1020304050', phone: '3001234567', email: 'maria@correo.com' },
-        addresses_orders_shipping_address_idToaddresses: { address_line1: 'Carrera 15 # 88-64', city: 'Bogotá D.C.' },
+        customer_alias: 'Carlos',
+        delivery_type: 'home_delivery',
+        addresses_orders_shipping_address_idToaddresses: SHIPPING_ADDRESS,
         stores: {
           name: 'Tienda Demo',
           legal_name: 'Tienda Demo S.A.S.',
@@ -583,6 +593,8 @@ const posOrder = (over: object = {}, settings: object = {}) => ({
   notes: 'Sin cebolla',
   internal_notes: 'Cliente frecuente',
   customer_alias: 'Mesa de la ventana',
+  delivery_type: 'home_delivery',
+  addresses_orders_shipping_address_idToaddresses: SHIPPING_ADDRESS,
   subtotal_amount: 80000,
   discount_amount: 5000,
   shipping_cost: 3000,
@@ -698,6 +710,12 @@ const posSaleTicket: ProviderFactory = async () => {
 const fiscalInvoiceRow = (over: object = {}) => ({
   id: DOC_ID,
   order_id: 19078,
+  // Solo las facturas de venta la leen: una nota crédito no publica el envío.
+  order: {
+    delivery_type: 'home_delivery',
+    customer_alias: 'Carlos',
+    addresses_orders_shipping_address_idToaddresses: SHIPPING_ADDRESS,
+  },
   invoice_type: 'credit_note',
   related_invoice_id: 3,
   invoice_number: 'SETP990001',

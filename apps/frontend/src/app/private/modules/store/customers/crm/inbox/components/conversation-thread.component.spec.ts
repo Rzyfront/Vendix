@@ -871,3 +871,116 @@ describe('ConversationThreadComponent order from messages', () => {
     expect(find('order-link')?.getAttribute('href')).toBe('/admin/orders/90');
   });
 });
+
+/** QUI-1524: photos, stickers, audio and documents inside the thread. */
+describe('ConversationThreadComponent media', () => {
+  const PIXEL =
+    'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const conversation = {
+    id: 3,
+    channel: 'whatsapp',
+    contact_address: '+573005551234',
+    status: 'open',
+    customer: null,
+    created_at: '2026-12-29T15:00:00.000Z',
+    window_open: true,
+  } as unknown as CrmConversation;
+  const message = (id: number, type: string, extra: Partial<CrmMessage> = {}): CrmMessage =>
+    ({
+      id,
+      conversation_id: 3,
+      direction: 'inbound',
+      channel: 'whatsapp',
+      status: 'received',
+      body: null,
+      media: [{ type, mime: null, filename: null, url: PIXEL, error: null }],
+      created_at: '2026-12-29T15:00:00.000Z',
+      ...extra,
+    }) as unknown as CrmMessage;
+
+  let fixture: ComponentFixture<ConversationThreadComponent>;
+  let host: HTMLElement;
+
+  async function settle(): Promise<void> {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function render(messages: CrmMessage[]): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [ConversationThreadComponent],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
+    });
+    TestBed.overrideComponent(ConversationThreadComponent, {
+      remove: { imports: [MessageComposerComponent, ConversationCustomerComponent] },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    fixture = TestBed.createComponent(ConversationThreadComponent);
+    fixture.componentRef.setInput('conversation', conversation);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('canCreateOrder', true);
+    host = fixture.nativeElement as HTMLElement;
+    document.body.appendChild(host);
+    fixture.detectChanges();
+    await settle();
+  }
+
+  const row = (id: number) => host.querySelector(`[data-message-id="${id}"]`) as HTMLElement;
+  const find = (id: number, testid: string) =>
+    row(id).querySelector<HTMLElement>(`[data-testid="${testid}"]`);
+  const viewer = () => host.querySelector('[data-testid="media-viewer"]');
+
+  it('shows each type its own way and an unavailable file does not break the bubble', async () => {
+    await render([
+      message(1, 'image', { body: 'Este es el que quiero' }),
+      message(2, 'audio'),
+      message(3, 'document'),
+      message(4, 'video', {
+        media: [{ type: 'video', mime: null, filename: null, url: null, error: 'download_failed' }],
+      }),
+    ]);
+    expect(find(1, 'media-image')).not.toBeNull();
+    expect(row(1).textContent).toContain('Este es el que quiero');
+    expect(find(2, 'media-audio') ?? find(2, 'media-failed')).not.toBeNull();
+    expect(find(3, 'media-document')).not.toBeNull();
+    expect(find(4, 'media-unavailable')?.textContent).toContain('Video no disponible');
+  });
+
+  it('a sticker goes without a bubble; one with text or not available keeps it', async () => {
+    await render([
+      message(1, 'sticker'),
+      message(2, 'sticker', { body: 'Hola' }),
+      message(3, 'sticker', {
+        media: [{ type: 'sticker', mime: null, filename: null, url: null, error: 'download_failed' }],
+      }),
+    ]);
+    expect(find(1, 'message-bubble')?.classList).not.toContain('border');
+    expect(find(2, 'message-bubble')?.classList).toContain('border');
+    expect(find(3, 'message-bubble')?.classList).toContain('border');
+  });
+
+  it('a photo opens the viewer, and another chat closes it', async () => {
+    await render([message(1, 'image')]);
+    find(1, 'media-image')?.click();
+    await settle();
+    expect(viewer()).not.toBeNull();
+    fixture.componentRef.setInput('conversation', { ...conversation, id: 4 });
+    await settle();
+    expect(viewer()).toBeNull();
+  });
+
+  it('while choosing messages for an order the photo does not react: the tap goes to the message', async () => {
+    await render([message(1, 'image'), message(2, 'image', { direction: 'outbound' })]);
+    const media = (id: number) => row(id).querySelector('app-crm-message-media') as HTMLElement;
+    expect(media(1).inert).toBeFalse();
+    find(1, 'select-message')?.click();
+    await settle();
+    expect(media(1).inert).toBeTrue();
+    // Ours cannot be chosen, so it still opens.
+    expect(media(2).inert).toBeFalse();
+    find(1, 'message-bubble')?.click();
+    await settle();
+    expect(media(1).inert).toBeFalse();
+    expect(viewer()).toBeNull();
+  });
+});
