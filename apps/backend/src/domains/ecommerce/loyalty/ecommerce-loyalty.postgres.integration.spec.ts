@@ -721,7 +721,7 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       const [owner, gone, off, open] = w.stores;
       await leave(w, [gone], ENDED);
       await prisma.store_loyalty_settings.update({ where: { store_id: off }, data: { enabled: false } });
-      const left = { errorCode: 'LOYALTY_CARD_STORE_LEFT', details: { stores: await names([owner, open]) } };
+      const left = { errorCode: 'LOYALTY_CARD_STORE_LEFT', response: { details: { stores: await names([owner, open]) } } };
       await expect(loyalty.card(site(gone), token)).rejects.toMatchObject(left);
       await expect(
         cards.confirmAtCounter({
