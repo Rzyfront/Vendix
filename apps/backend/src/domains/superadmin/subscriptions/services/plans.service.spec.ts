@@ -741,6 +741,38 @@ describe('PlansService', () => {
     });
   });
 
+  describe('QUI-1522 auto_payment_validation_enabled (validación automática de pagos con IA)', () => {
+    it('create sin el interruptor no lo envía: queda apagado por el default de la columna', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+      expect(prisma.subscription_plans.create.mock.calls[0][0].data).not.toHaveProperty('auto_payment_validation_enabled');
+    });
+
+    it('update lo guarda en todo el grupo e invalida la caché; sin el campo lo conserva', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+      await service.update(1, { auto_payment_validation_enabled: true } as any);
+      expect(tx.subscription_plans.updateMany.mock.calls[0][0].data).toMatchObject({ auto_payment_validation_enabled: true });
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+      tx.subscription_plans.updateMany.mockClear();
+      await service.update(1, { name: 'Pro 2' } as any);
+      expect(tx.subscription_plans.updateMany.mock.calls[0][0].data).not.toHaveProperty('auto_payment_validation_enabled');
+    });
+
+    it('un ciclo nuevo hereda el valor guardado', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture({ auto_payment_validation_enabled: true }));
+      tx.subscription_plans.findMany.mockResolvedValue([planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' })]);
+      tx.subscription_plans.findUnique.mockResolvedValue(null);
+      await service.update(1, {
+        pricings: [
+          { billing_cycle: 'monthly', price: 99000, is_default: true },
+          { billing_cycle: 'annual', price: 990000, is_default: false },
+        ],
+      } as any);
+      expect(tx.subscription_plans.create.mock.calls[0][0].data).toMatchObject({ auto_payment_validation_enabled: true });
+    });
+  });
+
   describe('QUI-1093 max_concurrent_sessions (usuarios conectados a la vez)', () => {
     it('create without the field ⇒ NULL (unlimited)', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(null);

@@ -245,6 +245,8 @@ const REQUIRED_COLUMNS = [
   // Mismo motivo: todo SELECT de subscription_plans los nombra.
   'subscription_plans.vex_editor_enabled',
   'subscription_plans.auto_accounting_enabled',
+  // --- Validación automática de pagos por plan (20270702090000, QUI-1522) ---
+  'subscription_plans.auto_payment_validation_enabled',
   // --- Sesión de producción del día y planta por defecto (20270112120000) ---
   // Todo movimiento de inventario, toda orden de producción y las plantas
   // nombran estas columnas en su SELECT/RETURNING: sin la migración, mover

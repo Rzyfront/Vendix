@@ -347,12 +347,15 @@ export class PlansService {
       // QUI-680b: omitted = NULL ("not defined", never restricts the emission).
       electronic_emission_enabled: dto.electronic_emission_enabled ?? null,
       // QUI-1092: omitted = the column default (Vex on, automatic
-      // accounting off). The AI workflow switch lives in `feature_matrix`.
+      // accounting and automatic payment validation off). The AI workflow switch lives in `feature_matrix`.
       ...(typeof dto.vex_editor_enabled === 'boolean' && {
         vex_editor_enabled: dto.vex_editor_enabled,
       }),
       ...(typeof dto.auto_accounting_enabled === 'boolean' && {
         auto_accounting_enabled: dto.auto_accounting_enabled,
+      }),
+      ...(typeof dto.auto_payment_validation_enabled === 'boolean' && {
+        auto_payment_validation_enabled: dto.auto_payment_validation_enabled,
       }),
       // QUI-1093: omitted = NULL (unlimited concurrent sessions).
       max_concurrent_sessions: dto.max_concurrent_sessions ?? null,
@@ -977,6 +980,9 @@ export class PlansService {
       ...(typeof dto.auto_accounting_enabled === 'boolean' && {
         auto_accounting_enabled: dto.auto_accounting_enabled,
       }),
+      ...(typeof dto.auto_payment_validation_enabled === 'boolean' && {
+        auto_payment_validation_enabled: dto.auto_payment_validation_enabled,
+      }),
       // QUI-1093: `undefined` keeps it; `null` clears it (unlimited).
       ...(dto.max_concurrent_sessions !== undefined && {
         max_concurrent_sessions: dto.max_concurrent_sessions,
@@ -1136,6 +1142,9 @@ export class PlansService {
                   auto_accounting_enabled:
                     dto.auto_accounting_enabled ??
                     existing.auto_accounting_enabled,
+                  auto_payment_validation_enabled:
+                    dto.auto_payment_validation_enabled ??
+                    existing.auto_payment_validation_enabled,
                   max_concurrent_sessions:
                     dto.max_concurrent_sessions !== undefined
                       ? dto.max_concurrent_sessions

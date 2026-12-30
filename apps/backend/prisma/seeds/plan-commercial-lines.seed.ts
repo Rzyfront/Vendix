@@ -289,6 +289,7 @@ export async function seedPlanCommercialLines(
           code: true,
           auto_accounting_enabled: true,
           vex_editor_enabled: true,
+          auto_payment_validation_enabled: true,
         },
       })
     ).map((row) => [row.code, row]),
@@ -319,6 +320,9 @@ export async function seedPlanCommercialLines(
         auto_accounting_enabled:
           main?.auto_accounting_enabled ?? lineSeed.auto_accounting_enabled,
         vex_editor_enabled: main?.vex_editor_enabled ?? true,
+        // QUI-1522: only Super Admin turns it on.
+        auto_payment_validation_enabled:
+          main?.auto_payment_validation_enabled ?? false,
       },
     });
   }

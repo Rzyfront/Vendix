@@ -89,6 +89,7 @@ interface PlanFormControls {
    */
   vex_editor_enabled: FormControl<boolean>;
   auto_accounting_enabled: FormControl<boolean>;
+  auto_payment_validation_enabled: FormControl<boolean>;
   /** QUI-1093: empty = unlimited concurrent sessions. */
   max_concurrent_sessions: FormControl<number | null>;
   /** cuotas-ia-planes: AI tier + tokens per month (week/5 h derived). */
@@ -374,6 +375,20 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                   <span class="text-xs text-text-secondary">
                     Ventas, compras, pagos y producción generan su asiento solos. Apagado: no se
                     crean asientos automáticos; la contabilidad manual sigue disponible.
+                  </span>
+                </div>
+              </div>
+              <div class="flex items-start gap-2">
+                <app-toggle
+                  formControlName="auto_payment_validation_enabled"
+                  data-testid="plan-switch-auto-payment-validation"
+                ></app-toggle>
+                <div class="flex flex-col">
+                  <span class="text-sm text-text-primary">Validación automática de pagos con IA</span>
+                  <span class="text-xs text-text-secondary">
+                    Vendix valida solo las transferencias, con la IA siempre encendida. Apagado: las
+                    tiendas del plan solo ven el puntaje y una persona valida; si ya la usaban, queda en
+                    pausa y conserva sus ajustes.
                   </span>
                 </div>
               </div>
@@ -799,9 +814,10 @@ export class PlanFormComponent {
     is_ai_plan: this.fb.nonNullable.control(false),
     // QUI-680b: a new plan starts «Sin definir» (NULL never restricts).
     electronic_emission: this.fb.nonNullable.control<ElectronicEmissionOption>('undefined'),
-    // QUI-1092: same defaults as the columns (Vex on, automatic accounting off).
+    // QUI-1092, QUI-1522: same defaults as the columns (only Vex starts on).
     vex_editor_enabled: this.fb.nonNullable.control(true),
     auto_accounting_enabled: this.fb.nonNullable.control(false),
+    auto_payment_validation_enabled: this.fb.nonNullable.control(false),
     // QUI-1093: a new plan starts unlimited (empty = NULL).
     max_concurrent_sessions: this.fb.control<number | null>(null, [
       Validators.min(1),
@@ -1076,6 +1092,7 @@ export class PlanFormComponent {
             electronic_emission: emissionOptionFor(plan.electronic_emission_enabled),
             vex_editor_enabled: plan.vex_editor_enabled !== false,
             auto_accounting_enabled: plan.auto_accounting_enabled === true,
+            auto_payment_validation_enabled: plan.auto_payment_validation_enabled === true,
             max_concurrent_sessions: plan.max_concurrent_sessions ?? null,
             ai_tier: plan.ai_tier ?? 'esencial',
             ai_monthly_tokens: plan.ai_monthly_tokens ?? 50_000_000,
