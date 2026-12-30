@@ -99,7 +99,7 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
           provide: CurrencyFormatService,
           useValue: {
             format: (value: number) => `$${value}`, currencyDecimals: signal(0), currencySymbol: signal('$'),
-            currencyCode: signal('COP'), loadCurrency: async () => undefined,
+            currencyCode: signal('COP'), currencyFormatStyle: signal('dot_comma'), loadCurrency: async () => undefined,
           },
         },
       ],
