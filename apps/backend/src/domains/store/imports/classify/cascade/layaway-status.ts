@@ -50,7 +50,9 @@ const LACKS = /^(faltan?|faltando|pendientes?|quedan?|restan?|menos|excepto|solo
 const TO_PAY = /^(cancelar|abonar|cobrar|cobros?|cartera)$/;
 const LACKS_FIGURE = /\b(faltan?|pendientes?|quedan?|restan?)[\s:]*(?:\$\s*\d[\d.,]*|\d{1,3}(?:[.,]\d{3})+(?!\d)|\d{4,}(?![\d/-]))/g;
 /** «Entregado 1 de 2». */
-const COUNTED = /\b(\d+|una?|uno|dos|tres|cuatro)\s+de\s+(?:l[oa]s\s+)?(\d+|dos|tres|cuatro|cinco)\b/g;
+const COUNTED = /\b(\d+|una?|uno|dos|tres|cuatro)\s+de\s+(?:l[oa]s\s+)?(\d{1,3}|dos|tres|cuatro|cinco)\b/g;
+/** «Pagado 3 de 6»: some installments, not the plan. */
+const PAID_SOME = /\bpag[a-z]*\s+(?:l[oa]s?\s+)?(?:cuotas?\s+)?$/;
 const FIGURES: Record<string, number> = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5 };
 /** Beside «pago», all it may say and still be «pagado»: «Pago al día», «Pago atrasado» or «Pago mensual» are not. */
 const SETTLED = [PAID, PAY, MONEY, CANCELLED, OVER, DELIVERED];
@@ -61,7 +63,8 @@ const PARTIAL = /^parcial/;
 /** A plan that is there; said with a «no», nobody knows what it is. */
 const THERE = /^(vigentes?|activ[oa]s?|abiert[oa]s?|curso|proceso|apartad[oa]s?|separad[oa]s?|reservad[oa]s?|corriente)$/;
 /** It goes on, said of the plan and not as its name («Apartado entregado»). */
-const OPEN = /^(vigentes?|activ[oa]s?|abiert[oa]s?|curso|proceso)$/;
+const OPEN = /^(vigentes?|activ[oa]s?|abiert[oa]s?)$/;
+const UNDER_WAY = /^(curso|proceso)$/;
 const GOING = /^(pendientes?|vencid[oa]s?|mora|atrasad[oa]s?|dia|abonad[oa]s?|abonando|abonos?|pag\w*|credito|cuotas?|saldos?|deudas?|debe|debiendo|nuev[oa]s?|entregar|cancelar|terminar|finalizar|completar|cerrar|separes?)$/;
 const FILLER = /^(y|e|o|a|al|en|con|su|sus|si|ya|list[oa]s?|plan|planes|clientes?|productos?|articulos?|total|totalmente|complet[oa]s?|todo|toda|efectivo|tarjeta|transferencia)$/;
 
@@ -73,7 +76,9 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
   const read = written.replace(FIGURE, '$1 abono ').replace(LACKS_FIGURE, '$1 saldo ').replace(ZERO_IN, '$1 ').replace(ZERO_BEFORE, 'sin ').replace(NO_AFTER, 'no $1')
     .replace(/\bentregas?\s*[:-]\s*(?=pendiente)/g, 'entrega ');
   /** Part of it left, or it left and goes on: nobody knows by the word alone. */
-  let partly = [...written.matchAll(COUNTED)].some(([, some, all]) => (FIGURES[some] ?? Number(some)) < (FIGURES[all] ?? Number(all)));
+  const some_of = [...written.matchAll(COUNTED)].filter(([, some, all]) => (FIGURES[some] ?? Number(some)) < (FIGURES[all] ?? Number(all)));
+  let partly = some_of.length > 0;
+  const paid_some = some_of.some(({ index }) => PAID_SOME.test(written.slice(0, index)));
   let [delivered, owes_nothing] = [false, false];
   let [cancelled, over, paid, settled, there, undelivered, says, known] = [false, false, false, false, false, false, false, true];
 
@@ -134,7 +139,7 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
         if (no) known = false;
         else there = true;
       }
-      if (OPEN.test(word) && !no) partly = true;
+      if ((OPEN.test(word) || (UNDER_WAY.test(word) && words[i - 1] === 'en')) && !no) partly = true;
       if (LACKS.test(word) && !denied(i, PLAIN_NO) && !awaited(i - 1) && !lacksMoney(i)) partly = true;
       if (OWED.test(word) && denied(i, PLAIN_NO)) owes_nothing = true;
       if (DELIVERY.test(word) && (no || awaited(i))) says = true;
@@ -147,7 +152,7 @@ export function layawayStatusOf(value: unknown): LayawayStatus {
   if (over && !undelivered && !partly) return { kind: 'over', known: true };
   if (delivered) known = false;
   // «Activo - cuota 3 cancelada»: one installment is settled, the plan goes on.
-  if (paid || (settled && !there)) return { kind: 'paid', known: known && says };
+  if (paid || (settled && !there)) return { kind: 'paid', known: known && says && !paid_some };
   return { kind: 'current', known: known && says && !owes_nothing };
 }
 
