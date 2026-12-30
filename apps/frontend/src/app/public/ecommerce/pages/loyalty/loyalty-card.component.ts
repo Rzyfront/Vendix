@@ -12,7 +12,7 @@ import { formatStoreDate } from '../../../../shared/utils/date.util';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward } from './loyalty-public.service';
 import { movementText, programRules, rewardText } from './loyalty-text.util';
-import { keepLinkPrivate } from './private-page.util';
+import { isAppleMobile, keepLinkPrivate } from './private-page.util';
 
 type Preference = keyof LoyaltyCardView['preferences'];
 
@@ -114,6 +114,24 @@ type Preference = keyof LoyaltyCardView['preferences'];
               <p class="mb-3 mt-1 text-sm text-text-secondary">
                 Este enlace es tu tarjeta: guárdalo y no lo compartas. Quien lo tenga puede verla.
               </p>
+              @if (c.wallets.google && !apple) {
+                <button
+                  type="button" data-testid="google-wallet"
+                  class="mx-auto my-2 block rounded-full p-0 disabled:opacity-60"
+                  [disabled]="opening()" [attr.aria-busy]="opening()" (click)="saveToGoogle()"
+                >
+                  <img
+                    src="assets/images/wallet/add-to-google-wallet-es419.svg" alt="Agregar a la Billetera de Google"
+                    width="239" height="55"
+                  />
+                </button>
+                <p class="mb-4 mt-3 text-center text-xs text-text-secondary">
+                  Se actualiza sola. Google recibe tu primer nombre y una inicial, la tienda, tus sellos y tus premios.
+                </p>
+                @if (walletError()) {
+                  <p class="mb-3 text-sm text-error" role="alert">{{ walletError() }}</p>
+                }
+              }
               <app-button size="lg" variant="outline" [fullWidth]="true" customClasses="min-h-11" (clicked)="copy()">
                 {{ copied() ? 'Enlace copiado' : 'Copiar enlace' }}
               </app-button>
@@ -212,6 +230,10 @@ export class LoyaltyCardComponent {
   readonly copied = signal(false);
   readonly replaced = signal(false);
   readonly message = signal('');
+  readonly opening = signal(false);
+  readonly walletError = signal('');
+  /** En iPhone y iPad no hay Billetera de Google: se usa el enlace. */
+  protected readonly apple = isAppleMobile(this.document.defaultView?.navigator);
 
   readonly reward = (reward: LoyaltyReward) => rewardText(reward, this.format);
   readonly movement = movementText;
@@ -275,6 +297,30 @@ export class LoyaltyCardComponent {
           this.message.set(parseApiError(error).userMessage);
         },
       });
+  }
+
+  saveToGoogle(): void {
+    this.opening.set(true);
+    this.walletError.set('');
+    this.api
+      .saveToGoogle(this.token)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ url }) => {
+          // Al volver atrás el botón sigue sirviendo.
+          this.opening.set(false);
+          this.open(url);
+        },
+        error: (error: unknown) => {
+          this.opening.set(false);
+          this.walletError.set(parseApiError(error).userMessage);
+        },
+      });
+  }
+
+  /** Aparte para poder probarlo: sale de la página. */
+  open(url: string): void {
+    this.document.location.assign(url);
   }
 
   remove(): void {

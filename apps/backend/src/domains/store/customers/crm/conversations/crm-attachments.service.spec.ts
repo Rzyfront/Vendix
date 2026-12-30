@@ -263,6 +263,125 @@ describe('CrmAttachmentsService (QUI-1524)', () => {
     ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_013' });
   });
 
+  describe('sticker', () => {
+    const still = (width: number, height: number) =>
+      sharp({ create: { width, height, channels: 4, background: { r: 200, g: 30, b: 30, alpha: 1 } } });
+    /** Two different frames, one under the other. */
+    const moving = async (side: number) => {
+      const frames = await Promise.all(
+        ['#ff0000', '#0000ff'].map((background) =>
+          sharp({ create: { width: side, height: side, channels: 3, background } }).png().toBuffer(),
+        ),
+      );
+      return sharp(frames, { join: { animated: true } }).webp({ loop: 0 }).toBuffer();
+    };
+    const noise = (width: number, height: number) =>
+      sharp({
+        create: {
+          width, height, channels: 3, background: '#808080',
+          noise: { type: 'gaussian', mean: 128, sigma: 60 },
+        },
+      });
+
+    it('de 512 px, quieto o animado: se guarda tal cual', async () => {
+      const { service, stored } = setup();
+      for (const content of [await still(512, 512).webp().toBuffer(), await moving(512)]) {
+        const result = await service.upload(7, 'sticker', fileOf('hola.webp', content));
+        expect(result).toMatchObject({ type: 'sticker', mime: 'image/webp', filename: 'hola.webp' });
+        expect(stored.get(result.key)!.body.equals(content)).toBe(true);
+      }
+    });
+
+    /** Every frame differs from the previous one, or the encoder joins them. */
+    const long = async (side: number, count: number) => {
+      const frames = await Promise.all(
+        Array.from({ length: count }, (_, i) =>
+          still(side, side)
+            .linear([0, 0, 0, 1], [(i * 97) % 256, (i * 53) % 256, (i % 2) * 255, 0])
+            .png({ compressionLevel: 1 })
+            .toBuffer(),
+        ),
+      );
+      const content = await sharp(frames, { join: { animated: true } }).webp({ loop: 0, effort: 0 }).toBuffer();
+      expect((await sharp(content, { limitInputPixels: false }).metadata()).pages).toBe(count);
+      return content;
+    };
+
+    it('animado de muchos cuadros (más de 40 megapíxeles en total): se guarda tal cual', async () => {
+      const { service, stored } = setup();
+      const content = await long(512, 160);
+      const result = await service.upload(7, 'sticker', fileOf('largo.webp', content));
+      expect(stored.get(result.key)!.body.equals(content)).toBe(true);
+    });
+
+    it('animado de muchos cuadros que no mide 512: se ajusta y conserva todos', async () => {
+      const { service, stored } = setup();
+      const options = { animated: true, limitInputPixels: false };
+      const result = await service.upload(7, 'sticker', fileOf('largo.webp', await long(500, 170)));
+      expect(await sharp(stored.get(result.key)!.body, options).metadata()).toMatchObject({
+        pages: 170,
+        width: 512,
+        pageHeight: 512,
+      });
+    }, 30_000);
+
+    it('demasiado largo o demasiado grande para ajustarlo: no se convierte y dice por qué', async () => {
+      const { service, stored } = setup();
+      for (const [content, reason] of [
+        [await long(16, 301), 'demasiados cuadros'],
+        [await still(7000, 6000).webp({ effort: 0 }).toBuffer(), 'mide demasiado'],
+      ] as const) {
+        await expect(
+          service.upload(7, 'sticker', fileOf('s.webp', content)),
+        ).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_013',
+          message: expect.stringContaining(reason),
+        });
+      }
+      expect(stored.size).toBe(0);
+    });
+
+    it('de otra medida: queda de 512 px, con fondo transparente y sin perder el movimiento', async () => {
+      const { service, stored } = setup();
+      const wide = await service.upload(7, 'sticker', fileOf('a.webp', await still(300, 100).webp().toBuffer()));
+      const body = stored.get(wide.key)!.body;
+      expect(await sharp(body).metadata()).toMatchObject({ format: 'webp', width: 512, height: 512 });
+      expect([...(await sharp(body).ensureAlpha().raw().toBuffer()).subarray(0, 4)][3]).toBe(0);
+
+      const small = await service.upload(7, 'sticker', fileOf('b.webp', await moving(128)));
+      expect(await sharp(stored.get(small.key)!.body, { animated: true }).metadata()).toMatchObject({
+        pages: 2,
+        width: 512,
+        pageHeight: 512,
+      });
+    });
+
+    it('quieto de más de 100 KB: se aligera', async () => {
+      const { service, stored } = setup();
+      // Soft detail saved without loss: what a drawing app exports.
+      const detail = await noise(128, 128).png().toBuffer();
+      const heavy = await sharp(detail).resize(512, 512).webp({ lossless: true }).toBuffer();
+      expect(heavy.length).toBeGreaterThan(100 * 1024);
+      const result = await service.upload(7, 'sticker', fileOf('p.webp', heavy));
+      expect(stored.get(result.key)!.body.length).toBeLessThanOrEqual(100 * 1024);
+      expect(result.size_bytes).toBe(stored.get(result.key)!.body.length);
+    });
+
+    it('rechaza y explica uno de más de 500 KB o que no es WebP', async () => {
+      const { service, stored } = setup();
+      const webp = await still(512, 512).webp().toBuffer();
+      await expect(
+        service.upload(7, 'sticker', fileOf('g.webp', webp, 500 * 1024 + 1)),
+      ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_013' });
+      for (const content of [await jpeg().toBuffer(), Buffer.from('no es un sticker')]) {
+        await expect(
+          service.upload(7, 'sticker', fileOf('s.webp', content)),
+        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012', message: expect.stringContaining('WebP') });
+      }
+      expect(stored.size).toBe(0);
+    });
+  });
+
   it.each([
     ['ejecutable', 'document', 'virus.exe', 'MZ', 'CRM_INBOX_012'],
     ['PDF que no es PDF', 'document', 'falso.pdf', 'hola', 'CRM_INBOX_012'],

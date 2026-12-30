@@ -771,6 +771,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Hay muchas activaciones en este momento. Espera un minuto e intenta de nuevo.',
   LOYALTY_CARD_CUSTOMER_REQUIRED:
     'Varios clientes tienen ese celular. Elige de quién es la tarjeta.',
+  LOYALTY_WALLET_NOT_AVAILABLE:
+    'Por ahora no se puede guardar en la billetera. Tu tarjeta sigue en este enlace.',
+  LOYALTY_WALLET_FAILED:
+    'No pudimos conectar con la billetera. Tu tarjeta sigue en este enlace; intenta de nuevo en unos minutos.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   LOYALTY_ISSUER_NOT_FOUND:

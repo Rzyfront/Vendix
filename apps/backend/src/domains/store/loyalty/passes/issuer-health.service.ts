@@ -161,15 +161,17 @@ export class IssuerHealthService {
       title: string;
       summary: string;
       reason?: string;
+      /** Cuando la falla es de una sola tienda. */
+      store?: string;
     },
   ): Promise<void> {
-    const { reason, ...input } = incident;
+    const { reason, store, ...input } = incident;
     const organization = await this.platform_org.getPlatformOrganizationId().catch(() => null);
     await this.incidents.report({
       ...input,
       dedupeTtlSeconds: INCIDENT_DEDUPE_SECONDS,
       source: INCIDENT_SOURCE,
-      details: { Emisor: issuer.label, 'Emisor (id)': issuer.id, Motivo: reason },
+      details: { Emisor: issuer.label, 'Emisor (id)': issuer.id, Tienda: store, Motivo: reason },
       tags: ['loyalty'],
       organizationId: organization ?? 0,
     });

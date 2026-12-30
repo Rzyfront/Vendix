@@ -207,8 +207,8 @@ export class SendCrmMessageDto {
   template?: CrmTemplateDto;
 
   /**
-   * QUI-1524 · One photo, video, audio or document; `body` becomes its
-   * caption (an audio takes none).
+   * QUI-1524 · One photo, video, audio, document or sticker; `body`
+   * becomes its caption (an audio or a sticker takes none).
    */
   @IsOptional()
   @IsArray()

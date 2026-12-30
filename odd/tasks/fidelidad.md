@@ -31,7 +31,7 @@
 - Cada mañana se prueba la clave y se avisa a 60, 30, 15, 7 y 1 días, y al vencer.
 - Un aviso sale una sola vez por ticket, correo y Telegram, aunque la revisión sea diaria. Si el problema dura más de 90 días, se repite. En el bot sigue abierto hasta que alguien lo cierre o cierre su ticket: no se da por resuelto por silencio (`ONCE_INCIDENT_SOURCES`). Los de la prueba diaria y los de tarjetas atascadas también se cierran cuando la revisión de la mañana ve que ya pasaron; si vuelven, salen ticket, correo y Telegram nuevos.
 - El ID del emisor se puede corregir mientras no tenga tarjetas guardadas. Uno activo no acepta una fecha ya vencida.
-- Una billetera se conecta implementando `PassPlatform` y agregándola a `PASS_PLATFORMS`. Hoy la lista está vacía y la cola no consulta la base.
+- Una billetera se conecta implementando `PassPlatform` y agregándola a `PASS_PLATFORMS`. Hoy está Google; sin emisor activo no se llama a nadie.
 - Para agregar Apple después: el emisor de Vendix no firma para tiendas sin `multi_brand_approved`, y marcarlo pide nota y deja auditoría; el de una organización pide marcar que hay contrato de proveedor firmado (falta esa columna). Hoy no se puede crear, activar ni usar uno de Apple.
 
 **Sellos** (`loyalty/rules/`, sin base de datos; `LoyaltyLedgerService`, único que escribe en el libro)
@@ -45,6 +45,17 @@
 - Devolver una compra cuyos sellos ya vencieron no deja debiendo esos sellos. Vencen los más nuevos; los que ya gastó un premio sí se deben.
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
+
+**Google Wallet** (`loyalty/passes/google/`)
+- Una clase por programa y un objeto por enlace; el identificador lleva el ambiente (`NODE_ENV`). Si Google rechaza una clase, falla solo ese comercio.
+- El pase sale de `LoyaltyCardsService.progress`, la misma vista del enlace: sin confirmar, ni el nombre guardado ni el avance completo. El enlace secreto no se manda a Google; el pase lleva al inicio de la tienda.
+- Una petición cada 110 ms entre todos los servidores (`GoogleWalletLimiter`). Sin Redis no se llama a Google. 429 y 5xx se intentan 3 veces y luego sigue la cola.
+- Tocar el botón no gasta intentos de la cola, y cada tarjeta envía como mucho una vez cada 20 segundos.
+- Una tarjeta eliminada con su emisor detenido conserva el nombre en Google hasta que el emisor vuelva: Vendix recibe un aviso cada mañana mientras no esté abierto ya.
+- El botón lleva un JWT solo con identificadores, de menos de 1.800 caracteres. No sale en iPhone.
+- Google pide una imagen pública: `GET /api/public/loyalty/logos/:program/:file` entrega solo el logo del pase.
+- Los términos nombran a Google solo donde está encendido (`termsVersion`: `1.X` o `1g.X`).
+- Que la persona guardó o quitó la tarjeta se sabe por `hasUsers`, al minuto de abrir el botón y en cada actualización.
 
 **El enlace de la tarjeta** (`loyalty/cards/`, `ecommerce/loyalty/`, páginas `/fidelidad` y `/fidelidad/:token`)
 Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe de quien lo tiene:
@@ -104,7 +115,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
 - [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
-- [ ] T6b Google Wallet, avisos y campañas
+- [x] T6b Google Wallet (`fidelidad-google`)
+- [ ] T6c Avisos y campañas (`fidelidad-avisos`)
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -123,7 +135,10 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · T4a. Migración `20270701090000_loyalty_card_link_answers`: seis columnas opcionales en `loyalty_cards`. Para la caja queda `POST store/loyalty/cards/:id/confirm`; si varios clientes tienen ese celular, responde `LOYALTY_CARD_CUSTOMER_REQUIRED` con la lista.
 - 2026-12-29 · `/fidelidad` recibe el pedido en `?pedido=<enlace del pedido>` y la mesa por el QR ya abierto: `fidelidad-tienda` solo tiene que enlazar.
 - 2026-12-29 · Pendiente en `fidelidad-premio-linea`: `POST card/reward/:id/prepare`. Debe exigir `canRedeemOnline`.
-- 2026-12-29 · Pendiente en `fidelidad-google`: el botón de la billetera y, en `loyalty-terms.ts`, decir qué datos recibe Google (sube `TEXT_VERSION`).
+- 2026-12-30 · T6b. Sin migraciones. Documentación de Google releída hoy: ya no publica el tope de 20 peticiones por segundo ni el de 1.800 caracteres, ni describe el JWT solo con identificadores; se conservan los del plan. Volver a leerla antes de encender.
+- 2026-12-30 · Pendiente en `fidelidad-premio`: subir `content_version` del pase cuando un premio cambie de estado.
+- 2026-12-30 · Pendiente en `fidelidad-avisos`: es quien usa `notifyPreference` y `addMessage` (3 avisos por día), siempre por `GoogleWalletClient`. Actualizar el avance no suena.
+- 2026-12-30 · Sin probar contra Google ni en un Android real: hace falta la cuenta de emisor con permiso de publicación.
 - 2026-12-30 · T4a, corrección 1. Una venta sin cliente con factura viva (también en borrador) o cartera abierta no pasa a nombre de quien activa la tarjeta: no se enlaza y no da sello. Por confirmar con Rafael si debe sumar igual.
 - 2026-12-30 · Pendiente en `fidelidad-tienda`: el QR propio abre `/fidelidad` a secas, igual que un enlace de la tienda, así que hoy se registra como `store_qr`. La franja debe marcar su origen para distinguirlos.
 - 2026-12-29 · T3b. Se conecta el cálculo a las ventas. Marcar «No llegó» o deshacerlo emite `payment_validation.collected_changed`; el dinero no se mueve.
@@ -132,6 +147,9 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T3b, corrección 1. Anular el pago, corregir el cliente y cobrar de nuevo dejaba el sello en la tarjeta del primero, y `preview` mostraba sus premios al segundo. La salida del hotel anota `customer_changed` al facturar a una empresa: el sello es del huésped que pagó.
 - 2026-12-30 · T4a, corrección 2. Con tiquetes ajenos se podía llenar una tarjeta que ya existía. Al unir `fidelidad-sellos`, si medir la compra falla al activar, se pide otra vez con `LoyaltyEvaluatorService.wake`.
 - 2026-12-30 · Por confirmar con Rafael: quien ya tiene tarjeta y compra en línea sin entrar a su cuenta no suma después con el enlace del pedido, si la compra ya estaba pagada y sin cliente.
+- 2026-12-30 · T6b, corrección 2. Se une la corrección 2 de `fidelidad-activar` (incluye su prueba de cocina, que tenía «Frontend» en rojo).
+- 2026-12-30 · Pendiente antes de encender: si la clave de un emisor se detiene y la tarjeta pasa a otro, la copia del emisor anterior queda en Google con nombre y sellos viejos. Vencerla exige guardar esa referencia (columna nueva).
+- 2026-12-30 · Por confirmar con Rafael: quien activó antes de encender Google ve el aviso de datos junto al botón, pero no queda registro de que lo aceptó.
 - 2026-12-30 · T4a, corrección 3. `GET ecommerce/loyalty/card` puede traer `card_token`: el enlace propio que reemplaza al que se abrió. `fidelidad-google` debe crear el pase con ese enlace, porque los del anterior quedan anulados.
 - 2026-12-30 · T4a, corrección 4. Activar con el celular de otro cliente ya no pone ese cliente en la orden: el sello va por el enlace y la factura sale como antes. En la mesa, quien solo dio su nombre o su correo también suma. `fidelidad-tienda` y `fidelidad-caja` no deben leer `orders.customer_id` para saber si una compra tiene tarjeta: usar `GET store/loyalty/orders/:id`.
 - 2026-12-30 · T5a. Sin migraciones. La pantalla de caja pide el código con `POST store/loyalty/rewards/:id/prepare` y lo manda como cualquier cupón.
@@ -142,3 +160,4 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Por decidir: fuera de una mesa, un premio de porcentaje o de valor conserva su descuento completo al cancelar un producto, igual que un cupón de hoy.
 - 2026-12-30 · Límites conocidos: devolver solo algunas unidades de la línea del premio no lo devuelve; una línea con descuento no deja cancelar solo unas unidades sin entregar; con lista de precios menor al catálogo, un adicional puede quedar cubierto hasta el precio de catálogo.
 - 2026-12-30 · Encontrado, sin tocar: 20 cobros a la vez en un mismo proceso agotan las 20 conexiones a la base (`DATABASE_POOL_MAX`) y todos fallan a los 20 segundos, con premio o sin él.
+- 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.

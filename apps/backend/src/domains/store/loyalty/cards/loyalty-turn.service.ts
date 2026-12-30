@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
-import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { type ErrorCodeEntry, ErrorCodes, VendixHttpException } from '../../../../common/errors';
 
 const HOLD_MS = 20_000;
 const WAIT_MS = 10_000;
@@ -21,10 +21,15 @@ export class LoyaltyTurnService {
 
   constructor(@Inject(REDIS_CLIENT) private readonly redis: Redis) {}
 
-  async run<T>(name: string, work: () => Promise<T>): Promise<T> {
+  /** `busy`: lo que se responde si el turno no llega a tiempo. */
+  async run<T>(
+    name: string,
+    work: () => Promise<T>,
+    busy: ErrorCodeEntry = ErrorCodes.LOYALTY_ENROLL_BUSY,
+  ): Promise<T> {
     const key = `loyalty:turn:${name}`;
     const owner = randomUUID();
-    const taken = await this.take(key, owner);
+    const taken = await this.take(key, owner, busy);
     try {
       return await work();
     } finally {
@@ -36,7 +41,17 @@ export class LoyaltyTurnService {
     }
   }
 
-  private async take(key: string, owner: string): Promise<boolean> {
+  /** `true` la primera vez en ese plazo. Sin Redis, siempre. */
+  async first(name: string, within_ms: number): Promise<boolean> {
+    try {
+      return (await this.redis.set(`loyalty:first:${name}`, '1', 'PX', within_ms, 'NX')) === 'OK';
+    } catch (error) {
+      this.logger.warn(`Sin plazo por Redis: ${(error as Error).message}`);
+      return true;
+    }
+  }
+
+  private async take(key: string, owner: string, busy: ErrorCodeEntry): Promise<boolean> {
     const deadline = Date.now() + WAIT_MS;
     for (;;) {
       let answer: string | null;
@@ -48,7 +63,7 @@ export class LoyaltyTurnService {
       }
       if (answer === 'OK') return true;
       if (Date.now() >= deadline) {
-        throw new VendixHttpException(ErrorCodes.LOYALTY_ENROLL_BUSY);
+        throw new VendixHttpException(busy);
       }
       await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
     }

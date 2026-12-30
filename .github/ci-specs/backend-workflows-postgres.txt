@@ -34,6 +34,7 @@ src/domains/store/layaway/layaway-accounting.postgres.integration.spec.ts
 src/domains/store/loyalty/evaluator/loyalty-evaluator.postgres.integration.spec.ts
 src/domains/store/loyalty/ledger/loyalty-ledger.postgres.integration.spec.ts
 src/domains/store/loyalty/loyalty.postgres.integration.spec.ts
+src/domains/store/loyalty/passes/google/google-pass.postgres.integration.spec.ts
 src/domains/store/loyalty/passes/passes.postgres.integration.spec.ts
 src/domains/store/loyalty/rewards/loyalty-reward-use.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts

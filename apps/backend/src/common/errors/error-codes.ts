@@ -7851,6 +7851,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Varios clientes de la tienda tienen ese celular: hay que elegir de quién es la tarjeta.',
   },
+  LOYALTY_WALLET_NOT_AVAILABLE: {
+    code: 'LOYALTY_WALLET_NOT_AVAILABLE',
+    httpStatus: 403,
+    devMessage: 'Esta tienda no tiene activa la billetera para guardar la tarjeta.',
+  },
+  LOYALTY_WALLET_FAILED: {
+    code: 'LOYALTY_WALLET_FAILED',
+    httpStatus: 503,
+    devMessage: 'La billetera no respondió o no aceptó la tarjeta. El pase queda en la cola.',
+  },
   LOYALTY_ENCRYPTION_KEY_MISSING: {
     code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
     httpStatus: 500,
@@ -12090,13 +12100,13 @@ export const ErrorCodes = {
     code: 'CRM_INBOX_012',
     httpStatus: 422,
     devMessage:
-      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio o un documento PDF, Word, Excel, PowerPoint o TXT.',
+      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio, un sticker WebP o un documento PDF, Word, Excel, PowerPoint o TXT.',
   },
   CRM_INBOX_013: {
     code: 'CRM_INBOX_013',
     httpStatus: 413,
     devMessage:
-      'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB y los documentos hasta 100 MB.',
+      'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB, los documentos hasta 100 MB y los stickers hasta 500 KB.',
   },
   // La key no existe o no se subió para esta conversación.
   CRM_INBOX_014: {

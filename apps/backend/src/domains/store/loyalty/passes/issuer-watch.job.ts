@@ -12,7 +12,7 @@ const URGENT_DAYS = 7;
 /**
  * QUI-1492 — cada mañana prueba la clave de los emisores activos y avisa a Vendix si
  * está por vencer, si falla o si la billetera la rechazó. Con la tarjeta de fidelidad o
- * Google Wallet apagados no hace nada.
+ * Google Wallet apagados no toca los emisores: solo avisa si quedan borrados en espera.
  */
 @Injectable()
 export class IssuerWatchJob {
@@ -35,7 +35,11 @@ export class IssuerWatchJob {
 
   async run(now = new Date()): Promise<void> {
     const { enabled, google } = await this.settings.platform();
-    if (!enabled || !google) return;
+    if (enabled && google) await this.reviewIssuers(now);
+    await this.queue.watchErasures();
+  }
+
+  private async reviewIssuers(now: Date): Promise<void> {
     for (const issuer of await this.health.withStatus('active')) {
       await this.each(issuer, async () => {
         await this.warnExpiry(issuer, now);
