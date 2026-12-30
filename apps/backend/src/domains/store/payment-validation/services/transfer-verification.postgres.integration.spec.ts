@@ -320,6 +320,7 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     const amount = nextAmount();
     const automatic = await soldAtCounter(amount);
     await bankNotice(amount);
+    await reviewedReceipt(automatic.paymentId, amount);
     expect(await asOwner(() => server().validateOne(automatic.ref))).toBe(true);
     const byHand = await soldAtCounter(nextAmount());
     await asOwner(() => actions.validate(byHand.ref));
