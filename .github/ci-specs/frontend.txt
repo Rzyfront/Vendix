@@ -135,6 +135,7 @@
 **/customers/crm/inbox/crm-inbox.utils.spec.ts
 **/customers/crm/inbox/fill-screen.directive.spec.ts
 **/customers/crm/inbox/inbox.component.spec.ts
+**/customers/crm/inbox/voice-recorder.spec.ts
 **/customers/crm/pipeline/opportunity-form-modal.component.spec.ts
 **/customers/crm/pipeline/pipeline-manager.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts

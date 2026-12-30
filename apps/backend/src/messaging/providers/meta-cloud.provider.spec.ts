@@ -292,6 +292,21 @@ describe('MetaCloudMessagingProvider', () => {
     });
   });
 
+  it('QUI-1524 · an audio has no caption, and a voice note goes marked as one', async () => {
+    const audio = { type: 'audio' as const, url: 'https://cdn.test/n.ogg', filename: 'n.ogg' };
+    const sentWith = async (media: typeof audio & { voice?: boolean }) => {
+      fetchSpy.mockClear();
+      fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.V' }] }));
+      await createProvider().send(message({ body: 'Hola', media: [media] }), channel);
+      return JSON.parse(fetchSpy.mock.calls[0][1].body);
+    };
+    expect(await sentWith({ ...audio, voice: true })).toMatchObject({
+      type: 'audio',
+      audio: { link: audio.url, voice: true },
+    });
+    expect((await sentWith(audio)).audio).toEqual({ link: audio.url });
+  });
+
   it('sends a document with caption and filename', async () => {
     fetchSpy.mockResolvedValue(
       jsonResponse(200, { messages: [{ id: 'wamid.D' }] }),

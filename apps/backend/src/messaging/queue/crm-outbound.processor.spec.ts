@@ -115,6 +115,16 @@ describe('CrmOutboundProcessor', () => {
       });
     });
 
+    it('a voice note reaches the provider marked as one', async () => {
+      const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed/n.ogg') };
+      const note = { type: 'audio', mime: 'audio/ogg; codecs=opus', s3_key: 'org/n.ogg', voice: true };
+      const { processor, messaging } = setup(row({ body: null, media: [note] }), undefined, s3);
+      await processor.process(job());
+      const sent = (messaging.send as jest.Mock).mock.calls[0][0];
+      expect(sent.media).toEqual([{ type: 'audio', url: 'https://signed/n.ogg', voice: true }]);
+      expect(sent.body).toBeUndefined();
+    });
+
     it('never sends the caption alone when the link cannot be signed: the job retries', async () => {
       const s3 = { getPresignedUrl: jest.fn().mockRejectedValue(new Error('no credentials')) };
       const { processor, prisma, messaging } = setup(row({ media }), undefined, s3);
