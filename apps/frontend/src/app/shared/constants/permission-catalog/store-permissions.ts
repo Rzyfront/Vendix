@@ -915,6 +915,14 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
   },
   {
     module: 'settings',
+    theme: 'Papelera de reciclaje',
+    permissions: [
+      viewSensitive('store:trash:read', 'Ver la papelera de reciclaje', 'borrados eliminados archivados'),
+      actSensitive('store:trash:delete', 'Eliminar definitivamente y vaciar la papelera', 'borrar para siempre'),
+    ],
+  },
+  {
+    module: 'settings',
     theme: 'Importaciones',
     permissions: [
       view('store:bulk_uploads:read', 'Ver el historial de cargas', 'masivas archivos excel'),
