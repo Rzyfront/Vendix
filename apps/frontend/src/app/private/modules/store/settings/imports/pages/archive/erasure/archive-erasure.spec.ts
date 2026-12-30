@@ -1,0 +1,199 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting, type TestRequest } from '@angular/common/http/testing';
+import type { Type } from '@angular/core';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+
+import { environment } from '../../../../../../../../../environments/environment';
+import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import { importReviewProviders } from '../../run/review/review.testing';
+import { ImportArchiveAttachmentsComponent } from './archive-attachments.component';
+import type { ImportPersonImpact } from './archive-erasure.api';
+import { ImportArchivePersonModalComponent } from './archive-person-modal.component';
+
+const BASE = `${environment.apiUrl}/store/imports/archive`;
+const LIST = `${BASE}/7/attachments`;
+
+const impact = (over: Partial<ImportPersonImpact> = {}): ImportPersonImpact => ({
+  rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, originals: 0,
+  sets: [], names: [], about: [], blocked: [], next: null, unseen: { open: 0, failed: 0, unread: 0, unlinked: 0 }, ...over,
+});
+
+/**
+ * Como dueño de una tienda, en «Datos del sistema anterior», quiero guardar los
+ * PDF de mis facturas viejas y borrar los datos de una persona que me lo pide,
+ * leyendo antes qué se va a borrar.
+ */
+describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
+  let http: HttpTestingController;
+  let fixture: ComponentFixture<unknown>;
+
+  const render = <T>(component: Type<T>, inputs: Record<string, unknown> = {}): T => {
+    TestBed.configureTestingModule({
+      imports: [component],
+      providers: [provideHttpClient(), provideHttpClientTesting(), ...importReviewProviders(() => []), { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) }],
+    });
+    http = TestBed.inject(HttpTestingController);
+    const created = TestBed.createComponent(component);
+    for (const [name, value] of Object.entries(inputs)) created.componentRef.setInput(name, value);
+    fixture = created;
+    fixture.detectChanges();
+    return created.componentInstance;
+  };
+  const painted = async (): Promise<void> => {
+    for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+  };
+  const el = (): HTMLElement => fixture.nativeElement;
+  const text = (): string => el().textContent!.replace(/\s+/g, ' ').trim();
+  const button = (name: string): HTMLButtonElement | undefined =>
+    Array.from(el().querySelectorAll('button')).find((b) => b.textContent!.trim() === name || b.getAttribute('aria-label') === name);
+  const type = async (value: string): Promise<void> => {
+    // A field of a form listens one step after it is painted.
+    await painted();
+    const input = el().querySelector<HTMLInputElement>('input:not([type="checkbox"])')!;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await painted();
+  };
+  const give = async (request: TestRequest, data: unknown, meta?: unknown): Promise<void> => {
+    request.flush({ success: true, data, meta });
+    await painted();
+  };
+  const preview = (): TestRequest => http.expectOne(`${BASE}/erasure/preview`);
+  const erasure = (): TestRequest => http.expectOne(`${BASE}/erasure`);
+
+  afterEach(() => http.verify());
+
+  describe('Documentos adjuntos', () => {
+    const zip = new File(['zip'], 'facturas.zip');
+    const none = { next_cursor: null, total: 0, unlinked: 0 };
+
+    it('sube el ZIP directo, dice cuántos quedaron unidos y muestra los que no', async () => {
+      const component = render(ImportArchiveAttachmentsComponent, { archiveId: 7, name: 'Ventas', canAdd: true });
+      await give(http.expectOne((r) => r.url === LIST && r.params.get('unlinked') === 'true'), [], none);
+      component.add(zip);
+      const asked = http.expectOne(`${LIST}/upload`);
+      expect(asked.request.body).toEqual({ file_name: 'facturas.zip', size_bytes: 3 });
+      await give(asked, { upload_id: 'u-1', upload_url: 'https://s3.test/zip', headers: { 'Content-Type': 'application/zip', 'Content-Length': '3', 'x-amz-server-side-encryption': 'AES256' } });
+      const put = http.expectOne('https://s3.test/zip');
+      expect(put.request.headers.keys()).toEqual(['Content-Type', 'x-amz-server-side-encryption']);
+      put.flush('');
+      await painted();
+      expect(text()).toContain('Revisando y guardando los documentos');
+      const save = http.expectOne((r) => r.url === LIST && r.method === 'POST');
+      expect(save.request.body).toEqual({ upload_id: 'u-1' });
+      await give(save, { saved: 201, linked: 200, unlinked: 1, repeated: 0, skipped: [{ file_name: 'leeme.txt', reason: 'not_pdf_or_image' }] });
+      await give(http.expectOne((r) => r.url === LIST && r.method === 'GET'), [{ id: 5, file_name: 'contrato.pdf', document_number: null, size_bytes: 9 }], { next_cursor: null, total: 201, unlinked: 1 });
+      expect(text()).toContain('200 documentos quedaron unidos a su registro. 1 quedó sin vincular.');
+      expect(text()).toContain('leeme.txt');
+      expect(text()).toContain('Documentos sin vincular');
+      expect(button('Descargar contrato.pdf')).toBeDefined();
+    });
+
+    it('lo que rechaza el servidor se lee tal cual y se puede volver a intentar', async () => {
+      const component = render(ImportArchiveAttachmentsComponent, { archiveId: 7, canAdd: true });
+      await give(http.expectOne((r) => r.url === LIST), [], none);
+      component.add(new File(['x'], 'respaldo.bak'));
+      await painted();
+      expect(text()).toContain('Sube los documentos en un solo archivo ZIP');
+      component.add(zip);
+      http.expectOne(`${LIST}/upload`).flush({ success: false, error_code: 'X', message: 'Todavía estamos guardando estos datos.' }, { status: 409, statusText: 'x' });
+      await painted();
+      expect(text()).toContain('Todavía estamos guardando estos datos.');
+      expect(component.working()).toBeFalse();
+    });
+
+    it('una fila sin documentos no dice nada', async () => {
+      render(ImportArchiveAttachmentsComponent, { archiveId: 7, row: 12 });
+      await give(http.expectOne((r) => r.url === LIST && r.params.get('row') === '12'), [], { ...none, total: 5 });
+      expect(text()).toBe('');
+    });
+  });
+
+  describe('Borrar datos de una persona', () => {
+    const look = async (seen: ImportPersonImpact, more?: ImportPersonImpact): Promise<ImportArchivePersonModalComponent> => {
+      const component = render(ImportArchivePersonModalComponent);
+      await type('52.123.456');
+      button('Buscar sus datos')!.click();
+      const request = preview();
+      expect(request.request.body).toEqual({ document: '52.123.456' });
+      await give(request, seen);
+      if (more) {
+        const named = preview();
+        expect(named.request.body).toEqual({ document: '52.123.456', names: seen.names });
+        await give(named, more);
+      }
+      return component;
+    };
+
+    it('avisa antes qué se borra, pide ELIMINAR y sigue hasta la última parte', async () => {
+      const component = await look(impact({ rows: 3, by_index: 2, by_content: 1, originals: 1, attachments: 1, names: ['Laura Gómez'] }), impact({ rows: 3 }));
+      expect(text()).toContain('3 filas de esta persona');
+      expect(text()).toContain('2 por su documento, 1 más dentro del contenido');
+      expect(text()).toContain('1 archivo original completo, porque no se puede editar');
+      expect(el().querySelector('input[type="checkbox"]')).toBeNull();
+
+      await type('borrar');
+      button('Borrar sus datos')!.click();
+      await painted();
+      expect(text()).toContain('Escribe ELIMINAR tal como aparece');
+
+      await type('ELIMINAR');
+      button('Borrar sus datos')!.click();
+      const first = erasure();
+      expect(first.request.body).toEqual({ document: '52.123.456', typed_confirmation: 'ELIMINAR' });
+      await give(first, impact({ rows: 2, next: 40, unseen: null }));
+      const second = erasure();
+      expect(second.request.body).toEqual({ document: '52.123.456', typed_confirmation: 'ELIMINAR', after: 40 });
+      await give(second, impact({ rows: 1 }));
+      expect(text()).toContain('Borramos 3 filas de esta persona');
+      let closed: boolean | undefined;
+      component.closed.subscribe((erased) => (closed = erased));
+      button('Cerrar')?.click();
+      expect(component.document()).toBe('');
+      expect(closed).toBeTrue();
+    });
+
+    it('las filas con el mismo nombre y sin documento solo van si se marcan', async () => {
+      await look(impact({ rows: 1, by_index: 1, names: ['Laura Gómez'] }), impact({ rows: 3, same_name: 2 }));
+      expect(text()).toContain('Borrar también 2 filas con el mismo nombre y sin documento');
+      el().querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+      await type('ELIMINAR');
+      button('Borrar sus datos')!.click();
+      const request = erasure();
+      expect(request.request.body).toEqual({ document: '52.123.456', typed_confirmation: 'ELIMINAR', names: ['Laura Gómez'] });
+      await give(request, impact({ rows: 3 }));
+    });
+
+    it('sin datos no deja borrar, y dice dónde nadie pudo mirar', async () => {
+      await look(impact({ unseen: { open: 1, failed: 0, unread: 0, unlinked: 2 } }));
+      expect(text()).toContain('No encontramos datos con ese documento.');
+      expect(text()).toContain('1 importación todavía se está guardando');
+      expect(text()).toContain('Documentos sin vincular');
+      expect(button('Borrar sus datos')).toBeUndefined();
+    });
+
+    it('lo que todavía no se puede tocar no se da por borrado', async () => {
+      const waiting = impact({ blocked: [{ archive_id: 7, label: 'Ventas', import_number: 9, rows: 2 }] });
+      await look(impact({ rows: 1, by_index: 1 }));
+      await type('ELIMINAR');
+      button('Borrar sus datos')!.click();
+      await give(erasure(), waiting);
+      expect(text()).toContain('Todavía quedan datos por borrar');
+      expect(text()).toContain('Repite la solicitud más tarde');
+      expect(text()).not.toContain('Borramos');
+    });
+
+    it('si se corta, lo dice y se puede repetir', async () => {
+      await look(impact({ rows: 1, by_index: 1 }));
+      await type('ELIMINAR');
+      button('Borrar sus datos')!.click();
+      erasure().flush(null, { status: 500, statusText: 'x' });
+      await painted();
+      expect(text()).toContain('No pudimos terminar; intenta de nuevo');
+      button('Borrar sus datos')!.click();
+      await give(erasure(), impact({ rows: 1 }));
+      expect(text()).toContain('Borramos 1 fila de esta persona');
+    });
+  });
+});

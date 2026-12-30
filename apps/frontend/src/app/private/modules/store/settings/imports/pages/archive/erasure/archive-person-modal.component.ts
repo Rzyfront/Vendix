@@ -1,0 +1,244 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, output, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormsModule } from '@angular/forms';
+import { map, of, switchMap } from 'rxjs';
+
+import { AlertBannerComponent } from '../../../../../../../../shared/components/alert-banner/alert-banner.component';
+import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
+import { InputComponent } from '../../../../../../../../shared/components/input/input.component';
+import { ModalComponent } from '../../../../../../../../shared/components/modal/modal.component';
+import { SpinnerComponent } from '../../../../../../../../shared/components/spinner/spinner.component';
+import { archiveErrorText } from '../archive-error';
+import { ImportArchiveErasureApi, type ImportPersonImpact } from './archive-erasure.api';
+import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
+
+/**
+ * «Borrar datos de una persona» (ODD §18.2, S20; u6-14): her document, what
+ * there is of her and what goes with it, ELIMINAR, and what was left.
+ */
+@Component({
+  selector: 'app-import-archive-person-modal',
+  standalone: true,
+  imports: [AlertBannerComponent, ButtonComponent, FormsModule, InputComponent, ModalComponent, SpinnerComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <app-modal [isOpen]="true" size="md" [fullScreenOnMobile]="true" [title]="copy.personTitle" [canClose]="mayClose" (isOpenChange)="onOpenChange($event)">
+      <div class="flex flex-col gap-4">
+        @if (busy()) {
+          <p class="flex items-center gap-2 py-6 text-sm text-text-secondary" role="status">
+            <app-spinner size="sm" />
+            {{ busy() === 'erasing' ? copy.personErasing : copy.personSearching }}
+          </p>
+        } @else if (done(); as erased) {
+          <div role="status" data-testid="person-done">
+            <p class="text-base font-semibold text-text-primary">{{ nothingErased() ? copy.personLeft : copy.personDone(erased.rows) }}</p>
+            @if (!nothingErased()) {
+              <p class="mt-1 text-sm text-text-secondary">{{ copy.personDoneHelp }}</p>
+            }
+          </div>
+        } @else if (seen(); as found) {
+          @if (nothing()) {
+            @if (found.blocked.length === 0) {
+              <p class="text-sm text-text-primary" role="status" data-testid="person-none">{{ copy.personNone }}</p>
+            }
+          } @else {
+            <section class="rounded-xl border border-border bg-background p-3" data-testid="person-impact">
+              <h4 class="text-sm font-bold text-text-primary">{{ copy.personFound }}</h4>
+              <ul class="mt-2 flex list-disc flex-col gap-1 pl-5 text-sm text-text-primary">
+                @if (found.rows > 0) {
+                  <li>
+                    {{ copy.personRows(found.rows) }}
+                    <span class="block text-xs text-text-secondary">{{ copy.personWays(found.by_index, found.by_content, found.same_invoice) }}</span>
+                  </li>
+                }
+                @if (found.mentions > 0) {
+                  <li>{{ copy.personMentions(found.mentions) }}</li>
+                }
+                @if (found.attachments > 0) {
+                  <li>{{ copy.personAttachments(found.attachments) }}</li>
+                }
+                @if (found.originals > 0) {
+                  <li>{{ copy.personOriginals(found.originals) }}</li>
+                }
+                <li>{{ copy.personExcels }}</li>
+              </ul>
+              <p class="mt-3 text-xs text-text-secondary">{{ copy.personStays }}</p>
+            </section>
+            @if (sameName() > 0) {
+              <label class="flex min-h-11 items-start gap-2 text-sm text-text-primary">
+                <input type="checkbox" class="mt-0.5 h-5 w-5 shrink-0 accent-primary" [ngModel]="alsoSame()" (ngModelChange)="alsoSame.set($event)" />
+                <span>
+                  {{ copy.personSame(sameName()) }}
+                  <span class="block break-words text-xs text-text-secondary">{{ copy.personSameHelp(found.names) }}</span>
+                </span>
+              </label>
+            }
+          }
+        } @else {
+          <form class="flex flex-col gap-3" id="person-search" (ngSubmit)="search()">
+            <p class="text-sm text-text-secondary">{{ copy.personHelp }}</p>
+            <app-input
+              name="document"
+              [label]="copy.personDocument"
+              [helperText]="copy.personDocumentHelp"
+              [maxlength]="64"
+              [ngModel]="document()"
+              (ngModelChange)="document.set($event)"
+            />
+          </form>
+        }
+
+        @if (!busy() && notes().length > 0) {
+          <app-alert-banner variant="warning" icon="alert-triangle" tone="token">
+            <ul class="flex flex-col gap-2" data-testid="person-notes">
+              @for (note of notes(); track note) {
+                <li>{{ note }}</li>
+              }
+            </ul>
+          </app-alert-banner>
+        }
+        @if (!busy() && canErase()) {
+          <form id="person-erase" (ngSubmit)="erase()">
+            <app-input name="typed" [label]="copy.typeWord" [error]="mismatch() ? copy.mismatch : undefined" [ngModel]="typed()" (ngModelChange)="onTyped($event)" />
+          </form>
+        }
+        @if (problem()) {
+          <p class="text-sm text-text-primary" role="alert" data-testid="person-problem">{{ problem() }}</p>
+        }
+      </div>
+
+      <div slot="footer" class="flex flex-wrap justify-end gap-2">
+        @if (seen() && !busy()) {
+          <app-button variant="outline" (clicked)="again()">{{ copy.personAgain }}</app-button>
+        }
+        <app-button variant="outline" [disabled]="busy() === 'erasing'" (clicked)="closed.emit(erased())">{{ done() ? copy.close : copy.back }}</app-button>
+        @if (canErase()) {
+          <app-button variant="outline-danger" [disabled]="busy() !== null" (clicked)="erase()">{{ copy.personConfirm }}</app-button>
+        } @else if (!seen()) {
+          <app-button variant="primary" [disabled]="busy() !== null || !document().trim()" (clicked)="search()">{{ copy.personSearch }}</app-button>
+        }
+      </div>
+    </app-modal>
+  `,
+})
+export class ImportArchivePersonModalComponent {
+  private readonly api = inject(ImportArchiveErasureApi);
+  private readonly destroyRef = inject(DestroyRef);
+
+  /** `true`: something was erased, so what is on the screen is old. */
+  readonly closed = output<boolean>();
+
+  readonly copy = IMPORT_ERASURE_COPY;
+  readonly document = signal('');
+  readonly busy = signal<'searching' | 'erasing' | null>(null);
+  readonly seen = signal<ImportPersonImpact | null>(null);
+  readonly done = signal<ImportPersonImpact | null>(null);
+  /** An attempt that was cut may have erased something too. */
+  readonly erased = signal(false);
+  /** Rows without a document with one of her names. */
+  readonly sameName = signal(0);
+  readonly alsoSame = signal(false);
+  readonly typed = signal('');
+  readonly mismatch = signal(false);
+  readonly problem = signal('');
+
+  readonly nothing = computed(() => {
+    const seen = this.seen();
+    return seen !== null && seen.rows + seen.mentions + seen.attachments + seen.originals + seen.about.length === 0;
+  });
+  readonly nothingErased = computed(() => {
+    const done = this.done();
+    return done !== null && done.rows + done.mentions + done.attachments + done.originals === 0 && done.blocked.length > 0;
+  });
+  readonly canErase = computed(() => this.seen() !== null && !this.done() && !this.nothing());
+  /** What the person has to know before and after: where nobody could look. */
+  readonly notes = computed(() => {
+    const impact = this.done() ?? this.seen();
+    if (!impact) return [];
+    const { about, blocked, unseen } = impact;
+    const named = [...new Set(about.map((set) => `${set.label} (importación #${set.import_number})`))].join(', ');
+    return [
+      about.length > 0 ? this.copy.personAbout(named) : '',
+      blocked.length > 0 ? this.copy.personBlocked(blocked.length) : '',
+      unseen && unseen.open > 0 ? this.copy.personOpen(unseen.open) : '',
+      unseen && unseen.failed > 0 ? this.copy.personFailed(unseen.failed) : '',
+      unseen && unseen.unread > 0 ? this.copy.personUnread(unseen.unread) : '',
+      unseen && unseen.unlinked > 0 ? this.copy.personUnlinked(unseen.unlinked) : '',
+    ].filter(Boolean);
+  });
+
+  readonly mayClose = (): boolean => this.busy() !== 'erasing';
+
+  search(): void {
+    const document = this.document().trim();
+    if (!document || this.busy()) return;
+    this.busy.set('searching');
+    this.problem.set('');
+    this.api
+      .previewPerson(document)
+      .pipe(
+        // Her names are known only at the end: a second look says who else is called like that without a document.
+        switchMap((seen) => (seen.names.length > 0 ? this.api.previewPerson(document, seen.names).pipe(map((named) => ({ seen, more: named.rows - seen.rows }))) : of({ seen, more: 0 }))),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ seen, more }) => {
+          this.busy.set(null);
+          this.sameName.set(Math.max(0, more));
+          this.seen.set(seen);
+        },
+        error: (error: unknown) => void this.failed(error),
+      });
+  }
+
+  onTyped(value: string): void {
+    this.typed.set(value);
+    this.mismatch.set(false);
+  }
+
+  erase(): void {
+    const seen = this.seen();
+    if (!seen || this.busy()) return;
+    const typed = this.typed().trim();
+    if (typed !== this.copy.word) {
+      this.mismatch.set(true);
+      return;
+    }
+    this.busy.set('erasing');
+    this.problem.set('');
+    this.erased.set(true);
+    this.api
+      .erasePerson(this.document().trim(), typed, this.alsoSame() ? seen.names : [])
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (done) => {
+          this.busy.set(null);
+          this.done.set(done);
+          // Nothing of her stays on the screen.
+          this.document.set('');
+        },
+        error: (error: unknown) => void this.failed(error),
+      });
+  }
+
+  again(): void {
+    this.seen.set(null);
+    this.done.set(null);
+    this.document.set('');
+    this.typed.set('');
+    this.mismatch.set(false);
+    this.alsoSame.set(false);
+    this.sameName.set(0);
+    this.problem.set('');
+  }
+
+  onOpenChange(open: boolean): void {
+    if (!open) this.closed.emit(this.erased());
+  }
+
+  private async failed(error: unknown): Promise<void> {
+    const text = await archiveErrorText(error, this.copy.personError);
+    this.busy.set(null);
+    this.problem.set(text);
+  }
+}

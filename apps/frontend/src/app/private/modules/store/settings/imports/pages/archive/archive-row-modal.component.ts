@@ -20,12 +20,21 @@ import { IMPORT_ARCHIVE_COPY } from '../../constants/copy/archive';
 import { ImportArchiveApi, type ImportArchiveEntry, type ImportArchiveRow } from '../../services/archive.api';
 import { archiveErrorText } from './archive-error';
 import { ImportArchiveOriginalComponent } from './archive-original.component';
+import { ImportArchiveAttachmentsComponent } from './erasure/archive-attachments.component';
 
 /** One row whole (ODD §18.5): what happened to it and every column as it came. Nothing here can be edited. */
 @Component({
   selector: 'app-import-archive-row-modal',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, ImportArchiveOriginalComponent, ModalComponent, RouterLink, SpinnerComponent],
+  imports: [
+    ButtonComponent,
+    IconComponent,
+    ImportArchiveAttachmentsComponent,
+    ImportArchiveOriginalComponent,
+    ModalComponent,
+    RouterLink,
+    SpinnerComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
@@ -75,6 +84,9 @@ import { ImportArchiveOriginalComponent } from './archive-original.component';
           </dl>
         } @else if (shown.state !== 'erased') {
           <p class="mt-4 text-sm text-text-secondary">{{ copy.rowNoColumns }}</p>
+        }
+        @if (shown.document_number) {
+          <app-import-archive-attachments class="mt-4" [archiveId]="shown.archive_id" [row]="shown.row_number" />
         }
         <app-import-archive-original class="mt-4" [publicId]="shown.original.public_id" [original]="shown.original" />
       } @else {

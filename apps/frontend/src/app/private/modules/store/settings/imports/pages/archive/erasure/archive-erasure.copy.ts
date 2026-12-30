@@ -1,0 +1,94 @@
+import { importThousands } from '../../../constants/copy/common';
+
+const plural = (n: number, one: string, many: string): string => `${importThousands(n)} ${n === 1 ? one : many}`;
+
+/** Attachments and deletions of «Datos del sistema anterior» (ODD §18.2, u6-14). */
+export const IMPORT_ERASURE_COPY = {
+  word: 'ELIMINAR',
+  typeWord: 'Escribe ELIMINAR para confirmar',
+  mismatch: 'Escribe ELIMINAR tal como aparece',
+  back: 'Cancelar',
+  close: 'Cerrar',
+
+  // PDFs and images
+  attachments: 'Documentos adjuntos',
+  attachmentsHelp: 'Sube un ZIP con los PDF o las imágenes. Cada uno se une a su registro si su nombre trae el número, por ejemplo FV-10482.pdf.',
+  add: 'Subir documentos (ZIP)',
+  addOf: (name: string): string => `Subir documentos de ${name}`,
+  notZip: 'Sube los documentos en un solo archivo ZIP',
+  uploading: (percent: number): string => `Subiendo el ZIP: ${percent} %`,
+  saving: 'Revisando y guardando los documentos',
+  uploadError: 'No pudimos guardar los documentos; intenta de nuevo',
+  attachmentsError: 'No pudimos cargar los documentos; intenta de nuevo',
+  saved: (linked: number, unlinked: number, repeated: number): string =>
+    [
+      `${plural(linked, 'documento quedó unido', 'documentos quedaron unidos')} a su registro.`,
+      unlinked > 0 ? `${plural(unlinked, 'quedó', 'quedaron')} sin vincular.` : '',
+      repeated > 0 ? `${plural(repeated, 'ya estaba guardado', 'ya estaban guardados')}.` : '',
+    ].filter(Boolean).join(' '),
+  skipped: (names: readonly string[]): string => {
+    const shown = names.slice(0, 5).join(', ');
+    const more = names.length > 5 ? ` y ${importThousands(names.length - 5)} más` : '';
+    return `No se guardaron, porque no son un PDF o una imagen, están vacíos o pesan demasiado: ${shown}${more}.`;
+  },
+  count: (n: number): string => plural(n, 'documento guardado', 'documentos guardados'),
+  unlinked: 'Documentos sin vincular',
+  unlinkedHelp: 'Su nombre no trae el número de un registro, o ese número es de varios.',
+  more: 'Ver más',
+  retry: 'Reintentar',
+  downloadOf: (name: string): string => `Descargar ${name}`,
+  downloadError: 'No pudimos descargar el documento; intenta de nuevo',
+
+  // A whole set
+  setAction: 'Eliminar estos datos',
+  setActionOf: (name: string): string => `Eliminar los datos de ${name}`,
+  setTitle: '¿Eliminar todos estos datos?',
+  setText: (rows: number): string =>
+    `Se borran para siempre ${plural(rows, 'fila', 'filas')}, sus documentos adjuntos y sus Excel. Lo que ya cargaste en Vendix no cambia.`,
+  setOriginal: 'Eliminar también el archivo original',
+  setOriginalHelp: 'Si trae otras hojas, tampoco podrás volver a descargarlas.',
+  setConfirm: 'Eliminar datos',
+  setDone: 'Eliminamos esos datos',
+  setError: 'No pudimos eliminar estos datos; intenta de nuevo',
+
+  // A person
+  personAction: 'Borrar datos de una persona',
+  personTitle: 'Borrar datos de una persona',
+  personHelp: 'Cuando alguien te pida borrar sus datos, escribe su documento. Primero te mostramos qué hay de esa persona; nada se borra todavía.',
+  personDocument: 'Documento de la persona',
+  personDocumentHelp: 'Completo, con o sin puntos',
+  personSearch: 'Buscar sus datos',
+  personSearching: 'Buscando en todos los datos guardados',
+  personErasing: 'Borrando sus datos. No cierres esta ventana.',
+  personNone: 'No encontramos datos con ese documento.',
+  personFound: 'Esto se va a borrar',
+  personRows: (n: number): string => `${plural(n, 'fila', 'filas')} de esta persona`,
+  personWays: (index: number, content: number, invoice: number): string =>
+    [
+      `${importThousands(index)} por su documento`,
+      `${importThousands(content)} más dentro del contenido`,
+      ...(invoice > 0 ? [`${importThousands(invoice)} por ser de sus mismas facturas`] : []),
+    ].join(', '),
+  personMentions: (n: number): string => `Sus datos en ${plural(n, 'fila', 'filas')} de otras personas, que siguen`,
+  personAttachments: (n: number): string => plural(n, 'documento adjunto', 'documentos adjuntos'),
+  personOriginals: (n: number): string =>
+    n === 1 ? '1 archivo original completo, porque no se puede editar' : `${importThousands(n)} archivos originales completos, porque no se pueden editar`,
+  personExcels: 'Los Excel ya armados de estos datos: se pueden pedir de nuevo',
+  personStays: 'Las filas de las demás personas siguen guardadas. Los clientes, ventas y productos que ya cargaste en Vendix no cambian.',
+  personSame: (n: number): string => `Borrar también ${plural(n, 'fila', 'filas')} con el mismo nombre y sin documento`,
+  personSameHelp: (names: readonly string[]): string => `${names.join(', ')}. Puede ser otra persona que se llama igual.`,
+  personAbout: (sets: string): string => `Su documento también está en el título de: ${sets}. Si todo ese archivo es de esa persona, elimínalo completo en «Descargar».`,
+  personBlocked: (n: number): string =>
+    `${plural(n, 'grupo de datos', 'grupos de datos')} con información de esta persona todavía no se ${n === 1 ? 'puede' : 'pueden'} tocar: su importación aún no termina de guardarse. Repite la solicitud más tarde.`,
+  personOpen: (n: number): string =>
+    `${plural(n, 'importación', 'importaciones')} todavía se ${n === 1 ? 'está' : 'están'} guardando. Repite la búsqueda cuando ${n === 1 ? 'termine' : 'terminen'}.`,
+  personFailed: (n: number): string => `${plural(n, 'importación no se guardó', 'importaciones no se guardaron')} bien y no pudimos revisarla${n === 1 ? '' : 's'} toda${n === 1 ? '' : 's'}. Escríbenos a soporte.`,
+  personUnread: (n: number): string => `${plural(n, 'archivo original', 'archivos originales')} no se ${n === 1 ? 'puede' : 'pueden'} leer por dentro. Revísa${n === 1 ? 'lo' : 'los'} y elimína${n === 1 ? 'lo' : 'los'} si trae${n === 1 ? '' : 'n'} datos de esta persona.`,
+  personUnlinked: (n: number): string => `No leemos por dentro los documentos adjuntos. Revisa ${n === 1 ? 'el que está' : `los ${importThousands(n)} que están`} en «Documentos sin vincular».`,
+  personConfirm: 'Borrar sus datos',
+  personAgain: 'Buscar otro documento',
+  personDone: (rows: number): string => (rows === 0 ? 'Borramos sus datos' : `Borramos ${plural(rows, 'fila', 'filas')} de esta persona`),
+  personDoneHelp: 'En su lugar queda «Dato eliminado a solicitud». En la auditoría queda quién lo hizo y cuándo, sin el documento.',
+  personLeft: 'Todavía quedan datos por borrar',
+  personError: 'No pudimos terminar; intenta de nuevo',
+} as const;

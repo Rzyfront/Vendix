@@ -113,7 +113,11 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
     router = TestBed.inject(Router);
   });
 
-  afterEach(() => http.verify({ ignoreCancelled: true }));
+  afterEach(() => {
+    // The documents of a row or of a file have their own spec (`erasure/`).
+    http.match((req) => req.url.endsWith('/attachments'));
+    http.verify({ ignoreCancelled: true });
+  });
 
   const root = (): HTMLElement => harness.fixture.nativeElement;
   const text = (node: ParentNode | null = root()): string => node?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
@@ -797,4 +801,37 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
       });
     });
   }
+
+  it('«Borrar datos de una persona» y «Eliminar estos datos» solo salen a quien puede borrar (u6-14)', async () => {
+    await open();
+    expect(button('Borrar datos de una persona')).toBeUndefined();
+    button('Descargar')!.click();
+    await painted();
+    http.expectOne(`${BASE}/7`).flush({ success: true, data: { ...set(), above: [] } });
+    await painted();
+    expect(button('Eliminar los datos de Ventas 2023', modal())).toBeUndefined();
+  });
+
+  it('después de eliminar un archivo la lista se vuelve a pedir (u6-14)', async () => {
+    permissions = [...permissions, 'store:imports:archive:delete'];
+    await open();
+    expect(button('Borrar datos de una persona')).toBeDefined();
+    button('Descargar')!.click();
+    await painted();
+    http.expectOne(`${BASE}/7`).flush({ success: true, data: { ...set(), above: [] } });
+    await painted();
+    button('Eliminar los datos de Ventas 2023', modal())!.click();
+    await painted();
+    const typed = byId('delete-set')!.querySelector<HTMLInputElement>('input:not([type="checkbox"])')!;
+    typed.value = 'ELIMINAR';
+    typed.dispatchEvent(new Event('input'));
+    await painted();
+    button('Eliminar datos', modal())!.click();
+    const request = http.expectOne((req) => req.method === 'DELETE' && req.url === `${BASE}/7`);
+    expect(request.request.body).toEqual({ typed_confirmation: 'ELIMINAR', with_original: false });
+    await flush(request, {});
+    expect(modal()).toBeNull();
+    await flush(http.expectOne(`${BASE}/kinds`), []);
+    expect(text()).toContain('Aquí verás los datos de tu sistema anterior');
+  });
 });

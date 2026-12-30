@@ -1,0 +1,144 @@
+import { HttpClient, type HttpEvent, HttpEventType, HttpHeaders, HttpParams } from '@angular/common/http';
+import { Injectable, inject } from '@angular/core';
+import { EMPTY, type Observable, concat, expand, filter, map, of, reduce, switchMap } from 'rxjs';
+
+import { environment } from '../../../../../../../../../environments/environment';
+
+export interface ImportAttachment {
+  id: number;
+  file_name: string;
+  document_number: string | null;
+  size_bytes: number;
+}
+
+export interface ImportAttachmentsPage {
+  rows: ImportAttachment[];
+  next_cursor: number | null;
+  total: number;
+  unlinked: number;
+}
+
+export interface ImportAttachmentsSaved {
+  saved: number;
+  linked: number;
+  unlinked: number;
+  repeated: number;
+  skipped: { file_name: string; reason: string }[];
+}
+
+export type ImportAttachmentsStep =
+  | { kind: 'uploading'; percent: number }
+  | { kind: 'saving' }
+  | { kind: 'saved'; result: ImportAttachmentsSaved };
+
+export interface ImportPersonSet {
+  archive_id: number;
+  label: string;
+  import_number: number;
+  rows: number;
+}
+
+/** What the store has of a person, or what was erased. */
+export interface ImportPersonImpact {
+  rows: number;
+  by_index: number;
+  by_content: number;
+  same_invoice: number;
+  mentions: number;
+  same_name: number;
+  attachments: number;
+  originals: number;
+  sets: ImportPersonSet[];
+  names: string[];
+  about: ImportPersonSet[];
+  blocked: ImportPersonSet[];
+  next: number | null;
+  unseen: { open: number; failed: number; unread: number; unlinked: number } | null;
+}
+
+const COUNTS = ['rows', 'by_index', 'by_content', 'same_invoice', 'mentions', 'same_name', 'attachments', 'originals'] as const;
+
+function together(a: ImportPersonImpact, b: ImportPersonImpact): ImportPersonImpact {
+  return {
+    ...b,
+    ...(Object.fromEntries(COUNTS.map((key) => [key, a[key] + b[key]])) as Pick<ImportPersonImpact, (typeof COUNTS)[number]>),
+    sets: [...a.sets, ...b.sets],
+    names: [...new Set([...a.names, ...b.names])].slice(0, 20),
+    about: [...a.about, ...b.about],
+    blocked: [...a.blocked, ...b.blocked],
+  };
+}
+
+/** Attachments and deletions of the archive (ODD §18.2, u6-14). */
+@Injectable({ providedIn: 'root' })
+export class ImportArchiveErasureApi {
+  private readonly http = inject(HttpClient);
+  private readonly base = `${environment.apiUrl}/store/imports/archive`;
+
+  attachments(archiveId: number, query: { row?: number; unlinked?: true; cursor?: number }): Observable<ImportAttachmentsPage> {
+    return this.http
+      .get<{ data: ImportAttachment[]; meta: Omit<ImportAttachmentsPage, 'rows'> }>(`${this.base}/${archiveId}/attachments`, {
+        params: new HttpParams({ fromObject: { ...query } }),
+      })
+      .pipe(map(({ data, meta }) => ({ rows: data, next_cursor: meta.next_cursor, total: meta.total, unlinked: meta.unlinked })));
+  }
+
+  attachment(archiveId: number, id: number): Observable<Blob> {
+    return this.http.get(`${this.base}/${archiveId}/attachments/${id}/file`, { responseType: 'blob' });
+  }
+
+  /** The ZIP goes straight to S3; the server then looks at it whole before keeping anything. */
+  addAttachments(archiveId: number, file: File): Observable<ImportAttachmentsStep> {
+    const url = `${this.base}/${archiveId}/attachments`;
+    return this.http
+      .post<{ data: { upload_id: string; upload_url: string; headers: Record<string, string> } }>(`${url}/upload`, {
+        file_name: file.name,
+        size_bytes: file.size,
+      })
+      .pipe(
+        switchMap(({ data }) => {
+          // The browser writes the length by itself and refuses that header.
+          const headers = Object.fromEntries(Object.entries(data.headers).filter(([name]) => name.toLowerCase() !== 'content-length'));
+          const sent = this.http.put(data.upload_url, file, { headers: new HttpHeaders(headers), reportProgress: true, observe: 'events', responseType: 'text' }).pipe(
+            map((event: HttpEvent<string>): ImportAttachmentsStep | null =>
+              event.type === HttpEventType.UploadProgress && event.total
+                ? { kind: 'uploading', percent: Math.min(99, Math.round((event.loaded / event.total) * 100)) }
+                : null,
+            ),
+            filter((step) => step !== null),
+          );
+          const saved = this.http
+            .post<{ data: ImportAttachmentsSaved }>(url, { upload_id: data.upload_id })
+            .pipe(map((res): ImportAttachmentsStep => ({ kind: 'saved', result: res.data })));
+          return concat(sent, of<ImportAttachmentsStep>({ kind: 'saving' }), saved);
+        }),
+      );
+  }
+
+  removeSet(archiveId: number, typed: string, withOriginal: boolean): Observable<void> {
+    return this.http
+      .delete(`${this.base}/${archiveId}`, { body: { typed_confirmation: typed, with_original: withOriginal } })
+      .pipe(map(() => undefined));
+  }
+
+  /** In the body, never in an address: a document is of somebody. */
+  previewPerson(document: string, names: readonly string[] = []): Observable<ImportPersonImpact> {
+    return this.whole('erasure/preview', { document, ...(names.length ? { names } : {}) });
+  }
+
+  erasePerson(document: string, typed: string, names: readonly string[] = []): Observable<ImportPersonImpact> {
+    return this.whole('erasure', { document, typed_confirmation: typed, ...(names.length ? { names } : {}) });
+  }
+
+  /** The server goes by parts: `next` says where to go on. */
+  private whole(path: string, body: Record<string, unknown>): Observable<ImportPersonImpact> {
+    const part = (after?: number) =>
+      this.http
+        .post<{ data: ImportPersonImpact }>(`${this.base}/${path}`, after === undefined ? body : { ...body, after })
+        .pipe(map((res) => res.data));
+    return part().pipe(
+      expand(({ next }) => (next === null ? EMPTY : part(next))),
+      reduce(together),
+    );
+  }
+}
