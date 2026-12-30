@@ -36,7 +36,7 @@ import type { DispatchBlock } from '../../utils/dispatch-dishes.util';
         <app-alert-banner variant="warning" icon="alert-triangle">{{ current.message }}</app-alert-banner>
       }
       <div slot="footer" class="flex justify-end">
-        <app-button variant="primary" (clicked)="closed.emit()">Entendido</app-button>
+        <app-button variant="outline" (clicked)="closed.emit()">Entendido</app-button>
       </div>
     </app-modal>
   `,

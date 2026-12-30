@@ -91,10 +91,10 @@ import {
                 @for (courier of couriers(); track courier.id) {
                   <button
                     type="button"
-                    class="min-h-11 max-w-full truncate rounded-full border px-4 text-[var(--fs-sm)] font-medium transition-colors"
+                    class="min-h-11 max-w-full truncate rounded-xl border px-4 text-[var(--fs-sm)] font-medium transition-colors"
                     [class]="
                       isPicked(courier)
-                        ? 'border-primary bg-primary text-white'
+                        ? 'border-primary bg-primary/10 text-primary-on-tint'
                         : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-primary)] hover:border-primary'
                     "
                     [attr.aria-pressed]="isPicked(courier)"
