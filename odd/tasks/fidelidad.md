@@ -110,10 +110,11 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
 - [x] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [x] T4a Activar y ver la tarjeta por enlace (`fidelidad-activar`)
-- [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
+- [x] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
-- [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
+- [x] T5b-1 Botón «Usar premio» en la caja y la mesa (`fidelidad-caja`)
+- [ ] T5b Saldo a favor (`fidelidad-saldo`) y pedidos en línea (`premio-linea`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [ ] T6c Avisos y campañas (`fidelidad-avisos`)
@@ -163,3 +164,10 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.
 - 2026-12-30 · T5a, corrección 6. La caja no reconocía los rechazos `LOYALTY_*`: decía «el sistema no pudo» y frenaba el cobro. Ahora muestra el motivo y quita el código, igual que con un cupón. Una venta ya confirmada (contra entrega, por cobrar o enviada) se cobra aunque cambie el cliente de la orden; una sin confirmar (`draft`, `created`) sigue exigiendo al dueño o quitar el código. En la mesa, quitar un producto que no pasa por cocina también avisa que el premio volvió.
 - 2026-12-30 · Preguntas abiertas antes de encender, sin tocar: (1) premio de porcentaje o de valor fuera de una mesa: al cancelar un producto conserva su descuento completo (50 % sobre $30.000 y se cancela la hamburguesa de $22.000: la limonada queda en $0). Lo decide Rafael. (2) IVA del premio: hoy va igual que promociones y cupones (T268); falta que lo confirme el contador.
+- 2026-12-30 · `fidelidad-caja` · La caja y la mesa muestran sellos, premio y motivo con el mismo bloque; escanear elige al cliente; alta y confirmación en el mostrador; una línea en el tiquete. Decisiones:
+  - La entrada para escanear con cámara o dar la tarjeta está en la ventana de elegir cliente. Sin cliente o sin tarjeta el carrito queda idéntico.
+  - Un celular nuevo dado en el mostrador nace confirmado; uno que ya era de un cliente se confirma con la persona presente.
+  - El premio pone su producto por el mismo camino que cualquier otro. Si pide opciones, el código entra cuando el producto esté en la venta.
+  - En la mesa poner o quitar el premio pide `store:orders:update`, el permiso que ya tenía cambiar el código de una orden. El cajero base no lo tiene.
+  - En el cobro de una orden guardada solo se informa: el premio se pone al editarla.
+  - Cuando el producto del premio está en la venta, esa unidad no cuenta como compra en la vista previa.

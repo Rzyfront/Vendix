@@ -88,6 +88,7 @@ import { TableAccountActions } from '../../account/table-account-actions.base';
 import { TableAccountWindowsComponent } from '../../components/table-account-windows/table-account-windows.component';
 import type { TableAccountAction, TableAccountActionId } from '../../utils/table-actions.util';
 import { VexFabClearDirective } from '../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
+import { LoyaltyPanelComponent } from '../../../../loyalty-counter/loyalty-panel.component';
 
 /** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
 interface SessionLine {
@@ -155,6 +156,7 @@ const HEADER_MENU_ACTIONS: readonly TableAccountActionId[] = [
     AlertBannerComponent,
     VexFabClearDirective,
     ReportPaymentLauncherComponent,
+    LoyaltyPanelComponent,
   ],
   templateUrl: './table-session-page.component.html',
   styleUrl: './table-session-page.component.scss',

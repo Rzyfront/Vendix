@@ -1,3 +1,5 @@
+import type { LoyaltyReward } from '../../../../loyalty-counter/loyalty-counter.model';
+import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -2200,6 +2202,52 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.onAddItems(line);
       component.onAddItems(line);
       expect(api.addItems).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('QUI-1492: premio de la tarjeta de fidelidad', () => {
+    const reward = { id: 7, reward_type: 'product', product_id: 9, variant_id: null } as LoyaltyReward;
+    const withCustomer = (items: TableSessionOrderItem[]): TableSession => {
+      const opened = session(items);
+      return { ...opened, order: { ...opened.order!, customer: { id: 5, first_name: 'Ana', last_name: 'Prueba' } } };
+    };
+    let applyCoupon: jasmine.Spy;
+
+    beforeEach(() => {
+      applyCoupon = jasmine.createSpy('applyOrderCoupon').and.returnValue(of({}));
+      (orders as any).applyOrderCoupon = applyCoupon;
+      spyOn(TestBed.inject(LoyaltyCounterService), 'prepare').and.returnValue(
+        of({ coupon_code: 'PREMIO-ABCD2345', product_id: 9, variant_id: null }),
+      );
+      api.getSession.and.returnValue(of(withCustomer([])));
+    });
+
+    it('agrega el producto que falta, pone el premio y relee la cuenta', () => {
+      component.session.set(withCustomer([]));
+      api.addItems.and.returnValue(of(withCustomer([])));
+      component.onUseLoyaltyReward(reward);
+      expect(api.addItems).toHaveBeenCalledOnceWith(7, [
+        { product_id: 9, product_variant_id: undefined, quantity: 1 },
+      ]);
+      expect(applyCoupon).toHaveBeenCalledOnceWith(30, 'PREMIO-ABCD2345');
+      expect(api.getSession).toHaveBeenCalled();
+    });
+
+    it('si el producto no se pudo agregar, no pone el premio', () => {
+      component.session.set(withCustomer([]));
+      api.addItems.and.returnValue(throwError(() => 'Sin existencias'));
+      component.onUseLoyaltyReward(reward);
+      expect(applyCoupon).not.toHaveBeenCalled();
+    });
+
+    it('quitarlo limpia el código, y en una cuenta dividida no se usa', () => {
+      component.session.set(withCustomer([]));
+      component.onRemoveLoyaltyReward();
+      expect(applyCoupon).toHaveBeenCalledOnceWith(30, null);
+      component.hasFinancialSplit.set(true);
+      component.onUseLoyaltyReward(reward);
+      expect(applyCoupon).toHaveBeenCalledTimes(1);
+      expect(api.addItems).not.toHaveBeenCalled();
     });
   });
 });

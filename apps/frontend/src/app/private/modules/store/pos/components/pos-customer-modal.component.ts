@@ -173,6 +173,12 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
              buscador nace limpio en cada apertura y su debounce pendiente muere al cerrar. -->
         @if (isOpen() && currentStep() === 'search') {
           <div class="space-y-4">
+            @if (loyaltyCard()) {
+              <app-button variant="outline" size="lg" [fullWidth]="true" (clicked)="loyaltyCardRequested.emit()">
+                <app-icon slot="icon" name="qr-code" [size]="16"></app-icon>
+                Tarjeta de fidelidad
+              </app-button>
+            }
             <app-inputsearch
               placeholder="Buscar por nombre, email o documento..."
               (search)="onSearch($event)"
@@ -793,6 +799,9 @@ export class PosCustomerModalComponent {
   readonly canUseFinalConsumer = input<boolean>(false);
   /** Emitido al pulsar «Cambiar a consumidor final». */
   readonly useFinalConsumer = output<void>();
+  /** QUI-1492 — ofrecer escanear o dar la tarjeta de fidelidad. */
+  readonly loyaltyCard = input<boolean>(false);
+  readonly loyaltyCardRequested = output<void>();
   readonly isOpenChange = output<boolean>();
   readonly closed = output<void>();
   readonly customerSelected = output<PosCustomer>();

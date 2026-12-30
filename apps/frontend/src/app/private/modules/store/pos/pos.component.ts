@@ -210,6 +210,10 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { formatPosDateTime } from './utils/pos-date-time.util';
 import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
+import { LoyaltyCardWindowComponent } from '../loyalty-counter/loyalty-card-window.component';
+import { LoyaltyCounterService } from '../loyalty-counter/loyalty-counter.service';
+import { isLoyaltyCardCode } from '../loyalty-counter/loyalty-counter.util';
+import { PosLoyaltyService } from './services/pos-loyalty.service';
 
 /**
  * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
@@ -254,6 +258,7 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
   selector: 'app-pos',
   standalone: true,
   imports: [
+    LoyaltyCardWindowComponent,
     UserAvatarComponent,
     ModalComponent,
     CustomerAddressPickerComponent,
@@ -887,7 +892,14 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
       (customerCreated)="onCustomerCreated($event)"
       (customerUpdated)="onCustomerUpdated($event)"
       (customerSelected)="onCustomerSelected($event)"
+      [loyaltyCard]="loyalty.open()"
+      (loyaltyCardRequested)="onLoyaltyCardRequested()"
     ></app-pos-customer-modal>
+
+    <!-- QUI-1492 — tarjeta de fidelidad; sin la función encendida no existe. -->
+    @if (loyalty.open()) {
+      <app-loyalty-card-window [customer]="posLoyalty.customer()" (picked)="onLoyaltyCustomerPicked($event)" />
+    }
 
     <!-- Ubicación/establecimiento del cliente para la cotización (S4) -->
     <app-modal
@@ -1576,8 +1588,21 @@ export class PosComponent {
     }
   }
 
+  /** QUI-1492 — tarjeta de fidelidad en la venta. */
+  protected readonly loyalty = inject(LoyaltyCounterService);
+  protected readonly posLoyalty = inject(PosLoyaltyService);
+  private readonly loyaltyWindow = viewChild(LoyaltyCardWindowComponent);
+
   constructor() {
     afterNextRender(() => this.focusSearchOnEntry());
+
+    this.loyalty.load();
+    const addReward = (product_id: number, variant_id: number | null) =>
+      this.addLoyaltyProduct(product_id, variant_id);
+    this.posLoyalty.addProduct = addReward;
+    this.destroyRef.onDestroy(() => {
+      if (this.posLoyalty.addProduct === addReward) this.posLoyalty.addProduct = null;
+    });
 
     // QUI-1224 — venta cobrada, guardada o vaciada: la siguiente orden empieza
     // con el encabezado en blanco.
@@ -2453,6 +2478,12 @@ export class PosComponent {
     typed?: { settled: () => void; showsCode: () => boolean },
   ): void {
     const settled = () => typed?.settled();
+    // QUI-1492 — la tarjeta de fidelidad elige al cliente; no es un producto.
+    const loyaltyWindow = this.loyaltyWindow();
+    if (loyaltyWindow && isLoyaltyCardCode(code)) {
+      void loyaltyWindow.read(code).finally(settled);
+      return;
+    }
     const child = this.productSelectionList()[0];
     if (!child) {
       settled();
@@ -2522,6 +2553,42 @@ export class PosComponent {
         // el que valida stock y emite los toasts.
         void child.onAddToCart(product).finally(settled);
       });
+  }
+
+  onLoyaltyCardRequested(): void {
+    this.onCustomerModalClosed();
+    this.loyaltyWindow()?.open();
+  }
+
+  /** La tarjeta dice de quién es: queda elegido como si lo hubieran buscado. */
+  onLoyaltyCustomerPicked(customerId: number): void {
+    const current = this.posLoyalty.customer();
+    if (current?.id === customerId) {
+      this.toastService.info(`Tarjeta de ${current.name} lista en esta venta.`);
+      return;
+    }
+    this.customerService
+      .lookupCustomerById(customerId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((result) => {
+        if (result.status === 'found') this.onCustomerSelected(result.customer);
+        else this.toastService.error('No se pudo cargar el cliente de la tarjeta. Búscalo por su nombre.');
+      });
+  }
+
+  /** El producto del premio entra por el mismo camino que cualquier otro. */
+  private async addLoyaltyProduct(productId: number, variantId: number | null): Promise<void> {
+    const child = this.productSelectionList()[0];
+    const product: any =
+      child && (await firstValueFrom(this.productService.getCatalogProductById(String(productId))));
+    if (!child || !product) {
+      this.toastService.error('No se pudo cargar el producto del premio. Agrégalo a la venta.');
+      return;
+    }
+    const variant = (product.product_variants ?? []).find(
+      (candidate: PosProductVariant) => Number(candidate.id) === variantId,
+    );
+    await (variant ? child.onVariantSelected(variant, product) : child.onAddToCart(product));
   }
 
   onClearCart(): void {

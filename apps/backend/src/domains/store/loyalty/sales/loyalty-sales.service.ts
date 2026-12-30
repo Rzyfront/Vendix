@@ -233,31 +233,49 @@ export class LoyaltySalesService {
     };
   }
 
-  /** Los descuentos de la venta se reparten por valor; el último centavo va en la última línea. */
-  private async lines(store_id: number, { items, discounts = 0 }: LoyaltyPreviewDto) {
+  /** El premio puesto sale de su producto; los demás descuentos se reparten por valor. */
+  private async lines(store_id: number, { items, discounts = 0, coupon_code }: LoyaltyPreviewDto) {
     const ids = items.flatMap((item) => item.product_id ?? []);
-    const products = await this.prisma.products.findMany({
-      where: { id: { in: ids }, store_id },
-      select: { id: true, product_categories: { select: { category_id: true } } },
-    });
-    const total = items.reduce((sum, item) => sum + item.total, 0);
-    let left = Math.min(discounts, total);
-    let rest = total;
-    return items.map((item) => {
-      const share = rest > 0 ? Math.round(((left * item.total) / rest) * 100) / 100 : 0;
+    const [products, reward] = await Promise.all([
+      this.prisma.products.findMany({
+        where: { id: { in: ids }, store_id },
+        select: { id: true, product_categories: { select: { category_id: true } } },
+      }),
+      coupon_code
+        ? this.prisma.coupons.findFirst({
+            where: { store_id, code: coupon_code, loyalty_reward_id: { not: null } },
+            select: { discount_value: true, coupon_products: { select: { product_id: true } } },
+          })
+        : null,
+    ]);
+    let left = Math.min(discounts, items.reduce((sum, item) => sum + item.total, 0));
+    const free_product = reward?.coupon_products[0]?.product_id;
+    const free = free_product == null ? -1 : items.findIndex((item) => item.product_id === free_product);
+    const free_amount =
+      free < 0
+        ? 0
+        : cents(Math.min(left, Number(reward!.discount_value), items[free].total / items[free].quantity));
+    left -= free_amount;
+    const totals = items.map((item, i) => cents(item.total - (i === free ? free_amount : 0)));
+    let rest = totals.reduce((sum, total) => sum + total, 0);
+    return items.map((item, i) => {
+      // El último centavo va en la última línea.
+      const share = rest > 0 ? cents((left * totals[i]) / rest) : 0;
       left -= share;
-      rest -= item.total;
+      rest -= totals[i];
       const product = products.find((row) => row.id === item.product_id);
       return {
         product_id: product?.id ?? null,
         variant_id: item.variant_id ?? null,
         category_ids: (product?.product_categories ?? []).map((row) => row.category_id),
         quantity: item.quantity,
-        net_amount: Math.round((item.total - share) * 100) / 100,
+        net_amount: cents(totals[i] - share),
         refunded_quantity: 0,
         refunded_amount: 0,
-        reward_units: 0,
+        reward_units: i === free ? 1 : 0,
       };
     });
   }
 }
+
+const cents = (value: number): number => Math.round(value * 100) / 100;

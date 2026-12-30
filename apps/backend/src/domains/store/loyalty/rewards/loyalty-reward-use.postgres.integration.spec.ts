@@ -43,6 +43,7 @@ import { RecipesService } from '../../recipes/recipes.service';
 import { TableSessionsService } from '../../tables/table-sessions.service';
 import { TaxesService } from '../../taxes/taxes.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { LoyaltySalesService } from '../sales/loyalty-sales.service';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { claimLoyaltyRewardInTx } from './loyalty-reward-claim.util';
 import { LoyaltyRewardSweepJob } from './loyalty-reward-sweep.job';
@@ -1187,6 +1188,24 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     expect([await ask(), await ask(scan_code)]).toEqual(['LOYALTY_REWARD_CARD_REQUIRED', 'LOYALTY_REWARD_CARD_REQUIRED']);
     await db.loyalty_cards.update({ where: { id: card.id }, data: { link_status: 'confirmed' } });
     expect(await ask(scan_code)).toBe('sin error');
+  });
+
+  it('antes de cobrar, la unidad que regala el premio no suma sello', async () => {
+    const w = await newWorld();
+    await db.loyalty_program_versions.update({
+      where: { id: w.version_id }, data: { earn_mode: 'product', max_stamps_per_sale: 5 },
+    });
+    await db.loyalty_program_items.create({ data: { version_id: w.version_id, product_id: w.burger.id } });
+    const { coupon_code } = await prepare(w.shop, await newReward(w));
+    const sales = new LoyaltySalesService(globalPrisma, loyalty, new LoyaltyLedgerService(globalPrisma, loyalty, quiet()));
+    const stamps = async (quantity: number, code?: string) =>
+      (
+        await sales.preview(w.shop.store_id, {
+          customer_id: w.customer_id, coupon_code: code, discounts: code ? 22_000 : 0,
+          items: [{ product_id: w.burger.id, quantity, total: 22_000 * quantity }, { product_id: w.lemonade.id, quantity: 1, total: 8_000 }],
+        })
+      ).stamps;
+    expect([await stamps(2), await stamps(2, coupon_code), await stamps(1, coupon_code)]).toEqual([2, 1, 0]);
   });
 
   it('un cupón normal sigue igual', async () => {

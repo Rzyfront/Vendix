@@ -9,7 +9,7 @@ import {
   TimelineVariant,
 } from '../../../../../../shared/components/timeline/timeline.interfaces';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
-import { readInsufficientStockItems } from '../../../../../../core/utils/parse-api-error';
+import { parseApiError, readInsufficientStockItems } from '../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../core/utils/stock-shortage.util';
 import { canConfirmTablePayments } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { resolvePosLayout } from '../../../../../../core/utils/layout-mode.util';
@@ -46,6 +46,14 @@ import { PosTicketService } from '../../../pos/services/pos-ticket.service';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
 import { LodgingReservationsService } from '../../../hospitality/reservations/services/lodging-reservations.service';
 import type { InHouseRoom } from '../../../hospitality/reservations/interfaces/folio.interface';
+import type {
+  LoyaltyReward,
+  LoyaltySaleCustomer,
+  LoyaltySaleLine,
+  PreparedLoyaltyReward,
+} from '../../../loyalty-counter/loyalty-counter.model';
+import { LoyaltyCounterService } from '../../../loyalty-counter/loyalty-counter.service';
+import { hasRewardProduct } from '../../../loyalty-counter/loyalty-counter.util';
 import type { AddItemsAccountLine } from '../components/add-items-modal/add-items-modal.component';
 import type { TablePaymentSubmit } from '../components/table-payment-modal/table-payment-modal.component';
 import {
@@ -75,6 +83,7 @@ export const ACCOUNT_CHANGED_WHILE_CHARGING =
 @Directive()
 export abstract class TableAccountActions {
   protected readonly tablesService = inject(TablesService);
+  protected readonly loyalty = inject(LoyaltyCounterService);
   protected readonly kitchenService = inject(KitchenTicketsService);
   protected readonly posTicket = inject(PosTicketService);
   protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
@@ -836,7 +845,8 @@ export abstract class TableAccountActions {
     this.isAddItemsOpen.set(true);
   }
 
-  onAddItems(items: TableSessionAddItem[]): void {
+  /** `added`: qué sigue cuando los productos ya están en la cuenta. */
+  onAddItems(items: TableSessionAddItem[], added?: () => void): void {
     if (this.hasFinancialSplit()) return;
     const id = this.session()?.id;
     // Un segundo toque mientras se guarda agregaría (y enviaría) todo dos veces.
@@ -854,6 +864,7 @@ export abstract class TableAccountActions {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.announceAdded(items.length, beforeIds);
+          added?.();
           if (s.loyalty_reward_released) {
             this.toastService.info('El premio ya no aplica en esta cuenta y volvió a la tarjeta del cliente.');
           }
@@ -1253,6 +1264,117 @@ export abstract class TableAccountActions {
       return;
     }
     this.isAssignCustomerOpen.set(true);
+  }
+
+  // ── QUI-1492 — tarjeta de fidelidad ────────────────────────────────────
+
+  readonly loyaltyCustomer = computed<LoyaltySaleCustomer | null>(() => {
+    const customer = this.customer();
+    return customer
+      ? { id: customer.id, name: `${customer.first_name} ${customer.last_name ?? ''}`.trim() }
+      : null;
+  });
+
+  readonly loyaltyLines = computed<LoyaltySaleLine[]>(() =>
+    this.items()
+      .filter((item) => !item.cancelled_at)
+      .map((item) => ({
+        product_id: item.product_id ?? undefined,
+        variant_id: item.product_variant_id ?? undefined,
+        quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
+        total: Number(item.total_before_discount ?? item.final_total_price ?? item.total_price ?? 0) || 0,
+      })),
+  );
+
+  readonly loyaltyDiscounts = computed(() => {
+    const order = this.session()?.order;
+    const gross = this.loyaltyLines().reduce((sum, line) => sum + line.total, 0);
+    return Math.max(0, gross - (this.orderTotal() - (Number(order?.tip_amount ?? 0) || 0)));
+  });
+
+  /** Cambiar el código de la cuenta es editar la orden: lo permite el mismo permiso. */
+  readonly canUseLoyaltyReward = computed(() =>
+    this.authFacade.userPermissions().includes('store:orders:update'),
+  );
+
+  readonly showsLoyalty = computed(
+    () => !this.isClosed() && !this.isAccountSettled() && !this.awaitsTransfer(),
+  );
+
+  readonly loyaltyBusy = signal(false);
+
+  /** Deja el premio puesto antes de cobrar; si falta su producto, lo agrega. */
+  onUseLoyaltyReward(reward: LoyaltyReward): void {
+    const customer = this.customer();
+    if (!customer || this.loyaltyBusy() || this.hasFinancialSplit() || this.isAddingItems()) return;
+    this.loyaltyBusy.set(true);
+    this.loyalty
+      .prepare(reward.id, customer.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (prepared) => {
+          this.loyaltyBusy.set(false);
+          this.putLoyaltyReward(prepared);
+        },
+        error: (error: unknown) => {
+          this.loyaltyBusy.set(false);
+          this.toastService.error(parseApiError(error).userMessage);
+        },
+      });
+  }
+
+  /** El premio vuelve a la tarjeta; el producto queda en la cuenta a su precio. */
+  onRemoveLoyaltyReward(): void {
+    this.setAccountCode(null, 'El premio volvió a la tarjeta del cliente.');
+  }
+
+  private putLoyaltyReward(prepared: PreparedLoyaltyReward): void {
+    const apply = () => this.setAccountCode(prepared.coupon_code, 'Premio aplicado');
+    if (prepared.product_id == null || hasRewardProduct(this.loyaltyLines(), prepared)) {
+      apply();
+      return;
+    }
+    this.onAddItems(
+      [
+        {
+          product_id: prepared.product_id,
+          product_variant_id: prepared.variant_id ?? undefined,
+          quantity: 1,
+        },
+      ],
+      apply,
+    );
+  }
+
+  private setAccountCode(code: string | null, done: string): void {
+    const session = this.session();
+    if (!session || this.loyaltyBusy()) return;
+    this.loyaltyBusy.set(true);
+    this.storeOrdersService
+      .applyOrderCoupon(session.order_id, code)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.loyaltyBusy.set(false);
+          this.toastService.success(done);
+          this.loadSession(session.id, { silent: true });
+        },
+        error: (error: unknown) => {
+          this.loyaltyBusy.set(false);
+          this.toastService.error(this.describeAddOrPayError(error, 'No se pudo cambiar el premio de la cuenta'));
+          // El producto pudo entrar y el total no bajar: se relee para no mostrar algo viejo.
+          this.loadSession(session.id, { silent: true });
+        },
+      });
+  }
+
+  onLoyaltyCustomerPicked(customerId: number): void {
+    const current = this.loyaltyCustomer();
+    if (current?.id === customerId) {
+      this.toastService.info(`Tarjeta de ${current.name} lista en esta cuenta.`);
+      return;
+    }
+    this.onAssignCustomer(customerId);
   }
 
   onAssignCustomer(customerId: number | null): void {

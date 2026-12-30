@@ -305,6 +305,10 @@
 **/layouts/store-ecommerce/store-ecommerce-layout.bottom-bar.spec.ts
 **/layouts/store-ecommerce/store-ecommerce-layout.mesa-link.spec.ts
 **/legal/document-viewer/legal-document-metadata.spec.ts
+**/loyalty-counter/loyalty-card-window.component.spec.ts
+**/loyalty-counter/loyalty-counter.service.spec.ts
+**/loyalty-counter/loyalty-counter.util.spec.ts
+**/loyalty-counter/loyalty-panel.component.spec.ts
 **/manufacturing/orders/components/complete-order-modal/complete-order-modal.component.spec.ts
 **/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts
 **/manufacturing/orders/pages/orders-list-page/orders-list-page.plant-url.spec.ts
@@ -487,6 +491,7 @@
 **/pos/models/pos-line-option-ids.spec.ts
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
+**/pos/pos.component.loyalty-scan.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
 **/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
@@ -495,6 +500,7 @@
 **/pos/services/pos-cart.service.spec.ts
 **/pos/services/pos-cash-register.service.spec.ts
 **/pos/services/pos-customer.service.spec.ts
+**/pos/services/pos-loyalty.service.spec.ts
 **/pos/services/pos-order.service.spec.ts
 **/pos/services/pos-payment.service.spec.ts
 **/pos/services/pos-pre-cuenta-print.service.spec.ts
