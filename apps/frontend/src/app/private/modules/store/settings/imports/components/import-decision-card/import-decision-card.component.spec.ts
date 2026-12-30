@@ -507,6 +507,13 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(ask('location', 'products')).toBe('¿A qué bodega entra este inventario?');
   });
 
+  it('una bodega que el archivo nombra y no existe pregunta si la creamos, no a qué bodega entra (u6-07)', () => {
+    const ask = (names: string[]) =>
+      importDecisionText(importDecisionFixture({ kind: 'location', column: 'new', details: { names } }), { sheet: '', column: '', target: 'inventory_adjustments' });
+    expect(ask(['Norte'])).toEqual({ title: 'No tienes la bodega «Norte». ¿La creamos?', name: 'Bodega nueva' });
+    expect(ask(['Norte', 'Sur'])).toEqual({ title: 'Hay 2 bodegas que no tienes. ¿Las creamos?', name: 'Bodegas nuevas' });
+  });
+
   describe('asientos automáticos e inventario inicial (u5-31, §6.5)', () => {
     const MARK = '~a1b2c3d4e5f6';
     const cases: [string, boolean][] = [

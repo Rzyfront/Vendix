@@ -387,6 +387,13 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       render(importReviewFixture({ tables: [sheet], decisions: [location], stock_entry: null }));
       expect(line('stock:0')).toBe('Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario');
       fixture.destroy();
+      // «Crear esta bodega» is of the same kind and says no warehouse (u6-07).
+      const create = importDecisionFixture({
+        id: '92', kind: 'location', column: 'new', table_id: '10', status: 'resolved', chosen: 'create', options: [{ value: 'create', label: 'Crear esta bodega' }],
+      });
+      render(importReviewFixture({ tables: [sheet], decisions: [create, location], stock_entry: null }));
+      expect(line('stock:0')).toBe('Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario');
+      fixture.destroy();
       render(importReviewFixture({ tables: [{ ...sheet, movement: 'initial_stock' }], stock_entry: stockEntry() }));
       expect(line('stock:0')).toBe('Stock inicial de 120 filas de existencias: cambia tu inventario');
       expect(line('stock:1')).toContain('Se registrarán 367 asientos');
