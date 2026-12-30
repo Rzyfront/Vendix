@@ -160,8 +160,12 @@ export interface CrmMessageMedia {
   filename: string | null;
   /** Original file, by signed URL. */
   url: string | null;
-  /** QUI-1524 · Compressed preview; older messages do not have it. */
+  /**
+   * QUI-1524 · Small still picture of a photo or sticker. Null in older
+   * messages and in other files: use `url`. An animated sticker only moves in `url`.
+   */
   thumb_url?: string | null;
+  /** Size of the original file; null in older messages. */
   size_bytes?: number | null;
   error: string | null;
 }
