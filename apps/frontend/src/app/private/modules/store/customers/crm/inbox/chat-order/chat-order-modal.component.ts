@@ -309,6 +309,8 @@ export class ChatOrderModalComponent implements OnInit {
   /** Kept mounted once used: going to «Recoger» and back keeps the address. */
   protected readonly deliveryUsed = signal(false);
   private readonly shippingMethods = signal<PosShippingMethod[] | null>(null);
+  protected readonly shippingFailed = signal(false);
+  protected readonly loadingShipping = signal(false);
   protected readonly homeMethods = computed(() =>
     (this.shippingMethods() ?? []).filter((method) => method.type !== 'pickup'),
   );
@@ -441,6 +443,7 @@ export class ChatOrderModalComponent implements OnInit {
   });
   private readonly deliveryIssue = computed(() => {
     if (this.delivery() !== 'delivery') return null;
+    if (this.shippingFailed()) return 'No se pudieron cargar los métodos de domicilio: vuelve a intentarlo.';
     if (!this.methodsLoaded()) return 'Espera a que carguen los métodos de domicilio.';
     const step = this.step();
     if (!step || !this.homeMethods().length) {
@@ -455,6 +458,7 @@ export class ChatOrderModalComponent implements OnInit {
     const address = step.address();
     if (!address?.address_line1) return 'Escribe la dirección del domicilio.';
     if (!address.city || !address.state_province) return 'Elige el departamento y la ciudad del domicilio.';
+    if (!address.phone_number?.trim()) return 'Escribe el teléfono de quien recibe.';
     return 'Completa los datos del domicilio.';
   });
   private readonly paymentIssue = computed(() => paymentsIssue(this.paymentRows(), this.total()));
@@ -532,7 +536,8 @@ export class ChatOrderModalComponent implements OnInit {
       const step = this.step();
       const text = this.draft()?.delivery.address ?? null;
       const customer = this.customer()?.id ?? null;
-      if (!step || this.customerLoading() || (!text && !untracked(this.handAddress))) return;
+      const fallbackPhone = !customer ? (this.draft()?.customer.phone || this.chatPhone()) : null;
+      if (!step || this.customerLoading() || (!text && !untracked(this.handAddress) && !fallbackPhone)) return;
       if (!step.selectedShippingMethod() || !step.methodsLoaded()) return;
       step.addressScope();
       const timer = setTimeout(() => this.placeAddress(step, text, customer));
@@ -1001,7 +1006,25 @@ export class ChatOrderModalComponent implements OnInit {
       }
       this.handAddress.set(null);
     }
-    if (!text) return;
+    if (!text) {
+      // Without an address in the messages, a delivery with alias still starts with the chat phone.
+      const phone = !customer ? (this.draft()?.customer.phone || this.chatPhone()) : null;
+      if (phone && !step.address() && !step.addressByHand()) {
+        const only = step.addressScope()?.single_municipality ?? null;
+        step.prefillTypedAddress({
+          address_line1: null,
+          address_line2: null,
+          city: only?.city ?? null,
+          state_province: only?.state_province ?? null,
+          country_code: only?.country_code || 'CO',
+          postal_code: null,
+          phone_number: phone,
+          latitude: null,
+          longitude: null,
+        });
+      }
+      return;
+    }
     const read = this.draft();
     const said = read?.delivery.city ?? null;
     const before = this.placed();
@@ -1036,11 +1059,20 @@ export class ChatOrderModalComponent implements OnInit {
     });
   }
 
-  private async loadShipping(): Promise<void> {
+  protected async loadShipping(): Promise<void> {
+    if (this.loadingShipping()) return;
+    this.loadingShipping.set(true);
     try {
-      this.shippingMethods.set(await firstValueFrom(this.shipping.getShippingMethods()));
+      const methods = await firstValueFrom(this.shipping.getShippingMethods());
+      if (this.destroyed) return;
+      this.shippingFailed.set(false);
+      this.shippingMethods.set(methods);
     } catch {
+      if (this.destroyed) return;
+      this.shippingFailed.set(true);
       this.shippingMethods.set([]);
+    } finally {
+      if (!this.destroyed) this.loadingShipping.set(false);
     }
   }
 

@@ -350,6 +350,18 @@
                 [canOverridePrice]="canOverridePrice()"
                 [addressForOrderOnly]="true"
               ></app-pos-shipping-step>
+            } @else if (shippingFailed()) {
+              <div class="flex flex-wrap items-center gap-2 text-sm text-warning" role="alert" data-testid="shipping-methods-failed">
+                <span class="min-w-0 flex-1 font-semibold">No se pudieron cargar los métodos de domicilio.</span>
+                <button
+                  type="button"
+                  class="min-h-10 font-semibold text-primary hover:underline sm:min-h-8"
+                  [disabled]="loadingShipping()"
+                  (click)="loadShipping()"
+                >
+                  Reintentar
+                </button>
+              </div>
             } @else if (methodsLoaded()) {
               <p class="text-sm font-semibold text-warning" role="alert" data-testid="no-home-methods">
                 La tienda no tiene métodos de domicilio activos. Configúralos en Envíos o entrega en tienda.

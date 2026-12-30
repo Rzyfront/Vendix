@@ -75,10 +75,17 @@ class ShippingStepStub {
   readonly address = signal<Record<string, unknown> | null>(null);
   readonly addressId = signal<number | null>(null);
   readonly addressByHand = signal(false);
-  readonly shippingCost = computed(() => (this.address() ? 6000 : 0));
+  readonly shippingCost = computed(() => (this.address()?.['address_line1'] ? 6000 : 0));
   readonly quoteResolving = signal(false);
   readonly quoteFailure = signal<'unlocated' | 'no_rate' | 'error' | null>(null);
-  readonly canConfirm = computed(() => !!this.address()?.['city'] && !this.quoteFailure());
+  readonly canConfirm = computed(
+    () =>
+      !!this.address()?.['address_line1'] &&
+      !!this.address()?.['city'] &&
+      !!this.address()?.['state_province'] &&
+      !!this.address()?.['phone_number'] &&
+      !this.quoteFailure(),
+  );
   readonly showAddressErrors = signal(false);
   readonly clientDeliveryDetails = signal(null);
   readonly flashValidation = jasmine.createSpy('flashValidation');
@@ -108,7 +115,7 @@ class ShippingStepStub {
     this.put(address);
   }
   selectSavedAddress(id: number): void {
-    this.put({ id, address_line1: 'Guardada', city: 'Cali' });
+    this.put({ id, address_line1: 'Guardada', city: 'Cali', state_province: 'Valle', phone_number: '300' });
   }
   /** What the person types, moves on the map or taps. */
   byHand(address: Record<string, unknown>): void {
@@ -231,6 +238,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let phone: string;
   let promotions: jasmine.Spy;
   let methods: jasmine.Spy;
+  let shippingMethods: jasmine.Spy;
   let optionGroups: jasmine.Spy;
   let searchProducts: jasmine.Spy;
   let stockScope: string;
@@ -273,6 +281,9 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       saleUnitsFor: () => [],
     };
     methods = jasmine.createSpy('getEnabledMethods').and.returnValue(of(METHODS));
+    shippingMethods = jasmine
+      .createSpy('getShippingMethods')
+      .and.returnValue(of([{ id: 4, name: 'Domicilio', type: 'own_fleet', is_active: true }]));
     promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
@@ -351,7 +362,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         },
         {
           provide: PosShippingService,
-          useValue: { getShippingMethods: () => of([{ id: 4, name: 'Domicilio', type: 'own_fleet', is_active: true }]) },
+          useValue: { getShippingMethods: shippingMethods },
         },
         {
           provide: PosCustomerService,
@@ -841,6 +852,22 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       );
     });
 
+    it('prefills the chat phone when switching to delivery with an alias and no message address', async () => {
+      pickup();
+      await open(noCustomer);
+      await press('use-alias');
+      await press('delivery-delivery');
+      expect(step().address()?.['phone_number']).toBe('+573005551234');
+      expect(step().address()?.['city']).toBe('Cali');
+      await blocked('Escribe la dirección');
+      step().byHand({ address_line1: 'Carrera 5 #12-30' });
+      await settle();
+      await press('create-order');
+      expect(sent().sale).toEqual(
+        jasmine.objectContaining({ customer_alias: 'Ana Ruiz', delivery_type: 'home_delivery' }),
+      );
+    });
+
     it('replaces the customer of the chat, who comes back when it is removed', async () => {
       pickup();
       await open();
@@ -905,6 +932,28 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       await settle();
       await blocked('No hay tarifa de envío');
     });
+
+    it('asks for the recipient phone when the delivery address has none', async () => {
+      phone = '';
+      await open();
+      await blocked('teléfono de quien recibe');
+      step().byHand({ phone_number: '3001234567' });
+      await settle();
+      await press('create-order');
+      expect(inbox.createOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('shipping methods that fail to load can be retried', async () => {
+      shippingMethods.and.returnValue(throwError(() => new Error('offline')));
+      await open();
+      expect(text('shipping-methods-failed')).toContain('No se pudieron cargar los métodos de domicilio');
+      await blocked('No se pudieron cargar los métodos de domicilio');
+      shippingMethods.and.returnValue(of([{ id: 4, name: 'Domicilio', type: 'own_fleet', is_active: true }]));
+      await press('shipping-methods-failed');
+      expect(all('shipping-methods-failed').length).toBe(0);
+      await press('create-order');
+      expect(inbox.createOrder).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('the summary lists the products with their quantity and the shipping (QUI-1513)', async () => {
@@ -961,7 +1010,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       await settle();
       await press('read-again');
     };
-    const TYPED: Record<string, unknown> = { address_line1: 'Carrera 8 #12-40', address_line2: 'Apto 5', city: 'Cali', latitude: 3.4, longitude: -76.5 };
+    const TYPED: Record<string, unknown> = { address_line1: 'Carrera 8 #12-40', address_line2: 'Apto 5', city: 'Cali', state_province: 'Valle', phone_number: '300', latitude: 3.4, longitude: -76.5 };
 
     for (const [how, address] of [['typed', TYPED], ['saved and tapped', { ...TYPED, id: 9 }]] as Array<[string, Record<string, unknown>]>) {
       it(`${how} before any message had one stays, and the new one is offered`, async () => {
