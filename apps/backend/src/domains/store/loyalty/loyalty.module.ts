@@ -37,6 +37,9 @@ import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
 import { LoyaltyCatalogService } from './programs/loyalty-catalog.service';
 import { LoyaltyProgramsService } from './programs/loyalty-programs.service';
+import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
+import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
+import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
 import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.service';
@@ -57,6 +60,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyCardsController,
     LoyaltySalesController,
     LoyaltyIssuersController,
+    LoyaltyRewardsController,
     PassLogoController,
   ],
   providers: [
@@ -66,6 +70,8 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyTurnService,
     LoyaltyCardsService,
     LoyaltyBalanceAlert,
+    LoyaltyRewardsService,
+    LoyaltyRewardSweepJob,
     PlatformOrgService,
     LoyaltyEvaluateQueue,
     LoyaltyEvaluateProcessor,

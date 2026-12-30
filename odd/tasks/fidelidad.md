@@ -96,6 +96,18 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - Si el avance de una tarjeta no es la suma de su libro, Vendix recibe un aviso por negocio.
 - `GET store/loyalty/orders/:id` y `POST store/loyalty/preview` solo leen. La primera responde `pending` si la última medición no vio el pago o el estado actual de la venta.
 
+**Usar el premio** (`loyalty/rewards/`)
+- Manda la fila de `loyalty_rewards`; el cupón personal (`loyalty_reward_id`) es solo la forma de descontarlo. Vigencia, cupo y dueño salen del premio, no del cupón.
+- Mientras una orden tenga el cupón de un premio, el premio está apartado o usado para ella. Se aparta antes de guardar el pago o llamar a la pasarela y queda usado cuando entra el dinero, la venta queda en $0 o se confirma a crédito. Contra entrega o pago por confirmar: apartado.
+- `claimLoyaltyRewardInTx` y `releaseLoyaltyRewardInTx` son las únicas que lo cambian. Repetirlas no cambia nada y nunca pasan de usado a apartado.
+- Descuenta una unidad de una sola línea, hasta su precio de catálogo y después de la promoción. Los adicionales se pagan. Sin su producto en esa sede, descuenta lo que valía al ganarlo.
+- Vuelve a la tarjeta cuando se cancela la orden o se devuelve completa la línea que entregó, no porque la orden diga `refunded`. Le queda su vencimiento o una semana, lo que sea más tarde.
+- Si el producto del premio ya volvió, cobrar otra vez esa orden no lo vuelve a tomar; el cupón queda en la orden como historia.
+- Un premio que ya es de una orden abierta se cobra aunque venza o se apague la función.
+- `validate` solo acepta un premio de quien también lo aparta (`opts.loyalty`); para los demás el código no existe.
+- `loyalty-reward-sweep`, cada 5 minutos, pone cada premio como dice su orden.
+- IVA e INC: la misma regla de los cupones (`coupon-line-discount.util`, `order-discount-tax.util`); se cambia ahí.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -114,7 +126,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T4a Activar y ver la tarjeta por enlace (`fidelidad-activar`)
 - [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
-- [ ] T5 Premios
+- [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
+- [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [ ] T6c Avisos y campañas (`fidelidad-avisos`)
@@ -153,7 +166,6 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · T3b. Se conecta el cálculo a las ventas. Marcar «No llegó» o deshacerlo emite `payment_validation.collected_changed`; el dinero no se mueve.
 - 2026-12-29 · T3b. El barrido mira también abonos de Cartera, separados y verificaciones, no solo pagos y devoluciones. No mira lo anterior a la entrada de la sede al programa.
 - 2026-12-29 · T3b. El descuadre entre avance y libro ya abre un incidente (`loyalty_ledger`).
-- 2026-12-29 · Pendiente en `fidelidad-premio`: marcar usado el premio al pagar y soltarlo al cancelar la orden. `preview` lista los premios disponibles sin mirar si aplican a esa venta.
 - 2026-12-30 · T3b, corrección 1. Anular el pago, corregir el cliente y cobrar de nuevo dejaba el sello en la tarjeta del primero, y `preview` mostraba sus premios al segundo. La salida del hotel anota `customer_changed` al facturar a una empresa: el sello es del huésped que pagó.
 - 2026-12-30 · T2, corrección 5. Borrar una presentación que fue premio de una versión vieja chocaba con la base y el producto no se guardaba. Ahora se suelta sola si nadie la necesita; si es el premio de hoy o la gana una tarjeta en curso, dice dónde cambiarla. Una sede desactivada ya no impide cambiar el premio y se puede quitar. `loyalty_paused_at` pasa a `20270703090000`.
 - 2026-12-30 · T4a, corrección 2. Con tiquetes ajenos se podía llenar una tarjeta que ya existía. Al unir `fidelidad-sellos`, si medir la compra falla al activar, se pide otra vez con `LoyaltyEvaluatorService.wake`.
@@ -163,6 +175,16 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Por confirmar con Rafael: quien activó antes de encender Google ve el aviso de datos junto al botón, pero no queda registro de que lo aceptó.
 - 2026-12-30 · T4a, corrección 3. `GET ecommerce/loyalty/card` puede traer `card_token`: el enlace propio que reemplaza al que se abrió. `fidelidad-google` debe crear el pase con ese enlace, porque los del anterior quedan anulados.
 - 2026-12-30 · T4a, corrección 4. Activar con el celular de otro cliente ya no pone ese cliente en la orden: el sello va por el enlace y la factura sale como antes. En la mesa, quien solo dio su nombre o su correo también suma. `fidelidad-tienda` y `fidelidad-caja` no deben leer `orders.customer_id` para saber si una compra tiene tarjeta: usar `GET store/loyalty/orders/:id`.
+- 2026-12-30 · T5a. Sin migraciones. La pantalla de caja pide el código con `POST store/loyalty/rewards/:id/prepare` y lo manda como cualquier cupón.
+- 2026-12-30 · T5a, corrección 1. Una orden entregada, con el premio devuelto y un pago anulado, lo volvía a gastar al cobrarse. La mesa avisa también si pierde el premio al agregar productos. Un borrador abandonado sigue reteniendo el premio hasta que se cancele.
+- 2026-12-30 · T5a, corrección 2. Modificar en la caja una orden creada no dejaba quitar ni cambiar el premio: soltarlo ya ponía en 0 el contador y el editor quería restarlo otra vez. En la mesa, cambiar o quitar el cliente devuelve el premio a su dueño y lo avisa; una cuenta dividida no se toca.
+- 2026-12-30 · T5a, corrección 3. Cancelar el producto del premio desde el detalle o cocina devolvía el premio y dejaba su descuento. Ahora los totales se corrigen en la misma transacción (`recalcOrderTotalsAfterItemCancelInTx`): fuera de una mesa quedan solo los descuentos de los demás productos; en una mesa abierta se recotiza. El código en minúsculas sirve al modificar y al cobrar, y el barrido vuelve a mirar la orden con ella bloqueada.
+- 2026-12-30 · T5a, corrección 5. Cancelar el producto del premio y volver a agregarlo con «Modificar Orden» lo descontaba sin gastarlo: quedaba su fila en `coupon_uses`. Ahora se borra al quitar el cupón de la orden, y «Modificar» aparta el premio antes de descontarlo.
+- 2026-12-30 · Por decidir: fuera de una mesa, un premio de porcentaje o de valor conserva su descuento completo al cancelar un producto, igual que un cupón de hoy.
+- 2026-12-30 · Límites conocidos: devolver solo algunas unidades de la línea del premio no lo devuelve; una línea con descuento no deja cancelar solo unas unidades sin entregar; con lista de precios menor al catálogo, un adicional puede quedar cubierto hasta el precio de catálogo.
+- 2026-12-30 · Encontrado, sin tocar: 20 cobros a la vez en un mismo proceso agotan las 20 conexiones a la base (`DATABASE_POOL_MAX`) y todos fallan a los 20 segundos, con premio o sin él.
 - 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.
 - 2026-12-30 · T2, corrección 8. Quitar una presentación avisa cuántos premios ganados quedan sin reclamar, y el premio guarda su nombre completo («Café · Grande»). Donde Vendix no ofrece la función se quita sin preguntar: si después se vuelve a encender, el premio de ese programa queda como «cualquier presentación» y hay que revisarlo antes. Los valores salen en la moneda de cada tienda.
 - 2026-12-30 · Antes de encender: revisión en pantalla de Marketing › Fidelidad a 360 px, en oscuro, con teclado y con el cartel impreso.
+- 2026-12-30 · T5a, corrección 6. La caja no reconocía los rechazos `LOYALTY_*`: decía «el sistema no pudo» y frenaba el cobro. Ahora muestra el motivo y quita el código, igual que con un cupón. Una venta ya confirmada (contra entrega, por cobrar o enviada) se cobra aunque cambie el cliente de la orden; una sin confirmar (`draft`, `created`) sigue exigiendo al dueño o quitar el código. En la mesa, quitar un producto que no pasa por cocina también avisa que el premio volvió.
+- 2026-12-30 · Preguntas abiertas antes de encender, sin tocar: (1) premio de porcentaje o de valor fuera de una mesa: al cancelar un producto conserva su descuento completo (50 % sobre $30.000 y se cancela la hamburguesa de $22.000: la limonada queda en $0). Lo decide Rafael. (2) IVA del premio: hoy va igual que promociones y cupones (T268); falta que lo confirme el contador.

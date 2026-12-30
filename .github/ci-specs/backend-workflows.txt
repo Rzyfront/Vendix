@@ -401,6 +401,7 @@ src/domains/store/loyalty/passes/google/google-wallet.spec.ts
 src/domains/store/loyalty/passes/issuer-key.spec.ts
 src/domains/store/loyalty/passes/pass-images.service.spec.ts
 src/domains/store/loyalty/programs/program-rules.spec.ts
+src/domains/store/loyalty/rewards/loyalty-reward.rules.spec.ts
 src/domains/store/loyalty/rules/loyalty-rules.spec.ts
 src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts

@@ -553,7 +553,7 @@ export class TemplateTokenResolver {
     storeUrl: string,
   ): Promise<Group> {
     const coupon = await this.prisma.coupons.findFirst({
-      where: { id: couponId, store_id: storeId },
+      where: { id: couponId, store_id: storeId, loyalty_reward_id: null },
       select: {
         code: true,
         name: true,

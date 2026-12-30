@@ -1602,6 +1602,7 @@ describe('PaymentsService', () => {
           code: 'OFF10',
           cart_subtotal: 100,
         }),
+        { loyalty: expect.objectContaining({ customer_id: null }) },
       );
       expect(res).toEqual({
         coupon_id: 42,
@@ -1631,6 +1632,7 @@ describe('PaymentsService', () => {
           code: 'OFF10',
           cart_subtotal: 90,
         }),
+        { loyalty: expect.objectContaining({ customer_id: null }) },
       );
       expect(res.discount_amount).toBe(9);
     });
@@ -1738,6 +1740,7 @@ describe('PaymentsService', () => {
       });
       expect(couponsService.validate).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'OFF10' }),
+        { loyalty: expect.objectContaining({ customer_id: null }) },
       );
       expect(res.discount_amount).toBe(10);
     });
@@ -1787,7 +1790,10 @@ describe('PaymentsService', () => {
 
       expect(couponsService.validate).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'OFF10' }),
-        { excludeOrderId: 77, orderCouponId: 42, keepInactiveUsedByOrder: true },
+        {
+          excludeOrderId: 77, orderCouponId: 42, keepInactiveUsedByOrder: true,
+          loyalty: expect.objectContaining({ customer_id: null }),
+        },
       );
       expect(res).toEqual({
         coupon_id: 42, coupon_code: 'OFF10', discount_amount: 10, kept_inactive: true,

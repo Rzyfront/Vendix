@@ -157,7 +157,10 @@ describe('Cuenta de mesa con promoción de producto', () => {
     const svc: any = Object.create(PaymentsService.prototype);
     svc.logger = new Logger('spec');
     svc.promotionEngine = engine;
-    svc.prisma = { order_promotions: { findMany: jest.fn().mockResolvedValue([]) } };
+    svc.prisma = {
+      order_promotions: { findMany: jest.fn().mockResolvedValue([]) },
+      orders: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
     jest.spyOn(svc, 'assertPosTipPolicy').mockResolvedValue(undefined);
     jest.spyOn(svc, 'orderHasSerializedItems').mockResolvedValue(false);
     return svc;

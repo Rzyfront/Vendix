@@ -203,6 +203,7 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
         findFirst: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      loyalty_rewards: { findMany: jest.fn().mockResolvedValue([]) },
       coupon_uses: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 901 }),

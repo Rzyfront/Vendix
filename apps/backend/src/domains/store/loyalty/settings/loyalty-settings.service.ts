@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { AuditResource, AuditService } from '@common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -30,6 +30,26 @@ export const isLoyaltyAvailable = (s: LoyaltySwitches): boolean =>
 export const isLoyaltyOpen = (s: LoyaltySwitches): boolean =>
   isLoyaltyAvailable(s) && s.enabled;
 
+/** Los interruptores de una tienda, también dentro de una transacción. */
+export async function readLoyaltySwitches(
+  db: Pick<PrismaClient, 'platform_settings' | 'store_loyalty_settings'>,
+  store_id: number,
+): Promise<LoyaltySwitches> {
+  const [platform, row] = await Promise.all([
+    readLoyaltyPlatform(db),
+    db.store_loyalty_settings.findUnique({
+      where: { store_id },
+      select: { enabled: true, blocked: true },
+    }),
+  ]);
+  return {
+    platform_enabled: platform.enabled,
+    allowed: allows(platform, store_id),
+    enabled: row?.enabled ?? false,
+    blocked: row?.blocked ?? false,
+  };
+}
+
 /** Los interruptores. Se leen de la base cada vez, sin caché. */
 @Injectable()
 export class LoyaltySettingsService {
@@ -42,20 +62,8 @@ export class LoyaltySettingsService {
     return readLoyaltyPlatform(this.prisma);
   }
 
-  async switches(store_id: number): Promise<LoyaltySwitches> {
-    const [platform, row] = await Promise.all([
-      this.platform(),
-      this.prisma.store_loyalty_settings.findUnique({
-        where: { store_id },
-        select: { enabled: true, blocked: true },
-      }),
-    ]);
-    return {
-      platform_enabled: platform.enabled,
-      allowed: allows(platform, store_id),
-      enabled: row?.enabled ?? false,
-      blocked: row?.blocked ?? false,
-    };
+  switches(store_id: number): Promise<LoyaltySwitches> {
+    return readLoyaltySwitches(this.prisma, store_id);
   }
 
   /** Las tiendas que hoy dan sellos: la misma regla que `isLoyaltyOpen`. */

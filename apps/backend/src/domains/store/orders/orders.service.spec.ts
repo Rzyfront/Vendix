@@ -121,11 +121,14 @@ describe('OrdersService', () => {
     product_categories: { findMany: jest.fn().mockResolvedValue([]) },
     coupons: {
       update: jest.fn(),
+      // El cupón anterior no es de un premio de fidelidad.
+      findFirst: jest.fn().mockResolvedValue(null),
       // Round 3.5 · ERR-10 spec. `updateMany` is the ONLY idempotent
       // primitive the editor uses to cross `current_uses`. Mock it
       // explicitly so tests can simulate the race-loss branch (count=0).
       updateMany: jest.fn(),
     },
+    loyalty_rewards: { findMany: jest.fn().mockResolvedValue([]) },
     coupon_uses: {
       // Round 3.5 · F.18 coupon_uses.findFirst guard spec.
       // Mocked so the order-flow.service.ts commit guard test can
