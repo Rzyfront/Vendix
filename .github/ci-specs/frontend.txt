@@ -495,6 +495,7 @@
 **/pos/services/pos-order.service.spec.ts
 **/pos/services/pos-payment.service.spec.ts
 **/pos/services/pos-pre-cuenta-print.service.spec.ts
+**/pos/services/pos-product-sort-preference.service.spec.ts
 **/pos/services/pos-product.service.spec.ts
 **/pos/services/pos-restaurant-integration.service.spec.ts
 **/pos/services/pos-sale-replacement.service.spec.ts

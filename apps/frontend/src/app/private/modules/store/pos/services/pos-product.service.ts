@@ -12,6 +12,7 @@ import {
   InventorySettings,
 } from '../../../../../core/models/store-settings.interface';
 import { PriceTier, ProductPriceTierOverride } from '../../price-tiers/interfaces';
+import type { PosProductSort } from './pos-product-sort-preference.service';
 import { requiresRegisterScopedLookup } from '../utils/register-stock-gate.util';
 import {
   StockSourcingSuggestionQuery,
@@ -301,6 +302,11 @@ export interface SearchFilters {
    * destacados en la tienda, la grilla queda ordenada por ventas.
    */
   best_selling_first?: boolean;
+  /**
+   * QUI-1527 — orden que aplica el backend a todo lo filtrado. Con
+   * `best_selling_first` ordena solo el resto (orden por defecto).
+   */
+  sort_by?: PosProductSort;
 }
 
 /**
@@ -570,6 +576,10 @@ export class PosProductService {
       query.best_selling_first = filters.best_selling_first ? 'true' : 'false';
     }
 
+    if (filters.sort_by) {
+      query.sort_by = filters.sort_by;
+    }
+
     const params = this.buildParams(query);
 
     return this.http.get<any>(this.apiUrl, { params }).pipe(
@@ -629,6 +639,19 @@ export class PosProductService {
         };
       }),
       catchError((error: unknown) => {
+        // QUI-1527: un servidor sin `sort_by` (pantallas publicadas antes que
+        // él) lo rechaza con 400. Mejor la grilla en su orden que sin productos.
+        if (
+          filters.sort_by &&
+          error instanceof HttpErrorResponse &&
+          error.status === 400
+        ) {
+          return this.searchProducts(
+            { ...filters, sort_by: undefined },
+            page,
+            pageSize,
+          );
+        }
         console.error('PosProductService Error:', error);
         // E.1 review fix — `HttpErrorResponse` TAMBIÉN tiene `message`+`status`
         // y el guard de abajo lo dejaba pasar crudo ("Http failure response

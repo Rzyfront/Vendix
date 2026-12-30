@@ -39,6 +39,7 @@ import {
   type CatalogKdsDelivery,
   type CatalogUse,
 } from '../services/product-catalog-filters.util';
+import { PRODUCT_SORTS, type ProductSort } from '../services/product-sort.util';
 
 // Los 6 enums espejo del catálogo se declaran en `./product-enums` (módulo hoja).
 // Se importan aquí para que las clases de este archivo los usen en `@IsEnum(...)`,
@@ -1985,6 +1986,17 @@ export class ProductQueryDto {
   @QueryBoolean()
   @IsBoolean()
   best_selling_first?: boolean;
+
+  /**
+   * QUI-1527 — orden del listado, sobre todo el conjunto filtrado. Solo, manda
+   * también con búsqueda, categoría o marca. Con `best_selling_first` (orden
+   * por defecto del POS) ordena el RESTO, detrás de los que se anteponen.
+   * El precio es el de la tarjeta; con variantes, el menor de ellas.
+   * Ausente → el orden no cambia. Con `barcode` no aplica.
+   */
+  @IsOptional()
+  @IsIn(PRODUCT_SORTS)
+  sort_by?: ProductSort;
 
   // Hidrata una selección concreta de productos (los que el usuario marcó en el
   // stack de edición masiva), aceptando `?ids=1&ids=2` o `?ids=1,2`.

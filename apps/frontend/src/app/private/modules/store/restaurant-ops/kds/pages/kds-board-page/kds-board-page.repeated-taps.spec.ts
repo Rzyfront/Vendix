@@ -202,11 +202,8 @@ describe('KdsBoardPageComponent · toques repetidos con la confirmación encendi
       await settle();
       expect(document.elementFromPoint(x, y)?.closest('[data-testid="kds-confirm-go"]')).toBe(go());
     };
-    /** Centro del botón de la tarjeta #1, sin desplazar nada. */
-    const cardPoint = (text: string) => {
-      const { left, top, width, height } = button(card(), text).getBoundingClientRect();
-      return { x: left + width / 2, y: top + height / 2 };
-    };
+    /** Centro del botón de la tarjeta #1, a la vista: fuera de pantalla ningún toque llega. */
+    const cardPoint = (text: string) => centre(button(card(), text));
     return {
       page: fixture.componentInstance,
       putGoAt,
