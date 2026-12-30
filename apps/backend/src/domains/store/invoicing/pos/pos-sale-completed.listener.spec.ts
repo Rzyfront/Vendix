@@ -179,8 +179,10 @@ describe('PosSaleCompletedListener', () => {
       expect(emitForOrder).toHaveBeenCalledWith(78);
     });
 
-    it('un cupón del 100 % (subtotal y descuento) sigue emitiendo, como antes', async () => {
-      const emitForOrder = jest.fn().mockResolvedValue({ state: 'accepted' });
+    // QUI-1528 — la emisión responde «nada que facturar» (QUI-1161): sin factura y sin fallo.
+    it('un cupón del 100 % no genera factura electrónica ni queda como fallo', async () => {
+      const status = { state: 'not_applicable', reason: 'nothing_to_invoice' };
+      const emitForOrder = jest.fn().mockResolvedValue(status);
       const { listener } = withTotal(emitForOrder, '0.00', {
         subtotal_amount: '100000.00',
         discount_amount: '100000.00',
@@ -189,6 +191,7 @@ describe('PosSaleCompletedListener', () => {
       await listener.handlePosSaleCompleted(event({ order_id: 80 }));
 
       expect(emitForOrder).toHaveBeenCalledWith(80);
+      expect(markAutoSendFailedAlert).toHaveBeenCalledWith(80, status);
     });
 
     it('si no se puede leer el total, emite como siempre', async () => {

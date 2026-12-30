@@ -137,6 +137,26 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
     expect(row('f_chg')).toBe('Cambio / Vuelto: $10.000');
   });
 
+  it.each(papers)('QUI-1528 · %s: un cupón que cubre la venta imprime subtotal, descuento y total $0', async (_name, paper) => {
+    const { row, html } = await print(
+      {
+        subtotal_amount: 12000,
+        discount_amount: 12000,
+        grand_total: 0,
+        total_paid: 0,
+        remaining_balance: 0,
+        payments: [payment('cash', 0)],
+      },
+      paper,
+    );
+    expect(row('f_sub')).toMatch(/\$12\.000$/);
+    expect(row('f_disc')).toMatch(/-\s*\$12\.000$/);
+    expect(row('f_tot')).toMatch(/\$0$/);
+    expect(row('f_paym')).toBe('Método de Pago (Efectivo): $0');
+    expect(row('f_recv')).toBeNull();
+    expect(html).not.toContain('Solicite su factura');
+  });
+
   it('venta de contado abonada: dice lo abonado, no el total', async () => {
     const { row } = await print({
       state: 'pending_payment',

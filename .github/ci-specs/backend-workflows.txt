@@ -362,6 +362,7 @@ src/domains/store/invoicing/invoicing.service.spec.ts
 src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
 src/domains/store/invoicing/one-shot-emission.service.spec.ts
 src/domains/store/invoicing/pos/pos-fiscal-emission.service.spec.ts
+src/domains/store/invoicing/pos/pos-sale-completed.listener.spec.ts
 src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
