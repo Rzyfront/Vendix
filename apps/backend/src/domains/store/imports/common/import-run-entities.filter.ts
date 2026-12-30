@@ -25,9 +25,6 @@ export type ImportRunEntity = 'products' | 'customers';
 
 export const IMPORT_RUN_ENTITIES: readonly ImportRunEntity[] = ['products', 'customers'];
 
-/** Actions that count as «imported»; `linked`, `stock_set`… only name the record. */
-const IMPORTED_ACTIONS = ['created', 'updated'] as const;
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -56,31 +53,53 @@ const STORE_RECORDS: Record<ImportRunEntity, { table: Prisma.Sql; column: Prisma
   customers: { table: Prisma.raw('"store_users"'), column: Prisma.raw('"user_id"') },
 };
 
-/** `SELECT entity_id …`: what the import created or updated and still stands. */
-export function importRunEntityIdsSql(
-  store_id: number,
-  publicId: string,
-  entity: ImportRunEntity,
-): ImportScopedSql {
-  const scope: ImportTenantScope = { store_id };
-  return importScopedSql`
-    SELECT i."entity_id"
-      FROM "import_run_items" i
-      JOIN "import_runs" r ON r."id" = i."run_id" AND ${tenantSql(scope, 'r')}
-     WHERE ${tenantSql(scope, 'i')}
-       AND r."public_id" = ${publicId.toLowerCase()}::uuid
-       AND i."entity" = ${entity}
-       AND i."entity_id" IS NOT NULL
-       AND i."action" IN (${Prisma.join([...IMPORTED_ACTIONS])})
-       AND i."revert_status" <> 'reverted'`;
-}
+/**
+ * `SELECT entity_id FROM items …`: what the import created or updated and still
+ * stands, with the same rule as the «Actualizados» of its count.
+ *
+ * - A product is one record with its variants and with the quantity its own
+ *   list brings: the writer leaves an item of the product only when a column of
+ *   the product changed, so the variants and those counts lead to it too. What
+ *   an inventory file counted is not «imported» here: that table has its own
+ *   target. A product this import created and undid does not come back by them.
+ * - A customer of another store of the organization that the customers list
+ *   added to this one is `linked`; a membership only names its customer.
+ */
+const IMPORTED: Record<ImportRunEntity, Prisma.Sql> = {
+  products: Prisma.sql`
+    (SELECT "entity_id" FROM items WHERE "entity" = ${'products'} AND "action" IN ('created', 'updated') AND stands
+     UNION
+     SELECT v."product_id" FROM items i JOIN "product_variants" v ON v."id" = i."entity_id"
+      WHERE i."entity" = 'product_variants' AND i."action" IN ('created', 'updated') AND i.stands
+     UNION
+     SELECT a."product_id" FROM items i JOIN "inventory_adjustments" a ON a."id" = i."entity_id"
+      WHERE i."entity" = 'inventory_adjustments' AND i."target_key" = 'products' AND i.stands)
+    EXCEPT
+    SELECT "entity_id" FROM items WHERE "entity" = 'products' AND "action" = 'created' AND NOT stands`,
+  customers: Prisma.sql`
+    SELECT "entity_id" FROM items
+     WHERE "entity" = ${'customers'} AND stands
+       AND ("action" IN ('created', 'updated') OR ("action" = 'linked' AND "target_key" = 'customers'))`,
+};
 
 function importRunRangesSql(store_id: number, publicId: string, entity: ImportRunEntity): ImportScopedSql {
   const { table, column } = STORE_RECORDS[entity];
+  const scope: ImportTenantScope = { store_id };
+  // `records` are only those of the store: an item that led to a product of
+  // another one finds nothing there.
   return importScopedSql`
-    WITH imported AS (${importRunEntityIdsSql(store_id, publicId, entity)}),
+    WITH items AS (
+      SELECT i."entity", i."entity_id", i."action", t."target_key", i."revert_status" <> 'reverted' AS stands
+        FROM "import_run_items" i
+        JOIN "import_runs" r ON r."id" = i."run_id" AND ${tenantSql(scope, 'r')}
+        JOIN "import_tables" t ON t."id" = i."table_id"
+       WHERE ${tenantSql(scope, 'i')}
+         AND r."public_id" = ${publicId.toLowerCase()}::uuid
+         AND i."entity_id" IS NOT NULL
+    ),
+    imported AS (${IMPORTED[entity]}),
     records AS (
-      SELECT DISTINCT t.${column} AS "id" FROM ${table} t WHERE ${tenantSql({ store_id }, 't')}
+      SELECT DISTINCT t.${column} AS "id" FROM ${table} t WHERE ${tenantSql(scope, 't')}
     ),
     placed AS (
       SELECT s."id",
@@ -118,21 +137,39 @@ export function importRunRangesWhere(ranges: readonly ImportRunIdRange[]): Impor
   return { OR: [...(single.length ? [{ id: { in: single } }] : []), ...spans] };
 }
 
+/** The `ids` inside some of the ranges, which come sorted and apart from each other. */
+function idsWithin(ranges: readonly ImportRunIdRange[], ids: readonly number[]): number[] {
+  return ids.filter((id) => {
+    let low = 0;
+    let high = ranges.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      if (id < ranges[middle].from) high = middle - 1;
+      else if (id > ranges[middle].to) low = middle + 1;
+      else return true;
+    }
+    return false;
+  });
+}
+
 /**
  * Condition for the list of `entity` in `store_id`. An import of another store,
  * one that does not exist or an unreadable id gives the empty list: never an
- * error that tells whether it exists.
+ * error that tells whether it exists. With `within` (the ids of a segment) the
+ * answer is the ids of both, so two long lists never share one query.
  */
 export async function importRunEntitiesWhere(
   client: Parameters<typeof importScopedQueryRaw>[0],
   store_id: number,
   publicId: unknown,
   entity: ImportRunEntity,
+  within?: readonly number[],
 ): Promise<ImportRunIdFilter> {
   if (typeof publicId !== 'string' || !UUID_RE.test(publicId)) return importRunRangesWhere([]);
   const rows = await importScopedQueryRaw<ImportRunIdRange[]>(
     client,
     importRunRangesSql(store_id, publicId, entity),
   );
-  return importRunRangesWhere(rows.map((r) => ({ from: Number(r.from), to: Number(r.to) })));
+  const ranges = rows.map((r) => ({ from: Number(r.from), to: Number(r.to) }));
+  return within ? { id: { in: idsWithin(ranges, within) } } : importRunRangesWhere(ranges);
 }

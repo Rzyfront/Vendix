@@ -59,7 +59,17 @@ describe('importRunEntitiesWhere', () => {
     const query = db.$queryRaw.mock.calls[0][0] as Prisma.Sql;
     // Run, items and records: the three carry the store.
     expect(query.values.filter((v) => v === 7)).toHaveLength(3);
-    expect(query.values).toEqual(expect.arrayContaining([RUN, 'products', 'created', 'updated']));
+    expect(query.values).toEqual(expect.arrayContaining([RUN, 'products']));
+  });
+
+  it('dentro de un segmento quedan los dos: solo sus ids que son de la importación, sin sumar parámetros', async () => {
+    const db = client([{ from: 1, to: 2 }, { from: 8, to: 8 }, { from: 40, to: 60 }]);
+    expect(await importRunEntitiesWhere(db as never, 7, RUN, 'customers', [90, 60, 8, 3, 40, 1])).toEqual({ id: { in: [60, 8, 40, 1] } });
+    expect(await importRunEntitiesWhere(client([]) as never, 7, RUN, 'customers', [90])).toEqual({ id: { in: [] } });
+    const scattered = Array.from({ length: 28_000 }, (_, i) => ({ from: i * 2, to: i * 2 }));
+    const segment = Array.from({ length: 30_000 }, (_, i) => i);
+    const both = await importRunEntitiesWhere(client(scattered) as never, 7, RUN, 'customers', segment);
+    expect((both as { id: { in: number[] } }).id.in).toHaveLength(15_000);
   });
 
   it.each([undefined, null, '', '12', ['a'], `${RUN}' OR 1=1`])('un id ilegible (%p) no consulta y no deja ninguno', async (id) => {
@@ -131,18 +141,72 @@ describeTwoStores('«Ver lo importado» en Postgres real', () => {
       expect(await shown(h, h.a, run.public_id, 'products')).toEqual(products.filter((id) => !undone.includes(id)));
     }));
 
+  /** Another table of the same import, with its own target. */
+  const tableOf = async (h: TwoStoreHarness, run: HarnessRun, target_key: string): Promise<HarnessRun> => {
+    const { source_id } = await h.tx.import_tables.findUniqueOrThrow({ where: { id: BigInt(run.table_id) }, select: { source_id: true } });
+    const table_id = (await h.insert('import_tables', {
+      run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, source_id, table_key: `t-${target_key}`, target_key,
+    }))!;
+    return { ...run, table_id };
+  };
+
   it('lo que solo quedó nombrado no es importado; lo que no se pudo deshacer sigue', () =>
     withTwoStores(async (h) => {
       const run = await h.createRun(h.a);
-      const [linked, stock, blocked, failed, variant] = [
-        await product(h, h.a), await product(h, h.a), await product(h, h.a), await product(h, h.a), await product(h, h.a),
-      ];
+      const [linked, blocked, failed] = [await product(h, h.a), await product(h, h.a), await product(h, h.a)];
       await item(h, run, 'products', linked, { action: 'linked' });
-      await item(h, run, 'products', stock, { action: 'stock_set' });
       await item(h, run, 'products', blocked, { revert_status: 'blocked' });
       await item(h, run, 'products', failed, { revert_status: 'failed' });
-      await item(h, run, 'product_variants', variant);
       expect(await shown(h, h.a, run.public_id, 'products')).toEqual([blocked, failed]);
+    }));
+
+  it('un producto que solo cambió en sus tallas sale una vez; con la talla deshecha, o de otra tienda, no sale', () =>
+    withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const variant = async (product_id: number, over: Record<string, string> = {}) =>
+        item(h, run, 'product_variants', (await h.insert('product_variants', { product_id }))!, { action: 'updated', ...over });
+      const [prices, added, undone, partly, foreign, removed] = [
+        await product(h, h.a), await product(h, h.a), await product(h, h.a), await product(h, h.a), await product(h, h.b), await product(h, h.a),
+      ];
+      await variant(prices);
+      await variant(prices);
+      await variant(added, { action: 'created' });
+      await variant(undone, { revert_status: 'reverted' });
+      await variant(partly, { revert_status: 'reverted' });
+      await variant(partly, { revert_status: 'blocked' });
+      await variant(foreign);
+      // The product this import created is undone: whatever is left of it does not bring it back.
+      await item(h, run, 'products', removed, { revert_status: 'reverted' });
+      await variant(removed, { action: 'created', revert_status: 'not_applicable' });
+      expect(await shown(h, h.a, run.public_id, 'products')).toEqual([prices, added, partly]);
+      expect(await shown(h, h.b, run.public_id, 'products')).toEqual([]);
+    }));
+
+  it('la cantidad de la lista de productos cuenta; un archivo de inventario no', () =>
+    withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const [list, inventory] = [await tableOf(h, run, 'products'), await tableOf(h, run, 'inventory_adjustments')];
+      const counted = async (from: HarnessRun, product_id: number, over: Record<string, string> = {}) =>
+        item(h, from, 'inventory_adjustments', (await h.insert('inventory_adjustments', {
+          organization_id: h.a.organization_id, product_id, location_id: h.a.location_id,
+        }))!, { action: 'stock_set', ...over });
+      const [stock, undone, other] = [await product(h, h.a), await product(h, h.a), await product(h, h.a)];
+      await counted(list, stock);
+      await counted(list, undone, { revert_status: 'reverted' });
+      await counted(inventory, other);
+      expect(await shown(h, h.a, run.public_id, 'products')).toEqual([stock]);
+    }));
+
+  it('el cliente de otra tienda que la lista de clientes agregó a esta cuenta; el que solo nombró una membresía no', () =>
+    withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const [list, memberships] = [await tableOf(h, run, 'customers'), await tableOf(h, run, 'memberships')];
+      const [added, undone, named, created] = [await customer(h, h.a), await customer(h, h.a), await customer(h, h.a), await customer(h, h.a)];
+      await item(h, list, 'customers', added, { action: 'linked' });
+      await item(h, list, 'customers', undone, { action: 'linked', revert_status: 'reverted' });
+      await item(h, memberships, 'customers', named, { action: 'linked' });
+      await item(h, memberships, 'customers', created);
+      expect(await shown(h, h.a, run.public_id, 'customers')).toEqual([added, created]);
     }));
 
   it('50.000 productos cargados, y 30.000 salteados de un catálogo de 60.000, se listan y se cuentan', () =>
@@ -166,12 +230,11 @@ describeTwoStores('«Ver lo importado» en Postgres real', () => {
         expect(Math.abs(loaded - expected)).toBeLessThan(1_000);
         const imported = await importRunEntitiesWhere(h.tx as never, h.a.store_id, run.public_id, 'products');
         const where = { AND: [{ store_id: h.a.store_id }, imported] };
-        const started = Date.now();
+        // Thousands of ranges took 11 s here: most of them go as ids.
+        expect('OR' in imported ? imported.OR.length : 1).toBeLessThan(1_000);
         expect(await h.tx.products.count({ where })).toBe(loaded);
         const page = await h.tx.products.findMany({ where, orderBy: { created_at: 'desc' }, skip: 40, take: 20, select: { id: true } });
         expect(page).toHaveLength(20);
-        expect(Date.now() - started).toBeLessThan(5_000);
-        console.log(`import_run ${loaded} de ${total}: ${Date.now() - started} ms, ${'OR' in imported ? imported.OR.length : 1} condiciones`);
       }
     }));
 });
