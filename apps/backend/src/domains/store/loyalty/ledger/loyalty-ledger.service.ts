@@ -493,7 +493,7 @@ export class LoyaltyLedgerService {
       qualifying_amount: owed.qualifying_amount,
       desired_stamps: owed.stamps,
       net_stamps: owed.stamps,
-      paid_at: sale.paid_at ?? (measured ? prior.paid_at : null),
+      paid_at: sale.paid_at ?? (measured ? (prior?.paid_at ?? null) : null),
       customer_id_at_payment: card.customer_id,
       evaluated_at: locked.now,
       version: counted ? version.version : 0,
