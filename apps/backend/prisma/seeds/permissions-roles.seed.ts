@@ -2092,6 +2092,21 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/imports/:public_id/sources/:source_id/original',
       method: 'DELETE',
     },
+    // Papelera de reciclaje (QUI-1530): borra para siempre; solo dueño y admin.
+    // Mismas filas y pares en 20270704153000_trash_permissions; los compara
+    // `src/domains/auth/trash-permissions.spec.ts`.
+    {
+      name: 'store:trash:read',
+      description: 'Ver la papelera de reciclaje',
+      path: '/api/store/trash',
+      method: 'GET',
+    },
+    {
+      name: 'store:trash:delete',
+      description: 'Eliminar definitivamente y vaciar la papelera de reciclaje',
+      path: '/api/store/trash/:type/:id',
+      method: 'DELETE',
+    },
     {
       name: 'store:settings:update',
       description: 'Actualizar configuración de tienda',
@@ -6071,6 +6086,8 @@ export async function seedPermissionsAndRoles(
       // anterior (datos personales); el gerente no lo descarga ni lo elimina.
       p.name !== IMPORT_PERMISSIONS.archive_read &&
       p.name !== IMPORT_PERMISSIONS.archive_delete &&
+      // QUI-1530: la papelera elimina para siempre: owner/admin.
+      !p.name.startsWith('store:trash:') &&
       // QUI-1385: conectar una IA externa saca datos de la tienda: owner/admin.
       !p.name.startsWith('store:integrations:mcp') &&
       // Documentos recibidos en el espacio de organización requieren un rol
