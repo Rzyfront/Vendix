@@ -277,6 +277,36 @@ describe('u6-10 · plan de los planes separe', () => {
       expect(words(found, 2)).toContain('escribe «Vigente»');
     });
 
+    // Round 2: a row without installment is another unit, so what ended may not be set aside on its own.
+    const none = { installment_number: null, installment_date: null, installment_amount: null };
+    const half = [{ ...c1, installment_amount: '90.000' }, { ...c2, installment_amount: '90.000' }];
+    const whole = { ...c2, installment_number: 1 };
+    it.each([
+      ['entregada sin cuota y otra con cuota sin estado', [{ ...none, status: 'Entregado' }, whole], 1, 'plan_line_delivered'],
+      ['entregada sin cuota y dos cuotas sin estado', [{ ...none, status: 'Entregado' }, ...half], 1, 'plan_line_delivered'],
+      ['entregada sin cuota y otra con cuota vigente', [{ ...none, status: 'Entregado' }, { ...whole, status: 'Vigente' }], 1, 'plan_line_delivered'],
+      ['entregada con cuota y vigente sin cuota', [{ ...whole, status: 'Entregado' }, { ...none, status: 'Vigente' }], 1, 'plan_line_delivered'],
+      ['entregada con cuota y otra sin cuota ni estado', [{ ...whole, status: 'Entregado' }, none], 1, 'plan_ended_owing'],
+      ['cancelada con cuota y vigente sin cuota', [{ ...whole, status: 'Cancelado' }, { ...none, status: 'Vigente' }], 1, 'plan_status_unclear'],
+      ['cancelada con cuota y otra sin cuota ni estado', [{ ...whole, status: 'Cancelado' }, none], 2, 'plan_status_unclear'],
+      ['cancelada sin cuota y otra con cuota sin estado', [{ ...none, status: 'Cancelado' }, whole], 2, 'plan_status_unclear'],
+      ['cancelada sin cuota y dos cuotas sin estado', [{ ...none, status: 'Cancelado' }, ...half], 2, 'plan_status_unclear'],
+      ['cancelada junto a otro producto vigente, y vuelve sin estado', [{ ...c1, status: 'Vigente' }, { ...c1, ...radio, status: 'Cancelado' }, c2, { ...c2, ...radio }], 4, 'plan_status_unclear'],
+    ] as const)('el mismo producto, %s: pide aclararlo, no aparta de más', (_what, rows, at, code) => {
+      const found = of(rows);
+      expect([found.drafts, said(found, at)[0], said(found, at)[1]]).toEqual([[], 'error', expect.arrayContaining([code])]);
+      expect(rows.map((_, i) => said(found, i + 1)[0])).toEqual(rows.map(() => 'error'));
+    });
+
+    it('lo que sigue vigente manda en la cantidad, no lo que terminó en otra cuota', () => {
+      const priced_at = (quantity: number, unit_price: string) => ({ quantity, unit_price });
+      expect(units(of([{ ...c1, ...priced_at(2, '150.000'), status: 'Entregado' }, { ...c2, ...priced_at(1, '300.000') }]))).toEqual([['TV-1', 1]]);
+    });
+
+    it('cancelada sin precio en la cuota 1 junto a la misma vigente, y la cuota 2 sin estado: entra uno', () => {
+      expect(units(of([{ ...c1, status: 'Cancelado' }, { ...c1, status: 'Vigente' }, c2]))).toEqual([['TV-1', 1]]);
+    });
+
     it('pagado completo y entregado, con el estado solo en la primera cuota de cada producto: terminó', () => {
       const found = of([{ ...c1, status: 'Entregado' }, { ...c1, ...radio, status: 'Entregado' }, c2, { ...c2, ...radio }], { paid: '300.000' });
       expect([1, 2, 3, 4].map((id) => said(found, id))).toEqual([1, 2, 3, 4].map(() => ['skip', ['plan_ended']]));

@@ -249,6 +249,7 @@ const isStated = (line: Line): boolean => line.status.kind !== 'none';
 /** «Cancelado» and «Anulado» open no plan although the row brings a balance. */
 const isCancelled = (line: Line): boolean => line.status.kind === 'cancelled';
 const isOver = (line: Line): boolean => line.status.kind === 'over';
+const hasEnded = (line: Line): boolean => isCancelled(line) || isOver(line);
 
 function readLine(row: ImportStagingRow): Line {
   const data = row.data ?? {};
@@ -390,6 +391,8 @@ function byInstallment(lines: readonly Line[]): { parts: Line[][]; loose: Line[]
 /** One thing that is set aside, as its rows write it. */
 interface Article {
   line: Line;
+  /** Every row that names it. */
+  rows: Line[];
   product: LayawayProduct;
   quantity: Decimal | null;
   unit_price: Decimal | null;
@@ -423,8 +426,10 @@ function articlesOf(rows: readonly Article[], total: Decimal): Article[] {
         const same = [...free].find((a) => matches(a, row));
         if (!same) return true;
         free.delete(same);
-        same.quantity ??= row.quantity;
-        same.unit_price ??= row.unit_price;
+        // What is still here is what the row that goes on says, not the one that ended.
+        const [first, then] = same.rows.every(hasEnded) && !hasEnded(row.line) ? [row, same] : [same, row];
+        [same.quantity, same.unit_price] = [first.quantity ?? then.quantity, first.unit_price ?? then.unit_price];
+        same.rows = [...same.rows, row.line];
         if (way === 2) doubts.push(row.line);
         return false;
       });
@@ -455,8 +460,11 @@ function articlesOf(rows: readonly Article[], total: Decimal): Article[] {
   return articles;
 }
 
+const deliveredIssue = (name: string): ImportRowIssue =>
+  issue('status', 'plan_line_delivered', `Esta fila dice que ya terminó o se entregó, pero el plan ${name} sigue vigente: quítala y deja en el plan solo lo que falta por entregar, o corrige su estado.`);
+
 /** What is set aside, adding up to the total of the plan. */
-function itemsOf(lines: readonly Line[], total: Decimal, index: ProductIndex): LayawayItem[] {
+function itemsOf(lines: readonly Line[], total: Decimal, index: ProductIndex, name: string): LayawayItem[] {
   const known = lines.filter((l) => l.sku || l.product);
   if (known.length === 0) {
     lines[0].issues.push(issue('product_sku', 'required', 'Falta el producto apartado: escribe su SKU o su nombre.'));
@@ -471,10 +479,16 @@ function itemsOf(lines: readonly Line[], total: Decimal, index: ProductIndex): L
       line.issues.push(issue('quantity', 'invalid_quantity', 'La cantidad debe ser un número entero mayor que cero.'));
       continue;
     }
-    byProduct.set(product.key, [...(byProduct.get(product.key) ?? []), { line, product, quantity, unit_price }]);
+    byProduct.set(product.key, [...(byProduct.get(product.key) ?? []), { line, rows: [line], product, quantity, unit_price }]);
   }
-  const items = [...byProduct.values()]
-    .flatMap((rows) => articlesOf(rows, total))
+  const articles = [...byProduct.values()].flatMap((rows) => articlesOf(rows, total));
+  // A unit that only rows already ended name is not here any more: it is never set aside without asking.
+  // With another error in the plan, that one goes first.
+  for (const { line, product } of failed(lines) ? [] : articles.filter((a) => a.rows.every(hasEnded))) {
+    if (isOver(line)) line.issues.push(deliveredIssue(name));
+    else line.issues.push(issue('status', 'plan_status_unclear', `«${product.name}» viene aparte en esta fila cancelada del plan ${name}: si se canceló el producto, quita la fila; si solo es la cuota, déjala sin producto.`));
+  }
+  const items = articles
     .sort((a, b) => lines.indexOf(a.line) - lines.indexOf(b.line))
     .map(({ line, product, quantity, unit_price }) => ({ line, product, quantity: quantity?.toNumber() ?? 1, unit_price }));
   for (const { line, product, quantity } of items) {
@@ -675,7 +689,7 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     // The same, installment by installment: in a file with one row for each, the doubt is of the rows that share it.
     const [cancelled, over, current] = [whole.filter(isCancelled), whole.filter(isOver), stated.filter((l) => !isCancelled(l) && !isOver(l))];
     const unclear = (l: Line, was: 'cancelada' | 'entregada o terminada'): void => {
-      l.issues.push(issue('status', 'plan_status_unclear', `El plan ${name} tiene una fila ${was} junto a esta, que no trae estado: escribe «Vigente» si sigue apartado, o «${was === 'cancelada' ? 'Cancelado' : 'Entregado'}» si también lo está.`));
+      l.issues.push(issue('status', 'plan_status_unclear', `El plan ${name} tiene una fila ${was} y esta no trae estado: escribe «Vigente» si sigue apartado, o «${was === 'cancelada' ? 'Cancelado' : 'Entregado'}» si también lo está.`));
     };
     const doubtful = unstated.filter((l) => !beside(l, current) && beside(l, [...cancelled, ...over]));
     if (doubtful.length > 0) {
@@ -687,6 +701,18 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     const live = whole.filter((l) => !isCancelled(l));
     const out = whole.filter((l) => isCancelled(l) && (!is_part(l) || beside(l, live.filter(isStated))));
     leaveOut(out.map((l) => l.row.id), 'plan_line_cancelled', 'No se carga: esta fila está cancelada o anulada; el resto del plan sí entra.', 'status');
+    // What was left out comes back with no status, or that row had no installment and may speak of the whole plan: nobody guesses.
+    const back = unstated.filter((l) => out.some((o) => {
+      if (!is_part(o) && current.length === 0) return true;
+      const product = namedBy(o, index);
+      return product !== null && product === namedBy(l, index) && !current.some((c) => namedBy(c, index) === product);
+    }));
+    if (back.length > 0) {
+      back.forEach((l) => unclear(l, 'cancelada'));
+      out.forEach((l) => rows.delete(l.row.id));
+      settle(whole, name);
+      continue;
+    }
     const lines = whole.filter((l) => !out.includes(l));
     const named = new Set(live.flatMap((l) => candidatesOf(l, index)).map((p) => p.key));
     for (const line of lines.filter(isCancelled)) {
@@ -729,8 +755,8 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
       const going = states.filter((l) => !isOver(l));
       const here = new Set(live.filter((l) => !isOver(l)).map((l) => namedBy(l, index)).filter((key) => key !== null));
       const gone = (l: Line): boolean => here.size > 0 && namedBy(l, index) !== null && !here.has(namedBy(l, index) as string);
-      for (const line of states.filter((l) => isOver(l) && (gone(l) || (going.length > 0 && (!is_part(l) || beside(l, going)))))) {
-        line.issues.push(issue('status', 'plan_line_delivered', `Esta fila dice que ya terminó o se entregó, pero el plan ${name} sigue vigente: quítala y deja en el plan solo lo que falta por entregar, o corrige su estado.`));
+      for (const line of states.filter((l) => isOver(l) && (gone(l) || !is_part(l) || beside(l, going)))) {
+        line.issues.push(deliveredIssue(name));
       }
     }
 
@@ -747,7 +773,7 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
         ? `Hay ${found.length} clientes con ese dato: revisa en Clientes cuál es y corrige el documento del otro.`
         : `Hay ${found.length} clientes con ese dato: escribe el documento.`));
     }
-    const items = total ? itemsOf(lines, total, index) : [];
+    const items = total ? itemsOf(lines, total, index, name) : [];
     const installments = failed(lines) ? [] : installmentsOf(lines, pending, paid);
     const start = lines.find((l) => l.start)?.start ?? null;
     if (start && start > cutoff.date && paid.gt(0)) {

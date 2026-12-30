@@ -50,6 +50,15 @@ describe('u6-09 · tarjeta de anticipos', () => {
     expect(ask([part('layaway', 170_000)], 120_000).details.layaway_left_out).toBe(0);
   });
 
+  it.each([[0], [-30_000], [120_000]])('u6-39 · solo se ofrece «No» (balance %d): la tabla suma todo lo que entra, también lo posterior al corte', (net) => {
+    const late = net > 0 ? 170_000 : 50_000;
+    const card = ask([{ ...part('layaway', 170_000), included: D(170_000 - late), late: D(late) }], net);
+    expect(values(card)).toEqual(['none']);
+    expect(card.details).toMatchObject({ layaway: 170_000, total: 170_000, difference: net - 170_000, layaway_left_out: 0 });
+    // One unit for two plans: there is no «Sí» to speak of.
+    expect(ask([{ ...part('layaway', 50_000), included: D(30_000), late: D(50_000) }], 0).details.message).not.toContain('con «Sí»');
+  });
+
   it('u6-39 · «solo los saldos a favor» dice que los planes posteriores al corte también entran con asiento', () => {
     const card = ask([part('wallets', 60_000), { ...part('layaway', 170_000), included: D(120_000), late: D(50_000) }], 60_000);
     const says = (value: string) => card.options.find((o) => o.value === value)!.description;

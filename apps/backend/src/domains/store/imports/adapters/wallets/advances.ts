@@ -99,8 +99,6 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const late = parts.reduce((sum, p) => sum.plus(p.late ?? 0), ZERO);
   /** And with «Sí»: not always what is left of the others, they may share the stock. */
   const covered = layaway.plus(parts.reduce((sum, p) => sum.plus(p.included ? p.included.minus(p.amount) : 0), ZERO));
-  const shares_stock = late.gt(0) && !covered.plus(late).eq(layaway);
-  const compared = wallets.plus(covered);
   const name = parts[0].account.name;
   const account = `${code} ${name}`.trim();
   const where = opening_dates.length === 0 ? 'Tus asientos históricos' : history ? 'Tu balance y tus asientos históricos' : 'Tu balance';
@@ -112,6 +110,11 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
     if (wallets.gt(0)) declared.push(['wallets', wallets]);
     if (covered.gt(0)) declared.push(['layaway', covered]);
   }
+  // Only «No» is offered: everything loads with its entry, also the plans of after the cut-off.
+  const only_no = declared.length === 0;
+  const shown = only_no ? layaway : covered;
+  const compared = wallets.plus(shown);
+  const shares_stock = !only_no && late.gt(0) && !covered.plus(late).eq(layaway);
   const exact = declared.filter(([, amount]) => amount.eq(net));
   const missing: ImportOpeningAdvancesDetails['missing'] = {};
   for (const [answer, amount] of declared) if (amount.gt(net)) missing[answer] = amount.minus(net).toNumber();
@@ -167,13 +170,13 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
       balance: net.toNumber(),
       wallets: wallets.toNumber(),
       // Only what the books may bring: with the plans of after the cut-off, the difference would deny «Coincide exacto».
-      layaway: covered.toNumber(),
+      layaway: shown.toNumber(),
       total: compared.toNumber(),
       difference: net.minus(compared).toNumber(),
       missing,
       cutoff_date,
       loaded_elsewhere: elsewhere.toNumber(),
-      layaway_left_out: late.toNumber(),
+      layaway_left_out: only_no ? 0 : late.toNumber(),
     },
   };
 }
