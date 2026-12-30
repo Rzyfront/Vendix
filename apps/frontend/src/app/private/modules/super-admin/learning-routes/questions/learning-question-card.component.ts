@@ -1,6 +1,7 @@
 import {
   Component,
   DestroyRef,
+  OnInit,
   computed,
   inject,
   input,
@@ -37,6 +38,13 @@ const INDUSTRY_LABELS: Record<LearningIndustry, string> = {
 };
 const ROLE_LABELS = new Map<string, string>(LEARNING_ROLES.map((role) => [role.key, role.label]));
 
+/** Respuesta sin enviar de una pregunta que ya no está en pantalla. */
+export interface AnswerInProgress {
+  text: string;
+  editing: boolean;
+  suggested: boolean;
+}
+
 /** Una pregunta de la bandeja: quién la hizo, la respuesta y lo que se puede hacer con ella. */
 @Component({
   selector: 'app-learning-question-card',
@@ -45,7 +53,7 @@ const ROLE_LABELS = new Map<string, string>(LEARNING_ROLES.map((role) => [role.k
   templateUrl: './learning-question-card.component.html',
   host: { class: 'block' },
 })
-export class LearningQuestionCardComponent {
+export class LearningQuestionCardComponent implements OnInit {
   private readonly api = inject(LearningCommunityAdminService);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
@@ -53,6 +61,8 @@ export class LearningQuestionCardComponent {
 
   readonly item = input.required<LearningQuestionInboxItem>();
   readonly highlighted = input(false);
+  /** De la bandeja: cambiar de pestaña, de ruta o de página no borra lo escrito. */
+  readonly drafts = input<Map<string, AnswerInProgress>>(new Map());
   /** Como quedó después de responderla, corregirla, ocultarla o mostrarla. */
   readonly changed = output<LearningQuestionInboxItem>();
 
@@ -78,6 +88,28 @@ export class LearningQuestionCardComponent {
       roles.map((key) => ROLE_LABELS.get(key) ?? key).join(', ') || 'Sin rol',
     ].join(' · ');
   });
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.text().trim())
+        this.drafts().set(this.item().id, {
+          text: this.text(),
+          editing: this.editing(),
+          suggested: this.suggested(),
+        });
+      else this.drafts().delete(this.item().id);
+    });
+  }
+
+  ngOnInit(): void {
+    const { id, status } = this.item();
+    const draft = this.drafts().get(id);
+    // Si mientras tanto otra persona la respondió, lo escrito para una nueva ya no aplica.
+    if (!draft || status !== (draft.editing ? 'answered' : 'pending')) return;
+    this.text.set(draft.text);
+    this.editing.set(draft.editing);
+    this.suggested.set(draft.suggested);
+  }
 
   protected write(event: Event): void {
     this.text.set((event.target as HTMLTextAreaElement).value);
@@ -167,6 +199,7 @@ export class LearningQuestionCardComponent {
       )
       .subscribe({
         next: (item) => {
+          this.text.set('');
           this.toast.success(
             hidden
               ? 'Pregunta oculta'

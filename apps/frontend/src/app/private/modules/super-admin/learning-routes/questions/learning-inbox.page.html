@@ -103,6 +103,7 @@
       @for (item of questions(); track item.id) {
         <app-learning-question-card
           [item]="item"
+          [drafts]="drafts"
           [highlighted]="item.id === only()"
           (changed)="changed($event)"
         ></app-learning-question-card>

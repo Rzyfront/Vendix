@@ -26,7 +26,7 @@ import {
   LearningQuestionInboxItem,
 } from '../../../../../shared/learning-routes/learning-routes.contract';
 import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
-import { LearningQuestionCardComponent } from './learning-question-card.component';
+import { LearningQuestionCardComponent, type AnswerInProgress } from './learning-question-card.component';
 
 type InboxTab = 'pending' | 'answered' | 'hidden' | 'comments';
 const PAGE_SIZE = 20;
@@ -75,6 +75,7 @@ export class LearningInboxPage {
   protected readonly routeFilter = signal<number | null>(null);
   protected readonly page = signal(1);
 
+  protected readonly drafts = new Map<string, AnswerInProgress>();
   protected readonly questions = signal<LearningQuestionInboxItem[]>([]);
   protected readonly comments = signal<LearningCommentAdminItem[]>([]);
   protected readonly total = signal(0);

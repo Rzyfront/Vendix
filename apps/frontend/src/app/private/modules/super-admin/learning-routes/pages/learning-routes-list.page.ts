@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { Subject, catchError, firstValueFrom, map, of, switchMap } from 'rxjs';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
@@ -16,6 +16,7 @@ import type {
 import { PaginationComponent } from '../../../../../shared/components/pagination/pagination.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { INDUSTRY_OPTIONS } from '../../../../../shared/constants/industry-modules.constant';
+import { LearningCommunityAdminService } from '../../../../../shared/learning-routes/community/learning-community-admin.service';
 import {
   LearningRoutesAdminService,
   type LearningRouteFilters,
@@ -77,6 +78,7 @@ const EDIT: TemplateCardAction = { id: 'edit', label: 'Editar', icon: 'pencil' }
     LearningRouteGalleryComponent,
     ListSearchBarComponent,
     PaginationComponent,
+    RouterLink,
     TemplateCardComponent,
     TemplateCardsSkeletonComponent,
   ],
@@ -103,6 +105,17 @@ const EDIT: TemplateCardAction = { id: 'edit', label: 'Editar', icon: 'pencil' }
         </app-list-search-bar>
 
         <div class="flex flex-col gap-4 px-2 pb-2 pt-3 md:p-4">
+          @if (questions(); as count) {
+            <a
+              class="flex min-h-10 items-center gap-2 rounded-xl bg-primary/10 px-3 py-2 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              data-testid="new-questions"
+              [routerLink]="questionsUrl"
+            >
+              <app-icon name="help-circle" [size]="16" class="shrink-0" />
+              <span class="min-w-0 flex-1">{{ count === 1 ? 'Hay 1 pregunta nueva' : 'Hay ' + count + ' preguntas nuevas' }} por responder</span>
+              <app-icon name="chevron-right" [size]="16" class="shrink-0" />
+            </a>
+          }
           @if (loading()) {
             <app-template-cards-skeleton [count]="4" />
           } @else if (error()) {
@@ -150,11 +163,14 @@ const EDIT: TemplateCardAction = { id: 'edit', label: 'Editar', icon: 'pencil' }
 })
 export class LearningRoutesListPage {
   private readonly api = inject(LearningRoutesAdminService);
+  private readonly community = inject(LearningCommunityAdminService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly searchBar = viewChild(ListSearchBarComponent);
 
+  protected readonly questionsUrl = `${LEARNING_ROUTES_URL}/questions`;
+  protected readonly questions = computed(() => this.community.summary()?.pending ?? 0);
   protected readonly filters = FILTERS;
   protected readonly edit = EDIT;
   protected readonly pageSize = PAGE_SIZE;
@@ -198,6 +214,8 @@ export class LearningRoutesListPage {
         this.loading.set(false);
       });
     this.load();
+    // Sin contador la lista sigue sirviendo; el menú lo vuelve a pedir.
+    this.community.loadSummary().pipe(takeUntilDestroyed()).subscribe({ error: () => undefined });
   }
 
   protected load(silent = false): void {

@@ -208,6 +208,25 @@ describe('LearningInboxPage (QUI-1503)', () => {
     expect(el().querySelector('app-empty-state')).not.toBeNull();
   });
 
+  it('ir a otra pestaña y volver conserva la respuesta a medias', async () => {
+    const tab = async (label: string) => {
+      ([...el().querySelectorAll('app-sticky-header button')].find((node) =>
+        node.textContent?.includes(label),
+      ) as HTMLButtonElement).click();
+      await fixture.whenStable();
+    };
+    await open();
+    type('A medias');
+    await fixture.whenStable();
+    api.questions.and.returnValue(of({ data: [item({ id: 'q2', body: '¿Otra?' })], total: 1 }));
+    await tab('Respondidas');
+    expect(area().value).toBe('');
+    api.questions.and.returnValue(of({ data: [item()], total: 1 }));
+    await tab('Nuevas');
+    expect(area().value).toBe('A medias');
+    expect(button('Responder').disabled).toBeFalse();
+  });
+
   it('avisa si la ruta de la pregunta no está publicada', async () => {
     await open();
     expect(text()).not.toContain('Esta ruta no está publicada');

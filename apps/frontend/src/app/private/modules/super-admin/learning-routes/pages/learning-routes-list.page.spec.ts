@@ -1,9 +1,10 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { LearningCommunityAdminService } from '../../../../../shared/learning-routes/community/learning-community-admin.service';
 import { LearningRoutesAdminService } from '../../../../../shared/learning-routes/learning-routes-admin.service';
 import type {
   LearningRouteDraft,
@@ -34,6 +35,7 @@ describe('LearningRoutesListPage (QUI-1503)', () => {
   let fixture: ComponentFixture<LearningRoutesListPage>;
   let api: jasmine.SpyObj<LearningRoutesAdminService>;
   let dialog: jasmine.SpyObj<DialogService>;
+  const summary = signal<{ pending: number } | null>(null);
 
   beforeEach(async () => {
     api = jasmine.createSpyObj<LearningRoutesAdminService>('api', ['list', 'duplicate', 'unpublish']);
@@ -47,6 +49,7 @@ describe('LearningRoutesListPage (QUI-1503)', () => {
         provideRouter([]),
         { provide: LearningRoutesAdminService, useValue: api },
         { provide: DialogService, useValue: dialog },
+        { provide: LearningCommunityAdminService, useValue: { summary, loadSummary: () => of(summary()) } },
         { provide: ToastService, useValue: jasmine.createSpyObj('toast', ['success', 'error']) },
       ],
     });
@@ -71,6 +74,17 @@ describe('LearningRoutesListPage (QUI-1503)', () => {
     expect(card().textContent).toContain('Publicada');
     expect(card().textContent).toContain('Cambios sin publicar');
     expect(card().textContent).toContain('5 diapositivas');
+  });
+
+  it('avisa de las preguntas nuevas y lleva a responderlas; sin nuevas no ocupa espacio', async () => {
+    const notice = () =>
+      (fixture.nativeElement as HTMLElement).querySelector('[data-testid="new-questions"]');
+    expect(notice()).toBeNull();
+    summary.set({ pending: 2 });
+    await settle();
+    expect(notice()!.textContent).toContain('Hay 2 preguntas nuevas por responder');
+    expect(notice()!.getAttribute('href')).toBe(`${LEARNING_ROUTES_URL}/questions`);
+    summary.set(null);
   });
 
   it('tocar la tarjeta abre el editor', () => {
