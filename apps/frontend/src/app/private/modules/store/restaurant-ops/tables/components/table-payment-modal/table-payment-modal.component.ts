@@ -1,4 +1,5 @@
-import { Component, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
+import { Component, computed, DestroyRef, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ModalComponent,
   ButtonComponent,
@@ -11,6 +12,9 @@ import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
 import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
+import { ReportedPaymentsNoteComponent } from '../../../../reported-payments/components/reported-payments-note.component';
+import { presetsOf, reportedByLabel, type ReportedPayment } from '../../../../reported-payments/reported-payments.model';
+import { ReportedPaymentsService } from '../../../../reported-payments/reported-payments.service';
 import { PosSellerCodeService } from '../../../../pos/services/pos-seller-code.service';
 import { PosSellerCodeFieldComponent } from '../../../../pos/components/pos-seller-code-field/pos-seller-code-field.component';
 import {
@@ -136,6 +140,7 @@ export type TablePaymentMode = 'pos' | 'confirm';
     PaymentModalComponent,
     PosSellerCodeFieldComponent,
     PaymentReceiptControlComponent,
+    ReportedPaymentsNoteComponent,
   ],
   templateUrl: './table-payment-modal.component.html',
   styleUrl: './table-payment-modal.component.scss',
@@ -216,6 +221,40 @@ export class TablePaymentModalComponent {
         this.resetState();
       }
     });
+
+    // QUI-1519 — el cobro abre con lo que avisaron el mesero o el cliente.
+    effect(() => {
+      const orderId = this.isOpen() && this.mode() === 'pos' ? this.orderId() : null;
+      untracked(() => this.loadReports(orderId));
+    });
+  }
+
+  // ── QUI-1519: pagos avisados ────────────────────────────────────────
+  private readonly reportsApi = inject(ReportedPaymentsService);
+  private readonly destroyRef = inject(DestroyRef);
+  readonly reports = signal<readonly ReportedPayment[]>([]);
+  protected readonly presetLegs = computed(() => presetsOf(this.reports()));
+  /** Quién avisó el pago que se confirma. */
+  protected readonly reportedBy = computed(() => {
+    const mark = this.pendingPayment()?.reported;
+    return mark ? reportedByLabel({ source: mark.source, reported_by: mark.by_name }) : null;
+  });
+  private reportsRequest = 0;
+
+  private loadReports(orderId: number | null): void {
+    const request = ++this.reportsRequest;
+    this.reports.set([]);
+    if (!orderId) return;
+    this.reportsApi
+      .forOrder(orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (view) => {
+          if (request === this.reportsRequest) this.reports.set(view?.reports ?? []);
+        },
+        // Sin los avisos se cobra como siempre.
+        error: () => undefined,
+      });
   }
 
   /**

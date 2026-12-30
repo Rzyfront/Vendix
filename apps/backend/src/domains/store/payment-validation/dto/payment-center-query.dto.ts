@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsEnum,
@@ -187,3 +190,15 @@ export class PaymentNoticesQueryDto extends PaymentCenterPageDto {
 }
 
 export type PaymentMethodTypeFilter = payment_methods_type_enum;
+
+/** QUI-1520: órdenes de una página del listado (`ids=1,2,3`). */
+export class OrderSealsQueryDto {
+  @Transform(toIntList)
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(100)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(2147483647, { each: true })
+  ids: number[];
+}

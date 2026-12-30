@@ -121,6 +121,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockKitchenPrint: {
     canPrintTickets: () => boolean;
     isPhysicalKitchen: () => boolean;
+    isHybridKitchen: () => boolean;
     printTickets: jasmine.Spy;
   };
 
@@ -149,6 +150,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     mockKitchenPrint = {
       canPrintTickets: computed(() => kitchenModeSignal() !== 'virtual'),
       isPhysicalKitchen: computed(() => kitchenModeSignal() === 'physical'),
+      isHybridKitchen: computed(() => kitchenModeSignal() === 'hybrid'),
       printTickets: jasmine.createSpy('printTickets').and.resolveTo(undefined),
     };
 
@@ -1990,6 +1992,16 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
         expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7, 8]);
       });
     }
+
+    it('QUI-1518: en híbrida no imprime lo que solo está «Por entregar» en el KDS; sí la hoja de papel', async () => {
+      kitchenModeSignal.set('hybrid');
+      getOrder.and.returnValue(
+        of({ ...orderWith(row(7), row(8, { is_delivery_only: true })), kitchen_paper_ticket_ids: [9] }),
+      );
+      await open();
+      button()!.clicked.emit();
+      expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7, 9]);
+    });
 
     it('no sale (ni consulta la orden) con cocina digital ni en otra industria', async () => {
       kitchenModeSignal.set('virtual');

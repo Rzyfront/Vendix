@@ -1797,6 +1797,14 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.confirmBlockedReason({ id: 9, amount: '20000', bank_rejected: true } as any)).toContain('no llegó');
     });
 
+    it('QUI-1519: si la tienda no cobra en la mesa, «Registrar pago» abre el cobro en la orden', () => {
+      component.session.set(account(false, 20000));
+      settings.set({ restaurant: { enable_table_checkout: false } });
+      (component as unknown as { registerReports(): void }).registerReports();
+      expect(component.isPayOpen()).toBeFalse();
+      expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders', 30], { queryParams: { pagar: 1 } });
+    });
+
     it('envía el monto que vio el cajero', () => {
       component.session.set(account(true, 8000));
       api.payTableSession.and.returnValue(new Subject<any>());

@@ -24,7 +24,7 @@ type Tx = Prisma.TransactionClient;
 export interface LoyaltySale extends Omit<LoyaltySaleFacts, 'lines'> {
   source: LoyaltySource;
   store_id: number;
-  /** El cliente que tenía la venta cuando se pagó. */
+  /** El cliente que tenía la venta cuando se pagó, o el de la tarjeta que se activó desde ella. */
   customer_id: number | null;
   /** Los cobros que siguen vigentes; el último es `paid_at`. */
   payment_dates: Date[];
@@ -98,7 +98,10 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
           },
         },
       },
-      loyalty_card_orders: { select: { card: { select: { account: { select: { customer_id: true } } } } } },
+      loyalty_card_orders: {
+        orderBy: { card_id: 'asc' },
+        select: { card: { select: { account: { select: { customer_id: true } } } } },
+      },
     },
   });
   if (!order) return null;
@@ -189,16 +192,13 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
     : 0;
   const undelivered = Math.round((unpaid - already_out) * 100) / 100;
 
-  const enrolled_from_sale = order.loyalty_card_orders.some(
-    (row) => order.customer_id != null && row.card.account.customer_id === order.customer_id,
-  );
+  const card_holders = order.loyalty_card_orders.map((row) => row.card.account.customer_id);
+  const customer_id = await loyaltyCustomer(tx, order, paid_at, card_holders);
   return {
     source,
     store_id: order.store_id,
-    customer_id: enrolled_from_sale
-      ? order.customer_id
-      : await customerAtPayment(tx, order, paid_at),
-    enrolled_from_sale,
+    customer_id,
+    enrolled_from_sale: customer_id != null && card_holders.includes(customer_id),
     void: UNPAID_STATES.includes(order.state),
     balance_due: Math.round(balance_due * 100) / 100,
     paid_at,
@@ -279,6 +279,26 @@ async function readAbonos(
       .filter((row) => missing.has(row.id))
       .reduce((sum, row) => sum + Number(row.amount), 0),
   };
+}
+
+/**
+ * De quién son los sellos. Una tarjeta sin confirmar se enlaza a la compra sin ponerle
+ * cliente (el celular pudo ser de otra persona): suma por ese enlace. Si la venta tiene
+ * un cliente identificado, manda él; uno sin celular ni tarjeta es solo un nombre.
+ */
+async function loyaltyCustomer(
+  tx: Tx,
+  order: { id: number; customer_id: number | null },
+  paid_at: Date | null,
+  card_holders: number[],
+): Promise<number | null> {
+  if (order.customer_id != null && card_holders.includes(order.customer_id)) return order.customer_id;
+  const at_payment = await customerAtPayment(tx, order, paid_at);
+  if (card_holders.length === 0 || at_payment == null) return card_holders[0] ?? at_payment;
+  const only_a_name = await tx.users.count({
+    where: { id: at_payment, OR: [{ phone: null }, { phone: '' }], loyalty_accounts: { none: {} } },
+  });
+  return only_a_name > 0 ? card_holders[0] : at_payment;
 }
 
 /**

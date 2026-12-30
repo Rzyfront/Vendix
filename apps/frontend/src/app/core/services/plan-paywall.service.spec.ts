@@ -92,6 +92,7 @@ describe('PlanPaywallService.requireFeature (QUI-1092)', () => {
     ai_workflow_nodes_enabled: null,
     vex_editor_enabled: null,
     auto_accounting_enabled: null,
+    auto_payment_validation_enabled: null,
   });
   const offers = signal<Record<string, unknown[]>>({});
 
@@ -101,6 +102,7 @@ describe('PlanPaywallService.requireFeature (QUI-1092)', () => {
       ai_workflow_nodes_enabled: null,
       vex_editor_enabled: null,
       auto_accounting_enabled: null,
+      auto_payment_validation_enabled: null,
     });
     offers.set({});
     const gate = {

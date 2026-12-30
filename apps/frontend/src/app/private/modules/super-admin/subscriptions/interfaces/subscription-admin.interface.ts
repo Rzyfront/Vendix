@@ -180,6 +180,8 @@ export interface SubscriptionPlan {
   vex_editor_enabled: boolean;
   /** QUI-1092: automatic journal entries of the business flows. */
   auto_accounting_enabled: boolean;
+  /** QUI-1522: automatic validation of payments with AI; off by default. */
+  auto_payment_validation_enabled: boolean;
 
   /**
    * QUI-1093: how many store-administration sessions (one per device) of a
@@ -487,6 +489,7 @@ export interface CreatePlanDto {
   /** QUI-1092: plan switches; omitted = untouched. */
   vex_editor_enabled?: boolean;
   auto_accounting_enabled?: boolean;
+  auto_payment_validation_enabled?: boolean;
   /** QUI-1093: `null` = unlimited concurrent sessions. */
   max_concurrent_sessions?: number | null;
   /** cuotas-ia-planes: AI tier and tokens per month; omitted = untouched. */

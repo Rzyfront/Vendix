@@ -288,8 +288,7 @@ function autoValidationRisk(
   const widens =
     (has('auto_max_amount') && !(Number(body.auto_max_amount) <= (cap ?? -1))) ||
     (has('auto_threshold') &&
-      !(Number(body.auto_threshold) >= (threshold ?? Infinity))) ||
-    (isOff('ai_enabled') && ai_on !== false);
+      !(Number(body.auto_threshold) >= (threshold ?? Infinity)));
   const is_auto = !current || current.mode === 'auto';
   if (!activates && !(is_auto && widens)) return undefined;
 
@@ -299,8 +298,6 @@ function autoValidationRisk(
     : threshold;
   const money = (value: number) =>
     `$${new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(value)}`;
-  const without_ai =
-    isOff('ai_enabled') || (ai_on === false && !has('ai_enabled'));
   return [
     activates && current
       ? 'Vas a activar la validación automática de pagos, que está en pruebas.'
@@ -311,7 +308,10 @@ function autoValidationRisk(
         ? '.'
         : ` con puntaje de ${next_threshold} o más.`),
     'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura.',
-    ...(without_ai ? ['Con la IA apagada no se revisa el comprobante.'] : []),
+    // QUI-1522: it always works with AI; the server turns it on with the mode.
+    ...(activates && ai_on !== true
+      ? ['La IA de validación se enciende con ella y gasta el saldo de IA de tu plan.']
+      : []),
     'Al aprobar aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
     // Turning it on also accepts the liability notice: its approved text, as on the screen.
     ...(activates ? [PAYMENT_DISCLAIMER_TEXT] : []),

@@ -4607,7 +4607,7 @@ export class PosCheckoutShellComponent {
     return ids;
   }
 
-  /** Lo que se envía a cocina: platos y, en física, lo que solo va en la comanda (QUI-1507). */
+  /** Lo que se envía a cocina: platos y, en física e híbrida, lo que solo va en la comanda (QUI-1507). */
   private preparedItemIdsFromOrder(order: any): number[] {
     const onPaper = new Set<number>(order?.kitchen_paper_pending_item_ids ?? []);
     const items: any[] = order?.order_items ?? [];

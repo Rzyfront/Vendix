@@ -568,14 +568,14 @@ describe('OrderItemChangesService (QUI-650)', () => {
     const soda = (over: Record<string, any> = {}) =>
       mkLine(1, {
         quantity: 3, total_price: 30, skip_kds: false,
-        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, kds_delivery: true },
+        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, paper_delivery: true },
         ...over,
       });
     const lower = async (o: { mode?: string; task?: any; printed?: boolean } = {}) => {
       const emitter = { emit: jest.fn() };
       const ctx = build([soda()], {}, emitter);
       ctx.db.store_settings.findFirst.mockResolvedValue({
-        settings: { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: o.mode ?? 'selected' } },
+        settings: { restaurant: { kitchen_mode: 'physical', paper_delivery_mode: o.mode ?? 'selected' } },
       });
       ctx.db.stores.findFirst = jest.fn().mockResolvedValue({ industries: ['restaurant'] });
       ctx.db.order_events.findMany.mockImplementation(async ({ where }: any) =>

@@ -135,7 +135,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
           findFirst: jest.fn().mockResolvedValue({
             settings: {
               restaurant: {
-                kitchen_mode: 'physical', kds_delivery_mode: 'all', auto_delivery: o.paper.autoDelivery,
+                kitchen_mode: 'physical', paper_delivery_mode: 'all', auto_delivery: o.paper.autoDelivery,
               },
             },
           }),

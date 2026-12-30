@@ -46,6 +46,7 @@ import { CustomersService } from '../../../services/customers.service';
 import { ContactMatchModalComponent } from '../components/contact-match-modal.component';
 import type { CrmConversation, CrmMessage } from '../crm-inbox.interface';
 import { CrmInboxService } from '../crm-inbox.service';
+import { ChatOrderCartService } from './chat-order-cart.service';
 import { ChatOrderModalComponent } from './chat-order-modal.component';
 import { ChatOrderPaymentsComponent } from './chat-order-payments.component';
 import type { ChatOrderDraft, CreateChatOrderRequest } from './chat-order.interface';
@@ -226,7 +227,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let fixture: ComponentFixture<ChatOrderModalComponent>;
   let inbox: jasmine.SpyObj<CrmInboxService>;
   let toast: jasmine.SpyObj<ToastService>;
-  let printsOnlyNew: boolean;
+  let listsUnprepared: boolean;
   let orderFields: object;
   let restaurant: { isRestaurantMode: jasmine.Spy; fireOrderItems: jasmine.Spy };
   let created: unknown[];
@@ -290,7 +291,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     inbox.orderDraft.and.returnValue(of(draftOf()));
     inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info', 'show']);
-    printsOnlyNew = false;
+    listsUnprepared = false;
     orderFields = {};
     restaurant = {
       isRestaurantMode: jasmine.createSpy().and.returnValue(false),
@@ -386,7 +387,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
               }),
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy(), printsOnlyNew: () => printsOnlyNew } },
+        { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy(), listsUnprepared: () => listsUnprepared } },
         PriceResolverService,
         {
           provide: PriceTierCacheService,
@@ -684,7 +685,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
 
   it('QUI-1507: a printed ticket also receives the chosen drinks', async () => {
     restaurant.isRestaurantMode.and.returnValue(true);
-    printsOnlyNew = true;
+    listsUnprepared = true;
     orderFields = { kitchen_paper_pending_item_ids: [501] };
     inbox.orderDraft.and.returnValue(
       of(draftOf({ delivery: { type: null, address: null, city: null, phrase: null }, payments: [] })),
@@ -692,6 +693,25 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     await open();
     await press('create-order');
     expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [500, 501]);
+  });
+
+  it('QUI-1518: an order with only drinks goes to the kitchen when the ticket lists them', async () => {
+    restaurant.isRestaurantMode.and.returnValue(true);
+    orderExtra = { product_type: 'physical' };
+    orderFields = { kitchen_paper_pending_item_ids: [501] };
+    inbox.orderDraft.and.returnValue(
+      of(draftOf({ delivery: { type: null, address: null, city: null, phrase: null }, payments: [] })),
+    );
+    await open();
+    const cart = fixture.debugElement.injector.get(ChatOrderCartService);
+    const product = cart.product.bind(cart);
+    spyOn(cart, 'product').and.callFake((id) => {
+      const found = product(id);
+      return found && { ...found, product_type: 'physical' };
+    });
+    listsUnprepared = true;
+    await press('create-order');
+    expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [501]);
   });
 
   it('nothing said: cash, pickup in the store and the kitchen receives the dishes', async () => {

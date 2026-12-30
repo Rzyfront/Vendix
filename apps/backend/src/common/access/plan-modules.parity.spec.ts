@@ -62,11 +62,13 @@ describe('plan-modules — QUI-1092: no module matrix, only switches', () => {
       'ai_workflow_nodes_enabled',
       'vex_editor_enabled',
       'auto_accounting_enabled',
+      'auto_payment_validation_enabled',
     ]);
     expect(PLAN_FEATURE_SWITCH).toEqual({
       ai_workflow_nodes: 'ai_workflow_nodes_enabled',
       vex_editor: 'vex_editor_enabled',
       auto_accounting: 'auto_accounting_enabled',
+      auto_payment_validation: 'auto_payment_validation_enabled',
     });
     expect(AI_WORKFLOWS_FEATURE_KEY).toBe('flujos-automatizados-impulsados-con-ia');
   });
@@ -97,6 +99,7 @@ describe('plan-modules — QUI-1092: no module matrix, only switches', () => {
     // QUI-1094: «Vex en los editores de diseño» also governs Vex in the flow editor.
     expect(planModuleFamily('vex_editor')?.value).toContain('tus flujos');
     expect(planModuleFamily('auto_accounting')?.name).toBe('Contabilidad automática');
+    expect(planModuleFamily('auto_payment_validation')?.name).toBe('Validación automática de pagos con IA');
     expect(planModuleFamily('invoicing')?.name).toBe('Facturación electrónica');
     expect(planModuleFamily('payroll')?.name).toBe('Nómina');
     const ids = PLAN_MODULE_FAMILIES.map((family) => family.id);
@@ -127,6 +130,17 @@ describe('plan-modules — QUI-1092: no module matrix, only switches', () => {
       .join('\n');
     expect(statements).not.toMatch(/\b(DROP|TRUNCATE|DELETE|CASCADE)\b/i);
     expect(statements).not.toMatch(/plan_module_rules/);
+  });
+
+  it('QUI-1522: the automatic payment validation is added off in every plan, without touching rows', () => {
+    const sql = readFileSync(
+      join(REPO_ROOT, 'apps/backend/prisma/migrations/20270702090000_plan_auto_payment_validation/migration.sql'),
+      'utf8',
+    );
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(sql).toMatch(/ADD COLUMN IF NOT EXISTS "auto_payment_validation_enabled" BOOLEAN NOT NULL DEFAULT FALSE/);
+    const statements = sql.split('\n').filter((line) => !line.trim().startsWith('--')).join('\n');
+    expect(statements).not.toMatch(/\b(UPDATE|DROP|TRUNCATE|DELETE|CASCADE)\b/i);
   });
 
   it('plan line by code prefix, case-insensitive; promotional codes are outside', () => {

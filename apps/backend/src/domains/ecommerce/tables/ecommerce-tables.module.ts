@@ -10,6 +10,7 @@ import { KitchenFireModule } from '../../store/kitchen-fire/kitchen-fire.module'
 import { NotificationsModule } from '../../store/notifications/notifications.module';
 import { WompiModule } from '../../store/payments/processors/wompi/wompi.module';
 import { PaymentValidationModule } from '../../store/payment-validation/payment-validation.module';
+import { ReportedPaymentsModule } from '../../store/reported-payments/reported-payments.module';
 import { PaymentsModule } from '../../store/payments/payments.module';
 import { EcommerceTablesController } from './ecommerce-tables.controller';
 import { EcommerceTablesService } from './ecommerce-tables.service';
@@ -30,6 +31,7 @@ import { EcommerceTablesService } from './ecommerce-tables.service';
  *                             emitKitchenFiredAfterCommit — auto-fire path)
  *   - NotificationsModule:    NotificationsSseService (staff SSE for require_staff)
  *   - PaymentValidationModule: PaymentReceiptUploadService (comprobante del comensal)
+ *   - ReportedPaymentsModule: ReportedPaymentsService (el comensal avisa su pago)
  *   - WompiModule:            WompiProcessor / WompiClientFactory (mesa checkout QR flow)
  *   - PaymentsModule:         PaymentGatewayService / StorePaymentMethodsService /
  *                             WebhookHandlerService (mesa checkout orchestration)
@@ -54,6 +56,7 @@ import { EcommerceTablesService } from './ecommerce-tables.service';
     NotificationsModule,
     WompiModule,
     PaymentValidationModule,
+    ReportedPaymentsModule,
     forwardRef(() => PaymentsModule),
   ],
   controllers: [EcommerceTablesController],

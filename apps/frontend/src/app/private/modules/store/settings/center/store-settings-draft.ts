@@ -38,6 +38,7 @@ const DEFAULTS: { readonly [S in DraftSection]: Partial<NonNullable<StoreSetting
     hybrid_printing: { print_trigger: 'manual', screen_only_kds_ids: [] },
     kitchen_auto_fire: { enabled: false },
     kds_delivery_mode: 'off',
+    paper_delivery_mode: 'off',
     kds_voice_enabled: false,
   },
   operations: { default_preparation_time_minutes: 15, ticket_closing_hour: 3 },

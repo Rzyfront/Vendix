@@ -207,8 +207,13 @@
                     @if (option.testing) {
                       <app-badge variant="warning" size="sm">En pruebas</app-badge>
                     }
+                    @if (option.value === 'auto' && !s.auto_plan?.included) {
+                      <app-badge variant="neutral" size="sm">
+                        <app-icon name="lock" [size]="12" /> Plan {{ autoPlanNames() }}
+                      </app-badge>
+                    }
                     @if (s.mode === option.value) {
-                      <app-badge variant="primary" size="sm">Activo</app-badge>
+                      <app-badge variant="primary" size="sm">{{ option.value === 'auto' && !s.auto_plan?.included ? 'En pausa' : 'Activo' }}</app-badge>
                     }
                   </span>
                   <span class="mt-1 block text-xs text-text-secondary">
@@ -217,14 +222,27 @@
                     } @else {
                       Valida solo las transferencias con aviso auténtico del banco, valor exacto, tu cuenta de destino, un
                       único pago que coincide, sin alertas en el comprobante, con puntaje desde el umbral y dentro del tope.
-                      @if (!s.ai.enabled) {
-                        Con la IA apagada no se revisa el comprobante.
-                      }
+                      Compara los datos y revisa el comprobante con IA: requiere la IA encendida, con saldo, y el
+                      comprobante del cliente.
                     }
                   </span>
                 </button>
               }
             </div>
+            <!-- QUI-1522 · The plan does not include it: visible but locked, with the plans that do -->
+            @if (!s.auto_plan?.included) {
+              <div class="mt-3">
+                <app-alert-banner variant="info" icon="lock">
+                  La validación automática con IA está disponible en el plan {{ autoPlanNames() }}.
+                  @if (s.mode === 'auto') {
+                    La tuya está en pausa: conservamos tus ajustes y vuelve cuando tu plan la incluya. Mientras tanto, una persona valida cada pago.
+                  } @else {
+                    En tu plan, «Solo indicador» funciona igual que siempre.
+                  }
+                  <app-button bannerActions variant="outline" size="sm" (clicked)="goToPlans()">Ver planes</app-button>
+                </app-alert-banner>
+              </div>
+            }
             <div class="mt-3">
               <app-alert-banner variant="warning" icon="alert-triangle">
                 Esta función está en pruebas y puede equivocarse. Actívala solo si vas a revisar los pagos que valide.
@@ -235,7 +253,7 @@
               @if (disclaimerAcceptedText(); as accepted) {
                 <p class="mt-1 text-xs text-text-secondary">{{ accepted }}</p>
               }
-            } @else if (!s.enabled) {
+            } @else if (!s.enabled && s.auto_plan?.included) {
               <p class="mt-2 text-xs text-text-secondary">Para elegir la validación automática, enciende primero el asistente.</p>
             }
             <div class="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -290,10 +308,19 @@
           [formControl]="aiCtrl"
           (changed)="onAiToggle($event)"
         />
+        @if (aiLocked()) {
+          <p class="mt-2 flex items-start gap-1.5 text-xs text-text-secondary">
+            <app-icon name="lock" [size]="12" class="mt-0.5 shrink-0" />
+            <span>La validación automática requiere IA. Para apagarla, vuelve primero a «Solo indicador».</span>
+          </p>
+        }
 
         @if (aiNoBalance()) {
           <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle">
             Sin saldo de IA: el asistente sigue solo con reglas.
+            @if (s.mode === 'auto' && s.auto_plan?.included) {
+              La validación automática queda en pausa y una persona valida cada pago hasta que vuelva el saldo.
+            }
             @if (aiUsage()?.balance?.message; as balanceMessage) {
               <span class="block text-xs mt-0.5">{{ balanceMessage }}</span>
             }

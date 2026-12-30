@@ -12,10 +12,14 @@ type AwaitedMetadata = { awaiting_bank?: boolean; awaiting_since?: string; bank_
 const metadataOf = (payment: AwaitedPayment): AwaitedMetadata =>
   (payment.gateway_response as { metadata?: AwaitedMetadata } | null)?.metadata ?? {};
 
-/** QUI-1488 — transferencia de «Esperar la confirmación» rechazada en Pagos y sin un comprobante nuevo. */
+/**
+ * Pago pendiente rechazado en Pagos y sin un comprobante nuevo: la transferencia de
+ * «Esperar la confirmación» (QUI-1488) o un aviso de pago (QUI-1519). Solo esos dos
+ * guardan `bank_rejected_at`.
+ */
 export function isRejectedAwaitedTransfer(payment: AwaitedPayment): boolean {
-  const { awaiting_bank, bank_rejected_at } = metadataOf(payment);
-  if (payment.state !== 'pending' || awaiting_bank !== true || !bank_rejected_at) return false;
+  const { bank_rejected_at } = metadataOf(payment);
+  if (payment.state !== 'pending' || !bank_rejected_at) return false;
   const receiptAt = payment.receipt_uploaded_at;
   return !receiptAt || new Date(receiptAt).getTime() <= new Date(bank_rejected_at).getTime();
 }
@@ -60,7 +64,7 @@ export function withAwaitedTablePayment(gatewayResponse: unknown, tableSessionId
   };
 }
 
-/** `gateway_response` de una transferencia en espera que Pagos acaba de rechazar. */
+/** `gateway_response` de una transferencia en espera, o de un aviso, que Pagos acaba de rechazar. */
 export function withBankRejection(gatewayResponse: unknown, at: Date): Prisma.InputJsonObject {
   const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;
   return {
@@ -69,8 +73,16 @@ export function withBankRejection(gatewayResponse: unknown, at: Date): Prisma.In
   };
 }
 
+/** `gateway_response` de un pago que dejó de ser transferencia: el banco ya no tiene nada que confirmar ni rechazar. */
+export function withoutBankWait(gatewayResponse: unknown): Prisma.InputJsonObject {
+  const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;
+  if (!response.metadata) return response;
+  const { awaiting_bank, awaiting_since, bank_rejected_at, ...metadata } = response.metadata as Prisma.InputJsonObject;
+  return { ...response, metadata };
+}
+
 /**
- * Antes de volver a cobrar: anula las transferencias en espera que Pagos rechazó.
+ * Antes de volver a cobrar: anula las transferencias en espera y los avisos que Pagos rechazó.
  * Si quedaran pendientes, la nueva no se podría verificar.
  */
 export async function cancelRejectedAwaitedTransfers(

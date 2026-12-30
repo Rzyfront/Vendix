@@ -86,6 +86,15 @@ describe('la comanda impresa', () => {
     expect(html).not.toContain('Mesero:');
   });
 
+  it('QUI-1525: en 58 mm, con cliente en la hoja, el mesero sí lleva rótulo', () => {
+    const html = print(
+      order({ kitchen: { place: 'Para llevar', customer: 'Cliente de ejemplo', waiter: 'Carlos Ruiz' } }),
+      on58(factory()),
+    );
+    expect(html).toContain('Cliente de ejemplo');
+    expect(html).toContain('Mesero: Carlos Ruiz');
+  });
+
   it('sin nota no queda el cuadro negro; sin ronda, personas, zona ni mesero no queda el rótulo', () => {
     const html = print(order({ kitchen: { place: 'Mesa 12', order_number: '128' } }, { notes: '  ', waiter_name: undefined }));
     expect(html).not.toContain('ks-note');

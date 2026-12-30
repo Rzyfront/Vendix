@@ -42,8 +42,8 @@ export function undefinedSwitches(): PlanSwitches {
 /**
  * QUI-1092: the switches of every plan (`PLAN_SWITCH_KEYS`, edited from
  * Super Admin → Planes) and the plans the customer can buy with a switch on
- * (paywall offers). `electronic_emission_enabled`, `vex_editor_enabled` and
- * `auto_accounting_enabled` are columns of `subscription_plans`;
+ * (paywall offers). `electronic_emission_enabled`, `vex_editor_enabled`,
+ * `auto_accounting_enabled` and `auto_payment_validation_enabled` are columns of `subscription_plans`;
  * `ai_workflow_nodes_enabled` is derived from the existing `feature_matrix`
  * key `flujos-automatizados-impulsados-con-ia`
  * (`aiWorkflowNodesFromFeatureMatrix`), never from a column.
@@ -174,6 +174,7 @@ export class PlanSwitchesService {
         feature_matrix: true,
         vex_editor_enabled: true,
         auto_accounting_enabled: true,
+        auto_payment_validation_enabled: true,
       },
     });
     const plans = new Map<string, PlanRow>();
@@ -196,6 +197,8 @@ export class PlanSwitchesService {
           ),
           vex_editor_enabled: plan.vex_editor_enabled ?? null,
           auto_accounting_enabled: plan.auto_accounting_enabled ?? null,
+          auto_payment_validation_enabled:
+            plan.auto_payment_validation_enabled ?? null,
         },
       });
     }

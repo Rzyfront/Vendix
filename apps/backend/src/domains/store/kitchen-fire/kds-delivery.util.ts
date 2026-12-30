@@ -69,17 +69,18 @@ export function resolveKdsDeliveryStorePolicy(
 }
 
 /**
- * QUI-1507 — cocina física: la misma elección de la tienda y del producto decide
- * qué se lista en la comanda de papel (`kitchen-paper.util.ts`). Nada más.
+ * QUI-1518 — qué se lista en la comanda de papel (`kitchen-paper.util.ts`): ajuste
+ * propio (`paper_delivery_mode` + `products.paper_delivery`), sin relación con el
+ * del KDS. Aplica donde hay papel: cocina física e híbrida.
  */
 export function resolveKitchenPaperPolicy(facts: KdsDeliveryStoreFacts): KdsDeliveryStorePolicy {
   const restaurant = (facts.settings as { restaurant?: Record<string, unknown> } | null)
     ?.restaurant;
-  const mode = normalizeKdsDeliveryMode(restaurant?.kds_delivery_mode);
+  const mode = normalizeKdsDeliveryMode(restaurant?.paper_delivery_mode);
   const enabled =
     mode !== 'off' &&
     storeIsRestaurant(facts.industries as string[] | null | undefined) &&
-    normalizeKitchenMode(restaurant?.kitchen_mode) === 'physical';
+    normalizeKitchenMode(restaurant?.kitchen_mode) !== 'virtual';
   return { enabled, mode };
 }
 
@@ -113,6 +114,22 @@ export function isKdsDeliveryLine(
   if (product.kds_delivery === false) return false;
   if (product.kds_delivery === true) return true;
   return policy.mode === 'all';
+}
+
+/** QUI-1518 — ¿esta línea va en la comanda de papel? Misma regla, con la elección del papel. */
+export function isKitchenPaperLine(
+  policy: KdsDeliveryStorePolicy,
+  line: Omit<KdsDeliveryLineFacts, 'product'> & {
+    product: { product_type: string | null; paper_delivery: boolean | null } | null;
+  },
+): boolean {
+  return isKdsDeliveryLine(policy, {
+    ...line,
+    product: line.product && {
+      product_type: line.product.product_type,
+      kds_delivery: line.product.paper_delivery,
+    },
+  });
 }
 
 /** Estados en los que una orden ya no recibe líneas nuevas en el KDS (mismos del fire). */

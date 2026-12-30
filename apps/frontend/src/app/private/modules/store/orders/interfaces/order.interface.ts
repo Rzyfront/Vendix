@@ -217,7 +217,7 @@ export interface Order {
    */
   kds_delivery_pending_item_ids?: number[];
   /**
-   * QUI-1507 — cocina física: productos que no se preparan y van en la comanda.
+   * QUI-1507 — cocina física e híbrida: productos que no se preparan y van en la comanda.
    * Se envían con «Enviar a cocina», pero la orden no espera por ellos.
    */
   kitchen_paper_pending_item_ids?: number[];
@@ -944,8 +944,14 @@ export interface Payment {
       amount_received?: number;
       reference?: string;
       is_credit_payment?: boolean;
+      /** QUI-1488 — caja ya lo confirmó; falta que llegue al banco. */
+      awaiting_bank?: boolean;
+      bank_rejected_at?: string | null;
     };
+    /** QUI-1519 — lo avisó un mesero o el cliente; caja aún no lo registra. */
+    reported_payment?: { source: 'staff' | 'diner'; by_name?: string | null; at: string };
   };
+  gateway_reference?: string | null;
   created_at: string;
   updated_at: string;
   /** Cuenta de la división financiera a la que pertenece el pago. */
@@ -1575,6 +1581,8 @@ export type OrderEventType =
   // QUI-1197 — la tienda subió o reemplazó el comprobante de un pago.
   | 'payment_receipt_uploaded'
   | 'payment_receipt_replaced'
+  // QUI-1519 — se corrigió un aviso de pago antes de que caja lo registrara.
+  | 'payment_report_corrected'
   | 'refund_created'
   | 'refund_resolved'
   // QUI-1397 — una devolución que dejó deuda pasó a ser descuento.

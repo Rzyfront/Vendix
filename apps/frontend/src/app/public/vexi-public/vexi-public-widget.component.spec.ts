@@ -112,8 +112,8 @@ describe('VexiPublicWidgetComponent', () => {
     });
   }
 
-  for (const url of ['/checkout', '/pagar/tok-9']) {
-    it(`hides the bubble on the payment route ${url}`, async () => {
+  for (const url of ['/checkout', '/pagar/tok-9', '/fidelidad/tok-9']) {
+    it(`hides the bubble on the private route ${url}`, async () => {
       await setup(AppType.STORE_ECOMMERCE, ENABLED);
       expect(q('vexi-public-bubble')).not.toBeNull();
       await TestBed.inject(Router).navigateByUrl(url);

@@ -585,6 +585,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       // QUI-1505 — cocina entrega todo menos lo de mesa, como siempre.
       kds_deliverable_types: { ...KDS_DELIVERABLE_DEFAULTS },
       kds_delivery_mode: 'off',
+      // QUI-1518 — apagado: la comanda de papel solo lista platos.
+      paper_delivery_mode: 'off',
       // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
       block_close_without_payment: false,
       // QUI-1321 — apagado: el modal de agregar productos a la mesa sigue

@@ -616,6 +616,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.send':
     SINGLE_RECORD,
+  'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.uploadAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/pipeline/crm-pipeline.controller.ts#CrmPipelineController.uploadAttachment':
@@ -699,6 +701,14 @@ const NOT_BULK: Record<string, string> = {
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.addAttachment':
     MEDIA_OR_ATTACHMENT,
   'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.uploadReceipt':
+    PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.correctPayment':
+    PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.pay':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.correct':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.report':
     PAYMENT_PROOF,
   'domains/store/payment-validation/controllers/payment-notice-sources.controller.ts#PaymentNoticeSourcesController.update':
     SINGLE_RECORD,

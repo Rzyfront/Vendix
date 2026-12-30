@@ -327,6 +327,7 @@
 **/orders/bulk/orders-bulk-print.service.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
+**/orders/components/order-coupon-section/order-coupon-section.collapsible.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
 **/orders/components/order-dispatch-flow/order-dispatch-flow.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
@@ -355,6 +356,7 @@
 **/orders/pages/order-details/order-details-page.kitchen-live.spec.ts
 **/orders/pages/order-details/order-details-page.partial-cancel.spec.ts
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
+**/orders/pages/order-details/order-details-page.payment-seal.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
 **/orders/pages/order-details/order-details-page.shipping-quote.spec.ts
@@ -409,6 +411,7 @@
 **/payment-center/components/held-notices/held-notices.component.spec.ts
 **/payment-center/components/notice-sources/notice-sources.component.spec.ts
 **/payment-center/components/order-auto-finish-note/order-auto-finish-note.component.spec.ts
+**/payment-center/components/order-payment-seal/order-payment-seal.component.spec.ts
 **/payment-center/components/payment-disclaimer/payment-disclaimer.component.spec.ts
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
@@ -498,6 +501,7 @@
 **/pos/services/pos-order.service.spec.ts
 **/pos/services/pos-payment.service.spec.ts
 **/pos/services/pos-pre-cuenta-print.service.spec.ts
+**/pos/services/pos-product-sort-preference.service.spec.ts
 **/pos/services/pos-product.service.spec.ts
 **/pos/services/pos-restaurant-integration.service.spec.ts
 **/pos/services/pos-sale-replacement.service.spec.ts
@@ -549,6 +553,7 @@
 **/products/pages/product-create-page/product-create-page.retried-photo.spec.ts
 **/products/pages/product-create-page/product-create-page.state-options.spec.ts
 **/products/products.component.url-filters.spec.ts
+**/products/utils/product-kds-delivery.util.spec.ts
 **/products/utils/product-list-url.util.spec.ts
 **/products/utils/product-stock-display.util.spec.ts
 **/products/utils/product.utils.spec.ts
@@ -565,6 +570,7 @@
 **/public/booking-page/booking-page-home.component.spec.ts
 **/public/comparisons/comparison-page.component.spec.ts
 **/public/dynamic-landing/**/*.spec.ts
+**/public/ecommerce/pages/loyalty/loyalty-pages.spec.ts
 **/public/implementation/implementation-page.component.spec.ts
 **/public/landing-page/landing-offer.component.spec.ts
 **/public/landing-page/landing-page.service.spec.ts
@@ -581,6 +587,7 @@
 **/public/tools/margin-calculator/margin-calculator-page.component.spec.ts
 **/public/tools/margin-calculator/margin-calculator.spec.ts
 **/public/vendix-whatsapp.spec.ts
+**/public/vexi-public/vexi-public-widget.component.spec.ts
 **/quotations/pages/quotation-detail/quotation-detail.component.spec.ts
 **/rack-page/rack-page.memory.spec.ts
 **/reports/components/report-viewer/report-viewer.component.spec.ts
@@ -609,6 +616,7 @@
 **/restaurant-ops/kds/components/kds-item-ready.spec.ts
 **/restaurant-ops/kds/components/kds-status-confirm-modal/kds-status-confirm-modal.component.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts
+**/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.waiter.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts
 **/restaurant-ops/kds/components/kds-voice-bar/kds-voice-bar.component.spec.ts
@@ -630,6 +638,7 @@
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/kitchen-fire.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
+**/restaurant-ops/kds/utils/printable-tickets.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
 **/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
 **/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts
@@ -905,6 +914,7 @@
 **/store/products/services/products.service.bulk-images.spec.ts
 **/store/products/services/taxes.service.spec.ts
 **/store/products/utils/lighten-image-zip.spec.ts
+**/store/reported-payments/reported-payments.spec.ts
 **/store/reservations/components/business-hours/business-hours.component.spec.ts
 **/store/reservations/components/calendar/booking-day-span.util.spec.ts
 **/store/reservations/components/calendar/booking-stack.util.spec.ts
@@ -932,6 +942,7 @@
 **/store/settings/ai-agents/vex-settings.component.spec.ts
 **/store/settings/ai-agents/vex-whatsapp.component.spec.ts
 **/store/settings/center/components/settings-save-bar.component.spec.ts
+**/store/settings/center/editors/reported-payments.editor.spec.ts
 **/store/settings/domains/components/domain-form-modal.component.spec.ts
 **/store/settings/security/security-settings.component.spec.ts
 **/store/settings/shipping/**/*.spec.ts

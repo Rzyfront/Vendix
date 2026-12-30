@@ -5,6 +5,7 @@
  *
  * Módulo puro: qué filtros hay, qué valor tienen y cómo se ven al estar activos.
  */
+import type { KitchenMode } from '../../../../../core/models/store-settings.interface';
 import type { SelectorOption } from '../../../../../shared/components/index';
 import type { KdsStation } from '../../restaurant-ops/kds/interfaces';
 import type { TaxCategory } from '../interfaces';
@@ -70,6 +71,8 @@ export interface BulkFilterCatalogs {
   kdsStations: readonly SelectorOption[];
   /** Estación y entrega por KDS solo existen en tiendas con cocina. */
   hasKitchen: boolean;
+  /** QUI-1518 — en Física no hay pantalla: su entrega no se filtra. */
+  kitchenMode: KitchenMode;
 }
 
 export const EMPTY_BULK_FILTER_CATALOGS: BulkFilterCatalogs = {
@@ -79,7 +82,14 @@ export const EMPTY_BULK_FILTER_CATALOGS: BulkFilterCatalogs = {
   priceTiers: [],
   kdsStations: [],
   hasKitchen: false,
+  kitchenMode: 'virtual',
 };
+
+/** Las listas del catálogo; lo demás describe la cocina de la tienda. */
+export type BulkFilterListKey = Exclude<
+  keyof BulkFilterCatalogs,
+  'hasKitchen' | 'kitchenMode'
+>;
 
 type ListKey =
   | 'product_types'
@@ -104,6 +114,8 @@ interface FilterDefBase {
   label: string;
   placeholder: string;
   kitchenOnly?: boolean;
+  /** Solo con pantalla de cocina (Virtual o Híbrida). */
+  screenOnly?: boolean;
 }
 export type BulkFilterDef =
   | (FilterDefBase & {
@@ -121,7 +133,7 @@ export type BulkFilterDef =
       key: RelationKey;
       without: WithoutKey;
       withoutLabel: string;
-      catalog: Exclude<keyof BulkFilterCatalogs, 'hasKitchen'>;
+      catalog: BulkFilterListKey;
     })
   | (FilterDefBase & {
       kind: 'yes-no';
@@ -224,6 +236,7 @@ export const BULK_FILTER_DEFS: readonly BulkFilterDef[] = [
     label: 'Entrega por KDS',
     placeholder: 'Cualquier entrega',
     kitchenOnly: true,
+    screenOnly: true,
     options: [
       { value: 'inherit', label: 'Según la tienda' },
       { value: 'yes', label: 'Sí' },
@@ -264,7 +277,9 @@ export function visibleFilterDefs(
   catalogs: BulkFilterCatalogs,
 ): readonly BulkFilterDef[] {
   return BULK_FILTER_DEFS.filter(
-    (def) => !def.kitchenOnly || catalogs.hasKitchen,
+    (def) =>
+      (!def.kitchenOnly || catalogs.hasKitchen) &&
+      (!def.screenOnly || catalogs.kitchenMode !== 'physical'),
   );
 }
 

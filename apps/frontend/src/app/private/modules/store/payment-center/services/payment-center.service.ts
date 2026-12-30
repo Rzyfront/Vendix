@@ -6,6 +6,7 @@ import type { BankAccountOption } from '../../../../../shared/components/payment
 import type { BankAccountChanges } from '../../../../../shared/utils/bank-account-changes.util';
 import {
   OrderAutoFinishStatus,
+  OrderPaymentSeal,
   Acknowledgements,
   BankNotice,
   CandidatesResult,
@@ -68,6 +69,13 @@ export class PaymentCenterService {
   orderVerification(orderId: number): Observable<TransferMark[]> {
     return this.http
       .get<Envelope<TransferMark[]>>(`${this.base}/orders/${orderId}/verification`)
+      .pipe(map((r) => (Array.isArray(r?.data) ? r.data : [])));
+  }
+
+  /** Vendix seal of each order that has one (100 orders per request). */
+  orderSeals(orderIds: number[]): Observable<OrderPaymentSeal[]> {
+    return this.http
+      .get<Envelope<OrderPaymentSeal[]>>(`${this.base}/orders/seals`, { params: { ids: orderIds.join(',') } })
       .pipe(map((r) => (Array.isArray(r?.data) ? r.data : [])));
   }
 

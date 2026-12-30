@@ -38,6 +38,8 @@ import {
   routeUndeliveredAmount,
   sumPendingOnlineAbonos,
 } from '../../utils/order-settlement.util';
+import { ReportedPaymentsNoteComponent } from '../../../reported-payments/components/reported-payments-note.component';
+import { presetsOf, reportsOfOrder } from '../../../reported-payments/reported-payments.model';
 import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -99,6 +101,7 @@ export interface OrderPaymentPaidLine {
     IconComponent,
     CurrencyPipe,
     OrderCouponSectionComponent,
+    ReportedPaymentsNoteComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './order-payment-modal.component.html',
@@ -279,6 +282,10 @@ export class OrderPaymentModalComponent {
     const agreed = this.isCreditOrder() ? null : this.agreedMethodId();
     return available(agreed) ? { id: String(agreed) } : null;
   });
+
+  /** QUI-1519 — pagos que avisó un mesero o el cliente: el cobro abre con ellos puestos. */
+  readonly reports = computed(() => (this.isCreditOrder() ? [] : reportsOfOrder(this.order()?.payments)));
+  protected readonly presetLegs = computed(() => presetsOf(this.reports()));
 
   /**
    * Suggested charge: the full order total for a regular order, the remaining

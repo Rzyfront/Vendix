@@ -15,6 +15,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import type { SelectorOption } from '../../../../../shared/components/index';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
+import { normalizeKitchenMode } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { BrandsService } from '../services/brands.service';
 import { CategoriesService } from '../services/categories.service';
 import { TaxesService } from '../services/taxes.service';
@@ -24,6 +25,7 @@ import {
   kdsStationFilterOption,
   taxCategoryOption,
   type BulkFilterCatalogs,
+  type BulkFilterListKey,
   type BulkSelectionFilters,
 } from './bulk-catalog-filters.util';
 import { resolveEffectiveStoreIndustries } from './bulk-editable-fields.constant';
@@ -62,7 +64,7 @@ export class BulkCatalogFiltersLoaderComponent {
   readonly disabled = input<boolean>(false);
   readonly filtersChange = output<BulkSelectionFilters>();
 
-  private readonly lists = signal<Omit<BulkFilterCatalogs, 'hasKitchen'>>(
+  private readonly lists = signal<Pick<BulkFilterCatalogs, BulkFilterListKey>>(
     EMPTY_BULK_FILTER_CATALOGS,
   );
   private readonly requested = new Set<string>();
@@ -77,9 +79,17 @@ export class BulkCatalogFiltersLoaderComponent {
     ).includes('restaurant');
   });
 
+  private readonly kitchenMode = computed(() => {
+    const settings = this.auth.storeSettings() as
+      | { restaurant?: { kitchen_mode?: unknown } }
+      | null;
+    return normalizeKitchenMode(settings?.restaurant?.kitchen_mode);
+  });
+
   readonly catalogs = computed<BulkFilterCatalogs>(() => ({
     ...this.lists(),
     hasKitchen: this.hasKitchen(),
+    kitchenMode: this.kitchenMode(),
   }));
 
   load(): void {
@@ -98,7 +108,7 @@ export class BulkCatalogFiltersLoaderComponent {
 
   /** Una lista que falla queda vacía y se vuelve a pedir al reabrir. */
   private fill<T>(
-    key: Exclude<keyof BulkFilterCatalogs, 'hasKitchen'>,
+    key: BulkFilterListKey,
     source: Observable<T[]>,
     toOption: (row: T) => SelectorOption,
   ): void {

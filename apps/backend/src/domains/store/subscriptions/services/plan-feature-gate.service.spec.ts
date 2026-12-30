@@ -15,6 +15,7 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
     ai_workflow_nodes_enabled: value,
     vex_editor_enabled: value,
     auto_accounting_enabled: value,
+    auto_payment_validation_enabled: value,
   });
 
   const build = (
@@ -160,6 +161,32 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
     const { gate } = build({ value });
     await expect(gate.assertIncludes('ai_workflow_nodes', 10)).resolves.toBeUndefined();
     await expect(gate.isEnabled('vex_editor', 10)).resolves.toBe(true);
+  });
+
+  describe('QUI-1522: strict grant (auto_payment_validation)', () => {
+    const feature = 'auto_payment_validation';
+
+    it('only an explicit true grants; false, undefined, no store or a failure do not', async () => {
+      const on = build({ value: true }).gate;
+      await expect(on.isGranted(feature, 10)).resolves.toBe(true);
+      await expect(on.assertGranted(feature, 10)).resolves.toBeUndefined();
+      await expect(on.isGranted(feature, null)).resolves.toBe(false);
+      for (const opts of [{ value: false }, { value: null }, { error: new Error('redis down') }]) {
+        const { gate } = build(opts);
+        await expect(gate.isGranted(feature, 10)).resolves.toBe(false);
+        const error = await caught(gate.assertGranted(feature, 10));
+        expect(error!.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
+        expect((error!.getResponse() as any).details.reason).toBe(feature);
+      }
+    });
+
+    it('says which plans include it, without repeating the cycles', async () => {
+      const { gate, planAccess } = build({ value: false });
+      planAccess.featureDenial.mockResolvedValue({ required_plans: [offers[0], { ...offers[0], cycle: 'annual' }] });
+      await expect(gate.planNamesWith(feature)).resolves.toEqual(['IA Business']);
+      planAccess.featureDenial.mockRejectedValue(new Error('db'));
+      await expect(gate.planNamesWith(feature)).resolves.toEqual([]);
+    });
   });
 
   it('no store or plan resolution failure ⇒ fail-open', async () => {

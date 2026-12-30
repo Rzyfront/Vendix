@@ -7,6 +7,7 @@ src/common/services/fiscal-scope-transfer.postgres.integration.spec.ts
 src/common/services/operating-scope-migration.postgres.integration.spec.ts
 src/domains/auth/strategies/jwt.strategy.postgres.integration.spec.ts
 src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
+src/domains/ecommerce/loyalty/ecommerce-loyalty.postgres.integration.spec.ts
 src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/fiscal-scope-previous-book.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/intercompany-stock-transfer.postgres.integration.spec.ts
