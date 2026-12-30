@@ -37,8 +37,7 @@ import {
   returnedRefunds,
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
-import { costLayerUnits } from '../../inventory/shared/helpers/cost-layer-units.helper';
-import { restockAtSoldCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { restockAtSoldCost, restockLeafAtCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import {
   ORDER_ITEM_RESTOCK_COST_EVENT,
   type OrderItemRestockCostEvent,
@@ -1265,13 +1264,11 @@ export class OrderFlowService {
       afterCommit: Array<() => void>;
     },
   ): Promise<void> {
-    const returned = await this.stockLevelManager.updateStock({
+    await restockLeafAtCost(tx, this.stockLevelManager, p.organizationId, p.unitCost, {
       product_id: p.productId,
       variant_id: p.variantId ?? undefined,
       location_id: p.locationId,
       quantity_change: p.quantity,
-      movement_type: 'return',
-      movement_unit_cost: p.unitCost > 0 ? p.unitCost : undefined,
       reason: p.reason,
       source_module: 'order_item_cancellation',
       create_movement: true,
@@ -1280,21 +1277,6 @@ export class OrderFlowService {
       // this item's consumed units; the default floor would mint stock.
       allow_negative: true,
       afterCommit: p.afterCommit,
-    }, tx);
-    // updateStock(return) restores quantity/value snapshots but does not
-    // recreate a cost layer. Without this, a later FIFO/CPP sale sees
-    // physical stock with no layer. Only the per-transaction consumed
-    // average is persisted, so restore one layer at that historical cost.
-    await tx.inventory_cost_layers.create({
-      data: {
-        organization_id: p.organizationId,
-        product_id: p.productId,
-        product_variant_id: p.variantId,
-        location_id: p.locationId,
-        quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, p.quantity),
-        unit_cost: new Prisma.Decimal(p.unitCost),
-        received_at: new Date(),
-      },
     });
   }
 

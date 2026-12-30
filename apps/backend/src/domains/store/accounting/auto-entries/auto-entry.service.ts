@@ -9040,7 +9040,11 @@ export class AutoEntryService {
         organization_id,
         store_id: leg_store_id,
         accounting_entity_id,
-        ...(data.entry_date && !closed && { entry_date: data.entry_date }),
+        // Siempre con día: si espera en la bandeja, no toma el del reintento (QUI-1419).
+        entry_date:
+          data.entry_date && !closed
+            ? data.entry_date
+            : await this.resolveEntryDate(leg_store_id),
         description: `${concept} ${out ? 'trasladado a' : 'recibido de'} otro libro de la empresa - ${reference}`,
         lines:
           line_store_id == null
