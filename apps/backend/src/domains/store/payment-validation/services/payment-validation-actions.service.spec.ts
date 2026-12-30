@@ -244,7 +244,10 @@ describe('PaymentValidationActionsService.validate', () => {
     const t = build({ payment });
     jest.spyOn(PaymentMatchingService.prototype, 'loadMatchablePayment').mockResolvedValue(payment);
     await t.service.reject('order_payment:10', { reason: 'No aparece en el banco' });
-    expect(t.events.emit.mock.calls).toEqual([['order.payments_changed', { store_id: 100, order_id: 910 }]]);
+    expect(t.events.emit.mock.calls).toEqual([
+      ['payment_validation.collected_changed', { store_id: 100, payment_ref: 'order_payment:10', status: 'not_arrived' }],
+      ['order.payments_changed', { store_id: 100, order_id: 910 }],
+    ]);
     expect(t.orderFlow.rejectManualPayment).not.toHaveBeenCalled();
   });
 

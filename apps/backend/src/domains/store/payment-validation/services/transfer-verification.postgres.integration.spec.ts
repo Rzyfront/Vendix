@@ -358,7 +358,11 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     await asOwner(() => actions.reject(ref, { reason: 'No aparece en el banco' }));
     expect((await loaded(ref)).collected_state).toBe('rejected');
     const changed = 'payment_validation.collected_changed';
-    expect(events.emit.mock.calls).toEqual([[changed, { store_id: storeId, payment_ref: ref, status: 'not_arrived' }]]);
+    expect(events.emit.mock.calls).toEqual([
+      [changed, { store_id: storeId, payment_ref: ref, status: 'not_arrived' }],
+      // La orden abierta y Ventas se releen solas (QUI-1520).
+      ['order.payments_changed', { store_id: storeId, order_id: orderId }],
+    ]);
     const notice = await bankNotice(amount);
     await asOwner(() => actions.validate(ref, { notice_id: notice.id }));
     expect((await loaded(ref)).collected_state).toBe('validated');
