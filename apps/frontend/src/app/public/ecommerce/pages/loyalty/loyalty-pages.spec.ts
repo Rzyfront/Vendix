@@ -11,6 +11,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyCardComponent } from './loyalty-card.component';
 import { LoyaltyEnrollComponent } from './loyalty-enroll.component';
+import { isAppleMobile } from './private-page.util';
 import { LoyaltyCardView, LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
 
 const TOKEN = 'a'.repeat(43);
@@ -38,6 +39,7 @@ const CARD: LoyaltyCardView = {
   can_redeem: false,
   rewards: [],
   movements: [],
+  wallets: { google: false },
   preferences: { promotions: false, notices: true },
   terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'], accepted_at: '2027-07-05T17:00:00Z' },
 };
@@ -166,6 +168,43 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(el.querySelector('[data-testid="movements"]')?.textContent).toContain('05/07/2027 · Sede Norte');
     expect(el.querySelector('[data-testid="reward"]')?.textContent).toContain('Vence el 05/08/2027');
     expect(el.textContent).not.toContain('una vez para ver todos');
+  });
+
+  it('con Google Wallet: el botón oficial abre el enlace de Google', async () => {
+    const saveToGoogle = jasmine.createSpy().and.returnValue(of({ url: 'https://pay.google.com/gp/v/save/x' }));
+    const { page, el } = await render(LoyaltyCardComponent, {
+      card: () => of({ ...CARD, wallets: { google: true } }),
+      saveToGoogle,
+    });
+    const open = spyOn(page, 'open');
+    const button = el.querySelector<HTMLButtonElement>('[data-testid="google-wallet"]')!;
+    expect(button.querySelector('img')?.alt).toBe('Agregar a la Billetera de Google');
+    button.click();
+    expect(saveToGoogle).toHaveBeenCalledOnceWith(TOKEN);
+    expect(open).toHaveBeenCalledOnceWith('https://pay.google.com/gp/v/save/x');
+    expect(page.opening()).toBeFalse();
+    expect(el.textContent).not.toContain('Apple');
+  });
+
+  it('si Google no responde lo dice y la tarjeta sigue en pantalla', async () => {
+    const { fixture, page, el } = await render(LoyaltyCardComponent, {
+      card: () => of({ ...CARD, wallets: { google: true } }),
+      saveToGoogle: () => failure('LOYALTY_WALLET_FAILED', 503),
+    });
+    const open = spyOn(page, 'open');
+    page.saveToGoogle();
+    await fixture.whenStable();
+    expect(open).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Tu tarjeta sigue en este enlace');
+    expect(el.querySelector('[data-testid="stamps"]')).not.toBeNull();
+  });
+
+  it('en iPhone y iPad se usa el enlace; en Android y computador, Google Wallet', () => {
+    const device = (userAgent: string, maxTouchPoints = 0) => isAppleMobile({ userAgent, maxTouchPoints });
+    expect(device('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 5)).toBeTrue();
+    expect(device('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5)).toBeTrue();
+    expect(device('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')).toBeFalse();
+    expect(device('Mozilla/5.0 (Linux; Android 15; Pixel 9)', 5)).toBeFalse();
   });
 
   it('el enlace no sale a otros sitios ni a buscadores, y al salir todo vuelve', async () => {
