@@ -302,10 +302,11 @@ export interface ImportApplyPageCtx extends ApplyCtx {
   };
 }
 
-/** Targets whose items record stock: the entity is the adjustment (§4.2 rule 4). */
+/** Targets whose items record stock: the entity is the adjustment, or the batch it fills (§4.2 rule 4). */
 const STOCK_TARGETS: ReadonlySet<string> = new Set([
   'inventory_adjustments',
   'org_inventory_adjustments',
+  'inventory_batches',
 ]);
 
 /**

@@ -33,6 +33,10 @@ export interface AdvancesPart {
   source: 'wallets' | 'layaway';
   account: { code: string; name: string };
   amount: Decimal;
+  /** What loads if the books already bring it; absent = `amount`. A plan of after the cut-off stays out, and what it set aside is left for others. */
+  included?: Decimal;
+  /** Of `amount`, those plans of after the cut-off. */
+  late?: Decimal;
   /** Loaded before without entry because the books had it: it takes its share of them. */
   already?: Decimal;
   /** Of `already`, what OTHER imports loaded: the load compares it again, nothing in the books shows it. */
@@ -53,7 +57,7 @@ export interface AdvancesCard {
   options: ImportDecisionOption[];
   suggested: ImportOpeningAdvancesAnswer | null;
   subject: string;
-  details: ImportOpeningAdvancesDetails & { message: string; cutoff_date: string; loaded_elsewhere: number };
+  details: ImportOpeningAdvancesDetails & { message: string; cutoff_date: string; loaded_elsewhere: number; /** Of the plans, what stays out with «Sí»; it is not in `layaway`. */ layaway_left_out: number };
 }
 
 /** The answer says that the books already bring the balances of the customers. */
@@ -87,10 +91,14 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const of = (source: AdvancesPart['source']): Decimal =>
     parts.filter((p) => p.source === source).reduce((sum, p) => sum.plus(p.amount).plus(p.already ?? 0), ZERO);
   const wallets = of('wallets');
+  /** What the plans add with «No». */
   const layaway = of('layaway');
   const already = parts.reduce((sum, p) => sum.plus(p.already ?? 0), ZERO);
   const elsewhere = parts.reduce((sum, p) => sum.plus(p.elsewhere ?? 0), ZERO);
   const total = wallets.plus(layaway);
+  const late = parts.reduce((sum, p) => sum.plus(p.late ?? 0), ZERO);
+  /** And with «Sí»: not always what is left of the others, they may share the stock. */
+  const covered = layaway.plus(parts.reduce((sum, p) => sum.plus(p.included ? p.included.minus(p.amount) : 0), ZERO));
   const name = parts[0].account.name;
   const account = `${code} ${name}`.trim();
   const where = opening_dates.length === 0 ? 'Tus asientos históricos' : history ? 'Tu balance y tus asientos históricos' : 'Tu balance';
@@ -98,10 +106,15 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
 
   const declared: [Exclude<ImportOpeningAdvancesAnswer, 'none'>, Decimal][] = [];
   if (net.gt(0)) {
-    if (wallets.gt(0) && layaway.gt(0)) declared.push(['both', total]);
+    if (wallets.gt(0) && covered.gt(0)) declared.push(['both', wallets.plus(covered)]);
     if (wallets.gt(0)) declared.push(['wallets', wallets]);
-    if (layaway.gt(0)) declared.push(['layaway', layaway]);
+    if (covered.gt(0)) declared.push(['layaway', covered]);
   }
+  // Only «No» is offered: everything loads with its entry, also the plans of after the cut-off.
+  const only_no = declared.length === 0;
+  const shown = only_no ? layaway : covered;
+  const compared = wallets.plus(shown);
+  const shares_stock = !only_no && late.gt(0) && !covered.plus(late).eq(layaway);
   const exact = declared.filter(([, amount]) => amount.eq(net));
   const missing: ImportOpeningAdvancesDetails['missing'] = {};
   for (const [answer, amount] of declared) if (amount.gt(net)) missing[answer] = amount.minus(net).toNumber();
@@ -110,12 +123,14 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const without = declared.length === 1 ? 'Se cargan sin asiento' : 'Lo incluido se carga sin asiento';
   const options: ImportDecisionOption[] = declared.map(([answer, amount]) => ({
     value: answer,
-    label: declared.length === 1 ? 'Sí: ya los incluye' : LABELS[answer],
-    description: amount.eq(net)
+    label: declared.length === 1 && late.isZero() ? 'Sí: ya los incluye' : LABELS[answer],
+    description: (amount.eq(net)
       ? `Coincide exacto. ${without}: tu contabilidad no cambia por ellos.`
       : amount.gt(net)
         ? `Faltan $${formatAmount(amount.minus(net))} en ${code}: al usar ${those}, la cuenta quedaría en contra por ese valor.`
-        : `Sobran $${formatAmount(net.minus(amount))} en ${code}: puede haber otros anticipos. ${without}.`,
+        : `Sobran $${formatAmount(net.minus(amount))} en ${code}: puede haber otros anticipos. ${without}.`) + (late.isZero() ? '' : answer === 'wallets'
+        ? ` Los planes separe entran con su asiento, también los que empezaron después del corte ($${formatAmount(late)}).`
+        : ` No se cargan $${formatAmount(late)} de planes que empezaron después del corte.`),
   }));
   const loads = total.minus(already);
   options.push({
@@ -137,6 +152,8 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const message = [
     `${where} ${brought} en ${account}, y esta importación trae ${said}${wallets.gt(0) && layaway.gt(0) ? `: $${formatAmount(total)} en total` : ''}`,
     ...(already.gt(0) ? [`De ellos, $${formatAmount(already)} ya los cargaste sin asiento`] : []),
+    ...(late.gt(0) ? [`De los planes separe, $${formatAmount(late)} son de planes que empezaron después del corte (${formatDay(cutoff_date)}): tu contabilidad a esa fecha no puede incluirlos`] : []),
+    ...(shares_stock ? [`Comparten inventario con otros: con «Sí» entran $${formatAmount(covered)} de otros planes separe`] : []),
     ...(other_dates.length > 0 ? [`Ojo: tu balance es del ${other_dates.map(formatDay).join(' y del ')} y ${these} son del ${formatDay(cutoff_date)}`] : []),
     net.gt(0) ? `¿Ya ${plural ? 'incluyen' : 'incluye'} estos anticipos de clientes?` : 'Estos anticipos de clientes no están incluidos',
   ].join('. ');
@@ -145,19 +162,21 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
     column: advancesColumn(code),
     options,
     suggested: exact.length === 1 ? exact[0][0] : null,
-    subject: [code, net, wallets, layaway, elsewhere].map((v) => (typeof v === 'string' ? v : v.toFixed(2))).join('|'),
+    subject: [code, net, wallets, layaway, elsewhere, ...(late.gt(0) ? [late, covered] : [])].map((v) => (typeof v === 'string' ? v : v.toFixed(2))).join('|'),
     details: {
       message,
       account_code: code,
       account_name: name,
       balance: net.toNumber(),
       wallets: wallets.toNumber(),
-      layaway: layaway.toNumber(),
-      total: total.toNumber(),
-      difference: net.minus(total).toNumber(),
+      // Only what the books may bring: with the plans of after the cut-off, the difference would deny «Coincide exacto».
+      layaway: shown.toNumber(),
+      total: compared.toNumber(),
+      difference: net.minus(compared).toNumber(),
       missing,
       cutoff_date,
       loaded_elsewhere: elsewhere.toNumber(),
+      layaway_left_out: only_no ? 0 : late.toNumber(),
     },
   };
 }

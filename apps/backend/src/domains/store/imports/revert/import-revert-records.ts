@@ -19,7 +19,7 @@ import { PROBE_VARIANT_ENTITY } from './posterior-activity.probe';
  */
 
 /** Items that are stock over a product. */
-export const STOCK_ENTITIES: ReadonlySet<string> = new Set(['inventory_adjustments', 'org_inventory_adjustments']);
+export const STOCK_ENTITIES: ReadonlySet<string> = new Set(['inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches']);
 
 type Block = Pick<LaterActivity, 'reason' | 'ref' | 'effect_kind' | 'message_key'> & {
   /** Somebody said no to undoing it: it stays, it does not wait. */

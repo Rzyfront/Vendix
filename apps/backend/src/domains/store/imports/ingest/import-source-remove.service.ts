@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -16,8 +17,19 @@ import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { IMPORT_BLOCKING_DECISION_KINDS, IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
 import { importPagesS3Prefix } from '../extract/document/page-range.preparer';
 import { importLoadRowLimit, importRowLimitOptions, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import {
+  hasUnsolvedPages,
+  rowLimitCard,
+  rowsToLoad,
+  UNSOLVED_PAGES_DETAIL,
+  UNSOLVED_PAGES_MESSAGE,
+  waitsForUnsolvedPages,
+  withoutRowLimit,
+} from '../split/import-split-notice';
 import { IMPORT_DIVIDED_FILES_MESSAGE } from '../split/import-split.rules';
-import { stagingEditLease } from '../staging/import-run-access.service';
+import { ImportRunAccessService, stagingEditLease } from '../staging/import-run-access.service';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
   IMPORT_PENDING_ANALYSIS_KEY,
@@ -114,6 +126,13 @@ function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reaso
   );
 }
 
+/** Waiting for the AI: what was read is not checked until it stops waiting. */
+const waitsForAi = (run: Pick<StagingRunRecord, 'status' | 'needs_input_reason'>): boolean =>
+  run.status === 'needs_input' && run.needs_input_reason !== 'decisions';
+
+const hasPagesForAi = (sources: readonly Pick<FastLaneSourceRow, 'pages_pending'>[]): boolean =>
+  sources.some((s) => (s.pages_pending ?? []).length > 0);
+
 /**
  * «Quitar archivo» (§14.4, §14.9, u6-27): takes one file out of an import
  * that has not been confirmed, with everything read from it.
@@ -124,6 +143,9 @@ function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reaso
  *   marked as «parte 1» whose cut never happened stops being it once it fits. What is left without its rows in the preview (the
  *   analysis stopped at the cap, or its corrected version is the file that
  *   goes) waits for «Analizar», so the run cannot be confirmed without it.
+ * - A run that waited for the AI only stops waiting after the commit, once what
+ *   was read is checked with the rows that stay, like «Seguir sin IA» (u5-59).
+ *   If that fails the file stays removed and the run goes on waiting.
  * - The working copy in `imports/` goes after the commit, only if no other
  *   file points at the same object. If S3 fails the file stays removed: the
  *   purge of the run's prefix deletes the copy when the import ends
@@ -144,6 +166,7 @@ export class ImportSourceRemoveService {
     private readonly s3: S3Service,
     private readonly audit: AuditService,
     @Optional() private readonly alerts?: PlatformAlertService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
@@ -177,7 +200,7 @@ export class ImportSourceRemoveService {
         const rest = await this.deleteSource(tx, run, source, sources);
         const next = await this.afterRemoval(tx, run, source, sources, rest);
         await tx.import_runs.updateMany({ where: { id: run.id, ...store }, data: { ...next, revision: run.revision + 1 } });
-        return { source, revision: run.revision + 1 };
+        return { source, revision: run.revision + 1, solved: waitsForAi(run) && !hasPagesForAi(rest) };
       },
       TX_OPTIONS,
     );
@@ -186,7 +209,38 @@ export class ImportSourceRemoveService {
     }
     await this.deleteWorkingCopy(loaded, done.source, versions);
     await this.deletePages(loaded, done.source);
-    return { revision: done.revision };
+    return { revision: done.solved ? await this.leaveAiWait(loaded, done.revision) : done.revision };
+  }
+
+  /**
+   * No file left has pages for the AI: the run stops waiting for it, with the
+   * same check as «Seguir sin IA» first. Answers the revision it ends with.
+   */
+  private async leaveAiWait(loaded: StagingRunRecord, removed: number): Promise<number> {
+    let revision = removed;
+    try {
+      // By `ModuleRef`: this service is built without the staging in its specs.
+      const service = <T>(token: new (...args: never[]) => T): T => {
+        if (!this.moduleRef) throw new Error(`${token.name} not available`);
+        return this.moduleRef.get<T>(token, { strict: false });
+      };
+      const access = service(ImportRunAccessService);
+      const staging = service(ImportStagingWriterService);
+      const decisions = service(ImportStagingDecisionsService);
+      await access.edit(await access.reload(loaded), removed, async (run) => {
+        revision = run.revision;
+        await staging.recheckRead(run);
+        await staging.askUndecided(run);
+        const { row_limit } = record(run.error_detail);
+        if (row_limit) await decisions.ensure(run, rowLimitCard(row_limit as ImportRowLimit));
+        await decisions.settle(run, { leaveAiWait: true });
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Import run ${loaded.public_id} goes on waiting for the AI: what was read could not be checked: ${(error as Error)?.message}`,
+      );
+    }
+    return revision;
   }
 
   private assertRemovable(run: StagingRunRecord, sources: readonly SourceRow[], revision?: number): void {
@@ -310,9 +364,9 @@ export class ImportSourceRemoveService {
     // With everything read, what loads decides, as when cutting: a sheet left
     // out also counts in the rows of its file.
     const staged = await this.stagedLeft(tx, run);
-    const allRead = !waiting.length && !live.some((s) => counts(s) && (s.pages_pending ?? []).length > 0);
+    const allRead = !waiting.length && !hasPagesForAi(live.filter(counts));
     const fits = staged !== null && allRead && !importLoadRowLimit(staged);
-    const limit = fits
+    const over = fits
       ? undefined
       : this.sameNotice(
           detail.row_limit,
@@ -321,19 +375,25 @@ export class ImportSourceRemoveService {
             this.loadLimitLeft(detail.row_limit, wasCounted ? removed.row_count_estimate : 0) ??
             (staged === null ? undefined : importLoadRowLimit(staged)),
         );
+    // With pages still to be read the notice stays although the rest fits (`hasSomethingUnread`).
+    const unsolved =
+      waitsForUnsolvedPages(detail) &&
+      (hasPagesForAi(live.filter(counts)) || (await hasUnsolvedPages(tx, run.id, live.filter(counts).map((s) => s.id))));
+    const limit = unsolved ? this.unsolvedNotice(detail.row_limit, over, staged) : over;
     await this.syncRowLimitCard(tx, run, limit);
-    const { sources: _sources, row_limit: _limit, ...others } = detail;
+    const { sources: _sources, ...others } = withoutRowLimit(detail);
     const error_detail = {
       ...others,
       ...(failures.length ? { sources: failures } : {}),
       ...(limit ? { row_limit: limit } : {}),
+      ...(unsolved ? UNSOLVED_PAGES_DETAIL : {}),
     };
 
     return {
       context: context as Prisma.InputJsonValue,
       ...(run.error_detail || limit ? { error_detail: error_detail as Prisma.InputJsonValue } : {}),
       ...(limit ? {} : await this.unmarkSplit(tx, run)),
-      ...(await this.review(tx, run, rest, !!limit)),
+      ...(await this.review(tx, run, !!limit)),
     };
   }
 
@@ -356,16 +416,20 @@ export class ImportSourceRemoveService {
     return impossible ? (notice as ImportRowLimit) : limit;
   }
 
+  /** The notice «Quedaron páginas sin leer», with the rows there are now. */
+  private unsolvedNotice(notice: unknown, over: ImportRowLimit | undefined, staged: number | null): ImportRowLimit {
+    const now = over ?? { ...(notice as ImportRowLimit), ...(staged === null ? {} : { rows: staged }), can_split: null };
+    return now.can_split === null ? { ...now, reason: UNSOLVED_PAGES_MESSAGE } : now;
+  }
+
   /**
-   * Rows that load of a run marked to divide (`null` otherwise). An impossible
-   * cut leaves every row in the preview, also the ones the AI read, which no
-   * file counted.
+   * Rows that would load of a run marked to divide, or under the notice of the
+   * unsolved pages (`null` otherwise), counted as `closeSolvedNotice` does: the
+   * ones left out do not count. An impossible cut leaves every row in the
+   * preview, also the ones the AI read, which no file counted.
    */
   private async stagedLeft(tx: Prisma.TransactionClient, run: StagingRunRecord): Promise<number | null> {
-    if (!run.split_group_id) return null;
-    return tx.import_staging_rows.count({
-      where: { run_id: run.id, store_id: run.store_id, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } } } },
-    });
+    return run.split_group_id || waitsForUnsolvedPages(run.error_detail) ? rowsToLoad(tx, run.id) : null;
   }
 
   /**
@@ -435,17 +499,15 @@ export class ImportSourceRemoveService {
 
   /**
    * «revisión» of §13.2: `needs_input(decisions)` while something still blocks,
-   * `ready` otherwise. A run waiting for the AI only leaves that wait when no
-   * file left has pages for it.
+   * `ready` otherwise. A run waiting for the AI leaves that wait later, if no
+   * file left has pages for it ({@link leaveAiWait}).
    */
   private async review(
     tx: Prisma.TransactionClient,
     run: StagingRunRecord,
-    rest: readonly SourceRow[],
     overLimit: boolean,
   ): Promise<Pick<Prisma.import_runsUncheckedUpdateManyInput, 'status' | 'needs_input_reason'>> {
-    const waitsForAi = run.status === 'needs_input' && run.needs_input_reason !== 'decisions';
-    if (waitsForAi && rest.some((s) => (s.pages_pending ?? []).length > 0)) return {};
+    if (waitsForAi(run)) return {};
     const blocking = await tx.import_decisions.count({
       where: {
         run_id: run.id,

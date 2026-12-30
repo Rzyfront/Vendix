@@ -128,6 +128,7 @@ import {
   type StagingColumn,
 } from './staging-layout';
 import {
+  BATCHES_CARD,
   IMPORT_TARGET_NOTICES,
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
@@ -791,7 +792,7 @@ export class ImportRunViewService {
     if (!this.stockEntry) return null;
     if (this.access.isEditable(run)) {
       const loadsStock = tables.some(
-        (t) => this.isIncluded(t) && (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments' || stockColumnMovement(t.column_map) !== null),
+        (t) => this.isIncluded(t) && (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments' || t.target_key === 'inventory_batches' || stockColumnMovement(t.column_map) !== null),
       );
       return loadsStock ? this.stockEntry.preview(run) : null;
     }
@@ -1498,7 +1499,8 @@ export class ImportRunViewService {
    */
   private decisionView(d: StagingDecisionRecord, tables: readonly StagingTableRecord[]): ImportDecisionView {
     const view = this.decisions.toView(d);
-    if (view.kind !== 'document_total') return view;
+    // The card of the batches says its own figures (u6-08).
+    if (view.kind !== 'document_total' || view.column === BATCHES_CARD) return view;
     const table = tables.find((t) => t.id.toString() === view.table_id);
     const total = table ? documentCheckOf(table)?.total : undefined;
     if (!total?.message) return view;

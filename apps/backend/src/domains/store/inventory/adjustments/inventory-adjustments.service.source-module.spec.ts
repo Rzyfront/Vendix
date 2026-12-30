@@ -119,6 +119,35 @@ describe('InventoryAdjustmentsService — importer hooks (u3-05)', () => {
     });
   });
 
+  describe('AdjustmentCreationOptions.beside_batches (u6-08)', () => {
+    const load = { type: 'initial_load', quantity_after: 5 };
+
+    beforeEach(() => {
+      tx.stock_levels.findFirst.mockResolvedValue({ quantity_on_hand: 30 });
+      tx.inventory_batches = {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { quantity: 32, quantity_used: 2 } }),
+      };
+    });
+
+    it('the units of the batches of that place are not stock already there: the 5 without batch are added', async () => {
+      await service.createAdjustmentInTransaction(tx, dto(load), { beside_batches: true });
+      expect(tx.inventory_batches.aggregate.mock.calls[0][0].where).toEqual({
+        product_id: 1,
+        product_variant_id: null,
+        location_id: 2,
+      });
+      expect(stockManager.updateStock.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ quantity_change: 5 }),
+      );
+    });
+
+    it('without the option an initial_load over stock is still refused', async () => {
+      await expect(service.createAdjustmentInTransaction(tx, dto(load))).rejects.toThrow('Carga inicial solo permitida');
+      expect(tx.inventory_batches.aggregate).not.toHaveBeenCalled();
+      expect(stockManager.updateStock).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Flujos: inventory.adjusted with reason_code', () => {
     it('the compensation registers inventory.adjusted with reason_code import_revert', async () => {
       tx.stock_levels.findFirst.mockResolvedValue({ quantity_on_hand: 12 });

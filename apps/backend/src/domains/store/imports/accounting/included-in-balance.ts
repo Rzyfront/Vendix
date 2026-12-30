@@ -7,7 +7,7 @@ import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/impo
 type Db = Parameters<typeof importScopedQueryRaw>[0];
 
 const ENTITIES: Readonly<Record<SubledgerColumn, readonly string[]>> = {
-  stock: ['inventory_adjustments', 'org_inventory_adjustments'],
+  stock: ['inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches'],
   receivables: ['receivables_opening'],
   payables: ['payables_opening'],
 };

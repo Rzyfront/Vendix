@@ -156,6 +156,33 @@ describe('una página que se respondió sin terminar de leerla', () => {
     expect(isEmptiedTable(read as any)).toBe(true);
   });
 
+  it('queda anotado si ya se había preguntado a dónde va, también cuando la pregunta estaba en otra página de su factura; si nadie preguntó, no (u5-59)', async () => {
+    const askedOf = (t: any) => (t.decided_by as any).target_asked;
+    const own = halfPhoto();
+    own.w.db.insert('import_decisions', { ...mine, table_id: own.read.id, kind: 'target', status: 'open' });
+    await dropUnfinishedPages(own.w.prisma, mine, own.source, [1]);
+    expect(askedOf(own.read)).toBe(true);
+
+    const columns = [{ column_index: 0, header: 'Código', field: null }];
+    const pages = (kind: string) => {
+      const w = build();
+      const [first, second] = [1, 2].map((page) => {
+        const t = w.table(`ai-p${page}`, { row_count: 1, column_map: columns, is_manual: false });
+        w.rows(t, page, 1, 1);
+        return t;
+      });
+      w.db.insert('import_decisions', { ...mine, table_id: first.id, kind, status: 'obsolete' });
+      return { w, first, second, source: { id: SOURCE, ai_batches: [batch({ pages: [2] })] } };
+    };
+    for (const [kind, asked] of [['target', true], ['column', undefined]] as const) {
+      const { w, first, second, source } = pages(kind);
+      await dropUnfinishedPages(w.prisma, mine, source, [2]);
+      expect(isEmptiedTable(second as any)).toBe(true);
+      expect(askedOf(second)).toBe(asked);
+      expect(first.decided_by).toBeNull();
+    }
+  });
+
   it('una página de la que no se leyó nada no toca ninguna tabla', async () => {
     const { w, source } = halfPhoto();
     const before = structuredClone(w.db.rows('import_tables'));

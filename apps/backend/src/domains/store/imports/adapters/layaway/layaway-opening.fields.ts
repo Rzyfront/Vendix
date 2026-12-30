@@ -31,5 +31,5 @@ export const LAYAWAY_OPENING_FIELDS: readonly FieldSpec[] = [
   field('installments_pending', 'Cuotas pendientes', 'number', ['cuotas pendientes', 'cuotas restantes', 'cuotas por pagar', 'numero de cuotas pendientes', 'número de cuotas pendientes'], ['3']),
   field('frequency', 'Frecuencia de pago', 'text', ['frecuencia', 'periodicidad', 'frecuencia de pago', 'forma de pago cuotas'], ['Mensual', 'Quincenal', 'Semanal'], { max_length: 40 }),
   field('start_date', 'Fecha del plan', 'date', ['fecha', 'fecha plan', 'fecha del plan', 'fecha inicio', 'fecha de inicio', 'fecha separe', 'fecha creacion', 'fecha creación'], ['2026-11-15']),
-  field('status', 'Estado', 'text', ['estado', 'estado plan', 'estado del plan', 'status'], ['Vigente'], { max_length: 60, description: 'Un plan cancelado, anulado o entregado no se carga.' }),
+  field('status', 'Estado', 'text', ['estado', 'estado plan', 'estado del plan', 'status'], ['Vigente'], { max_length: 60, description: 'Un plan cancelado, anulado o entregado no se carga. Escríbelo en todas las filas del plan.' }),
 ];

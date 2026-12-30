@@ -16,6 +16,7 @@ import { IMPORT_SPLIT_PARENT_SKU_KEY } from '../common/import-split-runs';
 import { IMPORT_ALL_OR_NOTHING_TARGETS, IMPORT_LIMITS, IMPORT_MAX_ROWS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
+  importTargetEnabled,
   type ImportDecisionKind,
   type ImportRunStatus,
   type ImportTargetKey,
@@ -25,8 +26,10 @@ import { isSettledByAi, NO_SOURCE } from '../analysis/analysis-sources';
 import { downloadSource } from '../analysis/import-analysis-pipeline';
 import { readLedgerOf } from '../archive/import-rows-archive';
 import { BankStatementImportTarget } from '../adapters/bank-statements/bank-statement.import-target';
+import { BATCHES_KEY } from '../adapters/inventory-batches/run-batches';
 import { expenseTableMayBeDocument, MAX_DOCUMENT_LINES } from '../adapters/expenses/expenses.import-target';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
+import { stockColumnMovement } from '../apply/import-apply.types';
 import {
   importRowLimitOptions,
   importSplitAsked,
@@ -37,6 +40,7 @@ import { countedImportRows, verifyImportSource } from '../extract/tabular/tabula
 import { documentTablePage } from '../extract/document/document-check.types';
 import type { ImportRowLedger } from '../normalize/row-ledger';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
+import { textKey } from '../match/import-existing.core';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { nextImportRunNumber } from '../runs/import-run-number';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
@@ -126,6 +130,10 @@ const CUT_KEY = Prisma.sql`COALESCE(CASE WHEN s."action" = 'skip' AND s."matched
     WHERE k."run_id" = s."run_id" AND k."store_id" = s."store_id" AND k."table_id" = s."table_id"
       AND k."match_key" = s."match_key" AND k."action" <> 'skip'
     ORDER BY k."row_number", k."id" LIMIT 1) END, s."group_key", s."row_ref")`;
+
+/** The cut does not fit only because «Cantidad» of Productos goes with the batches (u6-08). */
+const BATCHES_WITH_QUANTITY_MESSAGE =
+  'Los lotes de un producto y su cantidad en la hoja de productos deben cargarse juntos y no caben en una sola parte. Quita la columna de cantidad de la hoja de productos y vuelve a subir el archivo: la existencia entra con los lotes';
 
 const SPLIT_OFF_MESSAGE = 'Dividir una importación llega en una próxima versión. Divide el archivo y súbelo por partes.';
 
@@ -423,21 +431,22 @@ export class ImportSplitService implements ImportSplitStage {
       return { kind: 'split', row_limit: this.splitLimit(run, rows) };
     }
 
-    const staged = await this.stagedRows(run.id);
-    if ((await this.loadRows(run.id)) <= IMPORT_MAX_ROWS) {
+    const toLoad = await this.loadRows(run.id);
+    if (toLoad <= IMPORT_MAX_ROWS) {
       await clearSplitMark(this.prisma, run);
       return { kind: 'not_needed' };
     }
     if (await this.hasUnsolvedPages(run.id, (await this.readLimit(run as unknown as StagingRunRecord)).live_ids)) {
       // Whole, with «Dividir» still offered: once they are solved the cut runs.
       return this.leaveWhole(run, {
-        rows: staged,
+        rows: toLoad,
         max: IMPORT_MAX_ROWS,
         split_max: IMPORT_SPLIT_MAX_ROWS,
         can_split: null,
         reason: UNSOLVED_PAGES_MESSAGE,
       }, UNSOLVED_PAGES_DETAIL);
     }
+    const staged = await this.stagedRows(run.id);
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] }, NOT: ADVANCES_TABLE_WHERE },
       select: {
@@ -470,6 +479,8 @@ export class ImportSplitService implements ImportSplitStage {
     );
     const twins = new Map<string, Map<string, string>>();
     for (const table of inCut) twins.set(String(table.id), await this.twinsOf(run, table));
+    const stock = await this.stockTwins(run, inCut);
+    for (const [table, own] of stock) twins.set(table, own);
     const byTable = new Map<string, { key: string; rows: number; twin?: string }[]>();
     /** Rows of each table that are lines of a document: neither excluded nor `skip`. */
     const lines = new Map<string, number>();
@@ -491,14 +502,19 @@ export class ImportSplitService implements ImportSplitStage {
       document: this.documentOf(t, lines.get(String(t.id)) ?? 0),
       groups: byTable.get(String(t.id)) ?? [],
     }));
-    const plan = planImportSplit(cutTables, this.parentsOf(inCut, cutTables));
+    const parents = this.parentsOf(inCut, cutTables);
+    const plan = planImportSplit(cutTables, parents);
     if (!plan.ok) {
+      // Would it fit if «Cantidad» of Productos did not say again what the batches do?
+      const isColumn = (t: ImportSplitTable) => t.target_key === 'products' && stock.has(String(t.id));
+      const apart = cutTables.map((t) => (isColumn(t) ? { ...t, groups: t.groups.map(({ key, rows }) => ({ key, rows })) } : t));
+      const byColumn = cutTables.some(isColumn) && planImportSplit(apart, parents).ok;
       return this.leaveWhole(run, {
         rows: staged,
         max: IMPORT_MAX_ROWS,
         split_max: IMPORT_SPLIT_MAX_ROWS,
         can_split: false,
-        reason: plan.reason,
+        reason: byColumn ? BATCHES_WITH_QUANTITY_MESSAGE : plan.reason,
       });
     }
 
@@ -575,6 +591,47 @@ export class ImportSplitService implements ImportSplitStage {
   }
 
   /**
+   * Products whose stock comes by batches (u6-08): their batches, their rows in
+   * the stock sheets and the «Cantidad» of Productos are the same units, so
+   * they go to one part. In two, part 1 would load the quantity without batch
+   * before part 2 brings its batches. By product, as its variants share the
+   * batch numbers. Empty while the module is off or the file has no batches.
+   */
+  private async stockTwins(run: SplitRun, tables: readonly CutTable[]): Promise<Map<string, Map<string, string>>> {
+    const out = new Map<string, Map<string, string>>();
+    if (!importTargetEnabled(BATCHES_KEY) || !tables.some((t) => t.target_key === BATCHES_KEY)) return out;
+    /** Rows of a table: its SKU (`textKey`) and the group the cut moves. */
+    const read = async (table: CutTable) =>
+      (
+        await importScopedQueryRaw<{ g: string; sku: string | null }[]>(
+          this.prisma.withoutScope(),
+          importScopedSql`SELECT ${CUT_KEY} AS g, s."data" ->> 'sku' AS sku FROM "import_staging_rows" s
+            WHERE s."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 's')} AND s."table_id" = ${table.id}`,
+        )
+      ).flatMap(({ g, sku }) => (textKey(sku) ? [{ group: g, sku: textKey(sku) as string }] : []));
+    const productOf = new Map<string, string>();
+    const columns: { table: CutTable; rows: { group: string; sku: string }[] }[] = [];
+    for (const table of tables.filter((t) => t.target_key === 'products')) {
+      const rows = await read(table);
+      for (const { group, sku } of rows) if (!productOf.has(sku)) productOf.set(sku, `${table.id}:${group}`);
+      if (stockColumnMovement(table.column_map) !== null) columns.push({ table, rows });
+    }
+    const twinOf = (sku: string): string => `stock:${productOf.get(sku) ?? sku}`;
+    const batched = new Set<string>();
+    for (const table of tables.filter((t) => t.target_key === BATCHES_KEY)) {
+      const own = new Map((await read(table)).map(({ group, sku }) => [group, twinOf(sku)]));
+      for (const twin of own.values()) batched.add(twin);
+      out.set(String(table.id), own);
+    }
+    for (const table of tables.filter((t) => t.target_key === 'inventory_adjustments')) columns.push({ table, rows: await read(table) });
+    for (const { table, rows } of columns) {
+      const own = new Map(rows.flatMap(({ group, sku }) => (batched.has(twinOf(sku)) ? [[group, twinOf(sku)] as const] : [])));
+      if (own.size > 0) out.set(String(table.id), own);
+    }
+    return out;
+  }
+
+  /**
    * Rows of the sheets left out («No importar esta hoja») that are identical to
    * a movement going to part 2: they do not load, but they count in its order
    * among the identical ones of the file, so they go along.
@@ -588,7 +645,7 @@ export class ImportSplitService implements ImportSplitStage {
     for (const m of plan.moves) {
       const own = twins.get(String(m.table_id));
       if (!own?.size) continue;
-      for (const g of m.groups) if (own.has(g)) moved.add(own.get(g) as string);
+      for (const g of m.groups) if (own.get(g) && !own.get(g)!.startsWith('stock:')) moved.add(own.get(g) as string);
     }
     if (!moved.size) return [];
     const omitted = (await this.prisma.import_tables.findMany({

@@ -26,4 +26,4 @@ export const importRecordLink = (entity: string, id: number): ImportRecordLink |
  * already had, so `id` is that product.
  */
 export const importMatchLink = (target: string, id: number): ImportRecordLink | null =>
-  importRecordLink(target === 'inventory_adjustments' ? 'products' : target, id);
+  importRecordLink(target === 'inventory_adjustments' || target === 'inventory_batches' ? 'products' : target, id);

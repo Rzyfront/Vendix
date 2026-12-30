@@ -42,6 +42,10 @@ export function matches(row: Row, where: Row | undefined): boolean {
       if (!(cond as Row[]).every((c) => matches(row, c))) return false;
       continue;
     }
+    if (key === 'NOT') {
+      if (matches(row, cond as Row)) return false;
+      continue;
+    }
     const value = row[key];
     if (isOperator(cond)) {
       if ('path' in cond && !same(cond.equals, (cond.path as string[]).reduce<any>((at, k) => at?.[k], value))) return false;
@@ -231,7 +235,12 @@ function delegate(db: MemoryDb, model: string) {
       if (args.take !== undefined) rows = rows.slice(0, args.take);
       return rows.map((r) => project(r, args.select));
     },
-    count: async (args: Row = {}) => db.rows(model, args.where).length,
+    /** Of the relations, only the table of each row (`rowsToLoad`). */
+    count: async (args: Row = {}) => {
+      const rows = db.rows(model, args.where);
+      const table = args.where?.table?.is as Row | undefined;
+      return table ? rows.filter((r) => db.rows('import_tables', { ...table, id: r.table_id }).length > 0).length : rows.length;
+    },
     create: async (args: Row) => project(db.insert(model, args.data), args.select),
     updateMany: async (args: Row) => {
       const rows = db.rows(model, args.where);
@@ -440,18 +449,6 @@ export class MemoryStagingRepository {
     return this.db
       .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId })
       .reduce((m, r) => Math.max(m, Array.isArray(r.raw?.cells) ? r.raw.cells.length : 0), 0);
-  }
-
-  async countRunRows(tenant: StagingTenant, runId: number): Promise<number> {
-    const ignored = new Set(
-      this.db
-        .rows('import_tables', { run_id: runId })
-        .filter((t) => STAGING_IGNORED_TABLE_STATUSES.includes(t.status))
-        .map((t) => String(t.id)),
-    );
-    return this.db
-      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId })
-      .filter((r) => !r.excluded && !ignored.has(String(r.table_id))).length;
   }
 
   async receivedRows(tenant: StagingTenant, runId: number): Promise<Map<string, number>> {
