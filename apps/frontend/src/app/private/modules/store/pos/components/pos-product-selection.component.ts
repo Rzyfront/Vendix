@@ -78,6 +78,7 @@ import {
   weighMaxFor,
 } from '../utils/manual-weigh.util';
 import { availableStockLabel } from '../utils/product-card-stock.util';
+import { findByExactCode } from '../utils/product-code-match.util';
 import { PRESENTATION_ON_TABLE_MESSAGE } from '../utils/line-units.util';
 import {
   REGISTER_REQUIRED_MESSAGE,
@@ -1195,7 +1196,9 @@ export class PosProductSelectionComponent implements OnInit {
     if (total === 0 || this.loadError() != null) return '';
     const shown = this.filteredProducts().length;
     const base = `Mostrando ${shown} de ${total}`;
-    return this.isSearchActive() ? `${base} · mejores coincidencias primero` : base;
+    return this.isSearchActive() && !this.sortBy()
+      ? `${base} · mejores coincidencias primero`
+      : base;
   });
 
   /** Copy exacto del botón cargar-más / retry (F-066/F-036). */
@@ -2021,34 +2024,69 @@ export class PosProductSelectionComponent implements OnInit {
       return;
     }
     if (this.loading() || this.searching()) return;
-    const rank1 = this.enterTarget(current);
-    if (!rank1) return;
-    if (this.isProductCardUnavailable(rank1)) {
-      this.toastService.info('El primer resultado está agotado');
+    const products = this.filteredProducts();
+    if (!products.length) return;
+    // QUI-1527 — con un orden elegido la grilla ya no empieza por lo más
+    // parecido: si el texto es un código exacto, Enter agrega ese producto.
+    const exact = this.sortBy() ? findByExactCode(products, current) : undefined;
+    if (this.sortBy() && !exact && this.hasMoreResults()) {
+      void this.addBestMatchFromServer(current);
+      return;
+    }
+    void this.addFromSearch(exact ?? products[0], current);
+  }
+
+  private async addFromSearch(product: any, query: string): Promise<void> {
+    if (this.isProductCardUnavailable(product)) {
+      this.toastService.info(
+        product === this.filteredProducts()[0]
+          ? 'El primer resultado está agotado'
+          : 'El producto con ese código está agotado',
+      );
       return;
     }
     // Mientras el alta sigue en curso, otro Enter con este texto no
     // agrega otra unidad ni abre el cobro antes de tiempo.
-    this.consumedQuery.beginAdd(current);
-    void this.onAddToCart(rank1).finally(() => this.consumedQuery.endAdd());
+    this.consumedQuery.beginAdd(query);
+    try {
+      await this.onAddToCart(product);
+    } finally {
+      this.consumedQuery.endAdd();
+    }
   }
 
   /**
-   * QUI-1527 — con un orden elegido la grilla ya no empieza por lo más
-   * parecido: si el texto es el SKU o el código de barras de uno de los
-   * productos a la vista, Enter agrega ese y no el primero por precio o nombre.
+   * QUI-1527 — quedan resultados sin cargar y ninguno a la vista tiene ese
+   * código. La búsqueda por parecido pone el código exacto de primero, así que
+   * se consulta antes de agregar. Si no se puede confirmar, no se agrega nada.
    */
-  private enterTarget(query: string): any {
-    const products = this.filteredProducts();
-    const code = query.toLowerCase();
-    const exact = this.sortBy()
-      ? products.find((product) =>
-          [product.sku, product.barcode].some(
-            (value) => String(value ?? '').toLowerCase() === code,
-          ),
-        )
-      : undefined;
-    return exact ?? products[0];
+  private async addBestMatchFromServer(query: string): Promise<void> {
+    this.consumedQuery.beginAdd(query);
+    let result: SearchResult | null;
+    try {
+      result = await firstValueFrom(
+        this.productService
+          .searchProducts(
+            { ...this.buildProductFilters(), sort_by: undefined },
+            1,
+            PosProductSelectionComponent.GRID_PAGE_SIZE,
+          )
+          .pipe(takeUntilDestroyed(this.destroyRef)),
+        { defaultValue: null },
+      );
+    } catch {
+      this.consumedQuery.endAdd();
+      this.toastService.error(
+        'No se pudo confirmar el producto. Intenta de nuevo.',
+      );
+      return;
+    }
+    this.consumedQuery.endAdd();
+    // El cajero ya escribió otra cosa (o salió): ese Enter no agrega nada.
+    if (!result || this.searchQuery().trim() !== query) return;
+    const target =
+      findByExactCode(result.products, query) ?? this.filteredProducts()[0];
+    if (target) await this.addFromSearch(target, query);
   }
 
   /**

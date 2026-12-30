@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
 import { DialogService, ToastService } from '../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -164,20 +164,103 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
       expect(lastFilters().best_selling_first).toBeTrue();
     });
 
-    it('con un orden elegido, Enter agrega el código exacto y no el primero de la lista', async () => {
-      sortPreference.read.and.returnValue('price_asc');
-      const products = [
-        { id: '1', sku: 'A-120' },
-        { id: '2', sku: 'a-12' },
-      ];
-      searchProducts.and.returnValue(of({ products, total: 2, page: 1 }));
+    describe('Enter con un orden elegido', () => {
+      const media = { id: '1', sku: 'A-120' };
+      const enter = async (query: string, products: object[], total = products.length) => {
+        sortPreference.read.and.returnValue('price_asc');
+        searchProducts.and.returnValue(of({ products, total, page: 1 }));
+        const { componentInstance: pos } = await mount();
+        pos.searchQuery.set(query);
+        pos.loadProducts();
+        spyOn(pos, 'isProductCardUnavailable').and.returnValue(false);
+        const add = spyOn(pos, 'onAddToCart').and.resolveTo();
+        searchProducts.calls.reset();
+        return { pos, add };
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+      it('agrega el código exacto y no el primero de la lista', async () => {
+        const exact = { id: '2', sku: 'a-12' };
+        const { pos, add } = await enter('A-12', [media, exact]);
+        pos.onSearchEnter();
+        expect(add).toHaveBeenCalledOnceWith(exact as never);
+        expect(searchProducts).not.toHaveBeenCalled();
+      });
+
+      it('reconoce el código de una variante', async () => {
+        const shirt = { id: '2', sku: 'CAM', product_variants: [{ sku: 'A-11' }, { sku: 'A-12' }] };
+        const { pos, add } = await enter('A-12', [media, shirt]);
+        pos.onSearchEnter();
+        expect(add).toHaveBeenCalledOnceWith(shirt as never);
+      });
+
+      it('si el exacto no está cargado, lo busca por parecido antes de agregar', async () => {
+        const exact = { id: '30', sku: 'A-12' };
+        const { pos, add } = await enter('A-12', [media], 25);
+        searchProducts.and.returnValue(of({ products: [exact], total: 25, page: 1 }));
+        pos.onSearchEnter();
+        pos.onSearchEnter();
+        await settle();
+        expect(searchProducts).toHaveBeenCalledTimes(1);
+        expect(lastFilters().query).toBe('A-12');
+        expect(lastFilters().sort_by).toBeUndefined();
+        expect(add).toHaveBeenCalledOnceWith(exact as never);
+      });
+
+      it('si el texto no es un código, agrega el primero que se ve', async () => {
+        const { pos, add } = await enter('media', [media], 25);
+        searchProducts.and.returnValue(of({ products: [{ id: '30', sku: 'X' }], total: 25, page: 1 }));
+        pos.onSearchEnter();
+        await settle();
+        expect(add).toHaveBeenCalledOnceWith(media as never);
+      });
+
+      it('si no se puede confirmar el código, avisa y no agrega nada', async () => {
+        const { pos, add } = await enter('A-12', [media], 25);
+        searchProducts.and.returnValue(throwError(() => new Error('sin red')));
+        const error = spyOn(TestBed.inject(ToastService), 'error');
+        pos.onSearchEnter();
+        await settle();
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(add).not.toHaveBeenCalled();
+      });
+
+      it('si el cajero cambia el texto mientras se confirma, no agrega nada', async () => {
+        const { pos, add } = await enter('A-12', [media], 25);
+        const reply = new Subject<object>();
+        searchProducts.and.returnValue(reply);
+        pos.onSearchEnter();
+        pos.searchQuery.set('otro');
+        reply.next({ products: [{ id: '30', sku: 'A-12' }], total: 25, page: 1 });
+        await settle();
+        expect(add).not.toHaveBeenCalled();
+      });
+    });
+
+    it('con un orden elegido, el contador de búsqueda no dice «mejores coincidencias primero»', async () => {
+      searchProducts.and.returnValue(of({ products: [{ id: '1' }], total: 3, page: 1 }));
       const { componentInstance: pos } = await mount();
-      pos.searchQuery.set('A-12');
+      pos.searchQuery.set('cafe');
       pos.loadProducts();
-      spyOn(pos, 'isProductCardUnavailable').and.returnValue(false);
-      const add = spyOn(pos, 'onAddToCart').and.resolveTo();
-      pos.onSearchEnter();
-      expect(add).toHaveBeenCalledOnceWith(products[1] as never);
+      expect(pos.counterText()).toBe('Mostrando 1 de 3 · mejores coincidencias primero');
+
+      pos.onOptionsFilterChange({ sort_by: 'price_asc' });
+      expect(pos.counterText()).toBe('Mostrando 1 de 3');
+    });
+
+    it('con categoría activa, el orden elegido manda y se envía junto con la categoría', async () => {
+      sortPreference.read.and.returnValue('price_asc');
+      const { componentInstance: pos } = await mount();
+      pos.categories.set([
+        { id: '', name: 'Todos', icon: 'grid' },
+        { id: '7', name: 'Bebidas', icon: 'tag' },
+      ]);
+      pos.onCategoryPillSelected('7');
+      expect(lastFilters()).toEqual(
+        jasmine.objectContaining({ category: '7', sort_by: 'price_asc' }),
+      );
+      expect(lastFilters().featured_first).toBeUndefined();
+      expect(lastFilters().best_selling_first).toBeUndefined();
     });
   });
 });

@@ -639,6 +639,19 @@ export class PosProductService {
         };
       }),
       catchError((error: unknown) => {
+        // QUI-1527: un servidor sin `sort_by` (pantallas publicadas antes que
+        // él) lo rechaza con 400. Mejor la grilla en su orden que sin productos.
+        if (
+          filters.sort_by &&
+          error instanceof HttpErrorResponse &&
+          error.status === 400
+        ) {
+          return this.searchProducts(
+            { ...filters, sort_by: undefined },
+            page,
+            pageSize,
+          );
+        }
         console.error('PosProductService Error:', error);
         // E.1 review fix — `HttpErrorResponse` TAMBIÉN tiene `message`+`status`
         // y el guard de abajo lo dejaba pasar crudo ("Http failure response
