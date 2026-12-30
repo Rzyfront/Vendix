@@ -180,7 +180,7 @@ function isNoindexRoute(host, uri) {
 var STORE_UNKNOWN_404 = true;
 var STORE_SEGMENTS = {
   'account': 1, 'book': 1, 'calificar-estadia': 1, 'cart': 1, 'cartas': 1,
-  'catalog': 1, 'checkout': 1, 'estacion': 1, 'factura': 1, 'fila': 1,
+  'catalog': 1, 'checkout': 1, 'estacion': 1, 'factura': 1, 'fidelidad': 1, 'fila': 1,
   'firmar': 1, 'flujos': 1, 'hotel': 1, 'new': 1, 'novedades': 1,
   'ofertas': 1, 'order': 1, 'pagar': 1, 'pedido': 1, 'pqr': 1,
   'pre-registro': 1, 'preconsulta': 1, 'producto': 1, 'productos': 1,
