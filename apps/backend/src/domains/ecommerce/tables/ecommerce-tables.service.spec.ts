@@ -287,6 +287,35 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
   });
 
+  describe('QUI-1492: orden a nombre de un cliente por una tarjeta sin confirmar', () => {
+    const seen = async (loyalty_card_orders: object[]) => {
+      mockTableFound();
+      setBehavior('menu_only');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      prismaMock.orders.findFirst.mockImplementation(async ({ select }: any) =>
+        select.loyalty_card_orders
+          ? { loyalty_card_orders }
+          : { customer_id: 9 },
+      );
+      prismaMock.users = {
+        findFirst: jest.fn().mockResolvedValue({ first_name: 'Guardado', last_name: 'Reservado' }),
+      };
+      return (await service.resolveByToken(TOKEN)).customer;
+    };
+
+    it('en la mesa se ve el nombre que escribió, no el guardado', async () => {
+      expect(await seen([{ card: { holder_name: 'Ana Prueba' } }])).toEqual({ id: 9, name: 'Ana' });
+    });
+
+    it('si eliminó la tarjeta, «Cliente»', async () => {
+      expect(await seen([{ card: { holder_name: null } }])).toEqual({ id: 9, name: 'Cliente' });
+    });
+
+    it('sin tarjeta, el primer nombre de siempre', async () => {
+      expect(await seen([])).toEqual({ id: 9, name: 'Guardado' });
+    });
+  });
+
   describe('mark_occupied', () => {
     it('calls tablesService.update with status=occupied', async () => {
       mockTableFound();

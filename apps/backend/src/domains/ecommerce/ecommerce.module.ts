@@ -17,6 +17,7 @@ import { GeocodingModule } from './geocoding/geocoding.module';
 import { RoutingModule } from './routing/routing.module';
 import { ServiceSessionAccessModule } from './service-sessions/service-session-access.module';
 import { EcommerceHospitalityModule } from './hospitality/ecommerce-hospitality.module';
+import { EcommerceLoyaltyModule } from './loyalty/ecommerce-loyalty.module';
 import { PaymentRequestsPublicModule } from './payment-requests/payment-requests-public.module';
 import { VexiPublicModule } from './vexi-public/vexi-public.module';
 
@@ -53,6 +54,7 @@ import { VexiPublicModule } from './vexi-public/vexi-public.module';
     ServiceSessionAccessModule,
     EcommerceHospitalityModule,
     PaymentRequestsPublicModule,
+    EcommerceLoyaltyModule,
     // Vexi público F2: chat de cara al cliente en las apps públicas.
     VexiPublicModule,
   ],

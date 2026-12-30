@@ -660,7 +660,8 @@ export class EcommerceTablesService {
     if (customer) {
       const viewerId = RequestContextService.getUserId();
       if (viewerId !== customer.id) {
-        customer = { id: customer.id, name: this.firstNameOf(customer.name) };
+        const typed = await this.unconfirmedCardName(activeSession!.order_id);
+        customer = { id: customer.id, name: this.firstNameOf(typed ?? customer.name) };
       }
     }
 
@@ -834,6 +835,28 @@ export class EcommerceTablesService {
       id: order.customer_id,
       name: await this.resolveCustomerName(order.customer_id),
     };
+  }
+
+  /**
+   * QUI-1492 §13.2 — la orden quedó a nombre de un cliente porque alguien activó
+   * la tarjeta de fidelidad con su celular, y nadie ha confirmado que sea él. En la
+   * mesa se ve el nombre que esa persona escribió (o «Cliente» si eliminó la
+   * tarjeta), nunca el guardado.
+   */
+  private async unconfirmedCardName(order_id: number): Promise<string | null> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        loyalty_card_orders: {
+          where: { card: { confirmed_at: null } },
+          orderBy: { card_id: 'desc' },
+          select: { card: { select: { holder_name: true } } },
+          take: 1,
+        },
+      },
+    });
+    const card = order?.loyalty_card_orders?.[0]?.card;
+    return card ? (card.holder_name ?? 'Cliente') : null;
   }
 
   // --------------------------------------------------------- add order items

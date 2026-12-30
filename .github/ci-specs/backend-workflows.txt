@@ -134,6 +134,9 @@ src/common/workflows/contract/workflow-validator.spec.ts
 src/domains/api-v1/api-v1-support-documents.controller.spec.ts
 src/domains/ecommerce/account/account-order-stream.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
+src/domains/ecommerce/loyalty/ecommerce-loyalty.service.spec.ts
+src/domains/ecommerce/loyalty/loyalty-limits.service.spec.ts
+src/domains/ecommerce/loyalty/loyalty-site.service.spec.ts
 src/domains/ecommerce/payment-requests/payment-requests-public.service.spec.ts
 src/domains/ecommerce/shared/order-progress-stream.util.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
@@ -386,6 +389,7 @@ src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/cards/card-link.rules.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
 src/domains/store/loyalty/rules/loyalty-rules.spec.ts
 src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
