@@ -62,7 +62,7 @@ describe('OrdersListPageComponent: planta al entrar (QUI-1532)', () => {
     permissions = [...ALL_PERMISSIONS];
     industries = ['manufacturing'];
     orders = jasmine.createSpyObj('ManufacturingOrdersService', ['listAll']);
-    orders.listAll.and.returnValue(of({ data: [], meta: { total: 0 } } as never));
+    orders.listAll.and.returnValue(of({ data: [], meta: { total: 0 } }) as never);
     kitchen = jasmine.createSpyObj('ProductionOrdersService', ['start', 'complete', 'cancel']);
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'prompt']);
     dialog.confirm.and.resolveTo(true);
@@ -299,7 +299,7 @@ describe('OrdersListPageComponent: planta al entrar (QUI-1532)', () => {
     it('completar una orden de cocina registra tandas × rendimiento y recarga la lista', async () => {
       industries = ['restaurant'];
       dialog.prompt.and.resolveTo('3');
-      kitchen.complete.and.returnValue(of({} as never));
+      kitchen.complete.and.returnValue(of({}) as never);
       setup({}, [7]);
       const complete = component.tableActions()?.find((a) => a.label === 'Completar');
       complete?.action(row({ site: 'kitchen', recipe: { id: 1, yield_quantity: 10, yield_unit: 'unidad' } }));
