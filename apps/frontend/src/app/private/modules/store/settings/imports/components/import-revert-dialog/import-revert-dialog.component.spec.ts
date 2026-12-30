@@ -9,7 +9,7 @@ import {
   type ImportRevertPreview,
   type ImportRunView,
 } from '../../../../../../../shared/constants/imports-contract';
-import { IMPORT_REVERT_COPY, importRevertReasonText, importRevertRecordText } from '../../constants/copy/revert';
+import { IMPORT_REVERT_COPY, IMPORT_REVERT_NODE_LABELS, importRevertReasonText, importRevertRecordText } from '../../constants/copy/revert';
 import { importReviewProviders, importTableFixture } from '../../pages/run/review/review.testing';
 import type { ImportRevertRetry } from '../../services/revert.api';
 import { importRunViewFixture } from '../../state/import-run.testing';
@@ -882,6 +882,7 @@ describe('importRevertSoft · saldos a favor de clientes (u6-09, §18.6.1)', () 
     const preview = { nodes: ['opening_balances'], soft_dependencies: [{ target: 'inventory_batches', count: 2, direction: 'opening_only' }] } as unknown as SoftPreview;
     const [soft] = importRevertSoft(preview, none);
     expect(soft.targets).toEqual(['inventory_batches']);
+    expect(IMPORT_REVERT_NODE_LABELS.inventory_batches).toBe('Lotes cargados');
     const modules = [{ key: 'opening', nodes: ['opening_balances'] }, { key: 'batches', nodes: ['inventory_batches'] }] as unknown as Parameters<typeof importRevertDropsIncluded>[0];
     expect(importRevertDropsIncluded(modules, new Set(['opening', 'batches']), new Set(['opening']))).toBeTrue();
   });
