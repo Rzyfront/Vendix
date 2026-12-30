@@ -2,8 +2,8 @@ import { Prisma } from '@prisma/client';
 
 /**
  * Double count of an opening balance loaded AFTER the entries of the initial
- * stock, of the opening receivables and payables or of the customer balances
- * (odd/tasks/importador-universal.md §6.4, §18.6.1; u3-12, u6-09). Pure: no database, no texts.
+ * stock, of the opening receivables and payables, of the customer balances or of the layaway plans
+ * (odd/tasks/importador-universal.md §6.4, §18.6.1; u3-12, u6-09, u6-10). Pure: no database, no texts.
  *
  * Those entries use the account of each mapping key (1435, 3105…); the balance
  * brings the leaves of the accountant (143505, 310505…). Each recorded account
@@ -18,8 +18,10 @@ import { Prisma } from '@prisma/client';
  *   | Stock or portfolio with a balance in the run | card D17, never this one |
  *   | Stock or portfolio after a live balance      | card D17                 |
  *   | Balance after those entries                  | this rule                |
- *   | Customer balances with or after a balance    | card of the advances     |
- *   | Balance after customer balances              | this rule                |
+ *   | Advances¹ with or after a balance            | card of the advances     |
+ *   | Balance after advances¹                      | this rule                |
+ *
+ * ¹ Customer balances and layaway plans.
  */
 
 type Decimal = Prisma.Decimal;
@@ -28,8 +30,8 @@ const ZERO = new Prisma.Decimal(0);
 /** Answer of the selector of one account. */
 export const NOT_IN_FILE = 'not_in_file';
 
-/** `advances`: balances in favour of customers and layaway plans. */
-export type RecordedSource = 'stock' | 'portfolio' | 'advances';
+/** `advances`: balances in favour of customers; `layaway`: what the layaway plans have paid. */
+export type RecordedSource = 'stock' | 'portfolio' | 'advances' | 'layaway';
 
 /** What the previous entries left in one account, per third party. Debit (+), credit (−). */
 export interface RecordedAmount {
@@ -39,6 +41,8 @@ export interface RecordedAmount {
   third_party_tax_id: string | null;
   third_party_name: string | null;
   net: Decimal;
+  /** AAAA-MM-DD of the latest of those entries. */
+  until?: string;
 }
 
 /** One row of the balance that would load. */
@@ -53,7 +57,7 @@ export interface RecordedAccount {
   name: string;
   net: Decimal;
   sources: ReadonlySet<RecordedSource>;
-  /** Leaves of the file below it: the options of its selector. */
+  /** Leaves of the file below it or, without any, the ones of its same 4 digits: the options of its selector. */
   options: string[];
   /** Leaf of the file it is compared with; `null` = none yet, or not in the file. */
   leaf: string | null;
@@ -83,6 +87,11 @@ export function isBelow(code: string, above: string, parentOf: (code: string) =>
   return false;
 }
 
+/** Digits of the account two subaccounts of the same thing share (143501 and 143505). */
+export const ACCOUNT_GROUP_DIGITS = 4;
+export const sameGroup = (code: string, other: string): boolean =>
+  code.length >= ACCOUNT_GROUP_DIGITS && other.length >= ACCOUNT_GROUP_DIGITS && code.slice(0, ACCOUNT_GROUP_DIGITS) === other.slice(0, ACCOUNT_GROUP_DIGITS);
+
 /**
  * Each recorded account against the leaves of the file:
  * 1. it is one of them → that one;
@@ -90,6 +99,8 @@ export function isBelow(code: string, above: string, parentOf: (code: string) =>
  * 3. several or none → `asks`, until `chosen` names a leaf or {@link NOT_IN_FILE}.
  * `empty`: leaves the file brings at zero. They answer for an account when no
  * leaf with a balance does, and are offered when the person has to say it.
+ * Without any below, the ones that share its 4 digits are offered (143501 for
+ * 143505, PERLA-CARTERA N2): the person picks, also when there is only one.
  */
 export function attributeRecorded(
   recorded: readonly RecordedAmount[],
@@ -118,6 +129,7 @@ export function attributeRecorded(
     const options = all.filter((leaf) => isBelow(leaf, code, parentOf));
     const only = below.length === 1 ? below[0] : options.length === 1 ? options[0] : null;
     if (only) return { ...own, options, leaf: only, how: 'only_below' };
+    if (options.length === 0) options.push(...all.filter((leaf) => sameGroup(leaf, code)));
     const answer = chosen(code);
     if (answer === NOT_IN_FILE) return { ...own, options, leaf: null, how: 'absent' };
     if (answer && options.includes(answer)) return { ...own, options, leaf: answer, how: 'chosen' };

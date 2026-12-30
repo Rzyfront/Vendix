@@ -210,7 +210,7 @@ const uid = () => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
 
 async function world(
   h: TwoStoreHarness,
-  options: { method?: Method; store?: HarnessStore; opening?: () => { subledgersCard: jest.Mock } } = {},
+  options: { method?: Method; store?: HarnessStore; opening?: () => { balanceNow: jest.Mock } } = {},
 ): Promise<World> {
   const store = options.store ?? h.a;
   const tx = h.tx;
@@ -672,7 +672,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         kind: 'opening_includes_subledgers',
         impact: 'high',
         status: 'resolved',
-        chosen: { value: 'yes' },
+        chosen: { value: 'yes:15.00:15.00' },
+        suggested: { value: null, column: 'stock' },
       });
       const sku = `SKU-${uid()}`;
       await w.product({ sku });
@@ -692,8 +693,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
 
   it('un balance publicado después de revisar, sin respuesta de D17: la fila falla con la pregunta y no escribe; respondida, carga', async () => {
     await withTwoStores(async (h) => {
-      const subledgersCard = jest.fn(async () => ({ subject: 'live:1' }));
-      const w = await world(h, { opening: () => ({ subledgersCard }) });
+      const balanceNow = jest.fn(async () => ({ subject: 'live:1', left: new Prisma.Decimal(15) }));
+      const w = await world(h, { opening: () => ({ balanceNow }) });
       const sku = `SKU-${uid()}`;
       const productId = await w.product({ sku });
       const other = `SKU-${uid()}`;
@@ -702,16 +703,45 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const { results } = await w.load('initial_stock', rows);
       expect(results.map((r) => r.status)).toEqual(['error', 'error']);
       expect(JSON.stringify(results, (_key, value) => (typeof value === 'bigint' ? String(value) : value))).toContain('opening_unanswered');
-      expect(subledgersCard).toHaveBeenCalledTimes(1);
+      expect(balanceNow).toHaveBeenCalledTimes(1);
       expect(await w.all(Prisma.sql`SELECT id FROM inventory_adjustments WHERE product_id = ${productId}`)).toEqual([]);
 
       await h.insert('import_decisions', {
         run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
-        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'no' },
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'no' }, suggested: { value: null, column: 'stock' },
       });
       const answered = await w.load('initial_stock', rows);
       expect(answered.results.map((r) => r.status)).toEqual(['created', 'created']);
-      expect(subledgersCard).toHaveBeenCalledTimes(1);
+      expect(balanceNow).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /** What the card had in sight, the answer, the balance at the load, and why the row does not load. */
+  it.each<[string, { subject: string; left: number }, 'yes' | 'no', { subject: string; left: number | null } | null, string | null]>([
+    ['«Sí» y el balance es otro', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:2', left: 15 }, 'ya no son los que revisaste'],
+    ['«Sí» y el balance ya no está', { subject: 'live:1', left: 15 }, 'yes', null, 'ya no están en tu contabilidad'],
+    ['«Sí» y otra importación usó una parte', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 5 }, 'ahora traen $5 para él y no los $15'],
+    ['«Sí» y otra importación lo usó todo', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 0 }, 'ya no les queda saldo de inventario'],
+    ['«Sí» y todo sigue igual', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 15 }, null],
+    ['«Sí» al balance de esta importación, que todavía no carga', { subject: 'run', left: 15 }, 'yes', { subject: 'run', left: null }, null],
+    ['«Sí» al balance de esta importación, que falló', { subject: 'run', left: 15 }, 'yes', null, null],
+    ['«No» porque no traía inventario, y ahora sí', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:2', left: 15 }, 'ahora sí lo traen'],
+    ['«No» porque no traía inventario, y sigue sin traerlo', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:1', left: 0 }, null],
+    ['«No» viendo que lo traía', { subject: 'live:1', left: 15 }, 'no', { subject: 'live:1', left: 15 }, null],
+  ])('D17 al cargar: %s (u5-39)', async (_name, seen, said, now, why) => {
+    await withTwoStores(async (h) => {
+      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => now && { ...now, left: now.left === null ? null : new Prisma.Decimal(now.left) }) }) });
+      await h.insert('import_decisions', {
+        run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: said === 'yes' ? 'yes:15.00:15.00' : 'no' },
+        suggested: { value: null, column: 'stock', details: { books: [{ stores: [w.store.store_id], subject: seen.subject, balance: `${seen.left}.00`, used: '0.00' }] } },
+      });
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku });
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 3, unit_cost: 5 }]);
+      expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: 'opening_unanswered', message: expect.stringContaining(why) } });
+      // The next try leaves out the stock of a product the store already has: it says where to load it.
+      if (why !== null) expect(results[0].error?.message).toMatch(/\. Carga su cantidad en Inventario → Ajustes → Carga con plantilla$/);
     });
   });
 
@@ -725,7 +755,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         kind: 'opening_includes_subledgers',
         impact: 'high',
         status: 'resolved',
-        chosen: { value: 'yes' },
+        chosen: { value: 'yes:15.00:15.00' },
+        suggested: { value: null, column: 'stock' },
       });
       const sku = `SKU-${uid()}`;
       const productId = await w.product({ sku });
@@ -835,6 +866,41 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         expect(results.map((r) => [r.status, r.error])).toEqual([['error', { code: 'write_failed', message }]]);
         writer.mockRestore();
       }
+    });
+  });
+
+  it('stock the product got after the row was compared: the row shows the reason of the real service, in Spanish (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `REAL-${uid()}`;
+      const productId = await w.product({ sku });
+      // Somebody receives goods between the plan of the row and its write; the service answers by itself.
+      const real = w.adjustments.createAdjustmentInTransaction.bind(w.adjustments);
+      jest.spyOn(w.adjustments, 'createAdjustmentInTransaction').mockImplementationOnce(async (...args) => {
+        await w.stock(productId, 4, 10);
+        return real(...args);
+      });
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 5 }]);
+      expect(results.map((r) => [r.status, r.error?.code])).toEqual([['error', 'write_failed']]);
+      expect(results[0].error?.message).toMatch(/^Carga inicial solo permitida .*diferencia de conteo/);
+      expect(await w.one<{ n: number }>(Prisma.sql`SELECT count(*)::int AS n FROM inventory_adjustments WHERE product_id = ${productId}`)).toEqual({ n: 0 });
+    });
+  });
+
+  it('a write that came back without its row (SYS_BUSY_001) is of the moment: the page gets it, never write_failed (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `BUSY-${uid()}`;
+      const productId = await w.product({ sku });
+      const survived = jest.spyOn(StockLevelManager.prototype as any, 'assertWriteSurvived').mockImplementationOnce(() => {
+        throw new VendixHttpException(ErrorCodes.SYS_BUSY_001);
+      });
+      await expect(w.load('initial_stock', [{ sku, quantity: 5 }])).rejects.toMatchObject({ code: 'P2028' });
+      survived.mockRestore();
+      // Nothing of it stayed, and tried again it goes in once.
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 5 }]);
+      expect(results.map((r) => r.status)).toEqual(['created']);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(5);
     });
   });
 
@@ -1378,6 +1444,25 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     });
     const ask = (w: World, rows: ImportStagingRow[], movement: MovementKind = 'stock_count') =>
       w.as(() => w.target.requestApprovals(rows, { movement })).catch((e) => e);
+
+    it('governed store: a count of a product with no stock record asks for its approval; the manual adjustment answers as today (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const sku = `NUNCA-${uid()}`;
+        const productId = await w.product({ sku });
+        const rows = [{ id: 1, table_id: String(w.run.table_id), row_ref: '1:s1:2', row_number: 2, data: { sku, quantity: 1_000 }, action: 'create', status: 'valid', issues: [] }] as unknown as ImportStagingRow[];
+        const ask = () => w.as(() => w.target.requestApprovals(rows, { movement: 'stock_count' })).then((counts) => counts, (error) => error);
+        expect(await ask()).toMatchObject({ required: 0 });
+        await governed(w);
+        expect(await ask()).toMatchObject({ status: 'pending', required: 1 });
+        const { results } = await w.load('stock_count', [{ sku, quantity: 1_000 }], { existing: true });
+        expect(results.map((r) => r.error?.code)).toEqual(['IMPORT_APPROVAL_REQUIRED']);
+        expect(await w.one<{ n: number }>(Prisma.sql`SELECT count(*)::int AS n FROM stock_levels WHERE product_id = ${productId}`)).toEqual({ n: 0 });
+        // The service itself still takes it as nothing to hold.
+        const dto = { product_id: productId, location_id: w.store.location_id, type: 'count_variance', quantity_after: 1_000 } as never;
+        expect(await w.as(() => w.adjustments.adjustmentGateInput(dto))).toBeNull();
+      });
+    });
 
     it('load: without approval the row is not written; «Solicitar» opens retry requests and stays waiting; once approved it applies once with the run mark', async () => {
       await withTwoStores(async (h) => {

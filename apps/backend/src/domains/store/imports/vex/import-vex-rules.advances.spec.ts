@@ -12,4 +12,12 @@ describe('u6-09 · Vex y la tarjeta de anticipos', () => {
       expect([answeredInChat(card), answerHandoffReason(card, 'wallets', []), answerHandoffReason(card, 'none', [])]).toEqual([false, 'accounting', 'accounting']);
     }
   });
+
+  it('u6-10: planes separe sin unidades suficientes es inventario y también va al Importador', () => {
+    const card = {
+      id: '1', table_id: null, kind: 'layaway_stock', impact: 'low', suggested: null, status: 'open', chosen: null,
+      options: [{ value: 'fix', label: 'Corregir' }, { value: 'leave_out:a', label: 'Dejar fuera' }], requires_typed_confirmation: false,
+    } as unknown as ImportDecisionView;
+    expect([answeredInChat(card), answerHandoffReason(card, 'leave_out:a', [])]).toEqual([false, 'stock']);
+  });
 });

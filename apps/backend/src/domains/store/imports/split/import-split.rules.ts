@@ -346,7 +346,7 @@ export type ImportSplitOutcome =
   | { kind: 'not_needed' }
   | { kind: 'split'; row_limit: ImportRowLimit }
   /** Cut impossible: blocking `row_limit` card open, original kept. */
-  | { kind: 'row_limit'; row_limit: ImportRowLimit };
+  | { kind: 'row_limit'; row_limit: ImportRowLimit; /** Kept in `error_detail` next to it; no screen receives it. */ detail?: Readonly<Record<string, string>> };
 
 /**
  * What the fast lane uses of «Dividir» (§12.1 point 4). Bound to

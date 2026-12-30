@@ -204,6 +204,8 @@ export function importRevertDropsIncluded(
 type SoftDependency = ImportRevertPreview['soft_dependencies'][number];
 
 const PORTFOLIO: ReadonlySet<ImportRevertNode> = new Set(['receivables_opening', 'payables_opening']);
+/** What customers already gave: neither stock nor portfolio. */
+const ADVANCES: ReadonlySet<ImportRevertNode> = new Set(['wallets_opening', 'layaway_opening']);
 const STOCK: ReadonlySet<ImportRevertNode> = new Set(['inventory_adjustments', 'org_inventory_adjustments']);
 
 /** One warning of D17 with its «Deshacer también» box: it never stops the undo. */
@@ -236,13 +238,14 @@ export function importRevertSoft(
   if (included.length > 0) {
     const portfolio = sum(included.filter(({ target }) => PORTFOLIO.has(target)));
     const balances = sum(included.filter(({ target }) => target === 'wallets_opening'));
-    const stock = sum(included.filter(({ target }) => !PORTFOLIO.has(target) && target !== 'wallets_opening'));
+    const plans = sum(included.filter(({ target }) => target === 'layaway_opening'));
+    const stock = sum(included.filter(({ target }) => !PORTFOLIO.has(target) && !ADVANCES.has(target)));
     out.push({
       direction: 'opening_only',
-      notice: also.stock ? '' : balances > 0 ? copy.softOpeningBalances(balances, stock + portfolio > 0) : copy.softOpening(stock > 0, portfolio > 0),
+      notice: also.stock ? '' : balances + plans > 0 ? copy.softOpeningAdvances(balances, plans, stock + portfolio > 0) : copy.softOpening(stock > 0, portfolio > 0),
       full: included[0].notice ?? '',
       label: copy.softAlso(
-        importRevertList([...(stock > 0 ? [copy.softStock(stock)] : []), ...(portfolio > 0 ? [copy.softPortfolio(portfolio)] : []), ...(balances > 0 ? [copy.softBalances(balances)] : [])]),
+        importRevertList([...(stock > 0 ? [copy.softStock(stock)] : []), ...(portfolio > 0 ? [copy.softPortfolio(portfolio)] : []), ...(balances > 0 ? [copy.softBalances(balances)] : []), ...(plans > 0 ? [copy.softPlans(plans)] : [])]),
       ),
       targets: included.map(({ target }) => target),
       checked: also.stock,
@@ -259,8 +262,8 @@ export function importRevertSoft(
       direction: 'subledger_only',
       notice: ticked
         ? ''
-        : nodes.includes('wallets_opening')
-          ? copy.softSubledgerBalances(portfolio || nodes.some((node) => STOCK.has(node)))
+        : nodes.some((node) => ADVANCES.has(node))
+          ? copy.softSubledgerAdvances(nodes.includes('wallets_opening'), nodes.includes('layaway_opening'), portfolio || nodes.some((node) => STOCK.has(node)))
           : copy.softSubledger(nodes.some((node) => STOCK.has(node)) || !portfolio, portfolio),
       full: outside[0]?.notice ?? '',
       label: copy.softAlso(copy.softBalance(entries)),

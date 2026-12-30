@@ -389,6 +389,69 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       });
     });
 
+    // u5-51: undone without «Continuar».
+    const undoNotices = async (run: any): Promise<string[]> => (await w.undoPreview(a, run)).preview.notices.filter((n: string) => n.includes('de Empleados'));
+
+    it('corte, acceso a mano y «Deshacer» sin «Continuar»: la vista previa ya lo dice, una vez y con sus filas, y no escribe nada', async () => {
+      const people = [await withAccount(), await withAccount()];
+      const run = await w.preview(a, [{ target: 'employees', rows: [...people.map(({ row }) => row as any), employee({}) as any] }]);
+      await cutBeforeTouching(run);
+      for (const { user } of people) await byHand(user.id, { link: true });
+      await w.cut(a, run, 'employees', 'after');
+      const now = Date.now();
+      await w.db().import_runs.update({ where: { id: run.id }, data: { status: 'partial', apply_job_id: null, completed_at: new Date(now), undo_until: new Date(now + 86_400_000) } });
+      const kept = async () => JSON.stringify([await w.items(run), await w.rows(run), await w.db().import_tables.findMany({ where: { run_id: run.id } })], (_, v) => (typeof v === 'bigint' ? `${v}` : v));
+      const before = await kept();
+      const [said, ...more] = await undoNotices(run);
+      expect(more).toEqual([]);
+      expect(said).toMatch(/^En 2 filas de Empleados: .*ese acceso se retira/);
+      for (const { user } of people) expect(said).not.toContain(user.last_name);
+      expect(await kept()).toBe(before);
+      // What is undone does not change.
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await Promise.all(people.map(({ user }) => accesses(user.id)))).toEqual([0, 0]);
+    });
+
+    it('sin corte, la vista previa del deshacer no dice nada nuevo', async () => {
+      const { row } = await withAccount();
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any, employee({}) as any] }]);
+      await w.load(a, run);
+      expect(await undoNotices(run)).toEqual([]);
+    });
+
+    it('el vínculo que tenía se quita y la carga lo crea de nuevo entre dos cortes: se retira y la fila lo dice; el mismo de antes se conserva', async () => {
+      const people = [await withAccount(), await withAccount()];
+      const run = await w.preview(a, [{ target: 'employees', rows: people.map(({ row }) => row as any) }]);
+      const [again, same] = people.map(({ user }) => user);
+      for (const { id } of [again, same]) await byHand(id, { link: true });
+      await cutBeforeTouching(run);
+      await w.db().store_users.deleteMany({ where: { store_id: a.store_id, user_id: again.id } });
+      await w.cut(a, run, 'employees', 'after');
+      expect([await accesses(again.id), await accesses(same.id)]).toEqual([1, 1]);
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+      expect(await warned(run)).toEqual([true, false]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect([await accesses(again.id), await accesses(same.id)]).toEqual([0, 1]);
+    });
+
+    it('una marca sin el id del vínculo se lee como hasta hoy', async () => {
+      const { user, row } = await withAccount();
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+      givenAtTheStart(user.id);
+      await cutBeforeTouching(run);
+      const [table] = await w.db().import_tables.findMany({ where: { run_id: run.id } });
+      const mark = table.page_mark as any;
+      for (const photo of Object.values<any>(mark.evidence)) {
+        expect(photo[user.id].member_link_id).toEqual(expect.any(Number));
+        delete photo[user.id].member_link_id;
+      }
+      await w.db().import_tables.update({ where: { id: table.id }, data: { page_mark: mark } });
+      await w.load(a, run);
+      expect(await warned(run)).toEqual([false]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await accesses(user.id)).toBe(1);
+    });
+
     it('dos tiendas: la misma persona con cuenta en otra organización queda como estaba', async () => {
       const b = await w.createStore('B', ['gym']);
       const { user, row } = await withAccount();
@@ -438,6 +501,26 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
     expect((await w.codes(run)).flat()).not.toContain('account_access_unknown');
     expect(await w.undo(a, run)).toBe('reverted');
     expect((await w.db().users.findUniqueOrThrow({ where: { id: user.id } })).state).toBe('inactive');
+  });
+
+  it('una cuenta que creó la carga y la persona activó antes de «Continuar»: el aviso no dice que ya la tenía, y deshacer la deja activa y sin acceso (u5-51)', async () => {
+    const row = employee({ is_user: 'Sí', email: `n-${w.uid()}@harness.test` });
+    const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+    const spy = jest.spyOn(EmployeesService.prototype, 'createOrAssociate').mockRejectedValue(new Error('sin conexión'));
+    const withdraw = jest.spyOn((w.registry.require('employees') as any).writer, 'withdrawFailedRowAccess').mockResolvedValue(false);
+    await w.cut(a, run, 'employees', 'after');
+    spy.mockRestore();
+    withdraw.mockRestore();
+    const [user] = await w.db().users.findMany({ where: { document_number: row.document_number } });
+    expect(user.state).toBe('pending_verification');
+    await w.db().users.update({ where: { id: user.id }, data: { state: 'active' } });
+    expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
+    const said = (await w.rows(run))[0].errors.map((issue: any) => issue.message).join(' ');
+    expect(said).toContain('se creó durante una carga que se interrumpió y ya está en uso');
+    expect(said).not.toContain('ya tenía cuenta');
+    expect(await w.undo(a, run)).toBe('reverted');
+    expect((await w.db().users.findUniqueOrThrow({ where: { id: user.id } })).state).toBe('active');
+    expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id: user.id } })).toBe(0);
   });
 
   it('empleados cortados a mitad de página: cada uno una sola vez', async () => {

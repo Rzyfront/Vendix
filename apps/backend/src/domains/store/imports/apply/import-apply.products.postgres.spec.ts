@@ -16,6 +16,7 @@ import * as path from 'path';
 import { Client } from 'pg';
 import type { TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { Prisma } from '@prisma/client';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -24,6 +25,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
 import type { MovementKind } from '../contracts/imports-contract';
@@ -272,7 +274,9 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
   const productsOf = (store: SpecStore, rows: Data[]): Promise<any[]> =>
     db().products.findMany({
       where: { store_id: store.store_id, sku: { in: rows.map((r) => r.sku as string) } },
-      include: { product_variants: true, stock_levels: true, product_categories: true },
+      // Without an order, two equal catalogs may come back different.
+      orderBy: { id: 'asc' },
+      include: { product_variants: { orderBy: { id: 'asc' } }, stock_levels: { orderBy: { id: 'asc' } }, product_categories: true },
     });
 
   const handlerOf = (key: 'products' | 'inventory_adjustments') => registry.require(key) as unknown as ImportApplyHandler;
@@ -646,6 +650,138 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     await execute(a, job);
     expect(await entriesOf(a, job, 3)).toHaveLength(3);
     expect(await adjustmentIds(job)).toHaveLength(3);
+  });
+
+  describe('the load stops while it registers the entries of a page (u5-51)', () => {
+    /** Emissions of the stock at the same time, and what a slow one leaves running. */
+    function slowEntries(ms = 250) {
+      const stock = handlerOf('inventory_adjustments') as any;
+      const real = stock.afterCommit.bind(stock);
+      const seen = { now: 0, most: 0, calls: 0 };
+      const spy = jest.spyOn(stock, 'afterCommit').mockImplementation(async (...args: unknown[]) => {
+        seen.calls += 1;
+        seen.now += 1;
+        seen.most = Math.max(seen.most, seen.now);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return await real(...args);
+        } finally {
+          seen.now -= 1;
+        }
+      });
+      return { seen, spy };
+    }
+    /** `then` runs instead of the second page of products. */
+    function atSecondPage(then: () => unknown, writes: boolean) {
+      const handler = handlerOf('products') as any;
+      const real = handler.applyPage.bind(handler);
+      let pages = 0;
+      return jest.spyOn(handler, 'applyPage').mockImplementation(async (...args: unknown[]) => {
+        pages += 1;
+        if (pages === 2) await then();
+        if (pages === 2 && !writes) throw new Error('la página se cortó');
+        return real(...args);
+      });
+    }
+    async function oneEntryEach(job: ImportApplyJobData, adjustments: number) {
+      const ids = await adjustmentIds(job);
+      expect(ids).toHaveLength(adjustments);
+      const entries = await entriesOf(a, job, adjustments);
+      expect(entries.map((e) => e.source_id).sort((x, y) => x - y)).toEqual([...ids].sort((x, y) => x - y));
+      expect(await effectsOf(job, { ref_status: 'emit_pending' })).toHaveLength(0);
+    }
+
+    it('cut: its worker dies with the entries of a page still going out; «Continuar» leaves one per adjustment', async () => {
+      class Mortal extends PrismaImportApplyTransactions {
+        dead = false;
+        override base(): ImportApplyDb {
+          if (this.dead) throw new Error('worker killed');
+          return super.base();
+        }
+        override async run<T>(fn: (tx: ImportApplyDb) => Promise<T>, options: ImportTransactionOptions): Promise<T> {
+          if (this.dead) throw new Error('worker killed');
+          return super.run(fn, options);
+        }
+      }
+      const tx = new Mortal(prisma);
+      runner = runnerWith(new SystemImportApplyClock(), tx);
+      const { seen, spy } = slowEntries();
+      const page = atSecondPage(() => {
+        // The entries of the first page are going out at this moment.
+        expect(seen.now).toBe(1);
+        tx.dead = true;
+      }, false);
+      const rows = products(120);
+      const job = await createRun(a, rows);
+      await expect(execute(a, job)).rejects.toThrow('worker killed');
+      expect(seen.now).toBe(0);
+      expect((await adjustmentIds(job)).length).toBe(50);
+
+      page.mockRestore();
+      spy.mockRestore();
+      runner = runnerWith(new SystemImportApplyClock());
+      await requeue(job);
+      expect(await execute(a, job)).toBe('completed');
+      await oneEntryEach(job, 120);
+    });
+
+    it('stopped by the person: the job waits for the entries it began, and going on repeats none', async () => {
+      const { seen } = slowEntries();
+      const rows = products(120);
+      const job = await createRun(a, rows);
+      const page = atSecondPage(() => {
+        expect(seen.now).toBe(1);
+        signals.cancelled.add(job.public_id);
+      }, true);
+      await execute(a, job);
+      expect(seen.now).toBe(0);
+      expect((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).status).toBe('partial');
+      await oneEntryEach(job, 100);
+
+      page.mockRestore();
+      signals.cancelled.clear();
+      await requeue(job);
+      expect(await execute(a, job)).toBe('completed');
+      expect(seen.most).toBe(1);
+      await oneEntryEach(job, 120);
+    });
+
+    it('a page that fails while the entries of the one before go out: the load stops, waits for them, and going on repeats none', async () => {
+      const { seen } = slowEntries();
+      const page = atSecondPage(() => expect(seen.now).toBe(1), false);
+      const rows = products(120);
+      const job = await createRun(a, rows);
+      expect(await execute(a, job)).toBe('partial');
+      expect(seen.now).toBe(0);
+      await oneEntryEach(job, 50);
+
+      page.mockRestore();
+      await requeue(job);
+      expect(await execute(a, job)).toBe('completed');
+      expect(seen.most).toBe(1);
+      await oneEntryEach(job, 120);
+    });
+
+    it('stock that goes in after its page: its entries wait for the ones of the page, never two at once', async () => {
+      const { seen } = slowEntries();
+      const stock = handlerOf('inventory_adjustments') as any;
+      const real = stock.applyPage.bind(stock);
+      let left = 1;
+      // One row of the first page finds its product busy.
+      jest.spyOn(stock, 'applyPage').mockImplementation(async (...args: unknown[]) => {
+        if (left > 0) {
+          left -= 1;
+          throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        }
+        return real(...args);
+      });
+      const rows = products(60);
+      const job = await load(a, rows);
+      expect(seen.calls).toBeGreaterThan(2);
+      expect(seen.most).toBe(1);
+      expect(await noticesOf(job)).toEqual({});
+      await oneEntryEach(job, 60);
+    });
   });
 
   it('a «S;M;L» cell with a quantity creates the product with its variants and says its stock was not loaded', async () => {
@@ -1254,6 +1390,36 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
         expect(movements.calls()).toBeGreaterThan(1);
         expect(await noticesOf(job)).toEqual({});
         await checkOnce(job, rows);
+      });
+
+      it('the write comes back without its row (SYS_BUSY_001): the row waits as stock_busy and the next round loads it, once (u5-51)', async () => {
+        runner = runnerWith(new WorkClock());
+        const given = reasonsGiven();
+        const manager = StockLevelManager.prototype as any;
+        const survived = manager.assertWriteSurvived;
+        // Every try of the page; the next round finds it well.
+        const lost = jest.spyOn(manager, 'assertWriteSurvived').mockImplementation(function (this: unknown, ...args: unknown[]) {
+          if (given.length === 0) throw new VendixHttpException(ErrorCodes.SYS_BUSY_001);
+          return survived.apply(this, args);
+        });
+        const rows = products(1);
+        const job = await load(a, rows);
+        expect(lost).toHaveBeenCalled();
+        expect(given).toEqual([['stock_busy']]);
+        expect(await noticesOf(job)).toEqual({});
+        await checkOnce(job, rows);
+      });
+
+      it('a transaction that is really over never gets that far: going back to the savepoint fails first and the page is repeated (u5-51)', async () => {
+        const gone = db().$transaction(
+          async (tx: any) => {
+            await tx.$executeRawUnsafe('SAVEPOINT s');
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT s');
+          },
+          { timeout: 100 },
+        );
+        await expect(gone).rejects.toMatchObject({ code: 'P2028' });
       });
 
       it('a movement the database refuses for what it says is write_failed: not tried again, told in Spanish', async () => {

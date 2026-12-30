@@ -1,10 +1,69 @@
+import { Prisma } from '@prisma/client';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { ImportDecisionKind } from '../contracts/imports-contract';
 
-/** D17 (§6.4): «¿Tus saldos contables ya incluyen el inventario y la cartera?». */
-const SUBLEDGERS: ImportDecisionKind = 'opening_includes_subledgers';
+/**
+ * D17 (§6.4): «¿Tus saldos contables ya incluyen…?». One card of the run for
+ * each thing a balance may bring (`suggested.column`): the stock, what
+ * customers owe and what is owed to suppliers (PERLA-CARTERA N1). A balance
+ * with the inventory and without the receivables answers «Sí» to one only.
+ *
+ * Answers: `no` (its entries) or `yes:<balance>:<load>`, one pair per
+ * accounting joined by `+`. The amounts go in the value: with others the card
+ * asks again, and when they differ it asks to type CARGAR.
+ */
+export const SUBLEDGERS_KIND = 'opening_includes_subledgers' satisfies ImportDecisionKind;
+export const SUBLEDGER_COLUMNS = ['stock', 'receivables', 'payables'] as const;
+export type SubledgerColumn = (typeof SUBLEDGER_COLUMNS)[number];
 
-type Client = Parameters<typeof importScopedQueryRaw>[0];
+export const SUBLEDGERS_NO = 'no';
+const YES = /^yes:-?\d+\.\d{2}:\d+\.\d{2}(\+-?\d+\.\d{2}:\d+\.\d{2})*$/;
+
+export interface SubledgersAmounts {
+  balance: Prisma.Decimal;
+  coming: Prisma.Decimal;
+}
+
+export const subledgersYesValue = (books: readonly SubledgersAmounts[]): string =>
+  `yes:${books.map((b) => `${b.balance.toFixed(2)}:${b.coming.toFixed(2)}`).join('+')}`;
+
+/** «Sí: sin asiento». */
+export const isSubledgersYes = (value: string | null | undefined): boolean => !!value && YES.test(value);
+
+/** What each balance brought when the person answered. */
+export const subledgersBalances = (value: string | undefined): string[] =>
+  value !== undefined && isSubledgersYes(value) ? value.slice('yes:'.length).split('+').map((pair) => pair.split(':')[0]) : [];
+
+/** The balance brings another amount: it asks to type CARGAR. */
+export const isTypedSubledgersYes = (value: string): boolean =>
+  isSubledgersYes(value) && value.slice('yes:'.length).split('+').some((pair) => { const [balance, coming] = pair.split(':'); return balance !== coming; });
+
+/** Which of the three a card is about. */
+export const subledgerColumnOf = (suggested: unknown): string | null => {
+  const column = (suggested as { column?: unknown } | null)?.column;
+  return typeof column === 'string' ? column : null;
+};
+
+/** What the card saves of each accounting (`suggested.details.books`). */
+export interface SubledgersBook {
+  /** Its stores (`null`: the central warehouse). */
+  stores: (number | null)[];
+  /** `run` = the balance of this import; `live:<entries>` = the one in the books; `live:<entries>+run` = both, when that one stays. */
+  subject: string;
+}
+
+const RUN_SUBJECT = 'run';
+export const subledgersSubject = (entry_ids: readonly number[], with_run: boolean): string =>
+  [...(entry_ids.length > 0 ? [`live:${entry_ids.join(',')}`] : []), ...(with_run ? [RUN_SUBJECT] : [])].join('+');
+/** The balance of this same import is part of it: at the load its stock goes first, so there is nothing to compare yet. */
+export const countsOnRun = (subject: string): boolean => subject === RUN_SUBJECT || subject.endsWith(`+${RUN_SUBJECT}`);
+/** The balance of the import and the ones the books already had, together. */
+export const countsOnBoth = (subject: string): boolean => countsOnRun(subject) && subject !== RUN_SUBJECT;
+
+const detailsOf = (suggested: unknown): Record<string, unknown> =>
+  ((suggested as { details?: unknown } | null)?.details ?? {}) as Record<string, unknown>;
+const storeIds = (value: unknown): (number | null)[] | null =>
+  Array.isArray(value) ? value.map((store: { id: number | null }) => (store.id === null ? null : Number(store.id))) : null;
 
 /** Stores (`null`: the central warehouse) an answer speaks for. */
 export type SubledgersStores = ReadonlySet<number | null>;
@@ -15,18 +74,50 @@ export type SubledgersStores = ReadonlySet<number | null>;
  * else's. `null` = it named none, so it speaks for the store of the import.
  */
 export function subledgersStoresOf(suggested: unknown): SubledgersStores | null {
-  const { stores } = ((suggested as { details?: unknown } | null)?.details ?? {}) as { stores?: unknown };
-  if (!Array.isArray(stores)) return null;
-  return new Set(stores.map((store: { id: number | null }) => (store.id === null ? null : Number(store.id))));
+  const stores = storeIds(detailsOf(suggested).stores);
+  return stores && new Set(stores);
 }
 
-/** The same, of the answer in force of a run. */
+/** Whether an answer is about the balance of that store: one that names none ({@link subledgersStoresOf}), only of the store of the import. */
+export const subledgersSpeakFor = (stores: SubledgersStores | null, store_id: number | null, run_store_id: number): boolean =>
+  stores ? stores.has(store_id) : store_id === run_store_id;
+
+/** Whether the card already said that the balance of that store brings nothing of this: its stock posts. */
+export const subledgersPostsIn = (suggested: unknown, store_id: number | null): boolean =>
+  !!storeIds(detailsOf(suggested).without)?.includes(store_id);
+
+/** What the person had in sight of the balance of a store when they answered. */
+export interface SubledgersSeen {
+  stores: (number | null)[];
+  /** `null`: the card only said that it brings nothing of this. */
+  subject: string | null;
+  /** What it brought, without what other imports had used. */
+  left: Prisma.Decimal;
+}
+
+/** `null` = the card does not say. */
+export function subledgersSeenOf(suggested: unknown, store_id: number | null): SubledgersSeen | null {
+  if (subledgersPostsIn(suggested, store_id)) return { stores: [store_id], subject: null, left: new Prisma.Decimal(0) };
+  const { books } = detailsOf(suggested) as { books?: (SubledgersBook & { balance: string; used: string })[] };
+  const book = Array.isArray(books) ? books.find((b) => b.stores.includes(store_id)) : undefined;
+  return book ? { stores: book.stores, subject: book.subject, left: new Prisma.Decimal(book.balance).minus(book.used) } : null;
+}
+
+/** At the load: the balance in the books of a store. `left: null` = the one of this same import is part of it. */
+export interface SubledgersNow {
+  subject: string;
+  left: Prisma.Decimal | null;
+}
+
+type Client = Parameters<typeof importScopedQueryRaw>[0];
+
+/** {@link subledgersStoresOf}, of the answer about the stock in force of a run. */
 export async function subledgersStoresOfRun(db: Client, run_id: number, store_id: number): Promise<SubledgersStores | null> {
   const [card] = await importScopedQueryRaw<{ suggested: unknown }[]>(
     db,
     importScopedSql`SELECT d."suggested" FROM "import_decisions" d
-      WHERE d."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'd')} AND d."kind" = ${SUBLEDGERS}
-        AND d."table_id" IS NULL AND d."status" = 'resolved'
+      WHERE d."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'd')} AND d."kind" = ${SUBLEDGERS_KIND}
+        AND d."table_id" IS NULL AND d."status" = 'resolved' AND d."suggested" ->> 'column' = 'stock'
       ORDER BY d."id" DESC LIMIT 1`,
   );
   return card ? subledgersStoresOf(card.suggested) : null;

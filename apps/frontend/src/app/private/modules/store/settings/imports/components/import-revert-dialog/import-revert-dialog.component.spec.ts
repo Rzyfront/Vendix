@@ -877,4 +877,19 @@ describe('importRevertSoft · saldos a favor de clientes (u6-09, §18.6.1)', () 
     } as unknown as SoftPreview;
     expect(importRevertSoft(preview, none)[0].notice).toContain('incluyen estos saldos a favor de clientes');
   });
+
+  it('los planes separe (u6-10) se nombran aparte, y con los saldos se suman', () => {
+    const opening = (...included: [string, number][]) =>
+      importRevertSoft({ nodes: ['opening_balances'], soft_dependencies: included.map(([target, count]) => ({ target, count, direction: 'opening_only' })) } as unknown as SoftPreview, none)[0];
+    expect(opening(['layaway_opening', 1]).notice).toContain('1 plan separe de esta importación se cargó sin asiento');
+    expect(opening(['layaway_opening', 1]).label).toBe('Deshacer también Planes separe (1)');
+    const both = opening(['wallets_opening', 3], ['layaway_opening', 2]);
+    expect(both.notice).toContain('3 saldos a favor de clientes y 2 planes separe de esta importación se cargaron');
+    expect(both.label).toContain('Planes separe (2)');
+    const alone = {
+      nodes: ['layaway_opening'],
+      soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['layaway_opening'] }],
+    } as unknown as SoftPreview;
+    expect(importRevertSoft(alone, none)[0].notice).toContain('lo que tus clientes ya pagaron de estos planes separe');
+  });
 });

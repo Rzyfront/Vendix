@@ -531,7 +531,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     await db().import_decisions.create({
       data: {
         store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, table_id: null,
-        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', options: [], chosen: { value: 'yes' },
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', options: [], chosen: { value: 'yes:5000.00:5000.00' }, suggested: { value: null, column: 'stock' },
       },
     });
     expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 0, total: '0.00', without_cost: 0, block: null });
@@ -567,7 +567,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
         data: { ...tenant, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'failed' },
       });
       await db().import_decisions.create({
-        data: { ...tenant, run_id: run.id, kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: d17 }, chosen_by: 'user' },
+        data: { ...tenant, run_id: run.id, kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: d17 === 'yes' ? 'yes:5000.00:5000.00' : d17 }, suggested: { value: null, column: 'stock' }, chosen_by: 'user' },
       });
       await execute(a, run);
       await db().import_tables.update({ where: { id: balance.id }, data: { status } });
@@ -1250,6 +1250,30 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       expect(ofC.map((e) => e.accounting_entity_id)).toEqual([await entityOf(c)]);
     });
 
+    it('los libros de C no se pueden leer: solo C queda sin «por clasificar», y A conserva el suyo (u5-51)', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      await confirm(a, run);
+      // A's account breaks after «Cargar»: its entry stays in «Partidas por clasificar».
+      const engine = app.get(AutoEntryService, { strict: false });
+      const real = engine.onInventoryAdjusted.bind(engine);
+      jest.spyOn(engine, 'onInventoryAdjusted').mockImplementation(async (data) => {
+        if (data.store_id === a.store_id) await breakMapping(a, DEBIT_KEY);
+        return real(data);
+      });
+      expect(await execute(a, run)).toBe('completed');
+      const mappings: AccountMappingService = (app.get(ImportStockEntryCheck, { strict: false }) as any).mappings;
+      const read = mappings.previewSuspenseAccount.bind(mappings);
+      const broken = await entityOf(c);
+      jest.spyOn(mappings, 'previewSuspenseAccount').mockImplementation(async (organization_id, entity_id, ...rest) => {
+        if (entity_id === broken) throw new Error('no se pudo leer');
+        return (read as any)(organization_id, entity_id, ...rest);
+      });
+      const after = (await see(a, run)).stock_entry;
+      expect(after).toMatchObject({ created: 2, unclassified: 1 });
+      expect(after?.by_store?.map((s) => [s.store_id, s.unclassified])).toEqual([[a.store_id, 1], [c.store_id, undefined]]);
+    });
+
     it('un asiento de C que no se pudo hacer: el producto de C sale en la lista desde la importación de A', async () => {
       const { a, c, inA, inC } = await places();
       const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
@@ -1374,8 +1398,8 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       await db().import_decisions.create({
         data: {
           run_id: run.id, store_id: a.store_id, organization_id: a.organization_id, table_id: null,
-          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes' },
-          suggested: { value: 'yes', details: { message: 'x', stores: [{ id: c.store_id, name: inC.name }] } },
+          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes:10000.00:10000.00' },
+          suggested: { value: null, column: 'stock', details: { message: 'x', stores: [{ id: c.store_id, name: inC.name }] } },
         },
       });
       const plan = await inStore(a, async () => app.get(ImportStockEntryCheck, { strict: false }).preview(await current(run)));

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Prisma } from '@prisma/client';
 import { Workbook } from 'exceljs';
 import {
   closeTwoStoreHarness,
@@ -232,6 +233,16 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
         [3, 'price_invalid', null],
         [4, 'price_invalid', null],
       ]);
+      // Each one with its column, its value and what to do (u5-54), only for whoever reads the module.
+      const products = count.tally!.tables[0].table_id;
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET column_map = '[{"column_index":0,"header":"Vr. venta","field":"price"}]'::jsonb WHERE id = $1`, BigInt(products as string));
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET raw = '{"cells":["abc"]}'::jsonb WHERE table_id = $1 AND row_number = 2`, BigInt(products as string));
+      const seenWith = (permissions: string[]) =>
+        RequestContextService.runIsolated({ store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id, permissions, roles: [], is_super_admin: false, is_owner: false } as any, async () =>
+          (await service.page({ id: run.id }, { outcome: 'error', limit: 1 } as any)).data[0].reason,
+        );
+      expect(await seenWith(['store:products:read'])).toMatch(/^«Vr\. venta» dice «abc»\. .* Escribe solo el número: 12000\.$/);
+      expect(await seenWith([])).toBe('El precio no es un número válido. Escribe solo el número: 12000.');
       const own = await as(h.a, () => service.page({ id: run.id }, { table_id: hidden.table_id } as any));
       expect(own.total).toBe(30);
     });
@@ -540,6 +551,51 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
         `SELECT jsonb_array_length(normalized_row)::int AS n, normalized_row -> 0 AS first, normalized_row -> -1 AS last FROM import_run_items WHERE id = $1`, item.id);
       // In the order of the file, and nothing of the other store.
       expect(saved).toEqual({ n, first: { row_ref: 'big:1', data: { n: 1 } }, last: { row_ref: `big:${n}`, data: { n } } });
+    });
+  });
+
+  it('varios asientos grandes de una tienda que las estadísticas no conocen: cada fila en su ítem, buscada por su clave (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const [n, count] = [6_000, 4];
+      const stage = (store: typeof h.a, spec: { run: { id: number }; table: unknown }, rows: number) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+           SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', jsonb_build_object('n', n) FROM generate_series(1, ${rows}) n`,
+          spec.run.id, store.store_id, store.organization_id, spec.table,
+        );
+      const [other, spec] = [await setupRun(h, h.b, []), await setupRun(h, h.a, [])];
+      await stage(h.b, other, 300);
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      await stage(h.a, spec, n);
+      const items: { id: bigint }[] = [];
+      for (let i = 1; i <= count; i += 1) {
+        items.push(...(await h.tx.$queryRawUnsafe<{ id: bigint }[]>(
+          `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, movement, undo_mode)
+           VALUES ($1, $2, $3, $4, $5, 'journal_entries', $6, 'posted', 'journal_entry', 'exact') RETURNING id`,
+          spec.run.id, h.a.store_id, h.a.organization_id, spec.table, `big:${i}`, i,
+        )));
+      }
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint; row_number: number }[]>('SELECT id, row_number FROM import_staging_rows WHERE table_id = $1 ORDER BY id DESC', spec.table);
+      // Interleaved, as the lines of entries that alternate in the file.
+      const pairs = rows.map(({ id, row_number }) => ({ item_id: items[(row_number - 1) % count].id, row_id: Number(id) }));
+      const plans: any[] = [];
+      const nodes = (node: any): any[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+      // The real statement of the load, explained with its own parameters just before it runs.
+      const watched = new Proxy(h.tx as any, {
+        get: (t, key) =>
+          key === '$executeRaw'
+            ? async (sql: Prisma.Sql) => {
+                const [found] = await t.$queryRaw(Prisma.sql`EXPLAIN (FORMAT JSON) ${sql}`);
+                plans.push(...nodes(found['QUERY PLAN'][0].Plan).filter((p) => p['Relation Name'] === 'import_staging_rows'));
+                return t.$executeRaw(sql);
+              }
+            : typeof t[key] === 'function' ? t[key].bind(t) : t[key],
+      });
+      await recordItemRows(watched, h.a.store_id, pairs);
+      expect(plans.map((p) => [p['Node Type'], p['Index Name'], p['Index Cond']])).toEqual([['Index Scan', 'import_staging_rows_pkey', expect.stringContaining('id = m.row_id')]]);
+      const saved = await h.tx.$queryRawUnsafe<{ rows: number[] }[]>(
+        `SELECT ARRAY(SELECT (x #>> '{data,n}')::int FROM jsonb_array_elements(normalized_row) WITH ORDINALITY AS e(x, at) ORDER BY at) AS rows FROM import_run_items WHERE run_id = $1 ORDER BY id`, spec.run.id);
+      expect(saved.map((s) => s.rows)).toEqual(items.map((_, i) => Array.from({ length: n / count }, (__, k) => k * count + i + 1)));
     });
   });
 

@@ -6,9 +6,11 @@ import { ImportRunStore } from '../../../state/import-run.store';
 const STOCK_NOTICES: ReadonlySet<string> = new Set([
   'imports.notice.initial_stock_missing',
   'imports.notice.initial_stock_waiting',
+  // Found while loading: the review could not know it (u5-51).
+  'imports.notice.initial_stock_elsewhere',
 ]);
 
-/** Inventory missing in the books after a load or an undo, or still waiting to count: the server writes the text (u5-33). */
+/** Inventory missing in the books after a load or an undo, still waiting to count, or in another account: the server writes the text (u5-33). */
 @Component({
   selector: 'app-import-stock-notices',
   standalone: true,

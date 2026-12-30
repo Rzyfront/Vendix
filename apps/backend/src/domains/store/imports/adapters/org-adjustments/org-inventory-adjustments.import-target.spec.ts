@@ -57,7 +57,7 @@ import { ImportStagingDecisionsService } from '../../staging/import-staging-deci
 import { ImportStagingRepository } from '../../staging/import-staging.repository';
 import { ImportStagingValidationService } from '../../staging/import-staging-validation.service';
 import { matchKeyOf } from '../../staging/staging-layout';
-import { ImportApprovalRequiredError } from '../inventory-adjustments.import-target';
+import { INVENTORY_SUBLEDGERS_KEY, ImportApprovalRequiredError } from '../inventory-adjustments.import-target';
 import { importPendingAdjustments, importWaitingTable } from '../../apply/import-apply-approvals';
 import { OrgAdjustmentsImportTargetsRegistrar } from './org-adjustments-import-targets.registrar';
 import {
@@ -238,12 +238,10 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   );
   const posts = jest.fn(async (_place: { store_id: number | null }) => true);
   const balances: World['balances'] = { stores: null };
-  const subledgersCard = async (_tenant: unknown, _run: number, asked: readonly (number | null)[] = []) => {
-    const stores = (balances.stores ?? []).filter(({ id }) => asked.includes(id));
-    return stores.length === 0 ? null : { options: [], suggested: 'yes', subject: 'x', details: { message: 'x', stores } };
-  };
+  const balanceNow = async (_tx: unknown, _tenant: unknown, _run: number, _column: string, asked: readonly (number | null)[]) =>
+    (balances.stores ?? []).some(({ id }) => asked.includes(id)) ? { subject: 'x', left: null } : null;
   const target = new OrgInventoryAdjustmentsImportTarget(
-    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ subledgersCard }) as never,
+    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow }) as never,
   );
   const registry = new ImportTargetRegistry();
   registry.register(target);
@@ -445,6 +443,7 @@ function undoEngine(w: World) {
     start: (run: HarnessRun, request = all) => inA(() => service.start(run.public_id, request)),
     startAsPerson: (run: HarnessRun, request = all) => person(() => service.start(run.public_id, request)),
     askAsPerson: (run: HarnessRun, request = all) => person(() => service.requestApproval(run.public_id, request)),
+    previewAsPerson: (run: HarnessRun, request = all) => person(async () => (await service.preview(run.public_id, request)).preview),
   };
 }
 
@@ -465,6 +464,29 @@ const statusOfRun = async (w: World, run: HarnessRun) =>
   (await w.q<{ status: string }>(Prisma.sql`SELECT status::text AS status FROM import_runs WHERE id = ${run.id}`))[0].status;
 
 const codes = (rows: Awaited<ReturnType<Load['validate']>>) => rows.map((r) => r.issues.find((i) => i.severity === 'error')?.code ?? null);
+
+/** Answer of D17 to a card of stock; without `stores`, the card names none. */
+const answerD17 = (w: World, run: HarnessRun, value: string, stores?: { id: number | null; name: string }[]) =>
+  w.h.insert('import_decisions', {
+    run_id: run.id, store_id: w.h.a.store_id, organization_id: w.h.a.organization_id, table_id: null,
+    kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value },
+    suggested: { value: null, column: 'stock', details: { message: 'x', ...(stores ? { stores } : {}) } },
+  });
+/** The run waits for an answer: what the person decided puts it in the queue again. */
+const queueAgain = (w: World, run: HarnessRun) =>
+  w.h.tx.$executeRaw(Prisma.sql`UPDATE import_runs SET status = 'queued', needs_input_reason = NULL, apply_job_id = ${JOB} WHERE id = ${run.id}`);
+/** Leaves the verdict of «Revisar» in the staging, where the card of D17 reads it. */
+async function review(w: World, load: Load) {
+  const checked = await load.validate();
+  for (const row of checked) {
+    await w.h.tx.$executeRaw(
+      Prisma.sql`UPDATE import_staging_rows SET status = ${row.status}, action = ${row.action}, errors = ${JSON.stringify(row.issues)}::jsonb WHERE id = ${row.row_id}`,
+    );
+  }
+  return checked;
+}
+const placesAsked = (w: World, run: HarnessRun) =>
+  w.as(w.h.a, () => w.target.initialStockStores({ id: run.id, store_id: w.h.a.store_id, organization_id: w.h.a.organization_id }));
 
 describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () => {
   jest.setTimeout(180_000);
@@ -568,6 +590,60 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         );
         // Every lock is free again.
         await w.legacyLocks.acquire(h.c.store_id, 'inventory_adjustments', 78);
+      });
+    });
+
+    it('sin permiso en C, la vista previa ya la nombra; con él no dice nada (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        const load = await w.open('stock_count', p.rows);
+        expect(await load.execute()).toBe('completed');
+        const { previewAsPerson, startAsPerson } = undoEngine(w);
+        const missing = async () => (await previewAsPerson(load.run)).notices.filter((n) => /No tienes permiso/.test(n));
+        w.perms.byStore.set(h.c.store_id, ['store:imports:revert', 'store:inventory:adjustments:create']);
+        const [said, ...more] = await missing();
+        expect(more).toEqual([]);
+        expect(said).toContain('en la tienda Tienda Sur. Mientras no lo tengas');
+        expect(said).not.toContain('Tienda Norte');
+        // It only tells: starting is still refused.
+        expect((await startAsPerson(load.run).catch((e) => e)).getStatus()).toBe(403);
+        // Without what C has, it can go.
+        const south = (await w.items(load.run))[1];
+        const north = (await w.items(load.run))[0];
+        expect((await previewAsPerson(load.run, { scope: 'items', item_ids: [north.id] })).notices.join()).not.toMatch(/No tienes permiso/);
+        expect((await previewAsPerson(load.run, { scope: 'items', item_ids: [south.id] })).notices.join()).toMatch(/Tienda Sur/);
+        w.perms.byStore.delete(h.c.store_id);
+        expect(await missing()).toEqual([]);
+      });
+    });
+
+    it('una bodega que pasa a ser central con los candados ya tomados no se deshace: lo dice, y al reintentar sí (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        const load = await w.open('stock_count', p.rows);
+        expect(await load.execute()).toBe('completed');
+        w.writes.length = 0;
+        const { start, work } = undoEngine(w);
+        await start(load.run);
+        // Between the locks and the write.
+        const real = w.target.revert.bind(w.target);
+        const undo = jest.spyOn(w.target, 'revert').mockImplementationOnce(async (...args) => {
+          await h.tx.$executeRaw(Prisma.sql`UPDATE inventory_locations SET store_id = NULL WHERE id = ${h.c.location_id}`);
+          return real(...args);
+        });
+        await work();
+        expect(await p.stock()).toEqual([10, 15, 10]);
+        expect(w.writes.map((x) => x.location_id)).not.toContain(h.c.location_id);
+        expect(
+          await w.q(Prisma.sql`SELECT row_ref, revert_reason AS reason FROM import_run_items WHERE run_id = ${load.run.id} AND revert_status::text <> 'reverted'`),
+        ).toEqual([{ row_ref: load.rows[1].row_ref, reason: 'location_store_changed' }]);
+
+        undo.mockRestore();
+        await start(load.run);
+        expect(await work()).toBe('reverted');
+        expect(await p.stock()).toEqual([10, 10, 10]);
       });
     });
 
@@ -805,6 +881,46 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
       });
     });
 
+    it('conteo de 1.000 de un producto que nunca tuvo existencias: cada tienda pide su aprobación y no entra hasta tenerla (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const skus = [`NUN-${uid()}`, `NUN-${uid()}`, `NUN-${uid()}`];
+        const ids = [await w.product(h.a, skus[0]), await w.product(h.c, skus[1]), await w.product(h.a, skus[2])];
+        const places = [h.a.location_id, h.c.location_id, w.central];
+        const stock = async () => {
+          const out: (number | null)[] = [];
+          for (const [i, id] of ids.entries()) out.push(await w.onHand(id, places[i]));
+          return out;
+        };
+        await govern(w, h.a);
+        await govern(w, h.c);
+        const load = await w.open('stock_count', [
+          { sku: skus[0], location: 'Bodega Norte', quantity: 1_000 },
+          { sku: skus[1], location: 'Bodega Sur', quantity: 1_000 },
+          { sku: skus[2], location: 'Bodega Central', quantity: 1_000 },
+        ]);
+        expect(await w.as(h.a, () => w.target.approvalCard(load.rows, { movement: 'stock_count' }))).toMatchObject({ governed: 2 });
+        expect(await load.execute()).toBe('needs_input');
+        expect(await stock()).toEqual([null, null, null]);
+        const asked = await gatesOf(w);
+        // The central warehouse has no store, so no flow holds it, with or without stock.
+        expect(asked.map((g) => [g.store_id, g.status, (g.context as any).quantity_change, (g.context as any).product_name])).toEqual([
+          [h.a.store_id, 'pending', 1_000, `Café ${skus[0]}`],
+          [h.c.store_id, 'pending', 1_000, `Café ${skus[1]}`],
+        ]);
+        // Tried again without an answer: the same requests, and nothing in.
+        await queueAgain(w, load.run);
+        expect(await load.execute()).toBe('needs_input');
+        expect([(await gatesOf(w)).length, await stock()]).toEqual([2, [null, null, null]]);
+
+        await h.tx.$executeRaw(Prisma.sql`UPDATE workflow_approval_gates SET status = 'approved' WHERE organization_id = ${h.a.organization_id}`);
+        await queueAgain(w, load.run);
+        expect(await load.execute()).toBe('completed');
+        expect(await stock()).toEqual([1_000, 1_000, 1_000]);
+        expect(await gatesOf(w)).toHaveLength(2);
+      });
+    });
+
     it('rechazada en C y pendiente en A: una rechazada y una pendiente, no dos pendientes', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
@@ -1037,8 +1153,8 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         const answered = await w.open('initial_stock', [{ ...rows[0], sku: third }, rows[1]]);
         await h.insert('import_decisions', {
           run_id: answered.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, table_id: null,
-          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes' },
-          suggested: { value: 'yes', details: { message: 'x', stores } },
+          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes:40.00:40.00' },
+          suggested: { value: null, column: 'stock', details: { message: 'x', stores } },
         });
         w.events.length = 0;
         expect(await answered.execute()).toBe('completed');
@@ -1046,6 +1162,112 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         const [ofA, ofC] = await entryEffects(w, answered.run);
         expect(['emit_pending', 'pending']).toContain(ofA.status);
         expect(ofC).toMatchObject({ location_id: h.c.location_id, status: 'skipped_by_decision' });
+      });
+    });
+
+    it('un «Sí» de una tarjeta que no nombra tiendas vale solo para la de la importación: C hace su asiento (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const [north, south] = [`UNA-${uid()}`, `UNA-${uid()}`];
+        await w.product(h.a, north);
+        await w.product(h.c, south);
+        const load = await w.open('initial_stock', [
+          { sku: north, location: 'Bodega Norte', quantity: 3 },
+          { sku: south, location: 'Bodega Sur', quantity: 4 },
+        ]);
+        await answerD17(w, load.run, 'yes:30.00:30.00');
+        // «Revisar» looks at the accounts of C, which will need them, and not at the ones of A.
+        await w.as(h.a, () =>
+          w.target.validateRows(load.rows, {
+            table_id: String(load.run.table_id), run_id: load.run.id, movement: 'initial_stock', decisions: { [INVENTORY_SUBLEDGERS_KEY]: 'yes:30.00:30.00' },
+          } as never),
+        );
+        expect(w.accountsBlock.mock.calls.map(([place]) => place.store_id)).toEqual([h.c.store_id]);
+        const plan = await w.as(h.a, () => w.target.orgStockPlan({ id: load.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id }));
+        expect(plan.initial.map((l) => [l.store_id, l.emits])).toEqual([[h.a.store_id, false], [h.c.store_id, true]]);
+        expect(await load.execute()).toBe('completed');
+        expect(w.events.map((e) => e.store_id)).toEqual([h.c.store_id]);
+        const [ofA, ofC] = await entryEffects(w, load.run);
+        expect(ofA.status).toBe('skipped_by_decision');
+        expect(['emit_pending', 'pending']).toContain(ofC.status);
+      });
+    });
+
+    it('stock inicial que entra como conteo en la central: el aviso de que no habrá asiento sale también con «Sí» (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        const fresh = `CEN-${uid()}`;
+        await w.product(h.a, fresh);
+        w.posts.mockImplementation(async ({ store_id }) => store_id !== null);
+        const load = await w.open('initial_stock', [p.rows[2], { sku: fresh, location: 'Bodega Central', quantity: 2 }]);
+        await answerD17(w, load.run, 'yes:30.00:30.00', [{ id: null, name: 'Bodega central' }]);
+        const checked = await w.as(h.a, () =>
+          w.target.validateRows(load.rows, {
+            table_id: String(load.run.table_id), run_id: load.run.id, movement: 'initial_stock', decisions: { [INVENTORY_SUBLEDGERS_KEY]: 'yes:30.00:30.00' },
+          } as never),
+        );
+        const said = checked.map((r) => r.issues.map((i) => i.message).join(' '));
+        expect(said[0]).toContain(CENTRAL_WITHOUT_ENTRY_WARNING);
+        // This one does load as an initial stock, which the balance already has.
+        expect(said[1]).not.toContain(CENTRAL_WITHOUT_ENTRY_WARNING);
+      });
+    });
+
+    it('D17 no se pregunta por una hoja cuyos ajustes se excluyeron (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const sku = `EXC-${uid()}`;
+        await w.product(h.c, sku);
+        const load = await w.open('initial_stock', [{ sku, location: 'Bodega Sur', quantity: 4 }]);
+        expect(await placesAsked(w, load.run)).toEqual([h.c.store_id]);
+        await h.insert('import_decisions', {
+          run_id: load.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, table_id: load.run.table_id,
+          kind: 'approval', impact: 'high', status: 'resolved', chosen: { value: 'exclude' },
+        });
+        expect(await placesAsked(w, load.run)).toEqual([]);
+      });
+    });
+
+    it('C con balance y cuentas rotas: D17 se pregunta igual; «Sí» carga sin asiento y «No» sigue en error (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const [good, bad] = [`ROT-${uid()}`, `ROT-${uid()}`];
+        const product = await w.product(h.c, good);
+        await w.product(h.c, bad);
+        w.accountsBlock.mockImplementation(async ({ store_id }) =>
+          store_id === h.c.store_id ? { message: 'la cuenta no sirve.', mapping_keys: ['inventory.initial_load.equity'] } : null,
+        );
+        const stores = [{ id: h.c.store_id, name: 'Tienda Sur' }];
+        const load = await w.open('initial_stock', [{ sku: good, location: 'Bodega Sur', quantity: 4 }]);
+        expect(codes(await review(w, load))).toEqual(['accounts_not_ready']);
+        expect(await placesAsked(w, load.run)).toEqual([h.c.store_id]);
+        const run = { id: load.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+        // What the card compares with the balance brings it; what will post does not, until it loads.
+        expect((await w.as(h.a, () => w.target.orgStockPlan(run, { waiting: true } as never))).initial).toHaveLength(1);
+        expect((await w.as(h.a, () => w.target.orgStockPlan(run))).initial).toEqual([]);
+
+        const answered = async (value: string) => {
+          const scope = { table_id: String(load.run.table_id), run_id: load.run.id, movement: 'initial_stock', decisions: { [INVENTORY_SUBLEDGERS_KEY]: value } };
+          return codes(await w.as(h.a, () => w.target.validateRows(load.rows, scope as never)));
+        };
+        const card = await answerD17(w, load.run, 'no', stores);
+        expect(await answered('no')).toEqual(['accounts_not_ready']);
+        await h.tx.$executeRaw(Prisma.sql`UPDATE import_decisions SET chosen = '{"value":"yes:40.00:40.00"}'::jsonb WHERE id = ${card as number}`);
+        expect(await answered('yes:40.00:40.00')).toEqual([null]);
+        await h.tx.$executeRaw(Prisma.sql`UPDATE import_staging_rows SET status = 'valid', action = 'create', errors = '[]'::jsonb WHERE table_id = ${load.run.table_id}`);
+        w.balances.stores = stores;
+        expect(await load.execute()).toBe('completed');
+        expect(await w.onHand(product, h.c.location_id)).toBe(4);
+        expect(w.events).toEqual([]);
+
+        // With another error besides, it would not load whatever is answered.
+        const other = await w.open('initial_stock', [{ sku: bad, location: 'Bodega Sur', quantity: 4 }]);
+        await review(w, other);
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE import_staging_rows SET errors = errors || '[{"code":"required","message":"x","severity":"error"}]'::jsonb WHERE table_id = ${other.run.table_id}`,
+        );
+        expect(await placesAsked(w, other.run)).toEqual([]);
       });
     });
 
@@ -1068,8 +1290,8 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
           if (chosen) {
             await h.insert('import_decisions', {
               run_id: load.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, table_id: null,
-              kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: chosen },
-              suggested: { value: 'yes', details: { message: 'x', stores: [ofA] } },
+              kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: chosen === 'yes' ? 'yes:30.00:30.00' : chosen },
+              suggested: { value: null, column: 'stock', details: { message: 'x', stores: [ofA] } },
             });
           }
           expect(await load.execute()).toBe('completed');
@@ -1360,6 +1582,32 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
       expect(await load.errors()).toEqual([null, 'location_store_changed', null]);
       expect(await p.stock()).toEqual([7, 10, 4]);
       expect(w.writes.map((x) => x.store_id)).toEqual([h.a.store_id, undefined]);
+    });
+  });
+
+  it.each<[MovementKind]>([['stock_count'], ['initial_stock']])('Revisar 200 filas de la misma bodega (%s) hace las mismas consultas que revisar 20 (u5-51)', async (movement) => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const queries = async (rows: number): Promise<number> => {
+        const skus = Array.from({ length: rows }, (_, i) => `MIL-${uid()}-${i}`);
+        // One of each two has stock there.
+        for (const [i, sku] of skus.entries()) {
+          const id = await w.product(h.c, sku);
+          if (i % 2 === 0) await w.stock(id, h.c.location_id, 5);
+        }
+        const load = await w.open(movement, skus.map((sku) => ({ sku, location: 'Bodega Sur', quantity: 4 })));
+        const raw = jest.spyOn(h.tx as any, '$queryRaw');
+        const models = ['stock_levels', 'products', 'product_variants', 'inventory_locations', 'stores'].flatMap((model) =>
+          (['findFirst', 'findMany', 'findUnique'] as const).map((method) => jest.spyOn((h.tx as any)[model], method)),
+        );
+        expect(codes(await load.validate())).toEqual(Array(rows).fill(null));
+        const total = [raw, ...models].reduce((n, spy) => n + spy.mock.calls.length, 0);
+        for (const spy of [raw, ...models]) spy.mockRestore();
+        return total;
+      };
+      const few = await queries(20);
+      expect(few).toBeGreaterThan(0);
+      expect(await queries(200)).toBe(few);
     });
   });
 

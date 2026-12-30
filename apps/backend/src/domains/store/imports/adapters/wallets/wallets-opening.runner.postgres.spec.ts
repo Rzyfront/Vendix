@@ -747,7 +747,7 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
       const { asked } = await review(store, await createRun(store, [await balance(store, 60_000)]), 'opening_balances');
       const card = asked.find((c) => c.kind === 'opening_exists');
       const replace = card.options.find((o: any) => o.value.startsWith('replace:'));
-      expect(replace.description).toContain('1 saldo a favor de un cliente se cargó sin asiento, por $50.000, porque tu contabilidad ya lo traía. Verifica que el balance nuevo');
+      expect(replace.description).toContain('1 saldo a favor de un cliente se cargó sin asiento, por $50.000, porque tu contabilidad ya lo traía. Si era ese balance, verifica que el nuevo también traiga esos anticipos');
     });
 
     it('un balance que no trae esa cuenta no avisa por saldos que contaban con los históricos, ni al deshacerlo ni al reemplazarlo', async () => {
@@ -839,6 +839,41 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
       ]);
       await undo(same.store, together);
       expect([await available(same.store, same.juan), await owed(same.store)]).toEqual([0, 0]);
+    });
+  });
+
+  // ── Quién los traía ──────────────────────────────────────────────────────
+
+  describe('balance e históricos en la misma importación: el aviso nombra a quien los traía', () => {
+    const only = (target: string) => ({ scope: 'modules', modules: [target] }) as ImportRevertRequest;
+
+    it('la tarjeta suma las dos fuentes', async () => {
+      const { store, juan } = await ready();
+      const job = await createRun(store, [await balance(store, 30_000), await history(store, 20_000), owes([juan, 50_000])]);
+      await review(store, job, 'opening_balances');
+      await review(store, job, 'journal_entries', { opening_overlap: 'load_anyway' });
+      const [card] = await advances(store, job);
+      expect([card.suggested, card.details.balance, card.details.message.startsWith('Tu balance y tus asientos históricos traen $50.000')]).toEqual(['wallets', 50_000, true]);
+    });
+
+    it('el balance no trae esa cuenta: deshacer solo los saldos nombra los asientos; deshacer solo el balance no dice que los incluía', async () => {
+      const { store, juan } = await ready();
+      const job = await load(store, [await balance(store, 30_000, '220505'), await history(store, 50_000), owes([juan, 50_000])], { value: 'wallets', choices: { opening_overlap: 'load_anyway' } });
+      const alone = (await noticesOf(store, job, only('wallets_opening'))).filter((n) => /anticipo|balance/i.test(n));
+      expect(alone).toEqual([expect.stringMatching(/contabilidad seguirá mostrando ese anticipo.*deshaz también los asientos históricos que lo traen/)]);
+      expect(alone[0]).not.toContain('balance');
+      expect((await noticesOf(store, job, only('opening_balances'))).filter((n) => /sin asiento|incluía/.test(n))).toEqual([]);
+      const { preview } = await inStore(store, () => reverts.preview(job.public_id, only('opening_balances')), { is_super_admin: true });
+      expect(preview.soft_dependencies).toEqual([]);
+    });
+
+    it('un histórico de $1.000 que se deshace con ellos no calla el aviso: los $50.000 los traía el balance de otra importación', async () => {
+      const { store, juan } = await ready();
+      await load(store, [await balance(store, 50_000)]);
+      const job = await load(store, [await history(store, 1_000), owes([juan, 50_000])], { value: 'wallets', choices: { opening_overlap: 'load_anyway' } });
+      expect((await noticesOf(store, job)).filter((n) => n.includes('seguirá mostrando'))).toEqual([
+        expect.stringContaining('1 saldo a favor de un cliente se cargó sin asiento, por $50.000,'),
+      ]);
     });
   });
 

@@ -12,7 +12,7 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   stock_not_tracked: 'El producto no controla inventario.',
   count_excluded: 'Elegiste no cargar los conteos: su inventario no cambió.',
   IMPORT_APPROVAL_REJECTED: 'El conteo no fue aprobado: su inventario no cambió.',
-  opening_unanswered: 'Se publicaron saldos iniciales después de revisar la carga y faltó decir si ya incluían este inventario. Carga su cantidad en Inventario → Ajustes → Carga con plantilla.',
+  opening_unanswered: 'Tus saldos iniciales ya no son los que revisaste y falta decir si incluyen este inventario. Carga su cantidad en Inventario → Ajustes → Carga con plantilla.',
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
   stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
   stock_moved: 'Hubo movimientos de este producto durante la carga: su inventario no se cambió. Vuelve a contarlo, sube la cantidad y elige «Conteo» en Revisar.',
@@ -135,6 +135,101 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   ...EXCLUSION_TEXTS,
   ...ERROR_TEXTS,
 };
+
+/** What to do, when several codes ask for the same. */
+const WRITE_NUMBER = 'Escribe solo el número: 12000.';
+const WRITE_ANOTHER = 'Escribe otro o deja la celda vacía.';
+const KEEP_ONE = 'Deja una sola fila con ese dato.';
+const FIX_DATA = 'Corrige el dato y vuelve a cargar la fila.';
+
+/** What to do about each code (u5-54); the ones whose text already says it, or that nobody has to fix, are not here. */
+const FIX_TEXTS: Readonly<Record<string, string>> = {
+  price_invalid: WRITE_NUMBER,
+  invalid_price: WRITE_NUMBER,
+  price_required: 'Escribe el precio de venta.',
+  invalid_cost: WRITE_NUMBER,
+  invalid_stock: 'Escribe un número entero: 12.',
+  negative_stock: 'Escribe 0 o un número mayor.',
+  barcode_in_use: WRITE_ANOTHER,
+  email_in_use: WRITE_ANOTHER,
+  key_in_use: 'Escribe uno que no esté en uso.',
+  exists_in_store: 'Si es otro registro, escribe un código que no esté en uso.',
+  [IMPORT_CHOICE_CODES.keyInUse]: 'Escribe otro en la fila.',
+  [IMPORT_CHOICE_CODES.keyRequired]: 'Escríbelo en la fila.',
+  invalid_sale_price: 'Corrige el precio de oferta o deja la celda vacía.',
+  tax_not_allowed: 'Deja solo los que ese producto lleva.',
+  tax_not_approved: 'Pídele a uno de los dos que lo cambie, o deja el impuesto que ya tiene.',
+  sale_not_allowed: 'Deja vacíos esos precios o cambia el tipo de producto.',
+  lodging_product: 'Cámbialos allí y deja la fila por fuera.',
+  variant_not_allowed: 'Revisa ese producto en tu tienda, o escribe la fila como un producto aparte.',
+  variant_repeated: 'Escribe el SKU que ya tiene o corrige la variante.',
+  other_store_conflict: 'Revisa sus datos en la otra tienda y vuelve a cargar la fila.',
+  writer_rejected: 'Revisa sus datos y vuelve a cargar la fila.',
+  customer_exists: 'Corrige el documento si es otra persona.',
+  tax_id_other_supplier: 'Corrige el NIT si es otro proveedor.',
+  not_found_for_update: 'Corrige el código, o cárgalo como un registro nuevo.',
+  orphan_variant: 'Agrega la fila de su producto o corrige el código del producto.',
+  match_conflict: 'Corrige el código o el documento para que sea de uno solo.',
+  reference_missing: 'Escribe una que exista, o créala o reactívala primero.',
+  tax_not_found: 'Escríbelo como aparece en tu tienda, o créalo primero.',
+  not_found: 'Escríbelo como aparece en tu tienda, o créalo primero.',
+  sku_repeated_in_file: KEEP_ONE,
+  document_repeated_in_file: KEEP_ONE,
+  tax_id_repeated_in_file: KEEP_ONE,
+  duplicate_in_file: KEEP_ONE,
+  legal_person_needs_nit: 'Cambia el tipo de documento o el tipo de persona.',
+  missing_legal_name: 'Escribe la razón social.',
+  missing_city: 'Escribe la ciudad.',
+  incomplete_address: 'Completa la dirección y la ciudad.',
+  invalid_municipality: 'Corrige el código del municipio.',
+  name_or_document_required: 'Escribe al menos uno de los dos.',
+  invalid_dv: 'Escribe un solo número, del 0 al 9.',
+  nit_dv_mismatch: 'Corrige el NIT o su dígito de verificación.',
+  record_busy: 'Vuelve a intentarlo: no hay nada que corregir.',
+  required: 'Escribe ese dato en la fila.',
+  invalid: FIX_DATA,
+  invalid_type: FIX_DATA,
+  invalid_enum: FIX_DATA,
+  invalid_row: 'Corrígelos y vuelve a cargar la fila.',
+  too_long: 'Escríbelo más corto.',
+  IMPORT_TABLE_ROLLED_BACK: 'Corrige esa fila y vuelve a cargar la tabla.',
+  // Accounting: the entry loads whole or not at all.
+  unbalanced: 'Corrige los valores para que sumen lo mismo.',
+  too_many_lines: 'Divídelo en asientos más cortos.',
+  empty_entry: 'Escribe los valores de sus líneas.',
+  amount_too_big: 'Corrige el valor.',
+  invalid_amount: 'Escribe solo el número, sin letras.',
+  invalid_date: 'Escríbela como año-mes-día: 2026-01-31.',
+  account_missing: 'Crea la cuenta en tu plan de cuentas o corrige su código.',
+  account_not_postable: 'Activa la cuenta o usa una que acepte movimiento.',
+  third_party_too_long: 'Escríbelo más corto.',
+  period_closed: 'Si debe entrar, reabre el periodo y vuelve a cargarla.',
+  period_missing: 'Crea el periodo contable y vuelve a cargarla.',
+  issued_after_cutoff: 'Corrige la fecha si está mal; si no, déjalo por fuera de tu balance inicial.',
+  declaration_presented: 'Revísalo con tu contador antes de registrarlo.',
+  opening_overlap: 'Si falta algo, corrige tus saldos iniciales en vez de cargar el asiento.',
+  auto_entries_overlap: 'Revisa ese periodo en Contabilidad antes de registrar algo más.',
+};
+
+/** Codes of a row that did not load and somebody may have to fix: each one says what to do. */
+export const IMPORT_FIXABLE_CODES: readonly string[] = Object.keys({ ...ERROR_TEXTS, ...EXCLUSION_TEXTS }).filter(
+  // `booking_pending` is a notice of a booking that did load (u6-11).
+  (code) => !['excluded_by_decision', 'total_row', 'zero_balance', 'booking_pending'].includes(code),
+);
+
+/** What to do about a code: `''` when its text already says it, or for a row nobody has to fix. */
+export function importRowFixText(code: string | null, ofColumn = false): string {
+  if (code && FIX_TEXTS[code]) return FIX_TEXTS[code];
+  if (code && REASON_TEXTS[code]) return '';
+  return ofColumn ? FIX_DATA : 'Revisa la fila y vuelve a intentarlo.';
+}
+
+/** {@link importOutcomeReasonText} with what to do, for a row that did not load and has no detail to show. */
+export function importNotLoadedText(outcome: 'error' | 'excluded', code: string | null): string | null {
+  const text = importOutcomeReasonText(outcome, code);
+  if (!text || (outcome === 'excluded' && !(code && FIX_TEXTS[code]))) return text;
+  return `${text}${/[.!?]$/.test(text) ? '' : '.'} ${importRowFixText(code)}`.trim();
+}
 
 /** Text of a module's own code for the download; `null` for a code without one: never the code itself. */
 export const importRowIssueText = (code: unknown): string | null =>

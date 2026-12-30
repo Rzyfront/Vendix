@@ -89,12 +89,40 @@ export async function importRequestsToWithdraw(
 /** How many times the reconciler tries to close one request the load could not close. */
 export const IMPORT_WITHDRAW_RETRIES = 5;
 
+/** How long a request stays of the process that took it: one that died while closing it does not keep it. */
+const WITHDRAW_TAKEN = Prisma.sql`interval '10 minutes'`;
+
+/** Tries already made (`request.withdraw_tries`) and who is making one (`request.withdraw_taken_at`): both out of its hash. */
+const TRIES = Prisma.sql`COALESCE((g."request" ->> 'withdraw_tries')::int, 0)`;
+const WORTH_A_TRY = Prisma.sql`${TRIES} < ${IMPORT_WITHDRAW_RETRIES}
+        AND COALESCE((g."request" ->> 'withdraw_taken_at')::timestamptz < now() - ${WITHDRAW_TAKEN}, true)`;
+
+/** Takes the request for this process, right before trying to close it; `false` = another one has it, or it had its tries. */
+export async function takeRequestToWithdraw(db: Client, scope: ImportTenantScope, id: number): Promise<boolean> {
+  const taken = await importScopedExecuteRaw(
+    db,
+    importScopedSql`UPDATE "workflow_approval_gates" AS g
+      SET "request" = jsonb_set(g."request", '{withdraw_taken_at}', to_jsonb(now()))
+      WHERE ${tenantSql(scope, 'g')} AND g."id" = ${id} AND g."status" = 'pending' AND ${WORTH_A_TRY}`,
+  );
+  return taken > 0;
+}
+
+/** One try that did not close it: it counts, and the next one may take the request. */
+export async function countWithdrawTry(db: Client, scope: ImportTenantScope, id: number): Promise<void> {
+  await importScopedExecuteRaw(
+    db,
+    importScopedSql`UPDATE "workflow_approval_gates" AS g
+      SET "request" = jsonb_set(g."request" - 'withdraw_taken_at', '{withdraw_tries}', to_jsonb(${TRIES} + 1))
+      WHERE ${tenantSql(scope, 'g')} AND g."id" = ${id} AND g."status" = 'pending'`,
+  );
+}
+
 /**
  * Tables of an import whose adjustments the person left out and that still
  * have an open request nobody else may use: the load could not close it, or
- * the import was cancelled before its job. Counts one more try on each of
- * those requests (`request.withdraw_tries`, out of its hash), so one that
- * never closes is not tried for ever.
+ * the import was cancelled before its job. It only reads: the try counts when
+ * it is made ({@link countWithdrawTry}), so a restart in between spends none.
  */
 export async function importTablesToWithdraw(
   db: Client,
@@ -111,16 +139,13 @@ export async function importTablesToWithdraw(
   );
   if (left.length === 0) return [];
   const own = left.map(({ id }) => id);
-  const tries = Prisma.sql`COALESCE((g."request" ->> 'withdraw_tries')::int, 0)`;
   const found = await importScopedQueryRaw<{ import_tables: unknown }[]>(
     db,
-    importScopedSql`UPDATE "workflow_approval_gates" AS g
-      SET "request" = jsonb_set(g."request", '{withdraw_tries}', to_jsonb(${tries} + 1))
+    importScopedSql`SELECT g."request" -> 'import_tables' AS import_tables FROM "workflow_approval_gates" g
       WHERE ${tenantSql(scope, 'g')} AND g."status" = 'pending' AND g."requested_by_user_id" = ${run.user_id}
-        AND g."request" ->> 'method' = ${GATE_RETRY_BY_REQUESTER} AND ${tries} < ${IMPORT_WITHDRAW_RETRIES}
+        AND g."request" ->> 'method' = ${GATE_RETRY_BY_REQUESTER} AND ${WORTH_A_TRY}
         AND g."request" -> 'import_tables' ?| ${own}::text[]
-        AND NOT ${neededBySomebody(scope, Prisma.sql`other.id = ANY(${own}::text[])`)}
-      RETURNING g."request" -> 'import_tables' AS import_tables`,
+        AND NOT ${neededBySomebody(scope, Prisma.sql`other.id = ANY(${own}::text[])`)}`,
   );
   const marked = new Set(found.flatMap(({ import_tables }) => tablesOf({ import_tables })));
   return own.filter((id) => marked.has(id));

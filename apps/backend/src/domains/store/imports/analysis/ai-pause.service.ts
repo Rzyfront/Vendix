@@ -1056,7 +1056,9 @@ export class AiPauseService implements ImportAiReadPause {
    * same transaction: whatever the person answers («Seguir sin IA», a range
    * without that page), half a page is never loaded (u5-29). The totals are
    * checked again without those rows, and until then nobody edits nor loads
-   * the run (u5-46): the check before only stays if the process dies here.
+   * the run (u5-46). If the process dies here the check before stays, with the
+   * run still waiting for the AI: whatever takes it out of that wait checks it
+   * again (`ImportStagingWriterService.recheckRead`, `closeAiRead`).
    */
   private async askForRest(
     run: PauseRunRow,
@@ -1107,7 +1109,7 @@ export class AiPauseService implements ImportAiReadPause {
     });
   }
 
-  /** What was read, checked without the half page that just left. Never throws: the run is already the person's. */
+  /** What was read, checked without the half page that just left. Never throws: the run is already the person's, and leaving the wait checks it again. */
   private async recheck(run: PauseRunRow, context: Record<string, unknown>): Promise<void> {
     try {
       await this.aiTables?.recheckStopped(run.id);

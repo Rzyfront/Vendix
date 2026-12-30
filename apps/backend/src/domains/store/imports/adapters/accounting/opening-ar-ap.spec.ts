@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { importTargetEnabled, type ImportStagingRow } from '../../contracts/imports-contract';
+import { isTypedSubledgersYes } from '../import-subledgers-answer';
+import { subledgersCardOf, type SubledgersFigures } from './subledgers-card';
 import { NOT_IN_FILE, attributeRecorded, isBelow, type RecordedAmount } from './double-count.rule';
 import { OpeningBalancesImportTarget } from './opening-balances.import-target';
 import {
@@ -162,6 +164,39 @@ describe('u3-12 · doble conteo del balance que llega después (§6.4)', () => {
     expect(done.lines[1].description).toBe(PLUG_DESCRIPTION);
   });
 
+  describe('«No está en el archivo» y el archivo trae saldo en ese grupo (u5-39)', () => {
+    const accounts = new Map([...CODES, '143501'].map((c) => [c, account(c)]));
+    const no = (...codes: string[]) => ({ [DOUBLE]: OPENING_VALUES.discount, ...Object.fromEntries(codes.map((c) => [`${DOUBLE}:${doubleCountColumn(c)}`, NOT_IN_FILE])) });
+    const file = [dc('143501', 120), dc('310505', null, 120)];
+
+    it('las dos cuentas se compensan y el balance cuadra: lo avisa y pide confirmarlo antes de cargar', () => {
+      const extra = { accounts, recorded: [recorded('143505', 120), recorded('370505', -120)], decisions: no('143505', '370505') };
+      const open = plan(file, extra);
+      expect(open.cards.map((c) => c.kind)).not.toContain('opening_plug');
+      expect(open.pending).toMatchObject({ kind: DOUBLE, column: 'absent', details: { accounts: ['143505'], count: 1 } });
+      expect(open.pending?.message).toBe('Dijiste que 143505 no está en tu archivo, pero trae $120 en 143501, de la misma cuenta 1435: si es lo mismo, quedará dos veces. Cambia esa respuesta antes de cargar');
+      const [{ value }] = open.pending!.options;
+      const done = plan(file, { ...extra, decisions: { ...extra.decisions, [`${DOUBLE}:absent`]: value } });
+      expect([done.pending, lines(done)]).toEqual([null, [['143501', 120, 0], ['310505', 0, 120]]]);
+      // Another amount recorded is another question.
+      const more = { ...extra, recorded: [recorded('143505', 130), recorded('370505', -130)], decisions: { ...extra.decisions, [`${DOUBLE}:absent`]: value } };
+      expect(plan(file, more).pending?.column).toBe('absent');
+    });
+
+    it('sin saldo en el grupo no hay nada que avisar', () => {
+      const other = [dc('110505', 120), dc('310505', null, 120)];
+      expect(plan(other, { accounts, recorded: [recorded('143505', 120), recorded('370505', -120)], decisions: no('143505', '370505') }).pending).toBeNull();
+    });
+
+    it('la subcuenta hermana viene al lado contrario de lo registrado: lo dice', () => {
+      const asked = (net: number) => plan([dc('143501', net > 0 ? net : null, net < 0 ? -net : null), dc('310505', net < 0 ? -net : null, net > 0 ? net : null)], {
+        accounts, recorded: [recorded('143505', 120), recorded('310505', -120)], decisions: { [DOUBLE]: OPENING_VALUES.discount },
+      }).cards.find((c) => c.column === doubleCountColumn('143505'))!.message;
+      expect(asked(-50)).toContain('trae $50 en 143501, de la misma cuenta 1435, al lado contrario de lo registrado');
+      expect(asked(50)).not.toContain('contrario');
+    });
+  });
+
   it('«Descontar» solo toca las cuentas ya registradas: 135515, 138005 y 221005 cargan completas', () => {
     const file = [dc('130505', 100), dc('135515', 30), dc('138005', 20), dc('221005', null, 50), dc('370505', null, 100)];
     const extra = {
@@ -237,6 +272,26 @@ describe('u3-12 · doble conteo del balance que llega después (§6.4)', () => {
     expect(only).toMatchObject({ leaf: '143510', how: 'only_below' });
   });
 
+  it('sin cuentas debajo ofrece las del mismo grupo de 4 dígitos, y no elige ni con una sola (PERLA-CARTERA N2)', () => {
+    const of = (answer: string | null = null, file = ['143501', '110505']) => attributeRecorded([recorded('143505', 120)], file, () => null, () => answer)[0];
+    expect(of()).toMatchObject({ options: ['143501'], leaf: null, how: 'asks' });
+    expect(of('143501')).toMatchObject({ leaf: '143501', how: 'chosen' });
+    expect(of(NOT_IN_FILE)).toMatchObject({ leaf: null, how: 'absent' });
+    expect(of(null, ['143001', '110505']).options).toEqual([]);
+    // With one that does hang from it, the sisters are not offered.
+    expect(of(null, ['143501', '14350501'])).toMatchObject({ options: ['14350501'], leaf: '14350501', how: 'only_below' });
+  });
+
+  it('dice que no está y el archivo trae ese grupo: se muestra antes de cuadrar; registrado después del corte: dice desde cuándo coincide (N2, N3)', () => {
+    const file = [dc('143501', 120), dc('370505', null, 120)];
+    const stock = (until?: string) => [recorded('143505', 120, { until }), recorded('370505', -120, { until })];
+    const said = plan(file, { recorded: stock(), decisions: { [DOUBLE]: OPENING_VALUES.discount, [`${DOUBLE}:account:143505`]: NOT_IN_FILE } });
+    expect(said.cards.find((c) => c.kind === 'opening_plug')?.message).toContain('trae $120 en 143501, de la misma cuenta 1435');
+    const card = (until?: string) => plan(file, { recorded: stock(until) }).cards.find((c) => c.kind === DOUBLE)!;
+    expect(card('2026-12-31').message).not.toContain('posterior al corte');
+    expect(card('2027-01-10').message).toContain('desde el 10/01/2027');
+  });
+
   it('la cuenta se ubica por el plan, no por un código fijo', () => {
     const parents: Record<string, string> = { '1499': '1435', '1435': '14' };
     expect([isBelow('143505', '1435', () => null), isBelow('1435', '1435', () => null), isBelow('1499', '1435', (c) => parents[c]), isBelow('110505', '1435', () => null)]).toEqual([true, false, true, false]);
@@ -263,10 +318,10 @@ describe('u5-32 · un solo tercero, venga como venga su documento', () => {
 describe('u3-12 · D17 antes de su fase (§16.1, §18.4.2)', () => {
   it('con los saldos iniciales sin encender no pregunta nada ni lee la base', async () => {
     const unread = new Proxy({}, { get: () => { throw new Error('leyó la base'); } });
-    const card = (OpeningBalancesImportTarget.prototype.subledgersCard as (...args: unknown[]) => Promise<unknown>)
+    const card = (OpeningBalancesImportTarget.prototype.subledgersCards as (...args: unknown[]) => Promise<unknown>)
       .call(Object.assign(Object.create(OpeningBalancesImportTarget.prototype), { key: 'opening_balances', prisma: unread }), { store_id: 1, organization_id: 1 }, 1);
     expect(importTargetEnabled('opening_balances')).toBe(false);
-    await expect(card).resolves.toBeNull();
+    await expect(card).resolves.toEqual([]);
   });
 });
 
@@ -418,13 +473,65 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     expect(short.options[0].description).toContain('A tus asientos les faltan $20');
     expect(short.options[0].description).not.toContain('Recomendada');
     expect(isTypedPortfolioChoice(short.options[0].value)).toBe(true);
-    expect(ask(130, 100).options[0].description).toContain('traen de más $30');
+    expect(ask(130, 100).options[0].description).toContain('quedan $30 sin documentos');
     const none = ask(0, 100);
     expect(none.options.map((o) => [o.value, isTypedPortfolioChoice(o.value)])).toEqual([['post:0.00', false]]);
     expect(['exclude', 'load:1305=5.00'].map(isTypedPortfolioChoice)).toEqual([false, true]);
     // The 4 digits are the same and the exact account is not: it is said.
     expect(same.message).not.toContain('Tus asientos usan');
     expect(ask(100, 100, ['130505', '130510']).message).toContain('Tus asientos usan la cuenta 130510 y tu cartera la 130505: los cobros y pagos irán a la de tu cartera. ¿Ya incluyen');
+  });
+
+  it('lo que otra cartera ya usó de los históricos no se ofrece otra vez (u5-39)', () => {
+    const ask = (documents: number, used: number, others = 0) =>
+      portfolioOverlapCard({ net: D(100), accounts: ['130505'] }, D(documents), '130505', '2026-12-31', { account: 'Cuentas por cobrar' }, { used: D(used), others: D(others) });
+    const spent = ask(100, 100);
+    expect(spent.options.map((o) => [o.value, isTypedPortfolioChoice(o.value)])).toEqual([['post:0.00', false]]);
+    expect(spent.options[0].description).toContain('queda en $200');
+    expect(ask(40, 60).options[0]).toMatchObject({ value: 'included:40.00:40.00', description: expect.stringContaining('Recomendada. Coinciden.') });
+    expect(ask(60, 0, 40).options[0].value).toBe('included:100.00:100.00');
+    expect(ask(100, 0, 100).options[0].description).toContain('les faltan $100');
+    // What the other sheets answer changes the total of «Sí», never the subject: a «No» stays (revisión 1b).
+    expect([ask(60, 0, 40).subject, ask(60, 0, 40).options[1].value]).toEqual([ask(60, 0).subject, ask(60, 0).options[1].value]);
+    expect(ask(60, 0).subject).not.toBe(ask(70, 0).subject);
+  });
+
+  describe('D17 por separado (PERLA-CARTERA N1)', () => {
+    const book = (balance: number, coming: number, extra: Partial<SubledgersFigures> = {}): SubledgersFigures =>
+      ({ stores: [1], subject: 'run', names: [], group: '1305', mapped: '130505', accounts: ['130505'], balance: D(balance), used: D(0), coming: D(coming), ...extra });
+    it('coinciden: recomienda «Sí»; difieren: lo dice y pide CARGAR; sin saldo: no ofrece «Sí»', () => {
+      const same = subledgersCardOf('receivables', [book(100, 100)], null);
+      expect([same.suggested, isTypedSubledgersYes(same.options[0].value)]).toEqual(['yes:100.00:100.00', false]);
+      expect(same.details.message).toBe('¿Tus saldos contables ya incluyen la cartera de clientes? El balance trae $100 en Cuentas por cobrar (130505), y vas a cargar $100. Coinciden.');
+      const short = subledgersCardOf('receivables', [book(80, 100)], null);
+      expect([short.suggested, isTypedSubledgersYes(short.options[0].value)]).toEqual([null, true]);
+      expect(short.details.message).toContain('Al balance le faltan $20');
+      // A balance on the other side brings none of it either.
+      for (const none of [0, -30]) expect(subledgersCardOf('receivables', [book(none, 100, { accounts: [] })], null).options.map((o) => o.value)).toEqual(['no']);
+      // Nothing in the mapping: there is no account to name.
+      const unmapped = subledgersCardOf('receivables', [book(0, 100, { accounts: [], group: '', mapped: '' })], null).details.message;
+      expect(unmapped).toContain('No podemos comparar tu balance: falta la cuenta de Cuentas por cobrar en Contabilidad → Mapeo de cuentas');
+      expect(unmapped).not.toContain('no trae saldo');
+      // It brings it, on the other side: it is not «nada».
+      const contrary = subledgersCardOf('receivables', [book(-30, 100)], null).details.message;
+      expect(contrary).toContain('El balance trae $30 de Cuentas por cobrar (1305) al lado contrario');
+      expect(contrary).not.toContain('no trae saldo');
+    });
+    it('«No» con un balance que sí lo trae dice que puede quedar dos veces', () => {
+      expect(subledgersCardOf('receivables', [book(100, 100)], null).options[1].description).toContain('Si es lo mismo, quedará dos veces');
+      expect(subledgersCardOf('receivables', [book(0, 100)], null).options[0].description).not.toContain('dos veces');
+    });
+    it('dos contabilidades: la que no lo trae hace su asiento, y dos diferencias que se compensan también piden CARGAR', () => {
+      const stores = [{ id: 1, name: 'Norte' }, { id: 2, name: 'Sur' }];
+      const [north, south] = [book(80, 100, { names: ['Norte'] }), book(100, 80, { stores: [2], names: ['Sur'], subject: 'live:7' })];
+      const both = subledgersCardOf('stock', [north, south], stores);
+      expect([both.options[0].value, isTypedSubledgersYes(both.options[0].value)]).toEqual(['yes:80.00:100.00+100.00:80.00', true]);
+      const one = subledgersCardOf('stock', [north, { ...south, balance: D(0), accounts: [] }], stores);
+      expect(one.details).toMatchObject({ stores: [stores[0]], without: [stores[1]] });
+    });
+    it('«No» a un balance que no traía nada no responde por otro que sí trae', () => {
+      expect(subledgersCardOf('stock', [book(0, 10)], null).subject).not.toBe(subledgersCardOf('stock', [book(10, 10)], null).subject);
+    });
   });
 
   it('al cargar, un repetido que la tarjeta no mostró vuelve a preguntar; uno menos, no (u5-32)', () => {

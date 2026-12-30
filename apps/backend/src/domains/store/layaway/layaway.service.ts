@@ -48,6 +48,46 @@ const TERMINAL_LAYAWAY_STATES = ['completed', 'cancelled'] as const;
 const isTerminalLayawayState = (state: string | null | undefined): boolean =>
   (TERMINAL_LAYAWAY_STATES as readonly string[]).includes(state ?? '');
 
+/** A plan that comes from the previous system, already begun (importer, u6-10). */
+export interface OpeningLayaway {
+  store_id: number;
+  customer_id: number;
+  total_amount: Prisma.Decimal;
+  /** Paid before Vendix: it goes in the plan, never as a payment. */
+  paid_amount: Prisma.Decimal;
+  items: readonly {
+    product_id: number;
+    product_variant_id: number | null;
+    product_name: string;
+    variant_name: string | null;
+    sku: string | null;
+    quantity: number;
+    unit_price: Prisma.Decimal;
+    subtotal: Prisma.Decimal;
+  }[];
+  /** What is still owed. A partly paid one, for what is left of it. */
+  installments: readonly { amount: Prisma.Decimal; due_date: Date }[];
+  /** Día de la tienda, `AAAA-MM-DD`: vencida es la de un día anterior. */
+  today: string;
+  started_at: Date;
+  currency: string | null;
+  notes: string;
+  internal_notes: string;
+  created_by_user_id: number | null;
+}
+
+/** What the undo of an opening plan needs to know of it. */
+export interface OpeningLayawayState {
+  id: number;
+  plan_number: string;
+  customer_id: number;
+  state: string;
+  /** What it owed the customer when it came in. */
+  opening_paid: Prisma.Decimal;
+  /** Something was paid in Vendix. */
+  has_payments: boolean;
+}
+
 @Injectable()
 export class LayawayService {
   constructor(
@@ -93,6 +133,35 @@ export class LayawayService {
     });
   }
 
+  private async nextPlanNumber(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+  ): Promise<string> {
+    const last_plan = await tx.layaway_plans.findFirst({
+      where: { store_id },
+      orderBy: { id: 'desc' },
+      select: { plan_number: true },
+    });
+    const next_number = last_plan
+      ? parseInt(last_plan.plan_number.replace('LAY-', '')) + 1
+      : 1;
+    return `LAY-${String(next_number).padStart(5, '0')}`;
+  }
+
+  /**
+   * Abonar, completar o cambiar las cuotas de un plan y deshacer su cargue
+   * leen y escriben la misma fila: el que llega segundo espera y la lee como
+   * quedó. Sin esto un abono podía entrar en un plan que se está deshaciendo.
+   */
+  private async lockPlan(
+    tx: Prisma.TransactionClient,
+    plan_id: number,
+  ): Promise<void> {
+    // La lectura que sigue tiene el alcance de la tienda; el bloqueo también.
+    const store_id = RequestContextService.getStoreId() ?? null;
+    await tx.$queryRaw`SELECT "id" FROM "layaway_plans" WHERE "id" = ${plan_id} AND "store_id" = ${store_id}::int FOR UPDATE`;
+  }
+
   // ===== CREATE =====
 
   async create(dto: CreateLayawayDto) {
@@ -115,16 +184,7 @@ export class LayawayService {
 
     return this.prisma.$transaction(async (tx: any) => {
       // 1. Generar plan_number
-      const last_plan = await tx.layaway_plans.findFirst({
-        where: { store_id },
-        orderBy: { id: 'desc' },
-        select: { plan_number: true },
-      });
-
-      const next_number = last_plan
-        ? parseInt(last_plan.plan_number.replace('LAY-', '')) + 1
-        : 1;
-      const plan_number = `LAY-${String(next_number).padStart(5, '0')}`;
+      const plan_number = await this.nextPlanNumber(tx, store_id);
 
       /**
        * QUI-648 — el plan separé cobra con la MISMA aritmética que la venta.
@@ -371,6 +431,185 @@ export class LayawayService {
     });
   }
 
+  // ===== OPENING (importador) =====
+
+  /**
+   * Plan que ya venía andando en el sistema anterior. Reserva como cualquier
+   * plan, pero lo abonado entra como saldo de apertura: sin abono, sin caja,
+   * sin medio de pago y sin eventos, así que nadie recibe un aviso. El
+   * asiento lo publica quien lo carga, en esta misma transacción.
+   */
+  async createOpening(
+    tx: Prisma.TransactionClient,
+    input: OpeningLayaway,
+  ): Promise<{ id: number; plan_number: string }> {
+    const { store_id, total_amount, paid_amount } = input;
+    const remaining = total_amount.minus(paid_amount);
+    if (paid_amount.isNegative() || remaining.isNegative()) {
+      throw new VendixHttpException(ErrorCodes.LAY_PAYMENT_001);
+    }
+    const owed = input.installments.reduce(
+      (sum, i) => sum.plus(i.amount),
+      new Prisma.Decimal(0),
+    );
+    if (!owed.equals(remaining)) {
+      throw new VendixHttpException(ErrorCodes.LAY_INSTALLMENT_001);
+    }
+
+    const plan_number = await this.nextPlanNumber(tx, store_id);
+    // Las vencidas entran vencidas y el plan en su estado final: el barrido de
+    // cada hora no tiene nada que marcar, y por eso tampoco nada que avisar.
+    // La que vence hoy todavía se puede pagar a tiempo.
+    const states = input.installments.map((i) =>
+      i.due_date.toISOString().slice(0, 10) < input.today
+        ? ('overdue' as const)
+        : ('pending' as const),
+    );
+    const plan = await tx.layaway_plans.create({
+      data: {
+        store_id,
+        customer_id: input.customer_id,
+        plan_number,
+        state:
+          states.length > 0 && states.every((s) => s === 'overdue')
+            ? 'overdue'
+            : 'active',
+        total_amount,
+        down_payment_amount: paid_amount,
+        paid_amount,
+        remaining_amount: remaining,
+        currency: input.currency,
+        num_installments: input.installments.length,
+        notes: input.notes,
+        internal_notes: input.internal_notes,
+        started_at: input.started_at,
+        created_by_user_id: input.created_by_user_id,
+      },
+    });
+    await tx.layaway_installments.createMany({
+      data: input.installments.map((installment, index) => ({
+        layaway_plan_id: plan.id,
+        installment_number: index + 1,
+        amount: installment.amount,
+        due_date: installment.due_date,
+        state: states[index],
+      })),
+    });
+    for (const item of input.items) {
+      const gross = item.unit_price.times(item.quantity);
+      const variant_id = item.product_variant_id ?? undefined;
+      await tx.layaway_items.create({
+        data: {
+          ...item,
+          layaway_plan_id: plan.id,
+          discount_amount: gross.greaterThan(item.subtotal)
+            ? gross.minus(item.subtotal)
+            : 0,
+        },
+      });
+      const location_id =
+        await this.stockLevelManager.getDefaultLocationForProduct(
+          item.product_id,
+          variant_id,
+          tx,
+        );
+      await this.stockLevelManager.reserveStock(
+        item.product_id,
+        variant_id,
+        location_id,
+        item.quantity,
+        'layaway',
+        plan.id,
+        input.created_by_user_id ?? undefined,
+        true,
+        tx,
+        null, // no expira
+      );
+    }
+    return { id: plan.id, plan_number };
+  }
+
+  /** Planes de apertura tal como están; `lock`: ningún abono entra mientras se deshacen. */
+  async openingStates(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    ids: readonly number[],
+    { lock = false } = {},
+  ): Promise<Map<number, OpeningLayawayState>> {
+    if (ids.length === 0) return new Map();
+    if (lock) {
+      await tx.$queryRaw`SELECT "id" FROM "layaway_plans" WHERE "id" = ANY(${[...ids]}::int[]) AND "store_id" = ${store_id} ORDER BY "id" FOR UPDATE`;
+    }
+    const plans = await tx.layaway_plans.findMany({
+      where: { id: { in: [...ids] }, store_id },
+      select: {
+        id: true,
+        plan_number: true,
+        customer_id: true,
+        state: true,
+        paid_amount: true,
+        down_payment_amount: true,
+        _count: { select: { layaway_payments: true } },
+      },
+    });
+    return new Map(
+      plans.map((plan) => [
+        plan.id,
+        {
+          id: plan.id,
+          plan_number: plan.plan_number,
+          customer_id: plan.customer_id,
+          state: plan.state,
+          opening_paid: plan.down_payment_amount,
+          has_payments:
+            plan._count.layaway_payments > 0 ||
+            !plan.paid_amount.equals(plan.down_payment_amount),
+        },
+      ]),
+    );
+  }
+
+  /**
+   * Deshace un plan de apertura al que no le ha pasado nada (quien llama lo
+   * tiene bloqueado con {@link openingStates}). No es `cancel`: no devuelve
+   * plata, no toca la billetera y no avisa, porque Vendix nunca la recibió.
+   */
+  async revertOpening(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    plan_id: number,
+    reason: string,
+  ): Promise<void> {
+    const now = new Date();
+    const { count } = await tx.layaway_plans.updateMany({
+      where: {
+        id: plan_id,
+        store_id,
+        state: { notIn: [...TERMINAL_LAYAWAY_STATES] },
+      },
+      data: {
+        state: 'cancelled',
+        cancelled_at: now,
+        cancellation_reason: reason,
+        updated_at: now,
+      },
+    });
+    if (count !== 1) throw new VendixHttpException(ErrorCodes.LAY_STATE_001);
+    await tx.layaway_installments.updateMany({
+      where: {
+        layaway_plan_id: plan_id,
+        state: { in: ['pending', 'overdue'] },
+      },
+      data: { state: 'cancelled', updated_at: now },
+    });
+    await this.stockLevelManager.releaseReservationsByReference(
+      'layaway',
+      plan_id,
+      'cancelled',
+      tx,
+    );
+  }
+
   // ===== FIND ALL =====
 
   async findAll(query: LayawayQueryDto) {
@@ -512,6 +751,7 @@ export class LayawayService {
     );
 
     return this.prisma.$transaction(async (tx: any) => {
+      await this.lockPlan(tx, plan_id);
       // 1. Obtener plan
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
@@ -738,6 +978,7 @@ export class LayawayService {
 
   async modifyInstallments(plan_id: number, dto: ModifyInstallmentsDto) {
     return this.prisma.$transaction(async (tx: any) => {
+      await this.lockPlan(tx, plan_id);
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
         include: {
@@ -1006,6 +1247,7 @@ export class LayawayService {
 
   async complete(plan_id: number) {
     return this.prisma.$transaction(async (tx: any) => {
+      await this.lockPlan(tx, plan_id);
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
       });

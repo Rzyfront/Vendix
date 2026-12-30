@@ -246,6 +246,19 @@ describe('ImportRereadRescueService (u4-06)', () => {
     },
   );
 
+  it('con «Quedaron páginas sin leer» y ya dentro del máximo: vuelve sin tarjeta, sin motivo y sin la marca de «parte 1» (u5-43)', async () => {
+    const w = build();
+    Object.assign(w.run, {
+      split_group_id: '00000000-0000-4000-8000-000000000543', split_part: 1,
+      error_detail: { row_limit: { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null }, split_waits: 'unsolved_pages' },
+    });
+    const card = w.db.insert('import_decisions', { run_id: 1, store_id: STORE, organization_id: ORG, table_id: null, kind: 'row_limit', impact: 'high', status: 'open', options: [] });
+    await w.sweep();
+    expect(w.run).toMatchObject({ status: 'ready', needs_input_reason: null, split_group_id: null, split_part: null });
+    expect(w.run.error_detail).toEqual({});
+    expect(card.status).toBe('obsolete');
+  });
+
   it('un lote que no se llegó a pedir se cierra sin gasto', async () => {
     const w = build();
     await w.sweep();
@@ -404,6 +417,24 @@ describe('ImportRereadRescueService (u4-06)', () => {
     expect(w.shown()).toEqual(['nuevo 1', 'nuevo 2']);
     expect(w.ask).toHaveBeenCalledTimes(1);
     expect(w.hooks.afterMove).toHaveBeenCalledTimes(1);
+  });
+
+  it('una página nueva sin módulo: el rescate no la devuelve a revisión sin su pregunta (u5-43)', async () => {
+    const w = build();
+    const table = w.db.insert('import_tables', { run_id: 1, store_id: STORE, organization_id: ORG, source_id: 11, table_key: 'ai-p3', status: 'pending', target_key: null, row_count: 1, column_map: [{ column_index: 0, header: 'Producto' }] });
+    w.db.insert('import_staging_rows', { run_id: 1, store_id: STORE, organization_id: ORG, table_id: table.id, row_number: 1, row_ref: '11:ai-p3:f1', raw: { cells: ['nuevo 3'] } });
+    const closing = jest.spyOn(ImportStagingWriterService.prototype, 'closeAiRead').mockRejectedValue(new Error('db down'));
+    const ensure = jest.spyOn(w.decisions, 'ensure').mockRejectedValue(new Error('db down'));
+    try {
+      await w.sweep();
+      expect(w.run.status).toBe('analyzing');
+      ensure.mockRestore();
+      await w.sweep();
+    } finally {
+      closing.mockRestore();
+    }
+    expect(w.run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(w.db.rows('import_decisions', { status: 'open' }).map((d) => [d.kind, d.table_id])).toEqual([['target', table.id]]);
   });
 
   it('u6-23: la revisión de las otras páginas de la factura quedó a medias: la tabla no vuelve como revisada con el mismo número de filas', async () => {

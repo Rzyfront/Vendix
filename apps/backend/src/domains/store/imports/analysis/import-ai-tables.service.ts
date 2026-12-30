@@ -24,7 +24,7 @@ import { ImportCascadePort, ImportDecisionCardsPort, ImportStagingWriterPort } f
 
 /** What says where a table goes, copied from the page that was classified. */
 type AiTable = StagingTableRecord & { atomicity: string; is_payroll: boolean; confidence: unknown };
-type AiSource = { id: number; format_class: string | null; pages_pending: number[] | null; pages_failed_ai: unknown };
+type AiSource = { id: number; file_name: string; format_class: string | null; pages_pending: number[] | null; pages_failed_ai: unknown };
 
 /** Stops of the classifier that another call of this same pass would only repeat. */
 const STOPS_THE_PASS: readonly CascadeUserReason[] = ['platform_unavailable', 'unusable_answer'];
@@ -105,7 +105,10 @@ export class ImportAiTablesService {
       }
       // The person left out the ones there were, or is already being asked.
       if (group.some(isLeftOutByPerson) || asking.size) continue;
-      const [first, ...rest] = fresh;
+      // Nothing to look at, nor to charge, in a page left without rows (u5-43).
+      const first = await this.firstWithRows(run.id, fresh);
+      if (!first) continue;
+      const rest = fresh.filter((t) => t !== first);
       try {
         const { k_bad_answers, k_stopped } = await this.runCascade(run, first, fresh, sources.get(first.source_id), previous);
         previous = { k_bad_answers, ...(k_stopped && STOPS_THE_PASS.includes(k_stopped) ? { k_stopped } : {}) };
@@ -180,6 +183,13 @@ export class ImportAiTablesService {
     }
   }
 
+  private async firstWithRows(runId: number, tables: readonly AiTable[]): Promise<AiTable | undefined> {
+    for (const table of tables) {
+      if ((await this.prisma.import_staging_rows.count({ where: { run_id: runId, table_id: table.id } })) > 0) return table;
+    }
+    return undefined;
+  }
+
   /** The same cascade of the spreadsheets, over one table that speaks for its group. */
   private async runCascade(
     run: StagingRunRecord,
@@ -211,8 +221,11 @@ export class ImportAiTablesService {
           locator: table.locator ?? '',
           format: (source?.format_class ?? 'pdf') as CascadeTableInput['format'],
           table: sample,
+          // The reader brings the rows, not the title of the page: «EMPLEADOS» may be there.
+          titles_unread: true,
+          ...(source?.file_name ? { file_names: [source.file_name] } : {}),
           // Nobody read the rest of the rows: what is in them may not be over.
-          ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const } : {}),
+          ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const, others_beyond_sample: true as const } : {}),
         },
       ],
     });
@@ -360,7 +373,7 @@ export class ImportAiTablesService {
   private async sourcesOf(runId: number): Promise<AiSource[]> {
     return (await this.prisma.import_sources.findMany({
       where: { run_id: runId },
-      select: { id: true, format_class: true, pages_pending: true, pages_failed_ai: true },
+      select: { id: true, file_name: true, format_class: true, pages_pending: true, pages_failed_ai: true },
     })) as unknown as AiSource[];
   }
 }

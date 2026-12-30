@@ -164,7 +164,7 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
       tenant: 'organization_id',
       own_items: { entity: 'receivables_opening', column: 'id' },
     },
-    { table: 'layaway_plans', column: 'customer_id', tenant: 'store_id' },
+    { table: 'layaway_plans', column: 'customer_id', tenant: 'store_id', own_items: { entity: 'layaway_opening', column: 'id' } },
     { table: 'bookings', column: 'customer_id', tenant: 'store_id' },
     { table: 'dispatch_notes', column: 'customer_id', tenant: 'store_id' },
     { table: 'payments', column: 'customer_id', tenant: 'none' },

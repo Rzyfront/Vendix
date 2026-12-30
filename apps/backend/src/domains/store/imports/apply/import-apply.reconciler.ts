@@ -619,10 +619,11 @@ export class ImportApplyReconciler {
     run: Pick<ImportApprovalRun, 'id' | 'store_id'>,
     table: ImportApplyTableRow,
     handler: ImportApplyHandler | undefined,
+    options: { limited?: boolean } = {},
   ): Promise<{ closed: number; failed: number }> {
     const out = { closed: 0, failed: 0 };
     const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
-    const withdraw = importApprovalWithdrawal(this.registry, handler, table, decisions);
+    const withdraw = importApprovalWithdrawal(this.registry, handler, table, decisions, options);
     for (let after: number | null = 0; withdraw && after !== null; ) {
       const part = await withdraw(after);
       out.closed += part.closed;
@@ -647,7 +648,7 @@ export class ImportApplyReconciler {
     for (const table of await this.repo.loadTables(db, run.store_id, run.id)) {
       if (!table.target_key || !open.has(String(table.id))) continue;
       const handler = this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined;
-      const done = await this.withdraw(db, run, table, handler);
+      const done = await this.withdraw(db, run, table, handler, { limited: true });
       closed += done.closed;
       failed += done.failed;
     }

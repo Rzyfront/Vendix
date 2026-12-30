@@ -28,6 +28,8 @@ import {
   portfolioPostValue,
   type PortfolioHistory,
 } from '../../accounting/portfolio-overlap';
+import { keptInBalance } from '../../accounting/included-in-balance';
+import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, subledgersBalances, subledgersSeenOf } from '../import-subledgers-answer';
 import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
@@ -60,7 +62,7 @@ import {
 } from '../../contracts/imports-contract';
 import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
-import { STAGING_IGNORED_TABLE_STATUSES, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
+import { STAGING_IGNORED_TABLE_STATUSES, importDecisionKey, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
 import {
   AccountingTableReader,
   isoDay,
@@ -82,7 +84,6 @@ import {
   type TableInfo,
   type Tenant,
 } from './accounting-table-reader';
-import { subledgersStoresOfRun } from '../import-subledgers-answer';
 import { CHART_DECISION_VALUES } from './chart-of-accounts.import-target';
 import {
   OPENING_EQUITY_KEY,
@@ -95,7 +96,7 @@ import {
   missingToPost,
   openingCutoff,
   openingHeaderDate,
-  type SubledgersCard,
+  type OpeningBalancesImportTarget,
 } from './opening-balances.import-target';
 import { discountedByOpening } from './opening-discount';
 import { OPENING_VALUES, formatAmount, formatDay, isIsoDay, mappingError, markOf, monthPeriodOf, type OpeningCutoff } from './opening-balances.plan';
@@ -392,7 +393,7 @@ export function missingPartiesCard<T extends { action: 'create' | 'skip' | 'erro
   rows: Map<number, T>,
   chosen: string | undefined,
   party: PortfolioTexts['party'],
-  what: 'documentos' | 'saldos',
+  what: 'documentos' | 'saldos' | 'planes',
   leftOut: (issues: ImportRowIssue[]) => T,
 ): ImportTargetCard {
   const labels = [...missing.values()].map((m) => m.label).sort((a, b) => a.localeCompare(b));
@@ -599,31 +600,69 @@ const totalAtCutoff = (plan: PortfolioPlan, cutoff: string): Prisma.Decimal =>
  * c.2 to c.6 and c.9): the person says whether they bring it. `history` is
  * read on the side of the account. Recommended only when both are the same;
  * without a balance there, «included» is not an option. `account`: the exact
- * one of the portfolio, which may not be the one of the entries.
+ * one of the portfolio, which may not be the one of the entries. What another
+ * load already used of that balance does not count again.
  */
-export function portfolioOverlapCard({ net: history, accounts }: PortfolioHistory, documents: Prisma.Decimal, account: string, cutoff: string, texts: Pick<PortfolioTexts, 'account'>): ImportTargetCard {
+export function portfolioOverlapCard(
+  { net: history, accounts }: PortfolioHistory,
+  documents: Prisma.Decimal,
+  account: string,
+  cutoff: string,
+  texts: Pick<PortfolioTexts, 'account'>,
+  { used, others }: PortfolioShares = NO_SHARES,
+): ImportTargetCard {
   const prefix = account.slice(0, PORTFOLIO_PREFIX_DIGITS);
-  const difference = documents.minus(history);
+  const left = history.minus(used);
+  const total = documents.plus(others);
+  const difference = total.minus(left);
   const same = difference.isZero();
-  const [entries, total] = [formatAmount(history), formatAmount(documents)];
-  const others = otherAccountsText(accounts, [account]);
+  const other_accounts = otherAccountsText(accounts, [account]);
   const gap = same
-    ? 'Coinciden.'
-    : `${difference.gt(0) ? 'A tus asientos les faltan' : 'Tus asientos traen de más'} $${formatAmount(difference.abs())}${difference.gt(0) ? ': al cobrar o pagar esos documentos, la cuenta quedaría en contra por ese valor.' : ': puede haber otros documentos en esa cuenta.'}`;
+    ? `Coinciden${others.gt(0) ? ' entre todas las hojas' : ''}.`
+    : difference.gt(0)
+      ? `A tus asientos les faltan $${formatAmount(difference)}: al cobrar o pagar esos documentos, la cuenta quedaría en contra por ese valor.`
+      : `De tus asientos quedan $${formatAmount(difference.abs())} sin documentos: pueden ser de otra parte de tu cartera que todavía no cargas.`;
+  const said = [
+    `Tus asientos históricos ya mueven ${texts.account} (${prefix}) hasta el ${formatDay(cutoff)}: dejan $${formatAmount(history)}`,
+    ...(used.gt(0) ? [`, de los que $${formatAmount(used)} ya son de la cartera que cargaste antes sin asiento`] : []),
+    `, y esta tabla trae $${formatAmount(documents)}`,
+    ...(others.gt(0) ? [`; con las otras hojas de esta importación, $${formatAmount(total)}`] : []),
+  ].join('');
   return {
     kind: PORTFOLIO_OVERLAP_KIND,
     impact: 'high',
-    message: `Tus asientos históricos ya mueven ${texts.account} (${prefix}) hasta el ${formatDay(cutoff)}: dejan $${entries}, y esta tabla trae $${total}. ${others && `${others}. `}¿Ya incluyen esta cartera?`,
+    message: `${said}. ${other_accounts && `${other_accounts}. `}¿Ya incluyen esta cartera?`,
     options: [
-      ...(history.gt(0)
-        ? [{ value: portfolioIncludedValue(history, documents), label: 'Sí: cargarla sin asiento', description: `${same ? 'Recomendada. ' : ''}${gap} Los documentos quedan en Cartera y tu contabilidad no cambia.` }]
+      ...(left.gt(0)
+        ? [{ value: portfolioIncludedValue(left, total), label: 'Sí: cargarla sin asiento', description: `${same ? 'Recomendada. ' : ''}${gap} Los documentos quedan en Cartera y tu contabilidad no cambia.` }]
         : []),
-      { value: portfolioPostValue(history), label: 'No: cargarla con su asiento', description: history.gt(0) ? `Entiendo que ${texts.account} queda en $${formatAmount(history.plus(documents))}.` : 'Tus asientos no dejan saldo en esa cuenta.' },
+      {
+        value: portfolioPostValue(left),
+        label: 'No: cargarla con su asiento',
+        description: left.gt(0)
+          ? `Entiendo que ${texts.account} queda en $${formatAmount(history.plus(documents))}.`
+          : used.gt(0)
+            ? `El saldo de tus asientos ya es de otra cartera: ${texts.account} queda en $${formatAmount(history.plus(documents))}.`
+            : 'Tus asientos no dejan saldo en esa cuenta.',
+      },
     ],
-    details: { account: prefix, history: history.toFixed(2), documents: documents.toFixed(2), difference: difference.toFixed(2), cutoff_date: cutoff },
-    subject: `${prefix}|${history.toFixed(2)}|${documents.toFixed(2)}`,
+    details: {
+      account: prefix, history: history.toFixed(2), used: used.toFixed(2), documents: documents.toFixed(2), other_sheets: others.toFixed(2),
+      difference: difference.toFixed(2), cutoff_date: cutoff,
+    },
+    // Not the other sheets: what they answer says nothing against a «No», and the value of «Sí» already has the total.
+    subject: `${prefix}|${left.toFixed(2)}|${documents.toFixed(2)}`,
   };
 }
+
+/** The balance of the entries is shared by every load that counts on it (u5-39). */
+export interface PortfolioShares {
+  /** What other imports loaded without an entry, and is still there. */
+  used: Prisma.Decimal;
+  /** The other sheets of this import that say the same, or have not said yet. */
+  others: Prisma.Decimal;
+}
+const NO_SHARES: PortfolioShares = { used: D(0), others: D(0) };
 
 // ─── Adapter ────────────────────────────────────────────────────────────────
 
@@ -673,7 +712,7 @@ export interface PortfolioDeps {
   chart?: () => ComingChartReader | null;
   /** The historical entries of the same import, for the preview: they are not in the books yet. */
   history?: () => ComingHistoryReader | null;
-  opening?: () => { subledgersCard(tenant: Tenant, run_id: number): Promise<SubledgersCard | null> } | null;
+  opening?: () => Pick<OpeningBalancesImportTarget, 'subledgersQuestion' | 'balanceLeft' | 'balanceNow'> | null;
   reversal?: ImportEntryReversalAdapter;
 }
 
@@ -683,7 +722,6 @@ export interface ComingHistoryReader {
   comingNet(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string): Promise<PortfolioHistory | null>;
 }
 
-const SUBLEDGERS = 'opening_includes_subledgers';
 const BALANCE_NOT_POSTED =
   'Dijiste que tus saldos contables ya incluyen esta cartera, pero no hay ningún balance publicado: carga primero el balance y vuelve a cargar esta tabla';
 /** The balance of this same import loaded without an entry: everything it brought was in the books. */
@@ -692,8 +730,23 @@ const BALANCE_ALREADY_RECORDED =
 /** «Sí: cargarla sin asiento» counts on entries that are not in the books: their sheet failed, or somebody undid them. */
 const HISTORY_NOT_POSTED =
   'Dijiste que tus asientos históricos ya incluyen esta cartera, pero esos asientos no quedaron en tu contabilidad. No la cargamos para no contabilizarla sin preguntarte: corrige lo que dice la hoja de asientos y usa «Reintentar filas con error» para cargar las dos. Si vas a cargar la cartera sola, responde otra vez cómo contabilizarla';
+/** The entries are there, but the figures of «Sí» are others: a sheet that did not load, or another import that used them. */
+const historyChanged = ({ left, total }: HistoryShare): string =>
+  `Dijiste que tus asientos históricos ya incluyen esta cartera, pero las cifras ya no son las que revisaste: ${left.gt(0) ? `tus asientos dejan $${formatAmount(left)}` : 'a tus asientos ya no les queda saldo libre'} y la cartera que esta importación carga sin asiento suma $${formatAmount(total)}. Puede que otra hoja no se haya cargado o que otra importación usara ese saldo. No la cargamos para no contabilizarla sin preguntarte: vuelve a cargar esta tabla y responde otra vez`;
+/** «No» was the only answer: the balance of the review brought nothing of it. */
+const balanceBrings = (now: Prisma.Decimal): string =>
+  `Cuando revisaste, tus saldos iniciales no traían esta cartera y ahora traen $${formatAmount(now)}. No se cargó para no contarla dos veces: vuelve a cargar esta tabla y responde si ya la incluyen`;
+/** The balance the person compared is not the one in the books now (PERLA-CARTERA N1). */
+const balanceChanged = (seen: string, now: Prisma.Decimal): string =>
+  `Dijiste que tus saldos contables ya incluyen esta cartera, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para ella y no los $${formatAmount(D(seen))} que revisaste` : 'el balance que quedó en tu contabilidad no trae ese saldo'}. No se cargó para que no quede por fuera de tus libros: vuelve a cargar esta tabla y responde otra vez`;
 const DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando esta cartera: si la deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
+
+/** What the historical entries leave for this import, and what it takes from them. */
+interface HistoryShare {
+  left: Prisma.Decimal;
+  total: Prisma.Decimal;
+}
 
 interface Evaluation {
   plan: PortfolioPlan;
@@ -701,6 +754,8 @@ interface Evaluation {
   posts: boolean;
   /** The historical entries of these books already bring the portfolio: it needs no balance. */
   in_history: boolean;
+  /** `null` = those entries leave nothing in the account of the portfolio. */
+  history: HistoryShare | null;
   shared: number | null;
   /** Ids of the two accounts of every entry. */
   accounts: { portfolio: number | null; equity: number | null };
@@ -959,13 +1014,26 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     }));
   }
 
-  /** D17 = «Sí», said of the books of this store: the card of a file with stock of several names whose it is. */
-  private async balanceHasThem(db: Db, store_id: number, run_id: number, decisions: Partial<Record<string, string>>): Promise<boolean> {
-    return decisions[SUBLEDGERS] === 'yes' && (await this.answeredHere(db, store_id, run_id));
+  /** Which of the three questions of D17 is about this portfolio. */
+  private get column(): 'receivables' | 'payables' {
+    return this.kind.key === 'receivables_opening' ? 'receivables' : 'payables';
   }
 
-  private async answeredHere(db: Db, store_id: number, run_id: number): Promise<boolean> {
-    return (await subledgersStoresOfRun(db, run_id, store_id))?.has(store_id) ?? true;
+  /** The answer of D17 about this portfolio, of the books of this store. */
+  private subledgersOf(decisions: Partial<Record<string, string>>): string | undefined {
+    return decisions[importDecisionKey(SUBLEDGERS_KIND, this.column)];
+  }
+
+  /** The card of that answer, as the person saw it. */
+  private async subledgersCard(db: Db, store_id: number, run_id: number): Promise<unknown> {
+    const [card] = await query<{ suggested: unknown }>(
+      db,
+      importScopedSql`SELECT d."suggested" FROM "import_decisions" d
+        WHERE d."run_id" = ${run_id} AND d."table_id" IS NULL AND ${tenantSql({ store_id }, 'd')} AND d."kind" = ${SUBLEDGERS_KIND}
+          AND d."status" = 'resolved' AND d."suggested" ->> 'column' = ${this.column}
+        ORDER BY d."id" DESC LIMIT 1`,
+    );
+    return card?.suggested;
   }
 
   private async evaluate(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, rows: ImportStagingRow[], decisions: Partial<Record<string, string>>, person: Person, loading: boolean): Promise<Evaluation> {
@@ -974,7 +1042,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     if (!loading) await this.reader.addComingAccounts(db, tenant, entity_id, info, accounts);
     const shared = await storesSharingBooks(db, this.deps.fiscalScope, tenant.organization_id);
     const cutoff = await portfolioCutoff(db, this.reader, tenant, entity_id, info, decisions.period ?? null, mayCreatePeriod(person.granted, shared));
-    const posts = !(await this.balanceHasThem(db, tenant.store_id, info.run_id, decisions));
+    const posts = !isSubledgersYes(this.subledgersOf(decisions));
     const own = await mappedAccount(this.deps.mappings, tenant, entity_id, this.kind.mapping_key, accounts);
     const equity = await mappedAccount(this.deps.mappings, tenant, entity_id, OPENING_EQUITY_KEY, accounts);
     const parties = await portfolioParties(db, this.partySource(), tenant, info.run_id, rows, loading);
@@ -1000,10 +1068,15 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       ? await this.historyOf(db, tenant, entity_id, info.run_id, own.account.code.slice(0, PORTFOLIO_PREFIX_DIGITS), cutoff.date, loading)
       : null;
     let in_history = false;
+    let share: HistoryShare | null = null;
     if (history && own.account) {
       const documents = totalAtCutoff(plan, cutoff.date);
-      input.overlap = portfolioOverlapCard(history, documents, own.account.code, cutoff.date, this.kind.texts);
-      in_history = history.net.gt(0) && decisions[PORTFOLIO_OVERLAP_KIND] === portfolioIncludedValue(history.net, documents);
+      const shares = await this.sharesOf(db, tenant, entity_id, info.run_id, table_id, own.account.code.slice(0, PORTFOLIO_PREFIX_DIGITS), cutoff.date, person, loading);
+      input.overlap = portfolioOverlapCard(history, documents, own.account.code, cutoff.date, this.kind.texts, shares);
+      const left = history.net.minus(shares.used);
+      const total = documents.plus(shares.others);
+      if (history.net.gt(0)) share = { left, total };
+      in_history = left.gt(0) && decisions[PORTFOLIO_OVERLAP_KIND] === portfolioIncludedValue(left, total);
       if (in_history) Object.assign(input, { posts: false, in_history, not_ready: [] });
       plan = planPortfolio(input);
     }
@@ -1012,7 +1085,65 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       plan = planPortfolio({ ...input, not_ready: [] });
     }
     const idOf = (account: { code: string } | null) => (account ? accounts.get(account.code)?.id ?? null : null);
-    return { plan, cutoff, posts: posts && !in_history, in_history, shared, info, accounts: { portfolio: idOf(own.account), equity: idOf(equity.account) } };
+    return { plan, cutoff, posts: posts && !in_history, in_history, history: share, shared, info, accounts: { portfolio: idOf(own.account), equity: idOf(equity.account) } };
+  }
+
+  /** What the other loads take of the balance those entries leave: it is not there for this one. */
+  private async sharesOf(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, table_id: string, prefix: string, until: string, person: Person, loading: boolean): Promise<PortfolioShares> {
+    const { organization_id } = tenant;
+    const used = entity_id === null
+      ? D(0)
+      : (await portfolioInsideHistory(db, { organization_id }, { books: { accounting_entity_id: entity_id, prefix }, other_than: run_id })).amount;
+    let others = D(0);
+    for (const sheet of await this.sheetsOf(db, tenant, run_id)) {
+      if (sheet.id === table_id) continue;
+      if (sheet.status === 'applied') {
+        others = others.plus((await portfolioInsideHistory(db, { organization_id }, { run_id, table_id: sheet.id })).amount);
+        continue;
+      }
+      const answers = await this.reader.answersOf(db, tenant.store_id, run_id, sheet.id);
+      const said = answers[PORTFOLIO_OVERLAP_KIND];
+      if (said === undefined || isIncludedPortfolioChoice(said)) others = others.plus(await this.documentsOf(db, tenant, entity_id, sheet.id, answers, person, loading, until));
+    }
+    return { used, others };
+  }
+
+  /** Sheets of this portfolio in the import, but the ones left out or that failed. */
+  private sheetsOf(db: Db, tenant: Tenant, run_id: number): Promise<{ id: string; status: string }[]> {
+    return query<{ id: string; status: string }>(
+      db,
+      importScopedSql`SELECT t."id"::text AS id, t."status" FROM "import_tables" t
+        WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 't')} AND t."target_key" = ${this.key}
+          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
+        ORDER BY t."id"`,
+    );
+  }
+
+  /** What a sheet that has not loaded yet brings up to the cut-off, whoever has it already. `until`: another cut-off than its own. */
+  private async documentsOf(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, decisions: Partial<Record<string, string>>, person: Person, loading: boolean, until?: string): Promise<Prisma.Decimal> {
+    const info = await this.reader.tableInfo(db, tenant, table_id);
+    if (info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude) return D(0);
+    const rows = await this.reader.tableRows(db, tenant.store_id, table_id);
+    const shared = await storesSharingBooks(db, this.deps.fiscalScope, tenant.organization_id);
+    const cutoff = await portfolioCutoff(db, this.reader, tenant, entity_id, info, decisions.period ?? null, mayCreatePeriod(person.granted, shared));
+    const parties = await portfolioParties(db, this.partySource(), tenant, info.run_id, rows, loading);
+    const plan = planPortfolio({
+      rows, parties, existing: await this.existingOf(db, tenant, rows, parties), decisions, cutoff,
+      accounting_excluded: false, posts: true, not_ready: [], broken_accounts: [], texts: this.kind.texts,
+    });
+    return totalAtCutoff(plan, until ?? cutoff.date);
+  }
+
+  /** What this import will load of this portfolio, for the question about its balance (D17, §6.4). */
+  async comingDocuments(tenant: Tenant, run_id: number): Promise<Prisma.Decimal> {
+    const db = this.base();
+    const entity_id = await this.deps.fiscalScope.findFiscalAccountingEntityId(tenant);
+    const person = await this.reader.personOf(tenant.store_id);
+    let total = D(0);
+    for (const { id } of await this.sheetsOf(db, tenant, run_id)) {
+      total = total.plus(await this.documentsOf(db, tenant, entity_id, id, await this.reader.answersOf(db, tenant.store_id, run_id, id), person, false));
+    }
+    return total;
   }
 
   /** What the historical entries, loaded or of this same import, leave in the account of the portfolio, on its side. */
@@ -1085,7 +1216,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     control?: ImportPrepareControl,
   ): Promise<void> {
     const date = decisions.period;
-    if (!isIsoDay(date) || (await this.balanceHasThem(this.base(), snapshot.store_id, snapshot.run_id, decisions))) return;
+    if (!isIsoDay(date) || isSubledgersYes(this.subledgersOf(decisions))) return;
     if (await this.deps.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`))) return;
     const db = this.base();
     if (!mayCreatePeriod(granted, await storesSharingBooks(db, this.deps.fiscalScope, snapshot.organization_id))) return;
@@ -1139,7 +1270,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     // A balance that loads meanwhile waits: it discounts what is recorded here.
     await lockOpenings(tx, tenant.organization_id, entity_id);
     const all = await this.reader.tableRows(tx, tenant.store_id, table_id);
-    const { plan, cutoff, posts, in_history, accounts, info } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
+    const { plan, cutoff, posts, in_history, history, accounts, info } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
 
     const waiting = plan.pending;
     if (waiting?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', waiting.message);
@@ -1147,19 +1278,31 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     // What only skips rows («no cargar las tablas contables») needs neither an answer nor a period.
     const loads = [...plan.rows.values()].some((o) => o.action !== 'skip');
     // A balance that arrived after the review: the person has not said yet whether it includes these documents.
-    if (loads && (decisions[SUBLEDGERS] === undefined || !(await this.answeredHere(tx, tenant.store_id, info.run_id)))) {
-      const question = await this.deps.opening?.()?.subledgersCard(tenant, info.run_id);
-      if (question) throw new ImportTableError('decision_required', question.details.message);
+    const subledgers = this.subledgersOf(decisions);
+    if (loads && subledgers === undefined) {
+      const question = await this.deps.opening?.()?.subledgersQuestion(tenant, info.run_id, this.column);
+      if (question) throw new ImportTableError('decision_required', question.message);
     }
-    // The entries it counted on are not there: without this it would load with an entry nobody asked for.
-    if (loads && posts && !waiting && isIncludedPortfolioChoice(decisions[PORTFOLIO_OVERLAP_KIND])) throw new ImportTableError('decision_required', HISTORY_NOT_POSTED);
+    // «No» was the only answer because that balance brought nothing: with one that does, it would be twice.
+    if (loads && posts && subledgers === SUBLEDGERS_NO) {
+      const seen = subledgersSeenOf(await this.subledgersCard(tx, tenant.store_id, info.run_id), tenant.store_id);
+      const now = seen && !seen.left.gt(0) ? await this.deps.opening?.()?.balanceNow(tx, tenant, info.run_id, this.column, seen.stores) : null;
+      if (now?.left?.gt(0)) throw new ImportTableError('decision_required', balanceBrings(now.left));
+    }
+    // What it counted on is not there: without this it would load with an entry nobody asked for.
+    if (loads && posts && isIncludedPortfolioChoice(decisions[PORTFOLIO_OVERLAP_KIND]) && (!waiting || (history && waiting.kind === PORTFOLIO_OVERLAP_KIND))) {
+      throw new ImportTableError('decision_required', history ? historyChanged(history) : HISTORY_NOT_POSTED);
+    }
     // «Sí» counts on a balance that has them: without it they would be in no books at all.
     if (loads && !posts && !in_history) {
-      const openings = await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id });
-      if (!openings.some((o) => o.status === 'posted')) {
-        const balance = await balanceOfRun(tx, this.reader, tenant.store_id, info.run_id);
-        throw new ImportTableError('IMPORT_ROW_INVALID', balance?.status === 'applied' ? BALANCE_ALREADY_RECORDED : BALANCE_NOT_POSTED);
-      }
+      const openings = (await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
+      const balance = await balanceOfRun(tx, this.reader, tenant.store_id, info.run_id);
+      if (openings.length === 0) throw new ImportTableError('IMPORT_ROW_INVALID', balance?.status === 'applied' ? BALANCE_ALREADY_RECORDED : BALANCE_NOT_POSTED);
+      // The ones the person compared: the ones in the books, once the balance of this import is among them.
+      const compared = !balance || openings.some((o) => o.kind === 'import' && o.source_id === info.run_id) ? openings : [];
+      const seen = subledgersBalances(subledgers)[0];
+      const now = await this.deps.opening?.()?.balanceLeft(tx, tenant, entity_id, info.run_id, this.column, compared.map((o) => o.entry_id));
+      if (now && (!now.gt(0) || !now.eq(seen))) throw new ImportTableError('decision_required', balanceChanged(seen, now));
     }
     if (loads && posts && cutoff.period_id === null && !waiting) {
       throw new ImportTableError('IMPORT_ROW_INVALID', `Ningún periodo abierto cubre el ${formatDay(cutoff.date)}: créalo en Contabilidad → Periodos y vuelve a cargar`);
@@ -1345,6 +1488,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const inside = await portfolioInsideHistory(db, { store_id: run.store_id }, { run_id: run.id, items: undoing });
     return [
       ...shared,
+      ...(await keptInBalance(db, run, undoing, this.column, may_read)),
       ...((await discountedByOpening(db, run, undoing)) ? [DISCOUNTED_NOTICE] : []),
       ...(inside.documents > 0
         ? [`Tus asientos históricos seguirán mostrando esta cartera${may_read ? ` por $${formatAmount(inside.amount)}` : ''} aunque la deshagas: se cargó sin asiento porque ellos ya la traían. Ajústala con un asiento.`]

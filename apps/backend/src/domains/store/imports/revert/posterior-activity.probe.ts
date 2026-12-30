@@ -1,3 +1,4 @@
+import { LAYAWAY_RESERVED_KEY } from './import-revert-words';
 import { Prisma } from '@prisma/client';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { entryReconciliationSql } from '../accounting/import-entry-reversal.adapter';
@@ -761,6 +762,11 @@ export type PosteriorProbeCtx = Pick<RevertCtx, 'tx' | 'now'> & {
    * transactions reads everything again.
    */
   shared?: PosteriorProbeShared;
+  /**
+   * What this same undo takes out, before it does: a layaway plan among them
+   * lets its reservation go first. Absent = only what is already written.
+   */
+  going_item_ids?: readonly number[];
 };
 
 /** See {@link PosteriorProbeCtx.shared}. */
@@ -842,6 +848,8 @@ export class PosteriorActivityProbe {
     private readonly keptItemIds: readonly number[] | null = null,
     /** Catalog reads: of this probe, or of the whole preview. */
     private readonly shared: PosteriorProbeShared = new PosteriorProbeShared(),
+    /** See {@link PosteriorProbeCtx.going_item_ids}. */
+    private readonly going_item_ids: readonly number[] = [],
   ) {}
 
   /**
@@ -858,7 +866,7 @@ export class PosteriorActivityProbe {
     const shared = ctx.shared ?? new PosteriorProbeShared();
     const { run_id, store_id } = first;
     const run = await once(shared.runs, `${store_id}:${run_id}`, () => loadPosteriorProbeRun(ctx.tx, { run_id, store_id }));
-    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now, ctx.kept_item_ids ?? null, shared) : null;
+    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now, ctx.kept_item_ids ?? null, shared, ctx.going_item_ids) : null;
   }
 
   /**
@@ -1653,7 +1661,9 @@ export class PosteriorActivityProbe {
 
   /**
    * Reservations: compensating an entry of `qty` must not leave the available
-   * stock of the level below zero → `stock_moved_after`.
+   * stock of the level below zero → `stock_moved_after`. When a layaway plan
+   * holds it, the plan is named: a plan is never left without its reservation
+   * (u6-10). The ones this undo cancels first do not count.
    */
   async reservationsShort(
     items: readonly ImportRunItem[],
@@ -1661,10 +1671,18 @@ export class PosteriorActivityProbe {
   ): Promise<Found[]> {
     const targets = this.stockTargets(items, effects).filter((t) => t.qty > 0);
     if (targets.length === 0) return [];
-    const rows = await raw<{ item_id: string; level_id: number }>(
+    const rows = await raw<{ item_id: string; level_id: number; plan_id: number | null }>(
       this.tx,
       importScopedSql`
-        SELECT t.item_id::text AS item_id, s."id" AS level_id
+        WITH going AS MATERIALIZED (
+          SELECT p."id" FROM "import_run_items" i JOIN "layaway_plans" p ON p."id" = i."entity_id" AND p."store_id" = i."store_id"
+          WHERE i."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'i')} AND i."entity" = 'layaway_opening'
+            AND i."id" = ANY(${this.going_item_ids.map(BigInt)}::bigint[]) AND i."revert_status" <> 'reverted'
+            -- One with something paid stays, and so does its reservation.
+            AND p."state"::text NOT IN ('completed', 'cancelled') AND p."paid_amount" = p."down_payment_amount"
+            AND NOT EXISTS (SELECT 1 FROM "layaway_payments" y WHERE y."layaway_plan_id" = p."id")
+        )
+        SELECT t.item_id::text AS item_id, s."id" AS level_id, held.plan_id
         FROM unnest(
           ${targets.map((t) => t.item_id)}::bigint[],
           ${targets.map((t) => t.product_id)}::int[],
@@ -1676,14 +1694,23 @@ export class PosteriorActivityProbe {
           AND s."product_variant_id" IS NOT DISTINCT FROM t.variant_id
           AND s."location_id" = t.location_id
         JOIN "inventory_locations" l ON l."id" = s."location_id"
+        CROSS JOIN LATERAL (
+          SELECT COALESCE(SUM(r."quantity") FILTER (WHERE r."reserved_for_id" IN (SELECT "id" FROM going)), 0)::int AS freed,
+            MIN(r."reserved_for_id") FILTER (WHERE r."reserved_for_id" NOT IN (SELECT "id" FROM going)) AS plan_id
+          FROM "stock_reservations" r
+          WHERE r."product_id" = s."product_id" AND r."product_variant_id" IS NOT DISTINCT FROM s."product_variant_id" AND r."location_id" = s."location_id"
+            AND r."status"::text = 'active' AND r."reserved_for_type"::text = 'layaway'
+        ) held
         WHERE ${tenantSql(this.orgScope, 'l')}
-          AND s."quantity_reserved" > 0
-          AND s."quantity_on_hand" - t.qty - s."quantity_reserved" < 0`,
+          AND s."quantity_reserved" - held.freed > 0
+          AND s."quantity_on_hand" - t.qty - (s."quantity_reserved" - held.freed) < 0`,
     );
     return rows.map((r) => ({
       item_id: Number(r.item_id),
       reason: 'stock_moved_after' as const,
-      ref: { ref_table: 'stock_levels', ref_id: toId(r.level_id) },
+      ...(r.plan_id === null
+        ? { ref: { ref_table: 'stock_levels', ref_id: toId(r.level_id) } }
+        : { ref: { ref_table: 'layaway_plans', ref_id: toId(r.plan_id) }, message_key: LAYAWAY_RESERVED_KEY }),
     }));
   }
 

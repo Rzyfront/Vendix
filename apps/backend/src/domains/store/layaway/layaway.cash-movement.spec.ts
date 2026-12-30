@@ -19,6 +19,7 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
   };
 
   const makeTx = (methodType: string | null) => ({
+    $queryRaw: jest.fn().mockResolvedValue([]),
     layaway_plans: {
       findUnique: jest.fn().mockResolvedValue(PLAN),
       update: jest.fn().mockResolvedValue({}),

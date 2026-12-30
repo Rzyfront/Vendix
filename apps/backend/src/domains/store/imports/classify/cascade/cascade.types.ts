@@ -44,6 +44,12 @@ export interface CascadeTableInput {
   table: (Pick<NormalizedTable, 'columns' | 'rows'> & Partial<Pick<NormalizedTable, 'header_source'>>) | null;
   /** Sheet name, used by source profiles only (never sent to K). */
   sheet_name?: string;
+  /** Its file, and the one inside a ZIP: they only make a list of persons doubtful, never decide (never stored nor sent to K). */
+  file_names?: readonly string[];
+  /** What is written above its header («CLIENTES»), top down: a hint, like the name of the sheet (never sent to K). */
+  titles?: readonly string[];
+  /** Nobody read what is written above it (a page read with AI): a list of persons may be of anybody. */
+  titles_unread?: true;
   /**
    * First characters of the source as text (OFX, MT940, UBL XML…): read by
    * the format signatures of R only. Never stored nor sent to K.
@@ -61,6 +67,8 @@ export interface CascadeTableInput {
    * nobody read them.
    */
   beyond_sample?: 'ended' | 'current';
+  /** One of those rows is of a company, a supplier or an employee, or nobody read them: the list may not be of customers only. */
+  others_beyond_sample?: true;
   /** Rows it brought and which ones are not records (§18.1), stored as it comes. */
   row_ledger?: ImportRowLedger;
   /**

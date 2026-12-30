@@ -1,5 +1,6 @@
 import { IMPORT_APPLY_INTERRUPTED } from '../apply/import-apply.types';
-import { importOutcomeReasonText, importRowIssueText, importStockReasonText } from './import-row-outcomes.labels';
+import { IMPORT_FIXABLE_CODES, importNotLoadedText, importOutcomeReasonText, importRowFixText, importRowIssueText, importStockReasonText } from './import-row-outcomes.labels';
+import { SAYS_WHAT_TO_DO } from './import-row-reason';
 
 /**
  * Como dueño de una tienda, quiero leer por qué no se cargó cada fila, para
@@ -17,6 +18,12 @@ describe('motivos de una fila (u5-04a)', () => {
       expect(text).not.toContain(code);
     },
   );
+
+  it.each(IMPORT_FIXABLE_CODES)('%s dice qué hacer, y no solo qué pasó (u5-54)', (code) => {
+    const says = importRowFixText(code) !== '' || SAYS_WHAT_TO_DO.test(importRowIssueText(code)!);
+    expect(says).toBe(true);
+    expect(importNotLoadedText('error', code)).toContain(importRowFixText(code));
+  });
 
   it('un precio negativo es un número: el motivo dice desde cuánto vale', () => {
     expect(importOutcomeReasonText('error', 'invalid_price')).toContain('mayor o igual a 0');

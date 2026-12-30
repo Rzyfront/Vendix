@@ -384,6 +384,8 @@ export class ImportRereadRescueService {
       if (await this.staging.closeAiRead(run)) return this.moved(run, decisions);
     } catch (error) {
       this.warn(run, 'rows not recounted', error);
+      // A new page without a module still has to ask for it (u5-43): if it cannot, the next sweep goes on.
+      await this.staging.askUndecided(run);
     }
     const to: ImportRunPosition =
       (await this.cards.blockingOpen(run.id)) > 0 ? decisions : { status: 'ready', needs_input_reason: null };

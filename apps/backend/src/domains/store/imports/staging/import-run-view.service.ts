@@ -142,12 +142,18 @@ import {
 } from './staging.types';
 
 /** Notices with the value, number or month of an entry: the same permission as in the undo. */
-const ENTRY_NOTICES: ReadonlySet<string> = new Set([IMPORT_TARGET_NOTICES.initialStockWaiting, IMPORT_TARGET_NOTICES.initialStockMissing]);
+const ENTRY_NOTICES: ReadonlySet<string> = new Set([
+  IMPORT_TARGET_NOTICES.initialStockWaiting,
+  IMPORT_TARGET_NOTICES.initialStockMissing,
+  IMPORT_TARGET_NOTICES.initialStockElsewhere,
+]);
+/** Of an import read before its notice had a text without figures. */
+const ASK_FOR_DETAIL = 'Hay un aviso sobre tu inventario inicial en contabilidad. Pide el detalle a quien pueda ver los asientos';
 
 /** Who may not read entries gets what happens and what to do, without the figures. */
 function noticeFor({ key, params }: ImportTableNotice, readsEntries: boolean): ImportTableNotice {
   if (!ENTRY_NOTICES.has(key)) return params ? { key, params } : { key };
-  const { general = '', ...full } = params ?? {};
+  const { general = ASK_FOR_DETAIL, ...full } = params ?? {};
   return { key, params: readsEntries ? full : { message: general } };
 }
 

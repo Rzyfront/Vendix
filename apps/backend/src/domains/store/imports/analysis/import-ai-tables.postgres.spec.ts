@@ -47,6 +47,7 @@ import { ImportRunViewService } from '../staging/import-run-view.service';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import { ImportStagingService } from '../staging/import-staging.service';
+import { ImportAiTablesService } from './import-ai-tables.service';
 import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS } from './ai-pause.service';
 import { ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
 import { ImportAnalyzeProcessor } from './import-analyze.processor';
@@ -205,6 +206,8 @@ interface Printed {
   /** Data printed on top of the page. */
   header?: [string, string][];
   kind?: string;
+  /** The model finds nothing to copy in it. */
+  no_table?: boolean;
 }
 const LINES = ['Código', 'Descripción', 'Cantidad', 'Valor unitario'];
 const linesOf = (page: number) => [1, 2].map((n) => [`P${page}-${n}`, `Artículo ${page}.${n}`, 2, 1000]);
@@ -229,7 +232,9 @@ const extract = async (o: Row) => {
     data: {
       document_kind: printed(pages[0]).kind ?? 'invoice',
       document_header: pages.flatMap((page) => (printed(page).header ?? []).map(([key, value]) => ({ key, value, page }))),
-      tables: pages.map((page) => ({ page, headers: printed(page).headers, rows: (printed(page).rows ?? linesOf)(page) })),
+      tables: pages
+        .filter((page) => !printed(page).no_table)
+        .map((page) => ({ page, headers: printed(page).headers, rows: (printed(page).rows ?? linesOf)(page) })),
       warnings: [],
     },
     usage: { promptTokens: 90, completionTokens: 60, totalTokens: 150, calls: 1 },
@@ -848,6 +853,14 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect((await cards(run)).length).toBe(1);
     });
 
+    it('una lista de personas con cédula y celular pregunta: nadie leyó si la página decía «EMPLEADOS» (u5-54)', async () => {
+      printed = () => ({ headers: ['Nombre', 'Cédula', 'Celular'], rows: () => [['Ana Prueba', '1090000900', '3005550090'], ['Luis Prueba', '52123456', '3005550091']], kind: 'list' });
+      const run = await imported(a, { 'documento.pdf': scanned(1) });
+
+      expect(await targetsOf(run)).toEqual([null]);
+      expect((await cards(run)).length).toBe(1);
+    });
+
     it('una foto y un texto libre: igual, con módulo o con su tarjeta', async () => {
       const photo = await sharp({ create: { width: 400, height: 300, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
       const text = Buffer.from('Pedido de la semana al proveedor: dos cajas del articulo uno a mil pesos cada una y otras dos del articulo dos.');
@@ -955,6 +968,217 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       }
       await answer(a, run, (await cards(run))[0], 'purchase_orders');
       expect((await tablesOf(run)).filter((t) => t.status !== 'skipped').map((t) => t.target_key)).toEqual(Array(4).fill('purchase_orders'));
+    });
+
+    /** «Volver a leer» one page, until the import is back. */
+    const reread = async (store: SpecStore, run: Row, n: number) => {
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      const { revision } = await runOf(run);
+      await inStore(store, () =>
+        app.get(PageRereadService).reread(run.public_id, { revision, confirm_replace: true, pages: [{ source_id: source.id, n }] } as never),
+      );
+      await finish(lastJob(IMPORT_ANALYZE_AI_QUEUE));
+    };
+
+    it('dejar por fuera TODA una factura sin módulo retira su pregunta: la otra se responde y se puede cargar; si vuelve a tener filas, pregunta una vez; dos tiendas (u5-43)', async () => {
+      printed = (page) => ({ headers: UNCLEAR, header: invoice(page <= 2 ? 'FE-100' : 'FE-200') });
+      const theirs = await imported(b, { 'facturas.pdf': scanned(4) });
+      const before = await everything(b);
+      const run = await imported(a, { 'facturas.pdf': scanned(4) });
+      expect(await cards(run)).toHaveLength(2);
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+
+      await edit(a, run, (s, revision) => s.excludePages(run.public_id, source.id, { revision, pages: [3, 4] }));
+
+      const [card, ...more] = await cards(run);
+      expect(more).toHaveLength(0);
+      expect(String(card.table_id)).toBe(String((await table(run, 'ai-p1')).id));
+      await answer(a, run, card, 'products');
+      expect(await cards(run)).toHaveLength(0);
+      expect(await cards(run, 'target', 'obsolete')).toHaveLength(1);
+      for (const key of ['ai-p1', 'ai-p2']) {
+        const { id } = await table(run, key);
+        for (const [column, field] of [['0', 'sku'], ['1', 'name'], ['3', 'base_price']]) {
+          await edit(a, run, (s, revision) => s.setColumn(run.public_id, id, column, { revision, field }));
+        }
+      }
+      const seen = await review(a, run);
+      expect({ status: seen.status, can_confirm: seen.can_confirm, asks: seen.decisions.filter((d: Row) => d.status === 'open').map((d: Row) => d.kind) }).toEqual({ status: 'ready', can_confirm: true, asks: [] });
+
+      // The person writes in the pages that were left out: they load again, and ask once.
+      for (const key of ['ai-p3', 'ai-p4']) {
+        const { id } = await table(run, key);
+        await edit(a, run, (s, revision) => s.addRows(run.public_id, id, { revision, count: 1 }));
+        expect(await cards(run)).toHaveLength(1);
+      }
+      expect((await runOf(run)).status).toBe('needs_input');
+      await answer(a, run, (await cards(run))[0], 'purchase_orders');
+      expect(await targetsOf(run)).toEqual(['products', 'products', 'purchase_orders', 'purchase_orders']);
+      expect(await cards(run)).toHaveLength(0);
+      expect(await everything(b)).toBe(before);
+      expect(await cards(theirs)).toHaveLength(2);
+    });
+
+    it('una página que no dejó tabla y ahora sí la trae, desde Compras: queda como compra, sin preguntar y clasificada una sola vez; dos tiendas (u5-43)', async () => {
+      const people: Printed = { headers: ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'Correo'], rows: () => [['Ana', 'Pérez', 'CC', '1020304050', 'ana@correo.test']], kind: 'list' };
+      const invoiced: Printed = { headers: LINES, header: invoice('FE-100') };
+      printed = (page) => (page === 1 ? people : { headers: [], no_table: true });
+      const theirs = await imported(b, { 'mixto.pdf': scanned(2) }, 'purchase_orders');
+      const before = await everything(b);
+      const run = await imported(a, { 'mixto.pdf': scanned(2) }, 'purchase_orders');
+      expect((await tablesOf(run)).map((t) => t.table_key)).toEqual(['ai-p1']);
+      const first = await table(run, 'ai-p1');
+      const cascade = jest.spyOn(app.get(ImportCascadeService), 'run');
+
+      printed = (page) => (page === 1 ? people : invoiced);
+      await reread(a, run, 2);
+
+      expect(cascade).toHaveBeenCalledTimes(1);
+      expect(await table(run, 'ai-p2')).toMatchObject({ target_key: 'purchase_orders', row_count: 2 });
+      expect(await cards(run)).toHaveLength((await targetsOf(run)).includes(null) ? 1 : 0);
+      expect((await cards(run)).map((c) => String(c.table_id))).not.toContain(String((await table(run, 'ai-p2')).id));
+      expect(await table(run, 'ai-p1')).toMatchObject({ id: first.id, target_key: first.target_key });
+      await expectValidated(run);
+
+      // Read once more, with its module: neither the cascade nor its charge again.
+      await reread(a, run, 2);
+      expect(cascade).toHaveBeenCalledTimes(1);
+      const live = (await tablesOf(run)).filter((t) => t.status !== 'skipped');
+      expect(live.map((t) => t.target_key)).toEqual([first.target_key, 'purchase_orders']);
+      expect(await everything(b)).toBe(before);
+      expect(await targetsOf(theirs)).toHaveLength(1);
+    });
+
+    it('volver a leer las páginas de una pregunta que sigue abierta no las clasifica otra vez (u5-43)', async () => {
+      printed = unclear;
+      const run = await imported(a, { 'factura.pdf': scanned(2) });
+      expect(await cards(run)).toHaveLength(1);
+      const cascade = jest.spyOn(app.get(ImportCascadeService), 'run');
+      for (const n of [1, 2]) await reread(a, run, n);
+      expect(cascade).not.toHaveBeenCalled();
+      expect(await cards(run)).toHaveLength(1);
+    });
+
+    it('excluir las páginas retira su pregunta; al volver a leerlas preguntan una sola vez y no se clasifican otra vez; dos tiendas (u5-43)', async () => {
+      printed = unclear;
+      const cascade = jest.spyOn(app.get(ImportCascadeService), 'run').mockRejectedValue(new Error('sin clasificar'));
+      const theirs = await imported(b, { 'factura.pdf': scanned(2) });
+      const before = await everything(b);
+      const run = await imported(a, { 'factura.pdf': scanned(2) });
+      expect(await cards(run)).toHaveLength(1);
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      await edit(a, run, (s, revision) => s.excludePages(run.public_id, source.id, { revision, pages: [1, 2] }));
+      expect(await cards(run)).toHaveLength(0);
+      expect(await cards(run, 'target', 'obsolete')).toHaveLength(1);
+
+      // Today nobody can ask for a page that was left out; its mark goes, so the reader does get it.
+      await expect(reread(a, run, 2)).rejects.toMatchObject({ errorCode: 'IMPORT_AI_RANGE_INVALID' });
+      const { ai_batches } = await db().import_sources.findUniqueOrThrow({ where: { id: source.id } });
+      await db().import_sources.update({ where: { id: source.id }, data: { ai_batches: ai_batches.filter((b: Row) => b.status !== 'excluded') } });
+      cascade.mockClear();
+      // The question was over the page 1: the 2 never had one of its own.
+      for (const n of [2, 1]) {
+        await reread(a, run, n);
+        expect(await cards(run)).toHaveLength(1);
+      }
+
+      expect(cascade).not.toHaveBeenCalled();
+      expect((await rowsOf(run)).length).toBe(4);
+      await answer(a, run, (await cards(run))[0], 'purchase_orders');
+      expect((await tablesOf(run)).filter((t) => t.status !== 'skipped').map((t) => t.target_key)).toEqual(['purchase_orders', 'purchase_orders']);
+      expect(await everything(b)).toBe(before);
+      expect(await cards(theirs)).toHaveLength(1);
+    });
+
+    it('al leer una página nueva, la factura que se dejó por fuera, ya sin filas, no se manda a clasificar (u5-43)', async () => {
+      printed = (page) => (page === 3 ? { headers: [], no_table: true } : { headers: UNCLEAR, header: invoice('FE-100') });
+      const failing = jest.spyOn(app.get(ImportCascadeService), 'run').mockRejectedValue(new Error('sin clasificar'));
+      const run = await imported(a, { 'facturas.pdf': scanned(3) });
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      await edit(a, run, (s, revision) => s.excludePages(run.public_id, source.id, { revision, pages: [1, 2] }));
+      failing.mockRestore();
+      const cascade = jest.spyOn(app.get(ImportCascadeService), 'run');
+
+      printed = () => ({ headers: UNCLEAR, header: invoice('FE-200') });
+      await reread(a, run, 3);
+
+      expect(cascade.mock.calls.map(([input]) => input.tables.map((t) => t.table_key))).toEqual([['ai-p3']]);
+    });
+
+    it('«Seguir sin IA» quita la página a medias que tenía la única pregunta: las que quedan preguntan; dos tiendas (u5-43)', async () => {
+      jest.spyOn(app.get(ImportCascadeService), 'run').mockRejectedValue(new Error('sin clasificar'));
+      const theirs = await imported(b, { 'factura.pdf': scanned(2) }, 'purchase_orders');
+      const before = await everything(b);
+      poolBatches = 1;
+      const run = await upload(a, { 'factura.pdf': scanned(4) }, 'purchase_orders');
+      expect(await slow(await accept(a, run))).toEqual({ outcome: 'paused' });
+      const [card] = await cards(run);
+      expect(String(card.table_id)).toBe(String((await table(run, 'ai-p1')).id));
+      // Its page still had a part to be read.
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      await db().import_sources.update({ where: { id: source.id }, data: { pages_pending: [1, ...source.pages_pending] } });
+
+      const { revision } = await runOf(run);
+      await inStore(a, () => app.get(AiConsentService).read(run.public_id, { mode: 'skip', revision }));
+
+      const live = (await tablesOf(run)).filter((t) => t.status !== 'skipped');
+      expect(live.map((t) => t.table_key)).toEqual(['ai-p2']);
+      const [next, ...more] = await cards(run);
+      expect(more).toHaveLength(0);
+      expect(String(next.table_id)).toBe(String(live[0].id));
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      await answer(a, run, next, 'purchase_orders');
+      expect((await table(run, 'ai-p2')).target_key).toBe('purchase_orders');
+      expect(await everything(b)).toBe(before);
+      expect(await cards(theirs)).toHaveLength(1);
+    });
+
+    it.each(['el proceso muere', 'la base falla'])('%s entre quitar la página a medias y volver a comprobar: «Seguir sin IA» compara el total solo con lo que quedó; dos tiendas (u5-43)', async (what) => {
+      printed = (page) => ({ headers: LINES, header: page === 1 ? [...invoice('FE-100'), ['Total', '8.000']] : [] });
+      await imported(b, { 'factura.pdf': scanned(2) }, 'purchase_orders');
+      const before = await everything(b);
+      const run = await upload(a, { 'factura.pdf': scanned(4) }, 'purchase_orders');
+      const job = await accept(a, run);
+      const writer = app.get(ImportStagingWriterService);
+      const write = writer.writeRows.bind(writer);
+      let dead!: () => void;
+      const died = new Promise<void>((resolve) => (dead = resolve));
+      const writing = jest.spyOn(writer, 'writeRows').mockImplementation(((...args: Parameters<ImportStagingWriterService['writeRows']>) => {
+        if (args[1].table_key !== 'ai-p4') return write(...args);
+        dead();
+        return new Promise(() => undefined);
+      }) as never);
+      void slow(job).catch(() => undefined);
+      await died;
+      writing.mockRestore();
+
+      let gone!: () => void;
+      const stopped = new Promise<void>((resolve) => (gone = resolve));
+      const checking = jest.spyOn(app.get(ImportAiTablesService), 'recheckStopped').mockImplementation(() => {
+        gone();
+        return what === 'la base falla' ? Promise.reject(new Error('db down')) : new Promise(() => undefined);
+      });
+      const swept = app.get(AiPauseService).sweepOrphans(new Date(Date.now() + IMPORT_AI_ORPHAN_SILENCE_MS + 60_000));
+      await stopped;
+      if (what === 'la base falla') await swept;
+      checking.mockRestore();
+
+      // The half page is gone, and the total is still the one of before.
+      expect(await rowsOf(run)).toHaveLength(4);
+      expect((await tablesOf(run)).some((t) => t.document_header?.check?.total && t.document_header.check.total.line_count !== 4)).toBe(true);
+      // Nobody holds the import once the dead process stops renewing it.
+      const { context, revision } = await runOf(run);
+      const { edit_lease: _gone, ...rest } = context;
+      await db().import_runs.update({ where: { id: run.id }, data: { context: rest } });
+
+      await inStore(a, () => app.get(AiConsentService).read(run.public_id, { mode: 'skip', revision }));
+
+      for (const t of (await tablesOf(run)).filter((x) => x.status !== 'skipped')) {
+        expect(t.document_header.check.total).toMatchObject({ balanced: true, printed: 8000, lines: 8000, line_count: 4 });
+      }
+      expect(await cards(run, 'document_total')).toHaveLength(0);
+      expect((await runOf(run)).status).toBe('ready');
+      expect(await everything(b)).toBe(before);
     });
 
     it('dos tiendas con el mismo archivo: la respuesta de una no toca nada de la otra', async () => {

@@ -614,6 +614,10 @@ const PRODUCTS_ENTITY_TABLE: ProbeEntityTable = { table: 'products', tenant: 'st
 const CATEGORIES_ENTITY_TABLE: ProbeEntityTable = { table: 'categories', tenant: 'store_id' };
 const BRANDS_ENTITY_TABLE: ProbeEntityTable = { table: 'brands', tenant: 'store_id' };
 
+/** A plan the run loaded falls with the product: it is cancelled first and lets its reservation go (u6-10). */
+const OWN_LAYAWAY = 'layaway_opening';
+/** Reservations of a layaway plan apart: only those have a plan the run may have loaded. */
+const OF_LAYAWAY = `d."reserved_for_type"::text = 'layaway'`;
 /**
  * Rows that make a product the run CREATED «already used» (§5.3.1
  * «Posterior»: sales, purchase orders, dispatch notes, quotations,
@@ -627,10 +631,11 @@ const PRODUCT_DEPENDENTS: readonly ProbeDependent[] = [
   { table: 'dispatch_note_items', column: 'product_id', tenant: 'none' },
   { table: 'quotation_items', column: 'product_id', tenant: 'none' },
   { table: 'invoice_items', column: 'product_id', tenant: 'none' },
-  { table: 'layaway_items', column: 'product_id', tenant: 'none' },
+  { table: 'layaway_items', column: 'product_id', tenant: 'none', own_items: { entity: OWN_LAYAWAY, column: 'layaway_plan_id' } },
   { table: 'return_order_items', column: 'product_id', tenant: 'none' },
   { table: 'stock_transfer_items', column: 'product_id', tenant: 'none' },
-  { table: 'stock_reservations', column: 'product_id', tenant: 'organization_id', where: `d."status" = 'active'` },
+  { table: 'stock_reservations', column: 'product_id', tenant: 'organization_id', where: `d."status" = 'active' AND NOT ${OF_LAYAWAY}` },
+  { table: 'stock_reservations', column: 'product_id', tenant: 'organization_id', where: `d."status" = 'active' AND ${OF_LAYAWAY}`, own_items: { entity: OWN_LAYAWAY, column: 'reserved_for_id' } },
   { table: 'bookings', column: 'product_id', tenant: 'store_id' },
   { table: 'recipes', column: 'product_id', tenant: 'store_id', own_items: { entity: 'recipes', column: 'id' } },
   { table: 'inventory_movements', column: 'product_id', tenant: 'organization_id', source_module_column: 'source_module' },
@@ -710,7 +715,12 @@ const VARIANT_STOCK_TRACE_TABLES: ReadonlySet<string> = new Set([
  * every other reference does, plus movements outside the run.
  */
 const CREATED_TREE_VARIANT_REFERENCES: readonly VariantReference[] =
-  VARIANT_REFERENCING_TABLES.filter((ref) => !VARIANT_STOCK_TRACE_TABLES.has(ref.table));
+  VARIANT_REFERENCING_TABLES.filter((ref) => !VARIANT_STOCK_TRACE_TABLES.has(ref.table)).flatMap((ref): VariantReference[] => {
+    // The variant is archived with its product, never deleted: a plan of this run that falls keeps its lines.
+    if (ref.table === 'layaway_items') return [{ ...ref, own_items: { entity: OWN_LAYAWAY, column: 'layaway_plan_id' } }];
+    if (ref.table !== 'stock_reservations') return [ref];
+    return [{ ...ref, blocks_when: `NOT ${OF_LAYAWAY}` }, { ...ref, blocks_when: OF_LAYAWAY, own_items: { entity: OWN_LAYAWAY, column: 'reserved_for_id' } }];
+  });
 const CREATED_TREE_VARIANT_MOVEMENTS: readonly ProbeDependent[] = [
   { table: 'inventory_movements', column: 'product_variant_id', tenant: 'organization_id', source_module_column: 'source_module' },
 ];
