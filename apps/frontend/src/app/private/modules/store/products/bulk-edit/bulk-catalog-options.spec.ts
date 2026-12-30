@@ -109,6 +109,16 @@ describe('Edición masiva completa (QUI-1410)', () => {
       expect(keys).not.toContain('kds_delivery_modes');
     });
 
+    it('QUI-1518: en cocina física no se ofrece «Entrega por KDS»; la estación sí', () => {
+      const offered = (kitchenMode: 'physical' | 'virtual' | 'hybrid') =>
+        visibleFilterDefs({ ...catalogs, kitchenMode })
+          .map((d) => d.key)
+          .filter((key) => key === 'kds_ids' || key === 'kds_delivery_modes');
+      expect(offered('physical')).toEqual(['kds_ids']);
+      expect(offered('hybrid')).toEqual(['kds_ids', 'kds_delivery_modes']);
+      expect(offered('virtual')).toEqual(['kds_ids', 'kds_delivery_modes']);
+    });
+
     it('un toque en la etiqueta quita solo ese filtro', async () => {
       await TestBed.configureTestingModule({
         imports: [BulkCatalogFiltersComponent],

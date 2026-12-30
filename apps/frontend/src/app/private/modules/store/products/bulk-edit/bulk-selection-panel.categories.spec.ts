@@ -272,6 +272,7 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
       expect(page.categoryOptions()).toEqual([{ value: 5, label: 'Bebidas' }]);
       // QUI-1518 — los campos siguen el modo de cocina de la tienda.
       expect(page.fieldContext().kitchenMode).toBe('physical');
+      expect(page.filterCatalogs().kitchenMode).toBe('physical');
 
       page.onSelectAllFiltered();
       page.onFiltersChanged({

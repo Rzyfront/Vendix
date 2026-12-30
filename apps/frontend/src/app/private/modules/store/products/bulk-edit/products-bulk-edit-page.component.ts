@@ -529,6 +529,7 @@ export class ProductsBulkEditPageComponent {
     priceTiers: this.priceTierOptions(),
     kdsStations: this.kdsFilterOptions(),
     hasKitchen: this.industries().includes('restaurant'),
+    kitchenMode: this.kitchenTicketPrint.kitchenMode(),
   }));
 
   /** Nombres de lo que el diff trae como id o código. */
