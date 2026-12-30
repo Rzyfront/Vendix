@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
 
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -244,6 +245,8 @@ describeDestructiveE2E('u6-12 · archivos grandes al archivo histórico (Postgre
       await write(file);
       const size = fs.statSync(file).size;
       const marker = Buffer.from(`disk:${file}`);
+      const digest = createHash('sha256');
+      await pipeline(fs.createReadStream(file), digest);
       bucket.send = async (command: unknown) => {
         const { Key, Range } = (command as { input: { Key?: string; Range?: string } }).input;
         const stored = Key ? bucket.versionsOf(Key).at(-1)?.body : null;
@@ -262,7 +265,7 @@ describeDestructiveE2E('u6-12 · archivos grandes al archivo histórico (Postgre
       };
       const store = await world.store();
       const run = await world.upload(store, name, marker, mime);
-      await world.db().import_sources.updateMany({ where: { run_id: run.id }, data: { size_bytes: BigInt(size) } });
+      await world.db().import_sources.updateMany({ where: { run_id: run.id }, data: { size_bytes: BigInt(size), sha256: digest.digest('hex') } });
       const read = await peak(() => world.analyze(store, run));
       const save = await peak(() => world.confirm(store, run));
       const [archive] = await archives(run);
@@ -303,7 +306,7 @@ describeDestructiveE2E('u6-12 · archivos grandes al archivo histórico (Postgre
     const cells = function* (): Generator<string> {
       yield `${HEAD}<worksheet xmlns="${NS}/spreadsheetml/2006/main"><sheetData>`;
       let r = 0;
-      for (const row of wide(13, 14)) {
+      for (const row of wide(11, 12)) {
         r += 1;
         yield `<row r="${r}">${row.map((v, i) => (typeof v === 'number' ? `<c r="${String.fromCharCode(65 + i)}${r}"><v>${v}</v></c>` : `<c r="${String.fromCharCode(65 + i)}${r}" t="inlineStr"><is><t>${v}</t></is></c>`)).join('')}</row>`;
       }

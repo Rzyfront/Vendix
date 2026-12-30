@@ -237,9 +237,12 @@ export class LargeFilesWorld {
     await this.before?.(job);
     const processor = (job.queue === IMPORT_ANALYZE_QUEUE ? this.get(ImportAnalyzeProcessor) : this.get(ImportApplyProcessor)) as any;
     const live = { ...job, updateData: async (data: any) => void (live.data = data), moveToDelayed: async () => undefined };
-    await processor.process(live, 'token').catch((error: unknown) => {
+    await processor.process(live, 'token').catch(async (error: unknown) => {
       if (this.mayFail && error instanceof UnrecoverableError) return;
-      if (!(error instanceof DelayedError)) throw new Error(`${(error as Error)?.message ?? error} · ${this.said}`);
+      if (!(error instanceof DelayedError)) {
+        const [last] = await this.db().import_runs.findMany({ where: { status: 'failed' }, orderBy: { updated_at: 'desc' }, take: 1, select: { stage_progress: true } });
+        throw new Error(`${(error as Error)?.message ?? error} · ${this.said} · ${JSON.stringify(last?.stage_progress)}`);
+      }
       this.jobs.push({ id: job.id, name: job.name, queue: job.queue, data: live.data });
     });
   }
