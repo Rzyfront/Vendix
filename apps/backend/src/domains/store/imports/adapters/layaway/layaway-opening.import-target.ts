@@ -72,6 +72,7 @@ import { formatDay, isIsoDay, monthPeriodOf, type OpeningCutoff } from '../accou
 import { OPENING_CUSTOMERS, answeredRepeats, groupedEvents, portfolioCutoff, portfolioParties, partyNameKey } from '../accounting/receivables-opening.import-target';
 import { ImportRunStockPreview } from '../import-run-stock.preview';
 import { looseKey } from '../inventory-adjustments.import-target';
+import { readBatchedSkus } from '../inventory-batches/run-batches';
 import { advancesColumn, includesLayaway, type AdvancesCard } from '../wallets/advances';
 import { AdvancesLedger, type AdvancesLedgerDeps, type AdvancesTexts, type BringsAdvances, type RunAdvances } from '../wallets/advances-ledger';
 import { advancesLeftNotice } from '../wallets/advances-notices';
@@ -207,7 +208,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
   readonly fields = LAYAWAY_OPENING_FIELDS;
   readonly relations: readonly RelationSpec[] = [];
   /** After the balance and the entries (what they leave in the account is what the card asks about), and after the stock it reserves. */
-  readonly dependsOn = ['chart_of_accounts', 'opening_balances', 'journal_entries', 'customers', 'products', 'inventory_adjustments'] as const;
+  readonly dependsOn = ['chart_of_accounts', 'opening_balances', 'journal_entries', 'customers', 'products', 'inventory_batches', 'inventory_adjustments'] as const;
   readonly matchKeys = [] as const;
   readonly requiredPermission = IMPORT_TARGET_PERMISSIONS[KEY].load;
   readonly revertPermission = IMPORT_TARGET_PERMISSIONS[KEY].revert as readonly string[];
@@ -312,7 +313,10 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
       const [first = 0, ...others] = [...levels].sort((a, b) => b - a);
       return [first + units, ...others];
     };
+    // A product with batches comes with the units of its batches (u6-08): the sheets add them.
+    const batched = await readBatchedSkus(db, tenant.store_id, run_id);
     for (const { sku, quantity } of coming.column) {
+      if (batched.has(textKey(sku) ?? '')) continue;
       const product = bySku.get(textKey(sku) ?? '');
       if (product && Number.isInteger(quantity) && quantity > 0) stock.set(product.key, add(stock.get(product.key) ?? [], quantity));
     }
@@ -326,7 +330,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
       db,
       importScopedSql`SELECT t."id"::text AS table_id, t."movement", r."data" ->> 'sku' AS sku, r."data" ->> 'quantity' AS quantity, r."data" ->> 'location' AS location
         FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
-        WHERE r."run_id" = ${run_id} AND ${tenantSql(store, 'r')} AND t."target_key" = 'inventory_adjustments'
+        WHERE r."run_id" = ${run_id} AND ${tenantSql(store, 'r')} AND t."target_key" IN ('inventory_adjustments', 'inventory_batches')
           AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed', 'applied']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
           AND r."excluded" = false AND r."status" NOT IN ('excluded', 'error') AND r."action" NOT IN ('skip', 'error')
           AND r."data" ->> 'sku' IS NOT NULL AND r."data" ->> 'quantity' IS NOT NULL

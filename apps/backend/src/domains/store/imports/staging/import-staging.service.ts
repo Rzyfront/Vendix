@@ -68,6 +68,7 @@ import {
   type StagingColumn,
 } from './staging-layout';
 import {
+  BATCHES_CARD,
   ADVANCES_KIND,
   IMPORT_PENDING_ANALYSIS_KEY,
   STAGING_IGNORED_TABLE_STATUSES,
@@ -1158,7 +1159,7 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock') ||
+      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments' || t.target_key === 'inventory_batches') && t.movement === 'initial_stock') ||
         // The removed file may have brought its warehouse (u6-07).
         (t.target_key === 'inventory_adjustments' && importTargetEnabled('locations'))) &&
       (await this.decisions.ofRun(run.id, [OPENING_EXPENSES_KIND])).length === 0
@@ -1769,6 +1770,8 @@ export class ImportStagingService {
     });
     // The total of the document is the same in any module.
     await this.decisions.obsoleteTable(run.id, table.id, ['target', 'document_total']);
+    // The one of its batches is of the module it leaves (u6-08); there, it opens again.
+    await this.decisions.obsolete(run.id, table.id, 'document_total', BATCHES_CARD);
     if (!targetCardId) {
       const card = await this.decisions.find(run.id, table.id, 'target');
       if (card) await this.decisions.choose(run.id, card.id, plan.target);

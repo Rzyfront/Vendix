@@ -310,7 +310,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       importScopedSql`SELECT t."id"::text AS id, t."target_key" FROM "import_tables" t
           WHERE t."run_id" = ${run_id} AND ${tenantSql(store, 't')} AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'applied', 'failed']}::text[])
             AND (t."decided_by" -> 'replaced_by') IS NULL
-            AND ((t."target_key" IN ('inventory_adjustments', ${ORG_STOCK}) AND t."movement" = 'initial_stock')
+            AND ((t."target_key" IN ('inventory_adjustments', 'inventory_batches', ${ORG_STOCK}) AND t."movement" = 'initial_stock')
               OR t."column_map" @> '[{"movement": "initial_stock"}]'::jsonb)
         ORDER BY t."id"`,
     );

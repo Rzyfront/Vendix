@@ -100,6 +100,7 @@ import {
   type CompiledLayout,
   type FieldReading,
 } from './staging-layout';
+import { BATCHES_KEY } from '../adapters/inventory-batches/run-batches';
 import {
   ADVANCES_KIND,
   importDecisionKey,
@@ -225,7 +226,7 @@ const ENTRIES_TARGET = 'journal_entries';
 const SEGMENT_TARGET = 'crm_segment_members';
 const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 /** What the historical entries look at in the other tables of the run (§6.5). */
-const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, 'products'];
+const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, BATCHES_KEY, 'products'];
 
 /** Opening receivables, payables (u3-12), customer balances (u6-09) and layaway plans (u6-10), and what each one looks at in the other tables of the run. */
 const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
@@ -234,7 +235,7 @@ const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
   payables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'suppliers', 'payables_opening'],
   wallets_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
   // And what it sets aside: the products and the stock of the same import.
-  layaway_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers', 'products', STOCK_TARGET],
+  layaway_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers', 'products', STOCK_TARGET, BATCHES_KEY],
 };
 const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 
@@ -253,6 +254,8 @@ type AsksOpeningExpenses = Pick<ExpensesImportTarget, 'openingCard'>;
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
 
+/** Targets of a store whose rows are stock of a warehouse. */
+const isStockTarget = (key: string | null): key is ImportTargetKey => key === STOCK_TARGET || key === BATCHES_KEY;
 const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
   table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
 const isOrgStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
@@ -683,6 +686,7 @@ export class ImportStagingValidationService {
     const asked = (await this.syncSubledgersCards(run)) || answered;
     // With another answer, no sheet keeps what it said before.
     const from = asked ? null : table;
+    const batched = stock ? await this.revalidateBatches(run, from, checkpoint) : false;
     const sheets = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, target_key: { in: [STOCK_TARGET, ORG_STOCK_TARGET] }, movement: INITIAL_STOCK },
       omit: { row_ledger: true },
@@ -693,7 +697,8 @@ export class ImportStagingValidationService {
       if (from && !stock) break;
       // It creates nothing: only the answer of D17 changes what its rows say.
       if (isOrgStockSheet(sheet) && !asked) continue;
-      if (from && (sheet.id === from.id || (isInitialStockSheet(from) && sheet.id < from.id))) continue;
+      // With batches, what the sheet itself loads may be another now; without them, the sheet that changed may have been one.
+      if (from && !batched && (sheet.id === from.id || (!importTargetEnabled(BATCHES_KEY) && isInitialStockSheet(from) && sheet.id < from.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
       again = true;
@@ -718,6 +723,33 @@ export class ImportStagingValidationService {
     // After the balances: their cut-off and whether they load decide the question.
     await this.revalidateOpeningExpenses(run, checkpoint);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
+  }
+
+  /**
+   * Sheets of batches after `table` changed (u6-08), before the stock: they
+   * are compared with it, and the stock of a product they bring is theirs.
+   * The one that changed was just validated. Then the «Cantidad» of Products
+   * asks for its warehouse only for what is left to it. Returns whether the
+   * run brings batches.
+   */
+  private async revalidateBatches(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<boolean> {
+    if (!importTargetEnabled(BATCHES_KEY)) return false;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: { in: [BATCHES_KEY, 'products'] } },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    const live = sheets.filter((sheet) => !isStagingTableReplaced(sheet) && !STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status));
+    const batches = live.filter((sheet) => sheet.target_key === BATCHES_KEY);
+    for (const sheet of batches) if (sheet.id !== table?.id) await this.validateTable(run, sheet.id, checkpoint);
+    for (const sheet of live) {
+      if (sheet.target_key === 'products' && stockColumnMovement(sheet.column_map) !== null) await this.syncLocationCard(await this.contextOf(run, sheet.id));
+    }
+    return batches.length > 0;
   }
 
   /** Validates again the sheets of `targets` that `depends` picks. */
@@ -906,9 +938,10 @@ export class ImportStagingValidationService {
    * that is no longer active stops being an answer and the card opens again.
    */
   private async syncLocationCard({ run, table, handler }: TableValidationContext): Promise<void> {
-    if (!handler || (table.target_key !== STOCK_TARGET && table.target_key !== 'products')) return;
-    const asks = table.target_key === STOCK_TARGET || stockColumnMovement(table.column_map) !== null;
-    const target = this.registry.get(STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
+    const own = isStockTarget(table.target_key);
+    if (!handler || (!own && table.target_key !== 'products')) return;
+    const asks = own || stockColumnMovement(table.column_map) !== null;
+    const target = this.registry.get(isStockTarget(table.target_key) ? table.target_key : STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
     const card = asks ? await target?.locationCard?.(run.store_id, run.id, table) : null;
     if (!card) return this.decisions.obsolete(run.id, table.id, 'location');
     const { options, unavailable } = card;
@@ -929,8 +962,8 @@ export class ImportStagingValidationService {
    */
   private async syncNewLocationsCard(ctx: TableValidationContext): Promise<boolean> {
     const { run, table, handler } = ctx;
-    if (!handler || table.target_key !== STOCK_TARGET) return false;
-    const target = this.registry.get(STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
+    if (!handler || !isStockTarget(table.target_key)) return false;
+    const target = this.registry.get(table.target_key) as unknown as Partial<AsksLocation> | undefined;
     const card = await target?.newLocationsCard?.(run.store_id, run.id, table);
     const told = (ctx.decisions as Partial<Record<string, string>>)[NEW_LOCATION_DECISION];
     if (!card) {
@@ -2044,6 +2077,8 @@ export class ImportStagingValidationService {
     const own: readonly string[] = handler.decisionKinds ?? [];
     for (const { kind, suggested } of await this.decisions.list(run.id, table.id)) {
       const column = decisionColumn(suggested);
+      // The total of the document is not the target's either, only the one of its batches (`document_total:batches`).
+      if (kind === 'document_total' && column === null) continue;
       // A card about a column of the file is not the target's.
       if (!own.includes(kind) || (column !== null && importDecisionKey(kind, column) === kind)) continue;
       if (!open.has(importDecisionKey(kind, column))) await this.decisions.obsolete(run.id, table.id, kind as ImportDecisionKind, column);

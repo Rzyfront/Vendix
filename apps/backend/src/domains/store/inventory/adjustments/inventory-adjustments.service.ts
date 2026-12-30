@@ -717,7 +717,23 @@ export class InventoryAdjustmentsService {
     // No stock record: the service rejects it on its own, so no request opens
     // for an adjustment that could never run.
     if (!level) return null;
-    const change = Number(data.quantity_after) - Number(level.quantity_on_hand);
+    // `quantity_after` of an adjustment with a batch is the one of the batch,
+    // as `createAdjustmentInTransaction` applies it. Without it, the service
+    // rejects the adjustment on its own.
+    let before = Number(level.quantity_on_hand);
+    if (data.batch_id) {
+      const batch = await reader.inventory_batches.findFirst({
+        where: {
+          id: Number(data.batch_id),
+          product_id: data.product_id,
+          ...(db ? { products: this.contextStoreWhere() } : {}),
+        },
+        select: { quantity: true, quantity_used: true },
+      });
+      if (!batch) return null;
+      before = batch.quantity - batch.quantity_used;
+    }
+    const change = Number(data.quantity_after) - before;
     const product = await reader.products.findFirst({
       where: {
         id: data.product_id,

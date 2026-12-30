@@ -42,6 +42,8 @@ export interface ImportTargetCard {
 
 /** `column` of the cards that ask which service of Vendix a name of the file is (`service:corte`, u6-11): never the ref of a column. */
 export const BOOKING_SERVICE_CARD = 'service:';
+/** `column` of the card that asks which one loads when the batches of a file do not add up to its stock (u6-08): the total of a document has none. */
+export const BATCHES_CARD = 'batches';
 
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
@@ -50,11 +52,12 @@ export const BOOKING_SERVICE_CARD = 'service:';
  * payables: there it carries which (§6.4, §18.6.1). So does the `relation` card
  * of a booking, one per service the store does not have by that name (u6-11).
  * Next to the `location` card of a table, `location:new` asks whether to create
- * the warehouses it names (u6-07).
+ * the warehouses it names (u6-07), and next to the total of a document,
+ * `document_total:batches` compares the batches with the stock (u6-08).
  */
 const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers', 'location'];
 export const importDecisionKey = (kind: string, column?: string | null): string =>
-  column && (COLUMN_KINDS.includes(kind) || (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD))) ? `${kind}:${column}` : kind;
+  column && (COLUMN_KINDS.includes(kind) || (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD)) || (kind === 'document_total' && column === BATCHES_CARD)) ? `${kind}:${column}` : kind;
 
 /**
  * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
