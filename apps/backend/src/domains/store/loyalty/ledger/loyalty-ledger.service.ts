@@ -3,6 +3,8 @@ import { type loyalty_program_versions as Version, Prisma } from '@prisma/client
 import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { LOYALTY_MAX_ADJUSTMENT, LOYALTY_MIN_REASON } from '../loyalty.constants';
 import {
   cardExpiresAt,
   expiredCorrection,
@@ -38,10 +40,21 @@ interface LockedCard {
   changed: boolean;
 }
 
-/** Qué venta mueve la tarjeta: queda como origen del premio que se gane. */
+/** Qué venta mueve la tarjeta: queda como origen del premio que se gane. Un ajuste no tiene venta. */
 interface Trigger {
   store_id: number;
-  source: LoyaltySource;
+  source?: LoyaltySource;
+}
+
+export interface LoyaltyAdjustment {
+  /** De -3 a 3, nunca 0. */
+  stamps: number;
+  reason: string;
+  /** Sede desde la que se corrige. */
+  store_id: number;
+  actor_user_id: number;
+  /** Repetir la misma no vuelve a escribir. */
+  idempotency_key: string;
 }
 
 export interface LoyaltyEvaluation {
@@ -66,6 +79,24 @@ const toMoment = (row: { source_type: string; source_id: number; paid_at: Date |
   source: { type: row.source_type as LoyaltySourceType, id: row.source_id },
   paid_at: row.paid_at!,
 });
+
+/**
+ * El programa no daba sellos cuando se pagó la venta. Se mira la hora del pago, no
+ * cuándo se mide: lo pagado antes de pausar o de terminar conserva su sello.
+ */
+function stoppedAt(program: Card['program'], paid_at: Date | null): boolean {
+  const { status, ends_at, paused_at, resumed_at } = program;
+  if (!paid_at) return status !== 'active';
+  if (paused_at && paid_at > paused_at && !(resumed_at && resumed_at >= paused_at && paid_at >= resumed_at)) {
+    return true;
+  }
+  if (status === 'paused') return paused_at == null;
+  if (status === 'ended') return ends_at == null || paid_at > ends_at;
+  return status !== 'active';
+}
+
+const refused = (message: string) =>
+  new VendixHttpException(ErrorCodes.LOYALTY_ADJUST_NOT_ALLOWED, message);
 
 /** La venta cambió de cliente entre buscar la tarjeta y tomar su turno. */
 class CardMoved extends Error {}
@@ -201,6 +232,53 @@ export class LoyaltyLedgerService {
       });
       // La tarjeta empieza de nuevo: con las reglas de hoy.
       await this.useCurrentVersion(locked);
+    });
+  }
+
+  /**
+   * Corrige sellos a mano. Agrega un movimiento con su motivo: el libro no se edita.
+   * Quitar más de los que hay anula el último premio sin usar y reabre esa tarjeta.
+   */
+  async adjust(
+    account_id: number,
+    { stamps, reason, store_id, actor_user_id, idempotency_key: key }: LoyaltyAdjustment,
+    now = new Date(),
+  ): Promise<{ balance: number; written: boolean }> {
+    const why = reason.trim();
+    if (!Number.isInteger(stamps) || stamps === 0 || Math.abs(stamps) > LOYALTY_MAX_ADJUSTMENT) {
+      throw refused(`El ajuste va de 1 a ${LOYALTY_MAX_ADJUSTMENT} sellos.`);
+    }
+    if (why.length < LOYALTY_MIN_REASON) {
+      throw refused(`Escribe el motivo con al menos ${LOYALTY_MIN_REASON} letras.`);
+    }
+    const idempotency_key = `manual:${account_id}:${key}`;
+    return this.withCard(account_id, now, async (locked) => {
+      const { tx, card } = locked;
+      if ((await tx.loyalty_ledger.count({ where: { idempotency_key } })) > 0) {
+        return { balance: locked.balance, written: false };
+      }
+      if (card.status !== 'active') throw refused('Esta tarjeta ya no está activa.');
+      const { status, ends_at } = card.program;
+      if (stamps > 0 && (status === 'ended' || (ends_at != null && ends_at <= now))) {
+        throw refused('El programa ya terminó: no se pueden sumar sellos.');
+      }
+      if (stamps > 0 && locked.balance >= 0 && (await this.isFull(locked))) {
+        throw refused('Esta tarjeta ya se completó y el programa no empieza otra.');
+      }
+      await this.append(locked, {
+        store_id,
+        kind: 'manual',
+        stamps,
+        source_type: 'manual',
+        reason: why.slice(0, 200),
+        actor_user_id,
+        idempotency_key,
+      });
+      if (await this.settle(locked, { store_id })) await this.reopenFullCard(locked);
+      if (stamps < 0 && locked.balance < 0) {
+        throw refused('La tarjeta no tiene tantos sellos para quitar.');
+      }
+      return { balance: locked.balance, written: true };
     });
   }
 
@@ -486,9 +564,7 @@ export class LoyaltyLedgerService {
       return prior.reason_code as LoyaltyReason;
     }
     if (card.status !== 'active') return 'card_blocked';
-    const ended_later =
-      program.status === 'ended' && program.ends_at != null && paid_at != null && paid_at <= program.ends_at;
-    if (program.status !== 'active' && !ended_later) return 'program_inactive';
+    if (stoppedAt(program, paid_at)) return 'program_inactive';
     if (!paid_at) return null;
     if (program.ends_at && paid_at > program.ends_at) return 'program_inactive';
     const joined = await tx.loyalty_program_stores.findFirst({
@@ -735,8 +811,8 @@ export class LoyaltyLedgerService {
         cycle_no: card.cycle_no,
         source: 'cycle',
         earned_store_id: trigger.store_id,
-        earned_source_type: trigger.source.type,
-        earned_source_id: trigger.source.id,
+        earned_source_type: trigger.source?.type,
+        earned_source_id: trigger.source?.id,
         reward_type: version.reward_type,
         reward_value: version.reward_value,
         max_discount: version.reward_max_discount,

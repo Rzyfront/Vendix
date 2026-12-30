@@ -763,6 +763,18 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
   LOYALTY_NOT_AVAILABLE:
     'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_PROGRAM_NOT_FOUND: 'Esa tarjeta de fidelidad no existe en esta tienda.',
+  LOYALTY_PROGRAM_NOT_OWNER: 'Solo la tienda que creó la tarjeta puede cambiarla.',
+  LOYALTY_PROGRAM_STATE:
+    'La tarjeta de fidelidad cambió de estado. Vuelve a abrir la pantalla.',
+  LOYALTY_STORE_HAS_PROGRAM: 'Esa tienda ya tiene una tarjeta de fidelidad.',
+  LOYALTY_RULES_INVALID: 'Revisa las reglas de la tarjeta de fidelidad.',
+  LOYALTY_STORE_ITEMS_MISSING:
+    'Falta elegir los productos equivalentes de cada tienda.',
+  LOYALTY_SHARE_FORBIDDEN:
+    'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
+  LOYALTY_CARD_NOT_FOUND: 'Esa tarjeta no existe en el programa de esta tienda.',
+  LOYALTY_ADJUST_NOT_ALLOWED: 'No se pudo corregir el avance de esta tarjeta.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   LOYALTY_ISSUER_NOT_FOUND:

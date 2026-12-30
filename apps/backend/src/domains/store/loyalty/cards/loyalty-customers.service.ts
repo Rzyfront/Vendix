@@ -1,0 +1,219 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { AuditResource, AuditService } from '@common/audit/audit.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import type { LOYALTY_CARD_FILTERS } from '../dto/loyalty-program.dto';
+import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { LoyaltyProgramsService } from '../programs/loyalty-programs.service';
+import { type LoyaltyProgramRules, rewardLabel } from '../programs/program-rules';
+import type { LoyaltyActor } from '../settings/loyalty-actor';
+
+type Tx = Prisma.TransactionClient;
+type CardFilter = (typeof LOYALTY_CARD_FILTERS)[number];
+
+const LEDGER_ROWS = 100;
+
+/** Premios que todavía se pueden reclamar. */
+const claimable = (now: Date): Prisma.loyalty_rewardsWhereInput => ({
+  status: { in: ['available', 'reserved'] },
+  OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+});
+
+const CARD = {
+  id: true,
+  status: true,
+  cycle_no: true,
+  stamps_balance: true,
+  last_earned_at: true,
+  created_at: true,
+  customer: { select: { first_name: true, last_name: true, phone: true } },
+  enrolled_store: { select: { name: true } },
+  cycle_version: { select: { stamps_required: true } },
+} satisfies Prisma.loyalty_accountsSelect;
+type CardRow = Prisma.loyalty_accountsGetPayload<{ select: typeof CARD }>;
+
+/** Basta para reconocer a la persona sin mostrar su número. */
+export const maskPhone = (phone: string | null): string | null => {
+  const digits = phone?.replace(/\D/g, '') ?? '';
+  return digits.length >= 4 ? `••• ${digits.slice(-4)}` : null;
+};
+
+const nameOf = (person: { first_name: string; last_name: string } | null | undefined) =>
+  person ? `${person.first_name} ${person.last_name}`.trim() : null;
+
+const summary = (row: CardRow, rewards: number) => ({
+  id: row.id,
+  status: row.status,
+  cycle_no: row.cycle_no,
+  customer_name: nameOf(row.customer),
+  phone: maskPhone(row.customer.phone),
+  stamps: row.stamps_balance,
+  stamps_required: row.cycle_version.stamps_required,
+  rewards,
+  last_earned_at: row.last_earned_at,
+  enrolled_at: row.created_at,
+  enrolled_store: row.enrolled_store.name,
+});
+
+/** Las tarjetas de los clientes, con su libro y el ajuste a mano. */
+@Injectable()
+export class LoyaltyCustomersService {
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly programs: LoyaltyProgramsService,
+    private readonly ledger: LoyaltyLedgerService,
+    private readonly audit: AuditService,
+  ) {}
+
+  private get db(): Tx {
+    return this.prisma.withoutScope() as unknown as Tx;
+  }
+
+  async list(
+    actor: LoyaltyActor,
+    { page, limit, search = '', filter }: { page: number; limit: number; search?: string; filter: CardFilter },
+    now = new Date(),
+  ) {
+    const program = await this.program(actor);
+    if (!program) return { data: [], total: 0 };
+    const where: Prisma.loyalty_accountsWhereInput = {
+      program_id: program.id,
+      status: { not: 'closed' },
+      ...(filter === 'in_progress' ? { stamps_balance: { gt: 0 } } : {}),
+      ...(filter === 'owes' ? { stamps_balance: { lt: 0 } } : {}),
+      ...(filter === 'with_reward' ? { rewards: { some: claimable(now) } } : {}),
+      AND: search
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((word) => ({
+          customer: {
+            OR: [
+              { first_name: { contains: word, mode: 'insensitive' as const } },
+              { last_name: { contains: word, mode: 'insensitive' as const } },
+              { phone: { contains: word } },
+            ],
+          },
+        })),
+    };
+    const [total, rows] = await Promise.all([
+      this.db.loyalty_accounts.count({ where }),
+      this.db.loyalty_accounts.findMany({
+        where,
+        select: { ...CARD, _count: { select: { rewards: { where: claimable(now) } } } },
+        orderBy: [{ last_earned_at: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+    return { total, data: rows.map((row) => summary(row, row._count.rewards)) };
+  }
+
+  async detail(actor: LoyaltyActor, card_id: number, now = new Date()) {
+    const program = await this.program(actor);
+    const row =
+      program &&
+      (await this.db.loyalty_accounts.findFirst({
+        where: { id: card_id, program_id: program.id },
+        select: {
+          ...CARD,
+          ledger: { orderBy: { id: 'desc' }, take: LEDGER_ROWS, include: { store: { select: { name: true } } } },
+          rewards: { orderBy: { id: 'desc' }, take: 20, include: { used_store: { select: { name: true } } } },
+        },
+      }));
+    if (!row) throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+
+    const sources = (type: string) =>
+      row.ledger.flatMap((move) => (move.source_type === type && move.source_id ? [move.source_id] : []));
+    const [orders, layaways, actors] = await Promise.all([
+      this.db.orders.findMany({ where: { id: { in: sources('order') } }, select: { id: true, order_number: true } }),
+      this.db.layaway_plans.findMany({
+        where: { id: { in: sources('layaway') } },
+        select: { id: true, plan_number: true },
+      }),
+      this.db.users.findMany({
+        where: { id: { in: row.ledger.flatMap((move) => move.actor_user_id ?? []) } },
+        select: { id: true, first_name: true, last_name: true },
+      }),
+    ]);
+    const numbers = new Map<string, string>([
+      ...orders.map((order) => [`order:${order.id}`, order.order_number] as const),
+      ...layaways.map((plan) => [`layaway:${plan.id}`, plan.plan_number] as const),
+    ]);
+    const live = (reward: { status: string; expires_at: Date | null }) =>
+      ['available', 'reserved'].includes(reward.status) && (!reward.expires_at || reward.expires_at > now);
+    return {
+      ...summary(row, row.rewards.filter(live).length),
+      ledger: row.ledger.map((move) => ({
+        id: String(move.id),
+        kind: move.kind,
+        stamps: move.stamps,
+        cycle_no: move.cycle_no,
+        store: move.store.name,
+        source_type: move.source_type,
+        source_number: numbers.get(`${move.source_type}:${move.source_id}`) ?? null,
+        reason: move.reason,
+        actor: nameOf(actors.find((person) => person.id === move.actor_user_id)),
+        created_at: move.created_at,
+      })),
+      /** Hay movimientos más viejos que no se muestran. */
+      ledger_truncated: row.ledger.length === LEDGER_ROWS,
+      reward_history: row.rewards.map((reward) => ({
+        id: reward.id,
+        label: rewardLabel(
+          {
+            reward_type: reward.reward_type as LoyaltyProgramRules['reward_type'],
+            reward_value: reward.reward_value && Number(reward.reward_value),
+            reward_max_discount: reward.max_discount && Number(reward.max_discount),
+          },
+          reward.product_name,
+        ),
+        // Venció aunque el trabajo de la noche no lo haya marcado.
+        status: reward.status === 'available' && !live(reward) ? 'expired' : reward.status,
+        expires_at: reward.expires_at,
+        used_at: reward.used_at,
+        used_store: reward.used_store?.name ?? null,
+      })),
+    };
+  }
+
+  async adjust(
+    actor: LoyaltyActor,
+    card_id: number,
+    input: { stamps: number; reason: string; idempotency_key: string },
+    now = new Date(),
+  ) {
+    const program = await this.program(actor);
+    const card =
+      program &&
+      (await this.db.loyalty_accounts.findFirst({
+        where: { id: card_id, program_id: program.id },
+        select: { id: true, stamps_balance: true },
+      }));
+    if (!card) throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+    const { balance, written } = await this.ledger.adjust(
+      card.id,
+      { ...input, store_id: actor.store_id, actor_user_id: actor.user_id },
+      now,
+    );
+    if (written) {
+      await this.audit.log({
+        userId: actor.user_id,
+        storeId: actor.store_id,
+        organizationId: actor.organization_id,
+        action: 'LOYALTY_CARD_ADJUSTED',
+        resource: AuditResource.SETTINGS,
+        resourceId: card.id,
+        oldValues: { stamps: card.stamps_balance },
+        newValues: { stamps: balance, adjustment: input.stamps, reason: input.reason },
+      });
+    }
+    return this.detail(actor, card.id, now);
+  }
+
+  private async program(actor: LoyaltyActor) {
+    await this.programs.assertAvailable(actor.store_id);
+    return this.programs.joined(actor.store_id);
+  }
+}

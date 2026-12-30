@@ -1,0 +1,350 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Client } from 'pg';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { LoyaltyCustomersService } from '../cards/loyalty-customers.service';
+import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import type { LoyaltyActor } from '../settings/loyalty-actor';
+import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
+import { LoyaltyStoreSettingsService } from '../settings/loyalty-store-settings.service';
+import { LoyaltyCatalogService } from './loyalty-catalog.service';
+import { LoyaltyProgramsService } from './loyalty-programs.service';
+import { EXAMPLE_RULES, type LoyaltyProgramRules } from './program-rules';
+
+const CORE = join(__dirname, '../../../../../prisma/migrations/20270626090000_loyalty_core/migration.sql');
+const NOW = new Date('2027-07-05T17:00:00Z');
+const DAY = 86_400_000;
+const later = (days: number) => new Date(NOW.getTime() + days * DAY);
+const DESIGN = {
+  name: 'Tarjeta', card_title: null, icon: 'star', bg_color: '#A5301E', fg_color: '#FFFFFF', accent_color: '#FFFFFF',
+};
+const code = (name: string) => expect.objectContaining({ errorCode: name });
+
+describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)', () => {
+  jest.setTimeout(120_000);
+  const prisma = new GlobalPrismaService();
+  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const settings = new LoyaltySettingsService(prisma, audit as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings);
+  const catalog = new LoyaltyCatalogService(prisma, { signUrl: async (key?: string | null) => key ?? undefined } as never);
+  const programs = new LoyaltyProgramsService(prisma, settings, catalog, audit as never);
+  const customers = new LoyaltyCustomersService(prisma, programs, ledger, audit as never);
+  const qr = { generateDataUrl: jest.fn().mockResolvedValue('data:image/png;base64,AA==') };
+  const options = new LoyaltyStoreSettingsService(prisma, settings, audit as never, qr as never);
+  const run = Date.now();
+  let db: Client;
+  let organization_id: number;
+  let role_id: number;
+  let next = 0;
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    db = new Client({ connectionString: process.env.DATABASE_URL!.split('?')[0] });
+    await db.connect();
+    // Los únicos parciales y el disparador del libro solo están en la migración.
+    await db.query(readFileSync(CORE, 'utf8'));
+    organization_id = (
+      await prisma.organizations.create({
+        data: { name: 'Fidelidad', slug: `fid-${run}`, email: `fid-${run}@example.com` },
+      })
+    ).id;
+    const role = await db.query<{ id: number }>('INSERT INTO roles (name, organization_id) VALUES ($1, $2) RETURNING id', [
+      `fid-${run}`, organization_id,
+    ]);
+    role_id = role.rows[0].id;
+    const permission = await db.query<{ id: number }>(
+      `INSERT INTO permissions (name, path, method) VALUES ('store:loyalty:manage', '/fid-${run}', 'PATCH')
+       ON CONFLICT (name) DO UPDATE SET status = 'active' RETURNING id`,
+    );
+    await db.query('INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2)', [role_id, permission.rows[0].id]);
+    await settings.updatePlatform({ enabled: true, all_stores: true }, null);
+  });
+
+  afterAll(async () => {
+    await db.end();
+    await prisma.$disconnect();
+  });
+
+  const newUser = async (first_name = 'Persona') => {
+    const key = `${run}-${++next}`;
+    return (
+      await prisma.users.create({
+        data: {
+          organization_id, email: `f-${key}@example.com`, username: `f-${key}`, password: 'x',
+          first_name, last_name: 'Prueba', phone: '3000000000',
+        },
+      })
+    ).id;
+  };
+  const newStore = async (name = 'Sede') => {
+    const key = `${run}-${++next}`;
+    const { id } = await prisma.stores.create({
+      data: { name, slug: `fid-${key}`, organization_id, industries: ['retail'], timezone: 'America/Bogota' },
+    });
+    return id;
+  };
+  const newProduct = async (store_id: number, name: string, extra: Record<string, unknown> = {}) =>
+    (
+      await prisma.products.create({
+        data: { store_id, name, slug: `p-${run}-${++next}`, base_price: 22_000, cost_price: 9_000, ...extra },
+      })
+    ).id;
+  const allow = (user_id: number, store_id: number) =>
+    db.query('INSERT INTO user_roles (user_id, role_id, store_id) VALUES ($1, $2, $3)', [user_id, role_id, store_id]);
+
+  /** Una sede con su dueño y su producto, sin programa todavía. */
+  const newShop = async () => {
+    const store_id = await newStore();
+    const user_id = await newUser('Dueño');
+    await allow(user_id, store_id);
+    const actor: LoyaltyActor = { store_id, organization_id, user_id, is_super_admin: false };
+    const reward_product_id = await newProduct(store_id, 'Hamburguesa');
+    const rules: LoyaltyProgramRules = { ...EXAMPLE_RULES, reward_product_id };
+    return { actor, store_id, rules };
+  };
+  const activeShop = async (change: Partial<LoyaltyProgramRules> = {}) => {
+    const shop = await newShop();
+    const draft = await programs.create(shop.actor, { design: DESIGN, rules: { ...shop.rules, ...change } }, NOW);
+    const program = await programs.activate(shop.actor, draft.id, true, NOW);
+    return { ...shop, rules: program.rules, program };
+  };
+  const newCard = async (program_id: number, store_id: number) => {
+    const { current_version_id } = await prisma.loyalty_programs.findUniqueOrThrow({ where: { id: program_id } });
+    return (
+      await prisma.loyalty_accounts.create({
+        data: {
+          organization_id, program_id, customer_id: await newUser('Clienta'), cycle_version_id: current_version_id!,
+          enrolled_store_id: store_id, created_at: NOW,
+        },
+      })
+    ).id;
+  };
+  let keys = 0;
+  const adjust = (actor: LoyaltyActor, card: number, stamps: number, idempotency_key = `ajuste-${++keys}-x`) =>
+    customers.adjust(actor, card, { stamps, reason: 'Corrección de prueba', idempotency_key }, NOW);
+
+  it('apagada en Vendix o bloqueada en la tienda, nada responde ni se guarda', async () => {
+    const { actor, store_id, rules } = await newShop();
+    const everything = () => [
+      programs.overview(actor, NOW),
+      programs.create(actor, { design: DESIGN, rules }, NOW),
+      programs.assertAvailable(store_id),
+      customers.list(actor, { page: 1, limit: 20, filter: 'all' }, NOW),
+      customers.detail(actor, 1, NOW),
+      adjust(actor, 1, 1),
+      options.read(store_id),
+      options.update(actor, { enabled: true }),
+      options.ownQr(actor, NOW),
+    ];
+    const refuses = async () => {
+      for (const attempt of await Promise.allSettled(everything())) {
+        expect(attempt).toMatchObject({ status: 'rejected', reason: code('LOYALTY_NOT_AVAILABLE') });
+      }
+      expect(await prisma.loyalty_programs.count({ where: { owner_store_id: store_id } })).toBe(0);
+    };
+    await settings.updatePlatform({ enabled: false }, null);
+    try {
+      await refuses();
+      expect(await prisma.store_loyalty_settings.count({ where: { store_id } })).toBe(0);
+    } finally {
+      await settings.updatePlatform({ enabled: true }, null);
+    }
+    await prisma.store_loyalty_settings.create({ data: { store_id, blocked: true } });
+    await refuses();
+  });
+
+  it('abre con un ejemplo; el borrador se guarda incompleto y no se activa hasta tener premio y aceptar la marca', async () => {
+    const { actor, store_id, rules } = await newShop();
+    const first = await programs.overview(actor, NOW);
+    expect(first).toMatchObject({ program: null, previous: null, example: { rules: { stamps_required: 8 } } });
+
+    const draft = await programs.create(actor, { design: DESIGN, rules: EXAMPLE_RULES }, NOW);
+    expect(draft).toMatchObject({ status: 'draft', version: 1, missing: 'Escoge el producto que se gana.' });
+    await expect(programs.create(actor, { design: DESIGN, rules }, NOW)).rejects.toEqual(code('LOYALTY_PROGRAM_STATE'));
+    await expect(programs.activate(actor, draft.id, true, NOW)).rejects.toEqual(code('LOYALTY_RULES_INVALID'));
+    await programs.update(actor, draft.id, { rules }, NOW);
+    await expect(programs.activate(actor, draft.id, false, NOW)).rejects.toEqual(code('LOYALTY_RULES_INVALID'));
+    expect((await options.read(store_id)).enabled).toBe(false);
+
+    const active = await programs.activate(actor, draft.id, true, NOW);
+    expect(active).toMatchObject({ status: 'active', version: 1, reward_label: 'Hamburguesa gratis', missing: null });
+    expect((await options.read(store_id)).enabled).toBe(true);
+    await expect(programs.create(actor, { design: DESIGN, rules }, NOW)).rejects.toEqual(code('LOYALTY_STORE_HAS_PROGRAM'));
+  });
+
+  it('dos personas que crean a la vez dejan un solo borrador', async () => {
+    const { actor, store_id, rules } = await newShop();
+    const tries = await Promise.allSettled([1, 2, 3].map(() => programs.create(actor, { design: DESIGN, rules }, NOW)));
+    expect(tries.filter((one) => one.status === 'fulfilled')).toHaveLength(1);
+    expect(await prisma.loyalty_programs.count({ where: { owner_store_id: store_id } })).toBe(1);
+  });
+
+  it('no acepta un premio de otra tienda, por peso o apagado, ni colores que no se leen', async () => {
+    const { actor, store_id, rules } = await newShop();
+    const other = await newShop();
+    for (const reward_product_id of [
+      other.rules.reward_product_id,
+      await newProduct(store_id, 'Queso', { pricing_type: 'weight' }),
+      await newProduct(store_id, 'Viejo', { state: 'archived' }),
+    ]) {
+      await expect(
+        programs.create(actor, { design: DESIGN, rules: { ...rules, reward_product_id } }, NOW),
+      ).rejects.toEqual(code('LOYALTY_RULES_INVALID'));
+    }
+    await expect(
+      programs.create(actor, { design: { ...DESIGN, fg_color: '#A5301E' }, rules }, NOW),
+    ).rejects.toEqual(code('LOYALTY_RULES_INVALID'));
+  });
+
+  it('cambiar las reglas crea una versión y no toca la tarjeta empezada; el diseño no crea ninguna', async () => {
+    const { actor, store_id, rules, program } = await activeShop();
+    const started = await newCard(program.id, store_id);
+    await adjust(actor, started, 2);
+
+    const painted = await programs.update(actor, program.id, { design: { ...DESIGN, name: 'Otra' }, rules }, NOW);
+    expect(painted).toMatchObject({ version: 1, design: { name: 'Otra' } });
+    const changed = await programs.update(actor, program.id, { rules: { ...rules, stamps_required: 5 } }, NOW);
+    expect(changed).toMatchObject({ version: 2, rules: { stamps_required: 5 } });
+
+    expect(await customers.detail(actor, started, NOW)).toMatchObject({ stamps: 2, stamps_required: 8 });
+    const fresh = await newCard(program.id, store_id);
+    expect(await customers.detail(actor, fresh, NOW)).toMatchObject({ stamps: 0, stamps_required: 5 });
+  });
+
+  it('terminar cuenta las tarjetas a medias, anuncia la fecha y deja abrir otra tarjeta', async () => {
+    const { actor, store_id, rules, program } = await activeShop();
+    await adjust(actor, await newCard(program.id, store_id), 2);
+    await newCard(program.id, store_id);
+    await expect(programs.end(actor, program.id, '2027-07-04', NOW)).rejects.toEqual(code('LOYALTY_RULES_INVALID'));
+    await expect(programs.end(actor, program.id, '2027-02-31', NOW)).rejects.toEqual(code('LOYALTY_RULES_INVALID'));
+
+    const ending = await programs.end(actor, program.id, '2027-07-10', NOW);
+    expect(ending).toMatchObject({ ends_on: '2027-07-10', counts: { cards: 2, half_way: 1, live_rewards: 0 } });
+    // 11:59 p. m. de la tienda.
+    expect(ending.ends_at).toEqual(new Date('2027-07-11T04:59:59.999Z'));
+    expect(ending.conditions.join(' ')).toContain('Termina el 10/07/2027');
+    expect((await programs.activate(actor, program.id, true, NOW)).ends_on).toBeNull();
+
+    await programs.end(actor, program.id, '2027-07-10', NOW);
+    await expect(programs.update(actor, program.id, { rules }, later(10))).rejects.toEqual(code('LOYALTY_PROGRAM_STATE'));
+    const after = await programs.overview(actor, later(10));
+    expect(after).toMatchObject({ program: null, previous: { id: program.id } });
+    const second = await programs.create(actor, { design: DESIGN, rules }, later(10));
+    expect(await programs.activate(actor, second.id, true, later(10))).toMatchObject({ status: 'active' });
+    expect((await prisma.loyalty_programs.findUniqueOrThrow({ where: { id: program.id } })).status).toBe('ended');
+  });
+
+  it('compartir pide permiso en las dos sedes y el producto equivalente', async () => {
+    const { actor, store_id, rules, program } = await activeShop();
+    const branch = await newStore('Sede Norte');
+    const equal = await newProduct(branch, 'Hamburguesa Norte');
+    const share = (reward_product_id: number | null) =>
+      programs.share(
+        actor, program.id,
+        { store_id: branch, reward_product_id, reward_variant_id: null, earn_product_ids: [] }, NOW,
+      );
+    expect(await programs.candidates(actor, program.id, NOW)).toContainEqual({
+      store_id: branch, name: 'Sede Norte', blocked: 'no_permission',
+    });
+    await expect(share(equal)).rejects.toEqual(code('LOYALTY_SHARE_FORBIDDEN'));
+
+    await allow(actor.user_id, branch);
+    await expect(share(null)).rejects.toEqual(code('LOYALTY_STORE_ITEMS_MISSING'));
+    // El producto de la dueña no existe en la otra sede.
+    await expect(share(rules.reward_product_id)).rejects.toEqual(code('LOYALTY_RULES_INVALID'));
+    expect(await prisma.loyalty_program_stores.count({ where: { program_id: program.id } })).toBe(1);
+
+    const shared = await share(equal);
+    expect(shared.stores).toEqual([
+      expect.objectContaining({ store_id, is_owner: true }),
+      expect.objectContaining({ store_id: branch, reward_product: expect.objectContaining({ id: equal }) }),
+    ]);
+
+    // La otra sede la ve, pero no la cambia.
+    const guest = { ...actor, store_id: branch };
+    expect((await programs.overview(guest, NOW)).program).toMatchObject({ id: program.id, is_owner: false });
+    await expect(programs.pause(guest, program.id, NOW)).rejects.toEqual(code('LOYALTY_PROGRAM_NOT_OWNER'));
+
+    // Otro premio: cada sede escoge el suyo. Otra regla: conserva el que tenía.
+    expect(await programs.update(actor, program.id, { rules: { ...rules, stamps_required: 9 } }, NOW)).toMatchObject({
+      version: 2, stores: [{}, { reward_product: { id: equal } }],
+    });
+    const other = { ...rules, reward_product_id: await newProduct(store_id, 'Perro') };
+    await expect(programs.update(actor, program.id, { rules: other }, NOW)).rejects.toEqual(code('LOYALTY_STORE_ITEMS_MISSING'));
+
+    const alone = await programs.unshare(actor, program.id, branch, NOW);
+    expect(alone.stores).toHaveLength(1);
+    expect((await programs.overview(guest, NOW)).program).toBeNull();
+  });
+
+  it('una sede de otro dueño no ve ni toca el programa ni sus tarjetas', async () => {
+    const { store_id, program, rules } = await activeShop();
+    const card = await newCard(program.id, store_id);
+    const stranger = (await activeShop()).actor;
+    await expect(programs.update(stranger, program.id, { rules }, NOW)).rejects.toEqual(code('LOYALTY_PROGRAM_NOT_FOUND'));
+    await expect(customers.detail(stranger, card, NOW)).rejects.toEqual(code('LOYALTY_CARD_NOT_FOUND'));
+    await expect(adjust(stranger, card, 1)).rejects.toEqual(code('LOYALTY_CARD_NOT_FOUND'));
+    expect((await customers.list(stranger, { page: 1, limit: 20, filter: 'all' }, NOW)).total).toBe(0);
+  });
+
+  it('el ajuste escribe motivo y persona, una sola vez, y no deja la tarjeta en contra', async () => {
+    const { actor, store_id, program } = await activeShop();
+    const card = await newCard(program.id, store_id);
+    await adjust(actor, card, 2, 'la-misma-llave');
+    const detail = await adjust(actor, card, 2, 'la-misma-llave');
+    expect(detail).toMatchObject({ stamps: 2, phone: '••• 0000' });
+    expect(detail.ledger).toEqual([
+      expect.objectContaining({ kind: 'manual', stamps: 2, reason: 'Corrección de prueba', actor: 'Dueño Prueba' }),
+    ]);
+    await expect(adjust(actor, card, 4)).rejects.toEqual(code('LOYALTY_ADJUST_NOT_ALLOWED'));
+    await expect(adjust(actor, card, -3)).rejects.toEqual(code('LOYALTY_ADJUST_NOT_ALLOWED'));
+    await expect(
+      customers.adjust(actor, card, { stamps: 1, reason: 'corto', idempotency_key: 'otra-llave' }, NOW),
+    ).rejects.toEqual(code('LOYALTY_ADJUST_NOT_ALLOWED'));
+    expect((await customers.detail(actor, card, NOW)).stamps).toBe(2);
+  });
+
+  it('completar a mano entrega el premio; quitar después lo anula y devuelve el avance', async () => {
+    const { actor, store_id, program } = await activeShop({ stamps_required: 3, welcome_stamps: 0 });
+    const card = await newCard(program.id, store_id);
+    const full = await adjust(actor, card, 3);
+    expect(full).toMatchObject({ stamps: 0, rewards: 1, reward_history: [{ label: 'Hamburguesa gratis', status: 'available' }] });
+    expect((await customers.list(actor, { page: 1, limit: 20, filter: 'with_reward', search: 'clienta' }, NOW)).total).toBe(1);
+    expect(await adjust(actor, card, -1)).toMatchObject({ stamps: 2, rewards: 0, reward_history: [{ status: 'voided' }] });
+  });
+
+  it('avisa si cambió la dirección del QR impreso', async () => {
+    const { actor, store_id } = await newShop();
+    await expect(options.ownQr(actor, NOW)).rejects.toEqual(code('ORG_DOMAIN_001'));
+    const domain = await prisma.domain_settings.create({
+      data: {
+        hostname: `uno-${run}.example.com`, store_id, organization_id, app_type: 'STORE_ECOMMERCE',
+        domain_type: 'ecommerce', status: 'active', is_primary: true,
+      },
+    });
+    expect(await options.ownQr(actor, NOW)).toMatchObject({ url: `https://uno-${run}.example.com/fidelidad` });
+    expect((await options.read(store_id)).own_qr.outdated).toBe(false);
+    await prisma.domain_settings.update({ where: { id: domain.id }, data: { hostname: `dos-${run}.example.com` } });
+    expect((await options.read(store_id)).own_qr).toMatchObject({
+      outdated: true, current_url: `https://dos-${run}.example.com/fidelidad`,
+    });
+  });
+
+  it('calcula el costo con las ventas de la tienda', async () => {
+    const { store_id, rules } = await newShop();
+    const at = later(-5);
+    for (const [grand_total, shipping_cost] of [[36_000, 6_000], [30_000, 0], [5_000, 0]]) {
+      await prisma.orders.create({
+        data: {
+          store_id, order_number: `F-${run}-${++next}`, state: 'finished', subtotal_amount: grand_total,
+          grand_total, shipping_cost, created_at: at,
+        },
+      });
+    }
+    // Dos ventas de $30.000 sin envío; la de $5.000 no llega a la mínima.
+    expect(await catalog.estimate(store_id, rules, NOW)).toMatchObject({
+      reward_cost: 9_000, sales_per_reward: 210_000, percent: 4.3, sales_basis: 'history',
+    });
+  });
+});

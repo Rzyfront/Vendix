@@ -1,0 +1,230 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { S3Service } from '@common/services/s3.service';
+import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
+import { resolveUserStorePermissions } from '@common/utils/user-store-permissions.util';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { COMPLETED_SALE_STATES } from '../../analytics/analytics-metrics.contract';
+import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
+import { LOYALTY_MANAGE_PERMISSION } from '../loyalty.constants';
+import type { LoyaltyActor } from '../settings/loyalty-actor';
+import { estimateReward, type LoyaltyProgramRules, type RewardEstimate } from './program-rules';
+
+type Tx = Prisma.TransactionClient;
+
+const DAY = 86_400_000;
+const SALES_WINDOW_DAYS = 90;
+const PRICED = {
+  product_variants: { orderBy: { id: 'asc' } },
+  product_tax_assignments: { include: { tax_categories: { include: { tax_rates: true } } } },
+} satisfies Prisma.productsInclude;
+type PricedProduct = Prisma.productsGetPayload<{ include: typeof PRICED }>;
+
+/** Lo que se puede vender: por peso no, porque un premio es una unidad. */
+const sellable = (store_id: number) =>
+  ({ store_id, state: 'active', is_sellable: true, pricing_type: 'unit' }) satisfies Prisma.productsWhereInput;
+
+export interface LoyaltyProductOption {
+  id: number;
+  name: string;
+  /** Con impuestos. */
+  price: number;
+  /** Tiene costo registrado. */
+  has_cost: boolean;
+  variants: Array<{ id: number; name: string; price: number }>;
+}
+
+export interface LoyaltyStoreInfo {
+  id: number;
+  name: string;
+  timezone: string;
+  logo_url: string | null;
+  brand_color: string | null;
+}
+
+const priceOf = (product: PricedProduct, variant: PricedProduct['product_variants'][number] | null) =>
+  calculateVariantFinalPrice(
+    variant as Parameters<typeof calculateVariantFinalPrice>[0],
+    product as unknown as Parameters<typeof calculateVariantFinalPrice>[1],
+  );
+
+const average = (values: number[]): number | null =>
+  values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+
+/** Lo que la tarjeta necesita saber de la tienda, sus productos y sus ventas. */
+@Injectable()
+export class LoyaltyCatalogService {
+  private readonly logger = new Logger(LoyaltyCatalogService.name);
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly s3: S3Service,
+  ) {}
+
+  private get db(): Tx {
+    return this.prisma.withoutScope() as unknown as Tx;
+  }
+
+  /** El logo sale de la misma parte que el del panel; sin firmar no abre. */
+  async store(store_id: number): Promise<LoyaltyStoreInfo> {
+    const store = await this.db.stores.findUniqueOrThrow({
+      where: { id: store_id },
+      select: { id: true, name: true, timezone: true, logo_url: true, store_settings: { select: { settings: true } } },
+    });
+    const settings = store.store_settings?.settings as {
+      general?: { timezone?: string };
+      branding?: { primary_color?: string; logo_url?: string | null };
+    } | null;
+    const logo = settings?.branding?.logo_url || store.logo_url;
+    let logo_url: string | null = null;
+    try {
+      logo_url = (await this.s3.signUrl(logo)) ?? null;
+    } catch (error) {
+      this.logger.warn(`No se pudo firmar el logo de la tienda ${store_id}: ${String(error)}`);
+    }
+    return {
+      id: store.id,
+      name: store.name,
+      timezone: resolveTimezoneCascade(store.timezone, settings?.general?.timezone),
+      logo_url,
+      brand_color: settings?.branding?.primary_color ?? null,
+    };
+  }
+
+  /** Quien toca otra sede debe poder configurar la fidelidad también allá. */
+  async canManage(actor: LoyaltyActor, store_id: number): Promise<boolean> {
+    if (actor.store_id === store_id || actor.is_super_admin) return true;
+    const granted = await resolveUserStorePermissions(this.prisma as never, actor.user_id, store_id);
+    return granted.includes(LOYALTY_MANAGE_PERMISSION);
+  }
+
+  async assertManages(actor: LoyaltyActor, store_id: number): Promise<void> {
+    const store = await this.db.stores.findFirst({
+      where: { id: store_id, organization_id: actor.organization_id, is_active: true },
+      select: { id: true },
+    });
+    if (!store || !(await this.canManage(actor, store_id))) {
+      throw new VendixHttpException(ErrorCodes.LOYALTY_SHARE_FORBIDDEN);
+    }
+  }
+
+  async products(store_id: number, search = ''): Promise<LoyaltyProductOption[]> {
+    const name = search.trim();
+    const rows = await this.db.products.findMany({
+      where: { ...sellable(store_id), ...(name ? { name: { contains: name, mode: 'insensitive' } } : {}) },
+      include: PRICED,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take: 30,
+    });
+    return rows.map((product) => ({
+      id: product.id,
+      name: product.name,
+      price: priceOf(product, null),
+      has_cost: Number(product.cost_price ?? 0) > 0,
+      variants: product.product_variants.map((variant) => ({
+        id: variant.id,
+        name: variant.name ?? variant.sku,
+        price: priceOf(product, variant),
+      })),
+    }));
+  }
+
+  categories(store_id: number, search = ''): Promise<Array<{ id: number; name: string }>> {
+    const name = search.trim();
+    return this.db.categories.findMany({
+      where: { store_id, state: 'active', ...(name ? { name: { contains: name, mode: 'insensitive' } } : {}) },
+      select: { id: true, name: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take: 30,
+    });
+  }
+
+  /** Los productos y categorías son de la sede y se pueden vender. */
+  async assertItems(
+    tx: Tx,
+    store_id: number,
+    items: {
+      reward_product_id: number | null;
+      reward_variant_id: number | null;
+      earn_product_ids: number[];
+      earn_category_ids: number[];
+    },
+  ): Promise<void> {
+    const invalid = (message: string) => new VendixHttpException(ErrorCodes.LOYALTY_RULES_INVALID, message);
+    if (items.reward_product_id) {
+      const reward = await tx.products.findFirst({
+        where: { id: items.reward_product_id, ...sellable(store_id) },
+        select: { product_variants: { select: { id: true } } },
+      });
+      if (!reward) throw invalid('El producto del premio no está disponible para la venta o se vende por peso.');
+      if (items.reward_variant_id && !reward.product_variants.some(({ id }) => id === items.reward_variant_id)) {
+        throw invalid('Esa presentación no es del producto que escogiste como premio.');
+      }
+    }
+    const products = [...new Set(items.earn_product_ids)];
+    if (products.length) {
+      const found = await tx.products.count({ where: { id: { in: products }, store_id } });
+      if (found !== products.length) throw invalid('Uno de los productos que suman sello no es de esa tienda.');
+    }
+    const categories = [...new Set(items.earn_category_ids)];
+    if (categories.length) {
+      const found = await tx.categories.count({ where: { id: { in: categories }, store_id } });
+      if (found !== categories.length) throw invalid('Una de las categorías que suman sello no es de esa tienda.');
+    }
+  }
+
+  /** Cuánto cuesta cada premio con estas reglas, según las ventas de los últimos 90 días. */
+  async estimate(store_id: number, rules: LoyaltyProgramRules, now = new Date()): Promise<RewardEstimate | null> {
+    const [average_sale, average_item, reward] = await Promise.all([
+      this.averageSale(store_id, rules.min_purchase, now),
+      rules.earn_mode === 'product' ? this.averageItem(store_id, rules) : null,
+      rules.reward_product_id ? this.rewardCost(store_id, rules.reward_product_id, rules.reward_variant_id) : null,
+    ]);
+    return estimateReward(rules, { average_sale, average_item, reward });
+  }
+
+  /** Productos con impuestos, sin envío ni propina: lo mismo que cuenta para el sello. */
+  private async averageSale(store_id: number, min_purchase: number, now: Date): Promise<number | null> {
+    const [row] = await this.db.$queryRaw<Array<{ average: number | null }>>(Prisma.sql`
+      SELECT AVG(base)::float8 AS average
+        FROM (SELECT grand_total - COALESCE(shipping_cost, 0) - COALESCE(tip_amount, 0) AS base
+                FROM orders
+               WHERE store_id = ${store_id}
+                 AND state::text IN (${Prisma.join([...COMPLETED_SALE_STATES])})
+                 AND created_at >= ${new Date(now.getTime() - SALES_WINDOW_DAYS * DAY)}) sales
+       WHERE base > 0 AND base >= ${min_purchase}`);
+    return row?.average ?? null;
+  }
+
+  private async averageItem(store_id: number, rules: LoyaltyProgramRules): Promise<number | null> {
+    const rows = await this.db.products.findMany({
+      where: {
+        store_id,
+        state: 'active',
+        OR: [
+          { id: { in: rules.earn_product_ids } },
+          { product_categories: { some: { category_id: { in: rules.earn_category_ids } } } },
+        ],
+      },
+      include: PRICED,
+      take: 200,
+    });
+    return average(rows.map((product) => priceOf(product, null)).filter((price) => price > 0));
+  }
+
+  /** Con «cualquier presentación» se toma la más cara: el costo no debe quedarse corto. */
+  private async rewardCost(store_id: number, product_id: number, variant_id: number | null) {
+    const product = await this.db.products.findFirst({ where: { id: product_id, store_id }, include: PRICED });
+    if (!product) return null;
+    const variants = product.product_variants.filter(({ id }) => variant_id == null || id === variant_id);
+    const costs = variants.length
+      ? variants.map((variant) => Number(variant.cost_price ?? product.cost_price ?? 0))
+      : [Number(product.cost_price ?? 0)];
+    const prices = variants.length
+      ? variants.map((variant) => priceOf(product, variant))
+      : [priceOf(product, null)];
+    const cost = Math.max(...costs);
+    return { cost: cost > 0 ? cost : null, price: Math.max(...prices) };
+  }
+}

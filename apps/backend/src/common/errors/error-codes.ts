@@ -7831,6 +7831,51 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'La tarjeta de fidelidad no está disponible para esta tienda.',
   },
+  LOYALTY_PROGRAM_NOT_FOUND: {
+    code: 'LOYALTY_PROGRAM_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Esa tarjeta de fidelidad no existe en esta tienda.',
+  },
+  LOYALTY_PROGRAM_NOT_OWNER: {
+    code: 'LOYALTY_PROGRAM_NOT_OWNER',
+    httpStatus: 403,
+    devMessage: 'Solo la tienda que creó la tarjeta puede cambiarla.',
+  },
+  LOYALTY_PROGRAM_STATE: {
+    code: 'LOYALTY_PROGRAM_STATE',
+    httpStatus: 409,
+    devMessage: 'La tarjeta de fidelidad cambió de estado. Vuelve a abrir la pantalla.',
+  },
+  LOYALTY_STORE_HAS_PROGRAM: {
+    code: 'LOYALTY_STORE_HAS_PROGRAM',
+    httpStatus: 409,
+    devMessage: 'Esa tienda ya tiene una tarjeta de fidelidad.',
+  },
+  LOYALTY_RULES_INVALID: {
+    code: 'LOYALTY_RULES_INVALID',
+    httpStatus: 400,
+    devMessage: 'Revisa las reglas de la tarjeta de fidelidad.',
+  },
+  LOYALTY_STORE_ITEMS_MISSING: {
+    code: 'LOYALTY_STORE_ITEMS_MISSING',
+    httpStatus: 400,
+    devMessage: 'Falta elegir los productos equivalentes de cada tienda.',
+  },
+  LOYALTY_SHARE_FORBIDDEN: {
+    code: 'LOYALTY_SHARE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage: 'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
+  },
+  LOYALTY_CARD_NOT_FOUND: {
+    code: 'LOYALTY_CARD_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Esa tarjeta no existe en el programa de esta tienda.',
+  },
+  LOYALTY_ADJUST_NOT_ALLOWED: {
+    code: 'LOYALTY_ADJUST_NOT_ALLOWED',
+    httpStatus: 409,
+    devMessage: 'No se pudo corregir el avance de esta tarjeta.',
+  },
   LOYALTY_ENCRYPTION_KEY_MISSING: {
     code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
     httpStatus: 500,

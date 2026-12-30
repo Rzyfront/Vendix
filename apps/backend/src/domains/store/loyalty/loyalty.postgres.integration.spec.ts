@@ -14,7 +14,7 @@ import { isLoyaltyOpen, LoyaltySettingsService } from './settings/loyalty-settin
 
 const MIGRATIONS = join(__dirname, '../../../../prisma/migrations');
 const NAMES = readdirSync(MIGRATIONS)
-  .filter((name) => /^20270626\d+_(loyalty_|refunds_created_at)/.test(name))
+  .filter((name) => /^\d+_(loyalty_|refunds_created_at)/.test(name))
   .sort();
 
 const OURS = `(rel.relname LIKE 'loyalty_%' OR rel.relname IN ('store_loyalty_settings', 'coupons', 'crm_campaigns', 'refunds'))`;

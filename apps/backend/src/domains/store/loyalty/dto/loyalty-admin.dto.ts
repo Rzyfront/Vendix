@@ -10,7 +10,7 @@ import {
 } from 'class-validator';
 
 /** El valor tal como llegó: la conversión implícita volvería `true` a "false". */
-const Raw = (key: string) =>
+export const Raw = (key: string) =>
   Transform(({ obj }: { obj: Record<string, unknown> }) => obj[key]);
 
 export class UpdateLoyaltyPlatformDto {

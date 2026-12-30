@@ -38,10 +38,15 @@ export async function readLoyaltyPlatform(
   return parseLoyaltyPlatform(row?.value);
 }
 
-/** Con la función apagada, las pantallas de roles no muestran sus permisos. */
+/**
+ * Con la función apagada, las pantallas de roles no muestran sus permisos. Con
+ * `store_id`, tampoco si Vendix no se la ofrece a esa tienda.
+ */
 export async function hideLoyaltyPermissions(
   prisma: Pick<PrismaClient, 'platform_settings'>,
+  store_id?: number,
 ): Promise<{ NOT?: { name: { startsWith: string } } }> {
-  const { enabled } = await readLoyaltyPlatform(prisma);
-  return enabled ? {} : { NOT: { name: { startsWith: LOYALTY_PERMISSION_PREFIX } } };
+  const { enabled, all_stores, stores } = await readLoyaltyPlatform(prisma);
+  const offered = store_id == null || all_stores || stores.includes(store_id);
+  return enabled && offered ? {} : { NOT: { name: { startsWith: LOYALTY_PERMISSION_PREFIX } } };
 }

@@ -648,6 +648,19 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     expect(await evaluate(during)).toMatchObject({ stamps: 0, reason: 'program_inactive' });
   });
 
+  it('lo pagado antes de pausar conserva su sello aunque se mida después; lo de la pausa no', async () => {
+    const w = await world();
+    const pay = (days: number) => sell(w, 30_000, { paid_at: day(days) });
+    const [before, during, after] = [await pay(1), await pay(3), await pay(5)];
+    const change = (data: Prisma.loyalty_programsUncheckedUpdateInput) =>
+      prisma.loyalty_programs.update({ where: { id: w.program_id }, data });
+    await change({ status: 'paused', paused_at: day(2) });
+    expect(await evaluate(before)).toMatchObject({ stamps: 1, balance: 1 });
+    await change({ status: 'active', resumed_at: day(4) });
+    expect(await evaluate(during)).toMatchObject({ stamps: 0, reason: 'program_inactive' });
+    expect(await evaluate(after)).toMatchObject({ stamps: 1, balance: 2 });
+  });
+
   it('«Termina» al completar: no da más sellos, y si se anula el premio entran las que esperaban', async () => {
     const w = await world({ stamps_required: 3, on_complete: 'stop' });
     const [first] = await fill(w, 3);
