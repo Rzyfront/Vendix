@@ -1,4 +1,15 @@
-import { IsIn, IsInt, IsOptional, IsString, IsUrl, Matches, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Matches,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { BillingProfileDto } from './billing-profile.dto';
 import { AI_TOPUP_PAYMENT_METHODS, AiTopupPaymentMethod } from '../config/ai-topup.config';
 
 /**
@@ -34,4 +45,10 @@ export class AiTopupPurchaseDto {
   @IsOptional()
   @IsUrl({ require_tld: false, protocols: ['http', 'https'], require_protocol: true })
   return_url?: string;
+
+  /** Asked only when the invoice of the top-up lacks data (QUI-1502). */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BillingProfileDto)
+  billing_profile?: BillingProfileDto;
 }

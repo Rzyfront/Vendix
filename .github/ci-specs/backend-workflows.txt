@@ -173,6 +173,7 @@ src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.entry-order.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.payroll-subaccount-drain.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.platform-invoice-payment.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.previous-book-advances.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-restocked.spec.ts
@@ -623,6 +624,7 @@ src/domains/store/subscriptions/services/agent-quota.service.spec.ts
 src/domains/store/subscriptions/services/ai-pool-detail.service.spec.ts
 src/domains/store/subscriptions/services/ai-pool.redis.spec.ts
 src/domains/store/subscriptions/services/ai-pool.service.spec.ts
+src/domains/store/subscriptions/services/ai-topup-invoice-queue.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup-offers.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup-plan-advice.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup.service.spec.ts
@@ -755,6 +757,9 @@ src/domains/store/workflows/workflows.controllers.spec.ts
 src/domains/superadmin/ai-engine/ai-api-keys.service.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.service.spec.ts
+src/domains/superadmin/subscriptions/fiscal/ai-topup-invoicing.service.spec.ts
+src/domains/superadmin/subscriptions/fiscal/platform-invoice-fiscal-phase2.spec.ts
+src/domains/superadmin/subscriptions/fiscal/platform-invoice-payments.service.spec.ts
 src/domains/superadmin/subscriptions/services/active-subscriptions.service.spec.ts
 src/domains/superadmin/subscriptions/services/ai-pool-rates-admin.service.spec.ts
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts

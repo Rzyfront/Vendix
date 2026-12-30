@@ -60,7 +60,7 @@ type SubscriptionFiscalTransmission = BaseFiscalTransmission & {
   amount_paid?: string | number | null;
   balance_due?: string | number | null;
   due_date?: string | null;
-  collection_status?: 'paid' | 'partial' | 'pending' | 'overdue' | null;
+  collection_status?: 'paid' | 'partial' | 'pending' | 'overdue' | 'refunded' | null;
 };
 
 /**
@@ -319,7 +319,8 @@ export class PlatformInvoicesComponent {
     {
       label: 'Reintentar',
       icon: 'refresh-cw',
-      show: (item: SubscriptionFiscalTransmission) => item.transmission_status !== 'accepted',
+      show: (item: SubscriptionFiscalTransmission) =>
+        !['accepted', 'cancelled'].includes(item.transmission_status),
       disabled: (item: SubscriptionFiscalTransmission) => this.retryingTransmissionId() === item.id,
       action: (item: SubscriptionFiscalTransmission) => this.onRetry(item),
     },
@@ -388,6 +389,7 @@ export class PlatformInvoicesComponent {
         | 'pending'
         | 'partial'
         | 'paid'
+        | 'refunded'
         | '') || undefined;
     const sourceType = (filters['source_type'] as string) || undefined;
     const documentType =

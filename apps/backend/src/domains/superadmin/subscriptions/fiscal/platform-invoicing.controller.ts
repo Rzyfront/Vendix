@@ -147,8 +147,8 @@ class ListPlatformInvoicesQueryDto {
   q?: string;
 
   @IsOptional()
-  @IsIn(['overdue', 'pending', 'partial', 'paid'])
-  collection_status?: 'overdue' | 'pending' | 'partial' | 'paid';
+  @IsIn(['overdue', 'pending', 'partial', 'paid', 'refunded'])
+  collection_status?: 'overdue' | 'pending' | 'partial' | 'paid' | 'refunded';
 
   @IsOptional()
   @Type(() => Number)

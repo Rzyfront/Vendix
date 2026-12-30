@@ -127,6 +127,31 @@ describe('SubscriptionBillingProfileService fiscal guards', () => {
     };
   };
 
+  describe('missingForEmission (QUI-1502)', () => {
+    it('misses nothing when the organization is complete', async () => {
+      const { service } = createService({});
+      await expect(service.missingForEmission(ORG_ID)).resolves.toEqual([]);
+    });
+
+    it('asks for the legal name although the organization has a name', async () => {
+      const org = { ...completeOrg, name: 'Tienda del Norte', legal_name: ' ' };
+      const { service } = createService({ org });
+      await expect(service.evaluateEmitReadiness(ORG_ID)).resolves.toBeDefined();
+      await expect(service.missingForEmission(ORG_ID)).resolves.toEqual(['legal_name']);
+    });
+
+    it('asks for the municipality when no address can be sent', async () => {
+      const org = {
+        ...completeOrg,
+        addresses: [{ ...completeOrg.addresses[0], municipality_code: null as any }],
+      };
+      const { service } = createService({ org });
+      await expect(service.missingForEmission(ORG_ID)).resolves.toEqual([
+        'billing_address.municipality_code',
+      ]);
+    });
+  });
+
   describe('platformInvoicingLive', () => {
     it('is false when the platform settings row does not exist', async () => {
       const { service } = createService({ platform: null });

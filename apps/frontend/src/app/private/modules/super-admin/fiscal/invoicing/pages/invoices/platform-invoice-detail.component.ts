@@ -150,7 +150,7 @@ interface SubscriptionInvoiceDetail {
     items?: PlatformLineSnapshot[];
     discount_amount?: string;
     balance_due?: string;
-    collection_status?: 'paid' | 'partial' | 'pending' | 'overdue' | null;
+    collection_status?: 'paid' | 'partial' | 'pending' | 'overdue' | 'refunded' | null;
     payments?: PlatformInvoicePayment[];
     payment_form?: '1' | '2';
     payment_means_code?: string;
@@ -1111,6 +1111,11 @@ export class PlatformInvoiceDetailComponent {
       align: 'right',
       transform: (v) => this.money(v),
     },
+    {
+      key: 'refunded_at',
+      label: 'Devuelto',
+      transform: (v) => (v ? formatDateOnly(v as string) : '—'),
+    },
   ];
 
   readonly paymentCardConfig = {
@@ -1118,7 +1123,9 @@ export class PlatformInvoiceDetailComponent {
     titleTransform: (item: PlatformInvoicePayment) => formatDateOnly(item.paid_at),
     subtitleKey: 'payment_method',
     subtitleTransform: (item: PlatformInvoicePayment) =>
-      paymentMethodLabel(item.payment_method),
+      item.refunded_at
+        ? `${paymentMethodLabel(item.payment_method)} · Devuelto el ${formatDateOnly(item.refunded_at)}`
+        : paymentMethodLabel(item.payment_method),
     footerKey: 'amount',
     footerLabel: 'Monto',
     footerStyle: 'prominent' as const,

@@ -897,6 +897,20 @@ interface OwnSaleReversal {
   covering_entry_ids: number[];
 }
 
+/** Money of a platform invoice, in or out. `paid_at` is the day it moved. */
+interface PlatformInvoiceCashMovement {
+  organization_id: number;
+  accounting_entity_id: number;
+  evidence_id: number;
+  transmission_id?: number;
+  document_number: string;
+  amount: number;
+  payment_method: string;
+  paid_at: string;
+  reference?: string | null;
+  user_id?: number | null;
+}
+
 const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_revenue',
   'saas_refund',
@@ -5798,6 +5812,7 @@ export class AutoEntryService {
       'payment.received': 'auto_payment',
       [BOOKED_SALE_CORRECTED]: 'auto_payment',
       'platform_invoice.payment_received': 'auto_payment',
+      'platform_invoice.payment_refunded': 'auto_payment',
       'financial_account.payment_revenue': 'auto_payment',
       'financial_account.payment_receivable': 'auto_payment',
       'expense.approved': 'auto_expense',
@@ -6800,6 +6815,8 @@ export class AutoEntryService {
     customer?: { id: number; name?: string; tax_id?: string };
     /** `invoice_id` is a platform `fiscal_transmissions.id` (see AutoEntryEventData). */
     platform_transmission?: boolean;
+    /** Mapping key of the income when this sale has its own (platform). */
+    revenue_mapping_key?: string;
   }) {
     // r14 H1 — the autorretención (`self`) is NOT a withholding suffered: it
     // never lowers the receivable nor is debited as 1355 in the sale entry. It
@@ -6973,7 +6990,7 @@ export class AutoEntryService {
         store_id: data.store_id,
         invoice_id: data.invoice_id,
         revenue_total: product_revenue,
-        default_mapping_key: 'invoice.validated.revenue',
+        default_mapping_key: data.revenue_mapping_key ?? 'invoice.validated.revenue',
         label: 'Revenue',
         platform_transmission: data.platform_transmission,
       })),
@@ -11506,19 +11523,26 @@ export class AutoEntryService {
    * ancla en medianoche UTC del día calendario (misma convención que
    * `resolveEntryDate`, TZ Bogotá).
    */
-  async onPlatformInvoicePaymentReceived(data: {
-    organization_id: number;
-    accounting_entity_id: number;
-    evidence_id: number;
-    transmission_id?: number;
-    document_number: string;
-    amount: number;
-    payment_method: string;
-    paid_at: string;
-    reference?: string | null;
-    user_id?: number | null;
-  }) {
-    const source_type = 'platform_invoice.payment_received';
+  async onPlatformInvoicePaymentReceived(data: PlatformInvoiceCashMovement) {
+    return this.postPlatformInvoiceCash('platform_invoice.payment_received', data);
+  }
+
+  /**
+   * platform_invoice.payment_refunded: DR Cuentas por Cobrar → CR Caja/Bancos.
+   * El dinero de un cobro ya registrado volvió al cliente: es su espejo, contra
+   * las mismas cuentas. No toca el ingreso ni «Devoluciones»: eso lo reversa la
+   * nota crédito de la factura, que además cierra la CxC que queda abierta acá.
+   * `source_id` = id de la evidencia del cobro (una salida por cobro).
+   */
+  async onPlatformInvoicePaymentRefunded(data: PlatformInvoiceCashMovement) {
+    return this.postPlatformInvoiceCash('platform_invoice.payment_refunded', data);
+  }
+
+  private async postPlatformInvoiceCash(
+    source_type: 'platform_invoice.payment_received' | 'platform_invoice.payment_refunded',
+    data: PlatformInvoiceCashMovement,
+  ) {
+    const is_refund = source_type === 'platform_invoice.payment_refunded';
     const existing = await this.prisma
       .withoutScope()
       .accounting_entries.findFirst({
@@ -11543,26 +11567,26 @@ export class AutoEntryService {
 
     const cash_bank_key = this.resolveCashBankKey(data.payment_method, {
       organization_id: data.organization_id,
-      source_type: 'platform_invoice.payment_received',
+      source_type,
       source_id: data.evidence_id,
     });
     const ref = data.reference ? ` (${data.reference})` : '';
-    const label = `Cobro factura ${data.document_number}${ref}`;
+    const label = `${is_refund ? 'Devolución del cobro' : 'Cobro'} factura ${data.document_number}${ref}`;
 
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         cash_bank_key,
         label,
-        data.amount,
-        0,
+        is_refund ? 0 : data.amount,
+        is_refund ? data.amount : 0,
       ),
       this.resolveAccountLine(
         data.organization_id,
         'payment.received.accounts_receivable',
-        `Recaudo CxC ${label}`,
-        0,
-        data.amount,
+        is_refund ? `CxC ${label}` : `Recaudo CxC ${label}`,
+        is_refund ? data.amount : 0,
+        is_refund ? 0 : data.amount,
       ),
     ]);
 
