@@ -34,7 +34,7 @@ import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { ImportApplyRepository, LOAD_END_TX, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from '../revert/import-revert-interrupted';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
-import { STOCK_HISTORY_KEY } from '../staging/staging.types';
+import { STOCK_HISTORY_KEY, isAdvancesTable } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
 import {
@@ -645,7 +645,8 @@ export class ImportRunControlService {
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
                 AND s."status" = 'error' AND s."excluded" = false`,
           );
-          await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
+          // Not rows of the file: the ones of its bookings are counted there (u6-38).
+          if (!isAdvancesTable(table)) await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
         }
         await this.copyDecisions(tx, parent, created.id, tableMap);
         return { child: created, created: true };

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   Decider,
   ImportDecisionKind,
@@ -126,6 +127,12 @@ export interface StagingRaw {
   file?: Record<string, string>;
   /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
   added_from?: string;
+  /** Row of {@link isAdvancesTable}: `row_ref` of the booking that brought the money. */
+  booking?: string;
+  /** Row of {@link isAdvancesTable}: the customer its booking found; the balance is theirs. */
+  customer?: AdvanceCustomer | null;
+  /** Row of a booking that does not enter now: what the person had decided about its advance. */
+  advance?: KeptAdvance;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   /** What the preview showed that a chosen row changes; the load compares it. */
@@ -367,6 +374,62 @@ export function isStagingTableReplaced(table: { decided_by: unknown }): boolean 
   const d = table.decided_by;
   return !!d && typeof d === 'object' && !Array.isArray(d) && (d as Record<string, unknown>)[STAGING_REPLACED_BY_KEY] != null;
 }
+
+// ─── Advances of the bookings (u6-38) ───────────────────────────────────────
+
+const ADVANCES_KEY_PREFIX = 'adv-';
+/** Width of `import_tables.table_key`. */
+const TABLE_KEY_MAX = 64;
+
+/** `table_key` of the balances in favour a sheet of bookings brings; it survives «Reintentar» and «Dividir». */
+export function advancesTableKey(sheet_key: string): string {
+  const key = `${ADVANCES_KEY_PREFIX}${sheet_key}`;
+  if (key.length <= TABLE_KEY_MAX) return key;
+  return `${ADVANCES_KEY_PREFIX}${createHash('sha256').update(sheet_key).digest('hex').slice(0, 40)}`;
+}
+
+/** A table of balances the importer made from the advances of a sheet of bookings: it follows that sheet. */
+export const isAdvancesTable = (table: { is_manual?: boolean | null; table_key: string }): boolean =>
+  !!table.is_manual && table.table_key.startsWith(ADVANCES_KEY_PREFIX);
+
+/** {@link isAdvancesTable} for Prisma: `NOT: ADVANCES_TABLE_WHERE` leaves them out. */
+export const ADVANCES_TABLE_WHERE = { is_manual: true, table_key: { startsWith: ADVANCES_KEY_PREFIX } };
+
+/** One balance of that table: the booking it comes from and its cells, in the order of its columns. */
+export interface BookingAdvance {
+  booking: string;
+  row_number: number;
+  cells: string[];
+  /** `null`: who books is only a contact. */
+  customer: AdvanceCustomer | null;
+}
+
+/**
+ * Where what a booking brings paid goes: `table` = to the balances in favour
+ * of this same import; `stuck` = it is there and cannot load yet; `left` =
+ * there the person answered not to load it; `denied` = whoever loads may not
+ * load them; `apart` = the person loads it later, because the target is off or
+ * they left that table, or that row, out. The row of the booking says it with
+ * the code `advance_<route>`.
+ */
+export type AdvanceRoute = 'table' | 'stuck' | 'left' | 'denied' | 'apart';
+
+/** Whoever the booking resolved to; `id: null` = a row of the sheet of customers of this same import. */
+export interface AdvanceCustomer {
+  id: number | null;
+  document: string | null;
+  name: string;
+}
+
+export interface KeptAdvance {
+  cells: string[];
+  customer: AdvanceCustomer | null;
+  edits: Record<string, string>;
+  excluded: boolean;
+}
+
+/** `decided_by` key of a sheet of bookings: header its table of advances had when it was left without rows. */
+export const ADVANCES_HEADER_KEY = 'advances_header';
 
 /** Table statuses that never load nor count (§4.6). */
 export const STAGING_IGNORED_TABLE_STATUSES: readonly string[] = [

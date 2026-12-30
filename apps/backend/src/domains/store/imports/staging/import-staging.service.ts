@@ -78,9 +78,11 @@ import {
   type StagingLayoutOp,
   type StagingRaw,
   type StagingRowRecord,
+  isAdvancesTable,
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
+import { BOOKINGS_TARGET, BOOKING_ADVANCES_TARGET } from './import-booking-advances';
 
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 const PAGE = IMPORT_LIMITS.validatePageSize;
@@ -551,6 +553,10 @@ export class ImportStagingService {
     if (!Number.isInteger(count) || count < 1 || count > STAGING_ADD_ROWS_MAX) {
       throw invalid(`Puedes agregar entre 1 y ${STAGING_ADD_ROWS_MAX} filas a la vez.`);
     }
+    // Each row is the advance of a booking: one of nobody would go away with the next change.
+    if (isAdvancesTable(table)) {
+      throw invalid('Esta tabla sale de los anticipos de tus reservas: agrega otros saldos en una tabla de «Saldos a favor» escrita a mano.');
+    }
     // It loads nothing and nobody can bring it back: the row would be lost there.
     if (isEmptiedTable(table)) {
       throw invalid('Lo que se leyó de esta página quedó por fuera: esta tabla no se carga. Agrega tus filas en una tabla escrita a mano.');
@@ -624,7 +630,7 @@ export class ImportStagingService {
   /** Removes a row of a MANUAL table; any other table excludes instead (409). */
   async deleteRow(publicId: string, tableId: bigint, rowRef: string, revision: number): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, revision);
-    if (!table.is_manual) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Solo se quitan filas de una tabla escrita a mano; en las demás, exclúyelas.');
+    if (!table.is_manual || isAdvancesTable(table)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Solo se quitan filas de una tabla escrita a mano; en las demás, exclúyelas.');
     const row = await this.row(run.id, tableId, rowRef);
     return this.access.edit(run, revision, async (bumped) => {
       await this.prisma.import_staging_rows.deleteMany({ where: { id: row.id, run_id: run.id, table_id: tableId } });
@@ -1158,7 +1164,7 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock') ||
+      !tables.some((t) => t.target_key === BOOKINGS_TARGET || isAdvancesTable(t) || t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock') ||
         // The removed file may have brought its warehouse (u6-07).
         (t.target_key === 'inventory_adjustments' && importTargetEnabled('locations'))) &&
       (await this.decisions.ofRun(run.id, [OPENING_EXPENSES_KIND])).length === 0
@@ -1669,6 +1675,9 @@ export class ImportStagingService {
 
   private async planMove(run: StagingRunRecord, table: StagingTableRecord, targetKey: string | null, movement: string | null): Promise<MovePlan> {
     if (targetKey === null) return { target: null, movement: null };
+    if (isAdvancesTable(table) && targetKey !== BOOKING_ADVANCES_TARGET) {
+      throw invalid('Los anticipos de tus reservas solo se cargan como «Saldos a favor». Si no los quieres cargar, deja esta tabla por fuera.');
+    }
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
     assertImportTargetOn(targetKey);
     // A voucher that does not say what it was. A sheet nobody knew carries the

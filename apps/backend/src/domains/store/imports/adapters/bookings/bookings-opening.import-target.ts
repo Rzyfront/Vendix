@@ -15,6 +15,8 @@ import { importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { ApplyCtx, ApplyRowResult, ImportTargetHandler, ImportValidateScope, RevertCtx } from '../../contracts/import-target-handler.types';
 import {
   IMPORT_TARGET_PERMISSIONS,
+  importCanLoad,
+  importTargetEnabled,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
@@ -28,11 +30,14 @@ import {
 } from '../../contracts/imports-contract';
 import { documentKey, nameKey, phoneKey } from '../../match/import-existing.core';
 import { createdDuring, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../../match/import-interrupted';
-import { customerNames } from '../../match/import-existing.reader';
+import { customerLabel, customerNames } from '../../match/import-existing.reader';
+import type { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PosteriorActivityProbe, mergeLaterActivity, type ProbeDependent } from '../../revert/posterior-activity.probe';
-import { IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
+import { advanceRouteSql } from '../../staging/import-booking-advances';
+import { IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, advancesTableKey, type AdvanceRoute, type BookingAdvance, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
 import { AccountingTableReader, query, type Db, type Tenant } from '../accounting/accounting-table-reader';
 import { formatAmount } from '../accounting/opening-balances.plan';
+import { OPENING_CUSTOMERS } from '../accounting/receivables-opening.import-target';
 import { contextStoreId, declareReferences } from '../import-adapter.helpers';
 import {
   Agenda,
@@ -76,6 +81,18 @@ const USES: readonly ProbeDependent[] = (
 ).map((table) => ({ table, column: 'booking_id', tenant: 'store_id' }));
 
 type Decisions = Partial<Record<string, string>>;
+
+const ADVANCES_TARGET = 'wallets_opening' as const;
+/** What the sheet says of the money its bookings bring, by where it goes. */
+const ADVANCES_NOTICE: Readonly<Record<AdvanceRoute, string>> = {
+  table: 'Van en la tabla «Saldos a favor» de esta misma importación: revísala antes de cargar. Si no quieres cargarlos, déjala por fuera.',
+  denied: 'Las citas entran, pero los anticipos no: no tienes permiso para cargar saldos a favor. Pídele a quien lo tenga que los cargue como «Saldos a favor».',
+  stuck: 'Todavía no pueden cargar: corrígelos en la tabla «Saldos a favor». Las citas entran igual.',
+  left: 'No se cargan: así lo elegiste en la tabla «Saldos a favor».',
+  apart: 'No entran con la agenda: cárgalos como «Saldos a favor» para que tus clientes los usen al pagar.',
+};
+/** A cell the reader of the staging takes as that amount whatever the format of the file. */
+const moneyCell = (value: number): string => (Number.isInteger(value) ? String(value) : value.toFixed(2));
 type Scope = ImportValidateScope & ImportValidationPass;
 
 /** Columns of `bookings` kept in `after`: the undo compares them. Dates as text. */
@@ -129,7 +146,10 @@ function refusalOf(error: unknown): string | null {
  *   for who is free, after the rows that do name theirs.
  * - No order nor charge: what the file brings paid in advance is a balance in
  *   favour of the customer, which has its own target (`wallets_opening`) with
- *   its own permissions and entry; here it is only said, row by row.
+ *   its own permissions, cards and entry. This one never writes it: it says
+ *   which balances its bookings bring ({@link advancesSheet}), the staging
+ *   keeps them as a table of that target in the same import (u6-38), and each
+ *   row says where its money goes. With that target off, it is only said.
  * - The writer commits on its own connection (`best_effort`): a refusal is an
  *   error of its row, never of the page.
  */
@@ -155,6 +175,8 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     private readonly prisma: StorePrismaService,
     private readonly reservations: Pick<ReservationsService, 'create' | 'cancelImported'>,
     private readonly businessHours: Pick<BusinessHoursService, 'loadStoreHours' | 'loadProviderBlocks'>,
+    /** Where the target of the balances in favour is, if it is on. */
+    private readonly registry?: Pick<ImportTargetRegistry, 'get'>,
   ) {
     this.reader = new AccountingTableReader(prisma, KEY, () => null);
   }
@@ -204,6 +226,8 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
           .map(({ data }): BookingCustomer => ({
             id: null,
             names: customerNames(data ?? {}),
+            label: customerLabel({ first_name: text(data?.first_name), last_name: text(data?.last_name), legal_name: text(data?.legal_name) }) || text(data?.full_name) || undefined,
+            party_name: OPENING_CUSTOMERS.comingParty(data ?? {}).names[0],
             document: text(data?.document_number),
             phone: text(data?.phone),
             email: text(data?.email),
@@ -308,6 +332,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     return found.map((u) => ({
       id: Number(u.id),
       names: customerNames(u),
+      label: customerLabel(u) || undefined,
       document: u.document_number,
       phone: u.phone,
       email: u.email,
@@ -368,7 +393,9 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     const stored = await this.reader.tableRows(db, tenant.store_id, scope.table_id);
     const ids = new Set(stored.map((r) => r.id));
     const all = [...stored.map((r) => own.get(r.id) ?? r), ...rows.filter((r) => !ids.has(r.id))];
-    const plan = planBookings(all, await this.catalog(db, tenant, all, run_id), (scope.decisions ?? {}) as Decisions);
+    const catalog = await this.catalog(db, tenant, all, run_id);
+    const advances = await this.advancesRoute(db, tenant, scope.table_id);
+    const plan = planBookings(all, { ...catalog, advances }, (scope.decisions ?? {}) as Decisions);
     scope.pass?.set(KEY, plan);
     return plan;
   }
@@ -403,12 +430,73 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     const notice = (message: string): ImportTableNotice => ({ key: IMPORT_TARGET_NOTICES.bookings, params: { message } });
     return [
       notice(QUIET_LOAD_NOTICE),
-      ...(paid.length === 0
-        ? []
-        : [notice(
-            `${paid.length === 1 ? 'Una cita trae un anticipo' : `${paid.length} citas traen anticipos`} por $${formatAmount(paid.reduce((sum, r) => sum + r.advance, 0))}. No entran con la agenda: cárgalos como «Saldos a favor» para que tus clientes los usen al pagar.`,
-          )]),
+      ...(['table', 'stuck', 'left', 'denied', 'apart'] as const).flatMap((route) => {
+        const those = paid.filter((r) => r.route === route);
+        if (those.length === 0) return [];
+        const what = `${those.length === 1 ? 'Una cita trae un anticipo' : `${those.length} citas traen anticipos`} por $${formatAmount(those.reduce((sum, r) => sum + r.advance, 0))}`;
+        return [notice(`${what}. ${ADVANCES_NOTICE[route]}`)];
+      }),
     ];
+  }
+
+  // ── What was paid in advance (u6-38) ───────────────────────────────────────
+
+  /** Where the money of each booking of the sheet goes, as whoever is asking may load it. */
+  private async advancesRoute(db: Db, tenant: Tenant, table_id: string): Promise<(row_ref: string) => AdvanceRoute> {
+    const target = importTargetEnabled(ADVANCES_TARGET) ? this.registry?.get(ADVANCES_TARGET) : undefined;
+    if (!target) return () => 'apart';
+    const { granted } = await this.reader.personOf(tenant.store_id);
+    if (granted !== 'all') {
+      const besides = (await (target as { loadPermissions?: (tenant: Pick<Tenant, 'organization_id'>) => Promise<string[]> }).loadPermissions?.(tenant)) ?? [];
+      if (!importCanLoad(ADVANCES_TARGET, 'opening_balance', granted) || !besides.every((permission) => granted.includes(permission))) return () => 'denied';
+    }
+    // The person may have left out the whole table of balances, or some of its rows.
+    const [sheet] = await query<{ run_id: number; source_id: number; table_key: string }>(
+      db,
+      importScopedSql`SELECT t."run_id", t."source_id", t."table_key" FROM "import_tables" t WHERE t."id" = ${BigInt(table_id)} AND ${tenantSql({ store_id: tenant.store_id }, 't')}`,
+    );
+    if (!sheet) return () => 'table';
+    const out = await query<{ whole: boolean; booking: string | null; route: AdvanceRoute }>(
+      db,
+      importScopedSql`SELECT t."status" = ANY(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AS whole, r."raw" ->> 'booking' AS booking, ${advanceRouteSql('r')} AS route
+        FROM "import_tables" t LEFT JOIN "import_staging_rows" r ON r."table_id" = t."id" AND r."run_id" = t."run_id" AND ${advanceRouteSql('r')} <> 'table'
+        WHERE t."run_id" = ${sheet.run_id} AND ${tenantSql({ store_id: tenant.store_id }, 't')} AND t."source_id" = ${sheet.source_id}
+          AND t."is_manual" = true AND t."table_key" = ${advancesTableKey(sheet.table_key)}`,
+    );
+    if (out.some((r) => r.whole)) return () => 'apart';
+    const routes = new Map(out.map((r) => [r.booking, r.route]));
+    return (row_ref) => routes.get(row_ref) ?? 'table';
+  }
+
+  /**
+   * The balances in favour the bookings that enter bring, one per booking, for
+   * the staging to keep them as a table of `wallets_opening`. `null`: that
+   * target is off, or whoever is asking may not load it.
+   */
+  async advancesSheet(scope: Scope): Promise<BookingAdvance[] | null> {
+    const tenant = this.requestTenant();
+    const db = this.base();
+    const { run_id } = await this.reader.tableInfo(db, tenant, scope.table_id);
+    const decisions = await this.reader.answersOf(db, tenant.store_id, run_id, scope.table_id);
+    const pass: ImportValidationPass['pass'] = scope.pass ?? new Map();
+    const { rows, sheet } = await this.preview([], { ...scope, decisions, pass });
+    if (!importTargetEnabled(ADVANCES_TARGET) || !this.registry?.get(ADVANCES_TARGET) || [...rows.values()].some((r) => r.route === 'denied')) return null;
+    const services = new Map((await this.servicesOf(db, tenant.store_id)).map((s) => [s.id, s.name]));
+    return sheet.flatMap((row) => {
+      const { booking, advance } = rows.get(row.id) ?? {};
+      if (!booking || !advance) return [];
+      const { customer, contact } = booking;
+      const reach = contact?.phone ?? contact?.email;
+      // Not a customer: with how to reach them, so the balance is not given to somebody with the same name.
+      const name = customer ? customer.label ?? customer.names[0] ?? '' : contact?.name ? `${contact.name}${reach ? ` (${reach})` : ''}` : reach ?? '';
+      const what = (booking.product_id === null ? undefined : services.get(booking.product_id)) ?? String(row.data?.service ?? '').trim();
+      return [{
+        booking: row.row_ref,
+        row_number: row.row_number,
+        customer: customer ? { id: customer.id, document: customer.document, name: customer.party_name ?? name } : null,
+        cells: [customer ? customer.document ?? '' : String(row.data?.customer_document ?? '').trim(), name, moneyCell(advance), `${what} · ${shownDay(booking.date)} ${booking.start_time}`],
+      }];
+    });
   }
 
   // ── Load ───────────────────────────────────────────────────────────────────

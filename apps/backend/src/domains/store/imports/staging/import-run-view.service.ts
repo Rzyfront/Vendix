@@ -137,6 +137,7 @@ import {
   isStagingTableReplaced,
   type StagingLayoutOp,
   type StagingRowRecord,
+  isAdvancesTable,
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
@@ -1280,10 +1281,10 @@ export class ImportRunViewService {
     return asks || loads ? 'load' : 'save_only';
   }
 
-  /** `max_rows` of the scope over the rows of the tables that load (§16.1). */
+  /** `max_rows` of the scope over the rows of the tables that load (§16.1). The advances of the bookings are not rows of the file (u6-38). */
   loadRowLimit(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportRowLimit | undefined {
     let rows = 0;
-    for (const table of tables.filter((t) => this.isIncluded(t))) {
+    for (const table of tables.filter((t) => this.isIncluded(t) && !isAdvancesTable(t))) {
       const c = counts.get(table.id.toString());
       rows += (c?.total ?? 0) - (c?.excluded ?? 0);
     }
@@ -1339,6 +1340,8 @@ export class ImportRunViewService {
       });
     for (const table of tables) {
       if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
+      // The bookings load without the balances they bring: the load leaves this table out and says why (u6-38).
+      if (isAdvancesTable(table)) continue;
       const target = table.target_key;
       // «Cargar» never writes it: «Registrar en Documentos recibidos» asks for its own permission (u3-18).
       if (target === 'received_documents_xml') continue;
@@ -1473,6 +1476,8 @@ export class ImportRunViewService {
   // ─── Pieces ─────────────────────────────────────────────────────────────
 
   private extractedBy(table: StagingTableRecord, source: StagingSourceRecord | undefined): ImportExtractedBy {
+    // Its rows come from the file: they are left out, not deleted.
+    if (isAdvancesTable(table)) return 'sheet';
     if (table.is_manual) return 'manual';
     if (table.table_key.startsWith('ai-')) return 'ai';
     const format = source?.format_class ?? '';

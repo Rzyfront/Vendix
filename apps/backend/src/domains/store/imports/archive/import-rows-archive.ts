@@ -12,7 +12,7 @@ import { importRunS3Prefix, type ImportAiBatch } from '../contracts/imports-cont
 import { documentTablePage } from '../extract/document/document-check.types';
 import type { ImportRowLedger } from '../normalize/row-ledger';
 import { columnRef, readColumnMap, readRaw } from '../staging/staging-layout';
-import { isStagingTableReplaced } from '../staging/staging.types';
+import { isAdvancesTable, isStagingTableReplaced } from '../staging/staging.types';
 
 /**
  * The rows as they were read, next to the original (§18.1, §18.2; D21, u6-23).
@@ -313,7 +313,8 @@ export class ImportRowsArchive {
     }[];
     const bySource = new Map<number, HandWrittenRows>();
     for (const table of tables) {
-      if (isStagingTableReplaced(table)) continue;
+      // The advances of the bookings are already kept with their sheet (u6-38).
+      if (isStagingTableReplaced(table) || isAdvancesTable(table)) continue;
       const columns = readColumnMap(table.column_map).filter(
         (c): c is typeof c & { column_index: number } => typeof c.column_index === 'number',
       );
