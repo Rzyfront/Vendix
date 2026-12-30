@@ -1,7 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { NORMALIZER_DEFAULT_LOCALE, headerSemantic, inferColumnSemantics } from '../normalize';
+import { positionalHeader } from '../normalize/layout-detection';
 import { parseDateCell, parseNumberCell, parseRenderedNumber } from '../normalize/value-parsers';
+import { importArchivePayrollPermissions } from './import-archive-payroll';
 
 /**
  * What Postgres knows of an archived row (§18.2, u6-02): its date, its
@@ -127,12 +129,47 @@ const MASK = '••••';
  * Names of the columns, for Postgres. A cell that is nothing but a document
  * is no header: the first row of the data took its place, and what is next to
  * it may be a name («52123456 · Laura Gómez»), so only known headers stay.
+ *
+ * With figures, dates or vouchers and no known header at all («FV-1 · Laura
+ * Gómez · 100») the whole row is data, and so is one whose cells come again
+ * right below (`below`): nothing of it is written, only «Columna 1…N».
+ *
+ * A name that decides who may open the archive is never masked: without
+ * «Salario» next to «NIT 900123456» nobody would ask for the payroll permission.
  */
-export function maskArchiveColumns(names: readonly string[]): string[] {
+export function maskArchiveColumns(names: readonly string[], below: readonly (readonly string[])[] = []): string[] {
+  const known = (name: string): boolean => headerSemantic(name) !== null || needsPermission([name]) !== '' || HEADER_WORDS.some((words) => has(name, words));
+  const written = names.map((name, at) => ({ name: name.trim(), at })).filter(({ name, at }) => name !== '' && name !== positionalHeader(at));
+  if (!needsPermission(names) && !written.some(({ name }) => !hasValue(name) && known(name))) {
+    const comesAgain = below.some((row) => written.some(({ name, at }) => /\p{L}/u.test(name) && (row[at] ?? '').trim() === name));
+    if (comesAgain || written.some(({ name }) => isValue(name))) return names.map((_, at) => `Columna ${at + 1}`);
+  }
   const labels = names.map(maskArchiveLabel);
   const isData = names.some((name, at) => labels[at] !== name && LIKE_A_PERSON.test(plainText(name).trim()));
-  return isData ? labels.map((label) => (/\p{L}/u.test(label) && headerSemantic(label) === null ? MASK : label)) : labels;
+  if (!isData) return labels;
+  const needed = needsPermission(names);
+  return labels.reduce<string[]>((kept, label, at) => {
+    if (!/\p{L}/u.test(label) || headerSemantic(label) !== null) return kept;
+    const masked = kept.map((name, i) => (i === at ? MASK : name));
+    return needsPermission(masked) === needed ? masked : kept;
+  }, labels);
 }
+/** The permissions these headers ask for, as one text. */
+const needsPermission = (headers: readonly string[]): string =>
+  importArchivePayrollPermissions([{ target_key: null, deferred_kind: null, unsupported_kind: null, column_map: headers.map((header) => ({ header })) }])
+    .sort()
+    .join();
+/** A figure, an amount or a date, or the number of a voucher: what a row has, not what a column is called. */
+function isValue(name: string): boolean {
+  const text = plainText(name).trim();
+  if (VOUCHER.test(text) || VOUCHER_IN_PARTS.test(text)) return true;
+  // «2024-02» and «2024» may be the column of a month or of a year.
+  if (/^(19|20)\d{2}(\D?\d{2})?$/.test(text)) return false;
+  if (isDateLike(text)) return true;
+  return /^[^a-z\d]*\d[\d.,\s'%-]*([^a-z\d]*|cop|usd)$/.test(text);
+}
+/** Something with figures says nothing of whether its words are a header: «Cliente 12». */
+const hasValue = (name: string): boolean => /\d/.test(name);
 
 /** The dashes, dots and apostrophes a spreadsheet writes by itself, as the keyboard has them. */
 const plainMarks = (text: string): string =>
@@ -173,6 +210,8 @@ const INSTITUTION = 'empresa|compania|emisor|empleador|sucursal';
 const SOMEBODY_ELSE = new RegExp(` (${INSTITUTION}|${OTHER_PERSON}) `);
 const SELLER = new RegExp(` (${OTHER_PERSON}) `);
 const COMPANY_OF_THE_BOOKS = new RegExp(` (${INSTITUTION.replace('|sucursal', '')}) `);
+/** The branch by its name, not «Responsable sucursal». */
+const BRANCH = /^ ((nombre )?(de )?(la )?)?(sucursal|sede|punto de venta|tienda|almacen) $/;
 /** «Sucursal», «Ciudad cliente», «Tipo de cliente»: where or of what kind, not who. «BOG» in «BOG-1000» says nobody's name. */
 const NOT_WHO = / (sucursal|sede|ciudad|municipio|departamento|pais|zona|barrio|canal|tipo|clase|categoria|segmento|estado) /;
 /** A header that names a person never holds the number of an invoice. */
@@ -201,6 +240,8 @@ const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|re
 const TOTAL = / (total|neto|doctotal) /;
 const PART_OF_TOTAL = / (tax|sub|subtotal|iva|impuesto|impuestos|descuento|descuentos|retencion|retenciones|unidades|cantidad|items|costo unitario|dias) /;
 const AMOUNT = / (valor|monto|importe|saldo|precio total|amount) /;
+/** What the index itself takes for a header ({@link maskArchiveColumns}). */
+const HEADER_WORDS = [COMMERCIAL, DATE, TOTAL, AMOUNT, IDENTITY];
 const NOT_AN_AMOUNT = / (unitario|unidad|iva|impuesto|descuento|fecha|minimo|maximo) /;
 
 const VOUCHER_PREFIX = 'fv|fe|fve|fev|fc|fac|fact|factura|nc|nce|ncv|ncvs|nd|nde|ndv|ndvs|rm|rem|oc|op|ov|nv|ped|cot|tk|tq|pos|ds|dse|setp|sett';
@@ -261,20 +302,25 @@ const VOUCHER_WORD =
 /** The other ones, apart from the figures: in «52123456 Ana Pérez», a name. */
 const otherWords = (text: string): number =>
   text.split(/[\s,;:()]+/).filter((word) => /^[a-z]{2,}\.?$/.test(word) && !VOUCHER_WORD.test(word)).length;
-/** Words of a movement, that are nobody's name either. */
-const MOVEMENT_WORD = /^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|gastos?|bancarios|seguridad|social|cierre|anual|mensual|apertura|provision|depreciacion|impuestos?|parafiscales|prestaciones|sociales|intereses|comision(es)?|arriendo|causacion|anticipos?|sales|order|invoice|credit|debit|memo|receipt|payment|shop|pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local)$/;
+/** Words of a movement, that are nobody's name either. «Mesa» is a surname: «Laura Mesa 12». */
+const MOVEMENT_WORD = /^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|gastos?|bancarios|seguridad|social|cierre|anual|mensual|apertura|provision|depreciacion|impuestos?|parafiscales|prestaciones|sociales|intereses|comision(es)?|arriendo|causacion|anticipos?|sales|order|invoice|credit|debit|memo|receipt|payment|shop|pagos?|pagar|cobrar|cuentas|por|entre|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodegas?|local|maquina|registradora|computador|mercancia|nacional|amortizacion|diferidos|terraza|remesa)$/;
 const PREFIX = new RegExp(`^(${VOUCHER_PREFIX})$`);
 /**
  * «FV-120 - Laura Gómez», «Laura-Gómez-12»: two words that are not of a
  * voucher read as a name; also short ones after the number («FV-120-Ana-Ruiz»)
  * or written like a name («Ana.Ruiz.12»), one with an initial («Laura G. 12»)
- * and the one that follows a document («52123456 Ana»). «BOG-MED-100» does not.
+ * and the one next to a figure as long as a cédula («52123456 Ana»,
+ * «ANA-52123456»). «BOG-MED-100» does not, nor «CCF-1234567»: three letters
+ * and seven figures are a prefix and its consecutive. `places`: the words of the branch
+ * or the company of the row, nobody's name either («CALI-NORTE-1000»).
  */
-function readsAsAName(number: string): boolean {
+function readsAsAName(number: string, places: ReadonlySet<string>): boolean {
   const text = plainText(number);
-  const strange = (word: string, from: number) => word.length >= from && !VOUCHER_WORD.test(word) && !MOVEMENT_WORD.test(word) && !PREFIX.test(word);
+  const strange = (word: string, from: number) =>
+    word.length >= from && !VOUCHER_WORD.test(word) && !MOVEMENT_WORD.test(word) && !PREFIX.test(word) && !places.has(word);
   const count = (separator: RegExp, from: number) => text.split(separator).filter((part) => /^[a-z]+\.?$/.test(part) && strange(part.replace('.', ''), from)).length;
   if (count(/[\s,;:()"']+/, 2) > 1 || count(/[^a-z]+/, 4) > 1) return true;
+  if (figuresOf(text).some((figure) => /^\d{7,10}$/.test(figure) && count(/[^a-z]+/, figure.length > 7 ? 3 : 4) > 0)) return true;
   const some = (words: Iterable<string>) => [...words].filter((word) => strange(plainText(word), 3)).length;
   if (some(text.replace(/^\D*\d+/, '').match(/(?<![a-z\d])[a-z]+(?![a-z\d])/g) ?? []) > 1) return true;
   if (some(number.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,}(?!\p{L})/gu) ?? []) > 1) return true;
@@ -353,6 +399,9 @@ export class ImportArchiveIndexer {
   /** «Documento» with nobody's name: of an invoice only when its value says so. */
   private readonly ambiguous: number[];
   private readonly party: ImportArchiveParty;
+  /** «Sucursal» and the company of the books: where the document is from. */
+  private readonly places: number[];
+  private readonly branch: number | null;
 
   constructor(
     columns: readonly string[],
@@ -411,6 +460,9 @@ export class ImportArchiveIndexer {
     const who = this.people.filter((at) => !has(headers[at], NOT_WHO) && (ofAPerson(at) || !has(headers[at], COMPANY_OF_THE_BOOKS) || has(headers[at], SELLER)));
     this.sellers = who.filter((at) => has(headers[at], SELLER) && !ofAPerson(at));
     this.named = who.filter((at) => !this.sellers.includes(at));
+    const nobody = (at: number) => !ofAPerson(at) && !has(headers[at], SELLER) && !named.includes(at);
+    this.branch = all.find((at) => nobody(at) && BRANCH.test(words(headers[at]))) ?? null;
+    this.places = all.filter((at) => at === this.branch || (nobody(at) && has(headers[at], COMPANY_OF_THE_BOOKS)));
     const kinds = new Set(headers.map(kindOfPerson).filter((kind) => kind !== null));
     const alone = kinds.size <= 1 && !headers.some((h) => has(h, COMPANY_OF_THE_BOOKS));
     this.documentsOfParty = documents.filter((at) => {
@@ -445,11 +497,17 @@ export class ImportArchiveIndexer {
     };
   }
 
+  /** The words of the branch of the row and of the company that writes it, when it is one: a store may be called like its owner. */
+  private placesOf(cell: (at: number) => string): ReadonlySet<string> {
+    const said = this.places.map(cell).filter((name, i) => isCompany(name) || this.places[i] === this.branch);
+    return new Set(said.flatMap(importNameWords));
+  }
+
   /** Without a figure it is no number, and no name is written in clear in Postgres. */
   private namesSomebody(number: string, cells: readonly string[], party: string | null): boolean {
     const cell = (at: number): string => archiveText(cells[at] ?? '').trim();
     const text = plainText(number);
-    if (!/\d/.test(text) || readsAsAName(number)) return true;
+    if (!/\d/.test(text) || readsAsAName(number, this.placesOf(cell))) return true;
     if (sharesAWord(text, this.sellers.map(cell).filter((seller) => !isCompany(seller)), CHANNEL_WORD)) return true;
     const own = new Set(importNameWords(party ?? ''));
     const partyIsCompany = party !== null && (isCompany(party) || this.documentsOfParty.some((at) => COMPANY_NIT.test(canonicalImportDocument(cell(at)) ?? '')));

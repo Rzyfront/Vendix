@@ -4,6 +4,7 @@ jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
   PlatformAlertService: class PlatformAlertService {},
 }));
 
+import { createHmac } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { MODULE_METADATA } from '@nestjs/common/constants';
 import * as request from 'supertest';
@@ -504,11 +505,22 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
     await within(async (w, h) => {
       const { sets } = await w.keep(h.a, [FOUR]);
       expect(importDocumentHmac(importArchiveSecret()!, h.a.store_id, '52123456')).toHaveLength(64);
+      const cursor = (await search(w, `/${sets[0]}/entries`, { limit: 1 }).expect(200)).body.meta.next_cursor;
       const { NODE_ENV } = process.env;
       try {
         process.env.NODE_ENV = 'production';
         await search(w, `/${sets[0]}/entries`, { document: '52123456' }).expect(503);
         await search(w, `/${sets[0]}/entries`, { number: 'FV-1032' }).expect(200);
+        // u6-12 (s): neither the cursor signed with the key nor one signed with an empty one, and none is given out.
+        const empty = createHmac('sha256', '')
+          .update(`cursor:${JSON.stringify([h.a.store_id, h.a.user_id, '', sets[0], 1, {}])}`)
+          .digest('hex')
+          .slice(0, 32);
+        for (const by of [cursor, Buffer.from(`${sets[0]}:1:${empty}`).toString('base64url')]) {
+          await search(w, `/${sets[0]}/entries`, { limit: 1, cursor: by }).expect(422);
+        }
+        const more = await search(w, `/${sets[0]}/entries`, { limit: 1 }).expect(503);
+        expect(JSON.stringify(more.body)).toContain('por páginas');
       } finally {
         process.env.NODE_ENV = NODE_ENV;
       }

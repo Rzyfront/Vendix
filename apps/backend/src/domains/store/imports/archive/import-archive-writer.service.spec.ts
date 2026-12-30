@@ -466,6 +466,32 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
     });
   });
 
+  it('un archivo sin encabezado no deja ninguna celda como nombre de columna; uno con encabezado conserva los suyos (u6-12)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const lines = [['FV-1', 'Laura Gómez', '100'], ['FV-2', 'Pedro Ruiz', '250'], ['FV-3', 'Ana Díaz', '90']];
+      const csv = (rows: string[][]) => Buffer.from(rows.map((r) => r.join(';')).join('\n'));
+      const skipped = async (rows: string[][]) => {
+        const run = (await h.createRun(h.a, { archive_status: 'pending' })) as RunRef;
+        await h.tx.import_tables.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
+        const { id } = await h.tx.import_sources.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+        await w.keep(run, id, 'ventas.csv', csv(rows), 'text/csv');
+        expect(await w.write(run)).toBe('complete');
+        const [archive] = await w.archives(run);
+        return { archive, kept: w.stored(run, id, 's1') };
+      };
+
+      const bare = await skipped(lines);
+      expect((bare.archive.columns as any[]).map((c) => c.name)).toEqual(['Columna 1', 'Columna 2', 'Columna 3']);
+      expect(JSON.stringify(bare.archive)).not.toMatch(/laura|g[oó]mez/i);
+      // The row is not lost: whoever may see the file finds it whole in its object.
+      expect(JSON.stringify(bare.kept)).toContain('Laura Gómez');
+
+      const named = await skipped([['Factura', 'Cliente', 'Total'], ...lines]);
+      expect((named.archive.columns as any[]).map((c) => c.name)).toEqual(['Factura', 'Cliente', 'Total']);
+    });
+  });
+
   it('sin el secreto del HMAC no se archiva nada y la alerta lo dice', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);

@@ -712,21 +712,21 @@ class TableSink {
   }
 
   private columns(): { name: string }[] {
-    return maskArchiveColumns(this.names()).map((name) => ({ name }));
+    return maskArchiveColumns(this.names(), this.sample).map((name) => ({ name }));
   }
 
   private async flush(): Promise<void> {
     const { repo, run, secret, s3 } = this.file;
-    this.opened ??= await repo.open(run, { ...this.meta, name: nameOf(this.meta.name), columns: this.columns() });
     const { rows, chunk } = this;
+    if (!this.sample.length) this.sample = rows.map((r) => r.c);
+    this.opened ??= await repo.open(run, { ...this.meta, name: nameOf(this.meta.name), columns: this.columns() });
     this.rows = [];
     this.chunk += 1;
     const names = this.names();
     if (!this.indexer || this.indexed !== JSON.stringify(names)) {
       const cells = rows.map((r) => r.c);
-      this.indexer = new ImportArchiveIndexer(names, [...this.sample, ...cells], this.rendered, { secret, store_id: run.store_id });
+      this.indexer = new ImportArchiveIndexer(names, chunk === 0 ? cells : [...this.sample, ...cells], this.rendered, { secret, store_id: run.store_id });
       this.indexed = JSON.stringify(names);
-      if (!this.sample.length) this.sample = cells;
     }
     if (this.opened.chunks.has(chunk)) return;
     const first = {

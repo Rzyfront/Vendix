@@ -14,6 +14,7 @@ import {
   maskArchiveLabel,
   readImportName,
 } from './import-archive-index';
+import { importArchivePayrollPermissions } from './import-archive-payroll';
 import { ImportArchiveReader, type ArchiveFilePart } from './import-archive-reader';
 
 /**
@@ -606,11 +607,79 @@ describe('Índice de una fila archivada (u6-02)', () => {
   });
 
   it('un archivo sin encabezado, cuya primera fila tomó su lugar, no deja su nombre en claro en las columnas (u6-37)', () => {
-    expect(maskArchiveColumns(['FV-1', '52123456', 'Laura Gómez', 'Santa Marta'])).toEqual(['••••', '••••', '••••', '••••']);
+    expect(maskArchiveColumns(['FV-1', '52123456', 'Laura Gómez', 'Santa Marta'])).toEqual(['Columna 1', 'Columna 2', 'Columna 3', 'Columna 4']);
     expect(maskArchiveColumns(['900.123.456-7', 'Laura Gómez']).join()).not.toMatch(/laura|\d{3}/i);
     for (const headers of [['Factura', 'Cliente', 'U_Zona'], ['Producto', '31/01/2024', '2024-02'], ['Campo 1', 'Lote 2024']]) expect(maskArchiveColumns(headers)).toEqual(headers);
     // A real header with a NIT in one of its names.
     expect(maskArchiveColumns(['Zona', 'Saldo 900123456'])).toEqual(['Zona', 'Saldo ••••']);
+  });
+
+  it.each<[string[], string[][]]>([
+    [['FV-1', 'Laura Gómez', '100'], []],
+    [['FV-1', 'Señora Laura Gómez', '100'], []],
+    [['31/01/2024', 'Laura Gómez', 'Contado'], []],
+    [['Laura Gómez', '$ 1.250.000'], []],
+    // Nothing but words, and one of them is again in the rows.
+    [['Laura Gómez', 'Norte'], [['Ana Ruiz', 'Sur'], ['Luis Paz', 'Norte']]],
+  ])('la primera fila %j son datos: ningún pedazo queda en las columnas (u6-12)', (first, below) => {
+    expect(maskArchiveColumns(first, below)).toEqual(first.map((_, at) => `Columna ${at + 1}`));
+  });
+
+  it('un encabezado real conserva sus nombres, también con meses, años o números en ellos (u6-12)', () => {
+    for (const headers of [
+      ['Factura', 'Cliente', 'Total'],
+      ['Producto', '2024-01', '2024-02'],
+      ['Zona', '2023', '2024'],
+      ['Rubro', 'Detalle interno', 'Columna 3'],
+      ['Factura', 'Nota rara', '31/01/2024'],
+    ]) {
+      expect(maskArchiveColumns(headers, [['a', 'b', 'c']])).toEqual(headers);
+    }
+  });
+
+  it('tapar un encabezado no hace perder los permisos de nómina (u6-12)', () => {
+    const asks = (headers: string[]) =>
+      importArchivePayrollPermissions([{ target_key: null, deferred_kind: null, unsupported_kind: null, column_map: headers.map((header) => ({ header })) }]).sort();
+    for (const headers of [
+      ['Salario', 'NIT 900123456'],
+      ['Salario', '900123456'],
+      ['52123456', 'Devengado', 'Deducciones', 'Neto a pagar'],
+      ['Empleado', '52123456', 'Anticipo de nómina'],
+    ]) {
+      expect(asks(headers).length).toBeGreaterThan(0);
+      const masked = maskArchiveColumns(headers);
+      expect([headers, asks(masked.map(String))]).toEqual([headers, asks(headers)]);
+      expect(masked.join()).not.toMatch(/\d{5}/);
+    }
+  });
+
+  it.each<[string[], string[], string | null]>([
+    ...[
+      'Cuenta por pagar 12',
+      'Cuentas por cobrar 12',
+      'Traslado entre bodegas 12',
+      'Tiquete de máquina registradora 12',
+      'Factura por computador 12',
+      'Compra mercancía nacional 12',
+      'Amortización diferidos 12',
+      'Mesa Terraza 5',
+    ].map((value): [string[], string[], string] => [['Comprobante', 'Total'], [value, '100'], value]),
+    [['Sucursal', 'Factura'], ['Cali Norte', 'CALI-NORTE-1000'], 'CALI-NORTE-1000'],
+    [['Empresa', 'Factura'], ['Comercial Andina SAS', 'COMERCIAL-ANDINA-12'], 'COMERCIAL-ANDINA-12'],
+    // The same words with nobody saying that they are a place.
+    [['Factura', 'Total'], ['CALI-NORTE-1000', '100'], null],
+    // In doubt, masked: who writes the document may be a person.
+    [['Empresa', 'Factura'], ['Laura Gómez', 'FV-120 Laura Gómez'], null],
+    [['Sucursal', 'Cliente', 'Factura'], ['Laura Gómez', 'Laura Gómez', 'FV-120 Laura Gómez'], null],
+    [['Responsable sucursal', 'Factura'], ['Laura Gómez', 'FV-120 Laura Gómez'], null],
+    ...['Laura 52123456', 'ANA-52123456', '52123456-ANA', 'Laura 52.123.456', 'Laura 1012345678', 'FV-120 Laura Gómez', 'Laura-Gómez-12', 'Laura Mesa 12'].map(
+      (value): [string[], string[], null] => [['Factura', 'Total'], [value, '100'], null],
+    ),
+    [['Factura', 'Total'], ['SETP990000001', '100'], 'SETP990000001'],
+    [['Factura', 'Total'], ['PAGO 100234', '100'], 'PAGO 100234'],
+  ])('%j = %j deja el número %j (u6-12)', (columns, cells, number) => {
+    const indexer = new ImportArchiveIndexer(columns, [cells], false, { secret: 's', store_id: 4 });
+    expect(indexer.read(cells).document_number).toBe(number);
   });
 
   it('sin IMPORT_ARCHIVE_SECRET solo hay secreto en desarrollo y pruebas', () => {
