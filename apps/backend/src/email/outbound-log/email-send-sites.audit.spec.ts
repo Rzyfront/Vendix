@@ -719,6 +719,8 @@ describe('Email send sites audit (QUI-1198)', () => {
       { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
       // QUI-1379: internal notice of the store with its figures, kept out of the customer inbox on purpose.
       { file: 'domains/store/notifications/external/store-whatsapp-notice.channel.ts', member: 'send', calls: 1, method: 'send' },
+      // QUI-1492: loyalty card notices; the inbox row is created before sending.
+      { file: 'domains/store/loyalty/notices/loyalty-notice-messages.service.ts', member: 'send', calls: 1, method: 'send' },
     ];
     const found = findFieldCalls('MessagingService', 'send|sendTemplate', ['messaging/messaging.service.ts']);
 

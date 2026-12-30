@@ -122,6 +122,27 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - Si el teléfono ya guarda una tarjeta de esa promoción, el pedido se junta a esa (`POST card/order`, `has_card` en la oferta) y no se activa otra: la nueva nace sin confirmar y muestra menos sellos. Una compra ya pagada sin los datos de su dueño no suma, igual que al activar.
 - Activar otra vez en ese teléfono no cambia el enlace recordado mientras abra y la promoción siga (o le quede un premio): `worthKeeping`. Al abrir otra tarjeta, la recordada se cambia solo si ya no abre.
 
+**Avisos** (`loyalty/notices/`)
+| Aviso | Cuándo | Clase | Google | iPhone (cuando exista) | WhatsApp o correo |
+|---|---|---|---|---|---|
+| Premio listo | Al ganarlo | Servicio | suena | suena | no |
+| Premio por vencer | 3 días antes | Comercial | suena | suena | si aceptó |
+| Te falta 1 sello | Tras la compra que lo deja a uno | Comercial | suena | no | si aceptó |
+| Beneficio de campaña | Cuando lo anuncia `LoyaltyNoticePlanner.announceBenefit` | Comercial | suena | no | si aceptó |
+| Tiempo sin volver | A los 30 días de la última compra pagada, haya dado sello o no (la tienda lo cambia) | Comercial | suena | no | si aceptó |
+- Es el orden si chocan. Servicio sale al momento; si se atrasa más de 2 horas, espera el horario.
+- Comercial: `ley-2300-contact-policy.util`, la misma regla de la cobranza, en la hora de la sede. 1 al día y 2 por semana por cliente entre todas las sedes, por un solo canal en la semana. La tienda puede bajar el tope, no subirlo.
+- Un aviso suena por un solo medio: Google si guardó la tarjeta; si no, el que eligió la tienda, solo con `opted_in` en esa tienda.
+- Google: 2 en 24 horas y un tercero solo para «Premio listo».
+- La cola atiende primero los «Premio listo» de todas las tiendas y reparte el resto por turnos entre tiendas: una campaña grande no frena a las demás.
+- Quien tocó «Guardar en Google» y no terminó sigue esa semana por el medio con que ya se le escribió.
+- La plantilla de WhatsApp debe decir cómo dejar de recibir los avisos («Responde BAJA…»).
+- `loyalty-notices` anota mirando el estado de la tarjeta (`dedupe_key`) y envía cada minuto con el turno de la persona (`pg_advisory_xact_lock`), leyendo todo otra vez. Lo que ya no es cierto queda `skipped` con su motivo.
+- Tres intentos. Antes de repetir en Google se mira si el mensaje ya está; por WhatsApp o correo, si pudo haber llegado no se repite (en correo, solo se reintenta el límite del proveedor). Lo que Google rechazó o nunca recibió no gasta el cupo de la persona: `PassPlatform.notify` lanza `PassNoticeUnknownError` solo si no se supo.
+- Apagar los avisos en la tarjeta los calla todos, también «Premio listo». Un enlace sin confirmar no recibe ninguno.
+- Vendix silencia «Premio listo» o «Premio por vencer» en Sistema › Tarjeta de fidelidad.
+- La tienda elige medio, plantilla, tope y días en `GET/PATCH store/loyalty/notice-settings`.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -146,7 +167,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [ ] T5c Pedidos en línea y por WhatsApp (`fidelidad-premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
-- [ ] T6c Avisos y campañas (`fidelidad-avisos`)
+- [x] T6c Avisos (`fidelidad-avisos`)
+- [ ] T6d Campañas (`fidelidad-campanas`)
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -204,6 +226,11 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Antes de encender: revisión en pantalla de Marketing › Fidelidad a 360 px, en oscuro, con teclado y con el cartel impreso.
 - 2026-12-30 · T5a, corrección 6. La caja no reconocía los rechazos `LOYALTY_*`: decía «el sistema no pudo» y frenaba el cobro. Ahora muestra el motivo y quita el código, igual que con un cupón. Una venta ya confirmada (contra entrega, por cobrar o enviada) se cobra aunque cambie el cliente de la orden; una sin confirmar (`draft`, `created`) sigue exigiendo al dueño o quitar el código. En la mesa, quitar un producto que no pasa por cocina también avisa que el premio volvió.
 - 2026-12-30 · Preguntas abiertas antes de encender, sin tocar: (1) premio de porcentaje o de valor fuera de una mesa: al cancelar un producto conserva su descuento completo (50 % sobre $30.000 y se cancela la hamburguesa de $22.000: la limonada queda en $0). Lo decide Rafael. (2) IVA del premio: hoy va igual que promociones y cupones (T268); falta que lo confirme el contador.
+- 2026-12-30 · T6c. Migración `20270705090000_loyalty_notice_delivery`: columnas en `loyalty_notices` y `store_loyalty_settings`. `PassPlatform` gana `notify`; quien agregue otra billetera debe implementarlo sin repetir un `id`.
+- 2026-12-30 · Pendiente en `fidelidad-config`: poner los avisos en la pantalla de la tienda (la API ya existe). En `fidelidad-campanas`: crear el beneficio, llamar a `announceBenefit` y decir en pantalla cuándo saldrá.
+- 2026-12-30 · Las campañas de publicidad miden el horario en hora de Colombia; los avisos, en la de la sede, como pide el ticket. Los topes cuentan solo avisos de la tarjeta, no campañas ni cobranza.
+- 2026-12-30 · Eliminar la tarjeta borra también su historial de avisos: si la persona la activa otra vez esa semana, los topes empiezan de cero.
+- 2026-12-30 · Pendiente antes de encender: el texto de activación aún no dice que la tarjeta avisa de sellos, premios y beneficios. Lo revisa el abogado.
 - 2026-12-30 · `fidelidad-caja` · La caja y la mesa muestran sellos, premio y motivo con el mismo bloque; escanear elige al cliente; alta y confirmación en el mostrador; una línea en el tiquete. Decisiones:
   - La entrada para escanear con cámara o dar la tarjeta está en la ventana de elegir cliente. Sin cliente o sin tarjeta el carrito queda idéntico.
   - Un celular nuevo dado en el mostrador nace confirmado; uno que ya era de un cliente se confirma con la persona presente.
@@ -221,9 +248,13 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T5b. Los asientos `loyalty.credit_granted` y `loyalty.credit_reverted` usan el número del premio. El retiro espera al del premio si sigue pendiente, y va al mismo libro con las mismas cuentas. Siguen el interruptor contable «billetera».
 - 2026-12-30 · T5b. Si el cliente ya gastó el saldo, el premio pasa a `used` y queda un sello en contra: una recarga posterior no se le descuenta.
 - 2026-12-30 · Por confirmar con el contador antes de encender: 523560 «Propaganda y Publicidad» como cuenta del premio. Es la de fábrica y se cambia en Mapeos; el catálogo ya tenía 529515 «Publicidad y Propaganda».
+- 2026-12-30 · T6c, corrección 1. La cola iba en orden de organización: una campaña de 5.000 demoraba el «Premio listo» de otra tienda unos 18 minutos. También: «Te esperamos» a quien compró sin ganar sello, premio por vencer perdido por un pase sin terminar, cupo gastado por avisos que Google no recibió, correos repetidos tras un corte y plantilla borrada al cambiar de medio. Sin migraciones.
 - 2026-12-30 · T2, corrección 10. Al activar otra tarjeta, el enlace de la anterior dejaba de abrir, la caja no listaba sus premios y el barrido nocturno ya no los vencía: cuatro sitios miraban solo `active`. La regla «sede que cuenta para ver y entregar» vive ahora en `programs/program-stores.ts` (`keepsRewards`, `rewardStores`); sumar sellos, activar, compartir y unir siguen exigiendo `active`. Una sede que se retiró antes del final responde `LOYALTY_CARD_STORE_LEFT` con las tiendas donde se reclaman los premios. En pausa, el enlace y el pase dicen «Tu tarjeta está en pausa». Al quitar la presentación equivalente de una sede también se cuentan los premios ganados en otra. `loyalty_paused_at` pasa a `20270704100000`.
 - 2026-12-30 · Condición para encender: el interruptor «Fidelidad» no aparece en tres editores de módulos, que no pasan `loyaltyAvailable`: usuarios de la organización (`user-config-modal.component.ts`), superadmin (`tenant-modules.component.ts`) y configuración general (`general-settings-form.component.html`). Va en otro PR. Sigue vigente la de los tres interruptores de «Dónde se ofrece» que se guardan y no hacen nada.
 - 2026-12-30 · T4c. Sin migraciones. «QR de la tienda y de las mesas» y «Al terminar una compra en línea» ya se leen. El QR propio se registra como `own_qr` y la franja como `store_qr`.
 - 2026-12-30 · En la mesa no hay pago en línea del pedido, así que el premio se usa ahí con el mesero o en la caja.
 - 2026-12-30 · T4c, corrección 1. Juntar un pedido guardaba el enlace nuevo encima del confirmado y el invitado perdía sus premios en línea. «Quitar premio» sale siempre que haya uno puesto, y la vista previa del descuento se cancela al cambiar el código o el carrito.
-- 2026-12-30 · T4c, corrección 2. A quien ya tenía la tarjeta en el teléfono se le ofrecía activar otra, y la nueva mostraba menos sellos. Ahora el pedido se junta a la que ya tiene. No se invita con una compra que no da sello, y un premio apartado dice cuándo se libera.
+- 2026-12-30 · T4c, corrección 2. A quien ya tenía la tarjeta en el teléfono se le ofrecía activar otra, y la nueva mostraba menos sellos. Ahora el pedido se junta a la que ya tiene. No se invita con una compra que no da sello, y un premio apartado dice cuándo se libera. Con «Pedir la tarjeta» encendido, la cuenta del cliente vale por la tarjeta al usar el premio en línea.
+- 2026-12-30 · T6c, corrección 2. El aviso de un premio nombraba la sede donde se ganó aunque ya no lo entregara. Ahora `rewardStore` (`notices/loyalty-notice-planner.service.ts`) elige la que lo dio o, si ya no puede, otra que sí, y se vuelve a mirar al enviar; el saldo a favor sigue en su sede. La clave de «Premio por vencer» usa la fecha en UTC, para que no cambie con la sede. También: bajar el límite con la plantilla suspendida y el historial del correo que salió sin poder guardar sus datos. Sin migraciones.
+- 2026-12-30 · Condición para encender: ninguna parte tiene asignada la pantalla de los avisos de la tienda (medio, plantilla, límite y días). La de #2430 salió sin ella; hasta entonces solo salen por Google.
+- 2026-12-30 · T6c, corrección 3. Con varias sedes, el aviso prometía el producto de la tienda dueña aunque la sede nombrada diera otro. Lo que falta por ganar sale de `storeReward`; un premio ganado, de `rewardInStore` (`rewards/loyalty-reward-claim.util.ts`), que dice lo mismo que entrega la caja: el producto de esa sede o, si no lo tiene, el descuento de lo que valía. «Te falta 1 sello», «Te esperamos» y los beneficios exigen sede abierta y dentro de la tarjeta, al anotar y al enviar (`store_left`). El plazo de un beneficio anunciado a futuro corre desde esa fecha: su `created_at` es ese día.

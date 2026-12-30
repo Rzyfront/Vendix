@@ -1,11 +1,12 @@
 import { generateKeyPairSync } from 'crypto';
-import type { IssuerCredentials, PassPlatform, PassToSync } from './pass-platform';
+import type { IssuerCredentials, PassNotice, PassPlatform, PassToSync } from './pass-platform';
 
 /** Billetera de prueba: anota lo que recibe y falla cuando se le pide. */
 export class FakePassPlatform implements PassPlatform {
   readonly platform = 'google' as const;
   readonly checked: IssuerCredentials[] = [];
   readonly synced: PassToSync[] = [];
+  readonly notified: PassNotice[] = [];
   onCheck: (issuer: IssuerCredentials) => void | Promise<void> = () => undefined;
   onSync: (pass: PassToSync) => void | Promise<void> = () => undefined;
 
@@ -17,6 +18,11 @@ export class FakePassPlatform implements PassPlatform {
   async sync(pass: PassToSync): Promise<void> {
     this.synced.push(pass);
     await this.onSync(pass);
+  }
+
+  async notify(_pass: { id: number }, _issuer: IssuerCredentials, notice: PassNotice) {
+    this.notified.push(notice);
+    return 'sent' as const;
   }
 }
 

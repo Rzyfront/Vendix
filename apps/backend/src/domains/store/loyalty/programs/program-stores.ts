@@ -11,6 +11,7 @@ interface ProgramStore {
  * La sede ve las tarjetas y entrega sus premios: sigue en el programa, o lo tuvo hasta el
  * último día (al abrir otra tarjeta, la salida queda anotada con esa fecha). Una que se
  * retiró antes no. Para sumar sellos, activar tarjetas o compartir hace falta `active`.
+ * En SQL está en `reward-variant.guard.ts` y en `loyalty-notice-planner.service.ts`.
  */
 export const keepsRewards = (
   { active, left_at }: Pick<ProgramStore, 'active' | 'left_at'>,

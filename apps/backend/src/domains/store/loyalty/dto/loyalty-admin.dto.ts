@@ -28,6 +28,16 @@ export class UpdateLoyaltyPlatformDto {
   @IsOptional()
   @IsBoolean()
   google?: boolean;
+
+  @Raw('mute_reward_ready')
+  @IsOptional()
+  @IsBoolean()
+  mute_reward_ready?: boolean;
+
+  @Raw('mute_reward_expiring')
+  @IsOptional()
+  @IsBoolean()
+  mute_reward_expiring?: boolean;
 }
 
 export class UpdateLoyaltyStoreDto {

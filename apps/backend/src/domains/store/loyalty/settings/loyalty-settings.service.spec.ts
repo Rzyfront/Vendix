@@ -5,7 +5,14 @@ import {
   type LoyaltySwitches,
 } from './loyalty-settings.service';
 
-const OFF = { enabled: false, all_stores: false, stores: [], google: false };
+const OFF = {
+  enabled: false,
+  all_stores: false,
+  stores: [],
+  google: false,
+  mute_reward_ready: false,
+  mute_reward_expiring: false,
+};
 
 /** QUI-1492 — los interruptores contra la base: `loyalty.postgres.integration.spec.ts`. */
 describe('interruptores de la tarjeta de fidelidad', () => {

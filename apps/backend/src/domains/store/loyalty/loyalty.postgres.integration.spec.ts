@@ -168,7 +168,7 @@ describeDestructiveE2E('Tarjeta de fidelidad contra Postgres real (QUI-1492)', (
   });
 
   it('las migraciones, corridas dos veces, dejan lo mismo que el esquema', async () => {
-    expect(NAMES).toHaveLength(14);
+    expect(NAMES).toHaveLength(15);
     const migrated = await catalog(db);
     expect(migrated.columns).toEqual(fromSchema.columns);
     expect(migrated.keys).toEqual(fromSchema.keys);
