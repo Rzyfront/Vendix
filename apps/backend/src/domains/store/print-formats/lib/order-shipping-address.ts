@@ -59,6 +59,12 @@ const INVOICE_TYPES_WITH_SHIPPING: readonly string[] = [
   'pos_equivalent_document',
 ];
 
+/**
+ * Relleno que guarda la caja como dirección al elegir «Recoger en tienda»
+ * (`buildShippingAddress` en `pos-shipping-step.component.ts`): no es un envío.
+ */
+const PICKUP_PLACEHOLDER = 'Recogida en tienda';
+
 const clean = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
@@ -116,8 +122,8 @@ export function resolveOrderShippingAddress(order: any): OrderAddressParts {
 
 /**
  * Datos de envío que imprimen el tiquete POS y las facturas. `{}` cuando la
- * venta no tiene envío: consumo en mesa, o venta directa de mostrador, donde
- * la dirección de facturación no es una dirección de entrega.
+ * venta no tiene envío: consumo en mesa, recogida en tienda, o venta directa
+ * de mostrador, donde la dirección de facturación no es una de entrega.
  */
 export function orderShippingFields(order: any): OrderShippingFields {
   if (!order || order.delivery_type === 'dine_in') return {};
@@ -125,7 +131,7 @@ export function orderShippingFields(order: any): OrderShippingFields {
     order.delivery_type === 'direct_delivery'
       ? resolveOrderShippingAddress({ ...order, billing_address_snapshot: null })
       : resolveOrderShippingAddress(order);
-  if (!parts.line1) return {};
+  if (!parts.line1 || parts.line1 === PICKUP_PLACEHOLDER) return {};
   const name = clean(order.customer_alias);
   const phone = parts.phone ?? clean(order.users?.phone);
   return {
@@ -165,11 +171,13 @@ export function shippingKeysInSections(
 }
 
 /**
- * `true` si el bloque del cliente ya dice lo mismo que el de envío (cliente
- * registrado que recibe en su dirección): repetirlo solo gasta papel. Con
+ * `true` si el bloque del cliente ya dice la dirección de envío (cliente
+ * registrado que recibe en su dirección): repetirla solo gasta papel. Con
  * alias nunca se omite, porque el cliente del documento no es quien recibe.
+ * Se compara la dirección entera: «Calle 1» no se da por impresa por estar
+ * dentro de «Calle 10 # 5-20» o de «Calle 1 # 5-20».
  */
-export function shippingAlreadyPrinted(
+export function shippingAddressAlreadyPrinted(
   shipping: OrderShippingFields,
   printed: string,
 ): boolean {
@@ -181,8 +189,7 @@ export function shippingAlreadyPrinted(
   ]
     .filter(Boolean)
     .join(', ');
-  return (
-    printed.includes(address) &&
-    (!shipping.shipping_phone || printed.includes(shipping.shipping_phone))
-  );
+  if (!address) return false;
+  const literal = address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?! *[#-]? *[\\p{L}\\p{N}])`, 'u').test(printed);
 }

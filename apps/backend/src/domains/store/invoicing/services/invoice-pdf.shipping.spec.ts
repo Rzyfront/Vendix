@@ -102,6 +102,15 @@ describe('buildFiscalInvoicePdfData: datos de envío', () => {
     expect(build({ order })).toEqual({ ...build({}), ...SHIPPING });
   });
 
+  it('recogida en tienda: el relleno que guarda la caja no es un envío', () => {
+    const pickup = {
+      delivery_type: 'pickup',
+      shipping_address_snapshot: { address_line1: 'Recogida en tienda', city: '', recipient_phone: '3001112233' },
+      users: { phone: '3001112233' },
+    };
+    expect(build({ order: pickup })).toEqual(build({}));
+  });
+
   it('una nota crédito no lo lleva', () => {
     expect(build({ order, invoice_type: 'credit_note' })).toEqual(build({ invoice_type: 'credit_note' }));
   });

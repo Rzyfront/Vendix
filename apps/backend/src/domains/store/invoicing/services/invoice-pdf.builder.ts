@@ -2,11 +2,11 @@
 // `pdfkit_1.default is not a constructor`: tsconfig no tiene `esModuleInterop`,
 // así que tsc emite `pdfkit_1.default` sin el helper `__importDefault` y pdfkit
 // exporta la clase directamente. Ver `@common/pdf/pdfkit` para el detalle.
-import { shippingAlreadyPrinted } from '../../print-formats/lib/order-shipping-address';
 import { PDFDocument } from '@common/pdf/pdfkit';
 import { amountToSpanishWords } from '@common/utils/amount-in-words.util';
 import { assertSafeTimezone } from '@common/utils/store-timezone.util';
 import { PrintFormat } from '../../settings/interfaces/store-settings.interface';
+import { shippingAddressAlreadyPrinted } from '../../print-formats/lib/order-shipping-address';
 import { resolvePrintGeometry } from '../../print-formats/lib/print-geometry';
 import {
   exactPdfLogoX,
@@ -1213,10 +1213,7 @@ export class InvoicePdfBuilder {
     data: InvoicePdfData,
   ): void {
     if (!data.shipping_address_line1) return;
-    const addressPrinted = shippingAlreadyPrinted(
-      { ...data, shipping_phone: undefined },
-      data.customer_address ?? '',
-    );
+    const addressPrinted = shippingAddressAlreadyPrinted(data, data.customer_address ?? '');
     if (addressPrinted && !data.shipping_phone) return;
 
     doc.moveDown(0.5);

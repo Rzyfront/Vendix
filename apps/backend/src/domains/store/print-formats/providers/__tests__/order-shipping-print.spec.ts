@@ -12,6 +12,7 @@ import {
   FISCAL_DOCUMENT_PRINT_INCLUDE,
   mapFiscalDocumentToPrintData,
 } from '../fiscal-document-print.mapper';
+import { factoryDefinition } from '../../services/__tests__/print-output.harness';
 import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
 import { PrintTemplateCompilerService } from '../../services/print-template-compiler.service';
 import { PrintFormatDefinition } from '../../interfaces/print-format.interface';
@@ -37,6 +38,20 @@ const SHIPPED = {
   customer_alias: 'Carlos',
   delivery_type: 'home_delivery',
   [RELATION]: ADDRESS,
+};
+
+/** Lo que guarda la caja al cobrar con un método «Recoger en tienda». */
+const POS_PICKUP = {
+  delivery_type: 'pickup',
+  shipping_address_snapshot: {
+    address_line1: 'Recogida en tienda',
+    city: '',
+    state_province: '',
+    country_code: 'CO',
+    recipient_name: 'Ana Ruiz',
+    recipient_phone: '3001112233',
+  },
+  users: { id: 4, first_name: 'Ana', last_name: 'Ruiz', phone: '3001112233' },
 };
 
 const shippingOf = (model: StandardPrintDataModel): Record<string, unknown> =>
@@ -123,6 +138,8 @@ describe('tiquete POS: datos de envío (QUI-1526)', () => {
     ['venta de mostrador', { customer_alias: 'Carlos', delivery_type: 'direct_delivery' }],
     ['mostrador con dirección de facturación', { delivery_type: 'direct_delivery', billing_address_snapshot: ADDRESS }],
     ['consumo en mesa', { ...SHIPPED, delivery_type: 'dine_in' }],
+    ['recogida en tienda desde la caja', POS_PICKUP],
+    ['recogida en tienda con alias', { ...POS_PICKUP, users: null, customer_alias: 'Carlos' }],
     ['domicilio sin dirección', { customer_alias: 'Carlos', delivery_type: 'home_delivery' }],
   ])('%s: ningún dato ni línea nueva', (_name, order) => {
     const model = map(order);
@@ -138,6 +155,16 @@ describe('tiquete POS: datos de envío (QUI-1526)', () => {
     const other = { ...order, [RELATION]: { ...ADDRESS, address_line1: 'Calle 100 # 1-1' } };
     expect(composer.compose(definition(), map(other))).toContain('Calle 100 # 1-1');
   });
+
+  it.each(['Calle 10 # 5-20', 'Calle 1 # 5-20'])(
+    'envío a «Calle 1» y cliente en «%s»: son direcciones distintas y el envío sale',
+    (address_line1) => {
+      const users = { id: 4, first_name: 'Ana', last_name: 'Ruiz', phone: '3009998877', addresses: [{ address_line1 }] };
+      const model = map({ users, delivery_type: 'home_delivery', [RELATION]: { address_line1: 'Calle 1' } });
+      const html = composer.compose(definition(), model);
+      expect(html.slice(html.indexOf('section-order-shipping"'))).toContain('Calle 1</span>');
+    },
+  );
 
   describe('la plantilla ya trae datos de envío en una sección', () => {
     const withDocInfo = (over: object): PrintFormatDefinition => {
@@ -234,6 +261,8 @@ describe('factura: datos de envío (QUI-1526)', () => {
   it.each([
     ['sin pedido', { order: null }],
     ['de mesa', { order: { ...SHIPPED, delivery_type: 'dine_in' } }],
+    ['recogida en tienda', { order: POS_PICKUP }],
+    ['recogida en tienda, POS electrónica', { order: POS_PICKUP, invoice_type: 'pos_equivalent_document' }],
     ['sin dirección', { order: { customer_alias: 'Carlos', delivery_type: 'home_delivery' } }],
     ['nota crédito', { order: SHIPPED, invoice_type: 'credit_note' }],
   ])('%s: ningún dato de envío', (_name, over) => {
@@ -274,5 +303,15 @@ describe('factura: datos de envío (QUI-1526)', () => {
       users: { id: 4, first_name: 'Ana', last_name: 'Ruiz', phone: '3001112233' },
     });
     expect(composer.compose(definition('letter'), registered)).not.toContain('section-order-shipping"');
+
+    // La plantilla de fábrica muestra la dirección del cliente, pero no su teléfono.
+    const factory = composer.compose(factoryDefinition('sales_order_invoice'), registered);
+    expect(factory.split('Carrera 15 # 88-64')).toHaveLength(2);
+    expect(factory.split('3001112233')).toHaveLength(2);
+    expect(factory).toContain('DATOS DE ENVÍO');
+
+    const pickup = await fetch(POS_PICKUP);
+    expect(shippingOf(pickup)).toEqual({});
+    expect(composer.compose(factoryDefinition('sales_order_invoice'), pickup)).not.toContain('DATOS DE ENVÍO');
   });
 });

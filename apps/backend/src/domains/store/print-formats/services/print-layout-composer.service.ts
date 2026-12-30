@@ -7,7 +7,7 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, ROLL_TEXT_MARGIN_MM, resolvePrintGeometry } from '../lib/print-geometry';
-import { shippingAlreadyPrinted, shippingKeysInSections } from '../lib/order-shipping-address';
+import { shippingAddressAlreadyPrinted, shippingKeysInSections } from '../lib/order-shipping-address';
 import { KitchenSheet, kitchenSheetVariables } from '../lib/kitchen-sheet';
 import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
 import { ROUTE_SHEET_TITLE, routeArticlesBlock, routeSheetBlock } from '../lib/route-sheet-html';
@@ -2317,11 +2317,17 @@ export class PrintLayoutComposerService {
       shipping_city: esc(doc.shipping_city),
       shipping_phone: esc(doc.shipping_phone),
     };
-    if (shippingAlreadyPrinted(shipping, rendered.map((r) => r.html).join('\n'))) return '';
-    const inSections = shippingKeysInSections(rendered);
+    const omitted = new Set(shippingKeysInSections(rendered));
+    // Si el bloque del cliente ya trae la dirección, queda solo el teléfono, y
+    // únicamente cuando ese bloque no lo muestra (la factura de venta de fábrica).
+    const printed = rendered.map((r) => r.html).join('\n');
+    if (shippingAddressAlreadyPrinted(shipping, printed)) {
+      for (const key of ['shipping_address_line1', 'shipping_address_line2', 'shipping_city']) omitted.add(key);
+      if (shipping.shipping_phone && printed.includes(shipping.shipping_phone)) omitted.add('shipping_phone');
+    }
 
     const row = (key: keyof typeof shipping, label: string): string =>
-      shipping[key] && !inSections.has(key)
+      shipping[key] && !omitted.has(key)
         ? `<div class="field-row" data-element-id="f_${key}" data-section-id="sec_order_shipping" data-token="document.${key}"><span class="field-label">${label}:</span> <span class="field-val">${shipping[key]}</span></div>`
         : '';
     const rows = [
