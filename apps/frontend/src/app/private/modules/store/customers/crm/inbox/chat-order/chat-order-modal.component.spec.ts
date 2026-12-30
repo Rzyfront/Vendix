@@ -216,6 +216,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let fixture: ComponentFixture<ChatOrderModalComponent>;
   let inbox: jasmine.SpyObj<CrmInboxService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let printsOnlyNew: boolean;
+  let orderFields: object;
   let restaurant: { isRestaurantMode: jasmine.Spy; fireOrderItems: jasmine.Spy };
   let created: unknown[];
   let settings: Record<string, unknown>;
@@ -274,6 +276,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     inbox.orderDraft.and.returnValue(of(draftOf()));
     inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info', 'show']);
+    printsOnlyNew = false;
+    orderFields = {};
     restaurant = {
       isRestaurantMode: jasmine.createSpy().and.returnValue(false),
       fireOrderItems: jasmine.createSpy().and.returnValue(of({ kitchen_ticket_id: 1 })),
@@ -358,6 +362,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
             getOrderById: () =>
               of({
                 delivery_type: 'pickup',
+                ...orderFields,
                 order_items: [
                   { id: 500, product_id: 101, product_type: 'prepared', ...orderExtra },
                   { id: 501, product_id: 102, product_type: 'physical' },
@@ -365,7 +370,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
               }),
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy() } },
+        { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy(), printsOnlyNew: () => printsOnlyNew } },
         PriceResolverService,
         {
           provide: PriceTierCacheService,
@@ -600,6 +605,18 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     await press('add-line');
     expect(all('chat-order-line').length).toBe(1);
     expect(all('delivery-pickup')[0].getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('QUI-1507: a printed ticket also receives the chosen drinks', async () => {
+    restaurant.isRestaurantMode.and.returnValue(true);
+    printsOnlyNew = true;
+    orderFields = { kitchen_paper_pending_item_ids: [501] };
+    inbox.orderDraft.and.returnValue(
+      of(draftOf({ delivery: { type: null, address: null, city: null, phrase: null }, payments: [] })),
+    );
+    await open();
+    await press('create-order');
+    expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [500, 501]);
   });
 
   it('nothing said: cash, pickup in the store and the kitchen receives the dishes', async () => {

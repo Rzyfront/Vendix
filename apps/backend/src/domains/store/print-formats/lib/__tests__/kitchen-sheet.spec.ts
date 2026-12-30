@@ -234,15 +234,15 @@ describe('con la letra agrandada en el editor', () => {
     ) as Array<[number, number, string, string, string]>,
   )('%s mm a %s pt: «%s», «%s» y «%s» caben sin partirse', (width, pt, place, area, dish) => {
     const { font, pad, dishLeft } = at(width, pt, place, area, dish);
-    const content = width === 58 ? 48 : 72;
+    const content = width === 58 ? 45 : 69;
     expect(word(place) * font('ks-place')).toBeLessThanOrEqual(content);
     expect((word(area.toUpperCase()) + em('8:42 p. m.')) * font('ks-bar') + pad('ks-bar') * 2).toBeLessThanOrEqual(content);
     expect(word(dish) * font('ks-name')).toBeLessThanOrEqual(content - dishLeft);
   });
 
-  it('con la letra de fábrica las medidas son las del diseño aprobado', () => {
+  it('con la letra de fábrica las proporciones son las del diseño aprobado', () => {
     const { font } = at(80, 11, 'Mesa 12', 'Cocina', 'Bandeja paisa');
-    const px = (value: number) => (value * 72) / 560;
+    const px = (value: number) => (value * 69) / 560;
     expect(font('ks-place')).toBeCloseTo(px(78), 2);
     expect(font('ks-bar')).toBeCloseTo(px(30), 2);
     expect(font('ks-name')).toBeCloseTo(px(37), 2);
@@ -349,5 +349,37 @@ describe('textos de la comanda', () => {
     expect(kitchenRestLabel(['Barra', 'Parrilla'])).toBe('Resto: sale en Parrilla · Bebidas: salen en Barra');
     expect(kitchenRestLabel([])).toBeUndefined();
     expect(isDrinksArea('Barra de sushi')).toBe(false);
+  });
+});
+
+/**
+ * QUI-1507 — 1 hamburguesa y 2 gaseosas: arriba la hamburguesa, y al final
+ * «Para entregar» con las 2 gaseosas.
+ */
+describe('QUI-1507 · «Para entregar»', () => {
+  const burger = { index: 1, quantity: 1, product_name: 'Hamburguesa' };
+  const soda = {
+    index: 2, quantity: 2, product_name: 'Gaseosa', notes: 'Bien fría',
+    kitchen: { lines: ['Manzana'], to_deliver: true },
+  };
+
+  it.each([['80 mm', factory()], ['58 mm', on58(factory())]])('%s: va aparte y al final', (_l, definition) => {
+    const html = print(order({ items: [burger, soda, { ...soda, product_name: 'Agua' }] }), definition);
+    const at = ['Hamburguesa', 'Para entregar', 'Gaseosa', 'Manzana', 'Bien fría', 'Agua'].map((t) => html.indexOf(t));
+    expect(at.every((n) => n >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(html.match(/Para entregar/g)).toHaveLength(1);
+    expect(html).toContain('<span>1 plato</span>');
+  });
+
+  it('solo bebidas: cuenta productos, no platos', () => {
+    const html = print(order({ items: [soda] }));
+    expect(html).toContain('Para entregar');
+    expect(html).toContain('<span>2 productos</span>');
+  });
+
+  it('sin esos productos la comanda no cambia, ni en su hoja de estilos', () => {
+    const html = composer.compose(factory(), order({ items: [burger] }) as any, 'dummy');
+    expect(html).not.toContain('ks-deliver');
   });
 });

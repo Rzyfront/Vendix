@@ -39,6 +39,8 @@ import {
   retaxedTaxAmountItem,
 } from '../utils/line-quantity-reprice.util';
 import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
+import { correctPaperLineInTx, requestKitchenPrint } from '../../kitchen-fire/kitchen-auto-fire.util';
+import { loadKitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import {
   PARTIAL_DISPOSITION_ACTION,
@@ -136,6 +138,8 @@ export interface ItemChangesPreviewLine {
  */
 export interface ItemChangesKitchenResult {
   kitchen_ticket_ids: number[];
+  /** QUI-1507 — hojas de corrección que imprime la pantalla que guardó. */
+  correction_document_ids?: string[];
   stock_warnings: InsufficientStockItem[];
 }
 
@@ -360,6 +364,14 @@ export class OrderItemChangesService {
           );
         }
 
+        // QUI-1507 — bajar algo que ya salió en la comanda física: lo que dice el
+        // papel se lee antes de cambiar la cantidad.
+        const lowered = plan.updates.filter((u) => u.new_quantity < u.line.quantity);
+        const paper =
+          lowered.length > 0 && storeIsRestaurant(plan.order.stores?.industries)
+            ? await loadKitchenPaper(tx, storeId, orderId)
+            : null;
+
         // --- Cambiar cantidad: update in place (mismo id) -------------------
         for (const u of plan.updates) {
           // QUI-1365 — un combo aparta los productos que incluye: bajar su
@@ -418,6 +430,19 @@ export class OrderItemChangesService {
               tx,
             );
           }
+        }
+
+        const paperCorrections: Array<{ document_id: string; central: boolean }> = [];
+        for (const u of lowered) {
+          const correction = await correctPaperLineInTx(tx, {
+            store_id: storeId,
+            order_id: orderId,
+            paper,
+            order_item_id: u.line.id,
+            keep: u.new_quantity,
+            requested_by: userId,
+          });
+          if (correction) paperCorrections.push(correction);
         }
 
         // --- Re-cotización: líneas NO tocadas cuyo descuento cambia ----------
@@ -617,10 +642,15 @@ export class OrderItemChangesService {
         // como «Por entregar», igual que un plato agregado va a cocina. Con
         // fire, ya viajó en él; sin fire se envía aquí. Sin inventario.
         let kdsDeliveryTicketIds: number[] = [];
-        if (!fireResult && newItemIds.length > 0) {
+        // QUI-1507 — en papel también cuentan las unidades de más de una línea.
+        const raisedIds = plan.updates
+          .filter((u) => u.new_quantity > u.line.quantity)
+          .map((u) => u.line.id as number);
+        if (!fireResult && newItemIds.length + raisedIds.length > 0) {
           kdsDeliveryTicketIds = (
             await this.kitchenFireService.sendDeliveryLinesInTx(tx, storeId, orderId, {
               orderItemIds: newItemIds,
+              paper: { orderItemIds: [...newItemIds, ...raisedIds] },
             })
           ).createdTicketIds;
         }
@@ -671,6 +701,7 @@ export class OrderItemChangesService {
           newItemIds,
           reserveWarnings,
           kdsDeliveryTicketIds,
+          paperCorrections,
         };
       },
       { timeout: 20_000, maxWait: 5_000 },
@@ -693,6 +724,7 @@ export class OrderItemChangesService {
       newItemIds,
       reserveWarnings,
       kdsDeliveryTicketIds,
+      paperCorrections,
     } = txResult;
 
     // --- Post-commit: nada de esto revierte el cambio ya persistido ---------
@@ -718,6 +750,9 @@ export class OrderItemChangesService {
           `Post-commit cancel effects failed order=${orderId} item=${effects.orderItemId}: ${(err as Error).message}`,
         );
       }
+    }
+    if (paperCorrections.some((c) => c.central)) {
+      requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
     await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
       storeId,
@@ -814,8 +849,10 @@ export class OrderItemChangesService {
     // `stock_warnings` usa el MISMO shape que POST /store/kitchen-fire
     // (`InsufficientStockItem[]`): insumos del fire con sobre-uso permitido
     // MÁS la sobreventa absorbida al reservar unidades (kind:'product').
+    const correctionIds = paperCorrections.filter((c) => !c.central).map((c) => c.document_id);
     const kitchen: ItemChangesKitchenResult = {
       kitchen_ticket_ids: kitchenTicketIds,
+      ...(correctionIds.length > 0 && { correction_document_ids: correctionIds }),
       stock_warnings: stockWarnings,
     };
     return {

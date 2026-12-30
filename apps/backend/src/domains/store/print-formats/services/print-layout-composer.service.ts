@@ -6,7 +6,7 @@ import {
 } from '../interfaces/print-format.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
-import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
+import { PrintGeometry, ROLL_TEXT_MARGIN_MM, resolvePrintGeometry } from '../lib/print-geometry';
 import { KitchenSheet, kitchenSheetVariables } from '../lib/kitchen-sheet';
 import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
 import { ROUTE_SHEET_TITLE, routeArticlesBlock, routeSheetBlock } from '../lib/route-sheet-html';
@@ -3381,14 +3381,14 @@ export class PrintLayoutComposerService {
     const def = isRoll ? 1.5 : 10;
     // Rollo custom: misma regla que el kernel — imprimible acotado a
     // [ancho - 16, ancho - 4] (por defecto ancho - 8) y lateral nunca menor
-    // que (ancho - imprimible) / 2. Hoja: mínimo 5 mm por lado.
+    // que (ancho - imprimible) / 2 + ROLL_TEXT_MARGIN_MM. Hoja: mínimo 5 mm por lado.
     const printable = isRoll
       ? Math.min(
           Math.max(Number(paper.printable_width_mm) || w - 8, w - 16),
           w - 4,
         )
       : 0;
-    const lateralFloor = isRoll ? Math.ceil(((w - printable) / 2) * 100) / 100 : 5;
+    const lateralFloor = isRoll ? Math.ceil(((w - printable) / 2 + ROLL_TEXT_MARGIN_MM) * 100) / 100 : 5;
     const verticalFloor = isRoll ? 0 : 5;
     const side = (v: number | undefined, floor: number) =>
       Math.max(v ?? paper.margin_mm ?? def, floor);
@@ -3455,6 +3455,9 @@ export class PrintLayoutComposerService {
       margins.left !== margins.right
         ? `\n    @media screen { .print-container { margin: 0 0 0 ${margins.left}mm; } }`
         : '';
+    // QUI-1508 — cierre de caja en rollo: `table-layout: auto` y sin recorte. Un
+    // valor largo agranda su columna y el nombre baja de renglón; con la tabla
+    // fija se salía por la derecha y `overflow: hidden` le quitaba dígitos.
     const sectionCss =
       this.sectionStyleCss(definition) + this.imageSectionCss(definition) + this.watermarkCss(definition, fiscal);
 
@@ -3817,9 +3820,9 @@ export class PrintLayoutComposerService {
     .section-cash-session-report .csr-h1 { font-size: 11pt; font-weight: bold; text-align: center; letter-spacing: 1px; margin: 0 0 2px; }
     .section-cash-session-report .csr-meta { font-size: 7.5pt; text-align: center; margin: 2px 0; }
     .section-cash-session-report .csr-title { font-size: 8pt; font-weight: bold; text-transform: uppercase; margin: 8px 0 2px; padding-top: 4px; border-top: 1px dashed #000; }
-    .section-cash-session-report table.csr-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
+    .section-cash-session-report table.csr-table { width: 100%; table-layout: ${isRoll ? 'auto' : 'fixed'}; border-collapse: collapse; margin: 0; }
     .section-cash-session-report table.csr-table td { padding: 1px 0; vertical-align: top; overflow-wrap: anywhere; border: 0; }
-    .section-cash-session-report td.csr-amt { width: 40%; text-align: right; white-space: nowrap; overflow: hidden; padding-left: 6px; }
+    .section-cash-session-report td.csr-amt { width: 40%; text-align: right; white-space: nowrap; ${isRoll ? '' : 'overflow: hidden; '}padding-left: 6px; }
     .section-cash-session-report .csr-sub td.csr-label { padding-left: 8px; }
     .section-cash-session-report .csr-strong td { font-weight: bold; }
     .section-cash-session-report .csr-empty { font-size: 7.5pt; overflow-wrap: anywhere; }

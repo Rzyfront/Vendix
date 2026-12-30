@@ -1470,10 +1470,12 @@ private authFacade = inject(AuthFacade);
       .subscribe({
         next: (order) => {
           if (this.kitchenOrderId() !== orderId) return;
-          const ids = saleKitchenTicketIds(
+          const dishes = saleKitchenTicketIds(
             order?.order_items,
             this.kitchenTicketPrint.isPhysicalKitchen(),
           );
+          // QUI-1507 — comandas con solo productos que no se preparan.
+          const ids = [...new Set([...dishes, ...(order?.kitchen_paper_ticket_ids ?? [])])];
           this.kitchenTickets.set({ state: 'ready', ids });
           if (!printWhenReady) return;
           if (ids.length > 0) this.printKitchenTickets();

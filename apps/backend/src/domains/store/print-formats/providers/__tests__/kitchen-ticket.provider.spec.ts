@@ -622,4 +622,91 @@ describe('KitchenTicketDataProvider', () => {
       expect(html).not.toContain('interna');
     });
   });
+
+  describe('QUI-1507: lo que no se prepara, en cocina física', () => {
+    const soda = (over: any = {}) => ({
+      id: 50, product_id: 500, product_variant_id: null, quantity: 2, notes: 'Bien fría',
+      cancelled_at: null, delivered_at: null, product_variants: { name: 'Manzana' },
+      products: { id: 500, name: 'Gaseosa', sku: null, product_type: 'physical', kds_delivery: true, kds_id: 12 },
+      unit_price: 3000, total_price: 6000, tax_amount_item: 0, discount_amount: 0, order_item_taxes: [],
+      ...over,
+    });
+    const fire = (ticket: number, quantity: number, id = 50) => ({
+      event_type: 'kitchen_fired', order_item_id: null, created_at: new Date(),
+      payload: {
+        ticket_ids: [ticket],
+        paper_items: [{ order_item_id: id, product_id: 500, product_variant_id: null, quantity }],
+      },
+    });
+    const paper = (opts: { lines?: any[]; events?: any[]; mode?: string; ticket?: any } = {}) => {
+      const built = build({ mode: 'physical', ticket: opts.ticket });
+      const settings = { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: opts.mode ?? 'selected' } };
+      Object.assign(built.prisma, {
+        store_settings: { findFirst: jest.fn().mockResolvedValue({ settings }) },
+        stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
+        orders: { findFirst: jest.fn().mockResolvedValue({ state: 'processing', table_sessions: [] }) },
+        order_items: { findMany: jest.fn().mockResolvedValue(opts.lines ?? [soda()]) },
+        order_events: { findMany: jest.fn().mockResolvedValue(opts.events ?? [fire(1, 2)]) },
+      });
+      return built;
+    };
+    const names = (data: any) => data.items.map((i: any) => [i.quantity, i.product_name]);
+
+    it('sale al final, con cantidad, variante, nota y valor', async () => {
+      const data = await paper().provider.fetchDocumentData(3, '1:round');
+      expect(names(data)).toEqual([[1, 'Plato 1'], [2, 'Gaseosa']]);
+      expect(data.items[1]).toMatchObject({
+        variant_attributes: 'Manzana', notes: 'Bien fría', modifiers: ['Para entregar'],
+        kitchen: { to_deliver: true, lines: ['Manzana'], value: 6000 },
+      });
+    });
+
+    it('con «No» la hoja es la de siempre', async () => {
+      const { provider, prisma } = paper({ mode: 'off' });
+      expect(names(await provider.fetchDocumentData(3, '1:round'))).toEqual([[1, 'Plato 1']]);
+      expect(prisma.order_items.findMany).not.toHaveBeenCalled();
+    });
+
+    it('la hoja de un envío solo lleva lo suyo; la completa junta lo que falta por entregar', async () => {
+      const events = [fire(1, 2), fire(2, 1, 51), fire(2, 1, 52)];
+      const lines = [soda(), soda({ id: 51, quantity: 1 }), soda({ id: 52, quantity: 1, delivered_at: new Date() })];
+      const round = await paper({ events, lines }).provider.fetchDocumentData(3, '1:round');
+      expect(names(round)).toEqual([[1, 'Plato 1'], [2, 'Gaseosa']]);
+      const full = await paper({ events, lines }).provider.fetchDocumentData(3, 1);
+      expect(names(full)).toEqual([[1, 'Plato 1'], [1, 'Plato 3'], [2, 'Gaseosa'], [1, 'Gaseosa']]);
+    });
+
+    it('un pedido de solo bebidas también tiene hoja', async () => {
+      const data = await paper({ ticket: ticketRow({ status: 'delivered', items: [] }) })
+        .provider.fetchDocumentData(3, '1:round');
+      expect(names(data)).toEqual([[2, 'Gaseosa']]);
+    });
+
+    it('cancelado antes de imprimir no sale; si ya salió, va en la hoja «Cancelado»', async () => {
+      const lines = [soda({ cancelled_at: new Date() })];
+      const { provider, prisma } = paper({ lines });
+      expect(names(await provider.fetchDocumentData(3, '1:round'))).toEqual([[1, 'Plato 1']]);
+      prisma.kitchen_print_tasks = { findFirst: jest.fn().mockResolvedValue({ item_ids: [-50] }) };
+      const sheet = await provider.fetchDocumentData(3, '1:cancelled:-50');
+      expect(names(sheet)).toEqual([[2, 'Gaseosa']]);
+      expect(sheet.kitchen).toMatchObject({ mark: 'CANCELADO' });
+    });
+
+    it('la corrección cuenta la bebida aunque su último envío se haya quitado entero', async () => {
+      const lines = [soda({ quantity: 1 })];
+      const data = await paper({ lines, events: [fire(2, 1), fire(1, 2)] })
+        .provider.fetchDocumentData(3, '1:correction:-50:2:3');
+      expect(data.items).toMatchObject([
+        { product_name: 'Gaseosa', quantity: 1, kitchen: { cancelled: { units: 2, before: 3, left: 1 } } },
+      ]);
+    });
+
+    it('cancelar una parte dice cuántas quedan', async () => {
+      const data = await paper({ lines: [soda({ quantity: 1 })] })
+        .provider.fetchDocumentData(3, '1:correction:-50:1:2');
+      expect(data.items).toMatchObject([
+        { product_name: 'Gaseosa', quantity: 1, kitchen: { cancelled: { units: 1, before: 2, left: 1 } } },
+      ]);
+    });
+  });
 });

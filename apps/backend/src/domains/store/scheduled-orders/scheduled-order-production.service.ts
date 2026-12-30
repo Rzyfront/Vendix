@@ -27,6 +27,7 @@ import {
   loadScheduledLinesDeliveredOnSend,
   requestAutoDelivery,
 } from '../kitchen-fire/auto-delivery.util';
+import { isNothingToSend } from '../kitchen-fire/kitchen-auto-fire.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { ScheduledOrdersService, kitchenPendingItemsWhere } from './scheduled-orders.service';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
@@ -235,6 +236,14 @@ export class ScheduledOrderProductionService implements OnModuleInit {
         },
       });
       if (!delivered) return this.confirmWithoutKitchen(schedule, store_id);
+      if (delivered.paper_only) {
+        // QUI-1507 — cocina física: salió el papel; lo demás del envío, como hoy.
+        const confirmed = await this.confirmWithoutKitchen(schedule, store_id).catch((error) => {
+          if (isNothingToSend(error)) return { schedule };
+          throw error;
+        });
+        return { schedule: confirmed.schedule, fired: delivered };
+      }
       return { schedule: deliveryUpdated ?? schedule, fired: delivered };
     }
 

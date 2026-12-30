@@ -6385,7 +6385,7 @@ export class ProductCreatePageComponent {
         ? {}
         : { kds_id: formValue.kds_id ? Number(formValue.kds_id) : null }),
       // QUI-1278 — null = según la tienda. Solo aplica a productos físicos de
-      // tiendas restaurante con cocina virtual; en cocina física se omite.
+      // tiendas restaurante.
       // Solo viaja si la persona lo cambió (ver `kdsDeliveryPayload`).
       ...(this.showKdsDeliveryField()
         ? kdsDeliveryPayload(formValue.kds_delivery, {
@@ -7825,6 +7825,21 @@ export class ProductCreatePageComponent {
     return this.productForm?.get('product_type')?.value === 'prepared';
   });
 
+  /** Texto del campo: el tablero, o la comanda de papel en cocina física (QUI-1507). */
+  readonly kdsDeliveryText = computed(() =>
+    this.isPhysicalKitchen()
+      ? {
+          label: 'Incluir en la comanda',
+          tooltip:
+            'Para productos que no se preparan (agua, gaseosa): si salen al final de la comanda, en «Para entregar». «Según la tienda» sigue el ajuste de la tienda. En un preparado solo aplica cuando se vende de su inventario.',
+        }
+      : {
+          label: 'Entrega por KDS',
+          tooltip:
+            'Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
+        },
+  );
+
   /** QUI-1278 — opciones del campo «Entrega por KDS». */
   readonly kdsDeliveryOptions: SelectorOption[] = [
     { value: 'inherit', label: 'Según la tienda' },
@@ -7834,13 +7849,14 @@ export class ProductCreatePageComponent {
 
   /**
    * QUI-1278 — «Entrega por KDS» aplica a productos físicos que no se preparan
-   * (ni servicio ni insumo puro) en tiendas restaurante con cocina virtual, y
+   * (ni servicio ni insumo puro) en tiendas restaurante, y
    * también a un preparado (punto 15): solo cuenta cuando se vende de su
-   * inventario; si va a cocina a prepararse sigue su flujo de siempre.
+   * inventario; si va a cocina a prepararse sigue su flujo de siempre. En cocina
+   * física decide si va en la comanda de papel (QUI-1507).
    */
   readonly showKdsDeliveryField = computed<boolean>(() => {
     this.formUpdateTrigger();
-    if (!this.isRestaurant() || this.isPhysicalKitchen()) return false;
+    if (!this.isRestaurant()) return false;
     if (this.isPureIngredient()) return false;
     const type = this.productForm?.get('product_type')?.value;
     return type === 'physical' || type === 'prepared';

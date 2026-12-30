@@ -224,6 +224,7 @@ import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
   autoFireSourceOf,
   autoFiresSource,
+  correctPaperLineInTx,
   queueCorrectionInTx,
   requestKitchenAutoFire,
   requestKitchenPrint,
@@ -231,6 +232,7 @@ import {
 } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
+import { loadKitchenPaper, type KitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
 import {
   PARTIAL_DISPOSITION_ACTION,
   proportionalPartialLeaves,
@@ -635,6 +637,8 @@ export interface OrderItemCancelEffects {
   correctionDocumentIds?: string[];
   /** QUI-1484 — la corrección quedó en la cola de comandas del servidor. */
   printsCentrally?: boolean;
+  /** QUI-1507 — línea sin fila de cocina en un restaurante: pudo salir en una hoja. */
+  maybeOnPaper?: boolean;
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
   /**
@@ -9082,6 +9086,7 @@ export class OrderFlowService {
       });
       if (reduced) effects.creditReduced = order;
     }
+    if (!activeKti && storeIsRestaurant(order.stores?.industries)) effects.maybeOnPaper = true;
     return effects;
   }
 
@@ -9437,6 +9442,8 @@ export class OrderFlowService {
       });
     }
 
+    // QUI-1507 — lo que ya salió en papel, antes de bajar la cantidad.
+    const paper = kti ? null : await loadKitchenPaper(tx, order.store_id, orderId);
     await this.writeReducedLineInTx(tx, orderItemId, split);
 
     const event = await this.orderHistoryService?.record(tx, {
@@ -9511,8 +9518,35 @@ export class OrderFlowService {
         if (central) effects.printsCentrally = true;
         else effects.correctionDocumentIds = [documentId];
       }
+    } else if (!kti) {
+      await this.correctPaperLine(tx, order, paper, orderItemId, split.keepUnits, effects);
     }
     return effects;
+  }
+
+  /**
+   * QUI-1507 — cocina física: la línea no pasa por cocina pero ya salió en una
+   * hoja. La corrección usa su id en negativo (`kitchen-paper.util.ts`).
+   */
+  private async correctPaperLine(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+    paper: KitchenPaper | null,
+    orderItemId: number,
+    keep: number,
+    effects: Pick<OrderItemCancelEffects, 'correctionDocumentIds' | 'printsCentrally'>,
+  ): Promise<void> {
+    const correction = await correctPaperLineInTx(tx, {
+      store_id: order.store_id,
+      order_id: order.id,
+      paper,
+      order_item_id: orderItemId,
+      keep,
+      requested_by: RequestContextService.getUserId(),
+    });
+    if (!correction) return;
+    if (correction.central) effects.printsCentrally = true;
+    else effects.correctionDocumentIds = [correction.document_id];
   }
 
   /**
@@ -9863,6 +9897,13 @@ export class OrderFlowService {
     }
     if (effects.printsCentrally) {
       requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
+    }
+    if (effects.maybeOnPaper) {
+      requestKitchenPrint(this.eventEmitter, {
+        store_id: storeId,
+        order_id: orderId,
+        cancelled_on_paper: true,
+      });
     }
     for (const ticketId of effects.supersededUpdatedTicketIds ?? []) {
       if (ticketId !== effects.updatedTicketId) await kds?.emitTicketUpdatedEvent(ticketId);
@@ -10631,6 +10672,8 @@ export class OrderFlowService {
     let restockEventId: number | null = null;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
     let kdsReducedTickets: number[] = [];
+    /** QUI-1507 — hoja de corrección de una bebida que «Entregas automáticas» ya entregó. */
+    let paperEffects: Pick<OrderItemCancelEffects, 'correctionDocumentIds' | 'printsCentrally'> = {};
 
     const cancelLine = () => this.prisma.$transaction(async (tx) => {
       // Con sobrante corre dos veces: la primera se deshace completa.
@@ -10638,6 +10681,7 @@ export class OrderFlowService {
       restockedExits.length = 0;
       restockEventId = null;
       closesSale = false;
+      paperEffects = {};
       const lockedOrder = await this.assertUnsplitOrderAfterLock(tx, orderId, order.store_id);
       if (['cancelled', 'refunded', 'finished'].includes(lockedOrder.state)) {
         throw new VendixHttpException(
@@ -10886,7 +10930,18 @@ export class OrderFlowService {
       if (partial) {
         // La línea sigue entregada con lo que el cliente conserva; el historial y
         // los reportes toman las unidades de este evento, como toda parcial.
+        const paper =
+          ticketId == null && storeIsRestaurant((order as any).stores?.industries)
+            ? await loadKitchenPaper(tx, order.store_id, orderId)
+            : null;
         await this.writeReducedLineInTx(tx, orderItemId, partial.split);
+        // Entregada a mano ya la tiene el cliente: no hay papel que corregir.
+        if (paper?.autoDelivery) {
+          await this.correctPaperLine(
+            tx, { id: orderId, store_id: order.store_id }, paper, orderItemId,
+            partial.split.keepUnits, paperEffects,
+          );
+        }
         // QUI-1458 — lo que la venta aún no asentó deja de ser suyo; lo asentado va en `exits`.
         const pendingCost = roundMoney2(returnedCost - returnedTotal(restockedExits));
         const event = await this.orderHistoryService?.record(tx, {
@@ -11076,6 +11131,16 @@ export class OrderFlowService {
     } catch (error) {
       this.logger.warn(`Table notice failed for order #${orderId}: ${(error as Error).message}`);
     }
+    if (partialUnits == null && !kdsSync && storeIsRestaurant((order as any).stores?.industries)) {
+      requestKitchenPrint(this.eventEmitter, {
+        store_id: order.store_id,
+        order_id: orderId,
+        cancelled_on_paper: true,
+      });
+    }
+    if (paperEffects.printsCentrally) {
+      requestKitchenPrint(this.eventEmitter, { store_id: order.store_id, order_id: orderId });
+    }
     if (closesSale) await this.closeMarkedSale(orderId);
 
     return {
@@ -11084,6 +11149,9 @@ export class OrderFlowService {
       // Lo ya asentado no se pudo comparar: quien cancela se entera, no solo el registro.
       ...(correction === 'unknown' && Number(order.tax_amount ?? 0) > 0
         ? { tax_review_needed: true as const }
+        : {}),
+      ...(paperEffects.correctionDocumentIds?.length
+        ? { kitchen_correction_document_ids: paperEffects.correctionDocumentIds }
         : {}),
     };
   }
@@ -15468,7 +15536,8 @@ export class OrderFlowService {
       where: {
         state: 'delivered',
         updated_at: { lte: cutoff24h },
-        NOT: { channel: 'pos', kitchen_tickets: { some: {} } },
+        // QUI-1507 — una hoja sin platos no convierte la venta en una de cocina.
+        NOT: { channel: 'pos', kitchen_tickets: { some: { items: { some: {} } } } },
       },
       select: { id: true },
     });
@@ -15486,7 +15555,7 @@ export class OrderFlowService {
     const restaurantOrders = await this.prisma.orders.findMany({
       where: {
         channel: 'pos',
-        kitchen_tickets: { some: {} },
+        kitchen_tickets: { some: { items: { some: {} } } },
         state: { in: ['processing', 'delivered'] },
         updated_at: { lte: cutoff4h },
         NOT: [

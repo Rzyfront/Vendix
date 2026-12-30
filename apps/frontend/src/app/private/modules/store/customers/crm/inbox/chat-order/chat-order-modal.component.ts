@@ -1142,7 +1142,12 @@ export class ChatOrderModalComponent implements OnInit {
       this.kitchenPrint.followOrder(orderId);
       return;
     }
-    if (!retry && !this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')) {
+    // QUI-1507: a printed kitchen ticket may also list products that are not prepared.
+    if (
+      !retry &&
+      !this.kitchenPrint.printsOnlyNew() &&
+      !this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')
+    ) {
       return;
     }
     try {
@@ -1158,6 +1163,7 @@ export class ChatOrderModalComponent implements OnInit {
             !this.cart.leavesFromStock(Number(item.product_id), item.product_variant_id ?? null),
         )
         .map((item) => Number(item.id));
+      ids.push(...(order.kitchen_paper_pending_item_ids ?? []));
       if (!ids.length) return;
       const fired = await firstValueFrom(this.restaurant.fireOrderItems(orderId, ids));
       this.kitchenPrint.printAfterFire(fired.kitchen_ticket_ids ?? [fired.kitchen_ticket_id]);

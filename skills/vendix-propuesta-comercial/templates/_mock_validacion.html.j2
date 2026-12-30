@@ -1,0 +1,25 @@
+{#- Ejemplo visual: validación automática de un pago con IA, en la interfaz de Vendix.
+    Se usa en la hoja «Ejemplos de cómo funcionaría lo nuevo». Los datos salen de
+    d.ejemplo_validacion: banco, monto, pagador, pedido, puntaje, checks, pie. -#}
+<div class="pv">
+  <div class="pv-head">
+    <span class="pv-spark">✦</span> <b>Validación del pago</b>
+    <span class="pv-ai">Con IA</span>
+  </div>
+  <div class="pv-main">
+    <div class="pv-info">
+      <i>Transferencia recibida</i>
+      <b>{{ d.ejemplo_validacion.banco }} · {{ d.ejemplo_validacion.monto }}</b>
+      <span>{{ d.ejemplo_validacion.pagador }} · Pedido {{ d.ejemplo_validacion.pedido }}</span>
+    </div>
+    <div class="pv-score">
+      <b>{{ d.ejemplo_validacion.puntaje }}</b><small>/100</small>
+      <span class="pv-badge">Verificado</span>
+    </div>
+  </div>
+  <ul class="pv-checks">
+    {% for i in d.ejemplo_validacion.checks %}<li>✓ {{ i }}</li>{% endfor %}
+  </ul>
+  <div class="pv-btn">✓ Validar con este aviso</div>
+  <div class="pv-pie">{{ d.ejemplo_validacion.pie }}</div>
+</div>
