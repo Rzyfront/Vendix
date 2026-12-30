@@ -290,6 +290,13 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       const { card_token } = await see(w, strange, owner);
       await loyalty.close(site(w.store_id), card_token!);
       await expect(see(w, strange, owner)).rejects.toMatchObject(NOT_FOUND);
+
+      // También si estaba bloqueada antes de eliminarla: un enlace anulado no la revive.
+      const blocked = await enroll(w, newPhone());
+      const { account_id, account } = await linkOf(blocked);
+      await prisma.loyalty_accounts.update({ where: { id: account_id }, data: { status: 'blocked' } });
+      await loyalty.close(site(w.store_id), blocked);
+      await expect(see(w, blocked, account.customer_id)).rejects.toMatchObject(NOT_FOUND);
     });
   });
 

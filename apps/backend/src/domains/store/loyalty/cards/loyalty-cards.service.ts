@@ -547,6 +547,9 @@ export class LoyaltyCardsService {
         await this.revokeUnproven(tx, account_id, own.id);
         return { id: own.id, card_token: this.secrets.decrypt(own.token_enc) };
       }
+      if (current.link_status === 'revoked') {
+        throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+      }
       const { token, link } = this.newLink();
       const { id } = await tx.loyalty_cards.create({
         data: {
