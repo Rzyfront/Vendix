@@ -31,7 +31,7 @@
 - Cada mañana se prueba la clave y se avisa a 60, 30, 15, 7 y 1 días, y al vencer.
 - Un aviso sale una sola vez por ticket, correo y Telegram, aunque la revisión sea diaria. Si el problema dura más de 90 días, se repite. En el bot sigue abierto hasta que alguien lo cierre o cierre su ticket: no se da por resuelto por silencio (`ONCE_INCIDENT_SOURCES`). Los de la prueba diaria y los de tarjetas atascadas también se cierran cuando la revisión de la mañana ve que ya pasaron; si vuelven, salen ticket, correo y Telegram nuevos.
 - El ID del emisor se puede corregir mientras no tenga tarjetas guardadas. Uno activo no acepta una fecha ya vencida.
-- Una billetera se conecta implementando `PassPlatform` y agregándola a `PASS_PLATFORMS`. Hoy la lista está vacía y la cola no consulta la base.
+- Una billetera se conecta implementando `PassPlatform` y agregándola a `PASS_PLATFORMS`. Hoy está Google; sin emisor activo no se llama a nadie.
 - Para agregar Apple después: el emisor de Vendix no firma para tiendas sin `multi_brand_approved`, y marcarlo pide nota y deja auditoría; el de una organización pide marcar que hay contrato de proveedor firmado (falta esa columna). Hoy no se puede crear, activar ni usar uno de Apple.
 
 **Sellos** (`loyalty/rules/`, sin base de datos; `LoyaltyLedgerService`, único que escribe en el libro)
@@ -44,6 +44,15 @@
 - Devolver una compra cuyos sellos ya vencieron no deja debiendo esos sellos. Vencen los más nuevos; los que ya gastó un premio sí se deben.
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
+
+**Google Wallet** (`loyalty/passes/google/`)
+- Una clase por programa y un objeto por enlace; el identificador lleva el ambiente (`NODE_ENV`). Si Google rechaza una clase, falla solo ese comercio.
+- El pase sale de `LoyaltyCardsService.progress`, la misma vista del enlace: sin confirmar, ni el nombre guardado ni el avance completo. El enlace secreto no se manda a Google; el pase lleva al inicio de la tienda.
+- Una petición cada 110 ms entre todos los servidores (`GoogleWalletLimiter`). Sin Redis no se llama a Google. 429 y 5xx se intentan 3 veces y luego sigue la cola.
+- El botón lleva un JWT solo con identificadores, de menos de 1.800 caracteres. No sale en iPhone.
+- Google pide una imagen pública: `GET /api/public/loyalty/logos/:program/:file` entrega solo el logo del pase.
+- Los términos nombran a Google solo donde está encendido (`termsVersion`: `1.X` o `1g.X`).
+- Que la persona guardó o quitó la tarjeta se sabe por `hasUsers`, al minuto de abrir el botón y en cada actualización.
 
 **El enlace de la tarjeta** (`loyalty/cards/`, `ecommerce/loyalty/`, páginas `/fidelidad` y `/fidelidad/:token`)
 Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe de quien lo tiene:
@@ -78,7 +87,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [ ] T5 Premios
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
-- [ ] T6b Google Wallet, avisos y campañas
+- [x] T6b Google Wallet (`fidelidad-google`)
+- [ ] T6c Avisos y campañas (`fidelidad-avisos`)
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -99,3 +109,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · `/fidelidad` recibe el pedido en `?pedido=<enlace del pedido>` y la mesa por el QR ya abierto: `fidelidad-tienda` solo tiene que enlazar.
 - 2026-12-29 · Pendiente en `fidelidad-premio-linea`: `POST card/reward/:id/prepare`. Debe exigir `canRedeemOnline`.
 - 2026-12-29 · Pendiente en `fidelidad-google`: el botón de la billetera y, en `loyalty-terms.ts`, decir qué datos recibe Google (sube `TEXT_VERSION`).
+- 2026-12-30 · T6b. Sin migraciones. Documentación de Google releída hoy: ya no publica el tope de 20 peticiones por segundo ni el de 1.800 caracteres, ni describe el JWT solo con identificadores; se conservan los del plan. Volver a leerla antes de encender.
+- 2026-12-30 · Pendiente en `fidelidad-premio`: subir `content_version` del pase cuando un premio cambie de estado.
+- 2026-12-30 · Pendiente en `fidelidad-avisos`: es quien usa `notifyPreference` y `addMessage` (3 avisos por día), siempre por `GoogleWalletClient`. Actualizar el avance no suena.
+- 2026-12-30 · Sin probar contra Google ni en un Android real: hace falta la cuenta de emisor con permiso de publicación.
