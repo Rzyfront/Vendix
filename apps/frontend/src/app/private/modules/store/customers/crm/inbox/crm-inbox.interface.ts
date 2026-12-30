@@ -195,6 +195,9 @@ export interface CrmMessage {
   channel: CrmMessageChannel;
   status: CrmMessageStatus;
   body: string | null;
+  /** QUI-1517 · Edited in WhatsApp: `body` is the last text. */
+  edited_at?: string | null;
+  body_before_edit?: string | null;
   template_name: string | null;
   template_language: string | null;
   media: CrmMessageMedia[];

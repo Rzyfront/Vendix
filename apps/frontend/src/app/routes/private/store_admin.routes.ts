@@ -1175,6 +1175,13 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.VideoWatchComponent,
               ),
           },
+          {
+            path: 'learning-routes',
+            loadChildren: () =>
+              import('../../private/modules/store/help/learning-routes/learning-routes.routes').then(
+                (m) => m.LEARNING_ROUTES_STORE_ROUTES,
+              ),
+          },
         ],
       },
       {

@@ -260,6 +260,8 @@ export class InboxComponent {
   private threadSeq = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingThreadRefresh = false;
+  /** Messages the stream named since the last refresh of the thread. */
+  private readonly changedMessages = new Set<number>();
 
   protected readonly canReply = computed(
     () =>
@@ -538,6 +540,7 @@ export class InboxComponent {
     this.messagesLoading.set(true);
     this.hasOlder.set(false);
     this.olderCursor = null;
+    this.changedMessages.clear();
     try {
       const [conversation, page] = await Promise.all([
         firstValueFrom(this.inbox.get(id)),
@@ -583,6 +586,8 @@ export class InboxComponent {
   /** Re-read detail and newest messages of the open conversation. */
   private async refreshThread(id: number): Promise<void> {
     const seq = this.threadSeq;
+    const changed = [...this.changedMessages];
+    this.changedMessages.clear();
     try {
       const [conversation, page] = await Promise.all([
         firstValueFrom(this.inbox.get(id)),
@@ -591,6 +596,7 @@ export class InboxComponent {
       if (seq !== this.threadSeq || this.selectedId() !== id) return;
       this.selected.set(conversation);
       this.messages.update((list) => mergeMessages(list, page.data));
+      void this.refreshOlder(id, changed, page.data);
       if (conversation.unread_count > 0 && document.visibilityState === 'visible') {
         void this.markRead(id, true);
       }
@@ -601,6 +607,29 @@ export class InboxComponent {
         this.toast.info('Ya no tienes acceso a esta conversación.');
         this.deselect();
       }
+    }
+  }
+
+  /** QUI-1517: a message on screen can be edited after leaving the newest page. */
+  private async refreshOlder(id: number, changed: number[], newest: CrmMessage[]): Promise<void> {
+    const seq = this.threadSeq;
+    const read = new Set(newest.map((message) => message.id));
+    const last = Math.max(
+      ...this.messages()
+        .map((message) => message.id)
+        .filter((messageId) => changed.includes(messageId) && !read.has(messageId)),
+    );
+    if (!Number.isFinite(last)) return;
+    try {
+      const page = await firstValueFrom(this.inbox.messages(id, last + 1));
+      if (seq !== this.threadSeq) return;
+      const shown = new Set(this.messages().map((message) => message.id));
+      // Only what is on screen: the rest comes with «cargar anteriores».
+      this.messages.update((list) =>
+        mergeMessages(list, page.data.filter((message) => shown.has(message.id))),
+      );
+    } catch {
+      // The thread stays as it was; opening the chat again reads everything.
     }
   }
 
@@ -780,6 +809,7 @@ export class InboxComponent {
       }
       if (event.conversation_id === this.selectedId()) {
         this.pendingThreadRefresh = true;
+        if (event.message_id) this.changedMessages.add(event.message_id);
       }
     }
     this.scheduleRefresh();

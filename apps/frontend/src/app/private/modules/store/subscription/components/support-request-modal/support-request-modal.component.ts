@@ -15,15 +15,15 @@ import {
 } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
+import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import {
-  ButtonComponent,
-  IconComponent,
-  ModalComponent,
   SelectorComponent,
   SelectorOption,
-  TextareaComponent,
-  ToastService,
-} from '../../../../../../shared/components/index';
+} from '../../../../../../shared/components/selector/selector.component';
+import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StoreSubscriptionService } from '../../services/store-subscription.service';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 

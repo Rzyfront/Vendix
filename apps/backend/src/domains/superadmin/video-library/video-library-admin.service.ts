@@ -299,6 +299,24 @@ export class VideoLibraryAdminService {
       throw new VendixHttpException(ErrorCodes.VIDEO_NOT_FOUND);
     }
 
+    // La llave foránea no ve los videos puestos como bloque dentro del contenido.
+    const used = await this.globalPrisma.learning_route_slides.findFirst({
+      where: {
+        removed_at: null,
+        OR: [
+          { video_id: id },
+          { content: { path: ['blocks'], array_contains: [{ type: 'video', video_id: id }] } },
+        ],
+      },
+      select: { route: { select: { title: true } } },
+    });
+    if (used) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_IN_USE_001,
+        `Este video está en la ruta de aprendizaje «${used.route.title}». Quítalo de ahí antes de borrarlo.`,
+      );
+    }
+
     await this.globalPrisma.videos.delete({ where: { id } });
     this.notifyChanged(id);
     return { id, deleted: true };
