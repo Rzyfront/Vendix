@@ -9,6 +9,7 @@ import { LoyaltyTurnService } from '../../cards/loyalty-turn.service';
 import { PassImagesService } from '../pass-images.service';
 import {
   type IssuerCredentials,
+  type PassNotice,
   type PassPlatform,
   PassProgramRejectedError,
   type PassToSync,
@@ -17,6 +18,7 @@ import {
   googleClass,
   googleClassId,
   googleExpiredObject,
+  googleMessage,
   googleObject,
   googleObjectId,
 } from './google-pass.content';
@@ -48,6 +50,46 @@ export class GooglePassPlatform implements PassPlatform {
   /** De a uno por pase, y se lee con el turno tomado: el último en escribir trae lo más nuevo. */
   sync(pass: PassToSync, issuer: IssuerCredentials, signal: AbortSignal): Promise<void> {
     return this.turns.run(`pass:${pass.id}`, () => this.write(pass.id, issuer, signal));
+  }
+
+  /**
+   * Google no descarta un mensaje repetido, así que primero se mira si ya está: un intento
+   * que se cortó a la mitad no vuelve a sonar.
+   */
+  notify(
+    pass: { id: number },
+    issuer: IssuerCredentials,
+    notice: PassNotice,
+    signal: AbortSignal,
+  ): Promise<'sent' | 'not_saved'> {
+    return this.turns.run(`pass:${pass.id}`, async () => {
+      signal.throwIfAborted();
+      const saved = await this.prisma.loyalty_passes.findFirst({
+        where: { id: pass.id, status: { in: ['created', 'installed'] }, object_ref: { not: null } },
+        select: { object_ref: true },
+      });
+      if (!saved?.object_ref) return 'not_saved';
+      const path = `loyaltyObject/${saved.object_ref}`;
+      const { status, body } = await this.client.call(issuer, { method: 'GET', path, accept: [404] }, signal);
+      if (status === 404) return 'not_saved';
+      await this.record(pass.id, saved.object_ref, body.hasUsers);
+      if (body.hasUsers !== true) return 'not_saved';
+      const messages = Array.isArray(body.messages) ? (body.messages as SavedMessage[]) : [];
+      if (messages.some(({ id }) => id === notice.id)) return 'sent';
+
+      const current = messages.filter((message) => !isOver(message));
+      if (current.length < messages.length) {
+        // `TEXT`: volver a escribir uno que ya sonó no lo hace sonar.
+        const kept = current.map((message) => ({ ...message, messageType: 'TEXT' }));
+        await this.client.call(issuer, { method: 'PATCH', path, body: { messages: kept } }, signal);
+      }
+      await this.client.call(
+        issuer,
+        { method: 'POST', path: `${path}/addMessage`, body: { message: googleMessage(notice) }, once: true },
+        signal,
+      );
+      return 'sent';
+    });
   }
 
   private async write(pass_id: number, issuer: IssuerCredentials, signal: AbortSignal): Promise<void> {
@@ -188,6 +230,14 @@ export class GooglePassPlatform implements PassPlatform {
     }
   }
 }
+
+interface SavedMessage {
+  id?: string;
+  displayInterval?: { end?: { date?: string } };
+}
+
+const isOver = ({ displayInterval }: SavedMessage): boolean =>
+  !!displayInterval?.end?.date && new Date(displayInterval.end.date) <= new Date();
 
 const classKey = (id: string): string => `loyalty:google:class:${id}`;
 

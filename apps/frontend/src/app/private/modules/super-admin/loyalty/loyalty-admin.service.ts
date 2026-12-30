@@ -10,6 +10,9 @@ export interface LoyaltyPlatform {
   /** Any store may use it; otherwise only the allowed ones. */
   all_stores: boolean;
   google: boolean;
+  /** Vendix silences this notice in every store. */
+  mute_reward_ready: boolean;
+  mute_reward_expiring: boolean;
 }
 
 export interface LoyaltyStore {
