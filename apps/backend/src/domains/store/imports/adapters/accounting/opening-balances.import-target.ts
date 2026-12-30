@@ -50,12 +50,13 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
-import { parseDateCell } from '../../normalize/value-parsers';
+import { parseBooleanCell, parseDateCell } from '../../normalize/value-parsers';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportRevertService, importRevertCanSeeRun } from '../../revert/import-revert.service';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../../runs/import-run-hooks';
 import { includedInBalance } from '../../accounting/included-in-balance';
+import { newProductTracks } from '../import-run-stock.preview';
 import { SUBLEDGER_COLUMNS, countsOnBoth, countsOnRun, subledgersSubject, type SubledgerColumn, type SubledgersBook, type SubledgersNow } from '../import-subledgers-answer';
 import { subledgersCardOf, type SubledgersCard, type SubledgersFigures } from './subledgers-card';
 import { STAGING_IGNORED_TABLE_STATUSES, type ImportValidationPass } from '../../staging/staging.types';
@@ -271,10 +272,20 @@ interface BooksWithBalance {
   entry_ids: number[];
   /** The balance of this import goes there too. */
   with_run: boolean;
+  /** Day of the latest of them: nothing issued after it can be in any. */
+  until: string;
 }
 
 /** What a run brings that a balance may already include, and the stores it is of. */
 type SubledgersAsked = Partial<Record<SubledgerColumn, (number | null)[]>>;
+
+/** What the run brings, as its sheets say. */
+interface SubledgersInRun {
+  asked: SubledgersAsked;
+  excluded: boolean;
+  /** Tables whose stock is an initial one. */
+  stock_tables: string[];
+}
 
 /** What the import loads of each one, worked out only when there is a balance to compare it with. */
 export interface SubledgersComing {
@@ -474,11 +485,15 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
    * its own answer to give only when ITS books have a balance; the card names
    * those, and the other ones post their entries. Empty: its sheets put no
    * initial stock anywhere, so only the rest of the import can ask.
+   * `coming`: what loads, with the documents issued up to the day of the
+   * balance (`until`) even when their sheet has an earlier cut-off.
    */
-  async subledgersCards(tenant: Tenant, run_id: number, places: readonly (number | null)[] | undefined, coming: () => Promise<SubledgersComing>): Promise<SubledgersCard[]> {
+  async subledgersCards(tenant: Tenant, run_id: number, places: readonly (number | null)[] | undefined, coming: (until?: string) => Promise<SubledgersComing>): Promise<SubledgersCard[]> {
     if (!importTargetEnabled(this.key)) return [];
     const db = this.base();
-    const { asked, excluded } = await this.askedOf(db, tenant, run_id, places);
+    const { asked, excluded, stock_tables } = await this.askedOf(db, tenant, run_id, places);
+    const portfolio = asked.receivables ?? asked.payables;
+    const [own] = portfolio ? await this.booksWithBalance(db, tenant, run_id, portfolio, excluded) : [];
     const out: SubledgersCard[] = [];
     let loads: SubledgersComing | undefined;
     /** By accounting: the three cards read the same balance. `null` = it still waits for an answer of its own. */
@@ -487,7 +502,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       const stores = asked[column];
       const books = stores ? await this.booksWithBalance(db, tenant, run_id, stores, excluded) : [];
       if (!stores || books.length === 0) continue;
-      loads ??= await coming();
+      loads ??= await coming(own?.until);
       const several = column === 'stock' && places?.length ? await this.namesOf(db, tenant, books.flatMap((b) => b.stores)) : null;
       const figures: SubledgersFigures[] = [];
       for (const book of books) {
@@ -506,40 +521,53 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       // The balance has a question of its own first: it keeps the run from loading.
       if (figures.length < books.length) continue;
       // Nothing of it loads with a value: there is nothing the balance could already have.
-      if (figures.every((f) => f.coming.isZero()) && (column !== 'stock' || (await this.countStockToLoad(db, tenant, run_id)) <= loads.stock.length)) continue;
+      if (figures.every((f) => f.coming.isZero()) && (column !== 'stock' || (await this.countStockToLoad(db, tenant, run_id, stock_tables)) <= loads.stock.length)) continue;
       out.push(subledgersCardOf(column, figures, several, stores.length > books.flatMap((b) => b.stores).length));
     }
     return out;
   }
 
   /**
-   * Rows with stock that load. When the review works out the value of fewer,
-   * a zero is not to be trusted: the load would ask what no card did.
+   * Rows that may load an initial stock. When the review works out the value
+   * of fewer, a zero is not to be trusted: the load would ask what no card did.
+   * What is known to bring none does not count: a product the store already had,
+   * one that keeps no inventory, a row that loads as a count or a sheet the
+   * person left out.
    */
-  private async countStockToLoad(db: Db, tenant: Tenant, run_id: number): Promise<number> {
-    const [found] = await query<{ rows: number }>(
+  private async countStockToLoad(db: Db, tenant: Tenant, run_id: number, tables: readonly string[]): Promise<number> {
+    const store = { store_id: tenant.store_id };
+    const found = await query<{ target_key: string; type: string | null; tracks: string | null; rows: number }>(
       db,
-      importScopedSql`SELECT COUNT(*)::int AS rows FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
-        WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND r."excluded" = false AND r."status" IN ('valid', 'warning')
-          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
-          AND ((t."target_key" IN ('inventory_adjustments', 'org_inventory_adjustments') AND t."movement" = 'initial_stock' AND r."action" = 'create')
-            OR (t."target_key" = 'products' AND r."action" IN ('create', 'update') AND COALESCE(r."data" ->> 'stock_quantity', '') !~ '^\\s*0*([.,]0*)?\\s*$'))`,
+      importScopedSql`SELECT t."target_key", r."data" ->> 'product_type' AS type, r."data" ->> 'track_inventory' AS tracks, COUNT(*)::int AS rows
+        FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+        WHERE r."run_id" = ${run_id} AND ${tenantSql(store, 'r')} AND r."excluded" = false AND r."status" IN ('valid', 'warning')
+          AND t."id" = ANY(${tables.map(BigInt)}::bigint[])
+          AND ((t."target_key" <> 'products' AND r."action" = 'create' AND NOT (COALESCE(r."errors", '[]'::jsonb) @> '[{"code": "count_fallback"}]'::jsonb)
+              AND NOT EXISTS (SELECT 1 FROM "import_decisions" d WHERE d."run_id" = r."run_id" AND d."table_id" = t."id" AND ${tenantSql(store, 'd')}
+                AND d."kind" = 'approval' AND d."status" = 'resolved' AND d."chosen" ->> 'value' = 'exclude'))
+            OR (t."target_key" = 'products' AND COALESCE(r."data" ->> 'stock_quantity', '') !~ '^\\s*0*([.,]0*)?\\s*$'
+              AND (r."action" = 'create' OR (r."action" = 'update' AND (COALESCE(r."errors", '[]'::jsonb) @> '[{"code": "will_reactivate"}]'::jsonb
+                OR COALESCE(r."raw" #> '{shown,creates}', '[]'::jsonb) <> '[]'::jsonb)))))
+        GROUP BY 1, 2, 3`,
     );
-    return Number(found?.rows ?? 0);
+    return found
+      .filter((r) => r.target_key !== 'products' || newProductTracks(r.type, r.tracks === null ? null : parseBooleanCell(r.tracks)))
+      .reduce((sum, r) => sum + Number(r.rows), 0);
   }
 
   /**
    * At the load: whether a balance exists that D17 has to be answered about.
-   * `coming`: what is about to load of it; without any there is no card either
-   * ({@link subledgersCards}). `null` = nothing to ask.
+   * `coming`: what is about to load of it that a balance of that day may bring;
+   * without any there is no card either ({@link subledgersCards}). `null` =
+   * nothing to ask.
    */
-  async subledgersQuestion(tenant: Tenant, run_id: number, column: SubledgerColumn, coming: Prisma.Decimal): Promise<{ message: string; books: SubledgersBook[] } | null> {
-    if (!importTargetEnabled(this.key) || coming.isZero()) return null;
+  async subledgersQuestion(tenant: Tenant, run_id: number, column: SubledgerColumn, coming: (until: string) => Prisma.Decimal): Promise<{ message: string; books: SubledgersBook[] } | null> {
+    if (!importTargetEnabled(this.key)) return null;
     const db = this.base();
     const { asked, excluded } = await this.askedOf(db, tenant, run_id);
     const stores = asked[column];
     const books = stores ? await this.booksWithBalance(db, tenant, run_id, stores, excluded) : [];
-    if (books.length === 0) return null;
+    if (books.every(({ until }) => coming(until).isZero())) return null;
     return {
       message: `Hay saldos iniciales y falta decir si ya incluyen ${SUBLEDGER_NAMES[column]}: vuelve a Revisar y responde la pregunta`,
       books: books.map(({ stores: of, subject }) => ({ stores: of, subject })),
@@ -552,7 +580,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
    * load compares it with the amount the person saw.
    */
   async balanceLeft(db: Db, tenant: Tenant, entity_id: number, run_id: number, column: SubledgerColumn, entry_ids: readonly number[]): Promise<Prisma.Decimal> {
-    const book: BooksWithBalance = { entity_id, stores: [tenant.store_id], subject: subledgersSubject(entry_ids, false), entry_ids: [...entry_ids], with_run: false };
+    const book: BooksWithBalance = { entity_id, stores: [tenant.store_id], subject: subledgersSubject(entry_ids, false), entry_ids: [...entry_ids], with_run: false, until: '' };
     const { balance, used } = await this.figuresOf(db, tenant, run_id, book, column, await this.liveNets(db, tenant, entry_ids), new Prisma.Decimal(0));
     return balance.minus(used);
   }
@@ -586,7 +614,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /** What the run brings that a balance may include. The portfolio is of the store of the import. */
-  private async askedOf(db: Db, tenant: Tenant, run_id: number, places?: readonly (number | null)[]): Promise<{ asked: SubledgersAsked; excluded: boolean }> {
+  private async askedOf(db: Db, tenant: Tenant, run_id: number, places?: readonly (number | null)[]): Promise<SubledgersInRun> {
     const tables = await query<{ id: string; target_key: string | null; movement: string | null; column_map: unknown }>(
       db,
       importScopedSql`SELECT t."id"::text AS id, t."target_key", t."movement", t."column_map" FROM "import_tables" t
@@ -600,7 +628,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         : (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock');
     const portfolio = tables.filter((t) => t.target_key === 'receivables_opening' || t.target_key === 'payables_opening');
     const head = portfolio[0] ?? stock[0];
-    if (!head) return { asked: {}, excluded: false };
+    if (!head) return { asked: {}, excluded: false, stock_tables: [] };
     const { chart_tables, puc_seed } = await this.reader.tableInfo(db, tenant, head.id);
     const excluded = chart_tables.length > 0 && puc_seed === CHART_DECISION_VALUES.puc_seed.exclude;
     const ownStock = stock.some((t) => t.target_key !== 'org_inventory_adjustments');
@@ -614,7 +642,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       if (portfolio.some((t) => t.target_key === 'receivables_opening')) asked.receivables = own;
       if (portfolio.some((t) => t.target_key === 'payables_opening')) asked.payables = own;
     }
-    return { asked, excluded };
+    return { asked, excluded, stock_tables: stock.map((t) => t.id) };
   }
 
   /** The accounting each of `stores` posts in. */
@@ -658,12 +686,13 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     for (const [entity_id, of] of byEntity) {
       const balance = !excluded && entity_id === own ? await balanceOfRun(db, this.reader, tenant.store_id, run_id) : null;
       const live = entity_id === null ? [] : (await findExistingOpenings(db, { organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
-      const entry_ids = live
-        .filter((o) => !balance || ((o.kind !== 'import' || o.source_id !== run_id) && !replacesOpening(balance.answers.opening_exists, o.entry_id)))
-        .map((o) => o.entry_id)
-        .sort((a, b) => a - b);
+      const staying = live.filter((o) => !balance || ((o.kind !== 'import' || o.source_id !== run_id) && !replacesOpening(balance.answers.opening_exists, o.entry_id)));
+      const entry_ids = staying.map((o) => o.entry_id).sort((a, b) => a - b);
       if (!balance && entry_ids.length === 0) continue;
-      out.push({ entity_id, stores: of, subject: subledgersSubject(entry_ids, !!balance), entry_ids, with_run: !!balance });
+      const days = staying.map((o) => o.entry_date);
+      // Only its day: whether its period may be created is of its own card.
+      if (balance) days.push((await openingCutoff(db, this.reader, tenant, entity_id, openingHeaderDate(balance.document_header), balance.answers.period ?? null, true)).date);
+      out.push({ entity_id, stores: of, subject: subledgersSubject(entry_ids, !!balance), entry_ids, with_run: !!balance, until: days.sort().at(-1)! });
     }
     return out;
   }

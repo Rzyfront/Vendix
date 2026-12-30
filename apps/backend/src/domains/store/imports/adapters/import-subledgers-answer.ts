@@ -116,6 +116,18 @@ export interface SubledgersNow {
   live?: Prisma.Decimal;
 }
 
+/**
+ * After a «No» to a balance that brought nothing: what the one there is now
+ * leaves for it, or `null` when it still brings nothing. Beside the balance of
+ * this import only the others can be compared: one that was not in sight, or
+ * that leaves another amount than it did. The same ones were already answered.
+ */
+export function newlyBrought(seen: SubledgersSeen, now: SubledgersNow): Prisma.Decimal | null {
+  if (now.left) return now.left.gt(0) ? now.left : null;
+  if (!now.live?.gt(0)) return null;
+  return now.subject === seen.subject && seen.live?.eq(now.live) ? null : now.live;
+}
+
 type Client = Parameters<typeof importScopedQueryRaw>[0];
 
 /** {@link subledgersStoresOf}, of the answer about the stock in force of a run. */

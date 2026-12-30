@@ -39,6 +39,7 @@ import {
   subledgersStoresOf,
   type SubledgerColumn,
   type SubledgersNow,
+  newlyBrought,
 } from './import-subledgers-answer';
 import { keptInBalance } from '../accounting/included-in-balance';
 import {
@@ -92,7 +93,7 @@ import { LAYAWAY_RESERVED_KEY } from '../revert/import-revert-words';
 import { textKey } from '../match/import-existing.core';
 import type { ImportShownStock } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
-import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
+import { IMPORT_OUTCOME_CODES, STOCK_BY_HAND } from '../outcomes/import-row-outcomes.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, importDecisionKey, isStagingTableReplaced } from '../staging/staging.types';
 import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
 import { formatAmount } from './accounting/opening-balances.plan';
@@ -740,7 +741,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * out: the same way as `opening_unanswered` in the result of the products.
    */
   protected get openingRetry(): string {
-    return 'Carga su cantidad en Inventario → Ajustes → Carga con plantilla. Esa carga crea su asiento: si tu balance ya trae este inventario, quedaría dos veces en tu contabilidad y tendrías que ajustarlo con un asiento';
+    return STOCK_BY_HAND;
   }
 
   /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
@@ -2291,7 +2292,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const now = await this.balanceNow(tx, { store_id: storeId, organization_id: organizationId }, toId(run.id), reviewed?.stores ?? [stockStore]);
       if (!reviewed) return now && OPENING_UNANSWERED_MESSAGE;
       // «No» was the only answer, because it brought nothing.
-      if (!included_yes) return now?.left?.gt(0) ? OPENING_BRINGS_MESSAGE : null;
+      if (!included_yes) return now && newlyBrought(reviewed, now) ? OPENING_BRINGS_MESSAGE : null;
       // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
       if (reviewed.subject !== null && countsOnRun(reviewed.subject)) {
         if (!now) return countsOnBoth(reviewed.subject) ? OPENING_GONE_MESSAGE : null;

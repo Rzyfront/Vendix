@@ -96,7 +96,7 @@ export async function keptInBalance(
       FROM "import_runs" r LEFT JOIN "import_run_items" i ON i."run_id" = r."id" AND i."store_id" = r."store_id" AND i."entity" = 'opening_balances' AND i."revert_status" <> 'reverted'
       WHERE r."id" = ${run.id} AND ${tenantSql(mine, 'r')} GROUP BY r."id"`,
   );
-  if (!found || found.stays) return [];
+  if (!found) return [];
   // Stores that share their books share what is left there too.
   const taken = new Map<AnsweredBook | number | null, { store_id: number | null; book?: AnsweredBook; amount: Prisma.Decimal }>();
   for (const place of places) {
@@ -107,6 +107,8 @@ export async function keptInBalance(
   }
   let kept = new Prisma.Decimal(0);
   for (const { store_id, book, amount } of taken.values()) {
+    // The balance of the import stays: the undo already says it, but only of the books it is in.
+    if (found.stays && (!book || countsOnRun(book.subject))) continue;
     const both = !!book && countsOnBoth(book.subject);
     // It only counted on the balance that goes with it.
     if (found.own && book && countsOnRun(book.subject) && !both) continue;

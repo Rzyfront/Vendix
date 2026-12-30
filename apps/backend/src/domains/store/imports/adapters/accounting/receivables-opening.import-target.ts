@@ -29,7 +29,7 @@ import {
   type PortfolioHistory,
 } from '../../accounting/portfolio-overlap';
 import { keptInBalance } from '../../accounting/included-in-balance';
-import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, subledgersBalances, subledgersSeenOf } from '../import-subledgers-answer';
+import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, newlyBrought, subledgersBalances, subledgersSeenOf } from '../import-subledgers-answer';
 import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
@@ -591,6 +591,9 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
   return finish();
 }
 
+/** The later of two days (ISO). */
+const laterDay = (a: string, b: string | undefined): string => (b !== undefined && b > a ? b : a);
+
 /** What the documents of the portfolio add up to at the cut-off: a later one cannot be in the entries. */
 const totalAtCutoff = (plan: PortfolioPlan, cutoff: string): Prisma.Decimal =>
   [...plan.rows.values()].reduce((sum, r) => (r.action !== 'skip' && r.document && r.document.issue_date <= cutoff ? sum.plus(r.document.balance) : sum), D(0));
@@ -1120,8 +1123,12 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     );
   }
 
-  /** What a sheet that has not loaded yet brings up to the cut-off, whoever has it already. `until`: another cut-off than its own. */
-  private async documentsOf(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, decisions: Partial<Record<string, string>>, person: Person, loading: boolean, until?: string): Promise<Prisma.Decimal> {
+  /**
+   * What a sheet that has not loaded yet brings up to the cut-off, whoever has
+   * it already. `until`: another cut-off than its own; `at_least`: a day it may
+   * not stop before.
+   */
+  private async documentsOf(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, decisions: Partial<Record<string, string>>, person: Person, loading: boolean, until?: string, at_least?: string): Promise<Prisma.Decimal> {
     const info = await this.reader.tableInfo(db, tenant, table_id);
     if (info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude) return D(0);
     const rows = await this.reader.tableRows(db, tenant.store_id, table_id);
@@ -1135,17 +1142,21 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       answered_repeats: loading ? await answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
       accounting_excluded: false, posts: true, not_ready: [], broken_accounts: [], texts: this.kind.texts,
     });
-    return totalAtCutoff(plan, until ?? cutoff.date);
+    return totalAtCutoff(plan, until ?? laterDay(cutoff.date, at_least));
   }
 
-  /** What this import will load of this portfolio, for the question about its balance (D17, §6.4). */
-  async comingDocuments(tenant: Tenant, run_id: number): Promise<Prisma.Decimal> {
+  /**
+   * What this import will load of this portfolio, for the question about its
+   * balance (D17, §6.4). `balance_day`: a balance of a later day than the
+   * cut-off of a sheet may bring what was issued in between.
+   */
+  async comingDocuments(tenant: Tenant, run_id: number, balance_day?: string): Promise<Prisma.Decimal> {
     const db = this.base();
     const entity_id = await this.deps.fiscalScope.findFiscalAccountingEntityId(tenant);
     const person = await this.reader.personOf(tenant.store_id);
     let total = D(0);
     for (const { id } of await this.sheetsOf(db, tenant, run_id)) {
-      total = total.plus(await this.documentsOf(db, tenant, entity_id, id, await this.reader.answersOf(db, tenant.store_id, run_id, id), person, false));
+      total = total.plus(await this.documentsOf(db, tenant, entity_id, id, await this.reader.answersOf(db, tenant.store_id, run_id, id), person, false, undefined, balance_day));
     }
     return total;
   }
@@ -1284,14 +1295,15 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     // A balance that arrived after the review: the person has not said yet whether it includes these documents.
     const subledgers = this.subledgersOf(decisions);
     if (loads && subledgers === undefined) {
-      const question = await this.deps.opening?.()?.subledgersQuestion(tenant, info.run_id, this.column, totalAtCutoff(plan, cutoff.date));
+      const question = await this.deps.opening?.()?.subledgersQuestion(tenant, info.run_id, this.column, (balance_day) => totalAtCutoff(plan, laterDay(cutoff.date, balance_day)));
       if (question) throw new ImportTableError('decision_required', question.message);
     }
     // «No» was the only answer because that balance brought nothing: with one that does, it would be twice.
     if (loads && posts && subledgers === SUBLEDGERS_NO) {
       const seen = subledgersSeenOf(await this.subledgersCard(tx, tenant.store_id, info.run_id), tenant.store_id);
       const now = seen && !seen.left.gt(0) ? await this.deps.opening?.()?.balanceNow(tx, tenant, info.run_id, this.column, seen.stores) : null;
-      if (now?.left?.gt(0)) throw new ImportTableError('decision_required', balanceBrings(now.left));
+      const brings = seen && now ? newlyBrought(seen, now) : null;
+      if (brings) throw new ImportTableError('decision_required', balanceBrings(brings));
     }
     // What it counted on is not there: without this it would load with an entry nobody asked for.
     if (loads && posts && isIncludedPortfolioChoice(decisions[PORTFOLIO_OVERLAP_KIND]) && (!waiting || (history && waiting.kind === PORTFOLIO_OVERLAP_KIND))) {

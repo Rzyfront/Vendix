@@ -1,5 +1,7 @@
+import { Prisma } from '@prisma/client';
 import type { ImportStagingRow } from '../../contracts/imports-contract';
 import { openingHeaderDate, provisionalPrefix } from './opening-balances.import-target';
+import { newlyBrought } from '../import-subledgers-answer';
 import {
   OPENING_BALANCES_IMPORT_FIELDS,
   OPENING_SIDE_ISSUE,
@@ -477,6 +479,19 @@ describe('u3-10 · saldos iniciales, reglas de §6.7', () => {
       expect(openingHeaderDate({ fields: [{ key: 'corte', value: '30/11/2026' }], assigned: { date: { header_key: 'corte' } } }).assigned).toBe('2026-11-30');
       expect(openingHeaderDate(null)).toEqual({ assigned: null, detected: null });
     });
+  });
+
+  it('u5-57 · un «No» se vuelve a preguntar si aparece otro balance o cambia lo que deja; con los mismos a la vista, no', () => {
+    const D = (n: number) => new Prisma.Decimal(n);
+    const seen = (subject: string | null, live: number | null = null) => ({ stores: [1], subject, left: D(0), live: live === null ? null : D(live) });
+    const brought = (...args: Parameters<typeof newlyBrought>) => newlyBrought(...args)?.toNumber() ?? null;
+    expect(brought(seen('run'), { subject: 'run', left: null })).toBeNull();
+    expect(brought(seen('run'), { subject: 'live:7+run', left: null, live: D(60) })).toBe(60);
+    expect(brought(seen('run'), { subject: 'live:7+run', left: null, live: D(0) })).toBeNull();
+    expect(brought(seen('live:7+run', 60), { subject: 'live:7+run', left: null, live: D(60) })).toBeNull();
+    expect(brought(seen('live:7+run', 60), { subject: 'live:7+run', left: null, live: D(80) })).toBe(80);
+    expect(brought(seen('live:7'), { subject: 'live:8', left: D(100) })).toBe(100);
+    expect(brought(seen('live:7'), { subject: 'live:8', left: D(0) })).toBeNull();
   });
 
   it('número provisional por importación y campos sin claves repetidas', () => {
