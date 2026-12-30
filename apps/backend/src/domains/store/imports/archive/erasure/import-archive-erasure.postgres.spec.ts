@@ -783,4 +783,125 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
       expect(await found(w, sets[0], { document: LAURA })).toEqual([3, 5]);
     });
   });
+
+  // ─── Lista cerrada, ronda 1 ─────────────────────────────────────────────
+
+  it.each([
+    ['Proveedor · NIT', ['Factura', 'Fecha', 'Proveedor', 'NIT', 'Total'], ['FC-1', '2025-01-02', 'Laura Gomez', '52123456', '100'], ['FC-2', '2025-01-02', 'Pedro Ruiz', '79555666', '200']],
+    ['Código · Cliente, en una lista', ['Código', 'Cliente', 'Teléfono', 'Dirección'], ['52123456', 'Laura Gomez', '3001112233', 'Calle 1'], ['79555666', 'Pedro Ruiz', '3009998877', 'Calle 2']],
+  ])('%s: la fila de la persona se va entera y la del otro sigue', async (_what, ...lines) => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(...lines)]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 1, mentions: 0, names: ['Laura Gomez'], doubtful: [] });
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 1, mentions: 0 });
+      expect(await found(w, sets[0], { name: 'Laura Gomez' })).toEqual([]);
+      expect(await found(w, sets[0], { name: 'Pedro Ruiz' })).toEqual([3]);
+      expect(saying(w, h.a, 'Laura', '52123456', '3001112233')).toEqual([]);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
+    });
+  });
+
+  it('proveedora con «NIT» y otro comprador: se van su nombre y su documento, y el comprador sigue', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(['Factura', 'Proveedor', 'NIT', 'Total', 'Comprador'], ['FC-1', 'Laura Gomez', '52123456', '100', 'Ana Paz'])]);
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 1, doubtful: [] });
+      expect(await found(w, sets[0], { name: 'Laura Gomez' })).toEqual([]);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+      expect(saying(w, h.a, 'Ana Paz')).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    ['Estilista · Total · Cédula', ['Factura', 'Fecha', 'Cliente', 'Estilista', 'Total', 'Cédula']],
+    ['Barbero · Servicio · Cédula', ['Factura', 'Fecha', 'Cliente', 'Barbero', 'Servicio', 'Cédula']],
+  ])('un oficio desconocido con una columna en medio (%s) no se lleva las ventas de los clientes', async (_what, columns) => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(columns, ['FV-1', '2025-01-02', 'Pedro Ruiz', 'Laura Gomez', '100', '52123456'], ['FV-2', '2025-01-02', 'Marta Diaz', 'Laura Gomez', '200', '52123456'])]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 2, doubtful: [{ rows: 2, names: ['Pedro Ruiz', 'Laura Gomez', 'Marta Diaz'] }] });
+      expect((await erase(w, { names: ['Laura Gomez'] }).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 2, doubtful: [] });
+      expect(await found(w, sets[0], { state: 'erased' })).toEqual([]);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
+      expect(saying(w, h.a, 'Marta Diaz')).toHaveLength(1);
+    });
+  });
+
+  it.each([['Observaciones', 'cc 52123456'], ['Correo', '52123456@x.co']])('su documento en «%s» de su propia venta: se avisa, y con su nombre se va entera', async (header, said) => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(['Factura', 'Fecha', 'Cliente', header, 'Total'], ['FV-1', '2025-01-02', 'Laura Gomez', said, '100'], ['FV-2', '2025-01-03', 'Pedro Ruiz', '', '200'])]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 1, doubtful: [{ archive_id: sets[0], rows: 1, names: ['Laura Gomez'], unnamed: 0 }] });
+      expect((await erase(w, { names: ['Laura Gomez'] }).expect(200)).body.data).toMatchObject({ rows: 1, mentions: 0, doubtful: [] });
+      for (const filter of [{ name: 'Laura Gomez' }, { number: 'FV-1' }, { total_min: 100, total_max: 100 }]) expect(await found(w, sets[0], filter)).toEqual([]);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+      expect(await found(w, sets[0], { number: 'FV-2' })).toEqual([3]);
+    });
+  });
+
+  it.each(['Cliente', 'Nombre'])('«Codigo · %s · Saldo»: se ofrece el nombre, y al confirmarlo solo se va la fila con su documento', async (header) => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [receipts(['Codigo', header, 'Saldo'], ['52123456', 'Laura Gomez', '100'], ['79555666', 'Laura Gomez', '200'], ['41222333', 'Pedro Ruiz', '300'])]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, same_figure: [{ archive_id: sets[0], rows: 1, names: ['Laura Gomez'], unnamed: 0 }] });
+      expect((await erase(w, { names: ['Laura Gomez'] }).expect(200)).body.data).toMatchObject({ rows: 1, same_figure: [] });
+      // Another person called the same, with a code of their own.
+      expect(await found(w, sets[0], { state: 'erased' })).toEqual([2]);
+      expect(saying(w, h.a, '52123456')).toEqual([]);
+      expect(saying(w, h.a, '79555666')).toHaveLength(1);
+    });
+  });
+
+  it('filas con su documento y ningún nombre: se confirman por conjunto, y solo ellas se van', async () => {
+    await within(async (w, h) => {
+      const lines = [['Fecha', 'Documento', 'Total'], ['2025-01-02', '52123456', '100'], ['2025-01-03', '79555666', '200']];
+      const { sets } = await w.keep(h.a, [sales(...lines), sales(...lines)]);
+      const asked = { rows: 1, names: [], unnamed: 1, unnamed_rows: [2] };
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, doubtful: [{ archive_id: sets[0], ...asked }, { archive_id: sets[1], ...asked }] });
+      expect((await preview(w, { sets: [sets[0]] }).expect(200)).body.data).toMatchObject({ rows: 1, originals: 1, doubtful: [{ archive_id: sets[1] }] });
+      // Also after a first deletion that did not confirm them.
+      await erase(w).expect(200);
+      expect((await erase(w, { sets: [sets[0]] }).expect(200)).body.data).toMatchObject({ rows: 1 });
+      expect(await found(w, sets[0], { state: 'erased' })).toEqual([2]);
+      expect(await found(w, sets[1], { state: 'erased' })).toEqual([]);
+      // The rows and the original of the other set.
+      expect(saying(w, h.a, '52123456')).toHaveLength(2);
+      expect(await found(w, sets[0], { document: '79555666' })).toEqual([3]);
+      // Another store cannot say it of these.
+      w.as(h.b, DELETER);
+      expect((await erase(w, { sets: [sets[1]] }).expect(200)).body.data).toMatchObject({ rows: 0 });
+      expect(saying(w, h.a, '52123456')).toHaveLength(2);
+      await erase(w, { sets: ['x'] }).expect(400);
+    });
+  });
+
+  it('dice dónde más está su nombre sin documento, y qué otra hoja trae líneas de sus facturas', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [
+        sales(SALES, ['FV-1', '2025-01-02', '52123456', 'Laura Gomez', '100', 'Ana'], ['FV-2', '2025-01-02', '79555666', 'Pedro Ruiz', '100', 'GÓMEZ Laura']),
+        sales(['Factura', 'Producto', 'Cantidad'], ['FV-1', 'Mesa', '1'], ['FV-2', 'Silla', '2']),
+      ]);
+      const { data } = (await preview(w).expect(200)).body;
+      expect(data).toMatchObject({ rows: 1, called: [], same_number: [{ archive_id: sets[1], rows: 1 }] });
+      expect((await preview(w, { names: data.names })).body.data).toMatchObject({ rows: 1, called: [{ archive_id: sets[0], rows: 1 }] });
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 1, same_number: [{ archive_id: sets[1], rows: 1 }] });
+      expect(await found(w, sets[1], { number: 'FV-1' })).toEqual([2]);
+    });
+  });
+
+  it('una importación sin confirmar se avisa, porque puede traerla de nuevo', async () => {
+    await within(async (w, h) => {
+      await h.tx.import_runs.updateMany({ where: { store_id: h.a.store_id }, data: { status: 'cancelled' } });
+      expect((await preview(w).expect(200)).body.data.unseen).toMatchObject({ reviewing: 0 });
+      await h.createRun(h.a, { status: 'needs_input' });
+      await h.createRun(h.b, { status: 'needs_input' });
+      expect((await preview(w).expect(200)).body.data.unseen).toMatchObject({ reviewing: 1 });
+    });
+  });
+
+  it('el PDF de una factura con Ñ o tilde en su prefijo se halla al borrar', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(SALES, ['FÑ-10', '2025-01-02', '52123456', 'Laura Gomez', '100', 'Ana'])]);
+      expect(await attach(w, sets[0], { 'FÑ-10.pdf': 'factura de Laura' })).toMatchObject({ linked: 1 });
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 1, attachments: 1 });
+      expect(saying(w, h.a, 'factura de Laura')).toEqual([]);
+    });
+  });
 });

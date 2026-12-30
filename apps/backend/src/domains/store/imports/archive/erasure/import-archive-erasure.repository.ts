@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
 import { updateImportSourcesKeepingClock } from '../../cleanup/import-source-clock';
 import type { StagingRunRecord } from '../../staging/staging.types';
+import { IMPORT_RUN_ACTIVE_STATUSES } from '../../contracts/imports-contract';
 import { attachmentNumberKey } from '../attachments/import-attachment-names';
 import { IMPORT_ARCHIVE_SET_SELECT, type ImportArchiveSet } from '../import-archive-query.service';
 import { IMPORT_ARCHIVE_ORIGINAL_KEY } from '../import-archive.repository';
@@ -134,7 +135,7 @@ export class ImportArchiveErasureRepository {
       this.db,
       importScopedSql`SELECT t."id", t."archive_id", t."file_name", t."document_number" FROM "import_archive_attachments" t
         WHERE ${tenantSql({ store_id: storeId }, 't')} AND t."deleted_at" IS NULL AND t."document_number" IS NOT NULL
-          AND UPPER(REGEXP_REPLACE(t."document_number", '[^A-Za-z0-9]', '', 'g')) = ANY(${keys}::text[])
+          AND UPPER(REGEXP_REPLACE(NORMALIZE(t."document_number", NFKD), '[^A-Za-z0-9]', '', 'g')) = ANY(${keys}::text[])
         ORDER BY t."id"`,
     );
   }
@@ -143,6 +144,15 @@ export class ImportArchiveErasureRepository {
     return (await this.db.import_archives.findMany({
       where: tenantWhere({ store_id: storeId }, { id: { in: [...ids] } }),
       select: IMPORT_ARCHIVE_SET_SELECT,
+    })) as ImportArchiveSet[];
+  }
+
+  /** The other sets of its import. */
+  async othersOfRun(set: ImportArchiveSet): Promise<ImportArchiveSet[]> {
+    return (await this.db.import_archives.findMany({
+      where: tenantWhere({ store_id: set.run.store_id }, { run_id: set.run.id, id: { not: set.id } }),
+      select: IMPORT_ARCHIVE_SET_SELECT,
+      orderBy: { id: 'asc' },
     })) as ImportArchiveSet[];
   }
 
@@ -271,9 +281,13 @@ export class ImportArchiveErasureRepository {
   /**
    * Imports with an original that still have not kept every row: nobody knows
    * yet whether the person is in them. `open`: they end by themselves (u6-02
-   * and u6-16); `failed`: somebody has to look.
+   * and u6-16); `failed`: somebody has to look. `reviewing`: nobody confirmed
+   * them yet, and once confirmed what they have is kept again.
    */
-  async incomplete(storeId: number): Promise<{ open: number; failed: number }> {
+  async incomplete(storeId: number): Promise<{ open: number; failed: number; reviewing: number }> {
+    const reviewing = await this.db.import_runs.count({
+      where: tenantWhere({ store_id: storeId }, { status: { in: [...IMPORT_RUN_ACTIVE_STATUSES] }, sources: { some: {}, none: { archived_at: { not: null } } } }),
+    });
     const rows = await this.db.import_runs.findMany({
       where: tenantWhere(
         { store_id: storeId },
@@ -286,7 +300,7 @@ export class ImportArchiveErasureRepository {
       select: { archive_status: true },
     });
     const failed = rows.filter((row) => row.archive_status === 'failed').length;
-    return { open: rows.length - failed, failed };
+    return { open: rows.length - failed, failed, reviewing };
   }
 
   /**

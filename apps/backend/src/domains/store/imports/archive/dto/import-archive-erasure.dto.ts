@@ -20,6 +20,15 @@ export class ImportPersonPreviewDto {
   @MaxLength(255, { each: true })
   names?: string[];
 
+  @ApiPropertyOptional({ description: 'Conjuntos cuyas filas con ese documento y sin ningún nombre son de la persona, confirmado (`unnamed` de la vista previa)', type: [Number] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(2_147_483_647, { each: true })
+  sets?: number[];
+
   @ApiPropertyOptional({ description: '`next` de la respuesta anterior' })
   @IsOptional()
   @Type(() => Number)
