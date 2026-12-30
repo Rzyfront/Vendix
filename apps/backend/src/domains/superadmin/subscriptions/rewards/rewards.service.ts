@@ -36,6 +36,7 @@ const SUBSCRIPTION_INCLUDE = {
   plan: true,
   paid_plan: true,
   reward_plan: true,
+  store: { select: { is_active: true } },
 } as const;
 
 const REWARD_INCLUDE = {
@@ -391,6 +392,12 @@ export class RewardsService {
   private requireActive(sub: Subscription | null): Plan {
     if (sub?.state !== 'active' || !sub.paid_plan) {
       throw new VendixHttpException(ErrorCodes.REWARD_001);
+    }
+    if (!sub.store.is_active) {
+      throw new VendixHttpException(
+        ErrorCodes.REWARD_002,
+        'Esta tienda está desactivada: no se le pueden dar recompensas.',
+      );
     }
     return sub.paid_plan;
   }

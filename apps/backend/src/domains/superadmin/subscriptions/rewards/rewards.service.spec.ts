@@ -37,6 +37,7 @@ function setup(over: Record<string, unknown> = {}, openInvoices = 0) {
     id: 9,
     store_id: 5,
     state: 'active',
+    store: { is_active: true },
     paid_plan: PRO,
     plan: PRO,
     reward_plan: null,
@@ -240,6 +241,20 @@ describe('RewardsService (QUI-1531)', () => {
     expect(
       t.prisma.store_subscriptions.update.mock.calls[0][0].data.reward_plan_until,
     ).toEqual(plus(NOW, 25));
+  });
+
+  it('una tienda desactivada no recibe recompensas aunque su suscripción siga activa', async () => {
+    const t = setup({ store: { is_active: false } });
+    for (const run of [
+      () => t.service.options(5) as Promise<unknown>,
+      () => t.grant({ kind: 'plan_days', days: 15 }),
+    ]) {
+      await expect(run()).rejects.toMatchObject({
+        errorCode: 'REWARD_002',
+        message: expect.stringContaining('desactivada'),
+      });
+    }
+    expect(t.rewards).toHaveLength(0);
   });
 
   it.each(['trial', 'grace_soft', 'suspended', 'cancelled', 'no_plan'])(
