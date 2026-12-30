@@ -47,7 +47,8 @@ import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening
 import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-opening.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import type { ProductsImportTargetAdapter } from '../adapters/products-import-target.adapter';
-import { asksMeasure, columnDecimal, needsColumn, withStatedUnits, type ColumnDecimal } from '../adapters/products-measure';
+import { asksMeasure, countsWithoutUnit, MEASURE_DECISION, needsColumn, readMeasureAnswer, saysAnswered, withStatedUnits, type ColumnDecimal, type MeasureAnswer } from '../adapters/products-measure';
+import { quantityDecimals } from './quantity-decimals';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
@@ -200,6 +201,10 @@ interface TableValidationContext {
   batch?: StagingEditBatch;
   /** Rows of this pass whose quantity has decimals, or may have them (u5-55). */
   fractional: bigint[];
+  /** The ones that say a unit the person already answered they are sold by (u5-55). */
+  weighed: bigint[];
+  /** Some row has a whole quantity without a unit. */
+  unitless: boolean;
   /** What the column of the quantities of the products says of its decimals; `undefined` until a cell needs it. */
   decimal?: ColumnDecimal;
   /** Its reading, for the pages that need it at once. */
@@ -455,7 +460,7 @@ export class ImportStagingValidationService {
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
       const projected = await this.projectRows(ctx, rows);
-      if (ctx.table.target_key === 'products') ctx.fractional.push(...projected.flatMap((row) => (row.data && asksMeasure(row.data) ? [row.id] : [])));
+      if (ctx.table.target_key === 'products') this.noteMeasures(ctx, projected);
       await this.repo.updateRows(ctx.tenant, run.id, projected);
     }, PAGE, PROJECTED_AT_ONCE);
     ctx.whole_table = true;
@@ -574,7 +579,7 @@ export class ImportStagingValidationService {
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[]).filter((table) => isDocumentTable(table) && !isStagingTableReplaced(table));
     if (!tables.length) return;
-    // «Reintentar errores» only brings the rows that failed: what the document
+    // «Corregir ahora» only brings the rows that failed: what the document
     // prints is not the sum of those.
     const retried = new Set(
       run.parent_run_id === null
@@ -1000,12 +1005,36 @@ export class ImportStagingValidationService {
     ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
   }
 
-  /** One of the rows had, or has now, a quantity with decimals: the question of the table may change. */
+  /** The answer of the table about how its products are sold, when it is by measure. */
+  private measureAnswer(ctx: TableValidationContext): MeasureAnswer | null {
+    return readMeasureAnswer((ctx.decisions as Partial<Record<string, string>>)[MEASURE_DECISION]);
+  }
+
+  /** What {@link syncMeasureCard} asks about, of a page just projected. */
+  private noteMeasures(ctx: TableValidationContext, projected: readonly StagingRowUpdate[]): void {
+    const answer = this.measureAnswer(ctx);
+    for (const { id, data, excluded, status } of projected) {
+      if (!data) continue;
+      if (asksMeasure(data)) ctx.fractional.push(id);
+      else if (answer && saysAnswered(data, answer)) ctx.weighed.push(id);
+      else if (!excluded && status !== 'excluded' && countsWithoutUnit(data)) ctx.unitless = true;
+    }
+  }
+
+  /**
+   * One of the rows had, or has now, a quantity with decimals: the question of
+   * the table may change. When none is left with them, the ones that stay by
+   * measure are what the card tells.
+   */
   private async touchesMeasure(ctx: TableValidationContext, rowIds: bigint[]): Promise<boolean> {
+    const answer = this.measureAnswer(ctx);
+    const card = answer ? await this.decisions.find(ctx.run.id, ctx.table.id, 'format', MEASURE_CARD) : null;
+    const kept = !!(card?.suggested as { details?: { kept?: boolean } } | null)?.details?.kept;
+    const touches = (data: Record<string, unknown>) => asksMeasure(data) || (kept && !!answer && saysAnswered(data, answer));
     for (let i = 0; i < rowIds.length; i += PAGE) {
       const rows = await this.rowsByIds(ctx.run.id, ctx.table.id, rowIds.slice(i, i + PAGE));
-      if (rows.some((row) => asksMeasure(dataOf(row.data)))) return true;
-      if ((await this.projectRows(ctx, rows)).some((row) => asksMeasure(dataOf(row.data)))) return true;
+      if (rows.some((row) => touches(dataOf(row.data)))) return true;
+      if ((await this.projectRows(ctx, rows)).some((row) => touches(dataOf(row.data)))) return true;
     }
     return false;
   }
@@ -1014,24 +1043,28 @@ export class ImportStagingValidationService {
    * How the products whose quantity has decimals are sold (u5-55): asked once
    * per table, with the conversion in view, before the rows are validated with
    * the answer. While nobody has said how the decimals of the column are
-   * written there is nothing to convert yet.
+   * written there is nothing to convert yet. «Por peso» stays answered while a
+   * row says one of its units, though none has decimals anymore: the person
+   * already saw it converted.
    */
   private async syncMeasureCard(ctx: TableValidationContext): Promise<void> {
     const { run, table, handler } = ctx;
     const ask = (handler as unknown as Partial<AsksMeasure> | null)?.measureCard;
     if (table.target_key !== 'products' || !ask) return;
-    const rows: ImportMatchRow[] = [];
     const quantity = ctx.columns.find((c) => c.field === 'stock_quantity')?.ref;
     const format = quantity === undefined ? null : await this.decisions.find(run.id, table.id, 'format', quantity);
-    if (quantity !== undefined && format?.status !== 'open') {
-      for (let i = 0; i < ctx.fractional.length; i += PAGE) {
-        const page = await this.rowsByIds(run.id, table.id, ctx.fractional.slice(i, i + PAGE));
+    const cardOf = async (ids: bigint[]) => {
+      const rows: ImportMatchRow[] = [];
+      for (let i = 0; i < ids.length; i += PAGE) {
+        const page = await this.rowsByIds(run.id, table.id, ids.slice(i, i + PAGE));
         // A repeated one only counts when the person chose to change it: it may come back from the archive.
         const counted = page.filter((row) => !row.excluded && row.action !== 'skip' && (!row.matched_by || isChangingChoice(row.existing_choice)));
         rows.push(...counted.map((row) => this.stagingRow(ctx, row)));
       }
-    }
-    const card = rows.length > 0 ? await ask.call(handler, rows, this.scopeOf(ctx)) : null;
+      return rows.length > 0 ? ask.call(handler, rows, this.scopeOf(ctx), ctx.unitless) : null;
+    };
+    const reads = quantity !== undefined && format?.status !== 'open';
+    const card = reads ? ((await cardOf(ctx.fractional)) ?? (await cardOf(ctx.weighed))) : null;
     if (card) await this.decisions.ensure(run, { kind: 'format', table_id: table.id, column: MEASURE_CARD, impact: 'high', options: card.options, details: { ...card.details } });
     else await this.decisions.obsolete(run.id, table.id, 'format', MEASURE_CARD);
     ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
@@ -1276,6 +1309,8 @@ export class ImportStagingValidationService {
       hits: new Map(),
       pass: new Map(),
       fractional: [],
+      weighed: [],
+      unitless: false,
     };
   }
 
@@ -1355,17 +1390,8 @@ export class ImportStagingValidationService {
         const values = layoutRow(row.row_ref, raw, ctx.layout);
         return !!values && needsColumn(writtenTexts(raw, ctx.layout)[quantity] ?? values[quantity] ?? '');
       });
-    if (unsettled) ctx.decimal = await (ctx.decimal_read ??= this.readDecimal(ctx, quantity));
+    if (unsettled) ctx.decimal = await (ctx.decimal_read ??= quantityDecimals(this.prisma.withoutScope(), ctx.table).then((found) => found?.decimal ?? null));
     return rows.map((row) => this.project(ctx, row));
-  }
-
-  /** What the file wrote in the whole column `ref`; what a person typed proves nothing of it. */
-  private async readDecimal(ctx: TableValidationContext, ref: string): Promise<ColumnDecimal> {
-    const { layout, table } = ctx;
-    const [cell, ...others] = cellsOfColumn(ref, layout, readColumnMap(table.column_map).length + layout.merges.length);
-    if (cell === undefined || others.length > 0 || layout.splits.some((op) => op.col === Number(ref))) return null;
-    const out = [...layout.dropped, ...(layout.headerRowRef ? [layout.headerRowRef] : [])];
-    return columnDecimal(await this.repo.figuresOf(ctx.tenant, ctx.run.id, table.id, cell, out));
   }
 
   /** Row → layout → field data + match key. Excluded rows keep their state. */

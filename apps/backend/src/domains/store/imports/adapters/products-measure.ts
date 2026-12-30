@@ -76,7 +76,15 @@ const isRecord = (value: unknown): value is Record<string, unknown> => !!value &
 const number = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 6 });
 export const measureNumber = (value: number): string => number.format(value);
 
-/** «Cantidad (kg)», «Precio por kg», «Kilos»: one letter alone («Talla L») is no unit. */
+/** A unit the importer does not know («Rollo», «Bulto»): the row says one, and it is not of a measure. */
+const unknownUnit = (text: string): string | null => (/\p{L}/u.test(text) ? `?${text.trim().toLowerCase()}` : null);
+/** Said in the file but not in the catalogue: «12,375 gal» may still be twelve and a bit. */
+const OTHER_MEASURES: ReadonlySet<string> = new Set(['gal', 'oz', 'mg']);
+
+/**
+ * «Cantidad (kg)», «Precio por kg», «Kilos»: one letter alone («Talla L») is no
+ * unit, and neither is the one of a figure («Precio x 500 gr» is not per gram).
+ */
 function unitOfHeader(header: unknown): string | null {
   const text = String(header ?? '');
   const own = headerUnit(text);
@@ -84,6 +92,7 @@ function unitOfHeader(header: unknown): string | null {
   const words = text.split(/[\s/_.:-]+/).filter(Boolean);
   for (const [i, word] of words.entries()) {
     const unit = unitOf(word);
+    if (/\d$/.test(words[i - 1] ?? '') && words[i - 1] !== '1') continue;
     if (unit && CATALOG_CODE[unit] && (word.length > 1 || /^(?:por|en|x)$/i.test(words[i - 1] ?? '') || text.includes(`/${word}`))) return unit;
   }
   return null;
@@ -147,8 +156,9 @@ export function withStatedUnits(data: Record<string, unknown>, columns: readonly
   const quantity = of('stock_quantity');
   if (!quantity) return data;
   const cell = parseQuantityCell(quantity.text);
-  const column = columns.find((c) => !c.field && UNIT_HEADERS.test(headerKey(String(c.header ?? ''))) && unitOf(c.text));
-  const said = cell?.unit ?? (column ? unitOf(column.text) : null) ?? unitOfHeader(quantity.header);
+  const units = columns.filter((c) => !c.field && UNIT_HEADERS.test(headerKey(String(c.header ?? '')))).map((c) => c.text);
+  const inColumn = units.map(unitOf).find((unit) => unit) ?? units.map(unknownUnit).find((unit) => unit);
+  const said = cell?.unit ?? inColumn ?? unitOfHeader(quantity.header);
   const price = unitOfHeader(of('base_price')?.header);
   const cost = unitOfHeader(of('cost_price')?.header);
   const unit = said ?? price ?? cost;
@@ -162,7 +172,7 @@ export function withStatedUnits(data: Record<string, unknown>, columns: readonly
     const known = quantity.decimal ?? use;
     if (known === separator || provesDecimal(figure)) {
       if (decimal !== figureOf(data.stock_quantity)) read = { ...data, stock_quantity: canonicalNumberText(decimal) };
-    } else if (known === 'both' || known === 'mixed' || (known === null && unit && CATALOG_CODE[unit])) {
+    } else if (known === 'both' || known === 'mixed' || (known === null && unit && (CATALOG_CODE[unit] || OTHER_MEASURES.has(unit)))) {
       Object.assign(stated, { decimal, separator, ...(known ? { column: known } : {}) });
     }
   }
@@ -198,12 +208,31 @@ export function doubtfulQuantity(data: Record<string, unknown>): { decimal: numb
   return decimal === undefined || thousands === null ? null : { decimal, thousands, contradicted: column === 'both' };
 }
 
+const SEPARATOR_OF: Partial<Record<AnswerReading, Separator>> = { comma: ',', dot: '.' };
+
+/** The answer says how to read the quantity of the row, when it has two readings. */
+export function settlesDoubt(data: Record<string, unknown>, { reading }: MeasureAnswer): boolean {
+  const { decimal, column } = statedUnits(data);
+  if (decimal === undefined) return true;
+  if (column === 'both' || !reading) return false;
+  return (column === 'mixed') === (SEPARATOR_OF[reading] !== undefined);
+}
+
 /** With that answer, the quantity of the row is the one with decimals. */
 export function readsDecimal(data: Record<string, unknown>, answer: MeasureAnswer): boolean {
   const { decimal, separator, column } = statedUnits(data);
-  if (decimal === undefined) return false;
-  return column === 'mixed' ? answer.decimal === separator : !answer.thousands;
+  if (decimal === undefined || !settlesDoubt(data, answer)) return false;
+  return column === 'mixed' ? SEPARATOR_OF[answer.reading as AnswerReading] === separator : answer.reading === 'decimal';
 }
+
+/** The row says a unit the person already answered it is sold by. */
+export const saysAnswered = (data: Record<string, unknown>, answer: MeasureAnswer): boolean => {
+  const { quantity } = statedUnits(data);
+  return !!quantity && answer.units.has(quantity);
+};
+
+/** A quantity without decimals and without a unit: it is loaded by unit, whatever the answer is. */
+export const countsWithoutUnit = (data: Record<string, unknown>): boolean => !statedUnits(data).quantity && !asksMeasure(data) && !!figureOf(data.stock_quantity);
 
 /** `data` without what an earlier validation decided of its measure. */
 export function withoutMeasure(data: Record<string, unknown>): Record<string, unknown> {
@@ -229,29 +258,29 @@ export function measuredData(data: Record<string, unknown>): Record<string, unkn
 // ─── The answer ─────────────────────────────────────────────────────────────
 
 /**
- * `measure:<units of the file>/<unit of the rows that say none>`, with
- * `/thousands` when «12.375» is twelve thousand, or with the separator of the
- * decimals (`/comma`, `/dot`) when the column has figures with each one.
+ * `measure:<units of the file>/<unit of the rows that say none>`, and how it
+ * reads the figures its column does not settle, when there is any: `/decimal`
+ * («12.375» is twelve and a bit) or `/thousands`; with figures of each
+ * separator, the one of the decimals (`/comma`, `/dot`). Without it the answer
+ * says nothing of such a figure, so it can never come to mean something else.
  */
-interface MeasureAnswer {
+export interface MeasureAnswer {
   units: ReadonlySet<string>;
   fallback: string | null;
-  thousands: boolean;
-  decimal: Separator | null;
+  reading: AnswerReading | null;
 }
 
-type AnswerReading = 'thousands' | 'comma' | 'dot';
+type AnswerReading = 'decimal' | 'thousands' | 'comma' | 'dot';
 const answerValue = (units: readonly string[], fallback: string | null, reading: AnswerReading | null = null): string =>
   `measure:${[...units].sort().join('+')}/${fallback ?? ''}${reading ? `/${reading}` : ''}`;
 
 export function readMeasureAnswer(value: string | null | undefined): MeasureAnswer | null {
-  const match = /^measure:([a-z+]*)\/([a-z]*)(?:\/(thousands|comma|dot))?$/.exec(value ?? '');
+  const match = /^measure:([a-z+]*)\/([a-z]*)(?:\/(decimal|thousands|comma|dot))?$/.exec(value ?? '');
   return match
     ? {
         units: new Set(match[1].split('+').filter(Boolean)),
         fallback: match[2] || null,
-        thousands: match[3] === 'thousands',
-        decimal: match[3] === 'comma' ? ',' : match[3] === 'dot' ? '.' : null,
+        reading: (match[3] as AnswerReading | undefined) ?? null,
       }
     : null;
 }
@@ -280,7 +309,7 @@ export function measureRow(
   catalog: ReadonlyMap<string, UomRef>,
   cost: number | null,
 ): MeasureResult {
-  if (!answer) return { kind: 'none' };
+  if (!answer || !settlesDoubt(data, answer)) return { kind: 'none' };
   const stated = statedUnits(data);
   const quantity = readsDecimal(data, answer) ? (stated.decimal as number) : figureOf(data.stock_quantity);
   if (quantity !== null && quantity < 0) return { kind: 'none' };
@@ -388,7 +417,8 @@ export interface MeasureExample {
 
 export interface MeasureCard {
   options: ImportDecisionOption[];
-  details: { message: string; rows: number; examples: MeasureExample[] };
+  /** `kept`: no quantity has decimals anymore, and the answer still says how these rows are loaded. */
+  details: { message: string; rows: number; examples: MeasureExample[]; kept?: true };
 }
 
 const EXAMPLES = 3;
@@ -401,9 +431,22 @@ const ASKED_UNITS: readonly [string, string][] = [
   ['m', 'Sí, en metros'],
 ];
 
-/** The question of a table; `null` when no row can be sold by measure. `chosen`: the answer it has. */
-export function measureCard(candidates: readonly MeasureCandidate[], chosen: string | null, catalog: ReadonlyMap<string, UomRef>): MeasureCard | null {
-  const asked = candidates.filter(({ data }) => canAskMeasure(data, catalog));
+/**
+ * The question of a table; `null` when no row can be sold by measure. `chosen`:
+ * the answer it has, which stays while a row says one of its units, also when
+ * none has decimals anymore. `unitless`: the table has whole quantities that
+ * say no unit.
+ */
+export function measureCard(
+  candidates: readonly MeasureCandidate[],
+  chosen: string | null,
+  catalog: ReadonlyMap<string, UomRef>,
+  unitless = false,
+): MeasureCard | null {
+  const answer = readMeasureAnswer(chosen);
+  const withDecimals = candidates.filter(({ data }) => canAskMeasure(data, catalog));
+  const kept = withDecimals.length === 0;
+  const asked = kept ? candidates.filter(({ data }) => !!answer && saysAnswered(data, answer) && !asksMeasure(data)) : withDecimals;
   if (asked.length === 0) return null;
   const units = [...new Set(asked.flatMap(({ data }) => statedUnits(data).quantity ?? []))];
   const without = asked.find(({ data }) => !statedUnits(data).quantity);
@@ -438,6 +481,8 @@ export function measureCard(candidates: readonly MeasureCandidate[], chosen: str
       .flatMap((candidate) => exampleOf(candidate, value))
       .map((e) => `${e.name}: ${measureNumber(e.quantity)} ${e.unit} entran como ${measureNumber(e.stock_quantity)} ${e.stock_unit}.`)
       .join(' ');
+  // The same answer, in the same words, while it says all these rows need: it is not asked again.
+  const same = answer && units.every((unit) => answer.units.has(unit)) ? answer : null;
   const mixed = doubtful.length > 0 && statedUnits(doubtful[0].data).column === 'mixed';
   const readings: readonly [AnswerReading | null, string][] = mixed
     ? [
@@ -446,16 +491,16 @@ export function measureCard(candidates: readonly MeasureCandidate[], chosen: str
       ]
     : doubtful.length > 0
       ? [
-          [null, ''],
+          ['decimal', ''],
           ['thousands', ', y ese punto o coma separa los miles'],
         ]
-      : [[null, '']];
+      : [[same?.reading ?? null, '']];
   const bases: readonly [string | null, string][] = without
     ? ASKED_UNITS.filter(([unit]) => catalog.has(CATALOG_CODE[unit]))
-    : [[null, readings.length > 1 ? `Sí, ${how}` : `Sí, se venden ${how}`]];
+    : [[same?.fallback ?? null, readings.length > 1 ? `Sí, ${how}` : `Sí, se venden ${how}`]];
   const options = bases.flatMap(([unit, label]) =>
     readings.map(([reading, ending]): ImportDecisionOption => {
-      const value = answerValue(units, unit, reading);
+      const value = answerValue(same ? [...same.units] : units, unit, reading);
       const description = told(doubtful.length > 0 ? doubtful : [without ?? asked[0]], value);
       return { value, label: `${label}${ending}`, ...(description ? { description } : {}) };
     }),
@@ -471,10 +516,17 @@ export function measureCard(candidates: readonly MeasureCandidate[], chosen: str
     options,
     details: {
       message:
-        (asked.length === 1 ? `1 producto trae una cantidad con decimales. ¿Se vende ${how}?` : `${measureNumber(asked.length)} productos traen cantidades con decimales. ¿Se venden ${how}?`) +
-        (without ? ' Las cantidades enteras que no dicen su unidad se cargan por unidad.' : ''),
+        (kept
+          ? asked.length === 1
+            ? `1 producto se carga ${how}, como respondiste.`
+            : `${measureNumber(asked.length)} productos se cargan ${how}, como respondiste.`
+          : asked.length === 1
+            ? `1 producto trae una cantidad con decimales. ¿Se vende ${how}?`
+            : `${measureNumber(asked.length)} productos traen cantidades con decimales. ¿Se venden ${how}?`) +
+        (without || unitless ? ' Las cantidades enteras que no dicen su unidad se cargan por unidad.' : ''),
       rows: asked.length,
       examples: shown === null ? [] : sorted.slice(0, EXAMPLES).flatMap((candidate) => exampleOf(candidate, shown)),
+      ...(kept ? { kept } : {}),
     },
   };
 }

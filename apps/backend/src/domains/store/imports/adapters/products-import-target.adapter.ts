@@ -138,6 +138,7 @@ import {
   measuredData,
   readMeasureAnswer,
   readsDecimal,
+  settlesDoubt,
   withMeasure,
   withoutMeasure,
   type MeasureCard,
@@ -989,16 +990,20 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       /** Counted by unit: what has decimals is an error and what may have them is said. */
       const counted = (): ImportRowValidation => {
         if (!doubt) return { ...validation, data: row.data };
-        if (answer && readsDecimal(row.data, answer)) {
+        const settled = !!answer && settlesDoubt(row.data, answer);
+        if (settled && readsDecimal(row.data, answer)) {
           return quantity('invalid_type', `La cantidad ${measureNumber(doubt.decimal)} tiene decimales y este producto se cuenta por unidades. Escríbela entera, sin punto ni coma.`);
         }
-        if (answer) return { ...validation, data: row.data };
+        if (settled) return { ...validation, data: row.data };
+        // Nobody is asked about one of the store: it is counted in the units it has.
+        if (asksMeasure(row.data) && row.existing_id != null && !isChosenRow(row) && !measurable.has(row.id)) {
+          return quantity('invalid_type', `${both}. Este producto ya está en tu tienda: escríbela entera, sin punto ni coma.`);
+        }
         if (byUnit && asksMeasure(row.data)) return quantity('invalid_type', `${both}. Si se vende por unidad, escríbela entera, sin punto ni coma.`);
         return quantity('quantity_doubtful', `${both}: se carga como ${measureNumber(doubt.thousands)}. Si no es así, corrígela.`, 'warning');
       };
-      const back = validation.issues.some((i) => i.field === 'sku' && i.code === 'will_reactivate');
-      if (!measurable.has(row.id) || (!isChosenRow(row) && validation.existing_id != null && !back)) return counted();
-      if (!answer) {
+      if (!measurable.has(row.id)) return counted();
+      if (!answer || !settlesDoubt(row.data, answer)) {
         // Nobody asks about a row in boxes: it keeps its error.
         if (byUnit || !canAskMeasure(row.data, catalog)) return counted();
         return quantity('measure_pending', 'La cantidad trae decimales: responde si se vende por peso.', 'warning');
@@ -1017,7 +1022,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
   /**
    * The rows of `asked` a file can sell by weight (u5-55): the ones of a
    * product without variants, neither in its row nor in the others of the
-   * table. A repeated one only when its product comes back from the archive.
+   * table. One that is already in the store only when its product comes back
+   * from the archive. The card asks about these and only these are converted.
    * `loaded`: the rows of this pass, with what they say now.
    */
   async measurable(asked: ImportStagingRow[], loaded: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportStagingRow[]> {
@@ -1025,19 +1031,19 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     if (own.length === 0) return [];
     const anchor = await this.loadAnchor(loaded.map((row) => row.id), scope);
     const { roles } = await this.tree(loaded.filter((row) => !isLeftOutRow(row)), loaded, scope, anchor);
-    const chosen = own.flatMap((row) => (isChosenRow(row) && row.existing_id ? [row.existing_id] : []));
+    const known = [...new Set(own.flatMap((row) => (row.existing_id ? [row.existing_id] : [])))];
     const archived =
-      chosen.length === 0
+      known.length === 0
         ? []
         : ((await this.prisma.products.findMany({
-            where: { id: { in: [...new Set(chosen)] }, state: 'archived', track_inventory: true, product_variants: { none: {} } },
-            select: { id: true },
-          })) as { id: number }[]);
-    const back = new Set(archived.map(({ id }) => id));
+            where: { id: { in: known }, state: 'archived' },
+            select: { id: true, track_inventory: true, product_variants: { select: { id: true }, take: 1 } },
+          })) as { id: number; track_inventory: boolean; product_variants: { id: number }[] }[]);
+    const back = new Map(archived.map((product) => [product.id, product.track_inventory && product.product_variants.length === 0]));
     return own.filter((row) => {
       const role = roles.get(row.id);
       if (role && (role.kind !== 'product' || role.group.node.variants.length > 0)) return false;
-      return !isChosenRow(row) || back.has(row.existing_id ?? 0);
+      return isChosenRow(row) ? !!back.get(row.existing_id ?? 0) : row.existing_id == null || back.has(row.existing_id);
     });
   }
 
@@ -1955,8 +1961,12 @@ export class ProductsImportTargetAdapter
     return this.validator.validateRows(rows, scope);
   }
 
-  /** What the table is asked about its quantities with decimals (u5-55); `null` = nothing. `rows`: the new ones that bring them. */
-  async measureCard(rows: readonly ImportStagingRow[], scope: ImportValidateScope): Promise<MeasureCard | null> {
+  /**
+   * What the table is asked about its quantities with decimals (u5-55); `null`
+   * = nothing. `rows`: the ones that bring them, or that say a unit already
+   * answered. `unitless`: others are whole and say no unit.
+   */
+  async measureCard(rows: readonly ImportStagingRow[], scope: ImportValidateScope, unitless = false): Promise<MeasureCard | null> {
     if (scope.movement === 'price_update') return null;
     const candidates = await this.validator.measurable([...rows], [...rows], scope);
     if (candidates.length === 0) return null;
@@ -1969,6 +1979,7 @@ export class ProductsImportTargetAdapter
       })),
       (scope.decisions as Partial<Record<string, string>> | undefined)?.[MEASURE_DECISION] ?? null,
       await this.validator.units(),
+      unitless,
     );
   }
 

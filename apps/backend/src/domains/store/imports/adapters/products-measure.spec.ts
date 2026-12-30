@@ -27,8 +27,7 @@ describe('products-measure (u5-55)', () => {
     ['el título de la cantidad', row('12.3750', '12.3750', '', { quantity: 'Cantidad (kg)' })],
     ['«Kilos» como título', row('12.3750', '12.3750', '', { quantity: 'Kilos' })],
     ['el título del precio', row('12.3750', '12.3750', '', { price: 'Precio por kg' })],
-    ['la celda', row('12,375 kg', '12,375 kg')],
-    ['una coma con tres decimales, que también son miles', row('12,375', '12375', 'kilos')],
+    ['la celda', row('12,3750 kg', '12,3750 kg')],
   ])('lee la unidad de %s', (_name, data) => {
     expect(asksMeasure(data)).toBe(true);
     expect(convert(data, 'measure:kg/')).toMatchObject({
@@ -54,10 +53,38 @@ describe('products-measure (u5-55)', () => {
     const data = row('12.375', '12375', 'kg');
     const card = measureCard([{ name: 'Queso', data, price: 32_000, cost: 21_000 }], null, CATALOG);
     expect(card?.options.map((o) => [o.value, o.description])).toEqual([
-      ['measure:kg/', 'Queso: 12,375 kg entran como 12.375 g.'],
+      ['measure:kg//decimal', 'Queso: 12,375 kg entran como 12.375 g.'],
       ['measure:kg//thousands', 'Queso: 12.375 kg entran como 12.375.000 g.'],
       ['unit', expect.any(String)],
     ]);
+    // Una respuesta que no dijo cómo se lee esa cifra no la convierte: se pregunta.
+    expect(convert(data, 'measure:kg/')).toEqual({ kind: 'none', code: undefined });
+    expect(convert(data, 'measure:kg//comma')).toEqual({ kind: 'none', code: undefined });
+    expect(convert(data, 'measure:kg//decimal')).toMatchObject({ measure: { quantity: 12_375 } });
+  });
+
+  it('sin decimales, la respuesta sigue mientras una fila diga su unidad, con el mismo valor; «por unidad», no', () => {
+    const rice = [{ name: 'Arroz', data: row('8', '8', 'kg'), price: 4_000, cost: 3_000 }];
+    for (const value of ['measure:kg/', 'measure:kg//decimal', 'measure:kg+lb/l/thousands']) {
+      const card = measureCard(rice, value, CATALOG);
+      expect([card?.options.map((o) => o.value), card?.details]).toEqual([
+        [value, 'unit'],
+        { message: '1 producto se carga por peso, como respondiste.', rows: 1, kept: true, examples: [expect.objectContaining({ name: 'Arroz', stock_quantity: 8_000 })] },
+      ]);
+    }
+    for (const value of ['unit', 'measure:lb/', null]) expect(measureCard(rice, value, CATALOG)).toBeNull();
+  });
+
+  it('«Rollo» dice que no es de una medida; «12,375 gal» puede ser doce y algo', () => {
+    const wire = row('2.5', '2.5', 'Rollo', { price: 'Precio por kg' });
+    expect(convert(wire, 'measure:kg/kg')).toEqual({ kind: 'none', code: undefined });
+    expect(measureCard([{ name: 'Alambre', data: wire, price: 1, cost: 1 }], null, CATALOG)).toBeNull();
+    expect(doubtfulQuantity(row('12,375', '12375', 'gal'))).toEqual({ decimal: 12.375, thousands: 12_375, contradicted: false });
+  });
+
+  it.each(['Precio x 500 gr', 'Precio 500 g'])('«%s» no fija la unidad del precio; «Precio por 1 kg», sí', (price) => {
+    expect(convert(row('7.5', '7.5', 'kg', { price }), 'measure:kg/')).toMatchObject({ measure: { unit: 'kg', scale: 1000, cost: 21 } });
+    expect(convert(row('7.5', '7.5', 'kg', { price: 'Precio por 1 lb' }), 'measure:kg/')).toMatchObject({ measure: { unit: 'lb' } });
   });
 
   it('precio por libra y cantidad en kilos: cada uno en lo suyo', () => {
@@ -138,5 +165,8 @@ describe('products-measure (u5-55)', () => {
   it('sin unidad en el archivo, la tarjeta dice que lo entero queda por unidad', () => {
     const card = measureCard([{ name: 'Aceite', data: row('7.5', '7.5'), price: 1, cost: 1 }], null, CATALOG);
     expect(card?.details.message).toContain('Las cantidades enteras que no dicen su unidad se cargan por unidad.');
+    const said = [{ name: 'Queso', data: row('7.5', '7.5', 'kg'), price: 1, cost: 1 }];
+    expect(measureCard(said, null, CATALOG)?.details.message).not.toContain('enteras');
+    expect(measureCard(said, null, CATALOG, true)?.details.message).toContain('Las cantidades enteras que no dicen su unidad se cargan por unidad.');
   });
 });

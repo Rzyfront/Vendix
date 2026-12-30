@@ -1400,6 +1400,8 @@ export class ImportStagingService {
     const kind = card.kind as ImportDecisionKind;
     if (!isAiTable(table) || !GROUP_DECISION_KINDS.includes(kind)) return { follow: [], ask: [] };
     const column = decisionColumn(card.suggested);
+    // How its products are sold is shown with the ones of each page: nobody answers for those of another.
+    if (column === MEASURE_CARD) return { follow: [], ask: [] };
     const alike = aiTablePeers(await this.view.tables(runId), table).filter(
       (t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && this.stateOf(t, kind, column) === this.stateOf(table, kind, column),
     );

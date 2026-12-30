@@ -3,6 +3,7 @@ jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec')
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 import type { TestingModule } from '@nestjs/testing';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -20,10 +21,13 @@ import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import type { ImportTargetKey } from '../contracts/imports-contract';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
 import { ImportRevertRunner } from '../revert/import-revert.runner';
 import { ImportRevertEngine, ImportRevertQueuePort, ImportRevertService, PrismaImportRevertStore, PrismaImportRevertTransactions, type ImportRevertJobData } from '../revert/import-revert.service';
+import { ImportRunControlService } from '../runs/import-run-control.service';
+import { ImportSplitService } from '../split/import-split.service';
 import { ImportRunViewService, type StagingRowView } from '../staging/import-run-view.service';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
@@ -540,5 +544,179 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       expect((await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } })).state).toBe('archived');
       expect(await seen(a, sku)).toEqual(archived);
     });
+  });
+
+  /** «Corregir ahora», como lo hace la ruta. */
+  async function retry(store: SpecStore, p: Preview): Promise<Preview> {
+    const { public_id } = await inStore(store, () => app.get(ImportRunControlService, { strict: false }).retryErrors(p.run.public_id));
+    await inStore(store, () => staging.reviewRetried(public_id));
+    return previewOf(await db().import_runs.findUniqueOrThrow({ where: { public_id } }));
+  }
+  async function previewOf(run: any): Promise<Preview> {
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: run.id } });
+    const rows = await db().import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: { row_number: 'asc' } });
+    return { run, table_id: table.id, refs: rows.map((r: any) => r.row_ref) };
+  }
+  /** «Dividir en 2» al terminar el análisis, como si el archivo tuviera 50.001 filas. */
+  async function divide(store: SpecStore, p: Preview): Promise<[Preview, Preview]> {
+    const split = app.get(ImportSplitService, { strict: false });
+    const split_group_id = randomUUID();
+    await db().import_runs.update({ where: { id: p.run.id }, data: { status: 'analyzing', split_group_id, split_part: 1 } });
+    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
+    expect(await inStore(store, () => split.closeStructure({ id: p.run.id }))).toMatchObject({ kind: 'split' });
+    await db().import_runs.updateMany({ where: { split_group_id }, data: { status: 'ready' } });
+    const part = async (split_part: number) => previewOf(await db().import_runs.findFirstOrThrow({ where: { split_group_id, split_part } }));
+    return [await part(1), await part(2)];
+  }
+  const revalidate = async (store: SpecStore, p: Preview) => inStore(store, async () => validation.revalidateTable(await runOf(p), p.table_id));
+  const leaveOut = async (store: SpecStore, p: Preview, row: number) => {
+    const { revision } = await runOf(p);
+    await inStore(store, () => staging.setRowExcluded(p.run.public_id, p.table_id, p.refs[row], revision, true));
+  };
+  const says = (row: StagingRowView) => row.issues.map((i) => i.message);
+
+  /** Cargué lo demás, corrijo lo que faltaba y la cantidad sigue siendo la que confirmé. */
+  describe('«Corregir ahora» lee las cantidades como en la importación de origen', () => {
+    it.each([
+      ['coma decimal', '7,5 kg', '1.500 kg'],
+      ['punto decimal', '7.5', '1,500'],
+    ])('%s: el arroz de 1.500 kg entra con 1.500.000 g, su valor y su asiento', async (_name, sugar, rice) => {
+      const a = await createStore('A');
+      const sku = `R-${uid()}`;
+      const p = await preview(a, 'products', PRODUCT, [['Azúcar', `S-${uid()}`, 4_000, 3_000, sugar, 'kg'], ['Arroz', sku, '', 3_000, rice, 'kg']], HEADERS);
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      expect(says((await rowsOf(a, p))[1])).toContain('Se vende por kg: 1.500 kg entran como 1.500.000 g.');
+      expect((await load(a, p)).counters).toMatchObject({ created: 1 });
+
+      const child = await retry(a, p);
+      const fixed = await edit(a, child, 0, { base_price: '4000' });
+      expect([fixed.status, says(fixed)]).toEqual(['warning', ['Se vende por kg: 1.500 kg entran como 1.500.000 g.']]);
+      expect((await cardOf(child)).status).toBe('resolved');
+      expect((await load(a, child)).counters).toMatchObject({ created: 1, errors: 0 });
+      expect(await seen(a, sku)).toMatchObject({ pricing_type: 'weight', stock_unit: 'g', cost: 3, stock: 1_500_000, value: 4_500_000 });
+      expect((await entriesOf(a, child, 1)).map((e: any) => Number(e.total_debit))).toEqual([4_500_000]);
+    });
+
+    it('un reintento del reintento, y sin unidad ni tarjeta: «1,500» sigue siendo mil quinientos o uno y medio, según la columna de origen', async () => {
+      const a = await createStore('A');
+      const p = await preview(a, 'products', PRODUCT, [['Azúcar', `S-${uid()}`, 4_000, 3_000, '7,5', 'kg'], ['Arroz', `R-${uid()}`, '', 3_000, '1.500', 'kg'], ['Clavo', `C-${uid()}`, '', 100, '2,500', '']], HEADERS);
+      await answer(a, p, (await cardOf(p)).options.find((o: any) => o.value !== 'unit').value);
+      const figures = async (of: Preview) => (await db().import_staging_rows.findMany({ where: { run_id: of.run.id }, orderBy: { row_number: 'asc' } })).map((r: any) => r.data.stock_quantity);
+      const before = (await figures(p)).slice(1);
+      expect(before).toEqual(['1500', '2.5']);
+      await load(a, p);
+      const child = await retry(a, p);
+      await revalidate(a, child);
+      expect(await figures(child)).toEqual(before);
+      await load(a, child);
+      const again = await retry(a, child);
+      await revalidate(a, again);
+      expect(await figures(again)).toEqual(before);
+    });
+
+    it('si la columna deja de probar el separador, la respuesta se vuelve a preguntar', async () => {
+      const a = await createStore('A');
+      const p = await preview(a, 'products', PRODUCT, [['Azúcar', `S-${uid()}`, 4_000, 3_000, '7,5', 'kg'], ['Arroz', `R-${uid()}`, 4_000, 3_000, '1.500', 'kg']], HEADERS);
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      await db().import_staging_rows.deleteMany({ where: { run_id: p.run.id, row_ref: p.refs[0] } });
+      await revalidate(a, p);
+      const card = await cardOf(p);
+      expect([card.status, card.options.map((o: any) => o.value)]).toEqual(['open', ['measure:kg//decimal', 'measure:kg//thousands', 'unit']]);
+    });
+  });
+
+  /** Respondí «Sí, por peso»: lo que ya vi convertido se carga así. */
+  describe('la respuesta «por peso» sigue aunque no queden decimales', () => {
+    const start = async (a: SpecStore, extra: Cells[] = []) => {
+      const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, '12,375', 'kg'], ['Arroz', `R-${uid()}`, 4_000, 3_000, 8, 'kg'], ...extra], HEADERS);
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      return p;
+    };
+    const RICE = 'Se vende por kg: 8 kg entran como 8.000 g.';
+
+    it('al corregir la última, siguen por peso y la tarjeta lo dice', async () => {
+      const a = await createStore('A');
+      const p = await start(a);
+      const fixed = await edit(a, p, 0, { stock_quantity: '12' });
+      expect(says(fixed)).toEqual(['Se vende por kg: 12 kg entran como 12.000 g.']);
+      expect(says((await rowsOf(a, p))[1])).toEqual([RICE]);
+      const card = await cardOf(p);
+      expect([card.status, card.suggested.details.rows, card.suggested.details.message]).toEqual(['resolved', 2, '2 productos se cargan por peso, como respondiste.']);
+      expect((await load(a, p)).counters).toMatchObject({ created: 2, errors: 0 });
+      expect((await entriesOf(a, p, 2)).map((e: any) => Number(e.total_debit)).sort((x, y) => x - y)).toEqual([24_000, 252_000]);
+    });
+
+    it('al excluir una o varias, el arroz sigue por peso; sin ninguna en kilos, la tarjeta se va', async () => {
+      const a = await createStore('A');
+      const p = await start(a, [['Jamón', `J-${uid()}`, 40_000, 30_000, '2,5', 'kg']]);
+      await leaveOut(a, p, 0);
+      await leaveOut(a, p, 2);
+      expect(says((await rowsOf(a, p))[1])).toEqual([RICE]);
+      expect((await cardOf(p)).suggested.details.examples.map((e: any) => [e.name, e.stock_quantity])).toEqual([['Arroz', 8_000]]);
+      await leaveOut(a, p, 1);
+      expect((await cardOf(p))?.status).toBeUndefined();
+    });
+
+    it('en «Corregir ahora», la fila de 8 kg que llegó sola sigue por peso, y puede cambiarse a «por unidad»', async () => {
+      const a = await createStore('A');
+      const sku = `R-${uid()}`;
+      const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, '12,375', 'kg'], ['Arroz', sku, '', 3_000, 8, 'kg']], HEADERS);
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      await load(a, p);
+      const child = await retry(a, p);
+      await revalidate(a, child);
+      expect(says(await edit(a, child, 0, { base_price: '4000' }))).toEqual([RICE]);
+      await load(a, child);
+      expect(await seen(a, sku)).toMatchObject({ pricing_type: 'weight', stock: 8_000, cost: 3 });
+    });
+
+    describe('con «Dividir» abierto', () => {
+      useImportScope({ max_rows: 50_000 }, []);
+
+      it('en la parte 2 de «Dividir», al revisar otra vez, siguen por peso y «1.500» sigue siendo mil quinientos', async () => {
+        const a = await createStore('A');
+        const p = await preview(a, 'products', PRODUCT, [['Azúcar', `S-${uid()}`, 4_000, 3_000, '7,5', 'kg'], ['Panela', `P-${uid()}`, 4_000, 3_000, '2,5', 'kg'], ['Arroz', `R-${uid()}`, 4_000, 3_000, 8, 'kg'], ['Harina', `H-${uid()}`, 4_000, 3_000, '1.500', 'kg']], HEADERS);
+        await answer(a, p, (await cardOf(p)).options[0].value);
+        const before = (await rowsOf(a, p)).map(says);
+        const parts = await divide(a, p);
+        expect(parts.map((part) => part.refs.length)).toEqual([2, 2]);
+        for (const part of parts) await revalidate(a, part);
+        expect([...(await rowsOf(a, parts[0])), ...(await rowsOf(a, parts[1]))].map(says)).toEqual(before);
+        expect((await cardOf(parts[1])).status).toBe('resolved');
+      });
+    });
+  });
+
+  it('en un documento de varias páginas, dejar por fuera la que pregunta no le pasa la pregunta a otra que no trae decimales', async () => {
+    const a = await createStore('A');
+    const sheet = (rows: Cells[]) => ({ fields: PRODUCT, headers: HEADERS, rows });
+    const pages = await previewSheets(a, 'products', [sheet([['Queso', `Q-${uid()}`, 32_000, 21_000, '7,5', 'kg']]), sheet([['Vaso', `V-${uid()}`, 900, 500, 8, 'und']])]);
+    for (const [i, page] of pages.entries()) await db().import_tables.update({ where: { id: page.table_id }, data: { table_key: `ai-p${i + 1}` } });
+    expect((await cardOf(pages[0])).table_id === pages[0].table_id).toBe(true);
+    const { revision } = await runOf(pages[0]);
+    await inStore(a, () => staging.moveTable(pages[0].run.public_id, pages[0].table_id, { revision, target_key: null }));
+    const cards = await db().import_decisions.findMany({ where: { run_id: pages[0].run.id, table_id: pages[1].table_id, status: { not: 'obsolete' } } });
+    expect(cards.map((card: any) => card.suggested?.column)).toEqual([]);
+  });
+
+  it('una unidad que no se conoce («Rollo», «Bulto») no se pregunta: la fila conserva su error', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Alambre', `W-${uid()}`, 90_000, 50_000, '2,5', 'Rollo'], ['Papa', `P-${uid()}`, 90_000, 50_000, '2,5', 'Bulto'], ['Aceite', `A-${uid()}`, 9_000, 6_000, '7,5', '']], HEADERS);
+    expect((await cardOf(p)).suggested.details.rows).toBe(1);
+    await answer(a, p, (await cardOf(p)).options[0].value);
+    expect((await rowsOf(a, p)).map((r) => [r.status, codes(r)])).toEqual([['error', ['invalid_type']], ['error', ['invalid_type']], ['warning', ['sold_by_measure']]]);
+  });
+
+  it('un producto que ya está en la tienda no se pregunta: su fila queda en error antes y después', async () => {
+    const a = await createStore('A');
+    const sku = `Q-${uid()}`;
+    await load(a, await preview(a, 'products', PRODUCT, [['Queso', sku, 32_000, 21_000, 3, 'und']], HEADERS));
+    const upsert = async (rows: Cells[]) => (await previewSheets(a, 'products', [{ fields: PRODUCT, headers: HEADERS, rows }], 'upsert'))[0];
+    const alone = await upsert([['Queso', sku, 32_000, 21_000, '7,5', 'kg']]);
+    expect([(await cardOf(alone))?.status, (await rowsOf(a, alone))[0].status]).toEqual([undefined, 'error']);
+    const p = await upsert([['Queso', sku, 32_000, 21_000, '7,5', 'kg'], ['Jamón', `J-${uid()}`, 40_000, 30_000, '2,5', 'kg']]);
+    expect((await cardOf(p)).suggested.details.examples.map((e: any) => e.name)).toEqual(['Jamón']);
+    await answer(a, p, (await cardOf(p)).options[0].value);
+    expect((await rowsOf(a, p)).map((r) => r.status)).toEqual(['error', 'warning']);
   });
 });
