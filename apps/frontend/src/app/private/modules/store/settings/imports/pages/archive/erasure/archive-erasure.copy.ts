@@ -69,7 +69,8 @@ export const IMPORT_ERASURE_COPY = {
       `${importThousands(content)} más dentro del contenido`,
       ...(invoice > 0 ? [`${importThousands(invoice)} por ser de sus mismas facturas`] : []),
     ].join(', '),
-  personMentions: (n: number): string => `Sus datos en ${plural(n, 'fila', 'filas')} de otras personas, que siguen`,
+  personCalled: (names: readonly string[]): string => `Esas filas son de: ${names.join(', ')}. Si no es la persona que lo pide, no sigas.`,
+  personMentions: (n: number): string => `Solo sus datos en ${plural(n, 'fila', 'filas')} que ${n === 1 ? 'es de otro o no dice de quién es' : 'son de otros o no dicen de quién son'}; el resto queda`,
   personAttachments: (n: number): string => plural(n, 'documento adjunto', 'documentos adjuntos'),
   personOriginals: (n: number): string =>
     n === 1 ? '1 archivo original completo, porque no se puede editar' : `${importThousands(n)} archivos originales completos, porque no se pueden editar`,
@@ -78,13 +79,19 @@ export const IMPORT_ERASURE_COPY = {
   personSet: (label: string, number: number | null, rows: number, mentions: number): string =>
     [
       `${label}${number === null ? '' : ` (importación #${number})`}`,
-      [rows > 0 ? plural(rows, 'fila', 'filas') : '', mentions > 0 ? `${importThousands(mentions)} de otras personas que la nombran` : ''].filter(Boolean).join(' y '),
+      [rows > 0 ? plural(rows, 'fila', 'filas') : '', mentions > 0 ? `${importThousands(mentions)} donde solo se quitan sus datos` : ''].filter(Boolean).join(' y '),
     ].filter(Boolean).join(': '),
   personMoreSets: (n: number): string => `y ${importThousands(n)} más`,
   personExcels: 'Los Excel ya armados de estos datos: se pueden pedir de nuevo',
   personStays: 'Las filas de las demás personas siguen guardadas. Los clientes, ventas y productos que ya cargaste en Vendix no cambian.',
   personSame: (n: number): string => `Borrar también ${plural(n, 'fila', 'filas')} con el mismo nombre y sin documento`,
   personSameHelp: (names: readonly string[]): string => `${names.join(', ')}. Puede ser otra persona que se llama igual.`,
+  personDoubts: '¿Alguno de estos nombres es de esta persona?',
+  personDoubtsHelp: 'Están en filas que no dicen con claridad de quién son. Si marcas uno, se borran completas todas las filas con ese nombre que no traigan el documento de otra persona.',
+  personDoubtful: (n: number, sets: string): string =>
+    `No sabemos si ${plural(n, 'fila es', 'filas son')} de esta persona, en: ${sets}. No se ${n === 1 ? 'borra completa' : 'borran completas'} sin que lo confirmes. Revísa${n === 1 ? 'la' : 'las'}.`,
+  personOnlyDoubts: 'No encontramos filas que sean con seguridad de esta persona.',
+  personCodes: (codes: string): string => `El sistema anterior identificaba a esta persona con el código ${codes}. Las filas que solo traen ese código no se borran: búscalas y revísalas.`,
   personAbout: (sets: string): string => `Su documento también está en el título de: ${sets}. Si todo ese archivo es de esa persona, elimínalo completo en «Descargar».`,
   personBlocked: (n: number): string =>
     `${plural(n, 'grupo de datos', 'grupos de datos')} con información de esta persona todavía no se ${n === 1 ? 'puede' : 'pueden'} tocar: su importación no quedó guardada completa. Repite la solicitud más tarde; si sigue igual, escríbenos a soporte.`,
@@ -92,13 +99,13 @@ export const IMPORT_ERASURE_COPY = {
   personSameFigure: (n: number, sets: string): string =>
     `Ese mismo número también aparece como código o número de comprobante en ${plural(n, 'fila', 'filas')} de: ${sets}. No ${n === 1 ? 'la tocamos' : 'las tocamos'}, porque puede ser de otra persona. Revísa${n === 1 ? 'la' : 'las'}.`,
   personKept: (n: number, files: string): string =>
-    `${plural(n, 'documento adjunto', 'documentos adjuntos')} no se ${n === 1 ? 'borra' : 'borran'}, porque ${n === 1 ? 'puede' : 'pueden'} ser también de otra persona: ${files}. Revísa${n === 1 ? 'lo' : 'los'}.`,
+    `${plural(n, 'documento adjunto', 'documentos adjuntos')} no se ${n === 1 ? 'borra' : 'borran'}, porque ${n === 1 ? 'puede' : 'pueden'} ser también de otra persona: ${files}. Revísa${n === 1 ? 'lo' : 'los'}: un documento no se puede borrar solo, hay que eliminar el conjunto donde está.`,
   personTemporary: 'Si importaste un archivo con esta persona hace menos de 7 días, su copia temporal de revisión se borra sola al cumplirlos.',
   personOpen: (n: number): string =>
     `${plural(n, 'importación', 'importaciones')} todavía se ${n === 1 ? 'está' : 'están'} guardando. Repite la búsqueda cuando ${n === 1 ? 'termine' : 'terminen'}.`,
   personFailed: (n: number): string => `${plural(n, 'importación no se guardó', 'importaciones no se guardaron')} bien y no pudimos revisarla${n === 1 ? '' : 's'} toda${n === 1 ? '' : 's'}. Escríbenos a soporte.`,
-  personUnread: (n: number): string => `${plural(n, 'archivo original', 'archivos originales')} no se ${n === 1 ? 'puede' : 'pueden'} leer por dentro. Revísa${n === 1 ? 'lo' : 'los'} y elimína${n === 1 ? 'lo' : 'los'} si trae${n === 1 ? '' : 'n'} datos de esta persona.`,
-  personUnlinked: (n: number): string => `No leemos por dentro los documentos adjuntos. Revisa ${n === 1 ? 'el que está' : `los ${importThousands(n)} que están`} en «Documentos sin vincular».`,
+  personUnread: (n: number): string => `${plural(n, 'archivo original tiene', 'archivos originales tienen')} datos que no podemos revisar, porque no se ${n === 1 ? 'leyó completo' : 'leyeron completos'} o ya eliminaste sus filas. Descárga${n === 1 ? 'lo' : 'los'}, revísa${n === 1 ? 'lo' : 'los'} y elimína${n === 1 ? 'lo' : 'los'} si trae${n === 1 ? '' : 'n'} datos de esta persona.`,
+  personUnlinked: (n: number): string => `No leemos por dentro los documentos adjuntos. Revisa ${n === 1 ? 'el que está' : `los ${importThousands(n)} que están`} en «Documentos sin vincular». Para borrar uno hay que eliminar el conjunto donde está.`,
   personConfirm: 'Borrar sus datos',
   personAgain: 'Buscar otro documento',
   personDone: (rows: number): string => (rows === 0 ? 'Borramos sus datos' : `Borramos ${plural(rows, 'fila', 'filas')} de esta persona`),

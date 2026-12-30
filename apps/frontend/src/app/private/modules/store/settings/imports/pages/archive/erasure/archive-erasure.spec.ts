@@ -15,7 +15,7 @@ const LIST = `${BASE}/7/attachments`;
 
 const impact = (over: Partial<ImportPersonImpact> = {}): ImportPersonImpact => ({
   rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, attachment_ids: [], kept: [], originals: 0,
-  original_ids: [], unread_original_ids: [], sets: [], same_figure: [], unfinished: [], names: [], about: [], blocked: [], next: null, unseen: { open: 0, failed: 0, unread: 0, unlinked: 0 }, ...over,
+  original_ids: [], unread_original_ids: [], sets: [], same_figure: [], unfinished: [], names: [], doubtful: [], codes: [], about: [], blocked: [], next: null, unseen: { open: 0, failed: 0, unread: 0, unlinked: 0 }, ...over,
 });
 
 /**
@@ -191,10 +191,39 @@ describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
         same_figure: [{ ...set, label: 'Productos', rows: 3, mentions: 0 }],
         kept: [{ id: 5, archive_id: 7, label: 'Ventas', import_number: 9, file_name: 'CE-7.pdf' }],
       }));
-      expect(el().querySelector('[data-testid="person-sets"]')!.textContent).toContain('Ventas (importación #9): 1 fila y 2 de otras personas que la nombran');
+      expect(el().querySelector('[data-testid="person-sets"]')!.textContent).toContain('Ventas (importación #9): 1 fila y 2 donde solo se quitan sus datos');
       expect(text()).toContain('código o número de comprobante en 3 filas de: Productos (importación #9)');
       expect(text()).toContain('CE-7.pdf en Ventas (importación #9)');
       expect(text()).toContain('Alguno no se pudo leer completo');
+    });
+
+    it('siempre dice de quién son las filas y con qué código la llamaba el otro sistema', async () => {
+      await look(impact({ rows: 2, by_index: 2, names: ['Pedro Ruiz'], codes: ['CLI-1045'] }), impact({ rows: 2 }));
+      expect(el().querySelector('[data-testid="person-names"]')!.textContent).toContain('Esas filas son de: Pedro Ruiz');
+      expect(text()).toContain('con el código CLI-1045');
+    });
+
+    it('las filas en duda se avisan, y su nombre solo va si se marca', async () => {
+      const doubt = { archive_id: 7, label: 'Contactos', import_number: 9, rows: 1, mentions: 0, names: ['Laura Gómez'] };
+      await look(impact({ doubtful: [doubt] }));
+      expect(text()).toContain('No encontramos filas que sean con seguridad de esta persona.');
+      expect(text()).toContain('No sabemos si 1 fila es de esta persona, en: Contactos (importación #9)');
+      expect(button('Borrar sus datos')).toBeUndefined();
+      const box = el().querySelector<HTMLInputElement>('[data-testid="person-doubts"] input')!;
+      expect(box.checked).toBeFalse();
+      box.click();
+      await type('ELIMINAR');
+      button('Borrar sus datos')!.click();
+      const request = erasure();
+      expect(request.request.body).toEqual({ document: '52.123.456', typed_confirmation: 'ELIMINAR', names: ['Laura Gómez'] });
+      await give(request, impact({ rows: 1, same_name: 1 }));
+      expect(text()).toContain('Borramos 1 fila de esta persona');
+    });
+
+    it('un nombre en duda que ya es de ella no se pregunta dos veces', async () => {
+      const doubt = { archive_id: 7, label: 'Contactos', import_number: 9, rows: 1, mentions: 0, names: ['GOMEZ LAURA', 'Marta Díaz'] };
+      const component = await look(impact({ rows: 1, by_index: 1, names: ['Laura Gómez'], doubtful: [doubt] }), impact({ rows: 2, same_name: 1 }));
+      expect(component.doubts()).toEqual(['Marta Díaz']);
     });
 
     it('con un borrado que se cortó no dice que no hay nada, y deja terminarlo', async () => {

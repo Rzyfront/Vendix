@@ -69,6 +69,10 @@ export interface ImportPersonImpact {
   /** Left by a deletion that was cut. */
   unfinished: ImportPersonSet[];
   names: string[];
+  /** Rows that may be of the person or not, with the names they say: confirmed, they go whole. */
+  doubtful: (ImportPersonSet & { names: string[] })[];
+  /** How the previous system calls the person: rows that only say that stay. */
+  codes: string[];
   about: ImportPersonSet[];
   blocked: ImportPersonSet[];
   next: number | null;
@@ -77,7 +81,7 @@ export interface ImportPersonImpact {
 
 const COUNTS = ['rows', 'by_index', 'by_content', 'same_invoice', 'mentions', 'same_name'] as const;
 
-const once = (a: readonly number[], b: readonly number[]): number[] => [...new Set([...a, ...b])];
+const once = <T>(a: readonly T[], b: readonly T[]): T[] => [...new Set([...a, ...b])];
 
 function together(a: ImportPersonImpact, b: ImportPersonImpact): ImportPersonImpact {
   const attachment_ids = once(a.attachment_ids, b.attachment_ids);
@@ -96,7 +100,9 @@ function together(a: ImportPersonImpact, b: ImportPersonImpact): ImportPersonImp
     sets: [...a.sets, ...b.sets],
     same_figure: [...a.same_figure, ...b.same_figure],
     unfinished: [...a.unfinished, ...b.unfinished],
-    names: [...new Set([...a.names, ...b.names])].slice(0, 20),
+    names: once(a.names, b.names).slice(0, 20),
+    doubtful: [...a.doubtful, ...b.doubtful],
+    codes: once(a.codes, b.codes).slice(0, 20),
     about: [...a.about, ...b.about],
     blocked: [...a.blocked, ...b.blocked],
   };

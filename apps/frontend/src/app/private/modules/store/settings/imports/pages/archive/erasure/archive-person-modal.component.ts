@@ -12,6 +12,10 @@ import { archiveErrorText } from '../archive-error';
 import { ImportArchiveErasureApi, type ImportPersonImpact, type ImportPersonSet } from './archive-erasure.api';
 import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
 
+/** «GÓMEZ, Laura» and «Laura Gomez» are one name, as the server compares them. */
+const sameWords = (name: string): string =>
+  name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ');
+
 /**
  * «Borrar datos de una persona» (ODD §18.2, S20; u6-14): her document, what
  * there is of her and what goes with it, ELIMINAR, and what was left.
@@ -40,7 +44,7 @@ import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
         } @else if (seen(); as found) {
           @if (nothing()) {
             @if (found.blocked.length === 0) {
-              <p class="text-sm text-text-primary" role="status" data-testid="person-none">{{ copy.personNone }}</p>
+              <p class="text-sm text-text-primary" role="status" data-testid="person-none">{{ found.doubtful.length > 0 ? copy.personOnlyDoubts : copy.personNone }}</p>
             }
           } @else {
             <section class="rounded-xl border border-border bg-background p-3" data-testid="person-impact">
@@ -50,6 +54,9 @@ import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
                   <li>
                     {{ copy.personRows(found.rows) }}
                     <span class="block text-xs text-text-secondary">{{ copy.personWays(found.by_index, found.by_content, found.same_invoice) }}</span>
+                    @if (found.names.length > 0) {
+                      <span class="block break-words text-xs font-semibold text-text-primary" data-testid="person-names">{{ copy.personCalled(found.names) }}</span>
+                    }
                   </li>
                 }
                 @if (found.mentions > 0) {
@@ -90,6 +97,18 @@ import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
                 </span>
               </label>
             }
+          }
+          @if (doubts().length > 0) {
+            <fieldset class="flex flex-col gap-1" data-testid="person-doubts">
+              <legend class="text-sm font-bold text-text-primary">{{ copy.personDoubts }}</legend>
+              <p class="text-xs text-text-secondary">{{ copy.personDoubtsHelp }}</p>
+              @for (name of doubts(); track name) {
+                <label class="flex min-h-11 items-center gap-2 break-words text-sm text-text-primary">
+                  <input type="checkbox" class="h-5 w-5 shrink-0 accent-primary" [checked]="confirmed().includes(name)" (change)="toggle(name)" />
+                  {{ name }}
+                </label>
+              }
+            </fieldset>
           }
         } @else {
           <form class="flex flex-col gap-3" id="person-search" (ngSubmit)="search()">
@@ -157,6 +176,8 @@ export class ImportArchivePersonModalComponent {
   /** Rows without a document with one of her names. */
   readonly sameName = signal(0);
   readonly alsoSame = signal(false);
+  /** Names of rows in doubt that somebody said are of the person. */
+  readonly confirmed = signal<readonly string[]>([]);
   readonly typed = signal('');
   readonly mismatch = signal(false);
   readonly problem = signal('');
@@ -169,17 +190,25 @@ export class ImportArchivePersonModalComponent {
     const done = this.done();
     return done !== null && done.rows + done.mentions + done.attachments + done.originals === 0 && done.blocked.length + done.unfinished.length > 0;
   });
-  readonly canErase = computed(() => this.seen() !== null && !this.done() && !this.nothing());
+  readonly canErase = computed(() => this.seen() !== null && !this.done() && (!this.nothing() || this.confirmed().length > 0));
+  /** Without the ones already hers: those are in «el mismo nombre». */
+  readonly doubts = computed(() => {
+    const seen = this.seen();
+    const hers = new Set(seen?.names.map(sameWords));
+    return [...new Map((seen?.doubtful ?? []).flatMap((set) => set.names).map((name) => [sameWords(name), name]))].filter(([key]) => !hers.has(key)).map(([, name]) => name).slice(0, 20);
+  });
   /** What the person has to know before and after: where nobody could look. */
   readonly notes = computed(() => {
     const impact = this.done() ?? this.seen();
     if (!impact) return [];
-    const { about, blocked, kept, same_figure, unfinished, unseen } = impact;
+    const { about, blocked, codes, doubtful, kept, same_figure, unfinished, unseen } = impact;
     const figures = same_figure.reduce((rows, set) => rows + set.rows, 0);
     return [
       unfinished.length > 0 ? this.copy.personUnfinished : '',
+      doubtful.length > 0 ? this.copy.personDoubtful(doubtful.reduce((rows, set) => rows + set.rows, 0), this.listed(doubtful.map((set) => this.nameOf(set)))) : '',
       figures > 0 ? this.copy.personSameFigure(figures, this.listed(same_figure.map((set) => this.nameOf(set)))) : '',
       kept.length > 0 ? this.copy.personKept(kept.length, this.listed(kept.map((file) => [file.file_name, this.nameOf(file)].filter(Boolean).join(' en ')))) : '',
+      codes.length > 0 ? this.copy.personCodes(this.listed(codes)) : '',
       about.length > 0 ? this.copy.personAbout(this.listed(about.map((set) => this.nameOf(set)))) : '',
       blocked.length > 0 ? this.copy.personBlocked(blocked.length) : '',
       unseen && unseen.open > 0 ? this.copy.personOpen(unseen.open) : '',
@@ -222,6 +251,10 @@ export class ImportArchivePersonModalComponent {
       });
   }
 
+  toggle(name: string): void {
+    this.confirmed.update((names) => (names.includes(name) ? names.filter((one) => one !== name) : [...names, name]));
+  }
+
   onTyped(value: string): void {
     this.typed.set(value);
     this.mismatch.set(false);
@@ -239,7 +272,7 @@ export class ImportArchivePersonModalComponent {
     this.problem.set('');
     this.erased.set(true);
     this.api
-      .erasePerson(this.document().trim(), typed, this.alsoSame() ? seen.names : [])
+      .erasePerson(this.document().trim(), typed, [...(this.alsoSame() ? seen.names : []), ...this.confirmed()])
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (done) => {
@@ -259,6 +292,7 @@ export class ImportArchivePersonModalComponent {
     this.typed.set('');
     this.mismatch.set(false);
     this.alsoSame.set(false);
+    this.confirmed.set([]);
     this.sameName.set(0);
     this.problem.set('');
   }
