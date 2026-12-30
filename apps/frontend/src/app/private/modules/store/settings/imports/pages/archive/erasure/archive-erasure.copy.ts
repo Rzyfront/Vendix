@@ -63,11 +63,12 @@ export const IMPORT_ERASURE_COPY = {
   personNone: 'No encontramos datos con ese documento.',
   personFound: 'Esto se va a borrar',
   personRows: (n: number): string => `${plural(n, 'fila', 'filas')} de esta persona`,
-  personWays: (index: number, content: number, invoice: number): string =>
+  personWays: (index: number, content: number, invoice: number, name: number): string =>
     [
       `${importThousands(index)} por su documento`,
       `${importThousands(content)} más dentro del contenido`,
       ...(invoice > 0 ? [`${importThousands(invoice)} por ser de sus mismas facturas`] : []),
+      ...(name > 0 ? [`${importThousands(name)} por el nombre que confirmaste`] : []),
     ].join(', '),
   personCalled: (names: readonly string[]): string => `Esas filas son de: ${names.join(', ')}. Si no es la persona que lo pide, no sigas.`,
   personMentions: (n: number): string => `Solo sus datos en ${plural(n, 'fila', 'filas')} que ${n === 1 ? 'es de otro o no dice de quién es' : 'son de otros o no dicen de quién son'}; el resto queda`,
@@ -87,7 +88,8 @@ export const IMPORT_ERASURE_COPY = {
   personSame: (n: number): string => `Borrar también ${plural(n, 'fila', 'filas')} con el mismo nombre y sin documento`,
   personSameHelp: (names: readonly string[]): string => `${names.join(', ')}. Puede ser otra persona que se llama igual.`,
   personDoubts: '¿Alguno de estos nombres es de esta persona?',
-  personDoubtsHelp: 'Están en filas que no dicen con claridad de quién son. Si marcas uno, se borran completas todas las filas con ese nombre que no traigan el documento de otra persona.',
+  personDoubtsHelp: 'Están en filas que no dicen con claridad de quién son. Si marcas al cliente, se borran completas las filas con ese nombre que no traigan el documento de otra persona. Si marcas a quien solo atendió, se quitan su nombre y sus datos, y la venta queda. Al marcar te decimos cuánto se borra.',
+  personLooking: 'Contando lo que se borraría',
   personDoubtful: (n: number, sets: string): string =>
     `No sabemos si ${plural(n, 'fila es', 'filas son')} de esta persona, en: ${sets}. No se ${n === 1 ? 'borra completa' : 'borran completas'} sin que lo confirmes. Revísa${n === 1 ? 'la' : 'las'}.`,
   personOnlyDoubts: 'No encontramos filas que sean con seguridad de esta persona.',

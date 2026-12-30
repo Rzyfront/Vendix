@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { map, of, switchMap } from 'rxjs';
+import { EMPTY, Subject, catchError, map, of, switchMap } from 'rxjs';
 
 import { AlertBannerComponent } from '../../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
@@ -41,7 +41,7 @@ const sameWords = (name: string): string =>
               <p class="mt-1 text-sm text-text-secondary">{{ copy.personTemporary }}</p>
             }
           </div>
-        } @else if (seen(); as found) {
+        } @else if (view(); as found) {
           @if (nothing()) {
             @if (found.blocked.length === 0) {
               <p class="text-sm text-text-primary" role="status" data-testid="person-none">{{ found.doubtful.length > 0 ? copy.personOnlyDoubts : copy.personNone }}</p>
@@ -53,7 +53,7 @@ const sameWords = (name: string): string =>
                 @if (found.rows > 0) {
                   <li>
                     {{ copy.personRows(found.rows) }}
-                    <span class="block text-xs text-text-secondary">{{ copy.personWays(found.by_index, found.by_content, found.same_invoice) }}</span>
+                    <span class="block text-xs text-text-secondary">{{ copy.personWays(found.by_index, found.by_content, found.same_invoice, found.same_name) }}</span>
                     @if (found.names.length > 0) {
                       <span class="block break-words text-xs font-semibold text-text-primary" data-testid="person-names">{{ copy.personCalled(found.names) }}</span>
                     }
@@ -90,7 +90,7 @@ const sameWords = (name: string): string =>
             </section>
             @if (sameName() > 0) {
               <label class="flex min-h-11 items-start gap-2 text-sm text-text-primary">
-                <input type="checkbox" class="mt-0.5 h-5 w-5 shrink-0 accent-primary" [ngModel]="alsoSame()" (ngModelChange)="alsoSame.set($event)" />
+                <input type="checkbox" class="mt-0.5 h-5 w-5 shrink-0 accent-primary" [ngModel]="alsoSame()" (ngModelChange)="onAlsoSame($event)" />
                 <span>
                   {{ copy.personSame(sameName()) }}
                   <span class="block break-words text-xs text-text-secondary">{{ copy.personSameHelp(found.names) }}</span>
@@ -107,6 +107,12 @@ const sameWords = (name: string): string =>
                   <input type="checkbox" class="h-5 w-5 shrink-0 accent-primary" [checked]="confirmed().includes(name)" (change)="toggle(name)" />
                   {{ name }}
                 </label>
+              }
+              @if (looking()) {
+                <p class="flex items-center gap-2 text-xs text-text-secondary" role="status">
+                  <app-spinner size="sm" />
+                  {{ copy.personLooking }}
+                </p>
               }
             </fieldset>
           }
@@ -149,7 +155,7 @@ const sameWords = (name: string): string =>
         }
         <app-button variant="outline" [disabled]="busy() === 'erasing'" (clicked)="closed.emit(erased())">{{ done() ? copy.close : copy.back }}</app-button>
         @if (canErase()) {
-          <app-button variant="outline-danger" [disabled]="busy() !== null" (clicked)="erase()">{{ copy.personConfirm }}</app-button>
+          <app-button variant="outline-danger" [disabled]="busy() !== null || looking()" (clicked)="erase()">{{ copy.personConfirm }}</app-button>
         } @else if (!seen()) {
           <app-button variant="primary" [disabled]="busy() !== null || !document().trim()" (clicked)="search()">{{ copy.personSearch }}</app-button>
         }
@@ -178,28 +184,33 @@ export class ImportArchivePersonModalComponent {
   readonly alsoSame = signal(false);
   /** Names of rows in doubt that somebody said are of the person. */
   readonly confirmed = signal<readonly string[]>([]);
+  /** What goes with those names, counted again: nobody confirms without knowing how much. */
+  readonly planned = signal<ImportPersonImpact | null>(null);
+  readonly looking = signal(false);
+  readonly view = computed(() => this.planned() ?? this.seen());
+  private readonly looks = new Subject<void>();
   readonly typed = signal('');
   readonly mismatch = signal(false);
   readonly problem = signal('');
 
   readonly nothing = computed(() => {
-    const seen = this.seen();
+    const seen = this.view();
     return seen !== null && seen.rows + seen.mentions + seen.attachments + seen.originals === 0 && seen.about.length === 0 && seen.unfinished.length === 0;
   });
   readonly nothingErased = computed(() => {
     const done = this.done();
     return done !== null && done.rows + done.mentions + done.attachments + done.originals === 0 && done.blocked.length + done.unfinished.length > 0;
   });
-  readonly canErase = computed(() => this.seen() !== null && !this.done() && (!this.nothing() || this.confirmed().length > 0));
-  /** Without the ones already hers: those are in «el mismo nombre». */
+  readonly canErase = computed(() => this.seen() !== null && !this.done() && !this.nothing());
+  /** Without the ones already asked in «el mismo nombre». */
   readonly doubts = computed(() => {
     const seen = this.seen();
-    const hers = new Set(seen?.names.map(sameWords));
+    const hers = new Set(this.sameName() > 0 ? seen?.names.map(sameWords) : []);
     return [...new Map((seen?.doubtful ?? []).flatMap((set) => set.names).map((name) => [sameWords(name), name]))].filter(([key]) => !hers.has(key)).map(([, name]) => name).slice(0, 20);
   });
   /** What the person has to know before and after: where nobody could look. */
   readonly notes = computed(() => {
-    const impact = this.done() ?? this.seen();
+    const impact = this.done() ?? this.view();
     if (!impact) return [];
     const { about, blocked, codes, doubtful, kept, same_figure, unfinished, unseen } = impact;
     const figures = same_figure.reduce((rows, set) => rows + set.rows, 0);
@@ -225,6 +236,41 @@ export class ImportArchivePersonModalComponent {
   private listed(names: readonly string[]): string {
     const all = [...new Set(names)];
     return [all.slice(0, this.maxSets).join(', '), all.length > this.maxSets ? this.copy.personMoreSets(all.length - this.maxSets) : ''].filter(Boolean).join(' ');
+  }
+
+  constructor() {
+    this.looks
+      .pipe(
+        // Another name marked meanwhile: only the last answer counts.
+        switchMap(() => {
+          if (this.confirmed().length === 0) {
+            this.planned.set(null);
+            this.looking.set(false);
+            return EMPTY;
+          }
+          this.looking.set(true);
+          return this.api.previewPerson(this.document().trim(), this.names()).pipe(
+            catchError((error: unknown) => {
+              // Not counted, so not confirmed.
+              this.confirmed.set([]);
+              this.planned.set(null);
+              this.looking.set(false);
+              void this.failed(error);
+              return EMPTY;
+            }),
+          );
+        }),
+        takeUntilDestroyed(),
+      )
+      .subscribe((planned) => {
+        this.planned.set(planned);
+        this.looking.set(false);
+      });
+  }
+
+  /** The names the owner said are of the person. */
+  private names(): string[] {
+    return [...(this.alsoSame() ? (this.seen()?.names ?? []) : []), ...this.confirmed()];
   }
 
   readonly mayClose = (): boolean => this.busy() !== 'erasing';
@@ -253,6 +299,13 @@ export class ImportArchivePersonModalComponent {
 
   toggle(name: string): void {
     this.confirmed.update((names) => (names.includes(name) ? names.filter((one) => one !== name) : [...names, name]));
+    this.problem.set('');
+    this.looks.next();
+  }
+
+  onAlsoSame(also: boolean): void {
+    this.alsoSame.set(also);
+    this.looks.next();
   }
 
   onTyped(value: string): void {
@@ -261,8 +314,7 @@ export class ImportArchivePersonModalComponent {
   }
 
   erase(): void {
-    const seen = this.seen();
-    if (!seen || this.busy()) return;
+    if (!this.seen() || this.busy() || this.looking()) return;
     const typed = this.typed().trim().toUpperCase();
     if (typed !== this.copy.word) {
       this.mismatch.set(true);
@@ -272,7 +324,7 @@ export class ImportArchivePersonModalComponent {
     this.problem.set('');
     this.erased.set(true);
     this.api
-      .erasePerson(this.document().trim(), typed, [...(this.alsoSame() ? seen.names : []), ...this.confirmed()])
+      .erasePerson(this.document().trim(), typed, this.names())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (done) => {
@@ -293,6 +345,8 @@ export class ImportArchivePersonModalComponent {
     this.mismatch.set(false);
     this.alsoSame.set(false);
     this.confirmed.set([]);
+    // Lets go of a count on its way.
+    this.looks.next();
     this.sameName.set(0);
     this.problem.set('');
   }

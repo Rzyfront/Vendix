@@ -212,6 +212,13 @@ describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
       const box = el().querySelector<HTMLInputElement>('[data-testid="person-doubts"] input')!;
       expect(box.checked).toBeFalse();
       box.click();
+      const count = preview();
+      expect(count.request.body).toEqual({ document: '52.123.456', names: ['Laura Gómez'] });
+      await give(count, impact({ rows: 1, same_name: 1, originals: 1, original_ids: [4] }));
+      expect(text()).toContain('1 fila de esta persona');
+      expect(text()).toContain('1 por el nombre que confirmaste');
+      expect(text()).toContain('1 archivo original completo');
+      expect(text()).not.toContain('No sabemos si');
       await type('ELIMINAR');
       button('Borrar sus datos')!.click();
       const request = erasure();
@@ -224,6 +231,40 @@ describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
       const doubt = { archive_id: 7, label: 'Contactos', import_number: 9, rows: 1, mentions: 0, names: ['GOMEZ LAURA', 'Marta Díaz'] };
       const component = await look(impact({ rows: 1, by_index: 1, names: ['Laura Gómez'], doubtful: [doubt] }), impact({ rows: 2, same_name: 1 }));
       expect(component.doubts()).toEqual(['Marta Díaz']);
+    });
+
+    it('al marcar a quien atendió dice cuánto se quita, y al desmarcarlo vuelve a lo de antes', async () => {
+      const doubt = { archive_id: 7, label: 'Ventas', import_number: 9, rows: 2, mentions: 2, names: ['Pedro Ruiz', 'Laura'] };
+      const component = await look(impact({ mentions: 2, doubtful: [doubt] }));
+      const boxes = () => el().querySelectorAll<HTMLInputElement>('[data-testid="person-doubts"] input');
+      expect(component.doubts()).toEqual(['Pedro Ruiz', 'Laura']);
+      boxes()[0].click();
+      const old = preview();
+      boxes()[1].click();
+      expect(old.cancelled).toBeTrue();
+      const both = preview();
+      expect(both.request.body).toEqual({ document: '52.123.456', names: ['Pedro Ruiz', 'Laura'] });
+      await painted();
+      expect(button('Borrar sus datos')!.disabled).toBeTrue();
+      await give(both, impact({ rows: 1, same_name: 1, mentions: 1 }));
+      expect(text()).toContain('1 fila de esta persona');
+      boxes()[0].click();
+      await give(preview(), impact({ mentions: 2 }));
+      expect(text()).not.toContain('fila de esta persona');
+      boxes()[1].click();
+      await painted();
+      expect(text()).toContain('No sabemos si 2 filas son de esta persona');
+      expect(component.planned()).toBeNull();
+    });
+
+    it('si no se pudo contar, el nombre queda sin marcar', async () => {
+      const component = await look(impact({ doubtful: [{ archive_id: 7, label: 'Ventas', import_number: 9, rows: 1, mentions: 0, names: ['Laura'] }] }));
+      el().querySelector<HTMLInputElement>('[data-testid="person-doubts"] input')!.click();
+      preview().flush(null, { status: 500, statusText: 'x' });
+      await painted();
+      expect(text()).toContain('No pudimos terminar; intenta de nuevo');
+      expect(component.confirmed()).toEqual([]);
+      expect(button('Borrar sus datos')).toBeUndefined();
     });
 
     it('con un borrado que se cortó no dice que no hay nada, y deja terminarlo', async () => {
