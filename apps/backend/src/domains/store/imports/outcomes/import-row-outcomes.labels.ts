@@ -77,6 +77,8 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   // Proveedores
   tax_id_other_supplier: 'El NIT ya es de otro proveedor de la tienda.',
   tax_id_repeated_in_file: 'Otra fila del archivo trae el mismo NIT con otro código.',
+  // Reservas
+  booking_pending: 'La cita quedó pendiente: ábrela en Reservas para confirmarla.',
   // Cualquier columna
   required: 'Falta un dato obligatorio.',
   invalid: 'Un dato de la fila no es válido.',
@@ -211,7 +213,8 @@ const FIX_TEXTS: Readonly<Record<string, string>> = {
 
 /** Codes of a row that did not load and somebody may have to fix: each one says what to do. */
 export const IMPORT_FIXABLE_CODES: readonly string[] = Object.keys({ ...ERROR_TEXTS, ...EXCLUSION_TEXTS }).filter(
-  (code) => !['excluded_by_decision', 'total_row', 'zero_balance'].includes(code),
+  // `booking_pending` is a notice of a booking that did load (u6-11).
+  (code) => !['excluded_by_decision', 'total_row', 'zero_balance', 'booking_pending'].includes(code),
 );
 
 /** What to do about a code: `''` when its text already says it, or for a row nobody has to fix. */

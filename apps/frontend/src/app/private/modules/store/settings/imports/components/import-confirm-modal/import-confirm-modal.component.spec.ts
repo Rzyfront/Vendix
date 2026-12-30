@@ -445,6 +445,22 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       expect(line('accesses')).toBe('');
     });
 
+    it('reservas: antes de cargar dice qué mensajes reciben los clientes y qué anticipos van aparte (u6-11)', () => {
+      const quiet = 'Hoy tus clientes no reciben ningún mensaje por esta carga. Desde mañana sí salen los recordatorios normales.';
+      const paid = 'Una cita trae un anticipo por $50.000.';
+      const notices = [quiet, paid].map((message) => ({ key: 'imports.notice.bookings', params: { message } }));
+      const bookings = (patch = {}) => table({ target: 'bookings_opening', counts: importCountsFixture({ total: 2, create: 2 }), notices, ...patch });
+      // The same notice of two sheets is said once.
+      render(importReviewFixture({ tables: [bookings(), bookings({ table_id: '11' })] }));
+      expect(line('bookings:0')).toBe(quiet);
+      expect(line('bookings:1')).toBe(paid);
+      expect(line('bookings:2')).toBe('');
+      for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
+      fixture.destroy();
+      render(importReviewFixture({ tables: [table({ target: 'employees' })] }));
+      expect(line('bookings:0')).toBe('');
+    });
+
     it('saldos iniciales con su fecha, el periodo que se crea y el PUC que se siembra; nada de Mapeo de cuentas', () => {
       const day = (description: string) => [{ value: '2026-12-31', label: 'Al 31/12/2026', description }];
       const period = importDecisionFixture({

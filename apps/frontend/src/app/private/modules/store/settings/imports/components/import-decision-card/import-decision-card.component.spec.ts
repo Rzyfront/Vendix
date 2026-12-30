@@ -136,6 +136,13 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(format('strip')).toBe('¿Quitamos la unidad de «Fecha»?');
   });
 
+  it('servicio de las reservas futuras: la tarjeta lo nombra, no dice «Columna 1» (u6-11)', () => {
+    const named = (details: Record<string, unknown>) =>
+      importDecisionText(importDecisionFixture({ kind: 'relation', details }), { sheet: 'Reservas', column: 'Columna 1' }).name;
+    expect(named({ service: 'Corte de cabello' })).toBe('Relación de «Corte de cabello»');
+    expect(named({})).toBe('Relación de «Columna 1»');
+  });
+
   it('aprobación de ajustes: dice cuántas filas, qué hace cada respuesta y nada viene marcado (u6-18)', () => {
     const decision = importDecisionFixture({
       kind: 'approval',

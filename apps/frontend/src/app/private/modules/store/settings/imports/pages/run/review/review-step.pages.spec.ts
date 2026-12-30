@@ -1202,6 +1202,14 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       for (const message of Object.values(said)) expect(seen).toContain(message);
     });
 
+    it('las reservas futuras avisan que hoy nadie recibe mensajes y qué hacer con los anticipos', async () => {
+      const said = ['Hoy tus clientes no reciben ningún mensaje por esta carga', '2 citas traen anticipos por $90.000'];
+      const notices = said.map((message) => ({ key: 'imports.notice.bookings', params: { message } }));
+      await open({ tables: [opening({ target: 'bookings_opening', movement: 'create', notices })] });
+      const seen = Array.from(el().querySelectorAll('[data-testid="notice"]')).map(flat);
+      for (const message of said) expect(seen).toContain(message);
+    });
+
     it('otras cargas de inventario inicial: se envían, y la misma tarjeta vuelve con sus cifras', async () => {
       const load = (key: string, patch: object = {}) => ({
         key, label: `Carga ${key}`, store: 'Centro', from: '2026-01-05', to: '2026-01-05', count: 1, amount: '500.00', selected: true, blocked: [], ...patch,
