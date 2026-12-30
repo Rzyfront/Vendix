@@ -1664,7 +1664,9 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         await note(id, 20_000, 500);
         if (before) await receiveNow(po, 2);
         expect(await debts(po, id)).toEqual(one(47_500));
-        expect(events.pop()![1]).not.toHaveProperty('purchase_order_id', po.id);
+        // La nota conserva su asiento: su aviso no lleva la compra; el del documento, sí.
+        const notified = events.filter(([name]) => name === 'support_document.accepted');
+        expect(notified.map(([, e]) => e.purchase_order_id)).toEqual([po.id, undefined]);
       }
     });
 
