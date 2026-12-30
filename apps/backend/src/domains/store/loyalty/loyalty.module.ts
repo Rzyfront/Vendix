@@ -2,6 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
+import { QrService } from '@common/services/qr.service';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { CustomersModule } from '../customers/customers.module';
@@ -13,6 +14,8 @@ import { GooglePassPlatform } from './passes/google/google-pass.platform';
 import { GooglePassService } from './passes/google/google-pass.service';
 import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
 import { GoogleWalletLimiter } from './passes/google/google-wallet.limiter';
+import { LoyaltyCounterController } from './counter/loyalty-counter.controller';
+import { LoyaltyCounterService } from './counter/loyalty-counter.service';
 import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
 import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
 import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalty-evaluate.queue';
@@ -51,6 +54,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
   controllers: [
     LoyaltyAdminController,
     LoyaltyCardsController,
+    LoyaltyCounterController,
     LoyaltySalesController,
     LoyaltyIssuersController,
     LoyaltyRewardsController,
@@ -62,6 +66,8 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltyLedgerService,
     LoyaltyTurnService,
     LoyaltyCardsService,
+    LoyaltyCounterService,
+    QrService,
     LoyaltyBalanceAlert,
     LoyaltyRewardsService,
     LoyaltyRewardSweepJob,

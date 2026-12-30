@@ -148,6 +148,8 @@ export interface StandardPrintDataModel {
      * tienda activó `show_on_ticket`; el footer la pinta solo si viene presente.
      */
     cancellation_policy_text?: string;
+    /** QUI-1492 — avance de la tarjeta de fidelidad con esta venta. Solo `pos_sale_ticket` y solo si tiene. */
+    loyalty_text?: string;
     payment_method?: string;
     /**
      * Suma de los cobros que nombra `payment_method`: lo que de verdad se pagó.

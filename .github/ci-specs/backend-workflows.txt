@@ -393,6 +393,7 @@ src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/cards/card-codes.spec.ts
 src/domains/store/loyalty/cards/card-link.rules.spec.ts
 src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
@@ -578,6 +579,7 @@ src/domains/store/print-formats/listeners/cash-session-blind-close-email.listene
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
 src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec.ts
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
+src/domains/store/print-formats/providers/pos-sale-ticket-loyalty.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
 src/domains/store/print-formats/providers/ticket-refunds-section.spec.ts

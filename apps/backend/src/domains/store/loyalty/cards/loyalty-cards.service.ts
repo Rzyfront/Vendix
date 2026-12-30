@@ -85,6 +85,8 @@ export interface EnrollInput {
   at_table?: boolean;
   /** Quien entró con su cuenta en esta tienda. */
   session_customer_id?: number | null;
+  /** La da alguien de la tienda con la persona presente: queda confirmada, salvo que el celular ya sea de otro. */
+  counter?: { user_id: number; customer_id?: number };
 }
 
 /** El avance y los premios que este enlace puede mostrar. */
@@ -132,11 +134,21 @@ const confirmedByAccount = (customer_id: number) => ({
   confirmed_how: 'account',
 });
 
+const confirmedAtCounter = (user_id: number) => ({
+  confirmed_by: user_id,
+  confirmed_at: new Date(),
+  confirmed_how: 'counter',
+});
+
 /** Un nombre de relleno: en la mesa no escribió el suyo. */
 const PLACEHOLDER_NAMES: readonly string[] = ['invitado', 'cliente'];
 
 const firstWord = (name: string): string =>
   name.normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase().split(/\s+/)[0];
+
+/** Como lo escribe la gente aquí, para que las demás búsquedas lo encuentren. */
+const savedPhone = (phone: string): string =>
+  phone.startsWith('+57') ? phone.slice(3) : phoneDigits(phone);
 
 /** Cuánto antes que la orden pudo identificarse: en algunas mesas la abre después el mesero. */
 const SAME_VISIT_MS = 3_600_000;
@@ -221,14 +233,13 @@ export class LoyaltyCardsService {
   /** De quién es la tarjeta. Solo crea un cliente si el celular no es de nadie. */
   private async findHolder(input: EnrollInput, phone_key: string): Promise<Holder> {
     const { store_id, program, phone } = input;
-    if (input.session_customer_id) {
-      const customer = await this.sessionCustomer(input.session_customer_id, store_id);
+    const present = input.counter?.customer_id ?? input.session_customer_id;
+    if (present) {
+      const customer = await this.sessionCustomer(present, store_id);
       if (customer) {
-        return {
-          customer_id: customer.id,
-          status: 'confirmed',
-          phone_key: isSamePhone(phone, customer.phone) ? phone_key : null,
-        };
+        const own_phone =
+          isSamePhone(phone, customer.phone) || (!!input.counter && (await this.completePhone(customer, store_id, phone)));
+        return { customer_id: customer.id, status: 'confirmed', phone_key: own_phone ? phone_key : null };
       }
     }
 
@@ -256,8 +267,7 @@ export class LoyaltyCardsService {
       if (owners.length) return known(await this.pickOwner(owners, input));
     }
 
-    // Como lo escribe la gente aquí, para que las demás búsquedas lo encuentren.
-    const saved_phone = phone.startsWith('+57') ? phone.slice(3) : phoneDigits(phone);
+    const saved_phone = savedPhone(phone);
     const diner = await this.tableGuest(this.prisma, input);
     if (diner?.same_name) {
       // En la mesa ya había dado su nombre: se completa esa ficha, no se crea otra.
@@ -278,6 +288,22 @@ export class LoyaltyCardsService {
     return guest.was_created
       ? { customer_id: guest.customer_id, status: 'new', phone_key }
       : known(guest.customer_id);
+  }
+
+  /** El cliente de la venta no tenía celular: se le guarda, si no es el de otro cliente. */
+  private async completePhone(
+    customer: { id: number; phone: string | null },
+    store_id: number,
+    phone: string,
+  ): Promise<boolean> {
+    if (customer.phone?.trim()) return false;
+    const owners = await findStoreCustomersByContact(this.prisma, store_id, { kind: 'phone', value: phone });
+    if (owners.length) return false;
+    const { count } = await this.prisma.users.updateMany({
+      where: { id: customer.id, OR: [{ phone: null }, { phone: '' }] },
+      data: { phone: savedPhone(phone), updated_at: new Date() },
+    });
+    return count > 0;
   }
 
   /**
@@ -352,8 +378,9 @@ export class LoyaltyCardsService {
   }
 
   private openCard(input: EnrollInput, holder: Holder) {
-    const { store_id, program } = input;
+    const { store_id, program, counter } = input;
     const { token, link } = this.newLink();
+    const link_status = counter && holder.status === 'new' ? 'confirmed' : holder.status;
     return this.prisma.$transaction(async (tx: Tx) => {
       // Un cliente de otra sede del programa: aquí también es cliente, y su permiso es de esta tienda.
       await tx.store_users.upsert({
@@ -370,16 +397,17 @@ export class LoyaltyCardsService {
         data: {
           account_id: account.id,
           ...link,
-          link_status: holder.status,
+          link_status,
           created_via: input.source,
           store_id,
           holder_name: holderName(input),
           marketing_opt_in: input.marketing_opt_in || null,
           terms_version: input.terms_version,
-          ...(holder.status === 'confirmed' && confirmedByAccount(holder.customer_id)),
+          ...(link_status === 'confirmed' &&
+            (counter ? confirmedAtCounter(counter.user_id) : confirmedByAccount(holder.customer_id))),
         },
       });
-      if (holder.status === 'confirmed') await this.revokeUnproven(tx, account.id, card.id);
+      if (link_status === 'confirmed') await this.revokeUnproven(tx, account.id, card.id);
       const row = await this.consentOf(tx, store_id, holder.customer_id);
       await this.saveConsent(tx, {
         store_id,
@@ -578,6 +606,12 @@ export class LoyaltyCardsService {
   /** El enlace vigente, si su programa funciona en esta tienda. */
   async findByToken(token: unknown, store_id: number): Promise<LoyaltyCard> {
     return this.usableIn(await this.lookup(token), store_id);
+  }
+
+  /** La tarjeta que se escaneó. */
+  async findByScanCode(scan_code: string, store_id: number): Promise<LoyaltyCard> {
+    const card = await this.prisma.loyalty_cards.findUnique({ where: { scan_code }, include: CARD });
+    return this.usableIn(card, store_id);
   }
 
   private async lookup(token: unknown): Promise<LoyaltyCard | null> {
@@ -803,7 +837,7 @@ export class LoyaltyCardsService {
   }
 
   /** Los clientes de la tienda con el celular de la tarjeta; siempre incluye al actual. */
-  private async candidates(card: LoyaltyCard, store_id: number) {
+  async candidates(card: LoyaltyCard, store_id: number): Promise<Array<{ id: number; name: string }>> {
     const { customer } = card.account;
     const contact = typedPhoneIdentifier(customer.phone);
     const ids = contact ? await findStoreCustomersByContact(this.prisma, store_id, contact) : [];
@@ -843,9 +877,7 @@ export class LoyaltyCardsService {
         data: {
           account_id: target,
           link_status: 'confirmed',
-          confirmed_by: by,
-          confirmed_at: new Date(),
-          confirmed_how: 'counter',
+          ...confirmedAtCounter(by),
         },
       });
       await this.revokeUnproven(tx, target, id);

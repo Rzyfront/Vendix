@@ -1172,6 +1172,23 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', order_id: null });
   });
 
+  it('si la tienda pide la tarjeta, el premio solo sale con la de su dueño', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { account_id } = await rewardOf(id);
+    const ask = (code?: string) => codeOf(as(w.shop, () => rewards.prepare(id, w.shop.store_id, code)));
+    await db.store_loyalty_settings.update({
+      where: { store_id: w.shop.store_id }, data: { redeem_requires_card: true },
+    });
+    const scan_code = `VXF${String(run).padStart(16, '0')}`;
+    const card = await db.loyalty_cards.create({
+      data: { account_id, token_hash: `t${run}`.padEnd(64, '0'), token_enc: 'x', scan_code, created_via: 'pos' },
+    });
+    expect([await ask(), await ask(scan_code)]).toEqual(['LOYALTY_REWARD_CARD_REQUIRED', 'LOYALTY_REWARD_CARD_REQUIRED']);
+    await db.loyalty_cards.update({ where: { id: card.id }, data: { link_status: 'confirmed' } });
+    expect(await ask(scan_code)).toBe('sin error');
+  });
+
   it('un cupón normal sigue igual', async () => {
     const w = await newWorld();
     const coupon = await db.coupons.create({

@@ -19,10 +19,31 @@ const REWARD = {
   expires_at: true,
 } as const;
 
-interface CardProgress {
+const RULES = {
+  stamps_required: true,
+  min_purchase: true,
+  amount_per_stamp: true,
+  reward_type: true,
+  reward_value: true,
+  reward_max_discount: true,
+  reward_product: { select: { name: true } },
+  reward_variant: { select: { name: true } },
+} as const;
+
+export interface CardProgress {
   id: number;
   stamps_balance: number;
   stamps_required: number;
+  /** Lo que gana al completarla. */
+  next_reward: Pick<Reward, 'reward_type' | 'reward_value' | 'max_discount' | 'product_name'>;
+}
+
+/** Con qué se explica por qué la venta no dio sello. */
+export interface ReasonFacts {
+  min_purchase: number;
+  amount_per_stamp: number | null;
+  /** La compra anterior que sí sumó. */
+  last_stamp_at: Date | null;
 }
 type Reward = Prisma.loyalty_rewardsGetPayload<{ select: typeof REWARD }>;
 
@@ -33,6 +54,7 @@ export interface LoyaltyOrderResult {
   has_card: boolean;
   stamps: number;
   reason: LoyaltyReason | null;
+  reason_facts: ReasonFacts | null;
   card: CardProgress | null;
   /** Los premios que se ganaron con esta venta. */
   rewards: Reward[];
@@ -41,6 +63,7 @@ export interface LoyaltyOrderResult {
 export interface LoyaltyPreviewResult {
   stamps: number;
   reason: LoyaltyReason | null;
+  reason_facts: ReasonFacts | null;
   card: CardProgress | null;
   /** Los premios que el cliente tiene para usar. */
   rewards: Reward[];
@@ -62,7 +85,7 @@ export class LoyaltySalesService {
     if (!sale) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     const evaluation = await this.prisma.loyalty_evaluations.findUnique({
       where: { source_type_source_id: { source_type: 'order', source_id: id } },
-      select: { account_id: true, desired_stamps: true, reason_code: true, paid_at: true },
+      select: { account_id: true, desired_stamps: true, reason_code: true, paid_at: true, version: true },
     });
     const done = evaluation != null && this.isCurrent(evaluation, sale);
     // Mientras se calcula, la tarjeta es la de quien pagó: la medida pudo ser de otro.
@@ -73,6 +96,10 @@ export class LoyaltySalesService {
       has_card: account_id != null,
       stamps: done ? evaluation.desired_stamps : 0,
       reason: done ? (evaluation.reason_code as LoyaltyReason | null) : null,
+      reason_facts:
+        done && evaluation.reason_code
+          ? await this.reasonFacts(account_id, evaluation.paid_at ?? new Date(), evaluation.version)
+          : null,
       card: await this.progress(account_id),
       rewards:
         !done || account_id == null
@@ -102,6 +129,7 @@ export class LoyaltySalesService {
     return {
       stamps,
       reason,
+      reason_facts: reason ? await this.reasonFacts(account_id, new Date()) : null,
       card: await this.progress(account_id),
       rewards:
         account_id == null
@@ -160,9 +188,49 @@ export class LoyaltySalesService {
     if (account_id == null) return null;
     const { id, stamps_balance, cycle_version } = await this.prisma.loyalty_accounts.findUniqueOrThrow({
       where: { id: account_id },
-      select: { id: true, stamps_balance: true, cycle_version: { select: { stamps_required: true } } },
+      select: { id: true, stamps_balance: true, cycle_version: { select: RULES } },
     });
-    return { id, stamps_balance, stamps_required: cycle_version.stamps_required };
+    return {
+      id,
+      stamps_balance,
+      stamps_required: cycle_version.stamps_required,
+      next_reward: {
+        reward_type: cycle_version.reward_type,
+        reward_value: cycle_version.reward_value,
+        max_discount: cycle_version.reward_max_discount,
+        product_name:
+          [cycle_version.reward_product?.name, cycle_version.reward_variant?.name].filter(Boolean).join(' · ') ||
+          null,
+      },
+    };
+  }
+
+  /** `version`: las reglas con que se midió; sin ella, las de la tarjeta de hoy. */
+  private async reasonFacts(account_id: number | null, before: Date, version = 0): Promise<ReasonFacts | null> {
+    if (account_id == null) return null;
+    const { program_id, cycle_version } = await this.prisma.loyalty_accounts.findUniqueOrThrow({
+      where: { id: account_id },
+      select: { program_id: true, cycle_version: { select: RULES } },
+    });
+    const [measured, last] = await Promise.all([
+      version > 0
+        ? this.prisma.loyalty_program_versions.findUnique({
+            where: { program_id_version: { program_id, version } },
+            select: RULES,
+          })
+        : null,
+      this.prisma.loyalty_evaluations.findFirst({
+        where: { account_id, desired_stamps: { gt: 0 }, paid_at: { lt: before } },
+        orderBy: { paid_at: 'desc' },
+        select: { paid_at: true },
+      }),
+    ]);
+    const { min_purchase, amount_per_stamp } = measured ?? cycle_version;
+    return {
+      min_purchase: Number(min_purchase),
+      amount_per_stamp: amount_per_stamp == null ? null : Number(amount_per_stamp),
+      last_stamp_at: last?.paid_at ?? null,
+    };
   }
 
   /** Los descuentos de la venta se reparten por valor; el último centavo va en la última línea. */

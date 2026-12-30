@@ -1,7 +1,6 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   IsArray,
   IsInt,
   IsNumber,
@@ -42,8 +41,8 @@ export class LoyaltyPreviewDto {
   @Min(1)
   customer_id!: number;
 
+  /** Vacío: solo el avance y los premios del cliente. */
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(500)
   @ValidateNested({ each: true })
   @Type(() => LoyaltyPreviewItemDto)

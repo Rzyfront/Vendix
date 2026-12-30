@@ -280,6 +280,8 @@ export interface TableSessionView {
     delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
     balance_due?: number;
+    /** QUI-1492 — el cupón de la cuenta, si tiene, y si es un premio. Ausente para cocina. */
+    coupon?: { code: string; is_reward: boolean };
     /** QUI-1333 r4 — solo las promociones con monto > 0 (bloquean la cancelación parcial). */
     order_promotions: Array<{ discount_amount: Prisma.Decimal | number }>;
     order_items: Array<{
@@ -3862,6 +3864,8 @@ export class TableSessionsService {
             },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
+            // QUI-1492 — la mesa muestra y quita el premio aplicado.
+            coupon: { select: { code: true, loyalty_reward_id: true } },
             // Customer of the draft order. orders.customer_id is Int?
             // nullable; the Prisma relation is `users`. We remap it to
             // `customer` below.
@@ -4146,6 +4150,9 @@ export class TableSessionsService {
                   ),
                   // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
                   tip_amount: order.tip_amount,
+                  ...(order.coupon && {
+                    coupon: { code: order.coupon.code, is_reward: order.coupon.loyalty_reward_id != null },
+                  }),
                 }),
             order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({

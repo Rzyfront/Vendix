@@ -7,6 +7,7 @@ import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../te
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import type { LoyaltySource } from '../rules/loyalty-rules.types';
 import { LoyaltySalesService } from '../sales/loyalty-sales.service';
+import { loyaltyTicketText } from '../sales/loyalty-ticket.util';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyEvaluatorService, SWEEP_WINDOWS } from './loyalty-evaluator.service';
 
@@ -21,6 +22,8 @@ interface World {
   version_id: number;
   account_id: number;
 }
+
+const NEXT_REWARD = { reward_type: 'percent', reward_value: expect.anything(), max_discount: null, product_name: null };
 
 describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-1492)', () => {
   jest.setTimeout(120_000);
@@ -171,8 +174,8 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
       await Promise.all([wake(w, sale), wake(w, sale), wake(w, sale)]);
       expect(await prisma.loyalty_ledger.count({ where: { account_id: w.account_id } })).toBe(1);
       expect(await sales.order(w.store_id, sale.id)).toEqual({
-        status: 'done', has_card: true, stamps: 1, reason: null, rewards: [],
-        card: { id: w.account_id, stamps_balance: 1, stamps_required: 8 },
+        status: 'done', has_card: true, stamps: 1, reason: null, reason_facts: null, rewards: [],
+        card: { id: w.account_id, stamps_balance: 1, stamps_required: 8, next_reward: NEXT_REWARD },
       });
     });
 
@@ -567,10 +570,19 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
       const ask = (total: number, discounts?: number, customer_id = w.customer_id) =>
         sales.preview(w.store_id, { customer_id, discounts, items: [{ quantity: 1, total: total / 2 }, { quantity: 1, total: total / 2 }] });
       expect(await ask(30_000)).toEqual({
-        stamps: 1, reason: null, rewards: [], card: { id: w.account_id, stamps_balance: 0, stamps_required: 8 },
+        stamps: 1, reason: null, reason_facts: null, rewards: [],
+        card: { id: w.account_id, stamps_balance: 0, stamps_required: 8, next_reward: NEXT_REWARD },
       });
-      expect(await ask(18_000, 4_000)).toMatchObject({ stamps: 0, reason: 'below_minimum' });
-      expect(await ask(30_000, 0, await newCustomer())).toEqual({ stamps: 0, reason: 'no_card', rewards: [], card: null });
+      expect(await ask(18_000, 4_000)).toMatchObject({
+        stamps: 0, reason: 'below_minimum', reason_facts: { min_purchase: 15_000, last_stamp_at: null },
+      });
+      expect(await ask(30_000, 0, await newCustomer())).toEqual({
+        stamps: 0, reason: 'no_card', reason_facts: null, rewards: [], card: null,
+      });
+      // Sin productos todavía: el avance se ve al elegir al cliente.
+      expect(await sales.preview(w.store_id, { customer_id: w.customer_id, items: [] })).toMatchObject({
+        stamps: 0, reason: 'zero_sale', card: { stamps_required: 8 },
+      });
       expect(await written()).toEqual(before);
     });
 
@@ -583,6 +595,37 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
       expect(result.rewards[0].reward_type).toBe('percent');
       const preview = await sales.preview(w.store_id, { customer_id: w.customer_id, items: [{ quantity: 1, total: 30_000 }] });
       expect(preview.rewards.map((row) => row.id)).toEqual([result.rewards[0].id]);
+    });
+
+    it('la espera entre sellos dice cuándo sumó la última vez', async () => {
+      const w = await world({ cooldown_minutes: 600 });
+      const first = await sell(w, 30_000, { at: ago(2 * 3_600_000) });
+      await wake(w, first);
+      const second = await sell(w);
+      await wake(w, second);
+      const result = await sales.order(w.store_id, second.id);
+      expect(result).toMatchObject({ stamps: 0, reason: 'cooldown' });
+      expect(result.reason_facts?.last_stamp_at?.getTime()).toBe(first.payments[0].paid_at?.getTime());
+    });
+
+    it('el tiquete lleva el avance de esa venta, también al reimprimirlo', async () => {
+      const w = await world({ stamps_required: 3 });
+      const text = (order: Order, customer_id: number | null = w.customer_id) =>
+        loyaltyTicketText(raw, { id: order.id, store_id: w.store_id, customer_id }, 'America/Bogota');
+      const first = await sell(w, 30_000, { at: ago(180_000) });
+      expect(await text(first)).toBeNull();
+      await wake(w, first);
+      expect(await text(first)).toBe('Tarjeta de fidelidad: 1 de 3');
+      await wake(w, await sell(w, 30_000, { at: ago(120_000) }));
+      const last = await sell(w);
+      await wake(w, last);
+      expect(await text(last)).toMatch(/^Tarjeta de fidelidad: 3 de 3\. Ganaste: 10 % de descuento, hasta el \d+ de \w+$/);
+      expect(await text(first)).toBe('Tarjeta de fidelidad: 1 de 3');
+      // A nombre de nadie o de otro, el papel no cuenta el avance de la tarjeta.
+      expect(await text(first, null)).toBeNull();
+      expect(await text(first, await newCustomer())).toBeNull();
+      await settings.updatePlatform({ enabled: false }, null);
+      expect(await text(first)).toBeNull();
     });
 
     it('otra tienda no ve la orden, ni la puede usar para preguntar', async () => {

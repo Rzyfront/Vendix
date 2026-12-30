@@ -807,6 +807,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Este premio no se puede usar en esta sede.',
   LOYALTY_REWARD_CARD_BLOCKED:
     'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_CARD_REQUIRED:
+    'Escanea la tarjeta del cliente para usar el premio.',
   LOYALTY_REWARD_STORE_CREDIT:
     'Este premio es saldo a favor: se usa como medio de pago.',
   LOYALTY_REWARD_PRODUCT_MISSING:
