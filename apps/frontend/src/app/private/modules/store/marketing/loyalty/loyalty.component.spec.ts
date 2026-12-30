@@ -20,6 +20,16 @@ import {
   type LoyaltySettings,
 } from './services/loyalty.service';
 import { By } from '@angular/platform-browser';
+import { type Route, type Routes } from '@angular/router';
+import { storeAdminRoutes } from '../../../../../routes/private/store_admin.routes';
+
+const findRoute = (routes: Routes, path: string): Route | undefined => {
+  for (const route of routes) {
+    const found = route.path === path ? route : findRoute(route.children ?? [], path);
+    if (found) return found;
+  }
+  return undefined;
+};
 
 const RULES: LoyaltyRules = {
   earn_mode: 'purchase', min_purchase: 15000, amount_per_stamp: null, max_stamps_per_sale: 1, stamps_required: 8,
@@ -151,6 +161,45 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     await fixture.whenStable();
     expect(find('loyalty-contrast-fg_color')).toBeNull();
     expect(editor.problem()).toBeNull();
+  });
+
+  it('la paleta y el código del color se actualizan entre sí', async () => {
+    await mount();
+    const palette = el.querySelector<HTMLInputElement>('input[type="color"]')!;
+    const code = palette.parentElement!.querySelector<HTMLInputElement>('app-input input')!;
+    const type = async (field: HTMLInputElement, value: string) => {
+      field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await fixture.whenStable();
+    };
+    await type(palette, '#0000aa');
+    expect(code.value).toBe('#0000AA');
+    expect(editor.design().bg_color).toBe('#0000AA');
+    await type(code, '#1F2937');
+    expect(palette.value).toBe('#1f2937');
+    editor.fill();
+    await fixture.whenStable();
+    expect([palette.value, code.value]).toEqual(['#a5301e', '#A5301E']);
+  });
+
+  it('salir con cambios sin guardar pregunta; sin cambios, no', async () => {
+    await mount();
+    const route = findRoute(storeAdminRoutes, 'loyalty')!;
+    const leave = () => (route.canDeactivate![0] as (page: LoyaltyComponent | null) => unknown)(page);
+    expect(await leave()).toBeTrue();
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    editor.form.patchValue({ stamps_required: 12 });
+    dialog.confirm.and.resolveTo(false);
+    expect(await leave()).toBeFalse();
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('Si sales, se perderán');
+    expect(editor.rules().stamps_required).toBe(12);
+    dialog.confirm.and.resolveTo(true);
+    expect(await leave()).toBeTrue();
+  });
+
+  it('abrir la pantalla con el ejemplo y salir no pregunta', async () => {
+    await mount(null);
+    expect(page.canLeave()).toBeTrue();
   });
 
   it('muestra el costo antes de activar y pide aceptar el uso de la marca', async () => {

@@ -16,6 +16,7 @@ import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
 import { vexAccessGuard } from '../../core/guards/vex-access.guard';
 import { loyaltyGuard } from '../../core/guards/loyalty.guard';
+import type { LoyaltyComponent } from '../../private/modules/store/marketing/loyalty/loyalty.component';
 import { storeDashboardGuard } from '../../core/guards/store-dashboard.guard'; // QUI-418
 import { HomePanelService } from '../../private/modules/store/dashboard/home-panels/home-panel.service';
 import {
@@ -810,6 +811,7 @@ export const storeAdminRoutes: Routes = [
           {
             path: 'loyalty',
             canActivate: [loyaltyGuard],
+            canDeactivate: [(page: LoyaltyComponent | null) => page?.canLeave() ?? true],
             loadComponent: () =>
               import('../../private/modules/store/marketing/loyalty/loyalty.component').then(
                 (c) => c.LoyaltyComponent,

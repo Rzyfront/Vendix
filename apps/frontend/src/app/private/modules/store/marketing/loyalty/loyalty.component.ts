@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 
 import {
   ButtonComponent,
+  DialogService,
   ModalComponent,
   StickyHeaderComponent,
   ToastService,
@@ -9,6 +10,7 @@ import {
   type StickyHeaderBadgeColor,
   type StickyHeaderTab,
 } from '../../../../../shared/components';
+import { UNSAVED_CHANGES_DIALOG } from '../../../../../shared/components/dialog/dialog.service';
 import { LoyaltyCardsComponent } from './components/loyalty-cards.component';
 import { LoyaltyConfigureComponent } from './components/loyalty-configure.component';
 import { LoyaltyEditorStore } from './services/loyalty-editor.store';
@@ -93,6 +95,7 @@ import { LoyaltyEditorStore } from './services/loyalty-editor.store';
 export class LoyaltyComponent {
   protected readonly editor = inject(LoyaltyEditorStore);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
 
   protected readonly picked = signal('configure');
   readonly activating = signal(false);
@@ -177,6 +180,21 @@ export class LoyaltyComponent {
     if (action === 'save') void this.editor.save();
     if (action === 'discard') this.editor.fill();
     if (action === 'activate') this.askToActivate();
+  }
+
+  /** The route asks before leaving: what was written lives in this screen. */
+  canLeave(): boolean | Promise<boolean> {
+    if (!this.editor.editable() || !this.editor.dirty()) return true;
+    return this.dialog.confirm(
+      {
+        title: 'Salir sin guardar',
+        message: 'Hay cambios sin guardar en la tarjeta. Si sales, se perderán.',
+        confirmText: 'Salir sin guardar',
+        cancelText: 'Seguir editando',
+        confirmVariant: 'danger',
+      },
+      UNSAVED_CHANGES_DIALOG,
+    );
   }
 
   async activate(): Promise<void> {

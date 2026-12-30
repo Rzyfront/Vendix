@@ -26,7 +26,7 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
   const prisma = new GlobalPrismaService();
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const settings = new LoyaltySettingsService(prisma, audit as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
   const catalog = new LoyaltyCatalogService(prisma, { signUrl: async (key?: string | null) => key ?? undefined } as never);
   const programs = new LoyaltyProgramsService(prisma, settings, catalog, audit as never);
   const customers = new LoyaltyCustomersService(prisma, programs, ledger, audit as never);

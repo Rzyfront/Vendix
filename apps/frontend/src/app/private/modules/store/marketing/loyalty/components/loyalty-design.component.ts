@@ -66,7 +66,9 @@ const HEX = /^#[0-9a-f]{6}$/i;
                 type="color"
                 class="h-11 w-11 shrink-0 cursor-pointer rounded-xl border border-border bg-surface p-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                 [attr.aria-label]="color.label + ': abrir la paleta'"
-                [formControlName]="color.key"
+                [value]="editor.design()[color.key]"
+                (input)="use(color.key, palette.value.toUpperCase())"
+                #palette
               />
               <app-input
                 class="min-w-0 flex-1"
