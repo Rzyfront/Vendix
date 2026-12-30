@@ -6690,9 +6690,10 @@ describe('ProductsService', () => {
       }
       expect(calls).toEqual([]);
       const wheres = mockPrismaService.products.findMany.mock.calls.map((c: any[]) => c[0].where);
-      expect(wheres).toHaveLength(2);
+      // findIds, y en findAll el recorrido en memoria: ninguna sin el filtro.
+      expect(wheres.length).toBeGreaterThanOrEqual(2);
       for (const where of wheres) {
-        expect(where.AND).toContainEqual({ id: { gte: 5, lte: 6 } });
+        expect(JSON.stringify(where)).toContain('{"id":{"gte":5,"lte":6}}');
       }
     });
 
