@@ -11340,6 +11340,58 @@ describe('OrderFlowService.updateItemNotes — nota por ítem en cualquier orden
   });
 });
 
+describe('OrderFlowService.updateOrderNotes — nota general desde el detalle (QUI-1512)', () => {
+  const build = (order: Record<string, unknown> = {}) => {
+    const tx: any = { orders: { update: jest.fn().mockResolvedValue({}) } };
+    const prisma: any = {
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 1017, store_id: 4, notes: null, state: 'processing', ...order,
+        }),
+      },
+      $transaction: jest.fn((cb: any) => cb(tx)),
+    };
+    const kitchen = {
+      activeTicketIdsOfOrder: jest.fn().mockResolvedValue([77, 78]),
+      emitTicketUpdatedEvent: jest.fn().mockResolvedValue(undefined),
+    };
+    const none = {} as any;
+    const service = new OrderFlowService(
+      prisma, none, none, none, none, none, none, none, none, kitchen as any,
+    );
+    return { service, prisma, tx, kitchen };
+  };
+
+  it('la guarda y avisa a cada ticket que sigue en la pantalla de cocina', async () => {
+    const { service, tx, kitchen } = build();
+    expect(await service.updateOrderNotes(1017, ' alergia al maní ')).toEqual({
+      id: 1017, notes: 'alergia al maní',
+    });
+    expect(tx.orders.update.mock.calls[0][0].data).toMatchObject({ notes: 'alergia al maní' });
+    expect(kitchen.activeTicketIdsOfOrder).toHaveBeenCalledWith(1017);
+    expect(kitchen.emitTicketUpdatedEvent.mock.calls).toEqual([[77], [78]]);
+  });
+
+  it('sin nota en el pedido no borra la que había; con null sí', async () => {
+    const same = build({ notes: 'sin sal' });
+    expect(await same.service.updateOrderNotes(1017, undefined)).toEqual({ id: 1017, notes: 'sin sal' });
+    expect(same.prisma.$transaction).not.toHaveBeenCalled();
+    expect(same.kitchen.emitTicketUpdatedEvent).not.toHaveBeenCalled();
+
+    const cleared = build({ notes: 'sin sal' });
+    await cleared.service.updateOrderNotes(1017, null);
+    expect(cleared.tx.orders.update.mock.calls[0][0].data).toMatchObject({ notes: null });
+  });
+
+  it.each(['cancelled', 'refunded'])('orden %s: no se cambia', async (state) => {
+    const { service, prisma } = build({ state });
+    await expect(service.updateOrderNotes(1017, 'x')).rejects.toMatchObject({
+      errorCode: ErrorCodes.ORD_EDIT_INVALID_STATE_001.code,
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+});
+
 describe('OrderFlowService.commitCouponUseForOrder — cupón desactivado (QUI-650)', () => {
   const buildCommit = (coupon: Record<string, unknown>) => {
     const tx: any = {

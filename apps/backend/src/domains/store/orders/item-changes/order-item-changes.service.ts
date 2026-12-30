@@ -41,6 +41,13 @@ import {
 import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
 import { correctPaperLineInTx, requestKitchenPrint } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { loadKitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
+import {
+  KitchenDetailChanges,
+  KitchenLineDetailChange,
+  queueDetailCorrectionsInTx,
+  visibleNote,
+  writeItemNoteInTx,
+} from '../../kitchen-fire/kitchen-detail-correction.util';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import {
   PARTIAL_DISPOSITION_ACTION,
@@ -197,6 +204,7 @@ interface PlannedAdd {
   variant: any | null;
   quantity: number;
   notes: string | null;
+  is_takeaway: boolean;
   resolution: ReturnType<typeof resolveCatalogLine>;
   rows: FullTaxRow[];
   fire: boolean;
@@ -221,6 +229,14 @@ interface ItemChangesPlan {
   updates: PlannedUpdate[];
   reprices: PlannedReprice[];
   adds: PlannedAdd[];
+  /** QUI-1512 — notas y «Para llevar» que cambian de verdad. */
+  details: KitchenDetailChanges;
+  /** Solo cambian esos datos: precios, totales y promociones quedan intactos. */
+  detailsOnly: boolean;
+  /** Nota guardada de cada línea, con la reserva que pueda llevar. */
+  storedNotes: Map<number, string | null>;
+  /** Ticket de cocina vivo de cada línea. */
+  ticketsByLine: Map<number, number[]>;
   discountOverride?: number;
   /**
    * Snapshot re-cotizado de `order_promotions` (solo si hubo redistribución o
@@ -446,6 +462,42 @@ export class OrderItemChangesService {
           if (correction) paperCorrections.push(correction);
         }
 
+        // --- Nota y «Para llevar»: solo lo que dicen la orden y la comanda ---
+        // Antes de enviar platos nuevos: su comanda nace con la nota al día.
+        const { lines: detailLines, order_note: orderNote } = plan.details;
+        for (const d of detailLines) {
+          if (d.note) {
+            await writeItemNoteInTx(tx, {
+              order_id: orderId,
+              order_item_id: d.order_item_id,
+              current: plan.storedNotes.get(d.order_item_id) ?? null,
+              note: d.note.after,
+            });
+          }
+          if (d.takeaway) {
+            await tx.order_items.updateMany({
+              where: { id: d.order_item_id, order_id: orderId },
+              data: { is_takeaway: d.takeaway.after, updated_at: new Date() },
+            });
+          }
+        }
+        if (orderNote || plan.detailsOnly) {
+          await tx.orders.update({
+            where: { id: orderId },
+            data: { ...(orderNote && { notes: orderNote.after }), updated_at: new Date() },
+          });
+        }
+        paperCorrections.push(
+          ...(await queueDetailCorrectionsInTx(tx, {
+            store_id: storeId,
+            order_id: orderId,
+            organization_id: RequestContextService.getContext()?.organization_id,
+            changes: plan.details,
+            history: this.orderHistoryService,
+            requested_by: userId,
+          })),
+        );
+
         // --- Re-cotización: líneas NO tocadas cuyo descuento cambia ----------
         // Update en sitio (mismo id): SOLO discount_amount y el monto de sus
         // order_item_taxes. Nada más de la línea se escribe.
@@ -587,6 +639,7 @@ export class OrderItemChangesService {
                 ? { fulfillment_destination: a.destination.destination }
                 : {}),
               notes: a.notes,
+              ...(a.is_takeaway && { is_takeaway: true }),
               updated_at: new Date(),
               ...(a.discount > 0
                 ? { discount_amount: new Prisma.Decimal(a.discount) }
@@ -657,22 +710,27 @@ export class OrderItemChangesService {
         }
 
         // --- Totales: UN recálculo desde las líneas activas -----------------
-        const freshOrder = await this.orderFlowService.getOrder(orderId, tx);
-        await this.orderFlowService.recalcOrderTotalsFromActiveLinesInTx(
-          tx,
-          freshOrder,
-          orderId,
-          plan.discountOverride != null
-            ? { discountOverride: plan.discountOverride }
-            : undefined,
-        );
-        // QUI-1488 — si la cuenta baja, lo que la mesa espera del banco debe seguir cabiendo.
-        const { before, after } = plan.preview.totals;
-        if (
-          after.grand_total < before.grand_total &&
-          (freshOrder?.payments ?? []).some(isAwaitedTablePayment)
-        ) {
-          await this.orderFlowService.assertAwaitedTransfersStillFitInTx(tx, orderId);
+        if (!plan.detailsOnly) {
+          const freshOrder = await this.orderFlowService.getOrder(orderId, tx);
+          await this.orderFlowService.recalcOrderTotalsFromActiveLinesInTx(
+            tx,
+            freshOrder,
+            orderId,
+            plan.discountOverride != null
+              ? { discountOverride: plan.discountOverride }
+              : undefined,
+          );
+          // QUI-1488 — si la cuenta baja, lo que la mesa espera del banco debe seguir cabiendo.
+          const { before, after } = plan.preview.totals;
+          if (
+            after.grand_total < before.grand_total &&
+            (freshOrder?.payments ?? []).some(isAwaitedTablePayment)
+          ) {
+            await this.orderFlowService.assertAwaitedTransfersStillFitInTx(
+              tx,
+              orderId,
+            );
+          }
         }
 
         await this.orderHistoryService?.recordChanges(tx, {
@@ -763,6 +821,20 @@ export class OrderItemChangesService {
     if (paperCorrections.some((c) => c.central)) {
       requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
+    // Las pantallas de cocina abiertas muestran la nota y la marca nuevas. La nota de
+    // la orden va en todos sus tickets; los recién enviados ya nacen con ella.
+    const justSent = new Set<number>([...(fireResult?.ticketIds ?? []), ...kdsDeliveryTicketIds]);
+    const withOrderNote = plan.details.order_note
+      ? (await this.kitchenFireService.activeTicketIdsOfOrder(orderId)).filter(
+          (id) => !justSent.has(id),
+        )
+      : [];
+    for (const ticketId of new Set<number>([
+      ...plan.details.lines.flatMap((d) => plan.ticketsByLine.get(d.order_item_id) ?? []),
+      ...withOrderNote,
+    ])) {
+      await this.kitchenFireService.emitTicketUpdatedEvent(ticketId);
+    }
     await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
       storeId,
       kdsDeliveryTicketIds,
@@ -818,7 +890,10 @@ export class OrderItemChangesService {
     this.orderSse.pushOrderEvent(storeId, orderId, 'order.items.updated', {
       order_number: plan.order.order_number,
       item_count:
-        plan.removes.length + plan.updates.length + plan.adds.length,
+        plan.removes.length +
+        plan.updates.length +
+        plan.adds.length +
+        plan.details.lines.length,
       is_draft: plan.order.state === 'draft',
     });
     try {
@@ -831,6 +906,7 @@ export class OrderItemChangesService {
             added_item_ids: newItemIds,
             updated_item_ids: plan.updates.map((u) => u.line.id),
             removed_item_ids: plan.removes.map((r) => r.order_item_id),
+            detailed_item_ids: plan.details.lines.map((d) => d.order_item_id),
             reason: reason || undefined,
           },
           orderId,
@@ -1656,6 +1732,7 @@ export class OrderItemChangesService {
           variant,
           quantity: a.quantity,
           notes: a.notes?.trim() || null,
+          is_takeaway: a.is_takeaway === true,
           resolution,
           rows,
           fire,
@@ -1669,7 +1746,11 @@ export class OrderItemChangesService {
 
     // Updates sin cambio real se descartan: si no queda NADA, no hay cambios.
     // Un cambio de tarifa bloqueado no planifica escritura pero sí se muestra.
-    if (removes.length + updates.length + adds.length === 0 && lines.length === 0) {
+    const details = this.planDetails(dto, lineById, order.notes ?? null);
+    const hasDetails = details.lines.length > 0 || details.order_note != null;
+    const untouchedLines =
+      removes.length + updates.length + adds.length === 0 && lines.length === 0;
+    if (untouchedLines && !hasDetails) {
       throw this.invalid('No hay cambios para aplicar');
     }
 
@@ -1920,6 +2001,45 @@ export class OrderItemChangesService {
       shipping: roundMoney2(Number(order.shipping_cost ?? 0)),
       grand_total: roundMoney2(Number(order.grand_total ?? 0)),
     };
+    const storedNotes = new Map<number, string | null>(
+      activeLines.map((l) => [l.id, l.notes ?? null]),
+    );
+    const ticketsByLine = new Map<number, number[]>(
+      activeLines.map((l) => {
+        const kti = liveKti(l);
+        return [l.id, kti ? [kti.kitchen_ticket_id] : []];
+      }),
+    );
+    // QUI-1512 — solo notas o «Para llevar»: no se vuelve a cotizar nada.
+    if (untouchedLines && !emptied) {
+      return {
+        preview: {
+          order_id: orderId,
+          version: this.resolveVersion(updatedAtIso, before, [], new Map(), opts.expectedVersion),
+          can_apply: orderBlock == null,
+          lines,
+          totals: { before, after: before },
+          warnings: orderBlock ? [orderBlock.message] : [],
+        },
+        order,
+        emptied,
+        removes,
+        updates,
+        reprices: [],
+        adds,
+        details,
+        detailsOnly: true,
+        storedNotes,
+        ticketsByLine,
+        promotionSync: null,
+        couponUseSync: null,
+        planBlock: orderBlock
+          ? new VendixHttpException(orderBlock.code, orderBlock.message)
+          : null,
+        blockedCodes,
+        allowOversell,
+      };
+    }
 
     const removedIds = new Set(removes.map((r) => r.order_item_id));
     const updateById = new Map(updates.map((u) => [u.line.id, u]));
@@ -2545,28 +2665,13 @@ export class OrderItemChangesService {
     for (const a of adds) {
       priceByKey.set(`add:${a.index}`, [a.resolution.totalPrice, a.discount]);
     }
-    const fingerprint = createHash('sha1')
-      .update(
-        JSON.stringify({
-          totals: after,
-          lines: lines.map((l) => [
-            l.key,
-            l.action,
-            l.quantity_after,
-            l.kitchen_effect,
-            ...(priceByKey.get(l.key) ?? [0, 0]),
-          ]),
-        }),
-      )
-      .digest('hex')
-      .slice(0, 16);
-    const version = `${updatedAtIso}|${fingerprint}`;
-    if (opts.expectedVersion !== undefined && opts.expectedVersion !== version) {
-      throw new VendixHttpException(
-        ErrorCodes.ORD_EDIT_INVALID_STATE_001,
-        'Los precios o el estado de la orden cambiaron; revisa el resumen y vuelve a confirmar',
-      );
-    }
+    const version = this.resolveVersion(
+      updatedAtIso,
+      after,
+      lines,
+      priceByKey,
+      opts.expectedVersion,
+    );
 
     const canApply =
       lines.every((l) => !l.blocked) &&
@@ -2588,6 +2693,10 @@ export class OrderItemChangesService {
       updates,
       reprices,
       adds,
+      details,
+      detailsOnly: false,
+      storedNotes,
+      ticketsByLine,
       discountOverride,
       promotionSync,
       couponUseSync,
@@ -2600,6 +2709,73 @@ export class OrderItemChangesService {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  /** QUI-1512 — descarta lo que queda igual: sin cambio real no hay hoja. */
+  private planDetails(
+    dto: OrderItemChangesDto,
+    lineById: Map<number, any>,
+    currentOrderNote: string | null,
+  ): KitchenDetailChanges {
+    const lines: KitchenLineDetailChange[] = [];
+    for (const d of dto.details ?? []) {
+      const l = lineById.get(d.order_item_id);
+      if (!l) {
+        throw this.invalid(
+          `La línea #${d.order_item_id} no existe en la orden o ya está cancelada`,
+        );
+      }
+      const note = { before: visibleNote(l.notes), after: visibleNote(d.notes) };
+      const takeaway = { before: l.is_takeaway === true, after: d.is_takeaway === true };
+      const change: KitchenLineDetailChange = {
+        order_item_id: l.id,
+        ...(d.notes !== undefined && note.before !== note.after && { note }),
+        ...(d.is_takeaway != null && takeaway.before !== takeaway.after && { takeaway }),
+      };
+      if (change.note || change.takeaway) lines.push(change);
+    }
+    const order_note = {
+      before: currentOrderNote?.trim() || null,
+      after: dto.order_notes?.trim() || null,
+    };
+    return {
+      lines,
+      ...(dto.order_notes !== undefined &&
+        order_note.before !== order_note.after && { order_note }),
+    };
+  }
+
+  /** `updated_at` + huella del resumen; si no es la que vio la persona, se rechaza. */
+  private resolveVersion(
+    updatedAtIso: string,
+    totals: ItemChangesTotals,
+    lines: ItemChangesPreviewLine[],
+    priceByKey: Map<string, [number, number]>,
+    expected: string | undefined,
+  ): string {
+    const fingerprint = createHash('sha1')
+      .update(
+        JSON.stringify({
+          totals,
+          lines: lines.map((l) => [
+            l.key,
+            l.action,
+            l.quantity_after,
+            l.kitchen_effect,
+            ...(priceByKey.get(l.key) ?? [0, 0]),
+          ]),
+        }),
+      )
+      .digest('hex')
+      .slice(0, 16);
+    const version = `${updatedAtIso}|${fingerprint}`;
+    if (expected !== undefined && expected !== version) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_EDIT_INVALID_STATE_001,
+        'Los precios o el estado de la orden cambiaron; revisa el resumen y vuelve a confirmar',
+      );
+    }
+    return version;
+  }
 
   /**
    * `tax_amount_item` re-tasado de una línea (impuesto de UNA unidad de
@@ -2837,18 +3013,26 @@ export class OrderItemChangesService {
     const update = dto.update ?? [];
     const remove = dto.remove ?? [];
     const retier = dto.retier ?? [];
-    if (add.length + update.length + remove.length + retier.length === 0) {
+    const details = dto.details ?? [];
+    if (
+      add.length + update.length + remove.length + retier.length + details.length === 0 &&
+      dto.order_notes === undefined
+    ) {
       throw this.invalid('No hay cambios para aplicar');
     }
     const dup = (ids: number[]) => new Set(ids).size !== ids.length;
     const updateIds = update.map((u) => u.order_item_id);
     const removeIds = remove.map((r) => r.order_item_id);
     const retierIds = retier.map((r) => r.order_item_id);
-    if (dup(updateIds) || dup(removeIds) || dup(retierIds)) {
+    const detailIds = details.map((d) => d.order_item_id);
+    if (dup(updateIds) || dup(removeIds) || dup(retierIds) || dup(detailIds)) {
       throw this.invalid('Hay líneas repetidas en los cambios');
     }
     if (updateIds.some((id) => removeIds.includes(id))) {
       throw this.invalid('Una línea no puede estar en update y remove a la vez');
+    }
+    if (detailIds.some((id) => removeIds.includes(id))) {
+      throw this.invalid('Una línea que se quita no puede cambiar de nota a la vez');
     }
     if (retierIds.some((id) => updateIds.includes(id) || removeIds.includes(id))) {
       throw this.invalid(

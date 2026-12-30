@@ -12,7 +12,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
-import { CrmAgentStateView, CrmConversation } from './crm-inbox.interface';
+import { CrmAgentStateView, CrmConversation, CrmMessage } from './crm-inbox.interface';
 import { InboxConnection, InboxFigure } from './components/inbox-header.component';
 import { InboxComponent } from './inbox.component';
 
@@ -290,6 +290,27 @@ describe('InboxComponent AI agent state', () => {
   });
 
   const row = (id: number) => component['conversations']().find((c) => c.id === id);
+
+  it('an edit of a message older than the newest page is refreshed in its place (QUI-1517)', async () => {
+    const message = (id: number, body: string) => ({ id, body, created_at: '2026-12-23T15:00:00.000Z' }) as CrmMessage;
+    component['messages'].set([message(10, 'quiero 2 gaseosas'), message(50, 'gracias')]);
+    inbox['messages'].and.callFake((_id: number, before?: number) =>
+      of({
+        data: before ? [message(10, 'quiero 3 gaseosas'), message(9, 'hola')] : [message(50, 'gracias')],
+        has_more: true,
+        next_before_id: 9,
+      }),
+    );
+    inbox['messages'].calls.reset();
+    component['changedMessages'].add(10);
+    await component['refreshThread'](1);
+    await settle();
+    expect(inbox['messages'].calls.allArgs()).toEqual([[1], [1, 11]]);
+    expect(component['messages']().map(({ id, body }) => [id, body])).toEqual([
+      [10, 'quiero 3 gaseosas'],
+      [50, 'gracias'],
+    ]);
+  });
 
   it('an SSE with pending_actions for B while A is open only changes the row of B', async () => {
     expect(component['selectedId']()).toBe(1);

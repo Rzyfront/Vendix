@@ -19519,6 +19519,10 @@ model crm_messages {
   /// QUI-1217 (9C): el cliente respondió a este mensaje de campaña (cualquier
   /// mensaje en 72 h o el botón de la plantilla).
   replied_at              DateTime?                @db.Timestamp(6)
+  /// QUI-1517: última edición hecha en WhatsApp; `body` guarda el texto corregido.
+  edited_at               DateTime?                @db.Timestamp(6)
+  /// QUI-1517: lo que decía el mensaje antes de su última edición.
+  body_before_edit        String?                  @db.Text
 
   store         stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   conversation  crm_conversations         @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)

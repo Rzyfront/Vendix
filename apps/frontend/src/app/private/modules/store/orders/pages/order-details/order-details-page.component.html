@@ -826,7 +826,7 @@
             </app-card>
           }
 
-          @if (tableSession() || canAssignTable() || cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)) {
+          @if (tableSession() || canAssignTable() || cleanOrderNotes() || canAddOrderNote() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)) {
             <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div class="flex flex-col gap-2.5">
                 <!-- Hotfix: orden sin mesa → «Asignar mesa» (cambia el método a consumo en el local). -->
@@ -920,7 +920,26 @@
                     <p class="text-text-primary text-xs leading-relaxed flex-1 whitespace-pre-line m-0">
                       {{ cleanOrderNotes() }}
                     </p>
+                    @if (canEditOrderNotes()) {
+                      <button
+                        type="button"
+                        class="shrink-0 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        (click)="openOrderNoteEditor()"
+                      >
+                        <app-icon name="pencil" [size]="12"></app-icon>
+                        Editar nota
+                      </button>
+                    }
                   </div>
+                } @else if (canAddOrderNote()) {
+                  <button
+                    type="button"
+                    class="self-start inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+                    (click)="openOrderNoteEditor()"
+                  >
+                    <app-icon name="sticky-note" [size]="12"></app-icon>
+                    Agregar nota a la orden
+                  </button>
                 }
 
                 <!-- Nota interna de Staff. QUI-887 (rev 867): se oculta
@@ -1417,6 +1436,14 @@
                                   }
                                 </div>
                               }
+                            </div>
+                          }
+                          <!-- QUI-1512: la línea se empaca, como lo dice la comanda. -->
+                          @if (item.is_takeaway) {
+                            <div class="oi-desk-group" data-testid="order-item-takeaway">
+                              <app-badge variant="warning" size="sm">
+                                <span class="oi-desk-text"><app-icon name="shopping-bag" [size]="12" />Para llevar</span>
+                              </app-badge>
                             </div>
                           }
                           @if (row.note) {
@@ -4310,21 +4337,21 @@
       [isOpen]="noteEditorOpen()"
       (isOpenChange)="noteEditorOpen.set($event)"
       (cancel)="closeItemNoteEditor()"
-      title="Nota del ítem"
+      [title]="noteEditorForOrder() ? 'Nota de la orden' : 'Nota del ítem'"
       [subtitle]="noteEditorItem()?.product_name ?? ''"
       size="sm"
     >
       <div class="space-y-1">
         <textarea
           rows="4"
-          [attr.maxlength]="itemNotesMaxLength"
+          [attr.maxlength]="noteEditorMaxLength()"
           [value]="noteEditorText()"
           (input)="onNoteEditorInput($event)"
           placeholder="Ej. sin cebolla, bien cocido..."
           class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
         ></textarea>
         <p class="text-[11px] text-gray-500 text-right">
-          {{ noteEditorText().length }}/{{ itemNotesMaxLength }}
+          {{ noteEditorText().length }}/{{ noteEditorMaxLength() }}
         </p>
       </div>
       <div slot="footer" class="flex items-center justify-end gap-2">
@@ -4411,6 +4438,7 @@
       <app-order-items-edit-modal
         [(isOpen)]="showItemsEditModal"
         [order]="orderData"
+        [restaurant]="isRestaurant()"
         (saved)="onItemsSaved($event)"
         (orderReloaded)="loadData()"
       />

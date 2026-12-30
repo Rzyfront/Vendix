@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1517 mensajes de WhatsApp editados (20270629110000) ---
+  // Prisma las nombra en cada lectura de mensajes: sin la migración, la Bandeja da 500.
+  'crm_messages.edited_at',
+  'crm_messages.body_before_edit',
   // --- QUI-1492 tarjeta de fidelidad (20270626090400 y 20270626091100) ---
   'coupons.loyalty_reward_id',
   'coupons.max_units',

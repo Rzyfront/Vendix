@@ -152,6 +152,16 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(payments.processPosPayment).not.toHaveBeenCalled();
     });
 
+    it('una edición ilegible no se manda a la IA y se avisa que no se leyó', async () => {
+      const { service, ai } = setup({
+        messages: [MESSAGES[0], { ...MESSAGES[1], body: 'Mensaje editado: no se pudo leer' }],
+      });
+      const draft = await asUser(() => service.draft(5, { message_ids: [1, 2] }, user));
+      const sent = JSON.parse((ai.run.mock.calls[0][2] as any)[0].content);
+      expect(sent.messages).toHaveLength(1);
+      expect(draft.skipped_messages).toEqual([{ message_id: 2, types: ['unreadable_edit'] }]);
+    });
+
     it('«sin gas» no elige la única variante «con gas» ni da el producto por seguro', async () => {
       const { service, ai, prisma } = setup({
         messages: [{ ...MESSAGES[0], body: 'una agua sin gas' }],

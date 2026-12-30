@@ -578,9 +578,33 @@ export type ThreadAction =
                         </p>
                       }
                     }
+                    @if (message.edited_at && message.body_before_edit && isEditOpen(message.id)) {
+                      <p
+                        class="mt-1 whitespace-pre-wrap break-words border-l-2 border-[var(--color-border)] pl-2 text-xs text-[var(--color-text-secondary)]"
+                        [id]="'crm-before-edit-' + message.id"
+                        data-testid="before-edit"
+                      >Antes decía: {{ message.body_before_edit }}</p>
+                    }
                     <div
                       class="mt-1 flex items-center justify-end gap-1 text-xs text-[var(--color-text-secondary)]"
                     >
+                      @if (message.edited_at) {
+                        @if (message.body_before_edit) {
+                          <button
+                            type="button"
+                            class="-my-2 py-2 pl-2 underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
+                            data-testid="edited"
+                            title="Ver lo que decía antes"
+                            [attr.aria-expanded]="isEditOpen(message.id)"
+                            [attr.aria-controls]="isEditOpen(message.id) ? 'crm-before-edit-' + message.id : null"
+                            (pointerdown)="$event.stopPropagation()"
+                            (click)="$event.stopPropagation(); toggleEdit(message.id)"
+                          >editado</button>
+                        } @else {
+                          <span data-testid="edited">editado</span>
+                        }
+                        <span aria-hidden="true">·</span>
+                      }
                       @if (message.is_ai) {
                         <span
                           class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-text-secondary"
@@ -825,6 +849,8 @@ export class ConversationThreadComponent {
   protected readonly selectedIds = signal<number[]>([]);
   protected readonly selecting = computed(() => this.selectedIds().length > 0);
   protected readonly orderOpen = signal(false);
+  /** QUI-1517 · Edited messages showing what they said before. */
+  private readonly openEdits = signal<number[]>([]);
   private press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
   /** The click that ends a long press must not undo it. */
   private pressed = false;
@@ -902,6 +928,7 @@ export class ConversationThreadComponent {
         this.cancelPress();
         this.orderOpen.set(false);
         this.selectedIds.set([]);
+        this.openEdits.set([]);
       });
     });
     inject(DestroyRef).onDestroy(() => this.cancelPress());
@@ -1001,6 +1028,16 @@ export class ConversationThreadComponent {
     if (!this.selecting() || !this.canSelect(message)) return;
     event.preventDefault();
     this.toggleSelected(message.id);
+  }
+
+  protected isEditOpen(id: number): boolean {
+    return this.openEdits().includes(id);
+  }
+
+  protected toggleEdit(id: number): void {
+    this.openEdits.update((ids) =>
+      ids.includes(id) ? ids.filter((open) => open !== id) : [...ids, id],
+    );
   }
 
   protected async copySelection(): Promise<void> {
