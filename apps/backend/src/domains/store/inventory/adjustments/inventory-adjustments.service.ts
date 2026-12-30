@@ -210,6 +210,14 @@ export interface AdjustmentCreationOptions {
    * mark, as every other caller does today.
    */
   source_module?: string;
+  /**
+   * Universal importer (u6-08): an `initial_load` without batch of a product
+   * that may already have batches in that location. `quantity_after` is then
+   * the one of its units without batch, as it is the one of the batch when the
+   * adjustment has one: the batches are not «stock already there». Absent =
+   * the whole stock of the location, as every other caller.
+   */
+  beside_batches?: boolean;
 }
 
 /** Options of {@link InventoryAdjustmentsService.requestAdjustmentApprovals}. */
@@ -949,6 +957,18 @@ export class InventoryAdjustmentsService {
         Number(quantityBefore) !== options.expectedQuantityBefore
       ) {
         throw new VendixHttpException(ErrorCodes.INV_ADJ_STOCK_CHANGED_001);
+      }
+      if (options.beside_batches && data.type === 'initial_load') {
+        const batches = await prisma.inventory_batches.aggregate({
+          where: {
+            product_id: productId,
+            product_variant_id: variantId,
+            location_id: locationId,
+          },
+          _sum: { quantity: true, quantity_used: true },
+        });
+        quantityBefore -=
+          (batches._sum.quantity ?? 0) - (batches._sum.quantity_used ?? 0);
       }
       quantityChange = quantityAfter - quantityBefore;
     }
