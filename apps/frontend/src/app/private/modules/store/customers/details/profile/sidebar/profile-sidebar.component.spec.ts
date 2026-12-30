@@ -406,6 +406,8 @@ describe('CustomerProfileSidebarComponent — conexión con el modal (QUI-1267)'
           useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
         },
         provideZonelessChangeDetection(),
+        { provide: AuthFacade, useValue: { hasPermission: () => false } },
+        { provide: ImportHistoryApi, useValue: {} },
         { provide: CustomerProfileStore, useValue: store },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
         { provide: StoreUserLookupService, useValue: { search: () => of([]), getById: () => of(null) } },
