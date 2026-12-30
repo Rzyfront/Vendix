@@ -887,13 +887,15 @@ export class PosPaymentStepComponent implements OnInit {
   });
   /**
    * QUI-1528: a saved order in $0 is not charged here: it closes with
-   * «Finalizar Orden» in its detail, so the footer says so.
+   * «Finalizar Orden» in its detail, so the footer says so. A home delivery
+   * closes through its dispatch instead: its detail has no such action.
    */
   private readonly savedZeroOrderHint = computed<string | null>(() => {
     const cart = this.cartState();
     if (!cart || cart.items.length === 0) return null;
     if (this.editingOrderId() == null && cart.linkedOrderId == null) return null;
     if (this.tableId() != null || this.sessionId() != null) return null;
+    if (this.checkoutIntent() === 'delivery') return null;
     return cart.hasUnsavedChanges
       ? 'La orden queda en $0: guárdala y ciérrala con «Finalizar Orden» en su detalle'
       : 'La orden queda en $0: ciérrala con «Finalizar Orden» en su detalle';

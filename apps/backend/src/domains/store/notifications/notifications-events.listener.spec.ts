@@ -990,6 +990,15 @@ describe('NotificationsEventsListener — customer order notifications (QUI-854)
     expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
+  it('QUI-1528: una venta que el cupón deja en $0 no avisa un pago, ni a la tienda ni al cliente', async () => {
+    const { listener, notificationsService } = buildListener({ customer_id: 12 });
+    await listener.handlePaymentReceived({
+      store_id: 3, order_id: 77, order_number: 'ORD-77', amount: 0, currency: 'COP', payment_method: 'cash',
+    });
+    expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+    expect(notificationsService.sendToUser).not.toHaveBeenCalled();
+  });
+
   it('sends the payment received to the order customer', async () => {
     const { listener, notificationsService } = buildListener({
       customer_id: 12,

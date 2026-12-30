@@ -402,6 +402,7 @@ src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
 src/domains/store/memberships/memberships.renew-tax.spec.ts
 src/domains/store/menus/menus.service.spec.ts
 src/domains/store/notifications/notification-bell-stream.filter.spec.ts
+src/domains/store/notifications/notifications-events.listener.spec.ts
 src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts

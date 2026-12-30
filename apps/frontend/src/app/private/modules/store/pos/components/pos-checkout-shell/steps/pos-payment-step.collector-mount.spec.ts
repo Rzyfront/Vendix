@@ -312,6 +312,7 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
       for (const options of [
         { summary: partial, cart: { linkedOrderId: 7 } },
         { inputs: { tableId: 4, sessionId: 9 }, cart: { linkedOrderId: 7 } },
+        { inputs: { checkoutIntent: 'delivery' }, cart: { linkedOrderId: 7 } },
       ]) {
         expect(open(options).cta().hint ?? '').not.toContain('Finalizar Orden');
       }
