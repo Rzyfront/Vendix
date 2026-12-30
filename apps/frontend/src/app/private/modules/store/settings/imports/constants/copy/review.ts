@@ -1013,6 +1013,8 @@ export function importDecisionText(
       };
     }
     case 'document_total':
+      // The batches of a file against its stock (u6-08): the server says both figures.
+      if (decision.column === 'batches') return { title: detail(decision, 'message') || 'Los lotes no suman la existencia de tu archivo', name: 'Lotes y existencia' };
       return { title: detail(decision, 'reason') || 'El total impreso no coincide con la suma de las líneas', name: 'Total del documento' };
     default:
       return { title: detail(decision, 'message') || 'Necesitamos que elijas cómo seguir', name: 'Decisión' };

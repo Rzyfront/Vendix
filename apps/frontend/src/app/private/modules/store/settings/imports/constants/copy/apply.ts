@@ -68,8 +68,8 @@ export const IMPORT_CONFIRM_COPY = {
     return `${STOCK_KINDS[movement]}${products}${column}${from.location ? `, en ${from.location}` : ''}: cambia tu inventario`;
   },
   /** «Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario» */
-  stockSheet: (movement: StockMovement, rows: number, location: string): string =>
-    `${STOCK_KINDS[movement]} de ${plural(rows, 'fila', 'filas')} de existencias${location ? `, en ${location}` : ''}: cambia tu inventario`,
+  stockSheet: (movement: StockMovement, rows: number, location: string, batches = false): string =>
+    `${STOCK_KINDS[movement]} de ${batches ? plural(rows, 'lote', 'lotes') : `${plural(rows, 'fila', 'filas')} de existencias`}${location ? `, en ${location}` : ''}: cambia tu inventario`,
   /** `n` is `null` when one file may bring several invoices: nobody has counted them yet. */
   purchaseOrders: (n: number | null): string =>
     n === null

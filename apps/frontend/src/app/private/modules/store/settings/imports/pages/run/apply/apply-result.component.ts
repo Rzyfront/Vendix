@@ -733,7 +733,7 @@ export class ApplyResultComponent {
   readonly stockOfExisting = computed(() => {
     const view = this.view();
     const stockTables = new Set(
-      (view?.tables ?? []).filter((table) => table.target === 'inventory_adjustments').map((table) => table.table_id),
+      (view?.tables ?? []).filter((table) => table.target === 'inventory_adjustments' || table.target === 'inventory_batches').map((table) => table.table_id),
     );
     return (view?.tally?.tables ?? [])
       .filter((table) => stockTables.has(table.table_id))

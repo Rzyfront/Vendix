@@ -50,6 +50,7 @@ type StockMovement = (typeof STOCK_MOVEMENTS)[number];
 const WARNED_TARGETS: ReadonlySet<ImportTargetKey> = new Set([
   'inventory_adjustments',
   'org_inventory_adjustments',
+  'inventory_batches',
   'opening_balances',
   'journal_entries',
   'chart_of_accounts',
@@ -409,6 +410,7 @@ export class ImportConfirmModalComponent {
     const columns = this.loading().flatMap((table) =>
       (table.columns ?? []).flatMap(({ movement, header }) =>
         table.target !== 'inventory_adjustments' &&
+        table.target !== 'inventory_batches' &&
         STOCK_MOVEMENTS.includes(movement as StockMovement) &&
         (movement === 'initial_stock' ? lines[table.table_id] > 0 : table.counts.create > 0 || !!entry?.counts)
           ? [
@@ -441,11 +443,11 @@ export class ImportConfirmModalComponent {
   /** Sheets of stock: how many rows, of what kind and where. */
   private stockSheets(): string[] {
     return this.loading()
-      .filter(({ target }) => target === 'inventory_adjustments' || target === 'org_inventory_adjustments')
+      .filter(({ target }) => target === 'inventory_adjustments' || target === 'org_inventory_adjustments' || target === 'inventory_batches')
       .flatMap((table) => {
         const rows = table.counts.create + table.counts.update;
         const movement = STOCK_MOVEMENTS.find((kind) => kind === table.movement);
-        return movement && rows > 0 ? [this.copy.stockSheet(movement, rows, this.warehouse(table.table_id))] : [];
+        return movement && rows > 0 ? [this.copy.stockSheet(movement, rows, this.warehouse(table.table_id), table.target === 'inventory_batches')] : [];
       });
   }
 
