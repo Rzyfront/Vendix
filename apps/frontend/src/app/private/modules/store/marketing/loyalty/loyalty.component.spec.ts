@@ -359,6 +359,27 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     expect(el.querySelector('button[aria-label="Quitar Sede Norte"]')).not.toBeNull();
   });
 
+  it('una sede sin premio o sin productos que suman dice cuál falta', async () => {
+    const earning = { ...RULES, earn_mode: 'product' as const, earn_product_ids: [7] };
+    const says = async (rules: LoyaltyRules, store: Partial<typeof BRANCH> | object) => {
+      TestBed.resetTestingModule();
+      await mount({ ...PROGRAM, rules, stores: [...PROGRAM.stores, { ...BRANCH, ...store }] });
+      return find('loyalty-shared-store')!.textContent!;
+    };
+    const missing = 'Falta escoger los productos que suman';
+    let text = await says(earning, { reward_product: null });
+    expect(text).toContain('Falta escoger el premio en esta tienda');
+    expect(text).toContain(missing);
+    text = await says({ ...earning, reward_type: 'percent', reward_product_id: null, reward_value: 10 }, { reward_product: null });
+    expect(text).toContain(missing);
+    expect(text).not.toContain('el premio');
+    text = await says(earning, { earn_products: [{ id: 70, name: 'Café', available: true }] });
+    expect(text).toContain('Premio: Hamburguesa Norte');
+    expect(text).not.toContain('Falta');
+    expect(await says(RULES, {})).not.toContain('Falta');
+    expect(await says(earning, { is_active: false })).not.toContain('Falta');
+  });
+
   it('un valor negativo se avisa antes de guardar', async () => {
     await mount();
     editor.form.patchValue({ min_purchase: -1 });

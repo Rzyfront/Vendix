@@ -677,13 +677,16 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     const product = await prisma.products.create({
       data: { store_id: w.store_id, name: 'Hamburguesa sencilla', slug: `premio-${run}`, base_price: 22_000 },
     });
-    await prisma.loyalty_program_versions.update({ where: { id: w.version_id }, data: { reward_product_id: product.id } });
+    const variant = await prisma.product_variants.create({
+      data: { product_id: product.id, name: 'Doble', sku: `premio-doble-${run}` },
+    });
+    await prisma.loyalty_program_versions.update({ where: { id: w.version_id }, data: { reward_product_id: product.id, reward_variant_id: variant.id } });
     await fill(w, 2);
     const last = await sell(w, 30_000);
     await ledger.evaluate({ type: 'order', id: last.id }, NOON);
     const reward = await prisma.loyalty_rewards.findFirstOrThrow({ where: { account_id: w.account_id } });
     expect(reward).toMatchObject({
-      product_id: product.id, product_name: 'Hamburguesa sencilla', earned_store_id: w.store_id,
+      product_id: product.id, variant_id: variant.id, product_name: 'Hamburguesa sencilla · Doble', earned_store_id: w.store_id,
       earned_source_type: 'order', earned_source_id: last.id, order_id: null, status: 'available',
     });
     expect(Number(reward.fallback_value)).toBe(22_000);

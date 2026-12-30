@@ -82,12 +82,19 @@ interface Choice {
                 <p class="truncate text-sm font-semibold text-text-primary">{{ store.name }}</p>
                 @if (!store.is_active) {
                   <p class="text-xs text-text-secondary">Tienda desactivada</p>
-                } @else if (store.reward_product; as reward) {
-                  <p class="text-xs text-text-secondary">
-                    Premio: {{ reward.name }}{{ reward.available ? '' : ' (ya no se vende)' }}
-                  </p>
-                } @else if (editor.program()?.rules?.reward_type === 'product') {
-                  <p class="text-xs text-text-secondary">Falta escoger el premio en esta tienda</p>
+                } @else {
+                  @if (store.reward_product; as reward) {
+                    <p class="text-xs text-text-secondary">
+                      Premio: {{ reward.name }}{{ reward.available ? '' : ' (ya no se vende)' }}
+                    </p>
+                  } @else if (editor.program()?.rules?.reward_type === 'product') {
+                    <p class="text-xs text-text-secondary">Falta escoger el premio en esta tienda</p>
+                  }
+                  @if (editor.program()?.rules?.earn_mode === 'product' && !store.earn_products.length) {
+                    <p class="text-xs text-text-secondary">
+                      Falta escoger los productos que suman: sus ventas no dan sellos
+                    </p>
+                  }
                 }
               </div>
               @if (needsItems() && store.is_active) {

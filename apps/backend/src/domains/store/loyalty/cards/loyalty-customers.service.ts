@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditResource, AuditService } from '@common/audit/audit.service';
+import { escapeLike } from '@common/utils/search-text.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import type { LOYALTY_CARD_FILTERS } from '../dto/loyalty-program.dto';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { storeCurrency } from '../programs/loyalty-catalog.service';
 import { LoyaltyProgramsService } from '../programs/loyalty-programs.service';
 import { type LoyaltyProgramRules, rewardLabel } from '../programs/program-rules';
 import type { LoyaltyActor } from '../settings/loyalty-actor';
@@ -13,6 +15,7 @@ type Tx = Prisma.TransactionClient;
 type CardFilter = (typeof LOYALTY_CARD_FILTERS)[number];
 
 const LEDGER_ROWS = 100;
+const SEARCH_WORDS = 8;
 
 /** Premios que todavía se pueden reclamar. */
 const claimable = (now: Date): Prisma.loyalty_rewardsWhereInput => ({
@@ -76,25 +79,15 @@ export class LoyaltyCustomersService {
     now = new Date(),
   ) {
     const { current, past } = await this.programIds(actor);
+    const program_ids = filter === 'past' ? past : current;
+    const found = await this.searchCards(program_ids, search);
     const where: Prisma.loyalty_accountsWhereInput = {
-      program_id: { in: filter === 'past' ? past : current },
+      program_id: { in: program_ids },
       status: { not: 'closed' },
       ...(filter === 'in_progress' ? { stamps_balance: { gt: 0 } } : {}),
       ...(filter === 'owes' ? { stamps_balance: { lt: 0 } } : {}),
       ...(filter === 'with_reward' ? { rewards: { some: claimable(now) } } : {}),
-      AND: search
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .map((word) => ({
-          customer: {
-            OR: [
-              { first_name: { contains: word, mode: 'insensitive' as const } },
-              { last_name: { contains: word, mode: 'insensitive' as const } },
-              { phone: { contains: word } },
-            ],
-          },
-        })),
+      ...(found ? { id: { in: found } } : {}),
     };
     const [total, rows] = await Promise.all([
       this.db.loyalty_accounts.count({ where }),
@@ -107,6 +100,26 @@ export class LoyaltyCustomersService {
       }),
     ]);
     return { total, data: rows.map((row) => summary(row, row._count.rewards)) };
+  }
+
+  /** Cada palabra en el nombre, con tilde o sin ella, o en el celular. `null`: sin búsqueda. */
+  private async searchCards(program_ids: number[], search: string): Promise<number[] | null> {
+    const words = search.trim().split(/\s+/).filter(Boolean).slice(0, SEARCH_WORDS);
+    if (!words.length) return null;
+    if (!program_ids.length) return [];
+    const matches = words.map((word) => {
+      const pattern = `%${escapeLike(word.normalize('NFC'))}%`;
+      return Prisma.sql`(
+        public.immutable_unaccent(lower(concat_ws(' ', u.first_name, u.last_name)))
+          LIKE public.immutable_unaccent(lower(${pattern}))
+        OR u.phone LIKE ${pattern})`;
+    });
+    const rows = await this.db.$queryRaw<Array<{ id: number }>>(Prisma.sql`
+      SELECT a.id
+        FROM loyalty_accounts a
+        JOIN users u ON u.id = a.customer_id
+       WHERE a.program_id IN (${Prisma.join(program_ids)}) AND ${Prisma.join(matches, ' AND ')}`);
+    return rows.map(({ id }) => id);
   }
 
   async detail(actor: LoyaltyActor, card_id: number, now = new Date()) {
@@ -123,7 +136,8 @@ export class LoyaltyCustomersService {
 
     const sources = (type: string) =>
       row.ledger.flatMap((move) => (move.source_type === type && move.source_id ? [move.source_id] : []));
-    const [orders, layaways, actors] = await Promise.all([
+    const [currency, orders, layaways, actors] = await Promise.all([
+      storeCurrency(this.db, actor.store_id),
       this.db.orders.findMany({ where: { id: { in: sources('order') } }, select: { id: true, order_number: true } }),
       this.db.layaway_plans.findMany({
         where: { id: { in: sources('layaway') } },
@@ -169,6 +183,7 @@ export class LoyaltyCustomersService {
             reward_max_discount: reward.max_discount && Number(reward.max_discount),
           },
           reward.product_name,
+          currency,
         ),
         // Venció aunque el trabajo de la noche no lo haya marcado.
         status: reward.status === 'available' && !live(reward) ? 'expired' : reward.status,

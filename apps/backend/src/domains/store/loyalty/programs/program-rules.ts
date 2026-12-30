@@ -1,4 +1,5 @@
 import { localDateString } from '@common/utils/store-timezone.util';
+import { formatMoney } from '../../documents/templates/template-tokens';
 import type { LoyaltyEarnMode } from '../rules/loyalty-rules.types';
 
 export type LoyaltyRewardType = 'product' | 'percent' | 'fixed' | 'store_credit';
@@ -162,8 +163,6 @@ export function exampleDesign(brand_color: string | null | undefined): LoyaltyDe
 
 // ── Condiciones ──────────────────────────────────────────────────────────────
 
-const money = (value: number) =>
-  `$${new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(value)}`;
 const day = (date: Date, timezone: string) =>
   localDateString(date, timezone).split('-').reverse().join('/');
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
@@ -173,11 +172,27 @@ function waiting(minutes: number): string {
   return minutes % 60 === 0 ? count(minutes / 60, 'hora', 'horas') : count(minutes, 'minuto', 'minutos');
 }
 
+/** «Café · Grande». `null`: el premio no es un producto. */
+export function rewardProductName(
+  product: { name: string } | null | undefined,
+  variant?: { name: string | null; sku: string | null } | null,
+  max_length = Infinity,
+): string | null {
+  if (!product) return null;
+  const option = variant?.name || variant?.sku;
+  // Si no cabe se acorta el producto: la presentación es lo que se prometió.
+  const suffix = option ? ` · ${option}`.slice(0, max_length / 2) : '';
+  return product.name.slice(0, max_length - suffix.length) + suffix;
+}
+
+/** `currency`: la de la tienda que lo muestra. */
 export function rewardLabel(
   rules: Pick<LoyaltyProgramRules, 'reward_type' | 'reward_value' | 'reward_max_discount'>,
   product_name: string | null,
+  currency: string,
 ): string {
   const value = rules.reward_value ?? 0;
+  const money = (amount: number) => formatMoney(amount, currency);
   switch (rules.reward_type) {
     case 'product':
       return `${product_name ?? 'Un producto'} gratis`;
@@ -196,8 +211,15 @@ export function rewardLabel(
  */
 export function programConditions(
   rules: LoyaltyProgramRules,
-  about: { reward_name: string | null; starts_at: Date | null; ends_at: Date | null; timezone: string },
+  about: {
+    reward_name: string | null;
+    starts_at: Date | null;
+    ends_at: Date | null;
+    timezone: string;
+    currency: string;
+  },
 ): string[] {
+  const money = (amount: number) => formatMoney(amount, about.currency);
   const minimum = rules.min_purchase > 0 ? ` de ${money(rules.min_purchase)} o más` : '';
   const at_most = `, hasta ${count(rules.max_stamps_per_sale, 'sello', 'sellos')} por compra`;
   const earn =
@@ -208,7 +230,7 @@ export function programConditions(
         : `Sumas 1 sello por cada producto participante en una compra pagada${minimum}${at_most}.`;
   const lines = [
     earn,
-    `Con ${rules.stamps_required} sellos ganas: ${rewardLabel(rules, about.reward_name)}.`,
+    `Con ${rules.stamps_required} sellos ganas: ${rewardLabel(rules, about.reward_name, about.currency)}.`,
   ];
   if (rules.welcome_stamps > 0) {
     lines.push(`Empiezas con ${count(rules.welcome_stamps, 'sello', 'sellos')} de regalo, una sola vez.`);

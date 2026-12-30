@@ -5,6 +5,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { LOYALTY_PLATFORM_SETTINGS_KEY } from '../loyalty.constants';
 import {
+  allows,
   type LoyaltyPlatform,
   parseLoyaltyPlatform,
   readLoyaltyPlatform,
@@ -28,9 +29,6 @@ export const isLoyaltyAvailable = (s: LoyaltySwitches): boolean =>
 /** Además la tienda la encendió: da sellos y se ofrece a los clientes. */
 export const isLoyaltyOpen = (s: LoyaltySwitches): boolean =>
   isLoyaltyAvailable(s) && s.enabled;
-
-const allows = (platform: LoyaltyPlatform, store_id: number): boolean =>
-  platform.all_stores || platform.stores.includes(store_id);
 
 /** Los interruptores. Se leen de la base cada vez, sin caché. */
 @Injectable()

@@ -8,6 +8,8 @@ import {
   MIN_CONTRAST,
   missingRule,
   programConditions,
+  rewardLabel,
+  rewardProductName,
   sameRules,
   unreadableDesign,
 } from './program-rules';
@@ -83,6 +85,7 @@ describe('Reglas de la tarjeta de fidelidad (QUI-1492)', () => {
       // 11:59 p. m. en Bogotá: ya es el día siguiente en UTC.
       ends_at: new Date('2027-03-01T04:59:59.999Z'),
       timezone: 'America/Bogota',
+      currency: 'COP',
     }).join('\n');
     expect(text).toContain('de $15.000 o más');
     expect(text).toContain('Con 8 sellos ganas: Hamburguesa gratis.');
@@ -90,6 +93,26 @@ describe('Reglas de la tarjeta de fidelidad (QUI-1492)', () => {
     expect(text).toContain('Vigente desde el 10/01/2027.');
     expect(text).toContain('Termina el 28/02/2027. Los premios ganados valen hasta su fecha.');
     expect(text).toContain('No aplica en festivos.');
+  });
+
+  it('los valores salen en la moneda de la tienda', () => {
+    const amounts = rules({ earn_mode: 'amount', min_purchase: 1_500, amount_per_stamp: 12.5, reward_type: 'fixed', reward_value: 5 });
+    const about = { reward_name: null, starts_at: null, ends_at: null, timezone: 'America/Bogota' };
+    const [earn, reward] = programConditions(amounts, { ...about, currency: 'USD' });
+    expect(earn).toContain('por cada USD 12,5 en una compra pagada de USD 1.500 o más');
+    expect(reward).toBe('Con 8 sellos ganas: USD 5 de descuento.');
+    expect(rewardLabel(rules({ reward_type: 'store_credit', reward_value: 10_000 }), null, 'COP')).toBe('$10.000 de saldo a favor');
+  });
+
+  it('el premio se llama con su presentación; si no cabe, se acorta el producto', () => {
+    const large = { name: 'Grande', sku: 'CAFE-G' };
+    expect(rewardProductName({ name: 'Café' }, large)).toBe('Café · Grande');
+    expect(rewardProductName({ name: 'Café' }, { ...large, name: null })).toBe('Café · CAFE-G');
+    expect(rewardProductName({ name: 'Café' }, null)).toBe('Café');
+    expect(rewardProductName(null, large)).toBeNull();
+    const long = rewardProductName({ name: 'a'.repeat(255) }, large, 255)!;
+    expect(long).toHaveLength(255);
+    expect(long).toMatch(/a · Grande$/);
   });
 
   it('el ejemplo se lee sobre cualquier color de marca, y lo que no se lee se rechaza', () => {

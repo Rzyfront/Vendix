@@ -552,6 +552,7 @@
 **/products/components/tax-excel-modal/tax-excel-modal.component.spec.ts
 **/products/components/tax-quick-create.component.spec.ts
 **/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts
+**/products/pages/product-create-page/product-create-page.loyalty-notice.spec.ts
 **/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts
 **/products/pages/product-create-page/product-create-page.retried-photo.spec.ts
 **/products/pages/product-create-page/product-create-page.state-options.spec.ts

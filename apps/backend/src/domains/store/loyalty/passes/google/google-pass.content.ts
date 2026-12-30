@@ -1,5 +1,5 @@
 import { formatMoney, formatNumber } from '../../../documents/templates/template-tokens';
-import type { CardProgress } from '../../cards/loyalty-cards.service';
+import type { CardProgress, storeReward } from '../../cards/loyalty-cards.service';
 
 /** Una base copiada a otro ambiente nunca escribe sobre las tarjetas de producción. */
 const environment = (): string =>
@@ -42,6 +42,10 @@ export interface GoogleObjectInput {
   scan_code: string;
   verified: boolean;
   progress: CardProgress;
+  /** Lo que se gana en la sede donde se activó, igual que en el enlace. */
+  goal: ReturnType<typeof storeReward>;
+  /** Último día para sumar sellos (`YYYY-MM-DD`), en la hora de la tienda dueña. */
+  ends_on: string | null;
   store: { name: string; timezone: string; currency: string; hostname: string | null };
 }
 
@@ -54,15 +58,9 @@ const MAX_REWARDS = 5;
  * que es su única llave.
  */
 export function googleObject(input: GoogleObjectInput) {
-  const { progress, store } = input;
+  const { progress, goal, ends_on, store } = input;
   const { version, stamps, rewards, paused } = progress;
   const text = (id: string, header: string, body: string) => ({ id, header, body });
-  const goal = {
-    type: version.reward_type,
-    name: [version.reward_product?.name, version.reward_variant?.name].filter(Boolean).join(' · ') || null,
-    value: version.reward_value === null ? null : Number(version.reward_value),
-    max_discount: version.reward_max_discount === null ? null : Number(version.reward_max_discount),
-  };
   return {
     id: input.id,
     classId: input.class_id,
@@ -86,6 +84,10 @@ export function googleObject(input: GoogleObjectInput) {
         ),
       ),
       text('meta', 'Al completar la tarjeta', rewardText(goal, store.currency)),
+      // Sirve antes y después de ese día: Google no vuelve a pintar el pase cuando llega.
+      ...(ends_on
+        ? [text('fin', 'Último día para sumar sellos', `${dateText(ends_on)}. Los premios ganados valen hasta su fecha.`)]
+        : []),
       ...(paused ? [text('pausa', 'Tu tarjeta está en pausa', 'Pregunta en la tienda.')] : []),
       ...(input.verified
         ? []
@@ -131,6 +133,10 @@ export function rewardText(
       return `${reward.name ?? 'Producto'} gratis`;
   }
 }
+
+/** `2027-07-31` → «31 de julio de 2027»: ya viene en la hora de la tienda. */
+const dateText = (day: string): string =>
+  new Intl.DateTimeFormat('es-CO', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 
 const dayText = (date: Date, timeZone: string): string =>
   new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'long', timeZone }).format(date);

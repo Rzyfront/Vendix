@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { LOYALTY_PLATFORM_SETTINGS_KEY } from '../loyalty.constants';
+import { allows, parseLoyaltyPlatform } from '../settings/loyalty-platform';
 
 /** Tarjetas que ya se completaron y no empiezan otra: no van a ganar nada más. */
 export const FINISHED_CARD_REWARD = {
@@ -14,8 +16,18 @@ interface RewardVariant {
   sku?: string | null;
 }
 
-interface RewardUse {
+interface VariantOf {
   variant_id: number;
+  /** La tienda del producto y la que creó la tarjeta: la misma si no es compartida. */
+  store_id: number;
+  owner_store_id: number;
+}
+
+interface LiveRewards extends VariantOf {
+  rewards: number;
+}
+
+interface RewardUse extends VariantOf {
   /** Es el premio de hoy, también en un borrador que la tienda pueda ver. */
   is_current: boolean;
   /** La presentación es de la tienda que creó la tarjeta. */
@@ -29,6 +41,9 @@ interface RewardUse {
  * necesita. Si una es el premio de hoy o la gana una tarjeta en curso, no deja seguir:
  * sin ella, el premio pasaría a ser cualquier presentación del producto.
  *
+ * Donde Vendix no ofrece la función no hay pantalla para cambiar el premio: se deja quitar.
+ * Devuelve el aviso de los premios ya ganados y sin reclamar, o `null` si no quedan.
+ *
  * SQL directo: `tx` puede traer el filtro por tienda, y quien llama ya comprobó que las
  * presentaciones son suyas.
  */
@@ -36,23 +51,24 @@ export async function releaseRewardVariants(
   tx: Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw'>,
   variants: RewardVariant[],
   now = new Date(),
-): Promise<void> {
-  if (!variants.length) return;
+): Promise<string | null> {
+  if (!variants.length) return null;
   const ids = Prisma.join(variants.map(({ id }) => id));
   const uses = await tx.$queryRaw<RewardUse[]>(Prisma.sql`
     WITH uses AS (
-      SELECT v.id AS version_id, v.program_id, v.reward_variant_id AS variant_id, TRUE AS is_owner
+      SELECT v.id AS version_id, v.program_id, v.reward_variant_id AS variant_id, NULL::int AS store_id
         FROM loyalty_program_versions v
        WHERE v.reward_variant_id IN (${ids})
       UNION
-      SELECT v.id, v.program_id, i.variant_id, FALSE
+      SELECT v.id, v.program_id, i.variant_id, i.store_id
         FROM loyalty_program_store_items i
         JOIN loyalty_program_versions v ON v.id = i.version_id
         JOIN loyalty_program_stores s
           ON s.program_id = v.program_id AND s.store_id = i.store_id AND s.active
        WHERE i.variant_id IN (${ids})
     )
-    SELECT u.variant_id, u.is_owner, p.current_version_id = u.version_id AS is_current, c.cards
+    SELECT u.variant_id, u.store_id IS NULL AS is_owner, p.owner_store_id,
+           COALESCE(u.store_id, p.owner_store_id) AS store_id, p.current_version_id = u.version_id AS is_current, c.cards
       FROM uses u
       JOIN loyalty_programs p ON p.id = u.program_id
      CROSS JOIN LATERAL (
@@ -79,11 +95,27 @@ export async function releaseRewardVariants(
             AND r.status <> 'ended' AND (r.ends_at IS NULL OR r.ends_at > ${now})))
      ORDER BY is_current DESC, u.variant_id`);
 
-  const [first] = uses;
+  const live = await tx.$queryRaw<LiveRewards[]>(Prisma.sql`
+    SELECT r.variant_id, d.store_id, p.owner_store_id, COUNT(*)::int AS rewards
+      FROM loyalty_rewards r
+      JOIN loyalty_accounts a ON a.id = r.account_id
+      JOIN loyalty_programs p ON p.id = a.program_id
+      JOIN product_variants v ON v.id = r.variant_id
+      JOIN products d ON d.id = v.product_id
+     WHERE r.variant_id IN (${ids})
+       AND r.status IN ('available', 'reserved')
+       AND (r.expires_at IS NULL OR r.expires_at > ${now})
+     GROUP BY r.variant_id, d.store_id, p.owner_store_id
+     ORDER BY r.variant_id`);
+
+  const offered = await whereOffered(tx, [...uses, ...live]);
+  const needed = uses.filter(offered);
+  const [first] = needed;
   if (first) {
-    const variant = variants.find(({ id }) => id === first.variant_id);
-    const name = `«${variant?.name || variant?.sku || `#${first.variant_id}`}»`;
-    throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_VARIANT_IN_USE, refusal(name, first, uses));
+    throw new VendixHttpException(
+      ErrorCodes.LOYALTY_REWARD_VARIANT_IN_USE,
+      refusal(nameOf(variants, first.variant_id), first, needed),
+    );
   }
 
   // En un borrador que quedó guardado se vuelve a escoger el premio al retomarlo.
@@ -96,6 +128,37 @@ export async function releaseRewardVariants(
   await tx.$executeRaw(
     Prisma.sql`UPDATE loyalty_program_store_items SET variant_id = NULL WHERE variant_id IN (${ids})`,
   );
+  return liveNotice(variants, live.filter(offered));
+}
+
+/** La función está disponible en la tienda del producto y en la que creó la tarjeta. */
+async function whereOffered(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  rows: VariantOf[],
+): Promise<(row: VariantOf) => boolean> {
+  if (!rows.length) return () => false;
+  const stores = [...new Set(rows.flatMap(({ store_id, owner_store_id }) => [store_id, owner_store_id]))];
+  const [switches] = await tx.$queryRaw<Array<{ platform: unknown; blocked: number[] }>>(Prisma.sql`
+    SELECT (SELECT value FROM platform_settings WHERE key = ${LOYALTY_PLATFORM_SETTINGS_KEY}) AS platform,
+           ARRAY(SELECT store_id FROM store_loyalty_settings
+                  WHERE blocked AND store_id IN (${Prisma.join(stores)})) AS blocked`);
+  const platform = parseLoyaltyPlatform(switches?.platform);
+  const open = (id: number) => platform.enabled && allows(platform, id) && !switches.blocked.includes(id);
+  return ({ store_id, owner_store_id }) => open(store_id) && open(owner_store_id);
+}
+
+function nameOf(variants: RewardVariant[], id: number): string {
+  const variant = variants.find((row) => row.id === id);
+  return `«${variant?.name || variant?.sku || `#${id}`}»`;
+}
+
+function liveNotice(variants: RewardVariant[], live: LiveRewards[]): string | null {
+  const total = live.reduce((sum, { rewards }) => sum + rewards, 0);
+  if (!total) return null;
+  const names = [...new Set(live.map(({ variant_id }) => nameOf(variants, variant_id)))].join(', ');
+  return total === 1
+    ? `Queda 1 premio de fidelidad sin reclamar de ${names}. El cliente lo sigue viendo con ese nombre.`
+    : `Quedan ${total} premios de fidelidad sin reclamar de ${names}. Los clientes los siguen viendo con ese nombre.`;
 }
 
 function refusal(name: string, first: RewardUse, uses: RewardUse[]): string {

@@ -815,8 +815,9 @@ export class ProductVariantService {
 
     const unscopedPrisma = this.prisma.withoutScope() as any;
 
+    let loyalty_notice = null as string | null;
     const removed = await unscopedPrisma.$transaction(async (prisma: any) => {
-      await releaseRewardVariants(prisma, [existingVariant]);
+      loyalty_notice = await releaseRewardVariants(prisma, [existingVariant]);
       await this.cleanupVariantForeignKeys(prisma, variantId);
 
       // Limpiar imagen de variante
@@ -848,7 +849,7 @@ export class ProductVariantService {
         existingVariant.product_images?.image_url,
       );
     }
-    return removed;
+    return loyalty_notice ? { ...removed, loyalty_notice } : removed;
   }
 
   /**

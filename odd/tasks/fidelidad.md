@@ -62,6 +62,7 @@
 **Google Wallet** (`loyalty/passes/google/`)
 - Una clase por programa y un objeto por enlace; el identificador lleva el ambiente (`NODE_ENV`). Si Google rechaza una clase, falla solo ese comercio.
 - El pase sale de `LoyaltyCardsService.progress`, la misma vista del enlace: sin confirmar, ni el nombre guardado ni el avance completo. El enlace secreto no se manda a Google; el pase lleva al inicio de la tienda.
+- Lleva el producto de la sede donde se activó y, si hay fecha de fin, «Último día para sumar sellos». Al cambiar cualquiera de los dos, los pases se vuelven a pintar.
 - Una petición cada 110 ms entre todos los servidores (`GoogleWalletLimiter`). Sin Redis no se llama a Google. 429 y 5xx se intentan 3 veces y luego sigue la cola.
 - Tocar el botón no gasta intentos de la cola, y cada tarjeta envía como mucho una vez cada 20 segundos.
 - Una tarjeta eliminada con su emisor detenido conserva el nombre en Google hasta que el emisor vuelva: Vendix recibe un aviso cada mañana mientras no esté abierto ya.
@@ -134,7 +135,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · T2. Pantalla con Configurar y Clientes; Resultados llega con `fidelidad-resultados`. Migración `loyalty_paused_at`: dos columnas vacías.
 - 2026-12-29 · T2. Pasar de «Termina» a «Empieza otra» no reabre las tarjetas completas; la pantalla lo avisa al guardar.
 - 2026-12-29 · T2. Se guarda solo la última pausa: con dos seguidas, una compra de la primera medida después de la segunda recibe su sello.
-- 2026-12-30 · T2, corrección 7. El enlace y `/fidelidad` ya dicen la fecha de inicio y de fin, y el producto de premio de cada sede (`programView`). En la billetera queda para `fidelidad-google`. El QR impreso apunta a `/fidelidad`.
+- 2026-12-30 · T2, corrección 7. El enlace y `/fidelidad` ya dicen la fecha de inicio y de fin, y el producto de premio de cada sede (`programView`). En la billetera, desde la corrección 8. El QR impreso apunta a `/fidelidad`.
 - 2026-12-29 · Pendiente en `fidelidad-caja`: bloquear una tarjeta y anular su enlace, y guardar la hora del bloqueo.
 - 2026-12-30 · T2, corrección 1. Reanudar borraba la fecha de fin; clientes y premios de la tarjeta anterior dejaban de verse al activar otra; el QR exigía dominio principal. No encender en ninguna tienda antes de publicar `/fidelidad`.
 - 2026-12-30 · Volver a agregar una tienda reinicia su fecha de ingreso, a propósito: conservarla daría sellos a compras hechas mientras no estaba.
@@ -163,3 +164,5 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T4a, corrección 3. `GET ecommerce/loyalty/card` puede traer `card_token`: el enlace propio que reemplaza al que se abrió. `fidelidad-google` debe crear el pase con ese enlace, porque los del anterior quedan anulados.
 - 2026-12-30 · T4a, corrección 4. Activar con el celular de otro cliente ya no pone ese cliente en la orden: el sello va por el enlace y la factura sale como antes. En la mesa, quien solo dio su nombre o su correo también suma. `fidelidad-tienda` y `fidelidad-caja` no deben leer `orders.customer_id` para saber si una compra tiene tarjeta: usar `GET store/loyalty/orders/:id`.
 - 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.
+- 2026-12-30 · T2, corrección 8. Quitar una presentación avisa cuántos premios ganados quedan sin reclamar, y el premio guarda su nombre completo («Café · Grande»). Donde Vendix no ofrece la función se quita sin preguntar: si después se vuelve a encender, el premio de ese programa queda como «cualquier presentación» y hay que revisarlo antes. Los valores salen en la moneda de cada tienda.
+- 2026-12-30 · Antes de encender: revisión en pantalla de Marketing › Fidelidad a 360 px, en oscuro, con teclado y con el cartel impreso.

@@ -18,6 +18,7 @@ import type {
   LoyaltySource,
   LoyaltySourceType,
 } from '../rules/loyalty-rules.types';
+import { rewardProductName } from '../programs/program-rules';
 import { compareSales, type LoyaltyOwedStamps, owedStamps } from '../rules/sale-stamps';
 import {
   isLoyaltyOpen,
@@ -998,7 +999,7 @@ export class LoyaltyLedgerService {
     return {
       product_id,
       variant_id,
-      product_name: product.name.slice(0, 255),
+      product_name: rewardProductName(product, variant, 255),
       fallback_value: calculateVariantFinalPrice(
         variant as Parameters<typeof calculateVariantFinalPrice>[0],
         product as unknown as Parameters<typeof calculateVariantFinalPrice>[1],

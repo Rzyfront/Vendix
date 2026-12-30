@@ -61,6 +61,13 @@ const priceOf = (product: PricedProduct, variant: PricedProduct['product_variant
 const average = (values: number[]): number | null =>
   values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 
+/** La moneda con que la tienda muestra sus precios. */
+export async function storeCurrency(db: Pick<Tx, 'store_settings'>, store_id: number): Promise<string> {
+  const row = await db.store_settings.findUnique({ where: { store_id }, select: { settings: true } });
+  const settings = row?.settings as { general?: { currency?: string } } | null | undefined;
+  return settings?.general?.currency || 'COP';
+}
+
 /** Cada palabra en el nombre, con tilde o sin ella: «cafe» encuentra «Café». `null`: sin búsqueda. */
 function nameMatches(search: string): Prisma.Sql | null {
   const text = search.trim();

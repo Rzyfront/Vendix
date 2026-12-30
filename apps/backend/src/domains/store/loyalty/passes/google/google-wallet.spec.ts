@@ -157,11 +157,12 @@ describe('lo que se ve en Google Wallet', () => {
     id: 'o', class_id: 'c', holder_name: 'Laura Gómez', scan_code: 'VXF0123456789ABCDEF', verified: true,
     progress: {
       version: {
-        stamps_required: 8, reward_type: 'product', reward_value: null, reward_max_discount: null,
-        reward_product: { name: 'Hamburguesa' }, reward_variant: null,
+        stamps_required: 8,
       } as never,
       stamps: 5, paused: false, rewards: [],
     },
+    goal: { type: 'product', name: 'Hamburguesa', value: null, max_discount: null },
+    ends_on: null,
     store: { name: 'Tienda Prueba', timezone: 'America/Bogota', currency: 'COP', hostname: 'tienda.example.com' },
   };
 
@@ -175,6 +176,13 @@ describe('lo que se ve en Google Wallet', () => {
       linksModuleData: { uris: [{ id: 'tienda', uri: 'https://tienda.example.com/', description: 'Tienda Prueba' }] },
     });
     expect(JSON.stringify(pass)).not.toMatch(/notifyPreference|messages/);
+  });
+
+  it('con fecha de fin, dice el último día para sumar sellos', () => {
+    expect(googleObject({ ...base, ends_on: '2027-07-31' }).textModulesData).toContainEqual({
+      id: 'fin', header: 'Último día para sumar sellos',
+      body: '31 de julio de 2027. Los premios ganados valen hasta su fecha.',
+    });
   });
 
   it('premio listo con su fecha en la hora de la tienda', () => {

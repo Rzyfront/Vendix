@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, user_state_enum } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
+import { localDateString, resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import {
   findStoreCustomersByContact,
@@ -20,6 +21,8 @@ import { LIVE_TITULAR_INVOICE_WHERE } from '../../orders/utils/invoice-lock.util
 import { LoyaltyEvaluatorService } from '../evaluator/loyalty-evaluator.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { readLoyaltySale } from '../ledger/sale-facts.reader';
+import { hasEnded } from '../programs/loyalty-programs.service';
+import { rewardProductName } from '../programs/program-rules';
 import { LoyaltySecretsService } from '../loyalty-secrets.service';
 import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { isCardToken, newCardToken, newScanCode } from './card-codes';
@@ -71,6 +74,21 @@ const CARD = {
   },
 } as const;
 export type LoyaltyCard = Prisma.loyalty_cardsGetPayload<{ include: typeof CARD }>;
+
+/** Lo que se gana en una sede: su producto equivalente, como al entregar el premio. */
+export function storeReward(version: LoyaltyVersion, store_id: number) {
+  const number = (value: Prisma.Decimal | null) => (value === null ? null : Number(value));
+  const { product, variant } = version.store_items.find((item) => item.store_id === store_id) ?? {
+    product: version.reward_product,
+    variant: version.reward_variant,
+  };
+  return {
+    type: version.reward_type,
+    name: rewardProductName(product, variant),
+    value: number(version.reward_value),
+    max_discount: number(version.reward_max_discount),
+  };
+}
 
 const CONSENT = {
   whatsapp_consent: true,
@@ -613,6 +631,21 @@ export class LoyaltyCardsService {
   async findUsable(card_id: number): Promise<LoyaltyCard | null> {
     const card = await this.prisma.loyalty_cards.findUnique({ where: { id: card_id }, include: CARD });
     return !card || card.link_status === 'revoked' || card.account.status === 'closed' ? null : card;
+  }
+
+  /** Primer y último día, en la hora de la tienda dueña (Ley 1480 de 2011, art. 33). */
+  async validity({ owner_store_id, status, starts_at, ends_at }: LoyaltyProgram) {
+    const owner = await this.prisma.stores.findUniqueOrThrow({
+      where: { id: owner_store_id },
+      select: { timezone: true, store_settings: { select: { settings: true } } },
+    });
+    const settings = owner.store_settings?.settings as { general?: { timezone?: string } } | null;
+    const timezone = resolveTimezoneCascade(owner.timezone, settings?.general?.timezone);
+    return {
+      starts_on: starts_at && localDateString(starts_at, timezone),
+      ends_on: ends_at && localDateString(ends_at, timezone),
+      ended: hasEnded({ status, ends_at }, new Date()),
+    };
   }
 
   /**

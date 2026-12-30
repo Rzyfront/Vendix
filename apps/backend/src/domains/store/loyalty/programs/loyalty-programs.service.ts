@@ -7,7 +7,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import type { LoyaltyEarnMode } from '../rules/loyalty-rules.types';
 import type { LoyaltyActor } from '../settings/loyalty-actor';
 import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
-import { LoyaltyCatalogService } from './loyalty-catalog.service';
+import { LoyaltyCatalogService, storeCurrency } from './loyalty-catalog.service';
 import {
   cleanRules,
   EXAMPLE_RULES,
@@ -19,6 +19,7 @@ import {
   missingRule,
   programConditions,
   rewardLabel,
+  rewardProductName,
   sameEarnItems,
   sameReward,
   sameRules,
@@ -217,8 +218,9 @@ export class LoyaltyProgramsService {
       ...version.store_items.map((item) => item.product_id),
       ...(rules.reward_product_id ? [rules.reward_product_id] : []),
     ];
-    const [owner, products, categories, variant, shared, counts] = await Promise.all([
+    const [owner, currency, products, categories, variant, shared, counts] = await Promise.all([
       this.catalog.store(program.owner_store_id),
+      storeCurrency(db, actor.store_id),
       db.products.findMany({
         where: { id: { in: product_ids } },
         select: { id: true, name: true, state: true, is_sellable: true },
@@ -247,7 +249,7 @@ export class LoyaltyProgramsService {
             available: named.get(id)?.state === 'active' && named.get(id)?.is_sellable === true,
           };
     const reward = option(reward_product_id);
-    const reward_name = reward && (variant ? `${reward.name} · ${variant.name ?? variant.sku}` : reward.name);
+    const reward_name = rewardProductName(reward, variant);
     return {
       id: program.id,
       status: program.status,
@@ -267,8 +269,8 @@ export class LoyaltyProgramsService {
         icon: program.icon ?? 'star',
       },
       rules,
-      reward_label: rewardLabel(rules, reward_name),
-      reward_product: reward && { ...reward, variant_name: variant && (variant.name ?? variant.sku) },
+      reward_label: rewardLabel(rules, reward_name, currency),
+      reward_product: reward && { ...reward, variant_name: variant && (variant.name || variant.sku) },
       earn_products: rules.earn_product_ids.map((id) => option(id)!),
       earn_categories: categories,
       conditions: programConditions(rules, {
@@ -276,6 +278,7 @@ export class LoyaltyProgramsService {
         starts_at: program.starts_at,
         ends_at: program.ends_at,
         timezone: owner.timezone,
+        currency,
       }),
       /** Lo que falta para activarla. */
       missing: missingRule(rules),
@@ -388,6 +391,8 @@ export class LoyaltyProgramsService {
         where: { id: program.id },
         data: { current_version_id: version.id, updated_by: actor.user_id },
       });
+      // Un enlace sin confirmar muestra las reglas de hoy, no las de la tarjeta empezada.
+      await this.touchCards(tx, program.id, { link_status: 'unconfirmed' });
       return true;
     });
     await this.log(actor, 'LOYALTY_PROGRAM_UPDATED', program_id, { ...input.design, rules, new_version: versioned });
@@ -595,6 +600,8 @@ export class LoyaltyProgramsService {
           });
         }
       }
+      // El pase dice el producto de la sede donde se activó.
+      await this.touchCards(tx, program_id, { store_id });
       return !taken;
     });
     if (added) await this.settings.setEnabled({ ...actor, store_id }, true);
@@ -683,9 +690,13 @@ export class LoyaltyProgramsService {
   }
 
   /** La tarjeta guardada en el celular se vuelve a pintar. */
-  private async touchCards(tx: Tx, program_id: number): Promise<void> {
+  private async touchCards(
+    tx: Tx,
+    program_id: number,
+    only: Pick<Prisma.loyalty_cardsWhereInput, 'store_id' | 'link_status'> = {},
+  ): Promise<void> {
     await tx.loyalty_passes.updateMany({
-      where: { card: { account: { program_id } }, status: { in: ['created', 'installed'] } },
+      where: { card: { ...only, account: { program_id } }, status: { in: ['created', 'installed'] } },
       data: { content_version: { increment: 1 } },
     });
   }

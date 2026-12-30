@@ -6053,6 +6053,7 @@ export class ProductsService {
       // Claves de fotos que el guardado deja sin fila. Sus archivos se borran
       // tras el commit: si el guardado se rechaza, el producto conserva sus fotos.
       const removedImageKeys: (string | null)[] = [];
+      let loyalty_notice = null as string | null;
       const result = await this.prisma.$transaction(
         async (prisma) => {
           // Guardia optimista: UPDATE … WHERE id AND <valores esperados> toma
@@ -6791,7 +6792,7 @@ export class ProductsService {
                   variantsToDelete.length === allExistingVariants.length,
                 removalMode: sanitizedDto.variant_removal_stock_mode,
               });
-              await releaseRewardVariants(prisma, variantsToDelete);
+              loyalty_notice = await releaseRewardVariants(prisma, variantsToDelete);
 
               const allVariantsDeleting =
                 variantsToDelete.length === allExistingVariants.length;
@@ -6972,7 +6973,7 @@ export class ProductsService {
       }
 
       const [detail] = await Promise.all([this.findOne(result.id), announced]);
-      return detail;
+      return loyalty_notice ? { ...detail, loyalty_notice } : detail;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         if (error.code === 'P2002') {

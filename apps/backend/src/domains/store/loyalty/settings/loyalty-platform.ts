@@ -15,6 +15,10 @@ export interface LoyaltyPlatform {
   google: boolean;
 }
 
+/** Vendix la ofrece a esa tienda: a todas, o por estar en la lista. */
+export const allows = (platform: LoyaltyPlatform, store_id: number): boolean =>
+  platform.all_stores || platform.stores.includes(store_id);
+
 /** Solo `true` enciende: un valor raro o ausente es apagado. */
 export function parseLoyaltyPlatform(value: unknown): LoyaltyPlatform {
   const raw = (value ?? {}) as Partial<Record<keyof LoyaltyPlatform, unknown>>;
