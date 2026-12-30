@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { HttpException, HttpStatus } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { CreateAdjustmentDto } from '../../../inventory/adjustments/dto/create-adjustment.dto';
@@ -29,6 +28,9 @@ import {
   chosenValue,
   decisionReader,
   issue,
+  StockRowRefused,
+  stockKey,
+  stockLineKey,
   text,
   type Catalog,
   type Db,
@@ -42,7 +44,7 @@ import {
   type WritePlan,
 } from '../inventory-adjustments.import-target';
 import { NEW_LOCATION_ANSWER, NEW_LOCATION_DECISION } from '../locations/run-locations';
-import { BATCHES_KEY, BATCHES_ONLY, BATCH_NOT_CHOSEN, liveBatchTables } from './run-batches';
+import { BATCHES_KEY, BATCHES_ONLY, BATCH_EMPTY, BATCH_NOT_CHOSEN, liveBatchTables } from './run-batches';
 
 /**
  * Batches and expirations of the initial stock (odd/tasks/importador-universal.md
@@ -53,7 +55,10 @@ import { BATCHES_KEY, BATCHES_ONLY, BATCH_NOT_CHOSEN, liveBatchTables } from './
  * vencimiento, para saber qué se vence primero sin digitar cada lote; y si me
  * equivoco, deshacer la carga y que la existencia de esos lotes salga.
  *
- * One row = one batch = one item. It is the stock target with a batch: same
+ * One row = one batch = one item. A row with neither batch nor dates is the
+ * stock of its product without batch, as many files mix them: it loads as it
+ * would from a stock sheet and counts in the same sum. With a date but no
+ * number it is an error: that date would be lost. It is the stock target with a batch: same
  * writer (`createAdjustmentInTransaction`), same event `initial_load`, same
  * effects and undo. The batch is born empty in the savepoint of its row and
  * the adjustment, which carries its `batch_id`, fills it: either both are
@@ -76,7 +81,7 @@ const FIELD = new Map(INVENTORY_ADJUSTMENT_IMPORT_FIELDS.map((field) => [field.k
 
 export const INVENTORY_BATCH_IMPORT_FIELDS: readonly FieldSpec[] = [
   FIELD.get('sku') as FieldSpec,
-  { key: 'batch', label: 'Lote', type: 'string', required: true, synonyms: ['lote', 'batch', 'número de lote', 'numero de lote', 'no. lote', 'nro lote', 'código de lote', 'lot'], examples: ['L-2026-01'], max_length: BATCH_MAX, description: 'Número del lote. Vendix lo guarda una sola vez por producto, en una sola bodega' },
+  { key: 'batch', label: 'Lote', type: 'string', required: true, synonyms: ['lote', 'batch', 'número de lote', 'numero de lote', 'no. lote', 'nro lote', 'código de lote', 'lot'], examples: ['L-2026-01'], max_length: BATCH_MAX, description: 'Número del lote. Vendix lo guarda una sola vez por producto, en una sola bodega. Vacío: esas unidades entran sin lote' },
   FIELD.get('location') as FieldSpec,
   { ...(FIELD.get('quantity') as FieldSpec), examples: ['30'], description: 'Unidades enteras de este lote' },
   FIELD.get('unit_cost') as FieldSpec,
@@ -94,9 +99,10 @@ const EXISTING_ISSUE = issue(
 const NOT_CHOSEN_ISSUE = issue(
   'batch',
   BATCH_NOT_CHOSEN,
-  'Elegiste cargar la existencia de este producto sin lote: este lote no se carga y queda en el archivo histórico',
+  'Elegiste cargar la existencia de este producto sin lote: esta fila no se carga y queda en el archivo histórico',
   'warning',
 );
+const EMPTY_ISSUE = issue('quantity', BATCH_EMPTY, 'Este lote no tiene unidades: no se carga y queda en el archivo histórico', 'warning');
 const BATCHES_ONLY_ISSUE = issue(
   'batch',
   BATCHES_ONLY,
@@ -163,6 +169,13 @@ const byPlace = (rows: readonly { location_id: number | null; quantity: number }
   for (const { location_id, quantity } of rows) out.set(location_id, (out.get(location_id) ?? 0) + quantity);
   return out;
 };
+
+const total = (rows: readonly { quantity: number }[]): number => rows.reduce((sum, { quantity }) => sum + quantity, 0);
+
+/** Item of the units without batch of a sheet of batches: its adjustment, in negative, so it is never the id of a batch. */
+const looseItemId = (adjustmentId: number): number => -adjustmentId;
+const isLooseItem = (item: Pick<ImportRunItem, 'entity_id'>): boolean => item.entity_id !== null && item.entity_id < 0;
+
 /** Batch `b` an import made, its undo left empty and nothing ever used: the next load takes it back. */
 const reusableBatch = (store: ImportTenantScope): Prisma.Sql =>
   Prisma.sql`(b."quantity" = 0 AND b."quantity_used" = 0
@@ -170,7 +183,6 @@ const reusableBatch = (store: ImportTenantScope): Prisma.Sql =>
           AND NOT EXISTS (SELECT 1 FROM "stock_transfer_items" x WHERE x."batch_id" = b."id")
           AND EXISTS (SELECT 1 FROM "import_run_items" i WHERE ${tenantSql(store, 'i')}
             AND i."entity" = ${BATCHES_KEY} AND i."entity_id" = b."id" AND i."revert_status" = 'reverted'))`;
-const total = (rows: readonly { quantity: number }[]): number => rows.reduce((sum, { quantity }) => sum + quantity, 0);
 
 export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarget {
   override readonly key = BATCHES_KEY;
@@ -182,6 +194,9 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
   override readonly revertPermission = IMPORT_TARGET_PERMISSIONS.inventory_batches.revert as readonly string[];
   readonly decisionKinds: readonly ImportDecisionKind[] = ['document_total'];
 
+  /** Units without batch the page already took, by warehouse: their items are written after it. */
+  private readonly looseInPage = new WeakMap<Catalog, Map<string, number>>();
+
   /** Batches of the items of an undo, by adjustment, read once per plan. */
   private readonly undone = new WeakMap<RevertReads, Promise<ReadonlyMap<number, UndoneBatch>>>();
 
@@ -192,8 +207,10 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     const { parsed, issues } = this.parseStock(stock, movement);
     const own: ImportRowIssue[] = [];
     const number = text(rawBatch);
-    if (!number) own.push(issue('batch', 'required', 'Falta el número del lote'));
-    else if (number.length > BATCH_MAX) own.push(issue('batch', 'invalid', `El número del lote no puede pasar de ${BATCH_MAX} caracteres`));
+    if (!number && (text(data.manufacturing_date) ?? text(rawExpiration))) {
+      own.push(issue('batch', 'required', 'Falta el número del lote: sin él se perdería su fecha'));
+    }
+    if (number && number.length > BATCH_MAX) own.push(issue('batch', 'invalid', `El número del lote no puede pasar de ${BATCH_MAX} caracteres`));
     const day = (field: string, label: string, value: unknown): string | null => {
       const written = text(value);
       if (written === null || isIsoDay(written)) return written;
@@ -206,7 +223,8 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
       own.push(issue('expiration_date', 'invalid', `El vencimiento (${expiration_date}) debe ser después de la fabricación (${manufacturing_date})`));
     }
     const all = [...issues, ...own];
-    if (!parsed || !number || own.length > 0) return { issues: all };
+    if (!parsed || own.length > 0) return { issues: all };
+    if (!number) return { parsed, issues: all };
     return { parsed: { ...parsed, batch: { number, manufacturing_date, expiration_date } }, issues: all };
   }
 
@@ -215,20 +233,24 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
   }
 
   /** One batch number per product, whatever the variant or the warehouse (`@@unique([product_id, batch_number])`). */
-  protected override repeatKey(product: Pick<ProductRef, 'product_id'>, _locationId: number, parsed: ParsedRow): string {
-    return `p${product.product_id}:${parsed.batch?.number}`;
+  protected override repeatKey(product: Pick<ProductRef, 'product_id' | 'variant_id'>, locationId: number, parsed: ParsedRow): string {
+    if (!parsed.batch) return `loose:${stockKey(product, locationId)}`;
+    return `p${product.product_id}:${parsed.batch.number}`;
   }
 
-  protected override newRepeatKey(owner: RunStockOwner, _locationId: number, parsed: ParsedRow): string {
-    return `s${textKey(owner.product_sku ?? owner.sku)}:${parsed.batch?.number}`;
+  protected override newRepeatKey(owner: RunStockOwner, locationId: number, parsed: ParsedRow): string {
+    if (!parsed.batch) return `loose:${stockLineKey(owner.sku, locationId)}`;
+    return `s${textKey(owner.product_sku ?? owner.sku)}:${parsed.batch.number}`;
   }
 
   protected override repeatIssue(first: number, parsed: ParsedRow): ImportRowIssue {
-    const batch = parsed.batch?.number ?? '';
+    const where = first > 0 ? `la fila ${first}` : 'otra hoja';
+    if (!parsed.batch) return issue('sku', 'duplicate', `Este producto ya viene sin lote en la misma bodega en ${where}: junta las cantidades en una fila`);
+    const batch = parsed.batch.number;
     return issue(
       'batch',
       BATCH_REPEATED,
-      `El lote «${batch}» de este producto ya viene en ${first > 0 ? `la fila ${first}` : 'otra hoja'} y Vendix guarda cada lote una sola vez, en una sola bodega. Esta fila no se carga: si es la misma bodega, junta las cantidades en una fila; si es otra, escríbelo con otro número (p. ej. «${batch} B»)`,
+      `El lote «${batch}» de este producto ya viene en ${where} y Vendix guarda cada lote una sola vez, en una sola bodega. Esta fila no se carga: si es la misma bodega, junta las cantidades en una fila; si es otra, escríbelo con otro número (p. ej. «${batch} B»)`,
     );
   }
 
@@ -243,8 +265,8 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     const pass = scope.pass ?? new Map<string, unknown>();
     const { without, only, in_store } = await this.batchFacts({ ...scope, pass });
     const out = await super.validateRows(stagingRows, { ...scope, pass });
-    if (without.size + only.size + in_store.size === 0) return out;
     const skuOf = new Map(stagingRows.map((row) => [row.id, textKey(row.data.sku) ?? '']));
+    const empty = new Set(stagingRows.flatMap((row) => (text(row.data.batch) && Number(text(row.data.quantity) ?? NaN) === 0 ? [row.id] : [])));
     return out.map((found): ImportRowValidation => {
       const sku = skuOf.get(found.row_id) ?? '';
       const number = in_store.get(found.row_id);
@@ -254,6 +276,10 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
           : found;
       if (result.action === 'create' && without.has(sku)) return { ...result, action: 'skip', status: 'warning', issues: [NOT_CHOSEN_ISSUE] };
       if (result.action === 'error' && only.has(sku)) return { ...result, issues: [...result.issues, BATCHES_ONLY_ISSUE] };
+      // A list of batches has the ones that ran out too. Another problem of the row still counts.
+      if (result.action === 'error' && empty.has(found.row_id) && result.issues.every(({ field, severity }) => field === 'quantity' || severity !== 'error')) {
+        return { ...result, action: 'skip', status: 'warning', issues: [EMPTY_ISSUE] };
+      }
       return result;
     });
   }
@@ -342,15 +368,16 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
       batches.set(key, product);
       const { parsed } = this.parse(data ?? {}, 'initial_stock');
       if (!parsed) continue;
-      const claim = 'product_id' in owner ? this.repeatKey(owner, 0, parsed) : this.newRepeatKey(owner, 0, parsed);
-      if (kept.has(claim)) {
-        facts.in_store.set(Number(id), parsed.batch?.number ?? '');
+      const claimAt = (at: number) => ('product_id' in owner ? this.repeatKey(owner, at, parsed) : this.newRepeatKey(owner, at, parsed));
+      if (parsed.batch && kept.has(claimAt(0))) {
+        facts.in_store.set(Number(id), parsed.batch.number);
         continue;
       }
       const creates = decided(NEW_LOCATION_DECISION, table_id) === NEW_LOCATION_ANSWER.create;
       const place = this.resolveLocation({ ...catalog, creates }, parsed.location, decided('location', table_id));
       const anywhere = catalog.locations.length > 0 || !!catalog.file?.coming.length;
       if (place.issue?.severity === 'error' && anywhere) continue;
+      const claim = claimAt(place.location?.id ?? 0);
       if (taken.has(claim)) continue;
       taken.add(claim);
       if (BigInt(table_id) < BigInt(scope.table_id)) facts.seen.set(claim, 0);
@@ -413,30 +440,45 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
 
   // ── Load ───────────────────────────────────────────────────────────────────
 
-  /** Its own stock is the one of the batch, which starts at 0: other batches of the product do not count. */
+  /**
+   * Its own stock is the one of the batch, which starts at 0: other batches of
+   * the product do not count, nor its units without batch when they came in a
+   * sheet of batches too. Any others there are the same units another way.
+   */
   protected override async planRow(db: Db, catalog: Catalog, input: RowPlanInput): Promise<RowPlan> {
     const { product, parsed, location } = input;
     const storeId = Number(RequestContextService.getStoreId());
-    const [batch] = await this.batchNumbered(db, storeId, product.product_id, parsed.batch?.number ?? '');
-    if (batch && !batch.reusable) return { error: batchExistsMessage(parsed.batch?.number ?? ''), code: BATCH_EXISTS };
+    const store: ImportTenantScope = { store_id: storeId };
+    if (parsed.batch) {
+      const [batch] = await this.batchNumbered(db, storeId, product.product_id, parsed.batch.number);
+      if (batch && !batch.reusable) return { error: batchExistsMessage(parsed.batch.number), code: BATCH_EXISTS };
+    }
     // Not `input.current`: in the preview it counts the batches of the rows before, which are not in the store yet.
-    const [found] = await importScopedQueryRaw<{ loose: number }[]>(
+    const [found] = await importScopedQueryRaw<{ loose: number; own: number }[]>(
       db,
       importScopedSql`
-        SELECT s."quantity_on_hand" - COALESCE((SELECT SUM(b."quantity" - b."quantity_used") FROM "inventory_batches" b
-          WHERE b."product_id" = s."product_id" AND b."product_variant_id" IS NOT DISTINCT FROM s."product_variant_id"
-            AND b."location_id" = s."location_id"), 0)::int AS loose
+        SELECT (s."quantity_on_hand" - COALESCE((SELECT SUM(b."quantity" - b."quantity_used") FROM "inventory_batches" b
+            WHERE b."product_id" = s."product_id" AND b."product_variant_id" IS NOT DISTINCT FROM s."product_variant_id"
+              AND b."location_id" = s."location_id"), 0))::int AS loose,
+          COALESCE((SELECT SUM(a."quantity_change") FROM "inventory_adjustments" a
+            JOIN "import_run_items" i ON i."entity" = ${BATCHES_KEY} AND i."entity_id" = -a."id" AND i."revert_status" <> 'reverted' AND ${tenantSql(store, 'i')}
+            WHERE a."product_id" = s."product_id" AND a."product_variant_id" IS NOT DISTINCT FROM s."product_variant_id"
+              AND a."location_id" = s."location_id"), 0)::int AS own
         FROM "stock_levels" s JOIN "products" p ON p."id" = s."product_id"
-        WHERE ${tenantSql({ store_id: storeId }, 'p')} AND s."product_id" = ${product.product_id}
+        WHERE ${tenantSql(store, 'p')} AND s."product_id" = ${product.product_id}
           AND s."product_variant_id" IS NOT DISTINCT FROM ${product.variant_id}::int AND s."location_id" = ${location.id}`,
     );
-    const loose = Number(found?.loose ?? 0);
+    const page = this.looseInPage.get(catalog) ?? new Map<string, number>();
+    this.looseInPage.set(catalog, page);
+    const place = stockKey(product, location.id);
+    const loose = Number(found?.loose ?? 0) - (parsed.batch ? Number(found?.own ?? 0) + (page.get(place) ?? 0) : 0);
     if (loose > 0) {
       return {
         error: `Este producto ya tiene ${loose} unidades sin lote en «${location.name}»: deja la cantidad en un solo lugar`,
         code: STOCK_ALREADY_LOADED,
       };
     }
+    if (!parsed.batch) page.set(place, parsed.quantity);
     return super.planRow(db, catalog, { ...input, current: 0 });
   }
 
@@ -458,11 +500,12 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     tx: Db,
     { store_id, parsed, product, plan }: { store_id: number; organization_id: number; parsed: ParsedRow; product: ProductRef; plan: WritePlan },
   ): Promise<WritePlan> {
-    const batch = parsed.batch as NonNullable<ParsedRow['batch']>;
+    const { batch } = parsed;
+    if (!batch) return { ...plan, beside_batches: true };
     const store: ImportTenantScope = { store_id };
     const locationId = Number(plan.dto.location_id);
     const [known] = await this.batchNumbered(tx, store_id, product.product_id, batch.number);
-    if (known && !known.reusable) throw new HttpException(batchExistsMessage(batch.number), HttpStatus.CONFLICT);
+    if (known && !known.reusable) throw new StockRowRefused(BATCH_EXISTS, batchExistsMessage(batch.number));
     const dates = [batch.manufacturing_date, batch.expiration_date].map((value) => Prisma.sql`${value}::date::timestamp`);
     const [written] = await importScopedQueryRaw<{ id: number }[]>(
       tx,
@@ -482,20 +525,25 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
             RETURNING "id"`,
     );
     // Somebody wrote it meanwhile: the row fails and nothing of it stays.
-    if (!written) throw new HttpException(batchExistsMessage(batch.number), HttpStatus.CONFLICT);
+    if (!written) throw new StockRowRefused(BATCH_EXISTS, batchExistsMessage(batch.number));
     return { ...plan, dto: { ...plan.dto, batch_id: Number(written.id) } as CreateAdjustmentDto };
+  }
+
+  protected override recordId({ dto }: WritePlan, adjustmentId: number): number {
+    return dto.batch_id ?? looseItemId(adjustmentId);
   }
 
   // ── Undo ───────────────────────────────────────────────────────────────────
 
-  /** The compensation empties the batch, which stays at 0 with its history. */
+  /** The compensation empties the batch, which stays at 0 with its history. Units without batch go back as any stock. */
   protected override async compensationFor(
     item: ImportRunItem,
     db: Db,
     effects?: ImportRunEffect[],
-    _onHand?: ReadonlyMap<string, number>,
+    onHand?: ReadonlyMap<string, number>,
     reads?: RevertReads,
   ): ReturnType<InventoryAdjustmentsImportTarget['compensationFor']> {
+    if (isLooseItem(item)) return super.compensationFor(item, db, effects, onHand, reads);
     // Each batch goes back over its own units, whatever the others of its warehouse do.
     const stock = await super.compensationFor(item, db, effects, undefined, reads);
     if (!stock || 'blocked' in stock) return stock;
@@ -506,6 +554,7 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
       key: `batch:${batch.id}`,
       dto: { ...stock.dto, batch_id: batch.id, quantity_after: batch.available - stock.change },
       current: stock.current && { ...stock.current, quantity_on_hand: batch.available },
+      place: { key: stock.key, quantity: stock.current?.quantity_on_hand ?? 0 },
     };
   }
 
@@ -539,7 +588,7 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     const live = new Set(
       effects.filter((effect) => effect.kind === 'inventory_adjustment' && effect.compensated_by_ref_id === null).map((effect) => effect.item_id),
     );
-    const own = items.filter((item) => live.has(item.id));
+    const own = items.filter((item) => live.has(item.id) && !isLooseItem(item));
     if (own.length === 0) return [];
     const store: ImportTenantScope = { store_id: own[0].store_id };
     const found = await importScopedQueryRaw<{ item_id: bigint | number; batch_id: number | null }[]>(

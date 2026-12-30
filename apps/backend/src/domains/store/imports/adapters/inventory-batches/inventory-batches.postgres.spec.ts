@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('../../apply/import-apply.fakes-spec').bullmqDouble());
 
+import { randomUUID } from 'crypto';
 import { DefaultChartOfAccountsSeederService } from '../../../../../common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '../../../../../common/services/fiscal-scope.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../../testing/destructive-e2e.guard';
@@ -10,7 +11,9 @@ import { ImportWorld, type WorldSheet, type WorldStore } from '../../apply/impor
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { importNotLoadedText } from '../../outcomes/import-row-outcomes.labels';
 import type { ImportRevertRequest } from '../../revert/import-revert.service';
+import { ImportSplitService } from '../../split/import-split.service';
 import { ImportStagingService } from '../../staging/import-staging.service';
+import { InventoryBatchesImportTarget } from './inventory-batches.import-target';
 
 /**
  * u6-08 · lotes y vencimientos del inventario inicial
@@ -70,6 +73,31 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
   const outcomes = async (run: any): Promise<[string, string | null][]> =>
     (await w.db().import_row_outcomes.findMany({ where: { run_id: run.id }, orderBy: [{ table_key: 'asc' }, { row_number: 'asc' }] })).map((o: any) => [o.outcome, o.failure_code]);
   const actions = async (run: any): Promise<string[]> => (await w.rows(run)).map((row) => row.action);
+
+  /** A store whose flow approves every adjustment. */
+  const govern = async (store: WorldStore): Promise<void> => {
+    await w.db().stores.update({ where: { id: store.store_id }, data: { industries: ['administration'] } });
+    const definition = await w.db().workflow_definitions.create({
+      data: { organization_id: store.organization_id, store_id: store.store_id, key: `govern-${w.uid()}`.slice(0, 80), created_by_user_id: store.user_id, name: 'Aprobar ajustes de inventario', status: 'active' },
+    });
+    const version = await w.db().workflow_versions.create({
+      data: {
+        store_id: store.store_id, definition_id: definition.id, version: 1, published_by_user_id: store.user_id, schema_version: 'vendix.workflow/v1',
+        definition: { governs: { operation: 'inventory_adjustment.create', min_amount: 0 } }, definition_hash: 'b'.repeat(64),
+      },
+    });
+    await w.db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
+  };
+  /** Cost of a product now. */
+  const costOf = async (store: WorldStore, sku: string): Promise<number> =>
+    Number((await w.db().products.findFirstOrThrow({ where: { store_id: store.store_id, sku } })).cost_price);
+  /** Entries of the inventory of a store, once the listeners of its events are done. */
+  const entriesOf = async (store: WorldStore, expected: number): Promise<any[]> => {
+    const read = () => w.db().accounting_entries.findMany({ where: { organization_id: store.organization_id }, include: { accounting_entry_lines: true }, orderBy: { id: 'asc' } });
+    for (let i = 0; i < 100 && (await read()).length < expected; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    return read();
+  };
+  const debitOf = (entry: any): number => entry.accounting_entry_lines.reduce((sum: number, line: any) => sum + Number(line.debit_amount), 0);
 
   beforeAll(async () => {
     assertDisposableDatabase();
@@ -357,17 +385,7 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
 
   it('tienda que aprueba los ajustes: cargar lotes no espera aprobación, y deshacerlos sí, por las unidades de cada lote', async () => {
     const { store, main } = await booked();
-    await w.db().stores.update({ where: { id: store.store_id }, data: { industries: ['administration'] } });
-    const definition = await w.db().workflow_definitions.create({
-      data: { organization_id: store.organization_id, store_id: store.store_id, key: `govern-${w.uid()}`.slice(0, 80), created_by_user_id: store.user_id, name: 'Aprobar ajustes de inventario', status: 'active' },
-    });
-    const version = await w.db().workflow_versions.create({
-      data: {
-        store_id: store.store_id, definition_id: definition.id, version: 1, published_by_user_id: store.user_id, schema_version: 'vendix.workflow/v1',
-        definition: { governs: { operation: 'inventory_adjustment.create', min_amount: 0 } }, definition_hash: 'b'.repeat(64),
-      },
-    });
-    await w.db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
+    await govern(store);
     const sku = `P-${w.uid()}`;
     const run = await w.preview(store, [products(sku), batches(...two(sku, main.code))]);
     expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
@@ -398,5 +416,288 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
     expect(await batchesOf(store, sku)).toEqual([]);
     expect(await w.undo(store, run)).toBe('reverted');
     expect(await units(store, sku)).toBe(0);
+  });
+
+  describe('una hoja que mezcla filas con lote y sin lote', () => {
+    /** 30 of L1, 10 without batch and 20 of L2, in that order, with the costs given. */
+    const mixed = async (costs: [number, number, number] = [4_000, 4_000, 4_000], more: (sku: string, code: string) => WorldSheet[] = () => []) => {
+      const { store, main } = await booked();
+      const sku = `P-${w.uid()}`;
+      const [l1, l2] = two(sku, main.code);
+      const run = await w.preview(store, [
+        products(sku), ...more(sku, main.code),
+        batches({ ...l1, unit_cost: costs[0] }, { sku, location: main.code, quantity: 10, unit_cost: costs[1] }, { ...l2, unit_cost: costs[2] }),
+      ]);
+      return { store, main, sku, run };
+    };
+
+    it('entran las 60 unidades, solo las suyas en cada lote, y deshacer deja todo en 0', async () => {
+      const { store, sku, run } = await mixed();
+      expect(await actions(run)).toEqual(['create', 'create', 'create', 'create']);
+      expect(await cardOf(run)).toBeNull();
+      expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+      expect(await units(store, sku)).toBe(60);
+      expect((await batchesOf(store, sku)).map((b) => [b.batch, b.quantity])).toEqual([['L1', 30], ['L2', 20]]);
+      expect((await adjustmentsOf(store, sku)).map((a) => [a.inventory_batches?.batch_number ?? null, a.adjustment_type, a.quantity_before, a.quantity_change])).toEqual([
+        ['L1', 'initial_load', 0, 30], [null, 'initial_load', 0, 10], ['L2', 'initial_load', 0, 20],
+      ]);
+      expect(await w.items(run, 'inventory_batches')).toHaveLength(3);
+      expect(await outcomes(run)).toEqual(Array(4).fill(['created', null]));
+
+      expect(await w.undo(store, run)).toBe('reverted');
+      expect(await units(store, sku)).toBe(0);
+      expect((await batchesOf(store, sku)).map((b) => b.quantity)).toEqual([0, 0]);
+    });
+
+    it('con costos distintos, el costo queda en el promedio y deshacer solo los lotes lo devuelve', async () => {
+      const { store, sku, run } = await mixed([4_000, 7_000, 5_000]);
+      await w.load(store, run);
+      // (30 × 4.000 + 10 × 7.000 + 20 × 5.000) / 60
+      expect(await costOf(store, sku)).toBeCloseTo(4_833.33, 1);
+      await w.undo(store, run, ONLY('inventory_batches'));
+      expect((await w.items(run, 'inventory_batches')).map((item) => item.revert_status)).toEqual(Array(3).fill('reverted'));
+      expect(await units(store, sku)).toBe(0);
+      expect(await costOf(store, sku)).toBe(4_000);
+    });
+
+    it('las unidades sin lote cuentan en la suma: 60 en la hoja de existencias no preguntan; 50 sí', async () => {
+      const fits = await mixed(undefined, (sku, code) => [stock({ sku, location: code, quantity: 60 })]);
+      expect(await cardOf(fits.run)).toBeNull();
+      await w.load(fits.store, fits.run);
+      expect(await units(fits.store, fits.sku)).toBe(60);
+
+      const differs = await mixed(undefined, (sku, code) => [stock({ sku, location: code, quantity: 50 })]);
+      expect((await cardOf(differs.run)).suggested.details.differences).toEqual([{ sku: differs.sku, stock: 50, batches: 60, moved: false }]);
+      await w.answer(differs.store, differs.run, 'document_total', 'stock');
+      await w.load(differs.store, differs.run);
+      expect(await units(differs.store, differs.sku)).toBe(50);
+      expect((await outcomes(differs.run)).slice(-3)).toEqual(Array(3).fill(['excluded', 'batch_not_chosen']));
+    });
+
+    it('un producto que solo viene sin lote entra; con fecha y sin número es error, y repetido en la misma bodega también', async () => {
+      const { store, main } = await booked();
+      const [plain, dated, twice] = [`A-${w.uid()}`, `B-${w.uid()}`, `C-${w.uid()}`];
+      const run = await w.preview(store, [
+        products(plain, dated, twice),
+        batches(
+          { sku: plain, batch: '', location: main.code, quantity: 7, expiration_date: '' },
+          { sku: dated, batch: '', location: main.code, quantity: 5, expiration_date: '2027-01-10' },
+          { sku: twice, batch: '', location: main.code, quantity: 3, expiration_date: '' },
+          { sku: twice, batch: '', location: main.code, quantity: 4, expiration_date: '' },
+        ),
+      ]);
+      expect((await w.codes(run)).slice(3)).toEqual([[], ['required'], [], ['duplicate']]);
+      expect((await w.rows(run))[6].errors[0].message).toContain('sin lote en la misma bodega en la fila 4');
+      await w.load(store, run);
+      expect([await units(store, plain), await units(store, dated), await units(store, twice)]).toEqual([7, 0, 3]);
+    });
+
+    it('en una tienda que aprueba los ajustes, aprobar todo deshace cada fila una sola vez', async () => {
+      const { store, sku, run } = await mixed();
+      await govern(store);
+      await w.load(store, run);
+      const undo = w['undoService'];
+      expect(await w.inStore(store, () => undo.requestApproval(run.public_id, ONLY('inventory_batches')))).toMatchObject({ required: 3, pending: 3 });
+      await w.db().workflow_approval_gates.updateMany({ where: { store_id: store.store_id }, data: { status: 'approved' } });
+      await w.undo(store, run, ONLY('inventory_batches'));
+      expect(await units(store, sku)).toBe(0);
+      expect((await w.items(run, 'inventory_batches')).map((item) => item.revert_status)).toEqual(Array(3).fill('reverted'));
+      expect((await adjustmentsOf(store, sku)).slice(3).map((a) => [a.inventory_batches?.batch_number ?? null, a.quantity_change])).toEqual([['L2', -20], [null, -10], ['L1', -30]]);
+    });
+  });
+
+  describe('deshacer con aprobación, lote por lote', () => {
+    const asked = async () => {
+      const { store, main } = await booked();
+      await govern(store);
+      const sku = `P-${w.uid()}`;
+      const run = await w.preview(store, [products(sku), batches(...two(sku, main.code))]);
+      await w.load(store, run);
+      await w.inStore(store, () => w['undoService'].requestApproval(run.public_id, ONLY('inventory_batches')));
+      const gates = await w.db().workflow_approval_gates.findMany({ where: { store_id: store.store_id }, orderBy: { id: 'asc' } });
+      expect(gates).toHaveLength(2);
+      const l1 = (await w.db().inventory_batches.findFirstOrThrow({ where: { batch_number: 'L1', products: { store_id: store.store_id, sku } } })).id;
+      return { store, sku, run, of: (first: boolean) => gates.find((gate: any) => (gate.request.args[0].batch_id === l1) === first) };
+    };
+    const set = (gate: any, status: string) => w.db().workflow_approval_gates.update({ where: { id: gate.id }, data: { status } });
+
+    it('con las dos aprobadas, cada lote queda en 0 una sola vez', async () => {
+      const { store, sku, run, of } = await asked();
+      await set(of(true), 'approved');
+      await set(of(false), 'approved');
+      await w.undo(store, run, ONLY('inventory_batches'));
+      expect((await batchesOf(store, sku)).map((b) => b.quantity)).toEqual([0, 0]);
+      expect(await units(store, sku)).toBe(0);
+      expect(await adjustmentsOf(store, sku)).toHaveLength(4);
+      const spent = await w.db().workflow_approval_gates.findMany({ where: { store_id: store.store_id } });
+      expect(spent.map((gate: any) => [gate.status, gate.consumed_at !== null])).toEqual(Array(2).fill(['approved', true]));
+    });
+
+    it('con L2 aprobado y L1 rechazado, sale L2 y L1 se queda', async () => {
+      const { store, sku, run, of } = await asked();
+      await set(of(true), 'rejected');
+      await set(of(false), 'approved');
+      await w.undo(store, run, ONLY('inventory_batches'));
+      expect((await batchesOf(store, sku)).map((b) => [b.batch, b.quantity])).toEqual([['L1', 30], ['L2', 0]]);
+      expect(await units(store, sku)).toBe(30);
+    });
+  });
+
+  describe('el dinero de los lotes', () => {
+    it('30 y 20 a $4.000 dejan $200.000 en los asientos, y deshacer los reversa', async () => {
+      const { store, main } = await booked();
+      const sku = `P-${w.uid()}`;
+      const run = await w.preview(store, [products(sku), batches(...two(sku, main.code))]);
+      await w.load(store, run);
+      const loaded = await entriesOf(store, 2);
+      expect(loaded.map(debitOf)).toEqual([120_000, 80_000]);
+      await w.undo(store, run, ONLY('inventory_batches'));
+      const all = await entriesOf(store, 4);
+      expect(all).toHaveLength(4);
+      expect(all.slice(2).map((entry) => entry.reversal_of_entry_id).sort()).toEqual(loaded.map((entry) => entry.id).sort());
+      // Account by account, nothing is left.
+      const left = new Map<number, number>();
+      for (const line of all.flatMap((entry) => entry.accounting_entry_lines)) {
+        left.set(line.account_id, (left.get(line.account_id) ?? 0) + Number(line.debit_amount) - Number(line.credit_amount));
+      }
+      expect([...left.values()].every((amount) => amount === 0)).toBe(true);
+    });
+
+    it('dos lotes con costos distintos: el producto queda en $4.400 y deshacer lo devuelve a $4.000', async () => {
+      const { store, main } = await booked();
+      const sku = `P-${w.uid()}`;
+      const [l1, l2] = two(sku, main.code);
+      const run = await w.preview(store, [products(sku), batches({ ...l1, unit_cost: 4_000 }, { ...l2, unit_cost: 5_000 })]);
+      await w.load(store, run);
+      expect(await costOf(store, sku)).toBe(4_400);
+      await w.undo(store, run, ONLY('inventory_batches'));
+      expect(await units(store, sku)).toBe(0);
+      expect(await costOf(store, sku)).toBe(4_000);
+    });
+  });
+
+  it('si salieron unidades del producto en una bodega, sus lotes de esa bodega se quedan; los de otra se deshacen', async () => {
+    const { store, main } = await booked();
+    const north = await place(store, 'N1');
+    const sku = `P-${w.uid()}`;
+    const run = await w.preview(store, [products(sku), batches(...two(sku, main.code), { sku, batch: 'L3', location: north.code, quantity: 5 })]);
+    await w.load(store, run);
+    const l1 = await w.db().inventory_batches.findFirstOrThrow({ where: { batch_number: 'L1', products: { store_id: store.store_id, sku } } });
+    await w.inStore(store, () =>
+      w.app.get(InventoryAdjustmentsService, { strict: false }).createAdjustment({ product_id: l1.product_id, location_id: main.id, batch_id: l1.id, type: 'damage', quantity_after: 25 } as never),
+    );
+    await w.undo(store, run, ONLY('inventory_batches'));
+    expect((await batchesOf(store, sku)).map((b) => [b.batch, b.quantity])).toEqual([['L1', 25], ['L2', 20], ['L3', 0]]);
+    expect((await w.items(run, 'inventory_batches')).map((item) => item.revert_reason)).toEqual(['stock_moved_after', 'stock_moved_after', null]);
+  });
+
+  it('un lote agotado (0 unidades) no es un error: queda fuera con su motivo', async () => {
+    const { store, main } = await booked();
+    const sku = `P-${w.uid()}`;
+    const run = await w.preview(store, [products(sku), batches(...two(sku, main.code), { sku, batch: 'L0', location: main.code, quantity: 0 })]);
+    expect((await w.rows(run)).map((row) => [row.action, row.errors.map((e: any) => e.code)]).slice(1)).toEqual([['create', []], ['create', []], ['skip', ['batch_empty']]]);
+    expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+    expect(await units(store, sku)).toBe(50);
+    expect((await outcomes(run)).at(-1)).toEqual(['excluded', 'batch_empty']);
+  });
+
+  it('si alguien crea el mismo lote justo al escribirlo, la fila dice que ya existe y no queda nada de ella', async () => {
+    const { store, main } = await booked();
+    const sku = `P-${w.uid()}`;
+    const run = await w.preview(store, [products(sku), batches(...two(sku, main.code))]);
+    const proto = InventoryBatchesImportTarget.prototype as any;
+    const real = proto.batchNumbered;
+    let asked = 0;
+    // The second look at L1 is the one of the write: whoever wins the race wrote it right after.
+    const spy = jest.spyOn(proto, 'batchNumbered').mockImplementation(async function (this: unknown, ...args: any[]) {
+      const found = await real.apply(this, args);
+      if (args[3] === 'L1' && (asked += 1) === 2) {
+        await args[0].inventory_batches.create({ data: { product_id: args[2], batch_number: 'L1', quantity: 0, location_id: main.id } });
+      }
+      return found;
+    });
+    try {
+      await w.load(store, run);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(asked).toBe(2);
+    expect((await outcomes(run)).slice(-2)).toEqual([['error', 'batch_exists'], ['created', null]]);
+    expect((await batchesOf(store, sku)).map((b) => [b.batch, b.quantity])).toEqual([['L2', 20]]);
+    expect(await units(store, sku)).toBe(20);
+  });
+
+  describe('«Dividir en 2 importaciones» (§12.1)', () => {
+    /** The cut at the end of the analysis, as if the file had 50.001 rows. */
+    const divide = async (store: WorldStore, run: any): Promise<[any, any]> => {
+      const split = w.app.get(ImportSplitService, { strict: false });
+      const split_group_id = randomUUID();
+      await w.db().import_runs.update({ where: { id: run.id }, data: { status: 'analyzing', split_group_id, split_part: 1 } });
+      const counts = ['stagedRows', 'loadRows'].map((count) => jest.spyOn(split as any, count).mockResolvedValue(50_001));
+      try {
+        expect(await w.inStore(store, () => split.closeStructure({ id: run.id }))).toMatchObject({ kind: 'split' });
+      } finally {
+        for (const count of counts) count.mockRestore();
+      }
+      await w.db().import_runs.update({ where: { id: run.id }, data: { status: 'ready' } });
+      const other = await w.db().import_runs.findFirstOrThrow({ where: { split_group_id, split_part: 2 } });
+      for (const part of [run, other]) {
+        for (const { id } of await w.db().import_tables.findMany({ where: { run_id: part.id }, orderBy: { id: 'asc' } })) {
+          await w.inStore(store, () => w['validation'].revalidateTable(part, id));
+        }
+      }
+      return [run, other];
+    };
+    /** Batches 30 + 20 of each product, all of L1 first: cut by the middle, each product would be in both parts. */
+    const lots = (skus: string[], code: string): WorldSheet => batches(...[0, 1].flatMap((at) => skus.map((sku) => two(sku, code)[at])));
+    const partsOf = async (parts: any[]): Promise<Map<string, Set<number>>> => {
+      const out = new Map<string, Set<number>>();
+      for (const [at, part] of parts.entries()) {
+        for (const row of await w.db().import_staging_rows.findMany({ where: { run_id: part.id, table: { is: { target_key: { not: 'products' } } } } })) {
+          out.set(row.data.sku, (out.get(row.data.sku) ?? new Set()).add(at + 1));
+        }
+      }
+      return out;
+    };
+
+    it('los lotes de un producto y su existencia van a la misma parte: nadie pregunta algo falso y entran las 50 de cada uno, por lotes', async () => {
+      const { store, main } = await booked();
+      const skus = Array.from({ length: 6 }, () => `P-${w.uid()}`);
+      const run = await w.preview(store, [products(...skus), stock(...skus.map((sku) => ({ sku, location: main.code, quantity: 50 }))), lots(skus, main.code)]);
+      const parts = await divide(store, run);
+      const where = await partsOf(parts);
+      expect([...where.values()].every((found) => found.size === 1)).toBe(true);
+      expect(new Set([...where.values()].flatMap((found) => [...found]))).toEqual(new Set([1, 2]));
+      for (const part of parts) expect(await cardOf(part)).toBeNull();
+      for (const part of parts) expect(await w.load(store, part)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+      for (const sku of skus) {
+        expect(await units(store, sku)).toBe(50);
+        expect((await batchesOf(store, sku)).map((b) => [b.batch, b.quantity, b.expires])).toEqual([['L1', 30, '2027-01-10'], ['L2', 20, '2027-09-15']]);
+      }
+    });
+
+    it('con «Cantidad» en Productos, los lotes de esos productos van con ella a la parte 1 y no entran 50 sin lote', async () => {
+      const { store, main } = await booked();
+      const [counted, others] = [[`A-${w.uid()}`, `B-${w.uid()}`], Array.from({ length: 8 }, () => `P-${w.uid()}`)];
+      const sheet = products(...counted);
+      const run = await w.preview(store, [
+        { ...sheet, rows: sheet.rows.map((row) => ({ ...row, stock_quantity: 50 })) }, products(...others), lots([...others, ...counted], main.code),
+      ]);
+      const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' }, orderBy: { id: 'asc' } });
+      await w.db().import_tables.update({
+        where: { id: table.id },
+        data: { column_map: table.column_map.map((entry: any) => (entry.field === 'stock_quantity' ? { ...entry, movement: 'initial_stock' } : entry)) },
+      });
+      await w.answer(store, run, 'movement', 'initial_stock');
+      const parts = await divide(store, run);
+      const where = await partsOf(parts);
+      for (const sku of counted) expect(where.get(sku)).toEqual(new Set([1]));
+      for (const part of parts) expect(await cardOf(part)).toBeNull();
+      for (const part of parts) expect(await w.load(store, part)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+      for (const sku of [...counted, ...others]) {
+        expect(await units(store, sku)).toBe(50);
+        expect((await batchesOf(store, sku)).map((b) => b.quantity)).toEqual([30, 20]);
+      }
+    });
   });
 });

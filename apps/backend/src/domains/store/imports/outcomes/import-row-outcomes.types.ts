@@ -24,6 +24,8 @@ export const IMPORT_OUTCOME_CODES = {
   stockInBatches: 'stock_in_batches',
   /** Batch of a product whose stock the person chose to load without batches (u6-08). */
   batchNotChosen: 'batch_not_chosen',
+  /** Batch without units: there is nothing to load (u6-08). */
+  batchEmpty: 'batch_empty',
   /** The module gave no answer for the row: it was not written. */
   notWritten: 'not_written',
 } as const;

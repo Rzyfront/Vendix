@@ -130,6 +130,7 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_OUTCOME_CODES.notWritten]: 'La fila no se cargó.',
   [IMPORT_OUTCOME_CODES.stockInBatches]: 'La existencia de este producto se carga con sus lotes.',
   [IMPORT_OUTCOME_CODES.batchNotChosen]: 'Elegiste cargar la existencia de este producto sin sus lotes.',
+  [IMPORT_OUTCOME_CODES.batchEmpty]: 'El lote no tiene unidades: no hay nada que cargar.',
   [IMPORT_CHOICE_CODES.changed]: 'Cambió en tu tienda después de la vista previa y se dejó como está.',
   [IMPORT_CHOICE_CODES.repeated]: 'Otra fila de la importación ya cambió este registro.',
   [IMPORT_CHOICE_CODES.nothing]: 'El archivo dice lo mismo que ya tienes.',

@@ -18,6 +18,8 @@ export const BATCHES_KEY = 'inventory_batches' satisfies ImportTargetKey;
 export const STOCK_IN_BATCHES = IMPORT_OUTCOME_CODES.stockInBatches;
 /** Batches left out because the person chose the stock without them. */
 export const BATCH_NOT_CHOSEN = IMPORT_OUTCOME_CODES.batchNotChosen;
+/** Rows of a sheet of batches without units: there is nothing to load. */
+export const BATCH_EMPTY = IMPORT_OUTCOME_CODES.batchEmpty;
 
 const NONE: ReadonlySet<string> = new Set();
 

@@ -1,4 +1,4 @@
-import { HttpException, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -549,6 +549,8 @@ export interface WritePlan {
   warning?: string;
   /** Code of `warning` in the preview; without it, `count_fallback`. */
   warning_code?: string;
+  /** Units without batch next to the batches of their product (u6-08). */
+  beside_batches?: true;
 }
 
 export interface RowPlanInput {
@@ -671,6 +673,16 @@ const TOLD_REFUSALS: ReadonlySet<string> = new Set([
 /** The write came back without its row: of the moment, whatever the row says. */
 const isWriteLost = (error: unknown): boolean => error instanceof VendixHttpException && error.errorCode === ErrorCodes.SYS_BUSY_001.code;
 
+/** Refusal found while writing, with the code and the text of the row (the batch somebody made meanwhile). */
+export class StockRowRefused extends HttpException {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message, HttpStatus.CONFLICT);
+  }
+}
+
 /** Text of the row for a refusal of the writer (its 400/404/409): never the internal one (u5-56). */
 function refusalMessage(error: HttpException): string {
   // The writer says this one without a code of its own.
@@ -686,9 +698,9 @@ export const issue = (
   severity: 'error' | 'warning' = 'error',
 ): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
 
-/** The quantity of the row is already in the batches of the product. */
 /** Reference of a stock whose product has no batch in the import: no batch has this id. */
 const NO_BATCH = 0;
+/** The quantity of the row is already in the batches of the product. */
 const STOCK_IN_BATCHES_ISSUE = issue(
   'quantity',
   STOCK_IN_BATCHES,
@@ -940,6 +952,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     _input: { store_id: number; organization_id: number; parsed: ParsedRow; product: ProductRef; plan: WritePlan },
   ): Promise<WritePlan> {
     return _input.plan;
+  }
+
+  /** Record a written row is, for its item and its result. Here, its adjustment. */
+  protected recordId(_plan: WritePlan, adjustmentId: number): number {
+    return adjustmentId;
   }
 
   /** Why else the stock of an item stays, besides what the probe sees. Here, nothing. */
@@ -2399,7 +2416,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         });
         if (state === 'rejected') continue;
         onHand.set(comp.key, Number(comp.dto.quantity_after));
-        if (!settled) waiting.add(comp.key);
+        // What the units without batch of its warehouse will see.
+        if (comp.place) onHand.set(comp.place.key, (onHand.get(comp.place.key) ?? comp.place.quantity) - comp.change);
+        if (!settled) for (const key of [comp.key, comp.place?.key]) if (key) waiting.add(key);
       } catch (error) {
         if (!onError) throw error;
         onError(item, error as Error);
@@ -2779,7 +2798,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         results.push({
           row_id: rowId,
           status: 'created',
-          entity_id: ready.dto.batch_id ?? written.adjustment_id,
+          entity_id: this.recordId(ready, written.adjustment_id),
           effects: written.effects,
           movement: plan.movement,
           adjustment_type: written.adjustment_type,
@@ -2794,7 +2813,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         if (isWriteLost(error)) throw new ImportStockWriteLostError((error as Error).message);
         if (!(error instanceof HttpException)) throw error;
         this.logger.warn(`[ImportStock] run=${ctx.run_public_id} row=${row.id} refused: ${error.message}`);
-        fail('write_failed', refusalMessage(error));
+        if (error instanceof StockRowRefused) fail(error.code, error.message);
+        else fail('write_failed', refusalMessage(error));
       }
     }
     return results;
@@ -2923,6 +2943,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       this.adjustments.createAdjustmentInTransaction(tx, plan.dto, {
         approval: input.decision,
         source_module: input.mark,
+        ...(plan.beside_batches ? { beside_batches: true } : {}),
       }),
     );
     const adjustmentId = toId(result.adjustment.id);
@@ -3193,7 +3214,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     /** What was already read for all of them. */
     reads?: RevertReads,
   ): Promise<
-    | { key: string; dto: CreateAdjustmentDto; adjustment: ImportRunEffect; current: StockRow | null; change: number }
+    | {
+        key: string;
+        dto: CreateAdjustmentDto;
+        adjustment: ImportRunEffect;
+        current: StockRow | null;
+        change: number;
+        /** Only a batch: the warehouse its units leave too, and what it has now. */
+        place?: { key: string; quantity: number };
+      }
     | { blocked: RevertBlockReason; incomplete?: true }
     | null
   > {
