@@ -45,6 +45,17 @@
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
 
+**Usar el premio** (`loyalty/rewards/`)
+- Manda la fila de `loyalty_rewards`; el cupón personal (`loyalty_reward_id`) es solo la forma de descontarlo. Vigencia, cupo y dueño salen del premio, no del cupón.
+- Mientras una orden tenga el cupón de un premio, el premio está apartado o usado para ella. Se aparta antes de guardar el pago o llamar a la pasarela y queda usado cuando entra el dinero, la venta queda en $0 o se confirma a crédito. Contra entrega o pago por confirmar: apartado.
+- `claimLoyaltyRewardInTx` y `releaseLoyaltyRewardInTx` son las únicas que lo cambian. Repetirlas no cambia nada y nunca pasan de usado a apartado.
+- Descuenta una unidad de una sola línea, hasta su precio de catálogo y después de la promoción. Los adicionales se pagan. Sin su producto en esa sede, descuenta lo que valía al ganarlo.
+- Vuelve a la tarjeta cuando se cancela la orden o se devuelve completa la línea que entregó, no porque la orden diga `refunded`. Le queda su vencimiento o una semana, lo que sea más tarde.
+- Un premio que ya es de una orden abierta se cobra aunque venza o se apague la función.
+- `validate` solo acepta un premio de quien también lo aparta (`opts.loyalty`); para los demás el código no existe.
+- `loyalty-reward-sweep`, cada 5 minutos, pone cada premio como dice su orden.
+- IVA e INC: la misma regla de los cupones (`coupon-line-discount.util`, `order-discount-tax.util`); se cambia ahí.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -61,7 +72,8 @@
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
 - [ ] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [ ] T4 Tarjeta del cliente y caja
-- [ ] T5 Premios
+- [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
+- [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [ ] T6b Google Wallet, avisos y campañas
 
@@ -80,3 +92,6 @@
 - 2026-12-29 · Pendiente en `fidelidad-config`: guardar la hora de la pausa (y del bloqueo de una tarjeta). Hoy una compra pagada antes de la pausa y evaluada después se queda sin sello, porque nadie sabe cuándo se pausó.
 - 2026-12-29 · Por confirmar en `fidelidad-config`: pasar de «Termina» a «Empieza otra» no reabre las tarjetas ya completas. Si se deja así, la pantalla debe avisarlo.
 - 2026-12-29 · Pendiente en `fidelidad-sellos`: si el avance guardado no es la suma del libro, abrir un incidente; hoy solo queda en el registro del servidor.
+- 2026-12-30 · T5a. Sin migraciones. La pantalla de caja pide el código con `POST store/loyalty/rewards/:id/prepare` y lo manda como cualquier cupón.
+- 2026-12-30 · Límites conocidos: devolver solo algunas unidades de la línea del premio no lo devuelve; cancelar algunas unidades fuera de una mesa reparte el descuento; con lista de precios menor al catálogo, un adicional puede quedar cubierto hasta el precio de catálogo.
+- 2026-12-30 · Encontrado, sin tocar: 20 cobros a la vez en un mismo proceso agotan las 20 conexiones a la base (`DATABASE_POOL_MAX`) y todos fallan a los 20 segundos, con premio o sin él.
