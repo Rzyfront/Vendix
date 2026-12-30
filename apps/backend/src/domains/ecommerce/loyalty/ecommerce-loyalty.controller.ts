@@ -10,12 +10,11 @@ import {
   Req,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import type { Request } from 'express';
 import { OptionalAuth } from '@common/decorators/optional-auth.decorator';
 import { extractClientIp } from '@common/utils/client-ip.util';
 import { EnrollLoyaltyDto, LoyaltyPreferencesDto } from './dto/loyalty-public.dto';
 import { EcommerceLoyaltyService } from './ecommerce-loyalty.service';
-import { LoyaltySiteService } from './loyalty-site.service';
+import { LoyaltySiteService, type SiteRequest } from './loyalty-site.service';
 
 const CARD = 'x-loyalty-card';
 const DEVICE = 'x-loyalty-device';
@@ -37,7 +36,7 @@ export class EcommerceLoyaltyController {
 
   @Get('offer')
   @Header('Cache-Control', 'no-store')
-  async offer(@Req() req: Request) {
+  async offer(@Req() req: SiteRequest) {
     return { success: true, data: await this.loyalty.offer(await this.sites.resolve(req)) };
   }
 
@@ -46,7 +45,7 @@ export class EcommerceLoyaltyController {
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
   async enroll(
-    @Req() req: Request,
+    @Req() req: SiteRequest,
     @Body() dto: EnrollLoyaltyDto,
     @Headers(DEVICE) device?: string,
   ) {
@@ -60,14 +59,14 @@ export class EcommerceLoyaltyController {
   @Get('card')
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
-  async card(@Req() req: Request, @Headers(CARD) token?: string) {
+  async card(@Req() req: SiteRequest, @Headers(CARD) token?: string) {
     return { success: true, data: await this.loyalty.card(await this.sites.resolve(req), token) };
   }
 
   @Patch('card/preferences')
   @Header('Cache-Control', 'no-store')
   async preferences(
-    @Req() req: Request,
+    @Req() req: SiteRequest,
     @Body() dto: LoyaltyPreferencesDto,
     @Headers(CARD) token?: string,
   ) {
@@ -78,7 +77,7 @@ export class EcommerceLoyaltyController {
   @Post('card/close')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  async close(@Req() req: Request, @Headers(CARD) token?: string) {
+  async close(@Req() req: SiteRequest, @Headers(CARD) token?: string) {
     return { success: true, data: await this.loyalty.close(await this.sites.resolve(req), token) };
   }
 }

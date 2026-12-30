@@ -14,7 +14,7 @@ export interface LoyaltySite {
 }
 
 type Tenant = { store_id?: number | null; organization_id?: number | null };
-type SiteRequest = Request & {
+export type SiteRequest = Request & {
   domain_context?: Tenant;
   user?: { id: number; store_id?: number | null };
 };
