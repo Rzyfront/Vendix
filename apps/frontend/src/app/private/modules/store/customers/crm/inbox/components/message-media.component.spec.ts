@@ -107,7 +107,12 @@ describe('MessageMediaComponent (QUI-1524)', () => {
     await render(file({ url: BROKEN }));
     await until(() => !!el('media-failed'));
     expect(el('media-image')).toBeNull();
-    expect(el('media-failed')?.textContent).toContain('Descargar');
+    const button = [...(el('media-failed')?.querySelectorAll('button') ?? [])].find((item) =>
+      item.textContent?.includes('Descargar'),
+    );
+    const open = spyOn(window, 'open');
+    button?.click();
+    expect(open).toHaveBeenCalledOnceWith(BROKEN, '_blank', 'noopener');
   });
 
   it('«Reintentar» shows the file again with the last URL signed', async () => {
@@ -202,24 +207,22 @@ describe('MessageMediaComponent (QUI-1524)', () => {
     expect(el('document-detail')?.textContent?.trim()).toBe('XLSX');
   });
 
-  it('downloads by the URL signed as attachment; without it, opens the file in a window', async () => {
+  it('downloads in a new window, so a failure does not replace the inbox', async () => {
     const url = 'https://files.example/1.bin?sig=1';
     const download_url = 'https://files.example/1.bin?attachment=pedido.xlsx';
     await render(file({ type: 'document', filename: 'pedido.xlsx', url, download_url }));
-    const followed: string[] = [];
-    spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
-      followed.push(this.href);
-    });
     const open = spyOn(window, 'open');
+    const follow = spyOn(HTMLAnchorElement.prototype, 'click');
     el('media-download')?.click();
-    expect(followed).toEqual([download_url]);
-    expect(open).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledOnceWith(download_url, '_blank', 'noopener');
+    expect(follow).not.toHaveBeenCalled();
 
+    // An API not updated yet does not send it.
+    open.calls.reset();
     fixture.componentRef.setInput('media', file({ type: 'document', url }));
     fixture.detectChanges();
     el('media-download')?.click();
-    expect(followed.length).toBe(1);
-    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener');
+    expect(open).toHaveBeenCalledOnceWith(url, '_blank', 'noopener');
   });
 
   it('a file that never arrived says so quietly, even without a type', async () => {

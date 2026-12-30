@@ -1,5 +1,4 @@
 import type { CrmMessage, CrmMessageMedia } from '../crm-inbox.interface';
-import { followDownloadUrl } from '../crm-inbox.utils';
 
 /** How the inbox shows a file (QUI-1524). */
 export type MediaKind = 'image' | 'sticker' | 'video' | 'audio' | 'pdf' | 'document';
@@ -119,11 +118,12 @@ export function clock(seconds: number | null): string {
 
 /**
  * Saves the file with its name: the API signs `downloadUrl` as an attachment.
- * Without it (an API not updated yet) the file opens in a new window.
+ * Without it (an API not updated yet) the file is just opened. Always in a new
+ * window: if the storage answers with an error or there is no connection, that
+ * page must not replace the inbox and the message being written.
  */
 export function downloadMedia(downloadUrl: string | null | undefined, url: string): void {
-  if (downloadUrl) followDownloadUrl(downloadUrl);
-  else window.open(url, '_blank', 'noopener');
+  window.open(downloadUrl ?? url, '_blank', 'noopener');
 }
 
 let playing: HTMLAudioElement | null = null;

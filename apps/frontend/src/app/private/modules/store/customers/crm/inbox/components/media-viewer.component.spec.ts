@@ -57,15 +57,12 @@ describe('MediaViewerComponent (QUI-1524)', () => {
     expect(el('viewer-download')).not.toBeNull();
   });
 
-  it('downloads by the URL signed as attachment', async () => {
+  it('downloads in a new window by the URL signed as attachment', async () => {
     const downloadUrl = 'https://files.example/a.jpg?attachment=camisa.jpg';
     await render({ downloadUrl });
-    const followed: string[] = [];
-    spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
-      followed.push(this.href);
-    });
+    const open = spyOn(window, 'open');
     el('viewer-download').click();
-    expect(followed).toEqual([downloadUrl]);
+    expect(open).toHaveBeenCalledOnceWith(downloadUrl, '_blank', 'noopener');
   });
 
   it('closes with the X and with a click outside, not with a click on the photo', async () => {
