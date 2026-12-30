@@ -26,6 +26,7 @@ import {
   AI_TOPUP_ALLOWED_SUBSCRIPTION_STATES,
   AI_TOPUP_LATE_APPROVAL_BATCH,
   AI_TOPUP_LATE_APPROVAL_MS,
+  AI_TOPUP_LATE_CHECK_BEFORE_SALE,
   AI_TOPUP_LOOKUP_TIMEOUT_MS,
   AI_TOPUP_PENDING_ORPHAN_MS,
   AI_TOPUP_RECONCILE_BATCH,
@@ -54,6 +55,9 @@ export const AI_TOPUP_PAYMENT_SOURCE_REVOKED = 'payment_source_revoked';
 
 /** The person left a window payment to start another one (QUI-1475). */
 export const AI_TOPUP_ABANDONED = 'abandoned';
+
+/** The bank never settled it: it stops blocking, but a late approval still counts. */
+export const AI_TOPUP_BANK_TIMEOUT = 'bank_timeout';
 
 const AI_TOPUP_AMOUNT_MISMATCH = 'amount_mismatch';
 
@@ -189,7 +193,9 @@ type GatewayOutcome = { method?: string | null } & (
  *  - A purchase is idempotent per `(store_id, idempotency_key)`: repeating it
  *    never opens a second charge.
  *  - At most one pending top-up per store (partial unique index): a second
- *    purchase while one is in flight returns the in-flight one.
+ *    purchase while one is in flight returns the in-flight one. While the bank
+ *    works on a payment nobody can leave it nor pay another: it is over when
+ *    the bank approves or rejects it, or after `AI_TOPUP_LATE_APPROVAL_MS`.
  *  - Tokens are credited ONLY when the gateway reports the charge APPROVED for
  *    the exact amount. Pending, unknown or failed charges credit nothing.
  *  - Crediting is a conditional `pending → paid` update, so a repeated
@@ -408,14 +414,12 @@ export class AiTopupService {
   /**
    * The person gives up an unfinished window payment to start another one. The
    * gateway is asked first: if it was paid, it is credited instead of closed.
-   * If the bank approves it later anyway, its tokens are still credited; a
-   * payment the bank is already working on is only left when the person accepts
-   * that both could be charged.
+   * If the bank approves it later anyway, its tokens are still credited. A
+   * payment the bank is already working on cannot be left.
    */
   async abandon(
     storeId: number,
     topupId: number,
-    input: { acceptDoubleCharge?: boolean } = {},
     now: Date = new Date(),
   ): Promise<AiTopupView> {
     const row = await this.findOwned(storeId, topupId);
@@ -429,12 +433,8 @@ export class AiTopupService {
         'No pudimos confirmar ese pago con el banco. Intenta de nuevo en un momento.',
       );
     }
-    const working = !this.isAwaitingPayment(current) && !input.acceptDoubleCharge;
-    if (current.state !== 'pending' || working) return this.toView(current, now);
-    return this.toView(
-      await this.closeAbandoned(current, now, input.acceptDoubleCharge),
-      now,
-    );
+    if (!this.isAwaitingPayment(current)) return this.toView(current, now);
+    return this.toView(await this.closeAbandoned(current, now), now);
   }
 
   // ------------------------------------------------------------------
@@ -658,9 +658,18 @@ export class AiTopupService {
     const closed = (await this.prisma.store_ai_topups.findMany({
       where: {
         state: 'failed',
-        payment_method: 'checkout',
-        failure_reason: { not: AI_TOPUP_AMOUNT_MISMATCH },
-        created_at: { gte: new Date(now.getTime() - AI_TOPUP_LATE_APPROVAL_MS) },
+        OR: [
+          {
+            payment_method: 'checkout',
+            failure_reason: { not: AI_TOPUP_AMOUNT_MISMATCH },
+            created_at: { gte: new Date(now.getTime() - AI_TOPUP_LATE_APPROVAL_MS) },
+          },
+          // It was already that old when it stopped blocking: as long again.
+          {
+            failure_reason: AI_TOPUP_BANK_TIMEOUT,
+            created_at: { gte: new Date(now.getTime() - 2 * AI_TOPUP_LATE_APPROVAL_MS) },
+          },
+        ],
       },
       orderBy: [{ updated_at: 'asc' }, { id: 'asc' }],
       take: AI_TOPUP_LATE_APPROVAL_BATCH,
@@ -854,24 +863,31 @@ export class AiTopupService {
     const inFlight = (await this.prisma.store_ai_topups.findFirst({
       where: { store_id: storeId, state: 'pending' },
     })) as TopupRow | null;
+    let unpaidWindow: TopupRow | null = null;
     if (inFlight) {
       const { row: current, verified } = await this.reconcile(inFlight, now);
       if (current.state === 'pending') {
         if (!verified || !this.isAwaitingPayment(current)) {
           return this.toView(current, now, verified);
         }
-        if (paymentMethod === 'checkout' && this.isSameSale(current, offer)) {
-          return this.withCheckout(current, input, now);
-        }
-        const closed = await this.closeAbandoned(current, now);
-        // Paid, or taken by the bank, in the meantime: show it instead of
-        // charging again.
-        if (closed.state !== 'failed') return this.toView(closed, now);
+        unpaidWindow = current;
       } else if (current.state === 'paid') {
         // This request is what found out it was approved: the person did not
         // know, so it is shown instead of charging another one.
         return this.toView(current, now);
       }
+    }
+    // A window left or rejected before may have been paid afterwards.
+    const late = await this.findLatePayment(storeId, unpaidWindow, inFlight?.id ?? null, now);
+    if (late) return this.toView(late, now);
+    if (unpaidWindow) {
+      if (paymentMethod === 'checkout' && this.isSameSale(unpaidWindow, offer)) {
+        return this.withCheckout(unpaidWindow, input, now);
+      }
+      const closed = await this.closeAbandoned(unpaidWindow, now);
+      // Paid, or taken by the bank, in the meantime: show it instead of
+      // charging again.
+      if (closed.state !== 'failed') return this.toView(closed, now);
     }
 
     const subscription = await this.prisma.store_subscriptions.findUnique({
@@ -1040,17 +1056,85 @@ export class AiTopupService {
   }
 
   /**
-   * An approval can still credit this row: it is pending, or it is a window
-   * payment that was closed (rejected, left or expired) before the bank
-   * answered.
+   * An approval can still credit this row: it is pending, or it was closed
+   * before the bank answered (a window rejected, left or expired, or any
+   * payment the bank did not settle in time).
    */
   private canStillBePaid(row: TopupRow): boolean {
     return (
       row.state === 'pending' ||
       (row.state === 'failed' &&
-        row.payment_method === 'checkout' &&
+        (row.payment_method === 'checkout' || row.failure_reason === AI_TOPUP_BANK_TIMEOUT) &&
         row.failure_reason !== AI_TOPUP_AMOUNT_MISMATCH)
     );
+  }
+
+  /** The payment of the row the bank is still working on, unless it ran out of time. */
+  private paymentInBank(
+    row: TopupRow,
+    txns: WompiTransactionData[],
+    now: Date,
+  ): { txn: WompiTransactionData; expired: boolean } | null {
+    const txn = this.latestOf(
+      txns.filter((t) => t.status === WompiTransactionStatus.PENDING),
+    );
+    if (!txn) return null;
+    const startedAt = new Date(txn.created_at).getTime();
+    const since = Number.isNaN(startedAt) ? row.created_at.getTime() : startedAt;
+    return { txn, expired: now.getTime() - since >= AI_TOPUP_LATE_APPROVAL_MS };
+  }
+
+  /**
+   * One top-up at a time (QUI-1475): a window that was closed can still be paid
+   * from the tab where it stayed open. Returns that payment when the bank is
+   * working on it or just approved it. A window opened later and not paid yet
+   * (`unpaidWindow`) gives it its place. If the gateway does not answer about a
+   * window of the last hour, nothing else is sold until it does.
+   */
+  private async findLatePayment(
+    storeId: number,
+    unpaidWindow: TopupRow | null,
+    alreadyAskedId: number | null,
+    now: Date,
+  ): Promise<TopupRow | null> {
+    const rows = (await this.prisma.store_ai_topups.findMany({
+      where: {
+        store_id: storeId,
+        state: 'failed',
+        payment_method: 'checkout',
+        failure_reason: { not: AI_TOPUP_AMOUNT_MISMATCH },
+        created_at: { gte: new Date(now.getTime() - AI_TOPUP_LATE_APPROVAL_MS) },
+        ...(alreadyAskedId !== null ? { id: { not: alreadyAskedId } } : {}),
+      },
+      orderBy: { id: 'desc' },
+      take: AI_TOPUP_LATE_CHECK_BEFORE_SALE,
+    })) as TopupRow[];
+    const answers = await Promise.all(rows.map((r) => this.lookupByReference(r.reference)));
+
+    let blocking = unpaidWindow;
+    let unanswered = false;
+    for (const [index, row] of rows.entries()) {
+      const txns = answers[index];
+      // Not answered is not «nobody paid it».
+      unanswered ||= txns === null && now.getTime() - row.created_at.getTime() < AI_TOPUP_PENDING_ORPHAN_MS;
+      if (!txns?.length) continue;
+      let after = await this.applyTransactions(row, txns, now);
+      const inBank = this.paymentInBank(row, txns, now);
+      if (after.state === 'failed' && blocking && inBank && !inBank.expired) {
+        const closed = await this.closeAbandoned(blocking, now);
+        if (closed.state !== 'failed') return closed;
+        blocking = null;
+        after = await this.applyTransactions(after, txns, now);
+      }
+      if (after.state === 'pending' || after.state === 'paid') return after;
+    }
+    if (unanswered) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_TOPUP_008,
+        'No pudimos confirmar con el banco si tu pago anterior se hizo. No se cobró nada nuevo: intenta de nuevo en un momento.',
+      );
+    }
+    return null;
   }
 
   private isSameSale(row: TopupRow, offer: AiTopupOffer): boolean {
@@ -1149,20 +1233,11 @@ export class AiTopupService {
 
   /**
    * Closes a window payment nobody started. If another request learned in the
-   * meantime that the bank is working on it, it stays pending, unless the
-   * person accepted that both could be charged.
+   * meantime that the bank is working on it, it stays pending.
    */
-  private async closeAbandoned(
-    row: TopupRow,
-    now: Date,
-    acceptDoubleCharge = false,
-  ): Promise<TopupRow> {
+  private async closeAbandoned(row: TopupRow, now: Date): Promise<TopupRow> {
     await this.prisma.store_ai_topups.updateMany({
-      where: {
-        id: row.id,
-        state: 'pending',
-        ...(acceptDoubleCharge ? {} : { gateway_transaction_id: null }),
-      },
+      where: { id: row.id, state: 'pending', gateway_transaction_id: null },
       data: { state: 'failed', failure_reason: AI_TOPUP_ABANDONED, updated_at: now },
     });
     return (await this.prisma.store_ai_topups.findUnique({
@@ -1171,8 +1246,8 @@ export class AiTopupService {
   }
 
   /**
-   * Rejected and tried again inside the same window: the bank is working on
-   * it, so the row is pending again. If the store already has another payment
+   * Rejected or left, and tried again inside the same window: the bank is
+   * working on it, so the row is pending again. If the store already has another payment
    * in flight it stays closed; an approval credits it all the same.
    */
   private async reopen(
@@ -1338,7 +1413,7 @@ export class AiTopupService {
     const expectedCents = this.amountInCents(row);
     const method = outcome.method ? { gateway_payment_method: outcome.method } : {};
     const creditable =
-      row.payment_method === 'checkout'
+      row.payment_method === 'checkout' || row.failure_reason === AI_TOPUP_BANK_TIMEOUT
         ? { id: row.id, state: { in: ['pending', 'failed'] } }
         : { id: row.id, state: 'pending' };
 
@@ -1405,7 +1480,7 @@ export class AiTopupService {
           updated_at: now,
         },
       });
-      if (row.state === 'failed' && row.failure_reason !== AI_TOPUP_ABANDONED) {
+      if (row.state === 'failed') {
         await this.reopen(row, outcome.transactionId, method, now);
       }
     } else if (outcome.kind === 'unknown') {
@@ -1444,8 +1519,8 @@ export class AiTopupService {
     const approvals = txns.filter((t) => t.status === WompiTransactionStatus.APPROVED);
     // The same reference can be paid from two tabs: a newer rejection does not
     // settle the purchase while the bank still works on another payment of it.
-    const inProcess = txns.filter((t) => t.status === WompiTransactionStatus.PENDING);
-    const txn = approvals[0] ?? this.latestOf(inProcess) ?? this.latestOf(txns);
+    const inBank = this.paymentInBank(row, txns, now);
+    const txn = approvals[0] ?? inBank?.txn ?? this.latestOf(txns);
 
     if (!txn) {
       if (now.getTime() - row.created_at.getTime() >= AI_TOPUP_PENDING_ORPHAN_MS) {
@@ -1457,11 +1532,19 @@ export class AiTopupService {
       }
       return row;
     }
+    if (!approvals.length && inBank?.expired) {
+      // The bank never settled it: the store can pay another one.
+      return this.applyOutcome(
+        row,
+        { kind: 'rejected', transactionId: String(txn.id), reason: AI_TOPUP_BANK_TIMEOUT },
+        now,
+      );
+    }
     const after = await this.applyOutcome(
       row,
       this.outcomeFromTransaction(txn),
       now,
-      inProcess.length > 0,
+      inBank !== null,
     );
     if (approvals.length > 1) {
       if (after.state === 'paid') {

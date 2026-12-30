@@ -1775,6 +1775,28 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.isConfirmOpen()).toBeFalse();
     });
 
+    it('QUI-1488: confirmar una transferencia que espera al banco no dice «Pago confirmado»', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      const confirmPayment = jasmine.createSpy().and.returnValues(
+        of({ state: 'pending', payment_id: 9, awaiting_transfer: true }),
+        of({ state: 'succeeded', payment_id: 9 }),
+      );
+      Object.assign(api, { confirmPayment, listPayments: () => of([]) });
+
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(toast.info).toHaveBeenCalledOnceWith(jasmine.stringContaining('Transferencia por verificar en Pagos'));
+      expect(toast.success).not.toHaveBeenCalled();
+
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(toast.success).toHaveBeenCalledOnceWith('Pago confirmado');
+    });
+
+    it('QUI-1488: la transferencia que Pagos rechazó no se confirma de nuevo', () => {
+      component.session.set(account(false, 20000));
+      expect(component.confirmBlockedReason({ id: 9, amount: '20000', bank_rejected: true } as any)).toContain('no llegó');
+    });
+
     it('envía el monto que vio el cajero', () => {
       component.session.set(account(true, 8000));
       api.payTableSession.and.returnValue(new Subject<any>());
@@ -1920,6 +1942,10 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.openAddItems();
       expect(component.isAddItemsOpen()).toBeFalse();
       expect(component.addItemsBlockedReason()).toBe('Transferencia por verificar en Pagos');
+
+      // Solo espera el pago por QR de un comensal: la cuenta sigue abierta.
+      component.session.set({ ...open, order: { ...open.order!, state: 'draft', awaiting_transfer: true } });
+      expect(component.addItemsBlockedReason()).toBeNull();
     });
 
     it('«No cerrar mesa» deja la mesa abierta, sin cambios', async () => {

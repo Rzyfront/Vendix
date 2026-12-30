@@ -363,6 +363,21 @@ describe('PaymentMatchingService.loadPendingPayments', () => {
     const pending = await service.loadPendingPayments();
     expect(pending.map((p) => p.ref)).toEqual(['order_payment:12']);
   });
+
+  it('QUI-1488: el pago por QR que espera al banco se verifica con la cuenta de la mesa abierta', async () => {
+    const { prisma, service } = build();
+    const draft = { orders: { id: 911, state: 'draft', channel: 'ecommerce', users: null } };
+    const awaited = { table_session_id: 7, metadata: { awaiting_bank: true } };
+    prisma.payments.findMany.mockResolvedValue([
+      orderPaymentRow(10, { ...draft, state: 'pending', gateway_response: { table_session_id: 7 } }),
+      orderPaymentRow(11, { ...draft, state: 'pending', gateway_response: awaited }),
+      orderPaymentRow(12, {
+        orders: { ...draft.orders, state: 'cancelled' }, state: 'pending', gateway_response: awaited,
+      }),
+    ]);
+    const pending = await service.loadPendingPayments();
+    expect(pending).toEqual([expect.objectContaining({ ref: 'order_payment:11', at_table: true, awaiting_bank: true })]);
+  });
 });
 
 describe('PaymentMatchingService.candidatesForNotice', () => {

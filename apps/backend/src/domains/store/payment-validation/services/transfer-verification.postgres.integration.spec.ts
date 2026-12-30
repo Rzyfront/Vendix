@@ -369,6 +369,13 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
       expect(notifications.createAndBroadcast.mock.calls[0][4].refs.sort()).toEqual([table.ref, chat.ref].sort());
     });
 
+    it('el pago por QR cuenta desde que el mesero lo confirma, no desde que el comensal lo pidió', async () => {
+      const confirmed = new Date(Date.now() + 12 * MINUTE);
+      await awaitingBank('ecommerce', true, { awaiting_since: confirmed.toISOString() });
+      expect(await sweep(new Date(Date.now() + 13 * MINUTE))).toBe(0);
+      expect(await sweep(new Date(confirmed.getTime() + 11 * MINUTE))).toBe(1);
+    });
+
     it('no avisa si ya hay un aviso del banco que le sirve ni si alguien ya la verificó', async () => {
       const amount = nextAmount();
       await soldAtCounter(amount);

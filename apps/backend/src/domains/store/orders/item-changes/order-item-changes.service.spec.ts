@@ -635,6 +635,25 @@ describe('OrderItemChangesService (QUI-650)', () => {
     );
   });
 
+  it('QUI-1488: quitar una línea revisa lo que la mesa espera del banco; agregar, no', async () => {
+    const payments = [{
+      state: 'pending', amount: 100, gateway_response: { table_session_id: 7, metadata: { awaiting_bank: true } },
+    }];
+    const removing = build([mkLine(1), mkLine(2)], { payments });
+    const error = new VendixHttpException(ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001);
+    const refuses = jest.fn().mockRejectedValue(error);
+    (removing.orderFlow as any).assertAwaitedTransfersStillFitInTx = refuses;
+    await expect(applyV(removing, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' })).rejects.toBe(error);
+    expect(refuses).toHaveBeenCalledWith(removing.db, ORDER_ID);
+
+    // Dos líneas de 20 con impuesto de 2 cada una, más propina de 5.
+    const adding = build([mkLine(1), mkLine(2)], { payments, grand_total: 49 });
+    const untouched = jest.fn();
+    (adding.orderFlow as any).assertAwaitedTransfersStillFitInTx = untouched;
+    await applyV(adding, { update: [{ order_item_id: 1, quantity: 3 }] });
+    expect(untouched).not.toHaveBeenCalled();
+  });
+
   it('h) si cancelOrderItemInTx lanza, el error se propaga sin éxito falso', async () => {
     const ctx = build([mkLine(1), mkLine(2)]);
     const boom = new VendixHttpException(ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE, 'boom');

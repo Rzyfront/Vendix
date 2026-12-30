@@ -570,6 +570,13 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     expect(state.uses).toHaveLength(0);
   });
 
+  it('QUI-1488: el pago por QR de un comensal se valida aunque cubra solo su parte de la mesa', async () => {
+    const { service, prisma, orderFlow } = build({ payment: loaded({ at_table: true, awaiting_bank: true }) });
+    prisma.orders.findFirst.mockResolvedValue(orderRow({ grand_total: '150000', remaining_balance: '150000' }));
+    await expect(service.validate('order_payment:10')).resolves.toMatchObject({ status: 'validated' });
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
   it('QUI-1360: transferencia mayor que el saldo de una venta a crédito: 409, sin reservar el aviso ni confirmar', async () => {
     const { service, prisma, orderFlow, state } = build();
     prisma.orders.findFirst.mockResolvedValue(

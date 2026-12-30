@@ -470,7 +470,8 @@ export class MetaWhatsappInboundService {
       });
     }
 
-    await this.markCampaignReply(conversation.id, message, sentAt);
+    // Asking to stop is only an opt-out, never an answer (QUI-1482).
+    if (!optOut) await this.markCampaignReply(conversation.id, message, sentAt);
 
     if (optOut) {
       await this.optOutOfWhatsappMarketing(
@@ -1064,9 +1065,9 @@ export class MetaWhatsappInboundService {
 
   /**
    * QUI-1217 (decision 9C): a customer «responded» to a campaign message when
-   * any message of theirs arrives within 72 h of it, or they tap a button of
-   * that template (the reply quotes it in `context.id`, at any time). Only
-   * the first reply is kept.
+   * any message of theirs but an opt-out arrives within 72 h of it, or they
+   * tap a button of that template (the reply quotes it in `context.id`, at any
+   * time). Only the first reply is kept.
    */
   private async markCampaignReply(
     conversationId: number,

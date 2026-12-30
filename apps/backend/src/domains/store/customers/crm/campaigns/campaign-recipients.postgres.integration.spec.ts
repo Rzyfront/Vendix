@@ -187,9 +187,9 @@ describeDestructiveE2E('Resultados de un envío de campaña (QUI-1482)', () => {
 
   it('pedir la baja y las respuestas automáticas no son contestar; lo que escriba después sí', async () => {
     const campaign = await newCampaign('Sin respuesta', T0);
-    const people = ['Texto', 'Marca', 'Boton', 'Fuera', 'Despues', 'Foto', 'Frase'];
-    const [text, mark, button, away, later, photo, phrase] = await Promise.all(people.map((name) => newChat(name)));
-    for (const chat of [text, mark, button, away, later, photo, phrase]) await sent(chat, campaign, 'read', T0);
+    const people = ['Texto', 'Marca', 'Boton', 'Fuera', 'Despues', 'Foto', 'Frase', 'Parar', 'Salir'];
+    const [text, mark, button, away, later, photo, phrase, halt, leave] = await Promise.all(people.map((name) => newChat(name)));
+    for (const chat of [text, mark, button, away, later, photo, phrase, halt, leave]) await sent(chat, campaign, 'read', T0);
     // Before the mark existed only the text tells it, with accents, spaces and signs.
     await wrote(text, after(1), ' No  más. \n');
     await wrote(text, after(1.1), 'Stop!');
@@ -200,6 +200,8 @@ describeDestructiveE2E('Resultados de un envío de campaña (QUI-1482)', () => {
     await wrote(later, after(2), 'Perdón, ¿tienen talla M?');
     await wrote(photo, after(1), null);
     await wrote(phrase, after(1), 'No más rápido, por favor');
+    await wrote(halt, after(1), 'Parar');
+    await wrote(leave, after(1), 'SALIR', { origin_key: 'whatsapp_keyword' });
     for (const chat of [mark, later]) {
       await db.crm_consent_events.create({
         data: { store_id: store, customer_id: chat.customer, consent: 'whatsapp', new_value: 'opted_out', source: 'whatsapp_keyword', created_at: after(1) },
@@ -207,13 +209,15 @@ describeDestructiveE2E('Resultados de un envío de campaña (QUI-1482)', () => {
     }
 
     expect(await names(campaign, 'replied')).toEqual(['Despues', 'Foto', 'Frase']);
+    // Writing it is enough to count as an opt-out, with or without a recorded change of permission.
+    expect(await names(campaign, 'opted_out')).toEqual(['Texto', 'Marca', 'Boton', 'Despues', 'Parar', 'Salir']);
     const { data } = await asOwner(() => campaigns.recipients(campaign, { search: 'despues' }));
     expect(data[0]).toMatchObject({ reply_text: 'Perdón, ¿tienen talla M?', replied_at: after(2) });
 
     const { metrics } = await asOwner(() => history.get(campaign));
-    expect(metrics).toMatchObject({ replied: 3, read_no_reply: 4, opted_out: 2 });
+    expect(metrics).toMatchObject({ replied: 3, read_no_reply: 6, opted_out: 6 });
     // Who opted out is never followed up, and each figure is what gets created.
-    expect(metrics.follow_up).toEqual({ unread: 0, read_no_reply: 3, no_reply: 3, replied: 2 });
+    expect(metrics.follow_up).toEqual({ unread: 0, read_no_reply: 1, no_reply: 1, replied: 2 });
     for (const group of ['unread', 'read_no_reply', 'no_reply', 'replied'] as const) {
       const customers = await asOwner(() => campaigns.customersWith({ id: campaign, channel: 'whatsapp' }, group));
       expect(customers).toHaveLength(metrics.follow_up[group]);
