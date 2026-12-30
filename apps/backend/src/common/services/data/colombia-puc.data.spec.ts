@@ -332,7 +332,9 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
       key.startsWith('withholding.self.') ||
       key === 'opening_balance.equity' ||
       key === 'expense.paid.other' ||
-      key === 'credit_sale.created.interest_income';
+      key === 'credit_sale.created.interest_income' ||
+      // QUI-1492: nace con la migración de 523560.
+      key === 'loyalty.credit_granted.expense';
     expect(key_default).toEqual(
       Object.fromEntries(
         Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
