@@ -40,6 +40,19 @@ export interface ImportPersonSet {
   mentions: number;
 }
 
+/** Rows that may be of the person: with a name to confirm, or with none and then confirmed by set. */
+export interface ImportPersonAskedSet extends ImportPersonSet {
+  names: string[];
+  unnamed: number;
+  unnamed_rows: number[];
+}
+
+/** What somebody said is of the person: names, and sets whose rows with that document say no name. */
+export interface ImportPersonConfirmed {
+  names?: readonly string[];
+  sets?: readonly number[];
+}
+
 export interface ImportPersonKept {
   id: number;
   archive_id: number | null;
@@ -65,23 +78,29 @@ export interface ImportPersonImpact {
   unread_original_ids: number[];
   sets: ImportPersonSet[];
   /** Rows with that figure as the number of a voucher or a code: not touched. */
-  same_figure: ImportPersonSet[];
+  same_figure: ImportPersonAskedSet[];
+  /** With lines of the person's invoices that say nobody: they stay. */
+  same_number: ImportPersonSet[];
+  /** Where a name of the request serves somebody else, without the document: they stay. */
+  called: ImportPersonSet[];
   /** Left by a deletion that was cut. */
   unfinished: ImportPersonSet[];
   names: string[];
   /** Rows that may be of the person or not, with the names they say: confirmed, they go whole. */
-  doubtful: (ImportPersonSet & { names: string[] })[];
+  doubtful: ImportPersonAskedSet[];
   /** How the previous system calls the person: rows that only say that stay. */
   codes: string[];
   about: ImportPersonSet[];
   blocked: ImportPersonSet[];
   next: number | null;
-  unseen: { open: number; failed: number; unread: number; unlinked: number } | null;
+  unseen: { open: number; failed: number; unread: number; unlinked: number; reviewing: number } | null;
 }
 
 const COUNTS = ['rows', 'by_index', 'by_content', 'same_invoice', 'mentions', 'same_name'] as const;
 
 const once = <T>(a: readonly T[], b: readonly T[]): T[] => [...new Set([...a, ...b])];
+
+const said = ({ names = [], sets = [] }: ImportPersonConfirmed): ImportPersonConfirmed => ({ ...(names.length ? { names } : {}), ...(sets.length ? { sets } : {}) });
 
 function together(a: ImportPersonImpact, b: ImportPersonImpact): ImportPersonImpact {
   const attachment_ids = once(a.attachment_ids, b.attachment_ids);
@@ -99,6 +118,8 @@ function together(a: ImportPersonImpact, b: ImportPersonImpact): ImportPersonImp
     unread_original_ids: once(a.unread_original_ids, b.unread_original_ids),
     sets: [...a.sets, ...b.sets],
     same_figure: [...a.same_figure, ...b.same_figure],
+    same_number: [...a.same_number, ...b.same_number],
+    called: [...a.called, ...b.called],
     unfinished: [...a.unfinished, ...b.unfinished],
     names: once(a.names, b.names).slice(0, 20),
     doubtful: [...a.doubtful, ...b.doubtful],
@@ -161,12 +182,12 @@ export class ImportArchiveErasureApi {
   }
 
   /** In the body, never in an address: a document is of somebody. */
-  previewPerson(document: string, names: readonly string[] = []): Observable<ImportPersonImpact> {
-    return this.whole('erasure/preview', { document, ...(names.length ? { names } : {}) });
+  previewPerson(document: string, confirmed: ImportPersonConfirmed = {}): Observable<ImportPersonImpact> {
+    return this.whole('erasure/preview', { document, ...said(confirmed) });
   }
 
-  erasePerson(document: string, typed: string, names: readonly string[] = []): Observable<ImportPersonImpact> {
-    return this.whole('erasure', { document, typed_confirmation: typed, ...(names.length ? { names } : {}) });
+  erasePerson(document: string, typed: string, confirmed: ImportPersonConfirmed = {}): Observable<ImportPersonImpact> {
+    return this.whole('erasure', { document, typed_confirmation: typed, ...said(confirmed) });
   }
 
   /** The server goes by parts: `next` says where to go on. */

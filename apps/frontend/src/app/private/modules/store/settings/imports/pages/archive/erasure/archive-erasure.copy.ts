@@ -89,6 +89,9 @@ export const IMPORT_ERASURE_COPY = {
   personSameHelp: (names: readonly string[]): string => `${names.join(', ')}. Puede ser otra persona que se llama igual.`,
   personDoubts: '¿Alguno de estos nombres es de esta persona?',
   personDoubtsHelp: 'Están en filas que no dicen con claridad de quién son. Si marcas al cliente, se borran completas las filas con ese nombre que no traigan el documento de otra persona. Si marcas a quien solo atendió, se quitan su nombre y sus datos, y la venta queda. Al marcar te decimos cuánto se borra.',
+  personUnnamed: (set: string, n: number, rows: readonly number[]): string =>
+    `${set}: ${plural(n, 'fila tiene', 'filas tienen')} ese mismo número y ningún nombre (${rows.length === 1 ? 'fila' : 'filas'} ${rows.map(importThousands).join(', ')}${n > rows.length ? '…' : ''}). ${n === 1 ? 'Es' : 'Son'} de esta persona`,
+  personUnnamedHelp: 'Revísalas en ese grupo de datos antes de marcar: se borran completas.',
   personLooking: 'Contando lo que se borraría',
   personDoubtful: (n: number, sets: string): string =>
     `No sabemos si ${plural(n, 'fila es', 'filas son')} de esta persona, en: ${sets}. No se ${n === 1 ? 'borra completa' : 'borran completas'} sin que lo confirmes. Revísa${n === 1 ? 'la' : 'las'}.`,
@@ -99,10 +102,15 @@ export const IMPORT_ERASURE_COPY = {
     `${plural(n, 'grupo de datos', 'grupos de datos')} con información de esta persona todavía no se ${n === 1 ? 'puede' : 'pueden'} tocar: su importación no quedó guardada completa. Repite la solicitud más tarde; si sigue igual, escríbenos a soporte.`,
   personUnfinished: 'Un borrado anterior se cortó y quedaron restos guardados. Confirma para terminarlo.',
   personSameFigure: (n: number, sets: string): string =>
-    `Ese mismo número también aparece como código o número de comprobante en ${plural(n, 'fila', 'filas')} de: ${sets}. No ${n === 1 ? 'la tocamos' : 'las tocamos'}, porque puede ser de otra persona. Revísa${n === 1 ? 'la' : 'las'}.`,
+    `Ese mismo número también aparece como código o número de comprobante en ${plural(n, 'fila', 'filas')} de: ${sets}. No ${n === 1 ? 'la tocamos' : 'las tocamos'} sin que lo confirmes, porque puede ser de otra persona. Revísa${n === 1 ? 'la' : 'las'}.`,
+  personSameNumber: (sets: string): string => `Sus facturas también tienen filas en: ${sets}. No dicen de quién son y no se borran. Revísalas.`,
+  personCalledElsewhere: (n: number, sets: string): string =>
+    `Su nombre también aparece, sin su documento, en ${plural(n, 'fila', 'filas')} de: ${sets}. No se ${n === 1 ? 'toca' : 'tocan'}, porque ${n === 1 ? 'es' : 'son'} de alguien más o puede ser otra persona que se llama igual. Revísa${n === 1 ? 'la' : 'las'}.`,
   personKept: (n: number, files: string): string =>
     `${plural(n, 'documento adjunto', 'documentos adjuntos')} no se ${n === 1 ? 'borra' : 'borran'}, porque ${n === 1 ? 'puede' : 'pueden'} ser también de otra persona: ${files}. Revísa${n === 1 ? 'lo' : 'los'}: un documento no se puede borrar solo, hay que eliminar el conjunto donde está.`,
-  personTemporary: 'Si importaste un archivo con esta persona hace menos de 7 días, su copia temporal de revisión se borra sola al cumplirlos.',
+  personTemporary: 'Si importaste un archivo con esta persona hace menos de 7 días, su copia temporal de revisión se borra sola al cumplirlos. Si confirmas esa importación después, sus datos vuelven a quedar guardados.',
+  personReviewing: (n: number): string =>
+    `${plural(n, 'importación', 'importaciones')} sin confirmar ${n === 1 ? 'puede' : 'pueden'} traer a esta persona, y aquí no buscamos en ${n === 1 ? 'ella' : 'ellas'}. Cancéla${n === 1 ? 'la' : 'las'} si la trae${n === 1 ? '' : 'n'}, o repite esta solicitud después de confirmar${n === 1 ? 'la' : 'las'}.`,
   personOpen: (n: number): string =>
     `${plural(n, 'importación', 'importaciones')} todavía se ${n === 1 ? 'está' : 'están'} guardando. Repite la búsqueda cuando ${n === 1 ? 'termine' : 'terminen'}.`,
   personFailed: (n: number): string => `${plural(n, 'importación no se guardó', 'importaciones no se guardaron')} bien y no pudimos revisarla${n === 1 ? '' : 's'} toda${n === 1 ? '' : 's'}. Escríbenos a soporte.`,
