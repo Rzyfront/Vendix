@@ -932,6 +932,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               cantidad: i.quantity,
               precio_unitario: num(i.unit_price),
               total_linea: num(i.total_price),
+              // QUI-1501: sin la marca, la IA la reenviaría como vigente al editar.
+              ...(i.cancelled_at && { cancelado: true }),
             })),
             ...(truncated > 0 && {
               items_omitidos: truncated,
@@ -1746,7 +1748,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             {
               field: 'items',
               label: 'Renglones (la lista se reemplaza completa)',
-              from: summarizeItems(order.order_items ?? []),
+              from: savedLines(order),
               to: summarizeItems(normalized),
             },
           ],
