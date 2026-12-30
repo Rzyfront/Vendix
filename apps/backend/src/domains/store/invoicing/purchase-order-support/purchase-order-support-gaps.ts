@@ -367,10 +367,10 @@ export function derivePayment(
     SupportPoInput,
     'payment_plan' | 'payment_status' | 'payment_due_date' | 'payment_schedules'
   >,
-  timezone: string,
 ): { payment_form: '1' | '2' | null; due_date: string | null } {
+  // QUI-1421 — fecha sin hora (medianoche UTC): pasarla a hora local la corría un día.
   const dueFromHeader = po.payment_due_date
-    ? localDateString(po.payment_due_date, timezone)
+    ? dateOnlyString(po.payment_due_date)
     : null;
   const schedules = po.payment_schedules ?? [];
   const lastSchedule = schedules.length
@@ -418,7 +418,7 @@ export function buildSupportDraft(
     });
   }
 
-  const { payment_form, due_date } = derivePayment(po, timezone);
+  const { payment_form, due_date } = derivePayment(po);
   return {
     issue_date: localDateString(now, timezone),
     due_date,
