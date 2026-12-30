@@ -45,6 +45,17 @@
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
 
+**Configurar** (Marketing › Fidelidad, `loyalty/programs/`, `loyalty/cards/loyalty-customers.service.ts`)
+- El menú, el enlace directo, el editor de módulos, los permisos y Vex la nombran solo si Vendix la ofrece a la tienda. No se anuncia como módulo nuevo ni pone nada en el panel principal.
+- El programa es de la tienda que lo creó; las demás lo comparten y no lo cambian. Una tienda tiene uno a la vez.
+- Las reglas de un programa activo no se editan: nace una versión y la tarjeta empezada termina con la suya. El diseño sí cambia para todas.
+- Compartir pide `store:loyalty:manage` en las dos tiendas y el producto equivalente de cada una. Si cambia el premio, cada tienda vuelve a escoger el suyo.
+- El costo se calcula con las ventas de 90 días y se ve antes de activar. Sin costo registrado usa el precio, y lo dice.
+- Terminar pide el último día y muestra las tarjetas a medias. La fecha queda en las condiciones y marca los pases para volverse a pintar.
+- La hora de la pausa se guarda: lo pagado antes conserva su sello aunque se mida después.
+- Corregir sellos: de 1 a 3, motivo de 10 letras, y nunca deja la tarjeta debiendo.
+- El QR propio guarda la dirección impresa; si el dominio cambia, avisa.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -57,7 +68,7 @@
 
 ## Tasks
 - [x] T1 Tablas, interruptores y permisos (`fidelidad-base`)
-- [ ] T2 Configurar el programa (`fidelidad-config`)
+- [x] T2 Configurar el programa (`fidelidad-config`)
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
 - [ ] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [ ] T4 Tarjeta del cliente y caja
@@ -77,6 +88,9 @@
 - 2026-12-29 · El premio en saldo a favor nace `available`; `fidelidad-saldo` lo acredita y lo pasa a `credited`.
 - 2026-12-29 · Al soltar un premio (`fidelidad-premio`), volver a evaluar la compra que lo ganó.
 - 2026-12-29 · T3a, corrección 1. El sello de regalo puede completar la tarjeta: el premio queda a nombre de la última compra que dio sello.
-- 2026-12-29 · Pendiente en `fidelidad-config`: guardar la hora de la pausa (y del bloqueo de una tarjeta). Hoy una compra pagada antes de la pausa y evaluada después se queda sin sello, porque nadie sabe cuándo se pausó.
-- 2026-12-29 · Por confirmar en `fidelidad-config`: pasar de «Termina» a «Empieza otra» no reabre las tarjetas ya completas. Si se deja así, la pantalla debe avisarlo.
 - 2026-12-29 · Pendiente en `fidelidad-sellos`: si el avance guardado no es la suma del libro, abrir un incidente; hoy solo queda en el registro del servidor.
+- 2026-12-29 · T2. Pantalla con Configurar y Clientes; Resultados llega con `fidelidad-resultados`. Migración `loyalty_paused_at`: dos columnas vacías.
+- 2026-12-29 · T2. Pasar de «Termina» a «Empieza otra» no reabre las tarjetas completas; la pantalla lo avisa al guardar.
+- 2026-12-29 · T2. Se guarda solo la última pausa: con dos seguidas, una compra de la primera medida después de la segunda recibe su sello.
+- 2026-12-29 · Pendiente en `fidelidad-tienda` y `fidelidad-activar`: mostrar la fecha de fin en el enlace y en `/fidelidad`, con `programConditions`. El QR impreso apunta a `/fidelidad`.
+- 2026-12-29 · Pendiente en `fidelidad-caja`: bloquear una tarjeta y anular su enlace, y guardar la hora del bloqueo.
