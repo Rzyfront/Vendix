@@ -1,7 +1,7 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { newCardToken } from '../../store/loyalty/cards/card-codes';
-import { EnrollLoyaltyDto, LoyaltyPreferencesDto } from './dto/loyalty-public.dto';
+import { EnrollLoyaltyDto, LoyaltyPreferencesDto, OrderOfferDto } from './dto/loyalty-public.dto';
 import { EcommerceLoyaltyService } from './ecommerce-loyalty.service';
 import { mentionsGoogle, termsText, termsVersion } from './loyalty-terms';
 
@@ -20,6 +20,10 @@ function build(switches: Partial<typeof ON> = {}, mode = 'allow', google = false
     close: jest.fn(),
     updatePreferences: jest.fn(),
     openLink: jest.fn(),
+    canJoinOrder: jest.fn(),
+    hasCard: jest.fn(),
+    linkRewards: jest.fn(),
+    customerRewards: jest.fn(),
   };
   const limits = { checkEnroll: jest.fn() };
   const wallet = { available: async () => google, saveUrl: jest.fn().mockResolvedValue('https://pay.example/x') };
@@ -50,6 +54,9 @@ describe('EcommerceLoyaltyService (QUI-1492)', () => {
     const token = newCardToken();
     const closed = { errorCode: 'LOYALTY_NOT_AVAILABLE' };
     await expect(service.offer(SITE)).resolves.toBeNull();
+    await expect(service.orderOffer(SITE, { order_token: 'pedido' })).resolves.toBeNull();
+    await expect(service.onlineRewards(SITE, token)).resolves.toBeNull();
+    await expect(service.onlineRewards({ ...SITE, customer_id: 9 }, undefined)).resolves.toBeNull();
     await expect(service.enroll(SITE, DTO, { ip: '10.0.0.1' })).rejects.toMatchObject(closed);
     await expect(service.card(SITE, token)).rejects.toMatchObject(closed);
     await expect(service.updatePreferences(SITE, token, { promotions: false })).rejects.toMatchObject(closed);
@@ -62,6 +69,8 @@ describe('EcommerceLoyaltyService (QUI-1492)', () => {
   it('la tienda la apagó: no recibe clientes nuevos, pero quien ya la tiene se da de baja', async () => {
     const { service, cards } = build({ enabled: false });
     await expect(service.offer(SITE)).resolves.toBeNull();
+    await expect(service.orderOffer(SITE, { order_token: 'pedido' })).resolves.toBeNull();
+    await expect(service.onlineRewards(SITE, 'enlace')).resolves.toBeNull();
     await expect(service.enroll(SITE, DTO, { ip: '10.0.0.1' })).rejects.toMatchObject({ errorCode: 'LOYALTY_NOT_AVAILABLE' });
     await expect(service.close(SITE, 'enlace')).resolves.toEqual({ closed: true });
     expect(cards.close).toHaveBeenCalledTimes(1);
@@ -69,6 +78,21 @@ describe('EcommerceLoyaltyService (QUI-1492)', () => {
 
   it('tienda con el plan vencido: no se ofrece', async () => {
     await expect(build({}, 'block').service.offer(SITE)).resolves.toBeNull();
+  });
+
+  it('los premios al pagar: el saldo a favor no sale, y con sesión manda la cuenta', async () => {
+    const { service, cards } = build();
+    const reward = (type: string) => ({ id: type, type });
+    cards.customerRewards.mockResolvedValue([reward('product'), reward('store_credit')]);
+    await expect(service.onlineRewards({ ...SITE, customer_id: 9 }, 'enlace ajeno')).resolves.toEqual({
+      can_use: true, rewards: [reward('product')],
+    });
+    expect(cards.linkRewards).not.toHaveBeenCalled();
+    cards.customerRewards.mockResolvedValue([reward('store_credit')]);
+    await expect(service.onlineRewards({ ...SITE, customer_id: 9 }, undefined)).resolves.toBeNull();
+    // Sin confirmar no trae premios, pero la página tiene que decir cómo confirmarla.
+    cards.linkRewards.mockResolvedValue({ can_use: false, rewards: [] });
+    await expect(service.onlineRewards(SITE, 'enlace')).resolves.toEqual({ can_use: false, rewards: [] });
   });
 
   it('activar responde solo el enlace, sin decir si el celular ya existía', async () => {
@@ -112,6 +136,10 @@ describe('lo que llega del formulario', () => {
   it('la casilla puede ir sin marcar', () => expect(errors({})).toEqual([]));
   it.each(['false', undefined, 1])('una casilla que no es sí o no se rechaza: %p', (marketing_opt_in) => {
     expect(errors({ marketing_opt_in })).toEqual(['marketing_opt_in']);
+  });
+  it('el pedido llega como número, también en la dirección', () => {
+    expect(plainToInstance(OrderOfferDto, { order_id: '7' }, options).order_id).toBe(7);
+    for (const order_id of ['x', 0, 1.5, 2 ** 31]) expect(errors({ order_id })).toEqual(['order_id']);
   });
   it('el nombre es obligatorio y el origen es de la lista', () => {
     expect(errors({ first_name: '   ' })).toEqual(['first_name']);

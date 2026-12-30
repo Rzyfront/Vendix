@@ -9,12 +9,13 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { OptionalAuth } from '@common/decorators/optional-auth.decorator';
 import { extractClientIp } from '@common/utils/client-ip.util';
-import { EnrollLoyaltyDto, LoyaltyPreferencesDto } from './dto/loyalty-public.dto';
+import { EnrollLoyaltyDto, LoyaltyPreferencesDto, OrderOfferDto } from './dto/loyalty-public.dto';
 import { EcommerceLoyaltyService } from './ecommerce-loyalty.service';
 import { LoyaltySiteService, type SiteRequest } from './loyalty-site.service';
 
@@ -40,6 +41,18 @@ export class EcommerceLoyaltyController {
   @Header('Cache-Control', 'no-store')
   async offer(@Req() req: SiteRequest) {
     return { success: true, data: await this.loyalty.offer(await this.sites.resolve(req)) };
+  }
+
+  @Get('order-offer')
+  @Header('Cache-Control', 'no-store')
+  async orderOffer(@Req() req: SiteRequest, @Query() dto: OrderOfferDto) {
+    return { success: true, data: await this.loyalty.orderOffer(await this.sites.resolve(req), dto) };
+  }
+
+  @Get('rewards')
+  @Header('Cache-Control', 'no-store')
+  async rewards(@Req() req: SiteRequest, @Headers(CARD) token?: string) {
+    return { success: true, data: await this.loyalty.onlineRewards(await this.sites.resolve(req), token) };
   }
 
   @Post('enroll')

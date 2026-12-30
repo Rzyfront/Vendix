@@ -31,7 +31,7 @@ import {
 import { SubscriptionGateConfig } from '../../store/subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../../store/subscriptions/services/subscription-access.service';
 import { TablesService } from '../../store/tables/tables.service';
-import type { EnrollLoyaltyDto, LoyaltyPreferencesDto } from './dto/loyalty-public.dto';
+import type { EnrollLoyaltyDto, LoyaltyPreferencesDto, OrderOfferDto } from './dto/loyalty-public.dto';
 import { LoyaltyLimitsService } from './loyalty-limits.service';
 import type { LoyaltySite } from './loyalty-site.service';
 import { mentionsGoogle, termsText, termsVersion } from './loyalty-terms';
@@ -59,20 +59,38 @@ export class EcommerceLoyaltyService {
   ) {}
 
   /** La oferta de la tienda, o `null` si hoy no recibe clientes nuevos. */
-  async offer({ store_id }: LoyaltySite) {
+  async offer({ store_id, customer_id }: LoyaltySite) {
     const program = await this.offered(store_id);
     if (!program) return null;
-    const [view, google] = await Promise.all([
+    const [view, google, places, has_card] = await Promise.all([
       this.programView(program, program.current_version, store_id),
       this.google.available(store_id),
+      this.places(store_id),
+      customer_id !== null && this.cards.hasCard(customer_id, program.id),
     ]);
     return {
       ...view,
+      /** La franja al abrir la tienda o la mesa. A quien ya entró y la tiene no se le ofrece. */
+      on_store_qr: places.on_store_qr && !has_card,
       terms: {
         version: termsVersion(program.current_version.id, google),
         text: termsText(view.store_name, google),
       },
     };
+  }
+
+  /**
+   * «Junta esta compra en tu tarjeta»: la oferta junto a un pedido, o `null`. Al invitado no
+   * se le dice si su celular ya tenía tarjeta.
+   */
+  async orderOffer(site: LoyaltySite, dto: OrderOfferDto) {
+    const { store_id, customer_id } = site;
+    const program = await this.offered(store_id);
+    if (!program || !(await this.places(store_id)).after_checkout) return null;
+    const order_id = await this.orderFrom(site, dto);
+    if (!order_id || !(await this.cards.canJoinOrder(order_id, store_id, customer_id))) return null;
+    if (customer_id !== null && (await this.cards.hasCard(customer_id, program.id))) return null;
+    return this.programView(program, program.current_version, store_id);
   }
 
   /** La respuesta es la misma exista o no el cliente. */
@@ -102,7 +120,7 @@ export class EcommerceLoyaltyService {
       const table = dto.table_token ? await this.openTable(dto.table_token, site.store_id) : null;
       const order_id =
         table?.order_id ??
-        (dto.order_token ? await this.orderOf(dto.order_token, site.store_id) : null);
+        (await this.orderFrom(site, dto));
       const { card_token } = await this.cards.enroll({
         store_id: site.store_id,
         program,
@@ -147,14 +165,23 @@ export class EcommerceLoyaltyService {
 
   /**
    * El código para usar un premio en un pedido en línea. Aquí todavía no se aparta. Solo
-   * quien ya mostró la tarjeta en la caja, o entró con la cuenta de su dueño.
+   * quien ya mostró la tarjeta en la caja, o entró con la cuenta de su dueño: con su cuenta
+   * no hace falta el enlace.
    */
   async prepareReward(
     site: LoyaltySite,
     token: unknown,
     public_id: string,
   ): Promise<PreparedLoyaltyReward> {
-    const { link_status, account } = await this.find(site, token);
+    await this.checkAvailable(site.store_id);
+    if (site.customer_id !== null) {
+      const own = await this.prisma.loyalty_rewards.findFirst({
+        where: { public_id, account: { customer_id: site.customer_id } },
+        select: { id: true },
+      });
+      if (own) return this.rewards.prepare(own.id, site.store_id);
+    }
+    const { link_status, account } = await this.cards.findByToken(token, site.store_id);
     if (!canRedeemOnline(link_status) && site.customer_id !== account.customer_id) {
       throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_SIGN_IN);
     }
@@ -164,6 +191,22 @@ export class EcommerceLoyaltyService {
     });
     if (!reward) throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_NOT_FOUND);
     return this.rewards.prepare(reward.id, site.store_id);
+  }
+
+  /**
+   * Los premios que se pueden usar al pagar, o `null` si no hay nada que mostrar. Con su
+   * cuenta manda la cuenta; el enlace que recuerda el teléfono puede ser de otra persona.
+   */
+  async onlineRewards({ store_id, customer_id }: LoyaltySite, token: unknown) {
+    if (!isLoyaltyOpen(await this.settings.switches(store_id))) return null;
+    const found =
+      customer_id !== null
+        ? { can_use: true, rewards: await this.cards.customerRewards(customer_id, store_id) }
+        : await this.cards.linkRewards(token, store_id);
+    if (!found) return null;
+    // El saldo a favor entra solo a la billetera: no se descuenta como un cupón.
+    const rewards = found.rewards.filter(({ type }) => type !== 'store_credit');
+    return found.can_use && rewards.length === 0 ? null : { can_use: found.can_use, rewards };
   }
 
   async close(site: LoyaltySite, token: unknown): Promise<{ closed: true }> {
@@ -180,6 +223,18 @@ export class EcommerceLoyaltyService {
       if (mode === 'block') return null;
     }
     return this.cards.openProgram(store_id);
+  }
+
+  /** Dónde la ofrece la tienda. Sin fila guardada valen los de fábrica: en todas partes. */
+  private async places(store_id: number) {
+    const row = await this.prisma.store_loyalty_settings.findUnique({
+      where: { store_id },
+      select: { offer_on_store_qr: true, offer_after_checkout: true },
+    });
+    return {
+      on_store_qr: row?.offer_on_store_qr ?? true,
+      after_checkout: row?.offer_after_checkout ?? true,
+    };
   }
 
   /**
@@ -214,6 +269,17 @@ export class EcommerceLoyaltyService {
     });
     const order_id = table?.sessions[0]?.order_id;
     return table && order_id ? { table_id: table.id, order_id } : null;
+  }
+
+  /** El pedido del enlace; por su número, solo si es de quien entró con su cuenta. */
+  private async orderFrom(
+    { store_id, customer_id }: LoyaltySite,
+    { order_token, order_id }: OrderOfferDto,
+  ): Promise<number | null> {
+    if (order_token) return this.orderOf(order_token, store_id);
+    if (!order_id || customer_id === null) return null;
+    const where = { id: order_id, store_id, customer_id };
+    return (await this.prisma.orders.count({ where })) > 0 ? order_id : null;
   }
 
   private async orderOf(token: string, store_id: number): Promise<number | null> {
