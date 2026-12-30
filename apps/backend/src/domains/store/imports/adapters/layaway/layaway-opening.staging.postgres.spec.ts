@@ -137,7 +137,7 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
       of('S-1', { start_date: '05/01/2027' }),
       of('S-2'),
     ]);
-    const open = () => w.db().import_decisions.findMany({ where: { run_id: run.id, status: 'open', kind: 'layaway_stock' } });
+    const open = async (): Promise<string[]> => (await w.db().import_decisions.findMany({ where: { run_id: run.id, status: 'open', kind: 'layaway_stock' } })).map((d: any) => d.kind);
     // Not answered yet, both would load and there is one unit.
     expect((await open()).length).toBe(1);
     await w.answer(store, run, ADVANCES_KIND, 'layaway');
