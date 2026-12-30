@@ -38,6 +38,7 @@ import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaul
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentTablePage, isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
+import { isUnitTitle } from '../normalize/unit-columns';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -775,7 +776,7 @@ export class ImportStagingService {
         const relationOf = new Map(before.filter((c) => c.field && c.relation).map((c) => [c.field as string, c.relation]));
         const stockFields = new Set(before.filter((c) => c.field && c.movement).map((c) => c.field as string));
         history = await this.view.readsAsHistory(bumped, fresh);
-        columns = withoutStock(autoMapColumns(columns, this.fields(table)), history).map((c) =>
+        columns = withoutStock(autoMapColumns(columns, this.fields(table), await this.unitCells(bumped, fresh, columns)), history).map((c) =>
           c.field && relationOf.has(c.field) ? { ...c, relation: relationOf.get(c.field) } : c,
         );
         await this.decisions.obsoleteColumns(run.id, tableId);
@@ -1685,7 +1686,7 @@ export class ImportStagingService {
       movement: undefined,
       relation: undefined,
     }));
-    const mapped = autoMapColumns(columns, fields);
+    const mapped = autoMapColumns(columns, fields, await this.unitCells(run, table, columns));
     const decidedBy = record(table.decided_by);
     const rest = { ...decidedBy };
     delete rest.ignored_reason;
@@ -1762,6 +1763,11 @@ export class ImportStagingService {
       });
     });
     return found ? [...rest, { key }] : rest;
+  }
+
+  /** Cells of the table, when only they tell whether a column says a unit or a size («Medida»). */
+  private async unitCells(run: StagingRunRecord, table: StagingTableRecord, columns: readonly StagingColumn[]): Promise<ReadonlyMap<string, readonly string[]> | undefined> {
+    return columns.some((c) => !c.field && isUnitTitle(c.header)) ? this.view.samplesOf(run, table, columns, 50) : undefined;
   }
 
   /** The notices of a table after the person answered something about its columns. */

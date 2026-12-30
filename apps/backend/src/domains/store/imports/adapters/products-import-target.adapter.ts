@@ -136,9 +136,11 @@ import {
   measureOf,
   measureRow,
   measuredData,
+  notConverted,
   readMeasureAnswer,
   readsDecimal,
   settlesDoubt,
+  unusedMeasure,
   withMeasure,
   withoutMeasure,
   type MeasureCard,
@@ -545,6 +547,12 @@ const hasVariantSignals = (data: Record<string, unknown>): boolean =>
   VARIANT_AXIS_FIELDS.some((f) => filled(data, f)) ||
   VARIANT_ATTR_INDEXES.some((n) => filled(data, `attr_name_${n}`) && filled(data, `attr_value_${n}`));
 
+/** What to write so a quantity with two readings has one: «12,3750» is never twelve thousand. */
+const howToWrite = ({ decimal, thousands }: { decimal: number; thousands: number }): string => {
+  const [whole, digits = ''] = String(decimal).split('.');
+  return `Escribe ${thousands} si son ${measureNumber(thousands)}, o ${whole},${digits.length === 3 ? `${digits}0` : digits || '0'} si es ${measureNumber(decimal)}.`;
+};
+
 /** A new product that keeps inventory and has no variants: the only one a file can sell by weight (u5-55). */
 const canBeMeasured = (data: Record<string, unknown>, parsers: ProductTreeParsers): boolean =>
   !hasVariantSignals(data) && newProductTracks(data.product_type, parsers.parseBoolean(data.track_inventory));
@@ -898,6 +906,8 @@ async function splitTableFacts(
 
 /** What {@link ProductsRowValidator} keeps for the pages of a whole-table pass (`scope.pass`). */
 const ANCHOR_IN_PASS = 'products_anchor';
+/** Rows asked at once for it. */
+const ANCHOR_IDS = 5_000;
 const SIGNALS_IN_PASS = 'products_variant_signals';
 const TREE_IN_PASS = 'products_tree';
 interface TreeInPass {
@@ -985,16 +995,33 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         settle({ ...validation, data: row.data, issues: [...others, issue('stock_quantity', code, message, severity)] });
       const both = doubt ? `La cantidad puede ser ${measureNumber(doubt.decimal)} o ${measureNumber(doubt.thousands)}` : '';
       if (doubt?.contradicted) {
-        return quantity('quantity_unclear', `${both}: en esta columna los decimales vienen con punto y con coma. Escríbela sin separador, o con cuatro decimales.`);
+        return quantity('quantity_unclear', `${both}: en esta columna los decimales vienen con punto y con coma. ${howToWrite(doubt)}`);
       }
       /** Counted by unit: what has decimals is an error and what may have them is said. */
       const counted = (): ImportRowValidation => {
-        if (!doubt) return { ...validation, data: row.data };
+        const other = answer && measurable.has(row.id) ? unusedMeasure(row.data, answer) : null;
+        const plain = (): ImportRowValidation => {
+          if (!other || asksMeasure(row.data)) return { ...validation, data: row.data };
+          const by = other.answered.join(' o ');
+          return settle({
+            ...validation,
+            data: row.data,
+            issues: [
+              ...validation.issues,
+              issue('stock_quantity', 'measure_not_used', `Dice ${measureNumber(other.quantity)} ${other.unit}, pero respondiste para ${by}: se carga como ${measureNumber(other.quantity)} unidades. Si se vende por peso o medida, escribe la cantidad en ${by}.`, 'warning'),
+            ],
+          });
+        };
+        const measure = notConverted(row.data);
+        if (!doubt && measure && validation.issues.length !== others.length) {
+          return quantity('invalid_type', `La cantidad trae decimales y está en ${measure}, que no se pueden convertir. Escríbela en kg, g, lb, litros o metros.`);
+        }
+        if (!doubt) return plain();
         const settled = !!answer && settlesDoubt(row.data, answer);
         if (settled && readsDecimal(row.data, answer)) {
           return quantity('invalid_type', `La cantidad ${measureNumber(doubt.decimal)} tiene decimales y este producto se cuenta por unidades. Escríbela entera, sin punto ni coma.`);
         }
-        if (settled) return { ...validation, data: row.data };
+        if (settled) return plain();
         // Nobody is asked about one of the store: it is counted in the units it has.
         if (asksMeasure(row.data) && row.existing_id != null && !isChosenRow(row) && !measurable.has(row.id)) {
           return quantity('invalid_type', `${both}. Este producto ya está en tu tienda: escríbela entera, sin punto ni coma.`);
@@ -1594,15 +1621,19 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     const pass = scope.whole_table ? scope.pass : undefined;
     const known = pass?.get(ANCHOR_IN_PASS) as StagingAnchor | undefined;
     if (known) return known;
-    const [found] = (await this.prisma.import_staging_rows.findMany({
-      where: {
-        id: { in: rowIds.map((id) => BigInt(id)) },
-        table_id: BigInt(scope.table_id),
-        ...(scope.run_id !== undefined ? { run_id: scope.run_id } : {}),
-      },
-      select: { run_id: true, store_id: true },
-      take: 1,
-    })) as { run_id: number | bigint; store_id: number | bigint }[];
+    let found: { run_id: number | bigint; store_id: number | bigint } | undefined;
+    // In parts: a whole table is more ids than a query takes.
+    for (let i = 0; i < rowIds.length && !found; i += ANCHOR_IDS) {
+      [found] = (await this.prisma.import_staging_rows.findMany({
+        where: {
+          id: { in: rowIds.slice(i, i + ANCHOR_IDS).map((id) => BigInt(id)) },
+          table_id: BigInt(scope.table_id),
+          ...(scope.run_id !== undefined ? { run_id: scope.run_id } : {}),
+        },
+        select: { run_id: true, store_id: true },
+        take: 1,
+      })) as { run_id: number | bigint; store_id: number | bigint }[];
+    }
     if (!found) return null;
     const anchor: StagingAnchor = { storeId: Number(found.store_id), runId: Number(found.run_id) };
     pass?.set(ANCHOR_IN_PASS, anchor);
@@ -2566,7 +2597,8 @@ export class ProductsImportTargetAdapter
     const storeId = ctx.snapshot.store_id;
     const skus = [...new Set(heads.map((row) => keyValue(row.data.sku)).filter((s): s is string => s !== null))];
     const live = new Set<string>();
-    if (skus.length > 0 && movement !== 'upsert') {
+    const measured = heads.some((row) => measureOf(row.data));
+    if (skus.length > 0 && (movement !== 'upsert' || measured)) {
       const found = (await ctx.tx.products.findMany({
         where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(ctx.tx, storeId, skus)) },
         select: { sku: true },
@@ -2585,6 +2617,7 @@ export class ProductsImportTargetAdapter
       const isReactivable = sku !== null && reactivable.has(sku);
       if (
         (movement === 'create' && isLive) ||
+        (isLive && measureOf(row.data) !== null) ||
         (movement === 'update' && !isLive && !isReactivable) ||
         splitNames(row.data.tax_category_names).some((name) => !taxes.has(headerKey(name)))
       ) {
@@ -3540,7 +3573,7 @@ export class ProductsImportTargetAdapter
     if (ids.length === 0) return out;
     const found = await rows<RunProductItem & { entity_id: number }>(
       ctx.tx,
-      importScopedSql`SELECT i."id"::int AS id, i."entity_id"::int AS entity_id, i."action", i."before", i."after"
+      importScopedSql`SELECT i."id"::int AS id, i."entity_id"::int AS entity_id, i."action", i."before", i."after", i."row_ref"
         FROM "import_run_items" i
         JOIN "import_runs" r ON r."id" = i."run_id" AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'r')}
         WHERE ${tenantSql({ store_id: ctx.snapshot.store_id }, 'i')} AND r."public_id" = ${ctx.run_public_id}::uuid
@@ -3550,7 +3583,7 @@ export class ProductsImportTargetAdapter
     );
     for (const r of found) {
       const id = Number(r.entity_id);
-      if (!out.has(id)) out.set(id, { id: Number(r.id), action: r.action, before: r.before, after: r.after });
+      if (!out.has(id)) out.set(id, { id: Number(r.id), action: r.action, before: r.before, after: r.after, row_ref: r.row_ref });
     }
     return out;
   }
@@ -3755,12 +3788,18 @@ export class ProductsImportTargetAdapter
       const head = rowById.get(group.head_row_id) as ImportStagingRow;
       const existingId = group.node.store_parent_id ?? liveBySku.get(keyValue(group.node.sku) ?? '') ?? null;
       const ownItem = existingId !== null && !group.node.store_parent_id ? runItems.get(existingId) : undefined;
-      if (ownItem && isReactivation(ownItem)) reactivatedHeads.push({ group, item: ownItem, productId: existingId as number });
       // A product this run reactivated (prepareReferences) is the row's own
       // product, not a clash: «Crear» loads it like «Crear y actualizar».
       const reactivatedByRun = ownItem !== undefined && isReactivation(ownItem);
+      const cameBack = reactivatedByRun && ownItem.row_ref === head.row_ref;
+      // Only the row that brought it back sends it to the archive again when it fails.
+      if (cameBack) reactivatedHeads.push({ group, item: ownItem, productId: existingId as number });
       if (movement === 'create' && existingId !== null && !group.node.store_parent_id && !reactivatedByRun) {
         fail(group, { code: 'exists_in_store', field: 'sku', message: 'Ya existe un producto con este SKU. La fila no se cargó y ese producto queda igual.' });
+        continue;
+      }
+      if (existingId !== null && !cameBack && group.node.variants.length === 0 && measureOf(head.data)) {
+        fail(group, MEASURE_ON_LIVE);
         continue;
       }
       if ((movement === 'update' || movement === 'price_update') && existingId === null) {
@@ -4104,12 +4143,21 @@ function onlyTaxStayed(result: ProductsApplyRowResult, head: ImportStagingRow): 
   return { row_id: result.row_id, status: 'skipped', entity_id: item.entity_id, group_key: result.group_key, items: [], ...(result.warnings ? { warnings: result.warnings } : {}) };
 }
 
+/** A product of the store keeps its units (u5-55): one created since «Revisar», or by another row of the file, is not turned into grams. */
+const MEASURE_ON_LIVE = {
+  code: 'measure_product_exists',
+  field: 'stock_quantity',
+  message: 'Este producto ya está en tu tienda y conserva la unidad que tiene: la fila no se cargó y el producto queda igual. Corrige la cantidad en su unidad de inventario.',
+};
+
 /** Pending item this run holds for a product (merged into by later pages). */
 interface RunProductItem {
   id: number;
   action: ImportRunItem['action'];
   before: ImportRunItem['before'];
   after: ImportRunItem['after'];
+  /** Row that made it. */
+  row_ref: string | null;
 }
 
 /** Undoing `item` changes the tax of its product: the taxes or «Excluido de IVA» were others before. */

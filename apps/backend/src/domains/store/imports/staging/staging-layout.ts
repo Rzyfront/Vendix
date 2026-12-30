@@ -1,5 +1,6 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
+import { isUnitNotField } from '../normalize/unit-columns';
 import {
   cellText,
   isDateText,
@@ -601,8 +602,11 @@ function namesVat(header: string): boolean {
  * only when its title says a rate («Valor INC» is money) and no other column of
  * the table names the VAT, whatever field that one took: the line would travel
  * with the INC alone and nobody would say that its VAT is missing (u5-50).
+ * One with the unit of each row is neither a size nor a kind of product
+ * (u5-55); `cells`: the ones of the column, which tell it when it is «Medida».
  */
-export function takesColumn(header: string, field: string, headers: readonly string[]): boolean {
+export function takesColumn(header: string, field: string, headers: readonly string[], cells: readonly string[] = []): boolean {
+  if (isUnitNotField(header, field, cells)) return false;
   if (field !== 'tax_rate') return true;
   const key = headerKey(header);
   if (/\biva\b/.test(key) || !/\b(inc|impo ?consumo|consumo)\b/.test(key)) return true;
@@ -612,9 +616,10 @@ export function takesColumn(header: string, field: string, headers: readonly str
 /**
  * Deterministic mapping by the field's key, label and synonyms (rule level,
  * no AI): used when a layout op gives a raw table its headers. A field is
- * used once; columns the person already mapped keep their field.
+ * used once; columns the person already mapped keep their field. `cells`: some
+ * of each column, by its ref.
  */
-export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[]): StagingColumn[] {
+export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[], cells?: ReadonlyMap<string, readonly string[]>): StagingColumn[] {
   const used = new Set(columns.map((c) => c.field).filter((f): f is string => !!f));
   const headers = columns.map((c) => c.header);
   return columns.map((column) => {
@@ -625,7 +630,7 @@ export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldS
       (f) =>
         !used.has(f.key) &&
         [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header) &&
-        takesColumn(column.header, f.key, headers),
+        takesColumn(column.header, f.key, headers, cells?.get(column.ref)),
     );
     if (!match) return column;
     used.add(match.key);

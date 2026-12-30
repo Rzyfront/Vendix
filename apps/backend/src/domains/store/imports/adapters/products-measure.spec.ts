@@ -1,5 +1,5 @@
 import type { UomRef } from '@common/money-kernel/uom-conversion';
-import { asksMeasure, columnDecimal, doubtfulQuantity, inexactCost, measureCard, measureRow, measuredData, readMeasureAnswer, withMeasure, withStatedUnits, type ColumnDecimal, type MeasureColumn } from './products-measure';
+import { asksMeasure, columnDecimal, doubtfulQuantity, inexactCost, measureCard, measureNotices, measureRow, measuredData, readMeasureAnswer, withMeasure, withStatedUnits, type ColumnDecimal, type MeasureColumn } from './products-measure';
 
 /** u5-55 · «12,375 kg» of the file → 12.375 g, $32.000 per kg and $21 per g, as the product editor saves it. */
 const CATALOG = new Map<string, UomRef>(
@@ -99,6 +99,26 @@ describe('products-measure (u5-55)', () => {
     expect(result.kind === 'measure' && inexactCost(result)).toEqual({ stored: 18.51, value: 229_061.25, file_value: 228_999.38 });
   });
 
+  it('«12,375» sola y sin unidad se dice: se carga como doce mil; con unidad se pregunta como siempre', () => {
+    const alone = row('12,375', '12375', '', {}, 'lone');
+    expect([asksMeasure(alone), doubtfulQuantity(alone)]).toEqual([false, { decimal: 12.375, thousands: 12_375, contradicted: false }]);
+    expect(doubtfulQuantity(row('12,375', '12375', '', {}, null))).toBeNull();
+    expect(doubtfulQuantity(row('12,375', '12375', '', {}, 'lone', { decimal: '.' }))).toBeNull();
+    const cheese = row('12,375', '12375', 'kg', {}, 'lone');
+    expect(cheese).toEqual(row('12,375', '12375', 'kg'));
+  });
+
+  it('el costo sin unidad se toma como el precio, y se dice en la fila y en la tarjeta', () => {
+    const data = row('12,3750', '12.3750', 'kg', { price: 'Precio por libra' });
+    const result = convert(data, 'measure:kg/') as Extract<ReturnType<typeof measureRow>, { kind: 'measure' }>;
+    expect(measureNotices(result).find((n) => n.code === 'measure_cost_as_price')?.message).toBe(
+      'El archivo no dice de qué medida es el costo: se toma por lb, como el precio. Si es por kg, corrígelo.',
+    );
+    const card = (d: Record<string, unknown>) => measureCard([{ name: 'Queso', data: d, price: 1, cost: 21_000 }], null, CATALOG)?.details.message;
+    expect(card(data)).toContain('se toma por lb, como el precio.');
+    for (const said of [row('12,3750', '12.3750', 'kg', { price: 'Precio por libra', cost: 'Costo por kg' }), row('12,3750', '12.3750', 'kg')]) expect(card(said)).not.toContain('se toma por');
+  });
+
   it('las celdas que carga el escritor van en la unidad del inventario', () => {
     const data = row('12.3750', '12.3750', 'kg');
     const result = convert(data, 'measure:kg/') as { measure: Parameters<typeof withMeasure>[1] };
@@ -117,6 +137,8 @@ describe('products-measure (u5-55)', () => {
       ['«0,125»', of('0,125', '1.500'), ','],
       ['un número de Excel con tres decimales', of(['12.375', '12.3750'], '1,500'), '.'],
       ['nada, con un solo separador', of('12,375', '1,500'), null],
+      ['nada, y es la única con coma', of('12,375', '24'), 'lone'],
+      ['nada, y es la única con punto', of('1.500', '24'), null],
       ['nada, con los dos', of('12,375', '1.500'), 'mixed'],
       ['cada una lo suyo', of('7,5', '7.5', '1.500'), 'both'],
       ['nada: enteros y textos', of('12', 'N/A', 'aprox. 2,5'), null],

@@ -8,8 +8,8 @@ import {
   uomRatio,
   type UomRef,
 } from '@common/money-kernel/uom-conversion';
-import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { ImportDecisionOption } from '../contracts/imports-contract';
+import { isUnitTitle } from '../normalize/unit-columns';
 import { headerUnit, parseQuantityCell, separatorUse, unitOf } from '../normalize/value-parsers';
 import { canonicalNumberText } from '../staging/staging-layout';
 import { MEASURE_CARD } from '../staging/staging.types';
@@ -49,9 +49,10 @@ type Separator = ',' | '.';
 /**
  * Which one separates the decimals of a column. `both`: some cells prove one
  * and some the other. `mixed`: nothing proves it and there are figures like
- * «12,375» and like «1.500». `null`: nothing proves it.
+ * «12,375» and like «1.500». `lone`: its only figure with a separator is one like
+ * «12,375», and nothing proves it. `null`: nothing proves it.
  */
-export type ColumnDecimal = Separator | 'both' | 'mixed' | null;
+export type ColumnDecimal = Separator | 'both' | 'mixed' | 'lone' | null;
 
 export interface RowMeasure {
   /** Catalogue codes: the unit of the price and the one of the inventory. */
@@ -69,7 +70,6 @@ export interface RowMeasure {
 const CATALOG_CODE: Readonly<Record<string, string>> = { kg: 'kg', g: 'g', lb: 'lb', l: 'L', ml: 'ml', m: 'm', cm: 'cm', mm: 'mm' };
 export const MEASURE_CODES: readonly string[] = Object.values(CATALOG_CODE);
 
-const UNIT_HEADERS = /^(?:unidad(?:es)?|u m|um|umd|und|medida|unidad (?:de )?(?:medida|venta|inventario|stock)|und medida|tipo (?:de )?unidad)$/;
 const MAX_STOCK = 2_147_483_647;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -116,6 +116,7 @@ const provesDecimal = (figure: string): Separator | null => {
 export function columnDecimal(cells: Iterable<{ text: string; value: string }>): ColumnDecimal {
   const proven = new Set<Separator>();
   const doubtful = new Set<Separator>();
+  const figures = new Set<string>();
   for (const { text, value } of cells) {
     if (figureOf(text) === null) continue;
     const figure = figureIn(text);
@@ -127,10 +128,14 @@ export function columnDecimal(cells: Iterable<{ text: string; value: string }>):
       // «2.250,5» · «1.234.567»: what is repeated separates thousands.
       proven.add(separators.includes(other) ? last : other);
     } else if (provesDecimal(figure) || hasFraction(figureOf(value))) proven.add(last);
-    else doubtful.add(last);
+    else {
+      doubtful.add(last);
+      figures.add(figure);
+    }
   }
   if (proven.size > 0) return proven.size === 2 ? 'both' : [...proven][0];
-  return doubtful.size === 2 ? 'mixed' : null;
+  if (doubtful.size === 2) return 'mixed';
+  return figures.size === 1 && doubtful.has(',') ? 'lone' : null;
 }
 
 const hasFraction = (value: number | null): boolean => value !== null && !Number.isInteger(value);
@@ -156,7 +161,7 @@ export function withStatedUnits(data: Record<string, unknown>, columns: readonly
   const quantity = of('stock_quantity');
   if (!quantity) return data;
   const cell = parseQuantityCell(quantity.text);
-  const units = columns.filter((c) => !c.field && UNIT_HEADERS.test(headerKey(String(c.header ?? '')))).map((c) => c.text);
+  const units = columns.filter((c) => !c.field && isUnitTitle(c.header)).map((c) => c.text);
   const inColumn = units.map(unitOf).find((unit) => unit) ?? units.map(unknownUnit).find((unit) => unit);
   const said = cell?.unit ?? inColumn ?? unitOfHeader(quantity.header);
   const price = unitOfHeader(of('base_price')?.header);
@@ -169,10 +174,12 @@ export function withStatedUnits(data: Record<string, unknown>, columns: readonly
   const decimal = Number(figure.replace(',', '.'));
   // What the file wrote is already read with the answer of the person.
   if (separator && Number.isFinite(decimal) && (!quantity.decimal || quantity.typed) && !hasFraction(figureOf(data.stock_quantity))) {
-    const known = quantity.decimal ?? use;
+    // One alone and without a unit is said («12,375» may be twelve and a bit); many are how Excel shows thousands.
+    const lone = use === 'lone' && !quantity.decimal && separator === ',' && !unit;
+    const known = quantity.decimal ?? (use === 'lone' ? null : use);
     if (known === separator || provesDecimal(figure)) {
       if (decimal !== figureOf(data.stock_quantity)) read = { ...data, stock_quantity: canonicalNumberText(decimal) };
-    } else if (known === 'both' || known === 'mixed' || (known === null && unit && (CATALOG_CODE[unit] || OTHER_MEASURES.has(unit)))) {
+    } else if (known === 'both' || known === 'mixed' || lone || (known === null && unit && (CATALOG_CODE[unit] || OTHER_MEASURES.has(unit)))) {
       Object.assign(stated, { decimal, separator, ...(known ? { column: known } : {}) });
     }
   }
@@ -230,6 +237,24 @@ export const saysAnswered = (data: Record<string, unknown>, answer: MeasureAnswe
   const { quantity } = statedUnits(data);
   return !!quantity && answer.units.has(quantity);
 };
+
+/** The row says a unit a product can be sold by, and it is not one the person answered for: it is loaded by unit. */
+export function unusedMeasure(data: Record<string, unknown>, answer: MeasureAnswer): { quantity: number; unit: string; answered: string[] } | null {
+  const { quantity: unit } = statedUnits(data);
+  const quantity = figureOf(data.stock_quantity);
+  if (!unit || !quantity || !CATALOG_CODE[unit] || answer.units.has(unit)) return null;
+  const answered = [...answer.units, ...(answer.units.size === 0 && answer.fallback ? [answer.fallback] : [])];
+  return { quantity, unit: CATALOG_CODE[unit], answered: answered.map((code) => CATALOG_CODE[code] ?? code) };
+}
+
+/** Measures people write that the inventory cannot be kept in. */
+const NOT_CONVERTED: Readonly<Record<string, string>> = {
+  ...{ gal: 'galones', oz: 'onzas', mg: 'miligramos' },
+  ...{ '?arroba': 'arrobas', '?arrobas': 'arrobas', '?tonelada': 'toneladas', '?toneladas': 'toneladas', '?ton': 'toneladas' },
+};
+/** The measure of a quantity with decimals nobody can be asked about, in words. */
+export const notConverted = (data: Record<string, unknown>): string | null =>
+  hasFraction(figureOf(data.stock_quantity)) ? (NOT_CONVERTED[statedUnits(data).quantity ?? ''] ?? null) : null;
 
 /** A quantity without decimals and without a unit: it is loaded by unit, whatever the answer is. */
 export const countsWithoutUnit = (data: Record<string, unknown>): boolean => !statedUnits(data).quantity && !asksMeasure(data) && !!figureOf(data.stock_quantity);
@@ -297,6 +322,8 @@ export type MeasureResult =
       said: { quantity: number | null; unit: string };
       /** Cost of one unit of the price, as the file says it, and per unit of inventory without rounding. */
       cost: { said: number; exact: number } | null;
+      /** The file does not say of which unit the cost is, and the price is of another one than the quantity: it is taken as the price. */
+      cost_as_price?: true;
     };
 
 /**
@@ -359,6 +386,7 @@ export function measureRow(
     },
     said: { quantity, unit: unit.code },
     cost: exactCost === null ? null : { said: exactCost * scale, exact: exactCost },
+    ...(exactCost && !stated.cost && principal !== unit ? { cost_as_price: true as const } : {}),
   };
 }
 
@@ -370,11 +398,16 @@ export function inexactCost(result: Extract<MeasureResult, { kind: 'measure' }>)
   return { stored: measure.cost, value: roundUomMoney(quantity * measure.cost), file_value: roundUomMoney(quantity * cost.exact) };
 }
 
+const costAsPrice = (unit: string): string => `El archivo no dice de qué medida es el costo: se toma por ${unit}, como el precio.`;
+
 /** What the row says once the answer is given. */
 export function measureNotices(result: Extract<MeasureResult, { kind: 'measure' }>): { code: string; field: string; message: string }[] {
   const { measure, said } = result;
   const enters = measure.quantity === null || said.quantity === null ? '' : `: ${measureNumber(said.quantity)} ${said.unit} entran como ${measureNumber(measure.quantity)} ${measure.stock_unit}`;
   const out = [{ code: 'sold_by_measure', field: 'stock_quantity', message: `Se vende por ${measure.unit}${enters}.` }];
+  if (result.cost_as_price) {
+    out.push({ code: 'measure_cost_as_price', field: 'cost_price', message: `${costAsPrice(measure.unit)} Si es por ${said.unit}, corrígelo.` });
+  }
   const inexact = inexactCost(result);
   if (inexact) {
     out.push({
@@ -512,6 +545,10 @@ export function measureCard(
   });
 
   const shown = options.some((o) => o.value === chosen) && chosen !== SOLD_BY_UNIT ? (chosen as string) : without ? null : options[0].value;
+  const costUnit = asked.flatMap((candidate) => {
+    const result = measureRow(candidate.data, readMeasureAnswer(shown), catalog, candidate.cost);
+    return result.kind === 'measure' && result.cost_as_price ? [result.measure.unit] : [];
+  })[0];
   return {
     options,
     details: {
@@ -523,6 +560,7 @@ export function measureCard(
           : asked.length === 1
             ? `1 producto trae una cantidad con decimales. ¿Se vende ${how}?`
             : `${measureNumber(asked.length)} productos traen cantidades con decimales. ¿Se venden ${how}?`) +
+        (costUnit ? ` ${costAsPrice(costUnit)}` : '') +
         (without || unitless ? ' Las cantidades enteras que no dicen su unidad se cargan por unidad.' : ''),
       rows: asked.length,
       examples: shown === null ? [] : sorted.slice(0, EXAMPLES).flatMap((candidate) => exampleOf(candidate, shown)),

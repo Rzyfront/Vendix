@@ -32,7 +32,7 @@ interface FiguresTable {
   decided_by: unknown;
 }
 
-const COLUMN_DECIMALS: readonly unknown[] = [',', '.', 'both', 'mixed'];
+const COLUMN_DECIMALS: readonly unknown[] = [',', '.', 'both', 'mixed', 'lone'];
 
 function inherited(decided_by: unknown): QuantityDecimals | null {
   const saved = (decided_by as Record<string, unknown> | null | undefined)?.[QUANTITY_DECIMALS_KEY] as Partial<QuantityDecimals> | null | undefined;

@@ -937,26 +937,7 @@ export class ImportRunViewService {
   async columns(run: StagingRunRecord, tableId: bigint): Promise<StagingColumnsView> {
     const table = await this.table(run.id, tableId);
     const columns = await this.columnsOf(run, table);
-    const layout = compileLayout(readLayoutOps(table.layout_ops));
-    const sampleRows = (await this.prisma.import_staging_rows.findMany({
-      where: { run_id: run.id, table_id: tableId, excluded: false },
-      orderBy: { row_number: 'asc' },
-      take: 50,
-    })) as StagingRowRecord[];
-    const samples = new Map<string, string[]>();
-    const readings = fieldReadings(this.fieldsOf(table));
-    for (const row of sampleRows) {
-      const raw = readRaw(row.raw);
-      const values = layoutRow(row.row_ref, raw, layout);
-      if (!values) continue;
-      const written = writtenTexts(raw, layout);
-      for (const column of columns) {
-        const list = samples.get(column.ref) ?? [];
-        const v = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
-        if (v && list.length < 3) list.push(v);
-        samples.set(column.ref, list);
-      }
-    }
+    const samples = await this.samplesOf(run, table, columns);
     const fields = this.fieldsOf(table);
     const mapped = new Set(columns.map((c) => c.field).filter(Boolean));
     const covered = this.headerCovered(table);
@@ -990,6 +971,31 @@ export class ImportRunViewService {
       layout_ops: readLayoutOps(table.layout_ops),
       structural: await this.isStructural(run.id, table),
     };
+  }
+
+  /** The first texts of each column, by its ref. */
+  async samplesOf(run: StagingRunRecord, table: StagingTableRecord, columns: readonly StagingColumn[], each = 3): Promise<Map<string, string[]>> {
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const sampleRows = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: table.id, excluded: false },
+      orderBy: { row_number: 'asc' },
+      take: 50,
+    })) as StagingRowRecord[];
+    const samples = new Map<string, string[]>();
+    const readings = fieldReadings(this.fieldsOf(table));
+    for (const row of sampleRows) {
+      const raw = readRaw(row.raw);
+      const values = layoutRow(row.row_ref, raw, layout);
+      if (!values) continue;
+      const written = writtenTexts(raw, layout);
+      for (const column of columns) {
+        const list = samples.get(column.ref) ?? [];
+        const v = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
+        if (v && list.length < each) list.push(v);
+        samples.set(column.ref, list);
+      }
+    }
+    return samples;
   }
 
   /**

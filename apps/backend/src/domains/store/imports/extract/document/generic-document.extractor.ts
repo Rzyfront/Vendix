@@ -3275,7 +3275,7 @@ class RereadJob extends ReadJob {
         swap.created.push(id);
         swap.read.push(...this.asRead(table_key, page, table.headers, 0, table.rows));
         const from = matched[i] === null ? siblingOf(siblings, table.headers) : old[matched[i] as number].table;
-        const { status, ...inherited } = this.inherited(from, table.headers);
+        const { status, ...inherited } = this.inherited(from, table.headers, table.rows);
         const ignored = typeof status === 'string' && STAGING_IGNORED_TABLE_STATUSES.includes(status);
         await this.saveTable(id, {
           ...inherited,
@@ -3539,7 +3539,7 @@ class RereadJob extends ReadJob {
   }
 
   /** What the new table takes from the one it replaces: module, movement and mapping by header. */
-  private inherited(old: StagedPageTable['table'] | undefined, headers: string[]): Record<string, unknown> {
+  private inherited(old: StagedPageTable['table'] | undefined, headers: string[], rows: readonly Pick<ReadRow, 'cells'>[]): Record<string, unknown> {
     const before = old ? followedColumns(old).filter((c) => c.field && c.header) : [];
     const used = new Set<string>();
     const columns = headers.map((header, i): StagingColumn => {
@@ -3558,7 +3558,7 @@ class RereadJob extends ReadJob {
       };
     });
     const fields = this.fieldsOf(old?.target_key ?? null);
-    const column_map = json((fields.length ? autoMapColumns(columns, fields) : columns).map(columnEntry));
+    const column_map = json((fields.length ? autoMapColumns(columns, fields, new Map(columns.map((c, i) => [c.ref, rows.map((row) => row.cells[i] ?? '')]))) : columns).map(columnEntry));
     if (!old) return { column_map };
     const parses = inheritedParses(old, headers);
     return {

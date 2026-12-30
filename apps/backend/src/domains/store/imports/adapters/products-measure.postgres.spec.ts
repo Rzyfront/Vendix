@@ -22,6 +22,9 @@ import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
+import { RegistryCascadeTargetCatalog } from '../classify/cascade/target-catalog';
+import { TableNormalizer } from '../normalize/table-normalizer';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
 import { ImportRevertRunner } from '../revert/import-revert.runner';
@@ -434,6 +437,7 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     expect([(await rice()).status, codes(await rice())]).toEqual(['error', ['quantity_unclear']]);
     await answer(a, p, (await cardOf(p)).options[0].value);
     expect(codes(await rice())).toEqual(['quantity_unclear']);
+    expect(says(await rice())[0]).toContain('Escribe 1500 si son 1.500, o 1,5 si es 1,5.');
     const fixed = await edit(a, p, 2, { stock_quantity: '1,5000' });
     expect([fixed.status, fixed.issues.map((i) => i.message)]).toEqual(['warning', ['Se vende por kg: 1,5 kg entran como 1.500 g.']]);
   });
@@ -718,5 +722,129 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     expect((await cardOf(p)).suggested.details.examples.map((e: any) => e.name)).toEqual(['Jamón']);
     await answer(a, p, (await cardOf(p)).options[0].value);
     expect((await rowsOf(a, p)).map((r) => r.status)).toEqual(['error', 'warning']);
+  });
+
+  /** Los campos que el análisis real le da a cada título, no los que la prueba escribe. */
+  async function analyzed(store: SpecStore, headers: string[], rows: string[][]): Promise<Preview> {
+    const cascade = new ImportCascadeService(new RegistryCascadeTargetCatalog(registry), { openBudget: jest.fn(), askPayload: jest.fn() } as never, { check: jest.fn(), charge: jest.fn() } as never, undefined, undefined, {});
+    const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: 's1', locator: 'Productos', rows: [headers, ...rows] });
+    const { tables } = await cascade.classify({
+      store_id: store.store_id, organization_id: store.organization_id, run_id: 1, run_public_id: randomUUID(), user_id: store.user_id, revision: 1, attempt: 1, ai_disabled: true,
+      tables: [{ table_id: 't1', source_id: 1, table_key: 's1', locator: 'Productos', sheet_name: 'Productos', format: 'sheet', table }],
+    } as never);
+    expect(tables[0].target.key).toBe('products');
+    return preview(store, 'products', headers.map((_, i) => tables[0].column_map.find((c) => c.column_index === i)?.field ?? `_${i}`), rows, headers);
+  }
+
+  it.each(['Unidad de medida', 'Und medida', 'Medida', 'Tipo de unidad'])('«%s: kg», con los campos del análisis: pregunta por peso y 12,375 kg son 12.375 g', async (title) => {
+    const a = await createStore('A');
+    const sku = `Q-${uid()}`;
+    const p = await analyzed(a, ['Código', 'Producto', title, 'Cantidad', 'Costo', 'Precio'], [[sku, 'Queso costeño', 'kg', '12,375', '21000', '32000'], [`G-${uid()}`, 'Gaseosa', 'und', '24', '2000', '3000']]);
+    await answer(a, p, (await cardOf(p)).options[0].value);
+    expect((await load(a, p)).counters).toMatchObject({ created: 2, errors: 0 });
+    expect(await seen(a, sku)).toMatchObject({ pricing_type: 'weight', stock_unit: 'g', cost: 21, stock: 12_375, value: 259_875 });
+  });
+
+  /** Un producto de la tienda conserva la unidad que tiene, aunque aparezca después de «Revisar». */
+  describe('un producto que ya está en la tienda al cargar', () => {
+    const CHEESE: Cells = [32_000, 21_000, '12,375', 'kg'];
+    const byUnits = (sku: string) => ({ name: 'Queso', sku, base_price: 9_000, cost_price: 5_000, track_inventory: true, stock_quantity: 7, state: 'active', product_type: 'physical' }) as any;
+    const failures = async (p: Preview) => (await db().import_staging_rows.findMany({ where: { table_id: p.table_id } })).flatMap((r: any) => r.errors.map((e: any) => e.code));
+
+    it('la misma referencia en dos hojas: «5 und» se carga y «12,375 kg» queda con su error', async () => {
+      const a = await createStore('A');
+      const sku = `Q-${uid()}`;
+      const sheet = (cells: Cells) => ({ fields: PRODUCT, headers: HEADERS, rows: [['Queso', sku, ...cells]] });
+      const [first, second] = await previewSheets(a, 'products', [sheet([32_000, 21_000, 5, 'und']), sheet(CHEESE)], 'upsert');
+      await answer(a, second, (await cardOf(second)).options[0].value);
+      expect((await load(a, first)).counters).toMatchObject({ created: 1, errors: 1 });
+      expect(await seen(a, sku)).toMatchObject({ pricing_type: 'unit', stock_unit: null, scale: 1, sale_units: [], cost: 21_000, stock: 5 });
+      expect(await failures(second)).toContain('measure_product_exists');
+    });
+
+    it('creado a mano entre «Revisar» y «Cargar»: queda igual, sin existencias ni asiento del archivo', async () => {
+      const a = await createStore('A');
+      const sku = `Q-${uid()}`;
+      const [p] = await previewSheets(a, 'products', [{ fields: [...PRODUCT, 'category_names'], headers: [...HEADERS, 'Categoría'], rows: [['Queso', sku, ...CHEESE, 'Lácteos nuevos']] }], 'upsert');
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      await inStore(a, () => products.create(byUnits(sku)));
+      const was = await seen(a, sku);
+      expect((await load(a, p)).counters).toMatchObject({ errors: 1 });
+      expect(await seen(a, sku)).toEqual(was);
+      expect(await failures(p)).toContain('measure_product_exists');
+      expect(await db().categories.count({ where: { store_id: a.store_id, name: 'Lácteos nuevos' } })).toBe(0);
+      expect(await entriesOf(a, p, 0)).toEqual([]);
+    });
+
+    it.each(['create', 'upsert'] as const)('archivado que alguien reactivó antes de cargar (%s): queda igual', async (movement) => {
+      const a = await createStore('A');
+      const sku = `Q-${uid()}`;
+      const loaded = await preview(a, 'products', PRODUCT, [['Queso', sku, 32_000, 21_000, 3, 'und']], HEADERS);
+      await load(a, loaded);
+      await entriesOf(a, loaded, 1);
+      expect(await undo(a, loaded)).toBe('reverted');
+      const [p] = await previewSheets(a, 'products', [{ fields: PRODUCT, headers: HEADERS, rows: [['Queso', sku, ...CHEESE]] }], movement);
+      if (movement === 'create') {
+        const { revision } = await runOf(p);
+        await inStore(a, () => staging.setExistingChoices(p.run.public_id, p.table_id, { revision, choice: 'update' }));
+      }
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      await db().products.updateMany({ where: { store_id: a.store_id, sku }, data: { state: 'active' } });
+      const was = await seen(a, sku);
+      const { counters, results } = await load(a, p);
+      expect(await seen(a, sku)).toEqual(was);
+      expect(counters.updated ?? 0).toBe(0);
+      // La que eligió «Actualizar» queda para mirarla otra vez: el producto ya no es el que vio.
+      expect([counters.errors, results.map((r: any) => r.outcome)]).toEqual(movement === 'create' ? [0, ['existing']] : [1, ['error']]);
+      expect(await db().import_run_items.count({ where: { run_id: p.run.id, entity: 'inventory_adjustments' } })).toBe(0);
+    });
+
+    it('vuelve del archivo con la primera hoja: la segunda, por peso, no lo cambia ni lo archiva', async () => {
+      const a = await createStore('A');
+      const sku = `Q-${uid()}`;
+      const loaded = await preview(a, 'products', PRODUCT, [['Queso', sku, 32_000, 21_000, 3, 'und']], HEADERS);
+      await load(a, loaded);
+      await entriesOf(a, loaded, 1);
+      expect(await undo(a, loaded)).toBe('reverted');
+      const sheet = (cells: Cells) => ({ fields: PRODUCT, headers: HEADERS, rows: [['Queso', sku, ...cells]] });
+      const [first, second] = await previewSheets(a, 'products', [sheet([32_000, 21_000, 5, 'und']), sheet(CHEESE)], 'upsert');
+      await answer(a, second, (await cardOf(second)).options[0].value);
+      expect((await load(a, first)).counters).toMatchObject({ errors: 1 });
+      expect(await seen(a, sku)).toMatchObject({ pricing_type: 'unit', stock_unit: null, cost: 21_000, stock: 5 });
+      expect((await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } })).state).toBe('active');
+    });
+  });
+
+  it('una cantidad entera en otra medida dice que se carga por unidades', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, '7,5', 'kg'], ['Arroz', `R-${uid()}`, 4_000, 3_000, 8, 'lb'], ['Vaso', `V-${uid()}`, 900, 500, 8, 'und']], HEADERS);
+    await answer(a, p, (await cardOf(p)).options[0].value);
+    const [, rice, glass] = await rowsOf(a, p);
+    expect([rice.status, says(rice)]).toEqual([
+      'warning',
+      ['Dice 8 lb, pero respondiste para kg: se carga como 8 unidades. Si se vende por peso o medida, escribe la cantidad en kg.'],
+    ]);
+    expect(codes(glass)).toEqual([]);
+    expect(codes(await edit(a, p, 1, { stock_quantity: '4 kg' }))).toEqual(['sold_by_measure']);
+  });
+
+  it('«12,375» sola y sin unidad se avisa; «1.500» y varias con coma, no', async () => {
+    const a = await createStore('A');
+    const list = async (...cells: string[]) => {
+      const p = await preview(a, 'products', PRODUCT, cells.map((cell) => ['Queso', `Q-${uid()}`, 32_000, 21_000, cell, '']), HEADERS);
+      return (await rowsOf(a, p)).map((r) => says(r));
+    };
+    expect(await list('12,375', '24')).toEqual([['La cantidad puede ser 12,375 o 12.375: se carga como 12.375. Si no es así, corrígela.'], []]);
+    expect(await list('1.500', '24')).toEqual([[], []]);
+    expect(await list('1,500', '2,300')).toEqual([[], []]);
+  });
+
+  it('una tabla de más de 50.000 filas se busca por partes', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, 3, 'und']], HEADERS);
+    const [row] = await db().import_staging_rows.findMany({ where: { table_id: p.table_id } });
+    const ids = [...Array.from({ length: 50_000 }, (_, i) => 1_000_000_000 + i), Number(row.id)];
+    const anchor = await inStore(a, () => (registry.get('products') as any).validator.loadAnchor(ids, { table_id: Number(p.table_id), run_id: p.run.id }));
+    expect(anchor).toEqual({ storeId: a.store_id, runId: p.run.id });
   });
 });
