@@ -603,6 +603,7 @@
 **/restaurant-ops/kds/components/kds-item-ready.spec.ts
 **/restaurant-ops/kds/components/kds-status-confirm-modal/kds-status-confirm-modal.component.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts
+**/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.waiter.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts
 **/restaurant-ops/kds/components/kds-voice-bar/kds-voice-bar.component.spec.ts
