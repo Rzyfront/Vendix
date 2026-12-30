@@ -30,7 +30,7 @@ import {
 } from '../../../interfaces';
 import { ManufacturingPlantsService, ManufacturingSettingsService } from '../../../services';
 import { PlantFormModalComponent } from '../../components/plant-form-modal/plant-form-modal.component';
-import { managerName, productCountLabel, userCountLabel } from '../../components/plant-form-modal/plant-form.util';
+import { managerName, plantCountsLabel } from '../../components/plant-form-modal/plant-form.util';
 import { SettingRowComponent } from '../../../../settings/center/components/setting-row.component';
 import { SettingsGroupComponent } from '../../../../settings/center/components/settings-group.component';
 import { sameValue } from '../../../../settings/center/same-value';
@@ -85,8 +85,7 @@ export class PlantSettingsPageComponent implements OnInit {
   readonly plantModalOpen = signal(false);
   readonly editingPlant = signal<ManufacturingPlant | null>(null);
   readonly managerName = managerName;
-  readonly productCountLabel = productCountLabel;
-  readonly userCountLabel = userCountLabel;
+  readonly plantCountsLabel = plantCountsLabel;
 
   readonly costMethodOptions: SelectorOption[] = [
     {

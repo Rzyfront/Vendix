@@ -14,7 +14,7 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { merge } from 'rxjs';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
@@ -45,6 +45,7 @@ import {
 } from '../../../../products/interfaces/product.interface';
 import { RecipesService } from '../../../recipes/services';
 import { Recipe } from '../../../recipes/interfaces';
+import { plantIdFromQuery } from '../../../../manufacturing/services/plant-selection.util';
 import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 interface ProductionFormControls {
@@ -81,6 +82,11 @@ export class ProductionOrderFormPageComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
+
+  /** QUI-1532: plant chosen in «Órdenes de producción»; none = the default plant. */
+  private readonly plantId = plantIdFromQuery(
+    inject(ActivatedRoute).snapshot.queryParamMap.get('plant_id'),
+  );
 
   readonly isSubmitting = signal(false);
 
@@ -404,6 +410,7 @@ export class ProductionOrderFormPageComponent implements OnInit {
       // The API stores units; the form captures whole batches.
       planned_qty: this.plannedUnits() ?? Number(raw.planned_qty),
       notes: raw.notes?.trim() || undefined,
+      ...(this.plantId != null ? { plant_id: this.plantId } : {}),
     };
 
     this.isSubmitting.set(true);
@@ -412,9 +419,9 @@ export class ProductionOrderFormPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (created) => {
-          this.toastService.success('Orden de producción creada en estado draft');
+          this.toastService.success('Orden de producción creada');
           this.isSubmitting.set(false);
-          this.router.navigate(['/admin/restaurant-ops/production'], { queryParams: this.listUrl.returnParams('/admin/restaurant-ops/production') });
+          this.router.navigate(['/admin/manufacturing/orders'], { queryParams: this.listUrl.returnParams('/admin/manufacturing/orders') });
         },
         error: (error) => {
           this.toastService.error(
@@ -428,6 +435,6 @@ export class ProductionOrderFormPageComponent implements OnInit {
   }
 
   onCancel(): void {
-    this.router.navigate(['/admin/restaurant-ops/production'], { queryParams: this.listUrl.returnParams('/admin/restaurant-ops/production') });
+    this.router.navigate(['/admin/manufacturing/orders'], { queryParams: this.listUrl.returnParams('/admin/manufacturing/orders') });
   }
 }

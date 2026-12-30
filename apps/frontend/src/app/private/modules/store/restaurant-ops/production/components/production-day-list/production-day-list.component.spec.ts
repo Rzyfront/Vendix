@@ -27,12 +27,14 @@ const EMPTY_DAY = {
 function setup(
   data: Record<string, unknown>,
   date: string | null,
-  sessionOpts: { canProduce?: boolean; startFails?: boolean; inPanel?: boolean } = {},
+  sessionOpts: { canProduce?: boolean; startFails?: boolean; inPanel?: boolean; plantId?: string } = {},
 ) {
   const router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
   const service = { getDay: jasmine.createSpy('getDay').and.returnValue(of(EMPTY_DAY)) };
   const productionSession = {
     useSite: jasmine.createSpy('useSite'),
+    loaded: () => true,
+    plants: () => [{ id: 7, name: 'Cocina' }, { id: 8, name: 'Panadería' }],
     canProduce: () => sessionOpts.canProduce ?? true,
     start: jasmine
       .createSpy('start')
@@ -46,7 +48,10 @@ function setup(
     success: jasmine.createSpy('success'),
     error: jasmine.createSpy('error'),
   };
-  const queryParamMap = convertToParamMap(date ? { date } : {});
+  const queryParamMap = convertToParamMap({
+    ...(date ? { date } : {}),
+    ...(sessionOpts.plantId ? { plant_id: sessionOpts.plantId } : {}),
+  });
 
   TestBed.configureTestingModule({
     providers: [
@@ -103,6 +108,14 @@ describe('ProductionDayListComponent', () => {
       expect(component.date()).toBe('2026-03-10');
       expect(service.getDay.calls.mostRecent().args[0]).toBe('2026-03-10');
       expect(component.headerActions().map((a) => a.id)).toEqual(['consolidated', 'active']);
+    });
+
+    it('QUI-1532: the kitchen day follows the plant chosen in the list, and only that one', () => {
+      expect(setup(data, '2026-03-10', { plantId: '8' }).service.getDay.calls.mostRecent().args[3]).toBe(8);
+      TestBed.resetTestingModule();
+      expect(setup(data, '2026-03-10').service.getDay.calls.mostRecent().args[3]).toBeNull();
+      TestBed.resetTestingModule();
+      expect(setup(data, '2026-03-10', { plantId: '99' }).service.getDay.calls.mostRecent().args[3]).toBeNull();
     });
 
     it('navigates with the date query param when the day changes', () => {
@@ -170,8 +183,8 @@ describe('ProductionDayListComponent', () => {
     it('falls back to the restaurant-ops defaults without route data', () => {
       const { component } = setup({}, null);
       expect(component.embedded()).toBeTrue();
-      expect(component.detailBase()).toBe('/admin/restaurant-ops/production/orders');
-      expect(component.activeBase()).toBe('/admin/restaurant-ops/production/active');
+      expect(component.detailBase()).toBe('/admin/manufacturing/kitchen/orders');
+      expect(component.activeBase()).toBe('/admin/manufacturing/kitchen/active');
       expect(component.consolidatedPath()).toBeNull();
       expect(component.date()).toBe(storeToday(TZ));
     });

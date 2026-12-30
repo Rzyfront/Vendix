@@ -47,6 +47,16 @@ describe('ManufacturingPlantsService (QUI-1013)', () => {
     req.flush({ success: true, data: [] });
   });
 
+  it('QUI-1532: lists everything the store produces with its plant', () => {
+    const products = [{ id: 5, name: 'Pan', production_plant_id: 1 }];
+    let rows: unknown;
+    service.producibleProducts().subscribe((r) => (rows = r));
+    const req = http.expectOne((r) => r.url.endsWith('/store/manufacturing/plants/products'));
+    expect(req.request.method).toBe('GET');
+    req.flush({ success: true, data: products });
+    expect(rows).toEqual(products);
+  });
+
   it('creates a plant with POST', () => {
     const dto = { name: 'Camisas', input_location_id: 11, output_location_id: 12, manager_user_id: null };
     service.create(dto).subscribe();

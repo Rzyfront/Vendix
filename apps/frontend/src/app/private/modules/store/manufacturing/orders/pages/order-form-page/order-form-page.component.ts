@@ -45,6 +45,7 @@ import {
   ManufacturingPlantsService,
   orderPlantIdToSend,
   orderPlantOptions,
+  plantIdFromQuery,
 } from '../../../services';
 import { InventoryService } from '../../../../inventory/services/inventory.service';
 import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
@@ -195,9 +196,20 @@ export class OrderFormPageComponent implements OnInit {
       .list(true)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (rows) => this.plants.set(rows),
+        next: (rows) => {
+          this.plants.set(rows);
+          this.preselectPlant(rows);
+        },
         error: () => this.toastService.error('No se pudieron cargar las plantas'),
       });
+  }
+
+  /** QUI-1532: a new order starts in the plant chosen in «Órdenes de producción». */
+  private preselectPlant(rows: ManufacturingPlant[]): void {
+    const id = plantIdFromQuery(this.route.snapshot.queryParamMap?.get('plant_id'));
+    const plant = this.form.controls.plant_id;
+    if (this.isEditMode() || id == null || plant.value != null) return;
+    if (rows.some((p) => p.id === id && p.is_active)) plant.setValue(id);
   }
 
   private loadOrder(id: number): void {

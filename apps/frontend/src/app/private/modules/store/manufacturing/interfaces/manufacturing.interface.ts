@@ -141,6 +141,43 @@ export interface ManufacturingOrderQuery {
   search?: string;
 }
 
+/** QUI-1532: engine an order runs in. `kitchen` = recipe, `plant` = formula. */
+export type ProductionListSite = 'kitchen' | 'plant';
+
+/** Row of the single list of «Órdenes de producción» (`GET orders/all`). */
+export interface ProductionListOrder {
+  id: number;
+  site: ProductionListSite;
+  order_number: string | null;
+  product_id: number;
+  product_variant_id?: number | null;
+  status: ManufacturingOrderStatus;
+  planned_qty: number | string;
+  produced_qty?: number | string | null;
+  due_date?: string | Date | null;
+  created_at: string | Date;
+  source?: 'manual' | 'order' | null;
+  plant_id?: number | null;
+  /** Null: the order belongs to the default plant. */
+  plant?: { id: number; name: string; code?: string | null; is_active: boolean } | null;
+  product?: { id: number; name: string; sku?: string | null; stock_unit?: string | null } | null;
+  product_variant?: { id: number; name: string } | null;
+  sale_order?: { id: number; order_number: string; state: string } | null;
+  recipe?: {
+    id: number;
+    yield_quantity?: number | string | null;
+    yield_unit?: string | null;
+  } | null;
+  production_recipe_state?: 'ok' | 'missing' | 'inactive';
+}
+
+/** Where an order comes from: a customer order or stock for the warehouse. */
+export type ProductionOrigin = 'order' | 'stock';
+
+export interface ProductionListQuery extends ManufacturingOrderQuery {
+  origin?: ProductionOrigin;
+}
+
 export interface CreateManufacturingOrderDto {
   recipe_id: number;
   planned_qty: number;
@@ -203,6 +240,8 @@ export interface ManufacturingPlant {
   id: number;
   store_id: number;
   name: string;
+  /** QUI-1532 — short code, unique in the store (like a KDS station). */
+  code?: string | null;
   input_location_id: number | null;
   output_location_id: number | null;
   manager_user_id: number | null;
@@ -234,23 +273,38 @@ export interface ManufacturingPlantManager {
   last_name: string | null;
 }
 
+/** QUI-1532 — something the store produces and the plant that makes it. */
+export interface PlantProduct {
+  id: number;
+  name: string;
+  /** `null`: the default plant makes it. */
+  production_plant_id: number | null;
+}
+
 export interface CreateManufacturingPlantDto {
   name: string;
+  code?: string | null;
   input_location_id: number;
   output_location_id: number;
   manager_user_id?: number | null;
   /** QUI-1013 fase 2 — people with access to the plant. */
   user_ids?: number[];
+  /** QUI-1532 — what the plant makes. */
+  product_ids?: number[];
 }
 
 export interface UpdateManufacturingPlantDto {
   name?: string;
+  /** `null` clears it. */
+  code?: string | null;
   input_location_id?: number;
   output_location_id?: number;
   manager_user_id?: number | null;
   is_active?: boolean;
   /** QUI-1013 fase 2 — replaces the people with access (omitted: unchanged). */
   user_ids?: number[];
+  /** QUI-1532 — replaces what the plant makes (omitted: unchanged). */
+  product_ids?: number[];
 }
 
 // ─── Productos (selectores) ────────────────────────────────────────────────

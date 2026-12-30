@@ -175,6 +175,8 @@ export interface CreateProductionOrderDto {
   recipe_id: number;
   planned_qty: number;
   notes?: string;
+  /** Plant that makes it (none: the default plant). */
+  plant_id?: number;
 }
 
 export interface UpdateProductionOrderDto {
