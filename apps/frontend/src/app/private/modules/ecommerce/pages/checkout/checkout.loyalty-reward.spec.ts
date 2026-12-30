@@ -120,6 +120,7 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
   it('al quitar el premio, una respuesta tardía no deja el total rebajado', () => {
     const preview = new Subject<any>();
     checkout.previewCouponDiscount.and.returnValue(preview);
+    component.cart.set({ items: [{ product_id: 1, quantity: 1 }] });
     jasmine.clock().install();
     try {
       component.useLoyaltyReward({ id: 'p1', label: 'Café gratis', coupon_code: 'PREMIO1', card_token: null });
