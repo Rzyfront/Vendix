@@ -12,10 +12,10 @@ export class ImportPersonPreviewDto {
   @MaxLength(64)
   document!: string;
 
-  @ApiPropertyOptional({ description: 'Nombres que ya se encontraron con ese documento', type: [String] })
+  @ApiPropertyOptional({ description: 'Nombres de la persona, confirmados: los encontrados con su documento y los de filas en duda', type: [String] })
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(20)
+  @ArrayMaxSize(40)
   @IsString({ each: true })
   @MaxLength(255, { each: true })
   names?: string[];

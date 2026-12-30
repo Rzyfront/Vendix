@@ -149,16 +149,26 @@ export class ImportArchiveErasureRepository {
     return rows.map(({ document_number, ...row }) => ({ ...row, number: document_number! }));
   }
 
-  /** What a deletion that was cut left: attachments that nobody sees any more, and an original that had to go. */
-  async leftovers(set: ImportArchiveSet): Promise<{ attachments: number; original: boolean }> {
+  /** What a deletion that was cut left: attachments that nobody sees any more, an original that had to go, and old versions of its rows. */
+  async leftovers(set: ImportArchiveSet): Promise<{ attachments: number; original: boolean; pending: boolean }> {
     const store = { store_id: set.run.store_id };
-    const [attachments, original] = await Promise.all([
+    const [attachments, original, pending] = await Promise.all([
       this.db.import_archive_attachments.count({ where: tenantWhere(store, { archive_id: set.id, deleted_at: { not: null } }) }),
       this.db.import_sources.count({
         where: tenantWhere(store, { id: set.source_id, archive_erase_requested_at: { not: null }, archived_at: { not: null }, archive_deleted_at: null }),
       }),
+      this.db.import_archives.count({ where: tenantWhere(store, { id: set.id, erase_started_at: { not: null } }) }),
     ]);
-    return { attachments, original: original > 0 };
+    return { attachments, original: original > 0, pending: pending > 0 };
+  }
+
+  /** Nothing of what was erased is left in the objects of its rows. */
+  async settled(set: ImportArchiveSet): Promise<void> {
+    await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`UPDATE "import_archives" a SET "erase_started_at" = NULL
+        WHERE a."id" = ${set.id} AND ${tenantSql({ store_id: set.run.store_id }, 'a')} AND a."erase_started_at" IS NOT NULL`,
+    );
   }
 
   /** One id for each original, also when a retry has the copy of its parent; and whether some of it was never read. */
@@ -224,7 +234,7 @@ export class ImportArchiveErasureRepository {
       }
       await importScopedExecuteRaw(
         tx,
-        importScopedSql`UPDATE "import_archives" a SET "updated_at" = clock_timestamp(),
+        importScopedSql`UPDATE "import_archives" a SET "updated_at" = clock_timestamp(), "erase_started_at" = now(),
             "name" = COALESCE(${name}::text, a."name"), "columns" = COALESCE(${columns === null ? null : JSON.stringify(columns)}::jsonb, a."columns")
           WHERE a."id" = ${set.id} AND ${tenantSql(store, 'a')}`,
       );
@@ -260,20 +270,32 @@ export class ImportArchiveErasureRepository {
     return { open: rows.length - failed, failed };
   }
 
-  /** What nobody can look into: documents without a link, and originals that were not read whole. */
+  /**
+   * What nobody can look into: documents without a link, and originals with
+   * something that no set has: not read whole, with a sheet whose rows were
+   * deleted and the file left on purpose, or without a set at all (its only
+   * line took the place of the header).
+   */
   async unknown(storeId: number): Promise<{ unlinked: number; unread: number }> {
     const store = { store_id: storeId };
-    const [unlinked, unread, alone] = await Promise.all([
+    const [unlinked, [{ unread }]] = await Promise.all([
       this.db.import_archive_attachments.count({ where: tenantWhere(store, { document_number: null, deleted_at: null, stored_at: { not: null } }) }),
-      this.db.import_archives.count({
-        where: tenantWhere(store, { table_key: IMPORT_ARCHIVE_ORIGINAL_KEY, source: { archived_at: { not: null }, archive_deleted_at: null } }),
-      }),
-      // Its rows were deleted and its original was left on purpose.
-      this.db.import_sources.count({
-        where: tenantWhere(store, { archive_tables_deleted_at: { not: null }, archived_at: { not: null }, archive_deleted_at: null, archives: { none: {} } }),
-      }),
+      // A retry has the copy of its parent: one original is one.
+      importScopedQueryRaw<{ unread: number }[]>(
+        this.db,
+        importScopedSql`SELECT COUNT(DISTINCT COALESCE(s."archive_key", s."id"::text))::int AS unread
+          FROM "import_sources" s JOIN "import_runs" r ON r."id" = s."run_id" AND ${tenantSql(store, 'r')}
+          WHERE ${tenantSql(store, 's')} AND s."archived_at" IS NOT NULL AND s."archive_deleted_at" IS NULL AND (
+            s."archive_rows_deleted_at" IS NOT NULL
+            OR EXISTS (SELECT 1 FROM "import_archives" a WHERE a."source_id" = s."id" AND ${tenantSql(store, 'a')} AND a."table_key" = ${IMPORT_ARCHIVE_ORIGINAL_KEY})
+            OR (r."archive_status" = 'complete' AND NOT EXISTS (
+              SELECT 1 FROM "import_archives" a JOIN "import_sources" o ON o."id" = a."source_id"
+              WHERE ${tenantSql(store, 'a')} AND ${tenantSql(store, 'o')} AND (o."id" = s."id" OR o."archive_key" = s."archive_key")
+            ))
+          )`,
+      ),
     ]);
-    return { unlinked, unread: unread + alone };
+    return { unlinked, unread };
   }
 
   // ─── A whole set ────────────────────────────────────────────────────────
@@ -287,9 +309,10 @@ export class ImportArchiveErasureRepository {
   }
 
   /**
-   * Its index, once nothing of it is left in S3. When it was the last one of its
-   * file, the file is marked in the same transaction: its original may still be
-   * there, and the writer would make the set again (`isSourceArchived`).
+   * Its index, once nothing of it is left in S3. The file is marked: its
+   * original may still have what was in those rows ({@link unknown}). When it
+   * was the last one of its file it has another mark, so that the writer does
+   * not make it again (`isSourceArchived`).
    */
   async dropSet(set: ImportArchiveSet): Promise<number> {
     const store = { store_id: set.run.store_id };
@@ -306,9 +329,9 @@ export class ImportArchiveErasureRepository {
       await importScopedQueryRaw(tx, importScopedSql`SELECT "id" FROM "import_archives" WHERE "source_id" = ${set.source_id} AND ${tenant} ORDER BY "id" FOR UPDATE`);
       await tx.import_archive_entries.deleteMany({ where: tenantWhere(store, { archive_id: set.id }) });
       await tx.import_archives.deleteMany({ where: tenantWhere(store, { id: set.id }) });
-      if ((await tx.import_archives.count({ where: tenantWhere(store, { run_id: set.run.id, source_id: set.source_id }) })) === 0) {
-        await updateImportSourcesKeepingClock(tx, { store_id: store.store_id, id: set.source_id }, { archive_tables_deleted_at: new Date() });
-      }
+      const left = await tx.import_archives.count({ where: tenantWhere(store, { run_id: set.run.id, source_id: set.source_id }) });
+      const now = new Date();
+      await updateImportSourcesKeepingClock(tx, { store_id: store.store_id, id: set.source_id }, { archive_rows_deleted_at: now, ...(left === 0 ? { archive_tables_deleted_at: now } : {}) });
     });
     return rows;
   }

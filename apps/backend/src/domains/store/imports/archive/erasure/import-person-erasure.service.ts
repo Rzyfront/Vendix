@@ -79,6 +79,15 @@ export interface ImportPersonImpact {
   unfinished: ImportPersonSetImpact[];
   /** How the person is called in the rows that are theirs. */
   names: string[];
+  /**
+   * Rows where nobody can tell whether they are of the person: their document is
+   * where it does not say whose it is, or they share the number of one of their
+   * invoices. They stay, without that document when it is there as one. `names`:
+   * the ones in those rows; confirmed in the request, their rows go whole.
+   */
+  doubtful: (ImportPersonSetImpact & { names: string[] })[];
+  /** How the previous system calls them: rows that only say that stay. */
+  codes: string[];
   /** Sets with their document in the title: all of it may be about them. */
   about: ImportPersonSetImpact[];
   /** Sets with their data that cannot be touched yet: their import has not kept everything. */
@@ -103,6 +112,8 @@ interface Found {
   /** Mentions of a row that says nobody's name. */
   nameless: Set<number>;
   figures: Set<number>;
+  /** Rows in doubt, with the name they say. */
+  doubts: Map<number, string | null>;
   /** Rows already erased whose content an attempt that was cut left. */
   left: Set<number>;
   /** Objects to write again. */
@@ -110,6 +121,10 @@ interface Found {
   names: Map<string, string>;
   /** How the other system calls them: «CLI-1045». */
   codes: Set<string>;
+  /** And in the «Código» of a list of customers: only to say it. */
+  knownAs: Set<string>;
+  /** What the names and the notes of their rows say. */
+  written: Set<string>;
   hmacs: Set<string>;
   /** Of any set of the import. */
   attachments: { id: number; archive_id: number }[];
@@ -131,7 +146,7 @@ interface Found {
  *   document came in «CardCode» or «Recibí de»), so every object of the store
  *   is also looked into, and the answer says how many rows each way found.
  * - A row goes only when the person is its third party. Where they sold, carried
- *   or signed it, only that data goes; in doubt nothing goes, and it is said.
+ *   or signed it, only that data goes; in doubt the row stays, and it is said.
  * - Rows are never taken out: they stay empty, with «Dato eliminado a solicitud».
  * - The original cannot be edited, so it is deleted; while its import has not
  *   kept every row, that set waits (deleting it would lose everybody else's).
@@ -212,7 +227,7 @@ export class ImportPersonErasureService {
     const until = Date.now() + this.budgetMs;
     const impact: Walked = {
       rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, attachment_ids: [], kept: [],
-      originals: 0, original_ids: [], unread_original_ids: [], sets: [], same_figure: [], unfinished: [], names: [], about: [], blocked: [],
+      originals: 0, original_ids: [], unread_original_ids: [], sets: [], same_figure: [], unfinished: [], names: [], doubtful: [], codes: [], about: [], blocked: [],
       next: null, unseen: null, open: new Map(),
     };
     const answer = ({ open: _open, ...rest }: Walked): ImportPersonImpact => ({
@@ -274,7 +289,13 @@ export class ImportPersonErasureService {
     if (rows > 0 || found.mentions.size > 0 || found.attachments.length > 0) impact.sets.push(impactOf(impact, set, found));
     if (found.about) impact.about.push(impactOf(impact, set, found));
     if (found.figures.size > 0) impact.same_figure.push({ ...impactOf(impact, set), rows: found.figures.size });
-    if (!impact.open.get(set.id)) return;
+    const open = impact.open.get(set.id) === true;
+    if (found.doubts.size > 0) {
+      const names = new Map([...found.doubts.values()].filter((name): name is string => name !== null && isWholeName(importNameKey(name))).map((name) => [importNameKey(name), name]));
+      impact.doubtful.push({ ...impactOf(impact, set), rows: found.doubts.size, names: open ? [...names.values()].slice(0, MAX_NAMES) : [] });
+    }
+    if (!open) return;
+    impact.codes = [...new Set([...impact.codes, ...found.knownAs])].slice(0, MAX_NAMES);
     const known = new Set(impact.names.map(importNameKey));
     for (const [key, name] of found.names) if (!known.has(key) && impact.names.length < MAX_NAMES) impact.names.push(name);
   }
@@ -290,18 +311,17 @@ export class ImportPersonErasureService {
   // ─── Finding ────────────────────────────────────────────────────────────
 
   private async find(set: ImportArchiveSet, person: Person): Promise<Found> {
-    const [chunks, indexed, erased, names, leftovers, versions] = await Promise.all([
+    const [chunks, indexed, erased, names, leftovers] = await Promise.all([
       this.repo.chunks(set),
       this.repo.byDocument(set, person.hmacs),
       this.repo.erased(set),
       this.files.names(attachmentsOwner(set)),
       this.repo.leftovers(set),
-      this.content.hasOldVersions(set),
     ]);
     const found: Found = {
       index: new Set(), content: new Set(), invoice: new Set(), named: new Set(), mentions: new Map(), said: new Map(), unnamed: new Set(),
-      nameless: new Set(), figures: new Set(), left: new Set(), chunks: new Set(), names: new Map(), codes: new Set(), hmacs: new Set(person.hmacs),
-      attachments: [], kept: [], unfinished: leftovers.attachments > 0 || leftovers.original || versions, about: false,
+      nameless: new Set(), figures: new Set(), doubts: new Map(), left: new Set(), chunks: new Set(), names: new Map(), codes: new Set(), knownAs: new Set(), written: new Set(),
+      hmacs: new Set(person.hmacs), attachments: [], kept: [], unfinished: leftovers.attachments > 0 || leftovers.original || leftovers.pending, about: false,
       file: person.document.isIn(set.source.file_name),
     };
     if (found.file) found.about = true;
@@ -330,8 +350,11 @@ export class ImportPersonErasureService {
         }
         const seen = rows.find(c, r);
         const name = rows.nameOf(c);
-        const key = importNameKey(name);
-        if (seen?.role === 'mention') {
+        const guess = rows.guessName(c);
+        const isSame = !seen && rows.isSameFigure(c, r);
+        if (seen?.role !== 'party' && person.names.has(importNameKey(guess)) && !rows.namesAnother(c)) found.named.add(n);
+        else if (seen?.role === 'mention') {
+          if (seen.unsure) found.doubts.set(n, guess);
           found.mentions.set(n, seen.cells);
           found.said.set(n, seen.cells.map((at) => (c[at] ?? '').trim()));
           if (name && rows.nameOf(c.map((cell, at) => (seen.cells.includes(at) ? '' : cell))) !== name) found.unnamed.add(n);
@@ -340,13 +363,15 @@ export class ImportPersonErasureService {
             const hmac = importDocumentHmac(person.secret, set.run.store_id, c[at] ?? '');
             if (hmac) found.hmacs.add(hmac);
           }
-        } else if (seen || inIndex.has(n)) {
+        } else if (seen || (inIndex.has(n) && !isSame && !rows.namesAnother(c))) {
           (inIndex.has(n) ? found.index : found.content).add(n);
-          if (name && isWholeName(key)) found.names.set(key, name);
+          if (name && isWholeName(importNameKey(name))) found.names.set(importNameKey(name), name);
           for (const code of rows.codesOf(c)) found.codes.add(code);
-        } else if (person.names.has(key) && !rows.namesAnother(c)) found.named.add(n);
-        else {
-          if (rows.isSameFigure(c, r)) found.figures.add(n);
+          for (const code of rows.knownAs(c)) found.knownAs.add(code);
+          for (const text of rows.saidIn(c)) found.written.add(text);
+        } else {
+          if (rows.isInDoubt(c, r)) found.doubts.set(n, guess);
+          else if (isSame || inIndex.has(n)) found.figures.add(n);
           continue;
         }
         found.chunks.add(chunk);
@@ -391,7 +416,7 @@ export class ImportPersonErasureService {
   }
 
   /** Of those rows, the numbers that somebody else is in too. */
-  private async numbersOfOthers(set: ImportArchiveSet, person: Person, found: Found, rows: readonly { row_number: number; chunk: number | null; number: string }[]): Promise<Set<string>> {
+  private async numbersOfOthers(set: ImportArchiveSet, person: Person, found: Found, rows: readonly { row_number: number; chunk: number | null; number: string }[], doubt?: (row: number) => void): Promise<Set<string>> {
     const names = new Set([...found.names.keys(), ...person.names]);
     const others = new Set<string>();
     const byChunk = new Map<number | null, (typeof rows)[number][]>();
@@ -403,8 +428,10 @@ export class ImportPersonErasureService {
       const reader = new ImportPersonRows(head.columns, person.document);
       const cells = new Map(lines.map((line) => [line.n, line]));
       for (const row of mine) {
-        const line = cells.get(row.row_number);
-        if (reader.find(line?.c ?? [], line?.r)?.role !== 'party' && !reader.isOfNobodyElse(line?.c ?? [], names, found.codes)) others.add(row.number);
+        const { c = [], r } = cells.get(row.row_number) ?? {};
+        if (reader.find(c, r)?.role === 'party' || reader.isOfNobodyElse(c, names, found.codes, found.written)) continue;
+        others.add(row.number);
+        if (!reader.namesAnother(c) && reader.mayNameAnother(c, names, found.written)) doubt?.(row.row_number);
       }
     });
     return others;
@@ -419,13 +446,14 @@ export class ImportPersonErasureService {
     const mine = rowsOf(found);
     if (mine.size === 0) return new Set();
     const others = await this.repo.sameNumber(set, [...mine]);
-    const shared = await this.numbersOfOthers(set, person, found, others);
+    const shared = await this.numbersOfOthers(set, person, found, others, (row) => found.doubts.has(row) || found.doubts.set(row, null));
     for (const row of others) {
       if (shared.has(row.number)) continue;
       found.invoice.add(row.row_number);
       found.mentions.delete(row.row_number);
       found.named.delete(row.row_number);
       found.figures.delete(row.row_number);
+      found.doubts.delete(row.row_number);
       found.chunks.add(row.chunk!);
     }
     return shared;
@@ -452,8 +480,9 @@ export class ImportPersonErasureService {
       columns: columns.some((name) => person.document.isIn(name)) ? withoutPerson(columns, person.document).map((name) => ({ name })) : null,
       original,
     });
-    // Only now: a transaction that fails must leave everything as it was.
-    if (original) await this.originals.erase(run, set.source_id);
+    // Only now: a transaction that fails must leave everything as it was. Somebody may have taken up its import again meanwhile: then it waits, marked.
+    const gone = original && (await this.originals.erasable(await this.repo.run(set), set.source_id)) === 'ready';
+    if (gone) await this.originals.erase(run, set.source_id);
     const blank = new Set([...rowsOf(found), ...found.left]);
     await atOnce([...found.chunks], async (chunk) => {
       const text = await this.content.text(set, chunk);
@@ -473,14 +502,15 @@ export class ImportPersonErasureService {
       same_name: found.named.size,
       mentions: found.mentions.size,
       attachments: found.attachments.length,
-      original_deleted: original,
+      original_deleted: gone,
     });
-    return original;
+    return gone;
   }
 
   /** Also in a set without the person: an attempt that was cut may have left this. `false`: its original still has to wait. */
   private async finish(set: ImportArchiveSet): Promise<boolean> {
     await this.content.forgetOldVersions(set);
+    await this.repo.settled(set);
     await this.attachments.purgeCondemned(attachmentsOwner(set));
     if (!(await this.repo.leftovers(set)).original) return true;
     const run = await this.repo.run(set);

@@ -474,6 +474,155 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
     });
   });
 
+  // ─── Corrección 2 ───────────────────────────────────────────────────────
+
+  it('un oficio que nadie conoce no se lleva las ventas de los demás clientes', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(['Factura', 'Fecha', 'Cliente', 'Total', 'Estilista', 'Cédula estilista'], ['FV-1', '2025-01-02', 'Pedro Ruiz', '100', 'Laura Gómez', '52123456'], ['FV-2', '2025-01-02', 'Marta Díaz', '200', 'Laura Gómez', '52123456'])]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 2, names: [], doubtful: [] });
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 2 });
+      expect(await found(w, sets[0], { name: 'Pedro Ruiz' })).toEqual([2]);
+      expect(await found(w, sets[0], { number: 'FV-2' })).toEqual([3]);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+    });
+  });
+
+  it('quien paga por otro: se van su documento y su nombre, y buscarla da 0', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [receipts(['Recibo', 'Pagador', 'Cédula pagador', 'Estudiante', 'Documento estudiante'], ['RC-1', 'Laura Gómez', '52123456', 'Pedro Ruiz', '79555666'])]);
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 1 });
+      expect(await found(w, sets[0], { name: 'Laura Gómez' })).toEqual([]);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
+    });
+  });
+
+  it('«Nro documento» de una factura no es la cédula de nadie: no se toca, y se avisa', async () => {
+    await within(async (w, h) => {
+      const { sources, sets } = await w.keep(h.a, [sales(['Tipo', 'Nro documento', 'Cliente'], ['FV', '52123456', 'Pedro Ruiz'])]);
+      const { data } = (await erase(w).expect(200)).body;
+      expect(data).toMatchObject({ rows: 0, mentions: 0, originals: 0, names: [], doubtful: [{ archive_id: sets[0], rows: 1, names: ['Pedro Ruiz'] }] });
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(2);
+      expect(await h.tx.import_sources.count({ where: { id: { in: sources }, archive_deleted_at: null } })).toBe(1);
+    });
+  });
+
+  it('una lista con «RUC»: la fila es de la persona y se va entera', async () => {
+    await within(async (w, h) => {
+      await w.keep(h.a, [receipts(['RUC', 'Nombre', 'Telefono', 'Correo'], ['52123456', 'Laura Gómez', '3001112233', 'laura@x.co'], ['79555666', 'Pedro Ruiz', '3009998877', 'pedro@x.co'])]);
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 1, mentions: 0, names: ['Laura Gómez'] });
+      expect(saying(w, h.a, 'Laura', '3001112233', 'laura@x.co', '52123456')).toEqual([]);
+      expect(saying(w, h.a, 'pedro@x.co')).toHaveLength(1);
+    });
+  });
+
+  it('el mismo número con otra persona sin documento no se borra; la fila de ella sin documento se ofrece', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(['Factura', 'Cedula', 'Nombre', 'Producto', 'Total'], ['CE-7', '52123456', 'Laura Gomez', 'Mesa', '100'], ['CE-7', '', 'Pedro Ruiz', 'Silla', '50'], ['CE-8', '', 'Laura Gomez', 'Banco', '70'])]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 1, same_invoice: 0, names: ['Laura Gomez'], doubtful: [{ archive_id: sets[0], rows: 1, names: [] }] });
+      const body = { names: ['Laura Gomez'] };
+      expect((await erase(w, body).expect(200)).body.data).toMatchObject({ rows: 2, same_name: 1 });
+      expect(await found(w, sets[0], { state: 'erased' })).toEqual([2, 4]);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
+      expect(saying(w, h.a, 'Laura')).toEqual([]);
+    });
+  });
+
+  it('en la duda solo se va el documento, y se pregunta de quién es la fila antes de borrarlo', async () => {
+    await within(async (w, h) => {
+      const list = receipts(['Nombre', 'Telefono', 'Vendedor', 'Cedula'], ['Laura Gomez', '3001112233', 'Ana', '52123456'], ['Pedro Ruiz', '3009998877', 'Ana', '79555666']);
+      await w.keep(h.a, [list]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 1, names: [], doubtful: [{ rows: 1, names: ['Laura Gomez'] }] });
+      expect((await preview(w, { names: ['Laura Gomez'] })).body.data).toMatchObject({ rows: 1, mentions: 0, doubtful: [] });
+      expect((await erase(w, { names: ['Laura Gomez'] }).expect(200)).body.data).toMatchObject({ rows: 1 });
+      expect(saying(w, h.a, 'Laura', '3001112233')).toEqual([]);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
+    });
+  });
+
+  it('clienta sin documento y vendedora con él en la misma fila: con el nombre confirmado se va entera', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(['Factura', 'NIT cliente', 'Cliente', 'Total', 'Vendedor', 'Cédula vendedor'], ['FV-1', '', 'Laura Gomez', '100', 'Laura Gomez', '52123456'], ['FV-2', '79555666', 'Pedro Ruiz', '100', 'Laura Gomez', '52123456'])]);
+      expect((await erase(w, { names: ['Laura Gomez'] }).expect(200)).body.data).toMatchObject({ rows: 1, same_name: 1, mentions: 1 });
+      expect(await found(w, sets[0], { name: 'Laura Gomez' })).toEqual([]);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+    });
+  });
+
+  it('el código con el que la llamaba el otro sistema se dice, y sus ventas con solo ese código no se tocan', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [
+        receipts(['Codigo', 'Cedula', 'Nombre', 'Telefono'], ['CLI-1045', '52123456', 'Laura Gomez', '3001112233']),
+        sales(['Factura', 'Codigo cliente', 'Total'], ['FV-1', 'CLI-1045', '100']),
+      ]);
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 1, codes: ['CLI-1045'] });
+      expect(await found(w, sets[1], { number: 'FV-1' })).toEqual([2]);
+    });
+  });
+
+  it('una hoja eliminada antes, con el original guardado: avisa que nadie puede mirar ahí', async () => {
+    await within(async (w, h) => {
+      const items = sales(['Factura', 'Producto', 'Cantidad'], ['FV-2', 'Silla', '2']);
+      const { sources, sets } = await w.keep(h.a, [FOUR, items]);
+      // The other sheet of the same workbook.
+      await h.tx.import_archives.updateMany({ where: { id: sets[1], store_id: h.a.store_id }, data: { source_id: sources[0], table_key: 's2' } });
+      await h.tx.import_sources.updateMany({ where: { id: sources[1], store_id: h.a.store_id }, data: { archived_at: null, archive_key: null } });
+      expect((await preview(w)).body.data.unseen).toMatchObject({ unread: 0 });
+      await http(w).delete(`${BASE}/${sets[0]}`).send({ typed_confirmation: 'ELIMINAR' }).expect(200);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, originals: 0, unseen: { unread: 1 } });
+      // The other sheet may still be written.
+      const [source] = await h.tx.import_sources.findMany({ where: { id: sources[0] } });
+      expect(source).toMatchObject({ archive_tables_deleted_at: null, archive_deleted_at: null });
+      expect(source.archive_rows_deleted_at).not.toBeNull();
+    });
+  });
+
+  it('un archivo cuya única línea es de la persona no tiene filas: avisa que no se pudo mirar', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(['52123456', 'Laura Gómez', 'Calle 1'])]);
+      expect(sets).toEqual([]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, unseen: { unread: 1 } });
+    });
+  });
+
+  it('una versión anterior de un trozo, sin que nadie borrara nada, no es un borrado cortado', async () => {
+    await within(async (w, h) => {
+      await w.keep(h.a, [FOUR]);
+      const key = w.bucket.liveKeys().find((one) => one.includes('/tables/'))!;
+      w.bucket.seed(key, w.bucket.versionsOf(key)[0].body!, 'application/gzip');
+      expect(w.bucket.versionsOf(key)).toHaveLength(2);
+      expect((await preview(w, { document: '41999888' }).expect(200)).body.data).toMatchObject({ rows: 0, unfinished: [] });
+    });
+  });
+
+  it('el nombre del archivo con su documento también se cambia', async () => {
+    await within(async (w, h) => {
+      const { sources } = await w.keep(h.a, [FOUR]);
+      await h.tx.import_sources.updateMany({ where: { id: sources[0], store_id: h.a.store_id }, data: { file_name: 'Laura 52123456.csv' } });
+      expect((await preview(w)).body.data.about).toHaveLength(1);
+      await erase(w).expect(200);
+      expect((await h.tx.import_sources.findMany({ where: { id: sources[0] } }))[0].file_name).toBe('Dato eliminado a solicitud');
+      expect((await preview(w)).body.data).toMatchObject({ rows: 0, about: [], unfinished: [] });
+    });
+  });
+
+  it('si el archivo vuelve a estar en espera a la mitad, el original queda marcado y se dice', async () => {
+    await within(async (w, h) => {
+      const { run, sources, sets } = await w.keep(h.a, [FOUR]);
+      const repo = (w.people as any).repo;
+      const real = repo.erase.bind(repo);
+      jest.spyOn(repo, 'erase').mockImplementationOnce(async (...args: unknown[]) => {
+        await real(...args);
+        await h.tx.import_runs.updateMany({ where: { id: run.id }, data: { archive_status: 'failed' } });
+      });
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 2, originals: 0, unfinished: [{ archive_id: sets[0] }] });
+      expect((await h.tx.import_sources.findMany({ where: { id: sources[0] } }))[0].archive_deleted_at).toBeNull();
+      await h.tx.import_runs.updateMany({ where: { id: run.id }, data: { archive_status: 'complete' } });
+      await erase(w).expect(200);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+    });
+  });
+
   it('un conjunto a medio guardar no se elimina', async () => {
     await within(async (w, h) => {
       const { run, sets } = await w.keep(h.a, [FOUR]);
