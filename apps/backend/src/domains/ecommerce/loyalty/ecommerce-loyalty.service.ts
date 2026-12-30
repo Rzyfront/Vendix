@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { S3Service } from '@common/services/s3.service';
+import { localDateString, resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { consentGranted } from '../../store/customers/consent/customer-consent';
@@ -16,6 +17,7 @@ import {
   type LoyaltyVersion,
   type OpenProgram,
 } from '../../store/loyalty/cards/loyalty-cards.service';
+import { hasEnded } from '../../store/loyalty/programs/loyalty-programs.service';
 import {
   isLoyaltyAvailable,
   isLoyaltyOpen,
@@ -192,6 +194,10 @@ export class EcommerceLoyaltyService {
       select: { name: true, logo_url: true },
     });
     const number = (value: unknown) => (value === null ? null : Number(value));
+    // Lo que se gana en esta sede: su equivalente, como al entregar el premio.
+    const equivalent = version.store_items.find((item) => item.store_id === store_id);
+    const product = equivalent ? equivalent.product : version.reward_product;
+    const variant = equivalent ? equivalent.variant : version.reward_variant;
     return {
       store_name: store.name,
       title: program.card_title || program.name,
@@ -209,7 +215,7 @@ export class EcommerceLoyaltyService {
       reward: {
         type: version.reward_type,
         name:
-          [version.reward_product?.name, version.reward_variant?.name].filter(Boolean).join(' · ') ||
+          [product?.name, variant && (variant.name ?? variant.sku)].filter(Boolean).join(' · ') ||
           null,
         value: number(version.reward_value),
         max_discount: number(version.reward_max_discount),
@@ -218,6 +224,22 @@ export class EcommerceLoyaltyService {
       inactivity_months: version.inactivity_months,
       program_terms: version.terms_text,
       many_stores: program.stores.length > 1,
+      ...(await this.validity(program)),
+    };
+  }
+
+  /** Primer y último día, en la hora de la tienda dueña (Ley 1480 de 2011, art. 33). */
+  private async validity({ owner_store_id, status, starts_at, ends_at }: LoyaltyProgram) {
+    const owner = await this.prisma.stores.findUniqueOrThrow({
+      where: { id: owner_store_id },
+      select: { timezone: true, store_settings: { select: { settings: true } } },
+    });
+    const settings = owner.store_settings?.settings as { general?: { timezone?: string } } | null;
+    const timezone = resolveTimezoneCascade(owner.timezone, settings?.general?.timezone);
+    return {
+      starts_on: starts_at && localDateString(starts_at, timezone),
+      ends_on: ends_at && localDateString(ends_at, timezone),
+      ended: hasEnded({ status, ends_at }, new Date()),
     };
   }
 

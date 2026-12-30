@@ -122,7 +122,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · T2. Pantalla con Configurar y Clientes; Resultados llega con `fidelidad-resultados`. Migración `loyalty_paused_at`: dos columnas vacías.
 - 2026-12-29 · T2. Pasar de «Termina» a «Empieza otra» no reabre las tarjetas completas; la pantalla lo avisa al guardar.
 - 2026-12-29 · T2. Se guarda solo la última pausa: con dos seguidas, una compra de la primera medida después de la segunda recibe su sello.
-- 2026-12-29 · Pendiente en `fidelidad-tienda` y `fidelidad-activar`: mostrar la fecha de fin en el enlace y en `/fidelidad`, con `programConditions`. El QR impreso apunta a `/fidelidad`.
+- 2026-12-30 · T2, corrección 7. El enlace y `/fidelidad` ya dicen la fecha de inicio y de fin, y el producto de premio de cada sede (`programView`). En la billetera queda para `fidelidad-google`. El QR impreso apunta a `/fidelidad`.
 - 2026-12-29 · Pendiente en `fidelidad-caja`: bloquear una tarjeta y anular su enlace, y guardar la hora del bloqueo.
 - 2026-12-30 · T2, corrección 1. Reanudar borraba la fecha de fin; clientes y premios de la tarjeta anterior dejaban de verse al activar otra; el QR exigía dominio principal. No encender en ninguna tienda antes de publicar `/fidelidad`.
 - 2026-12-30 · Volver a agregar una tienda reinicia su fecha de ingreso, a propósito: conservarla daría sellos a compras hechas mientras no estaba.

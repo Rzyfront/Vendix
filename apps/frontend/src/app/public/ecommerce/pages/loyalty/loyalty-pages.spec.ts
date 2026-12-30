@@ -27,6 +27,9 @@ const PROGRAM = {
   inactivity_months: null,
   program_terms: null,
   many_stores: false,
+  starts_on: '2027-07-01',
+  ends_on: null,
+  ended: false,
 };
 const OFFER: LoyaltyOffer = { ...PROGRAM, terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'] } };
 const CARD: LoyaltyCardView = {
@@ -90,6 +93,15 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     expect(el.textContent).not.toContain('Si ya tenías tarjeta');
     expect(el.textContent).not.toContain('Si la mesa está');
     expect(el.querySelector<HTMLInputElement>('[data-testid="promotions"]')?.checked).toBeFalse();
+  });
+
+  it('dice hasta cuándo se suman sellos; sin fecha de fin no dice nada', async () => {
+    const { el } = await render(LoyaltyEnrollComponent, { offer: () => of({ ...OFFER, ends_on: '2027-07-31' }) });
+    expect(el.querySelector('[data-testid="end"]')?.textContent).toContain('Termina el 31/07/2027');
+    expect(el.textContent).toContain('Vigente desde el 01/07/2027.');
+    TestBed.resetTestingModule();
+    const open = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER) });
+    expect(open.el.querySelector('[data-testid="end"]')).toBeNull();
   });
 
   it('enlaza la política de datos de la tienda y la abre', async () => {
@@ -192,6 +204,11 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(el.querySelector('[data-testid="movements"]')?.textContent).toContain('05/07/2027 · Sede Norte');
     expect(el.querySelector('[data-testid="reward"]')?.textContent).toContain('Vence el 05/08/2027');
     expect(el.textContent).not.toContain('una vez para ver todos');
+  });
+
+  it('dice que la promoción ya terminó y hasta cuándo valen los premios', async () => {
+    const { el } = await render(LoyaltyCardComponent, { card: () => of({ ...CARD, ends_on: '2027-07-31', ended: true }) });
+    expect(el.querySelector('[data-testid="end"]')?.textContent).toContain('Terminó el 31/07/2027. Ya no se suman sellos');
   });
 
   it('el enlace no sale a otros sitios ni a buscadores, y al salir todo vuelve', async () => {

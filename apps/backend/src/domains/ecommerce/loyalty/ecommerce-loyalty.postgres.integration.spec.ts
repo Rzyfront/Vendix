@@ -631,6 +631,48 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     await expect(see(w, 'inventado')).rejects.toMatchObject(NOT_FOUND);
   });
 
+  it('la oferta y la tarjeta dicen el último día en la hora de la tienda dueña, y cuándo ya terminó', async () => {
+    const w = await world(2);
+    const token = await enroll(w, newPhone());
+    await expect(see(w, token)).resolves.toMatchObject({ starts_on: null, ends_on: null, ended: false });
+    // En Tokio ya es el día siguiente: manda la hora de la dueña.
+    await prisma.stores.update({ where: { id: w.stores[1] }, data: { timezone: 'Asia/Tokyo' } });
+    const until = (ends_at: string) =>
+      prisma.loyalty_programs.update({ where: { id: w.program_id }, data: { starts_at: LONG_AGO, ends_at: new Date(ends_at) } });
+    await until('2099-08-01T04:59:59.999Z');
+    const dates = { starts_on: '2025-12-31', ends_on: '2099-07-31', ended: false };
+    for (const store_id of w.stores) {
+      await expect(loyalty.offer(site(store_id))).resolves.toMatchObject(dates);
+      await expect(loyalty.card(site(store_id), token)).resolves.toMatchObject(dates);
+    }
+    await until('2026-02-01T04:59:59.999Z');
+    await expect(loyalty.offer(site(w.store_id))).resolves.toBeNull();
+    await expect(see(w, token)).resolves.toMatchObject({ ends_on: '2026-01-31', ended: true });
+  });
+
+  it('cada sede dice su propio producto de premio, con su presentación', async () => {
+    const w = await world(2);
+    const token = await enroll(w, newPhone());
+    const product = (store_id: number, name: string) =>
+      prisma.products.create({ data: { store_id, name, slug: `premio-${run}-${++next}`, base_price: 20_000 } });
+    const own = await product(w.stores[0], 'Hamburguesa');
+    const equal = await product(w.stores[1], 'Hamburguesa Norte');
+    const variant = await prisma.product_variants.create({
+      data: { product_id: equal.id, sku: `doble-${run}-${++next}`, name: 'Doble' },
+    });
+    await prisma.loyalty_program_versions.update({
+      where: { id: w.version_id },
+      data: {
+        reward_type: 'product', reward_value: null, reward_product_id: own.id,
+        store_items: { create: { store_id: w.stores[1], role: 'reward', product_id: equal.id, variant_id: variant.id } },
+      },
+    });
+    for (const [store_id, name] of [[w.stores[0], 'Hamburguesa'], [w.stores[1], 'Hamburguesa Norte · Doble']] as const) {
+      await expect(loyalty.offer(site(store_id))).resolves.toMatchObject({ reward: { name } });
+      await expect(loyalty.card(site(store_id), token)).resolves.toMatchObject({ reward: { name } });
+    }
+  });
+
   describe('permiso de promociones', () => {
     const NO = ['opted_out', 'opted_out', 'opted_out'];
     const YES = ['opted_in', 'opted_in', 'opted_in'];

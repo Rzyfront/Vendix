@@ -12,6 +12,7 @@ import {
   type LoyaltyDesign,
   type LoyaltyEarnMode,
   type LoyaltyEquivalents,
+  type LoyaltyNamed,
   type LoyaltyOption,
   type LoyaltyOverview,
   type LoyaltyProgram,
@@ -35,6 +36,9 @@ const whole = (value: number) => new FormControl(value, { nonNullable: true });
 
 /** An empty or zero amount is «not set». Number inputs hand over text. */
 const positive = (value: number | string | null | undefined): number | null => Number(value) || null;
+
+/** What earns a stamp. */
+export type LoyaltyItemKind = 'products' | 'categories';
 
 /** Which store still has to choose its own products, and for what. */
 export interface EquivalentsRequest {
@@ -136,6 +140,8 @@ export class LoyaltyEditorStore {
 
   /** Name of the chosen product, with its variant: the preview shows it before saving. */
   readonly rewardName = signal<string | null>(null);
+  /** Names seen while searching: they outlive the selector, which goes away with its tab or mode. */
+  private readonly found = signal<Record<LoyaltyItemKind, LoyaltyNamed[]>>({ products: [], categories: [] });
   readonly rewardLabel = computed(() => {
     const { reward_type, reward_value, reward_max_discount } = this.rules();
     const value = reward_value ?? 0;
@@ -227,6 +233,21 @@ export class LoyaltyEditorStore {
 
   money(value: number): string {
     return this.currency.format(value);
+  }
+
+  remember(kind: LoyaltyItemKind, rows: LoyaltyNamed[]): void {
+    this.found.update((found) => ({ ...found, [kind]: [...found[kind], ...rows] }));
+  }
+
+  /** Only of what is asked for: another store's products are not to be offered here. */
+  namesOf(kind: LoyaltyItemKind, ids: number[]): LoyaltyNamed[] {
+    const program = this.program();
+    const saved = kind === 'products' ? program?.earn_products : program?.earn_categories;
+    const names = new Map([...(saved ?? []), ...this.found()[kind]].map(({ id, name }) => [id, name]));
+    return ids.flatMap((id) => {
+      const name = names.get(id);
+      return name ? [{ id, name }] : [];
+    });
   }
 
   // ── Read ───────────────────────────────────────────────────────────────────

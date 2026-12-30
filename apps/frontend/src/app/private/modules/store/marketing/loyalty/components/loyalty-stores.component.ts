@@ -24,6 +24,7 @@ import {
   type LoyaltyProgramStore,
   type LoyaltyRules,
 } from '../services/loyalty.service';
+import { sameEarnItems, sameReward } from '../utils/loyalty-card.util';
 import { LoyaltyItemsPickerComponent } from './loyalty-items-picker.component';
 import { LoyaltyRewardPickerComponent, type LoyaltyRewardPick } from './loyalty-reward-picker.component';
 
@@ -32,6 +33,8 @@ const BLOCKED: Record<NonNullable<LoyaltyCandidate['blocked']>, string> = {
   no_permission: 'No tienes permiso para configurar la fidelidad de esa tienda',
   not_available: 'La fidelidad todavía no está disponible en esa tienda',
 };
+
+const NAMES_SHOWN = 5;
 
 interface Choice {
   store_id: number;
@@ -45,6 +48,9 @@ interface Choice {
   saved?: LoyaltyProgramStore;
   earn: number[];
   earn_known: LoyaltyNamed[];
+  /** What the owner store gives and what earns there: these are their match. */
+  owner_reward: string | null;
+  owner_earn: string | null;
 }
 
 /** The stores that share the card and the products each one uses in its place. */
@@ -164,6 +170,11 @@ interface Choice {
           @if (current.rules.reward_type === 'product') {
             <fieldset class="space-y-3">
               <legend class="mb-2 text-sm font-bold text-text-primary">Premio</legend>
+              @if (current.owner_reward; as name) {
+                <p class="text-xs text-text-secondary" data-testid="loyalty-owner-reward">
+                  En tu tienda se gana: {{ name }}
+                </p>
+              }
               <app-loyalty-reward-picker
                 [storeId]="current.store_id"
                 [productId]="current.reward.product_id"
@@ -174,6 +185,9 @@ interface Choice {
             </fieldset>
           }
           @if (current.rules.earn_mode === 'product') {
+            @if (current.owner_earn; as names) {
+              <p class="text-xs text-text-secondary">En tu tienda suman: {{ names }}</p>
+            }
             <app-loyalty-items-picker
               label="Productos que suman sello"
               [storeId]="current.store_id"
@@ -227,8 +241,10 @@ export class LoyaltyStoresComponent {
     effect(() => {
       const request = this.editor.equivalentsRequest();
       if (!request) return;
-      const store = untracked(this.shared).find((row) => row.store_id === request.store_id);
-      this.open(request.store_id, request.name, request.rules, true, store);
+      untracked(() => {
+        const store = this.shared().find((row) => row.store_id === request.store_id);
+        this.open(request.store_id, request.name, request.rules, true, store);
+      });
     });
   }
 
@@ -328,7 +344,12 @@ export class LoyaltyStoresComponent {
     while_saving: boolean,
     saved?: LoyaltyProgramStore,
   ): void {
-    const reward = saved?.reward_product ?? null;
+    const program = this.editor.program();
+    // What changed is chosen again: the product of before does not match the new one.
+    const keeps = (same: typeof sameReward) => !while_saving || (!!program && same(program.rules, rules));
+    const reward = (keeps(sameReward) && saved?.reward_product) || null;
+    const earn = (keeps(sameEarnItems) && saved?.earn_products) || [];
+    const owned = program?.reward_product;
     this.choice.set({
       store_id,
       name,
@@ -341,8 +362,21 @@ export class LoyaltyStoresComponent {
         name: reward?.name ?? null,
       },
       reward_name: reward?.name ?? null,
-      earn: saved?.earn_products.map(({ id }) => id) ?? [],
-      earn_known: saved?.earn_products ?? [],
+      earn: earn.map(({ id }) => id),
+      earn_known: earn,
+      owner_reward: while_saving
+        ? this.editor.rewardName()
+        : [owned?.name, owned?.variant_name].filter(Boolean).join(' · ') || null,
+      owner_earn: this.earnNames(rules),
     });
+  }
+
+  private earnNames(rules: LoyaltyRules): string | null {
+    const names = [
+      ...this.editor.namesOf('products', rules.earn_product_ids),
+      ...this.editor.namesOf('categories', rules.earn_category_ids),
+    ].map(({ name }) => name);
+    const more = names.length - NAMES_SHOWN;
+    return names.slice(0, NAMES_SHOWN).join(', ') + (more > 0 ? ` y ${more} más` : '') || null;
   }
 }

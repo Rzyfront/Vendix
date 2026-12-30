@@ -16,7 +16,7 @@ interface RewardVariant {
 
 interface RewardUse {
   variant_id: number;
-  /** Es el premio de hoy, también en un borrador. */
+  /** Es el premio de hoy, también en un borrador que la tienda pueda ver. */
   is_current: boolean;
   /** La presentación es de la tienda que creó la tarjeta. */
   is_owner: boolean;
@@ -70,6 +70,13 @@ export async function releaseRewardVariants(
      WHERE p.status <> 'ended'
        AND (p.ends_at IS NULL OR p.ends_at > ${now})
        AND (p.current_version_id = u.version_id OR c.cards > 0)
+       -- El borrador de una tienda que hoy usa otra tarjeta no se ve: no hay dónde cambiarlo.
+       AND NOT (p.status = 'draft' AND EXISTS (
+         SELECT 1
+           FROM loyalty_program_stores s
+           JOIN loyalty_programs r ON r.id = s.program_id
+          WHERE s.store_id = p.owner_store_id AND s.active
+            AND r.status <> 'ended' AND (r.ends_at IS NULL OR r.ends_at > ${now})))
      ORDER BY is_current DESC, u.variant_id`);
 
   const [first] = uses;
@@ -79,9 +86,13 @@ export async function releaseRewardVariants(
     throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_VARIANT_IN_USE, refusal(name, first, uses));
   }
 
-  await tx.$executeRaw(
-    Prisma.sql`UPDATE loyalty_program_versions SET reward_variant_id = NULL WHERE reward_variant_id IN (${ids})`,
-  );
+  // En un borrador que quedó guardado se vuelve a escoger el premio al retomarlo.
+  await tx.$executeRaw(Prisma.sql`
+    UPDATE loyalty_program_versions v
+       SET reward_variant_id = NULL,
+           reward_product_id = CASE WHEN p.status = 'draft' THEN NULL ELSE v.reward_product_id END
+      FROM loyalty_programs p
+     WHERE p.id = v.program_id AND v.reward_variant_id IN (${ids})`);
   await tx.$executeRaw(
     Prisma.sql`UPDATE loyalty_program_store_items SET variant_id = NULL WHERE variant_id IN (${ids})`,
   );

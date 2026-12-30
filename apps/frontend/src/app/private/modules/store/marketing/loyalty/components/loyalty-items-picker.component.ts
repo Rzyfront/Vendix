@@ -13,6 +13,7 @@ import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { Observable, Subject, catchError, debounceTime, of, switchMap } from 'rxjs';
 
 import { MultiSelectorComponent, type MultiSelectorOption } from '../../../../../../shared/components';
+import { LoyaltyEditorStore, type LoyaltyItemKind } from '../services/loyalty-editor.store';
 import { LoyaltyService, type LoyaltyNamed } from '../services/loyalty.service';
 
 /** The products or the categories that earn a stamp. */
@@ -38,8 +39,9 @@ import { LoyaltyService, type LoyaltyNamed } from '../services/loyalty.service';
 })
 export class LoyaltyItemsPickerComponent {
   private readonly api = inject(LoyaltyService);
+  private readonly editor = inject(LoyaltyEditorStore);
 
-  readonly kind = input<'products' | 'categories'>('products');
+  readonly kind = input<LoyaltyItemKind>('products');
   readonly label = input.required<string>();
   /** Empty: the current store. */
   readonly storeId = input<number>();
@@ -55,7 +57,8 @@ export class LoyaltyItemsPickerComponent {
 
   /** What was found stays in the list, so nothing chosen loses its name. */
   protected readonly options = computed<MultiSelectorOption[]>(() => {
-    const names = new Map([...this.known(), ...this.seen()].map(({ id, name }) => [id, name]));
+    const chosen = this.editor.namesOf(this.kind(), this.value());
+    const names = new Map([...this.known(), ...chosen, ...this.seen()].map(({ id, name }) => [id, name]));
     return [...names].map(([value, label]) => ({ value, label }));
   });
 
@@ -75,7 +78,9 @@ export class LoyaltyItemsPickerComponent {
       )
       .subscribe((rows) => {
         this.error.set(rows ? '' : 'No se pudo cargar la lista.');
-        if (rows) this.seen.update((seen) => [...seen, ...rows]);
+        if (!rows) return;
+        this.seen.update((seen) => [...seen, ...rows]);
+        this.editor.remember(this.kind(), rows);
       });
   }
 

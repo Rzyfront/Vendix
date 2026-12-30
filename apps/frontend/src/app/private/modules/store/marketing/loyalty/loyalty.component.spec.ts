@@ -472,17 +472,53 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     };
     api.update.and.returnValues(throwError(() => missing), of({ ...PROGRAM, version: 2 }));
     editor.form.patchValue({ reward_product_id: 6 });
+    editor.rewardName.set('Perro');
     const saving = editor.save();
     const stores = child(LoyaltyStoresComponent);
     await new Promise((done) => setTimeout(done));
     await fixture.whenStable();
     expect(stores.choice()?.while_saving).toBeTrue();
+    // El producto de antes no viene escogido, y se dice cuál es el nuevo.
+    expect(stores.complete()).toBeFalse();
+    expect(find('loyalty-owner-reward')!.textContent).toContain('En tu tienda se gana');
+    expect(find('loyalty-owner-reward')!.textContent).toContain('Perro');
     stores.choice.update((choice) => choice && { ...choice, reward: { product_id: 51, variant_id: null, name: 'Y' } });
     await stores.confirm();
     expect(await saving).toBeTrue();
     expect(api.update.calls.mostRecent().args[1].equivalents).toEqual([
       { store_id: 2, reward_product_id: 51, reward_variant_id: null, earn_product_ids: [] },
     ]);
+  });
+
+  it('si solo cambian los productos que suman, conserva el premio de la sede y pide lo otro', async () => {
+    const rules = { ...RULES, earn_mode: 'product' as const, earn_product_ids: [7] };
+    const branch = { ...BRANCH, earn_products: [{ id: 70, name: 'Papas Norte', available: true }] };
+    await mount({ ...PROGRAM, rules, stores: [...PROGRAM.stores, branch] });
+    dialog.confirm.and.resolveTo(true);
+    const error = { error_code: 'LOYALTY_STORE_ITEMS_MISSING', message: 'x', details: { store_ids: [2] } };
+    api.update.and.returnValue(throwError(() => ({ status: 400, error })));
+    editor.form.patchValue({ earn_product_ids: [8] });
+    const saving = editor.save();
+    await new Promise((done) => setTimeout(done));
+    await fixture.whenStable();
+    const stores = child(LoyaltyStoresComponent);
+    expect(stores.choice()).toEqual(jasmine.objectContaining({ earn: [], reward: jasmine.objectContaining({ product_id: 50 }) }));
+    stores.cancel();
+    expect(await saving).toBeFalse();
+  });
+
+  it('lo escogido sin guardar conserva su nombre al mirar Clientes y volver', async () => {
+    await mount({ ...PROGRAM, rules: { ...RULES, earn_mode: 'product' } });
+    api.earnProducts.and.returnValue(of([1843, 1850].map((id) => ({ id, name: `Queso ${id}`, price: 9000, has_cost: true, variants: [] }))));
+    const picker = () => child(LoyaltyItemsPickerComponent);
+    picker()['search$'].next('q');
+    await new Promise((done) => setTimeout(done, 300));
+    editor.form.controls.earn_product_ids.setValue([1843]);
+    page['picked'].set('cards');
+    await fixture.whenStable();
+    page['picked'].set('configure');
+    await fixture.whenStable();
+    expect(picker()['options']()).toEqual([{ value: 1843, label: 'Queso 1843' }]);
   });
 
   it('una sede que la comparte ve las condiciones y no puede cambiarlas', async () => {

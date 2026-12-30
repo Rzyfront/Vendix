@@ -123,7 +123,7 @@ const rewardsLeft = (count: number) =>
               icon="calendar-x"
               [heading]="'Termina el ' + day"
             >
-              Ese es el último día para sumar sellos. La fecha queda en las condiciones de la tarjeta.
+              Ese es el último día para sumar sellos. Tus clientes ven la fecha en su tarjeta.
             </app-alert-banner>
           }
         }
@@ -219,7 +219,7 @@ const rewardsLeft = (count: number) =>
           [error]="endError()"
         />
         <p class="text-sm text-text-secondary">
-          La fecha queda en las condiciones de la tarjeta. Desde el día siguiente no se suman sellos
+          Tus clientes ven la fecha en su tarjeta. Desde el día siguiente no se suman sellos
           y los premios ganados valen hasta su fecha.
         </p>
       </div>

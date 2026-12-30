@@ -38,7 +38,16 @@ type Tx = Prisma.TransactionClient;
 
 const VERSION = {
   reward_product: { select: { name: true } },
-  reward_variant: { select: { name: true } },
+  reward_variant: { select: { name: true, sku: true } },
+  // Con qué producto cumple cada sede que comparte la tarjeta.
+  store_items: {
+    where: { role: 'reward' },
+    select: {
+      store_id: true,
+      product: { select: { name: true } },
+      variant: { select: { name: true, sku: true } },
+    },
+  },
 } as const;
 
 const PROGRAM = {

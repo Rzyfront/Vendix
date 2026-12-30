@@ -12,7 +12,7 @@ import { LegalPreviewModalComponent } from '../../components/legal-preview-modal
 import { LegalService, PendingDocument } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
-import { earnText, programRules, rewardText } from './loyalty-text.util';
+import { earnText, endText, programRules, rewardText } from './loyalty-text.util';
 
 /** QUI-1492 · `/fidelidad`: la oferta de la tienda y el alta con nombre y celular. */
 @Component({
@@ -47,6 +47,9 @@ import { earnText, programRules, rewardText } from './loyalty-text.util';
                 <p class="mt-1 text-sm font-semibold">
                   Empiezas con {{ o.welcome_stamps === 1 ? 'un sello' : o.welcome_stamps + ' sellos' }} de regalo.
                 </p>
+              }
+              @if (end(); as text) {
+                <p class="mt-1 text-sm" data-testid="end">{{ text }}</p>
               }
             </app-loyalty-card-face>
 
@@ -153,6 +156,10 @@ export class LoyaltyEnrollComponent {
   readonly earn = computed(() => {
     const offer = this.offer();
     return offer ? earnText(offer, this.format) : '';
+  });
+  readonly end = computed(() => {
+    const offer = this.offer();
+    return offer ? endText(offer) : '';
   });
   readonly rules = computed(() => {
     const offer = this.offer();

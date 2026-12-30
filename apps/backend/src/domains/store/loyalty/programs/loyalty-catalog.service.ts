@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { S3Service } from '@common/services/s3.service';
+import { escapeLike, normalizeSearchText } from '@common/utils/search-text.util';
 import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { resolveUserStorePermissions } from '@common/utils/user-store-permissions.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
@@ -15,6 +16,7 @@ type Tx = Prisma.TransactionClient;
 
 const DAY = 86_400_000;
 const SALES_WINDOW_DAYS = 90;
+const OPTIONS_SHOWN = 30;
 const PRICED = {
   product_variants: { orderBy: { id: 'asc' } },
   product_tax_assignments: { include: { tax_categories: { include: { tax_rates: true } } } },
@@ -58,6 +60,20 @@ const priceOf = (product: PricedProduct, variant: PricedProduct['product_variant
 
 const average = (values: number[]): number | null =>
   values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+
+/** Cada palabra en el nombre, con tilde o sin ella: «cafe» encuentra «Café». `null`: sin búsqueda. */
+function nameMatches(search: string): Prisma.Sql | null {
+  const text = search.trim();
+  if (!text) return null;
+  const words = (normalizeSearchText(text) || text).split(' ').slice(0, 8);
+  return Prisma.join(
+    words.map((word) => {
+      const pattern = `%${escapeLike(word)}%`;
+      return Prisma.sql`public.immutable_unaccent(lower(name)) LIKE public.immutable_unaccent(lower(${pattern}))`;
+    }),
+    ' AND ',
+  );
+}
 
 /** Lo que la tarjeta necesita saber de la tienda, sus productos y sus ventas. */
 @Injectable()
@@ -128,16 +144,25 @@ export class LoyaltyCatalogService {
     product_id?: number,
     use: LoyaltyProductUse = 'reward',
   ): Promise<LoyaltyProductOption[]> {
-    const name = search.trim();
+    const named = nameMatches(search);
+    const found =
+      named &&
+      (await this.db.$queryRaw<Array<{ id: number }>>(Prisma.sql`
+        SELECT id FROM products
+         WHERE store_id = ${store_id} AND state = 'active' AND is_sellable
+           ${use === 'earn' ? Prisma.empty : Prisma.sql`AND pricing_type = 'unit'`}
+           ${product_id ? Prisma.sql`AND id = ${product_id}` : Prisma.empty}
+           AND ${named}
+         ORDER BY name, id LIMIT ${OPTIONS_SHOWN}`));
     const rows = await this.db.products.findMany({
       where: {
         ...(use === 'earn' ? sellable(store_id) : rewardable(store_id)),
         ...(product_id ? { id: product_id } : {}),
-        ...(name ? { name: { contains: name, mode: 'insensitive' } } : {}),
+        ...(found ? { AND: { id: { in: found.map(({ id }) => id) } } } : {}),
       },
       include: PRICED,
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      take: 30,
+      take: OPTIONS_SHOWN,
     });
     return rows.map((product) => ({
       id: product.id,
@@ -153,13 +178,11 @@ export class LoyaltyCatalogService {
   }
 
   categories(store_id: number, search = ''): Promise<Array<{ id: number; name: string }>> {
-    const name = search.trim();
-    return this.db.categories.findMany({
-      where: { store_id, state: 'active', ...(name ? { name: { contains: name, mode: 'insensitive' } } : {}) },
-      select: { id: true, name: true },
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      take: 30,
-    });
+    const named = nameMatches(search);
+    return this.db.$queryRaw<Array<{ id: number; name: string }>>(Prisma.sql`
+      SELECT id, name FROM categories
+       WHERE store_id = ${store_id} AND state = 'active' ${named ? Prisma.sql`AND ${named}` : Prisma.empty}
+       ORDER BY name, id LIMIT ${OPTIONS_SHOWN}`);
   }
 
   /** Los productos y categorías son de la sede y se pueden vender. */

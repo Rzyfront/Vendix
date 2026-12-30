@@ -28,6 +28,11 @@ export interface LoyaltyProgramView {
   inactivity_months: number | null;
   program_terms: string | null;
   many_stores: boolean;
+  /** `YYYY-MM-DD`, en la hora de la tienda dueña. */
+  starts_on: string | null;
+  /** Último día para sumar sellos. */
+  ends_on: string | null;
+  ended: boolean;
 }
 
 export interface LoyaltyOffer extends LoyaltyProgramView {

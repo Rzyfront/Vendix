@@ -11,7 +11,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../shared/utils/date.util';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward } from './loyalty-public.service';
-import { movementText, programRules, rewardText } from './loyalty-text.util';
+import { endText, movementText, programRules, rewardText } from './loyalty-text.util';
 import { keepLinkPrivate } from './private-page.util';
 
 type Preference = keyof LoyaltyCardView['preferences'];
@@ -77,6 +77,9 @@ type Preference = keyof LoyaltyCardView['preferences'];
               }
             </app-loyalty-card-face>
 
+            @if (end(); as text) {
+              <p class="rounded-2xl border border-border bg-surface p-4 text-sm" role="status" data-testid="end">{{ text }}</p>
+            }
             @if (c.paused) {
               <p class="rounded-2xl border border-warning/25 bg-warning/10 p-4 text-sm" role="status">
                 Tu tarjeta está en pausa. Pregunta en la tienda.
@@ -218,6 +221,10 @@ export class LoyaltyCardComponent {
   readonly rules = computed(() => {
     const card = this.card();
     return card ? programRules(card, this.format) : [];
+  });
+  readonly end = computed(() => {
+    const card = this.card();
+    return card ? endText(card) : '';
   });
   readonly removal = computed(
     () =>

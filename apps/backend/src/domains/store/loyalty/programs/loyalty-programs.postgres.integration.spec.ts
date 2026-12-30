@@ -46,6 +46,14 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     await db.connect();
     // Los únicos parciales y el disparador del libro solo están en la migración.
     await db.query(readFileSync(CORE, 'utf8'));
+    // Igual que la migración 20260917113922_pos_search_extensions.
+    await db.query('CREATE EXTENSION IF NOT EXISTS unaccent');
+    await db.query(`
+      CREATE OR REPLACE FUNCTION public.immutable_unaccent(text) RETURNS text
+      LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $func$
+        SELECT replace(replace(unaccent('unaccent'::regdictionary,
+          replace(replace($1, 'ñ', chr(57344)), 'Ñ', chr(57345))), chr(57344), 'ñ'), chr(57345), 'Ñ')
+      $func$`);
     organization_id = (
       await prisma.organizations.create({
         data: { name: 'Fidelidad', slug: `fid-${run}`, email: `fid-${run}@example.com` },
@@ -428,6 +436,23 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     await expect(variants.removeVariant(reward_variant_id)).resolves.toMatchObject({ id: reward_variant_id });
   });
 
+  it('el borrador de una sede que hoy usa otra tarjeta no impide quitar la presentación; al retomarlo pide el premio', async () => {
+    const { actor, program } = await activeShop();
+    const branch = await newShop();
+    await allow(actor.user_id, branch.store_id);
+    const reward_variant_id = await newVariant(branch.rules.reward_product_id!, 'Grande');
+    const rules = { ...branch.rules, reward_variant_id };
+    const draft = await programs.create(branch.actor, { design: DESIGN, rules }, NOW);
+    await expect(variants.removeVariant(reward_variant_id)).rejects.toMatchObject({ errorCode: 'LOYALTY_REWARD_VARIANT_IN_USE' });
+    const equal = { reward_product_id: branch.rules.reward_product_id, reward_variant_id: null, earn_product_ids: [] };
+    await programs.share(actor, program.id, { store_id: branch.store_id, ...equal }, NOW);
+    await expect(variants.removeVariant(reward_variant_id)).resolves.toMatchObject({ id: reward_variant_id });
+    await programs.unshare(actor, program.id, branch.store_id, NOW);
+    expect((await programs.overview(branch.actor, NOW)).program).toMatchObject({
+      id: draft.id, missing: 'Escoge el producto que se gana.',
+    });
+  });
+
   it('una sede desactivada no frena el cambio de premio y se puede quitar', async () => {
     const { actor, store_id, rules, program } = await activeShop();
     const branch = await newStore('Sede Cerrada');
@@ -457,6 +482,21 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     const id = rules.reward_product_id!;
     expect((await catalog.products(store_id, '', id)).map((product) => product.id)).toEqual([id]);
     expect(await catalog.products(await newStore(), '', id)).toEqual([]);
+  });
+
+  it('busca productos y categorías con tilde o sin ella, solo en su tienda', async () => {
+    const { store_id } = await newShop();
+    const coffee = await newProduct(store_id, 'Café con leche');
+    await newProduct(await newStore(), 'Café ajeno');
+    for (const text of ['cafe', 'CAFÉ', 'leche café', ' café con ']) {
+      for (const use of ['reward', 'earn'] as const) {
+        expect((await catalog.products(store_id, text, undefined, use)).map(({ id }) => id)).toEqual([coffee]);
+      }
+    }
+    expect(await catalog.products(store_id, '%')).toEqual([]);
+    const category = await prisma.categories.create({ data: { store_id, name: 'Panadería', slug: `c-${run}-${++next}` } });
+    expect(await catalog.categories(store_id, 'panaderia')).toEqual([{ id: category.id, name: 'Panadería' }]);
+    expect(await catalog.categories(store_id)).toHaveLength(1);
   });
 
   it('lo que se vende por peso puede sumar sellos, pero no ser el premio', async () => {

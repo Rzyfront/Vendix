@@ -71,6 +71,18 @@ export function cleanRules(rules: LoyaltyRules): LoyaltyRules {
 export const sameRules = (a: LoyaltyRules, b: LoyaltyRules): boolean =>
   JSON.stringify(cleanRules(a)) === JSON.stringify(cleanRules(b));
 
+/** The other stores keep their own product for the reward. */
+export const sameReward = (a: LoyaltyRules, b: LoyaltyRules): boolean =>
+  a.reward_type === b.reward_type &&
+  a.reward_product_id === b.reward_product_id &&
+  a.reward_variant_id === b.reward_variant_id;
+
+/** The other stores keep their own products that earn. Both rules already clean. */
+export const sameEarnItems = (a: LoyaltyRules, b: LoyaltyRules): boolean =>
+  a.earn_mode === b.earn_mode &&
+  a.earn_product_ids.join() === b.earn_product_ids.join() &&
+  a.earn_category_ids.join() === b.earn_category_ids.join();
+
 export const sameDesign = (a: LoyaltyDesign, b: LoyaltyDesign): boolean =>
   a.name.trim() === b.name.trim() &&
   (a.card_title?.trim() || null) === (b.card_title?.trim() || null) &&

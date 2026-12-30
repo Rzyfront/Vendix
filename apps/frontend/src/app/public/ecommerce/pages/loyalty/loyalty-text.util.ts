@@ -36,9 +36,22 @@ function waitText(minutes: number): string {
   return minutes % 60 === 0 ? plural(minutes / 60, 'hora', 'horas') : plural(minutes, 'minuto', 'minutos');
 }
 
+/** `2027-07-05` → `05/07/2027`: ya viene en la hora de la tienda. */
+const dayText = (day: string): string => day.split('-').reverse().join('/');
+
+/** Hasta cuándo se suman sellos. Vacío: sin fecha de fin. */
+export function endText({ ends_on, ended }: Pick<LoyaltyProgramView, 'ends_on' | 'ended'>): string {
+  if (!ends_on) return '';
+  const day = dayText(ends_on);
+  return ended
+    ? `Terminó el ${day}. Ya no se suman sellos; los premios ganados valen hasta su fecha.`
+    : `Termina el ${day}, el último día para sumar sellos. Los premios ganados valen hasta su fecha.`;
+}
+
 /** Las reglas de la tienda que la persona debe conocer antes de aceptar. */
 export function programRules(program: LoyaltyProgramView, money: Money): string[] {
   const { earn, reward } = program;
+  const end = endText(program);
   return [
     earnText(program, money),
     ...(earn.mode !== 'purchase' && earn.max_stamps_per_sale > 0
@@ -51,6 +64,8 @@ export function programRules(program: LoyaltyProgramView, money: Money): string[
     ...(program.inactivity_months
       ? [`Tus sellos vencen si pasas ${plural(program.inactivity_months, 'mes', 'meses')} sin comprar.`]
       : []),
+    ...(program.starts_on ? [`Vigente desde el ${dayText(program.starts_on)}.`] : []),
+    ...(end ? [end] : []),
     ...(program.program_terms ? [program.program_terms] : []),
   ];
 }
