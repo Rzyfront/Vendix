@@ -229,7 +229,7 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       expect(saved).not.toContain(phone);
     });
 
-    it('entrar con su cuenta o pasar por la caja lo confirma y muestra las compras', async () => {
+    it('pasar por la caja lo confirma; entrar con su cuenta le da un enlace propio', async () => {
       const w = await world();
       const token = await enroll(w, newPhone());
       await confirm(w, token);
@@ -239,8 +239,57 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
 
       const other = await enroll(w, newPhone());
       const { customer_id } = (await linkOf(other)).account;
-      await expect(see(w, other, customer_id)).resolves.toMatchObject({ verified: true, can_redeem: true });
-      expect(await linkOf(other)).toMatchObject({ confirmed_how: 'account', confirmed_by: customer_id });
+      const own = await see(w, other, customer_id);
+      expect(own).toMatchObject({ verified: true, can_redeem: true, card_token: expect.any(String) });
+      expect(await linkOf(own.card_token!)).toMatchObject({ confirmed_how: 'account', confirmed_by: customer_id });
+      await expect(see(w, own.card_token!)).resolves.toMatchObject({ verified: true });
+      await expect(see(w, other)).rejects.toMatchObject(NOT_FOUND);
+    });
+  });
+
+  describe('el dueño abre con su sesión un enlace que creó otra persona', () => {
+    it('recibe uno propio, el otro deja de abrir y nada de lo que respondió el otro se aplica', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone, 'opted_out');
+      const strange = await enroll(w, phone, { first_name: 'Beto', marketing_opt_in: true });
+      await loyalty.updatePreferences(site(w.store_id), strange, { promotions: true, notices: true });
+
+      const own = await see(w, strange, owner);
+      expect(own).toMatchObject({
+        verified: true, holder_name: 'Guardado Reservado', terms: { version: null, accepted_at: null },
+        preferences: { promotions: false, notices: false },
+      });
+      expect(own.card_token).not.toBe(strange);
+      expect(await consentOf(w.store_id, owner)).toEqual(['opted_out', 'opted_out', 'opted_out']);
+      await expect(see(w, strange)).rejects.toMatchObject(NOT_FOUND);
+      expect(await linkOf(strange)).toMatchObject({ link_status: 'revoked', token_enc: '', confirmed_at: null });
+    });
+
+    it('abrirlo otra vez, o dos a la vez, da siempre el mismo enlace propio', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone);
+      const strange = await enroll(w, phone);
+      const views = await Promise.all([see(w, strange, owner), see(w, strange, owner)]);
+      views.push(await see(w, strange, owner));
+      expect(new Set(views.map((view) => view.card_token)).size).toBe(1);
+      // El suyo no cambia al volver a abrirlo.
+      expect(await see(w, views[0].card_token!, owner)).not.toHaveProperty('card_token');
+    });
+
+    it('la sesión de otro cliente no cambia nada, y una tarjeta eliminada no vuelve', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone);
+      const outsider = await newCustomer(w.store_id, newPhone());
+      const strange = await enroll(w, phone);
+      const seen = await see(w, strange, outsider);
+      expect(seen.verified).toBe(false);
+      expect(seen).not.toHaveProperty('card_token');
+      const { card_token } = await see(w, strange, owner);
+      await loyalty.close(site(w.store_id), card_token!);
+      await expect(see(w, strange, owner)).rejects.toMatchObject(NOT_FOUND);
     });
   });
 
@@ -416,7 +465,11 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     const w = await world(2);
     const other = await world();
     const token = await enroll(w, newPhone());
-    await expect(loyalty.card(site(w.stores[1]), token)).resolves.toMatchObject({ holder_name: 'Ana', many_stores: true });
+    await expect(loyalty.card(site(w.stores[1]), token)).resolves.toMatchObject({
+      holder_name: 'Ana', many_stores: true,
+      // El permiso que cambia aquí es el de la sede donde se activó.
+      signup_store_name: (await prisma.stores.findUniqueOrThrow({ where: { id: w.store_id } })).name,
+    });
     await expect(see(other, token)).rejects.toMatchObject(NOT_FOUND);
     await expect(loyalty.close(site(other.store_id), token)).rejects.toMatchObject(NOT_FOUND);
     await expect(loyalty.updatePreferences(site(other.store_id), token, { promotions: true })).rejects.toMatchObject(NOT_FOUND);

@@ -35,6 +35,10 @@ export interface LoyaltyOffer extends LoyaltyProgramView {
 }
 
 export interface LoyaltyCardView extends LoyaltyProgramView {
+  /** Solo si el enlace cambió por uno propio del dueño: el que se abrió ya no sirve. */
+  card_token?: string;
+  /** La sede donde se activó: de ella es el permiso de promociones. */
+  signup_store_name: string;
   holder_name: string | null;
   scan_code: string;
   verified: boolean;
@@ -44,7 +48,7 @@ export interface LoyaltyCardView extends LoyaltyProgramView {
   rewards: Array<LoyaltyReward & { id: string; expires_at: string | null; reserved: boolean }>;
   movements: Array<{ kind: string; stamps: number; at: string; store_name: string; timezone: string | null }>;
   preferences: { promotions: boolean; notices: boolean };
-  terms: { version: string | null; text: string[]; accepted_at: string };
+  terms: { version: string | null; text: string[]; accepted_at: string | null };
 }
 
 export interface LoyaltyEnrollment {

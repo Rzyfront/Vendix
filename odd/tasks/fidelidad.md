@@ -55,7 +55,9 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 | `confirmed` | La caja lo confirmó o entró con su cuenta | ✓ | ✓ | ✓ | ✓ |
 - La respuesta es igual exista o no el cliente, y nunca trae el nombre guardado: se muestra el que la persona escribió.
 - Lo que responde un enlace sin confirmar espera en el enlace; pasa a la tarjeta cuando la caja lo confirma. Al confirmar uno se anulan los demás sin confirmar.
-- Casilla de promociones sin marcar: queda de baja quien nunca había respondido; un permiso ya aceptado no cambia. Al confirmar en caja manda la última respuesta (`marketing_answered_at`).
+- Abrirlo con la sesión del dueño no confirma ese enlace, que pudo crear otra persona: le da uno propio, anula el que abrió y no aplica nada de lo que se respondió en él.
+- El permiso de promociones es de la sede donde se activó, y la tarjeta la nombra aunque se abra en otra.
+- Casilla de promociones sin marcar: queda de baja quien nunca había respondido; un permiso ya aceptado no cambia. Al confirmar en caja, un «sí» solo se aplica si es la última respuesta (`marketing_answered_at`); un «no» siempre se aplica.
 - Una venta ya pagada solo pasa a nombre de quien activa si su tarjeta nace en esa activación. Con una de antes (también eliminada y vuelta a activar) la venta no cambia ni da sello: el tiquete trae ese enlace impreso. La mesa sin pagar sí.
 - La tienda sale del dominio; si `x-store-id` no coincide, el enlace no abre.
 - Eliminar la tarjeta quita nombre, celular y enlaces; ventas y libro quedan.
@@ -116,3 +118,4 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T3b, corrección 1. Anular el pago, corregir el cliente y cobrar de nuevo dejaba el sello en la tarjeta del primero, y `preview` mostraba sus premios al segundo. La salida del hotel anota `customer_changed` al facturar a una empresa: el sello es del huésped que pagó.
 - 2026-12-30 · T4a, corrección 2. Con tiquetes ajenos se podía llenar una tarjeta que ya existía. Al unir `fidelidad-sellos`, si medir la compra falla al activar, se pide otra vez con `LoyaltyEvaluatorService.wake`.
 - 2026-12-30 · Por confirmar con Rafael: quien ya tiene tarjeta y compra en línea sin entrar a su cuenta no suma después con el enlace del pedido, si la compra ya estaba pagada y sin cliente.
+- 2026-12-30 · T4a, corrección 3. `GET ecommerce/loyalty/card` puede traer `card_token`: el enlace propio que reemplaza al que se abrió. `fidelidad-google` debe crear el pase con ese enlace, porque los del anterior quedan anulados.

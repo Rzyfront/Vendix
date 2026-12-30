@@ -52,6 +52,7 @@ export type LoyaltyProgram = Prisma.loyalty_programsGetPayload<{ include: typeof
 export type OpenProgram = LoyaltyProgram & { current_version: LoyaltyVersion };
 
 const CARD = {
+  store: { select: { name: true } },
   account: {
     include: {
       program: { include: PROGRAM },
@@ -102,6 +103,15 @@ const closedAccount = () => ({
   closed_at: new Date(),
   phone_key: null,
   notices_enabled: false,
+});
+
+const holderName = (person: { first_name: string; last_name?: string | null }): string =>
+  [person.first_name, person.last_name].filter(Boolean).join(' ').slice(0, 80);
+
+const confirmedByAccount = (customer_id: number) => ({
+  confirmed_by: customer_id,
+  confirmed_at: new Date(),
+  confirmed_how: 'account',
 });
 
 /** Otra activación con el mismo celular ganó el puesto. */
@@ -257,13 +267,25 @@ export class LoyaltyCardsService {
         store_users: { some: { store_id } },
         user_roles: { some: { roles: { name: 'customer' } } },
       },
-      select: { id: true, phone: true },
+      select: { id: true, phone: true, first_name: true, last_name: true },
     });
+  }
+
+  private newLink() {
+    const token = newCardToken();
+    return {
+      token,
+      link: {
+        token_hash: this.secrets.hmac('token', token),
+        token_enc: this.secrets.encrypt(token),
+        scan_code: newScanCode(),
+      },
+    };
   }
 
   private openCard(input: EnrollInput, holder: Holder) {
     const { store_id, program } = input;
-    const token = newCardToken();
+    const { token, link } = this.newLink();
     return this.prisma.$transaction(async (tx: Tx) => {
       // Un cliente de otra sede del programa: aquí también es cliente, y su permiso es de esta tienda.
       await tx.store_users.upsert({
@@ -279,20 +301,14 @@ export class LoyaltyCardsService {
       const card = await tx.loyalty_cards.create({
         data: {
           account_id: account.id,
-          token_hash: this.secrets.hmac('token', token),
-          token_enc: this.secrets.encrypt(token),
-          scan_code: newScanCode(),
+          ...link,
           link_status: holder.status,
           created_via: input.source,
           store_id,
-          holder_name: [input.first_name, input.last_name].filter(Boolean).join(' ').slice(0, 80),
+          holder_name: holderName(input),
           marketing_opt_in: input.marketing_opt_in || null,
           terms_version: input.terms_version,
-          ...(holder.status === 'confirmed' && {
-            confirmed_by: holder.customer_id,
-            confirmed_at: new Date(),
-            confirmed_how: 'account',
-          }),
+          ...(holder.status === 'confirmed' && confirmedByAccount(holder.customer_id)),
         },
       });
       if (holder.status === 'confirmed') await this.revokeUnproven(tx, account.id, card.id);
@@ -440,38 +456,113 @@ export class LoyaltyCardsService {
 
   /** El enlace vigente, si su programa funciona en esta tienda. */
   async findByToken(token: unknown, store_id: number): Promise<LoyaltyCard> {
-    const card = isCardToken(token)
-      ? await this.prisma.loyalty_cards.findUnique({
-          where: { token_hash: this.secrets.hmac('token', token) },
-          include: CARD,
-        })
-      : null;
-    return this.usableIn(card, store_id);
+    return this.usableIn(await this.lookup(token), store_id);
+  }
+
+  private async lookup(token: unknown): Promise<LoyaltyCard | null> {
+    if (!isCardToken(token)) return null;
+    return this.prisma.loyalty_cards.findUnique({
+      where: { token_hash: this.secrets.hmac('token', token) },
+      include: CARD,
+    });
+  }
+
+  private worksIn(card: LoyaltyCard, store_id: number): boolean {
+    const { program, status } = card.account;
+    return status !== 'closed' && program.stores.some((row) => row.store_id === store_id);
   }
 
   private usableIn(card: LoyaltyCard | null, store_id: number): LoyaltyCard {
-    const here = card?.account.program.stores.some((row) => row.store_id === store_id);
-    if (!card || !here || card.link_status === 'revoked' || card.account.status === 'closed') {
+    if (!card || card.link_status === 'revoked' || !this.worksIn(card, store_id)) {
       throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
     }
     return card;
   }
 
-  /** Abrirla con la sesión de su dueño la confirma. */
-  async confirmWithSession(
-    card: LoyaltyCard,
+  /**
+   * El enlace que abre la página. Con la sesión del dueño, uno sin confirmar se cambia
+   * por el suyo (`card_token`): pudo crearlo otra persona, que todavía lo tiene. Uno ya
+   * anulado también lleva al suyo, por si la respuesta anterior no le llegó.
+   */
+  async openLink(
+    token: unknown,
     store_id: number,
     session_customer_id: number | null,
-  ): Promise<LoyaltyCard> {
-    if (card.link_status === 'confirmed' || card.account.customer_id !== session_customer_id) {
-      return card;
+  ): Promise<{ card: LoyaltyCard; card_token?: string }> {
+    const opened = await this.lookup(token);
+    if (
+      !opened ||
+      session_customer_id === null ||
+      opened.account.customer_id !== session_customer_id ||
+      opened.link_status === 'confirmed' ||
+      !this.worksIn(opened, store_id)
+    ) {
+      return { card: this.usableIn(opened, store_id) };
     }
-    if (!(await this.sessionCustomer(session_customer_id, store_id))) return card;
-    await this.confirmCard(card, store_id, { by: session_customer_id, how: 'account' });
-    return this.usableIn(
-      await this.prisma.loyalty_cards.findUnique({ where: { id: card.id }, include: CARD }),
-      store_id,
-    );
+    const owner = await this.sessionCustomer(session_customer_id, store_id);
+    if (!owner) return { card: this.usableIn(opened, store_id) };
+
+    const { id, card_token } = await this.ownLink(opened, store_id, owner);
+    const card = await this.prisma.loyalty_cards.findUnique({ where: { id }, include: CARD });
+    return { card: this.usableIn(card, store_id), card_token };
+  }
+
+  /**
+   * El enlace confirmado con su cuenta: el que ya tenía o uno nuevo. No recibe nada de
+   * lo que se respondió en el que abrió (promociones, avisos, condiciones, nombre):
+   * nadie sabe si lo llenó el dueño.
+   */
+  private ownLink(
+    opened: LoyaltyCard,
+    store_id: number,
+    owner: { id: number; first_name: string; last_name: string | null },
+  ): Promise<{ id: number; card_token?: string }> {
+    const { account_id } = opened;
+    return this.prisma.$transaction(async (tx: Tx) => {
+      await tx.$queryRaw`SELECT id FROM loyalty_accounts WHERE id = ${account_id} FOR UPDATE`;
+      // Con el turno tomado: pudo eliminarla, o la caja confirmar este enlace o pasarlo a otro.
+      const [account, current] = await Promise.all([
+        tx.loyalty_accounts.findUniqueOrThrow({ where: { id: account_id }, select: { status: true } }),
+        tx.loyalty_cards.findUniqueOrThrow({
+          where: { id: opened.id },
+          select: { account_id: true, link_status: true },
+        }),
+      ]);
+      if (account.status === 'closed' || current.account_id !== account_id) {
+        throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+      }
+      if (current.link_status === 'confirmed') return { id: opened.id };
+
+      const own = await tx.loyalty_cards.findFirst({
+        where: {
+          account_id,
+          link_status: 'confirmed',
+          confirmed_how: 'account',
+          confirmed_by: owner.id,
+        },
+        orderBy: { id: 'desc' },
+        select: { id: true, token_enc: true },
+      });
+      if (own) {
+        await this.revokeUnproven(tx, account_id, own.id);
+        return { id: own.id, card_token: this.secrets.decrypt(own.token_enc) };
+      }
+      const { token, link } = this.newLink();
+      const { id } = await tx.loyalty_cards.create({
+        data: {
+          account_id,
+          ...link,
+          link_status: 'confirmed',
+          created_via: opened.created_via,
+          store_id,
+          holder_name: holderName(owner),
+          ...confirmedByAccount(owner.id),
+        },
+        select: { id: true },
+      });
+      await this.revokeUnproven(tx, account_id, id);
+      return { id, card_token: token };
+    });
   }
 
   /** La caja confirma con la persona presente. Si varios tienen ese celular, elige. */
@@ -519,7 +610,7 @@ export class LoyaltyCardsService {
         'Ese cliente no tiene el celular de esta tarjeta.',
       );
     }
-    await this.confirmCard(card, store_id, { by: input.user_id, how: 'counter', customer_id });
+    await this.confirmCard(card, store_id, { by: input.user_id, customer_id });
     return done(customer_id);
   }
 
@@ -542,9 +633,8 @@ export class LoyaltyCardsService {
   private async confirmCard(
     { id, account_id, account }: LoyaltyCard,
     store_id: number,
-    who: { by: number; how: 'counter' | 'account'; customer_id?: number },
+    { by, customer_id }: { by: number; customer_id: number },
   ): Promise<void> {
-    const customer_id = who.customer_id ?? account.customer_id;
     const final_account_id = await this.prisma.$transaction(async (tx: Tx) => {
       await tx.$queryRaw`SELECT id FROM loyalty_accounts WHERE id = ${account_id} FOR UPDATE`;
       // Con el turno tomado: otra caja pudo confirmar o anular mientras tanto.
@@ -565,9 +655,9 @@ export class LoyaltyCardsService {
         data: {
           account_id: target,
           link_status: 'confirmed',
-          confirmed_by: who.by,
+          confirmed_by: by,
           confirmed_at: new Date(),
-          confirmed_how: who.how,
+          confirmed_how: 'counter',
         },
       });
       await this.revokeUnproven(tx, target, id);
@@ -589,7 +679,7 @@ export class LoyaltyCardsService {
       await this.saveConsent(tx, {
         store_id: signup_store_id,
         customer_id,
-        actor_user_id: who.by,
+        actor_user_id: by,
         changes: consentAtConfirmation(card, row.consent_updated_at),
       });
       return target;

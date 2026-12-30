@@ -1,7 +1,7 @@
 import { DOCUMENT } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { fromEvent } from 'rxjs';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
@@ -106,6 +106,11 @@ type Preference = keyof LoyaltyCardView['preferences'];
 
             <section class="rounded-2xl border border-border bg-surface p-4">
               <h2 class="text-sm font-semibold">Guarda tu tarjeta</h2>
+              @if (replaced()) {
+                <p class="mt-1 text-sm font-semibold" role="status">
+                  Como entraste con tu cuenta, te dimos un enlace nuevo. El anterior ya no abre.
+                </p>
+              }
               <p class="mb-3 mt-1 text-sm text-text-secondary">
                 Este enlace es tu tarjeta: guárdalo y no lo compartas. Quien lo tenga puede verla.
               </p>
@@ -140,7 +145,7 @@ type Preference = keyof LoyaltyCardView['preferences'];
                   type="checkbox" class="h-5 w-5 shrink-0 accent-primary" data-testid="promotions"
                   [checked]="c.preferences.promotions" [disabled]="saving()" (change)="prefer('promotions', $event)"
                 />
-                <span>Quiero recibir promociones de {{ c.store_name }}</span>
+                <span>Quiero recibir promociones de {{ c.signup_store_name }}</span>
               </label>
               <label class="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
                 <input
@@ -161,7 +166,9 @@ type Preference = keyof LoyaltyCardView['preferences'];
                 @for (line of c.terms.text; track line) {
                   <p class="mt-2">{{ line }}</p>
                 }
-                <p class="mt-2">Aceptaste el {{ date(c.terms.accepted_at) }}.</p>
+                @if (c.terms.accepted_at; as accepted) {
+                  <p class="mt-2">Aceptaste el {{ date(accepted) }}.</p>
+                }
               </details>
               @if (message()) {
                 <p class="text-sm text-error" role="alert">{{ message() }}</p>
@@ -179,7 +186,7 @@ type Preference = keyof LoyaltyCardView['preferences'];
           <app-confirmation-modal
             [(isOpen)]="asking"
             title="¿Eliminar tu tarjeta?"
-            message="Este enlace deja de abrir y borramos tu nombre y tu celular de la tarjeta. Tus sellos y premios dejan de estar disponibles."
+            [message]="removal()"
             confirmText="Eliminar"
             confirmVariant="danger"
             (confirm)="remove()"
@@ -194,7 +201,8 @@ export class LoyaltyCardComponent {
   private readonly money = inject(CurrencyFormatService);
   private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly token = inject(ActivatedRoute).snapshot.paramMap.get('token') ?? '';
+  private readonly router = inject(Router);
+  private token = inject(ActivatedRoute).snapshot.paramMap.get('token') ?? '';
 
   readonly state = signal<'loading' | 'ready' | 'off' | 'missing' | 'deleted' | 'error'>('loading');
   readonly card = signal<LoyaltyCardView | null>(null);
@@ -202,6 +210,7 @@ export class LoyaltyCardComponent {
   readonly saving = signal(false);
   readonly asking = signal(false);
   readonly copied = signal(false);
+  readonly replaced = signal(false);
   readonly message = signal('');
 
   readonly reward = (reward: LoyaltyReward) => rewardText(reward, this.format);
@@ -210,6 +219,11 @@ export class LoyaltyCardComponent {
     const card = this.card();
     return card ? programRules(card, this.format) : [];
   });
+  readonly removal = computed(
+    () =>
+      'Este enlace deja de abrir y borramos tu nombre y tu celular de la tarjeta. Tus sellos y premios dejan de estar disponibles. ' +
+      `Eliminarla no cambia tu permiso de promociones de ${this.card()?.signup_store_name ?? 'la tienda'}: si no las quieres, apágalas antes en «Mis datos».`,
+  );
   private readonly format = (value: number) => this.money.format(value);
 
   constructor() {
@@ -229,7 +243,9 @@ export class LoyaltyCardComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (card) => {
-          if (this.state() === 'deleted' || this.saving()) return;
+          if (this.state() === 'deleted') return;
+          if (card.card_token) this.useLink(card.card_token);
+          if (this.saving()) return;
           this.show(card);
           this.state.set('ready');
         },
@@ -286,6 +302,14 @@ export class LoyaltyCardComponent {
     } catch {
       this.message.set('No pudimos copiar el enlace. Cópialo desde la barra de direcciones.');
     }
+  }
+
+  /** Con su cuenta recibió un enlace propio: queda en la dirección y es el que se copia. */
+  private useLink(token: string): void {
+    this.token = token;
+    this.copied.set(false);
+    this.replaced.set(true);
+    void this.router.navigate(['/fidelidad', token], { replaceUrl: true });
   }
 
   private show(card: LoyaltyCardView): void {

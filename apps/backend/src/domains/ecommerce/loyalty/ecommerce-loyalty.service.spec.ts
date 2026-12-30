@@ -18,7 +18,7 @@ function build(switches: Partial<typeof ON> = {}, mode = 'allow') {
     findByToken: jest.fn(),
     close: jest.fn(),
     updatePreferences: jest.fn(),
-    confirmWithSession: jest.fn(),
+    openLink: jest.fn(),
   };
   const limits = { checkEnroll: jest.fn() };
   const service = new EcommerceLoyaltyService(

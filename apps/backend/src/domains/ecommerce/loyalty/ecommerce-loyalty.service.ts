@@ -110,13 +110,11 @@ export class EcommerceLoyaltyService {
     }
   }
 
+  /** `card_token` viene solo si el enlace cambió: el que se abrió ya no sirve. */
   async card(site: LoyaltySite, token: unknown) {
-    const card = await this.cards.confirmWithSession(
-      await this.find(site, token),
-      site.store_id,
-      site.customer_id,
-    );
-    return this.cardView(card, site.store_id);
+    await this.checkAvailable(site.store_id);
+    const { card, card_token } = await this.cards.openLink(token, site.store_id, site.customer_id);
+    return { ...(await this.cardView(card, site.store_id)), ...(card_token && { card_token }) };
   }
 
   async updatePreferences(site: LoyaltySite, token: unknown, dto: LoyaltyPreferencesDto) {
@@ -148,10 +146,14 @@ export class EcommerceLoyaltyService {
    * viendo: la persona conserva su derecho a darse de baja.
    */
   private async find({ store_id }: LoyaltySite, token: unknown): Promise<LoyaltyCard> {
+    await this.checkAvailable(store_id);
+    return this.cards.findByToken(token, store_id);
+  }
+
+  private async checkAvailable(store_id: number): Promise<void> {
     if (!isLoyaltyAvailable(await this.settings.switches(store_id))) {
       throw new VendixHttpException(ErrorCodes.LOYALTY_NOT_AVAILABLE);
     }
-    return this.cards.findByToken(token, store_id);
   }
 
   // ── Mesa y pedido ──────────────────────────────────────────────────────────
@@ -246,8 +248,11 @@ export class EcommerceLoyaltyService {
       seesMovements(link_status) ? this.movements(account.id) : [],
       this.acceptsPromotions(card),
     ]);
+    // El permiso es de la sede donde se activó, aunque la vea en otra.
+    const signup_store_name = card.store?.name ?? program.store_name;
     return {
       ...program,
+      signup_store_name,
       holder_name: card.holder_name,
       scan_code: card.scan_code,
       verified: link_status === 'confirmed',
@@ -262,8 +267,8 @@ export class EcommerceLoyaltyService {
       },
       terms: {
         version: card.terms_version,
-        text: termsText(program.store_name),
-        accepted_at: card.created_at,
+        text: termsText(signup_store_name),
+        accepted_at: card.terms_version ? card.created_at : null,
       },
     };
   }
