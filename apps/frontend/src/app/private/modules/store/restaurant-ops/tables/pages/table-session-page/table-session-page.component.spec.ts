@@ -1,5 +1,6 @@
 import type { LoyaltyReward, LoyaltySaleResult } from '../../../../loyalty-counter/loyalty-counter.model';
 import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -112,6 +113,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
           lastEvent: sseEvent, connect: () => {}, disconnect: () => {},
           currentSeq: () => received, accountChangeSeq: (orderId: number) => (orderId === 30 ? itemsSeq() : 0),
         } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => permissions(), userRoles: () => [] } },
         { provide: ToastService, useValue: toast },

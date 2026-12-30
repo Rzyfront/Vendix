@@ -7,6 +7,7 @@ import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { KdsSseService, KitchenTicketsService } from '../../../kds/services';
@@ -94,6 +95,7 @@ describe('TableAccountWindowsComponent: otro equipo cambia la cuenta con una ven
           lastEvent: sseEvent, connect: () => {}, disconnect: () => {},
           currentSeq: () => received, accountChangeSeq: () => itemsSeq(),
         } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: StoreSettingsFacade, useValue: { settings: signal({ restaurant: { enable_table_checkout: true } }) } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], userRoles: () => [] } },
         { provide: DialogService, useValue: {} },
