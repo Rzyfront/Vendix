@@ -978,9 +978,9 @@
 **/super-admin/learning-routes/learning-routes.routes.spec.ts
 **/super-admin/learning-routes/pages/learning-route-editor.page.spec.ts
 **/super-admin/learning-routes/pages/learning-routes-list.page.spec.ts
+**/super-admin/learning-routes/questions/learning-inbox.page.spec.ts
 **/super-admin/learning-routes/state/learning-route-doc.spec.ts
 **/super-admin/learning-routes/state/learning-route-editor.store.spec.ts
-**/super-admin/learning-routes/questions/learning-inbox.page.spec.ts
 **/super-admin/loyalty/loyalty-admin.component.spec.ts
 **/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts
 **/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts
