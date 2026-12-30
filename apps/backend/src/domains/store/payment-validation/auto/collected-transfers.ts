@@ -21,7 +21,7 @@ export function surelyNotTransfer(gatewayResponse: unknown): boolean {
 }
 
 /**
- * El medio de un abono de Cartera es texto libre: además de la pantalla lo
+ * El medio de un abono de Cartera o de una recarga es texto libre: además de la pantalla lo
  * escriben Vex y los flujos («transferencia», «Nequi»). Solo se descarta el que
  * con seguridad no es una transferencia; vacío o desconocido cuenta.
  */
@@ -56,24 +56,25 @@ export async function hasTransferOutsideOrders(
   const select = { id: true };
   const sameAccount = { OR: [{ bank_account_id: null }, { bank_account_id: { in: accountIds } }] };
 
-  // La recarga solo deja el método en su descripción, y una escrita a mano lo
-  // reemplaza. No se verifica en Pagos, así que nunca tiene aviso propio.
-  const topUp = await db.wallet_transactions.findFirst({
+  const topUps = await db.wallet_transactions.findMany({
     where: {
       ...base,
       type: 'credit',
       state: 'completed',
       reference_type: 'topup',
       wallet: { store_id: storeId },
-      OR: [
-        { NOT: { description: { startsWith: 'Top-up via ' } } },
-        { description: { startsWith: 'Top-up via bank_transfer' } },
-        { description: { startsWith: 'Top-up via manual' } },
-      ],
     },
-    select,
+    select: { id: true, description: true, metadata: true },
   });
-  if (topUp) return true;
+  const topUpMethod = (row: (typeof topUps)[number]) =>
+    (row.metadata as { payment_method?: string } | null)?.payment_method;
+  // Sin medio guardado (antes de QUI-1499) solo queda en la descripción, y una escrita a
+  // mano la reemplaza. Esa recarga no se verifica en Pagos: nunca tiene aviso propio.
+  const unverifiable = topUps.some(
+    (row) =>
+      !topUpMethod(row) && /^(?!Top-up via )|^Top-up via (bank_transfer|manual)/.test(row.description ?? ''),
+  );
+  if (unverifiable) return true;
 
   const layaways = await db.layaway_payments.findMany({
     where: {
@@ -143,6 +144,9 @@ export async function hasTransferOutsideOrders(
     ...lodgings.map(({ id }) => ({ source_type: 'lodging_payment', source_id: id })),
     ...lodgingDeposits.map(({ id }) => ({ source_type: 'lodging_deposit', source_id: id })),
     ...serviceDeposits.map(({ id }) => ({ source_type: 'service_deposit', source_id: id })),
+    ...topUps
+      .filter((row) => topUpMethod(row) && maybeTransfer(topUpMethod(row)!))
+      .map(({ id }) => ({ source_type: 'wallet_topup', source_id: id })),
   ].filter((row) => row.source_type !== self?.source_type || row.source_id !== self?.source_id);
   if (!found.length) return false;
   const uses = await db.bank_payment_notice_uses.findMany({

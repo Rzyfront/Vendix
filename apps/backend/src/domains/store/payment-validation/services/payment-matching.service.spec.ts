@@ -330,7 +330,7 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
 
   it('referencia de origen no validable: 400 PAYVAL_INVALID_REF', async () => {
     const { service } = build();
-    await expect(service.candidatesForPayment('wallet_topup:1')).rejects.toMatchObject({
+    await expect(service.candidatesForPayment('gift_card:1')).rejects.toMatchObject({
       errorCode: 'PAYVAL_INVALID_REF',
     });
   });

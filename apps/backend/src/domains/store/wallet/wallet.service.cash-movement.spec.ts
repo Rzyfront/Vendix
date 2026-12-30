@@ -73,7 +73,7 @@ describe('WalletService.topUp — caja (QUI-893)', () => {
   });
 
   it('recarga con otro método deja el registro con su método real', async () => {
-    const { record, emitter, service } = setup();
+    const { record, emitter, walletBalance, service } = setup();
     await service.topUp(
       3,
       { amount: 20000, payment_method: 'bank_transfer', reference: 'TRX-1' },
@@ -90,8 +90,17 @@ describe('WalletService.topUp — caja (QUI-893)', () => {
     // Contabilidad recibe el medio: con él decide si va a Caja o a Bancos.
     expect(emitter.emit).toHaveBeenCalledWith(
       'wallet.credited',
-      expect.objectContaining({ reference_type: 'topup', payment_method: 'bank_transfer' }),
+      expect.objectContaining({
+        reference_type: 'topup',
+        payment_method: 'bank_transfer',
+        wallet_transaction_id: 500,
+      }),
     );
+    // Pagos lo lee de la recarga para dejarla «Por verificar».
+    expect(walletBalance.creditInTransaction.mock.calls[0][3].metadata).toEqual({
+      payment_method: 'bank_transfer',
+      reference: 'TRX-1',
+    });
   });
 
   it('sin caja abierta se bloquea antes de la tx: no acredita ni emite', async () => {

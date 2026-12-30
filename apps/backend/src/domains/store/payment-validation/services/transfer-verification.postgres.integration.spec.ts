@@ -216,6 +216,47 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     expect((await loaded(direct.ref)).collected_state).toBe('validated');
   });
 
+  it('una recarga de saldo por transferencia queda por verificar; en efectivo o sin medio guardado, no', async () => {
+    const wallet = await db.wallets.create({
+      data: { store_id: storeId, organization_id: organizationId, customer_id: userId },
+    });
+    const topUp = async (amount: number, metadata?: Prisma.InputJsonObject) => {
+      const row = await db.wallet_transactions.create({
+        data: {
+          wallet_id: wallet.id, type: 'credit', state: 'completed', amount, balance_before: 0, balance_after: amount,
+          reference_type: 'topup', description: 'Pagó con lo de siempre', metadata,
+        },
+      });
+      return { id: row.id, ref: `wallet_topup:${row.id}` };
+    };
+    const amount = nextAmount();
+    const transfer = await topUp(amount, { payment_method: 'bank_transfer', reference: 'TRX-9' });
+    expect(await loaded(transfer.ref)).toMatchObject({
+      collected: true, collected_state: 'pending', amount, customer_name: 'Caja Prueba', receipt_reference: 'TRX-9',
+    });
+    for (const other of [await topUp(nextAmount(), { payment_method: 'cash' }), await topUp(nextAmount())]) {
+      await expect(loaded(other.ref)).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_FOUND' });
+    }
+
+    // El cierre de la caja donde se recibió también la cuenta.
+    const inSession = async () => (await session())?.missing.total ?? 0;
+    const before = await inSession();
+    await db.cash_register_movements.create({
+      data: {
+        session_id: sessionId, store_id: storeId, user_id: userId, type: 'sale', amount,
+        payment_method: 'bank_transfer', source_type: 'wallet_topup', source_id: transfer.id,
+      },
+    });
+    expect((await inSession()) - before).toBe(amount);
+
+    const notice = await bankNotice(amount);
+    await asOwner(() => actions.validate(transfer.ref, { notice_id: notice.id }));
+    expect((await loaded(transfer.ref)).collected_state).toBe('validated');
+    expect(Number((await db.wallets.findUniqueOrThrow({ where: { id: wallet.id } })).balance)).toBe(0);
+    // Las demás pruebas suman las transferencias de este turno.
+    await db.cash_register_movements.deleteMany({ where: { source_type: 'wallet_topup', store_id: storeId } });
+  });
+
   it('verificar con su aviso no mueve el dinero, avisa una vez y el aviso no sirve para otra venta', async () => {
     const amount = nextAmount();
     const first = await soldAtCounter(amount);
