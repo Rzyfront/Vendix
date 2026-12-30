@@ -1,6 +1,5 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ToastService } from '../../../../../../../shared/components';
 import { CrmMessageMedia } from '../crm-inbox.interface';
 import { MessageMediaComponent } from './message-media.component';
 import {
@@ -51,13 +50,11 @@ describe('MessageMediaComponent (QUI-1524)', () => {
   let fixture: ComponentFixture<MessageMediaComponent>;
   let host: HTMLElement;
   let views: MediaView[];
-  let toast: jasmine.SpyObj<ToastService>;
 
   async function render(media: CrmMessageMedia): Promise<void> {
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'error']);
     TestBed.configureTestingModule({
       imports: [MessageMediaComponent],
-      providers: [provideZonelessChangeDetection(), { provide: ToastService, useValue: toast }],
+      providers: [provideZonelessChangeDetection()],
     });
     fixture = TestBed.createComponent(MessageMediaComponent);
     fixture.componentRef.setInput('media', media);
@@ -80,12 +77,19 @@ describe('MessageMediaComponent (QUI-1524)', () => {
   }
 
   it('a photo shows the thumbnail and opens the original', async () => {
-    await render(file({ thumb_url: `${PIXEL}#thumb`, filename: 'camisa.jpg' }));
+    const download_url = 'https://files.example/a.jpg?attachment';
+    await render(file({ thumb_url: `${PIXEL}#thumb`, filename: 'camisa.jpg', download_url }));
     const image = el('media-image')?.querySelector('img') as HTMLImageElement;
     expect(image.getAttribute('src')).toBe(`${PIXEL}#thumb`);
     el('media-image')?.click();
     expect(views).toEqual([
-      { kind: 'image', url: PIXEL, name: 'camisa.jpg', poster: `${PIXEL}#thumb` },
+      {
+        kind: 'image',
+        url: PIXEL,
+        downloadUrl: download_url,
+        name: 'camisa.jpg',
+        poster: `${PIXEL}#thumb`,
+      },
     ]);
   });
 
@@ -104,6 +108,20 @@ describe('MessageMediaComponent (QUI-1524)', () => {
     await until(() => !!el('media-failed'));
     expect(el('media-image')).toBeNull();
     expect(el('media-failed')?.textContent).toContain('Descargar');
+  });
+
+  it('«Reintentar» shows the file again with the last URL signed', async () => {
+    const signed = (sig: number, body = PIXEL) => `${body}?sig=${sig}`;
+    await render(file({ url: signed(1, BROKEN) }));
+    await until(() => !!el('media-failed'));
+    // A refresh of the chat alone does not bring it back.
+    fixture.componentRef.setInput('media', file({ url: signed(2, BROKEN) }));
+    fixture.detectChanges();
+    expect(el('media-failed')).not.toBeNull();
+    el('media-retry')?.click();
+    fixture.detectChanges();
+    expect(el('media-failed')).toBeNull();
+    expect(el('media-image')?.querySelector('img')?.getAttribute('src')).toBe(signed(2, BROKEN));
   });
 
   it('a sticker is an image that does not open anything', async () => {
@@ -184,25 +202,24 @@ describe('MessageMediaComponent (QUI-1524)', () => {
     expect(el('document-detail')?.textContent?.trim()).toBe('XLSX');
   });
 
-  it('downloads the file with its name; if it cannot be read it opens in a window and says so', async () => {
-    await render(
-      file({ type: 'document', filename: 'pedido.xlsx', url: 'https://files.example/a.xlsx' }),
-    );
-    const names: string[] = [];
+  it('downloads by the URL signed as attachment; without it, opens the file in a window', async () => {
+    const url = 'https://files.example/1.bin?sig=1';
+    const download_url = 'https://files.example/1.bin?attachment=pedido.xlsx';
+    await render(file({ type: 'document', filename: 'pedido.xlsx', url, download_url }));
+    const followed: string[] = [];
     spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
-      names.push(this.download);
+      followed.push(this.href);
     });
-    const read = spyOn(window, 'fetch').and.resolveTo(new Response('x'));
+    const open = spyOn(window, 'open');
     el('media-download')?.click();
-    await until(() => names.length > 0);
-    expect(names).toEqual(['pedido.xlsx']);
-    await until(() => !(el('media-download') as HTMLButtonElement).disabled);
+    expect(followed).toEqual([download_url]);
+    expect(open).not.toHaveBeenCalled();
 
-    read.and.rejectWith(new TypeError('Failed to fetch'));
-    const open = spyOn(window, 'open').and.returnValue({ opener: window } as unknown as Window);
+    fixture.componentRef.setInput('media', file({ type: 'document', url }));
+    fixture.detectChanges();
     el('media-download')?.click();
-    await until(() => toast.info.calls.any());
-    expect(open).toHaveBeenCalledWith('https://files.example/a.xlsx', '_blank');
+    expect(followed.length).toBe(1);
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener');
   });
 
   it('a file that never arrived says so quietly, even without a type', async () => {

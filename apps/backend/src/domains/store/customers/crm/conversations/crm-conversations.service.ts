@@ -68,6 +68,25 @@ export interface CrmAutomaticSender {
   origin_key?: string;
 }
 
+/** QUI-1524 · Name of a downloaded file that came without one. */
+const MEDIA_LABELS: Record<string, string> = {
+  image: 'Foto',
+  sticker: 'Sticker',
+  video: 'Video',
+  audio: 'Audio',
+  voice: 'Audio',
+};
+/** What the signed URLs of the chat last (the default of `S3Service.signUrl`). */
+const MEDIA_URL_TTL_SECONDS = 24 * 60 * 60;
+
+/** «pedido.xlsx», or «Foto.jpg» without a name; `bin` is how an unknown type is stored. */
+function mediaDownloadName(media: Record<string, unknown>, key: string): string {
+  if (typeof media.filename === 'string' && media.filename) return media.filename;
+  const label = MEDIA_LABELS[String(media.type)] ?? 'Documento';
+  const extension = /\.([a-z0-9]{1,5})$/i.exec(key)?.[1];
+  return extension && extension !== 'bin' ? `${label}.${extension}` : label;
+}
+
 const PROVIDER_BY_CHANNEL: Record<string, string> = {
   whatsapp: 'meta_cloud',
   sms: 'sns_sms',
@@ -1044,6 +1063,13 @@ export class CrmConversationsService {
           mime: value.mime ?? null,
           filename: value.filename ?? null,
           url: key ? ((await this.s3.signUrl(key)) ?? null) : null,
+          // QUI-1524: the storage has no CORS for reading, so the browser can only
+          // save the file (and keep its name) if the URL itself says «attachment».
+          download_url: key
+            ? await this.s3.getPresignedUrl(key, MEDIA_URL_TTL_SECONDS, {
+                downloadName: mediaDownloadName(value, key),
+              })
+            : null,
           // QUI-1524: null in older messages and in files without a thumbnail.
           thumb_url: thumbKey ? ((await this.s3.signUrl(thumbKey)) ?? null) : null,
           size_bytes: typeof value.size_bytes === 'number' ? value.size_bytes : null,

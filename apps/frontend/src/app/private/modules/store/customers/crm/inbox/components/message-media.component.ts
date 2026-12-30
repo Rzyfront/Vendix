@@ -11,10 +11,9 @@ import {
   viewChild,
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
-import { IconComponent, ToastService, formatFileSize } from '../../../../../../../shared/components';
+import { IconComponent, formatFileSize } from '../../../../../../../shared/components';
 import { CrmMessageMedia } from '../crm-inbox.interface';
 import {
-  DOWNLOAD_NOTICES,
   MediaView,
   clock,
   documentIcon,
@@ -52,7 +51,15 @@ import {
         <button
           type="button"
           class="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-primary hover:underline"
-          [disabled]="downloading()"
+          data-testid="media-retry"
+          (click)="retry()"
+        >
+          <app-icon name="refresh-cw" [size]="14" aria-hidden="true"></app-icon>
+          Reintentar
+        </button>
+        <button
+          type="button"
+          class="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-primary hover:underline"
           (click)="download()"
         >
           <app-icon name="download" [size]="14" aria-hidden="true"></app-icon>
@@ -181,14 +188,9 @@ import {
               type="button"
               [class]="downloadClass"
               aria-label="Descargar audio"
-              [disabled]="downloading()"
               (click)="download()"
             >
-              <app-icon
-                [name]="downloading() ? 'loader-2' : 'download'"
-                [spin]="downloading()"
-                [size]="16"
-              ></app-icon>
+              <app-icon name="download" [size]="16"></app-icon>
             </button>
           </div>
         }
@@ -222,14 +224,9 @@ import {
               [class]="downloadClass"
               data-testid="media-download"
               [attr.aria-label]="'Descargar ' + name()"
-              [disabled]="downloading()"
               (click)="download()"
             >
-              <app-icon
-                [name]="downloading() ? 'loader-2' : 'download'"
-                [spin]="downloading()"
-                [size]="16"
-              ></app-icon>
+              <app-icon name="download" [size]="16"></app-icon>
             </button>
           </div>
         }
@@ -257,8 +254,6 @@ import {
   `,
 })
 export class MessageMediaComponent {
-  private readonly toast = inject(ToastService);
-
   readonly media = input.required<CrmMessageMedia>();
   /** Messages are being chosen (QUI-1312): the file does not react. */
   readonly locked = input(false);
@@ -303,7 +298,6 @@ export class MessageMediaComponent {
   /** Comes from the file itself; null until known. */
   protected readonly duration = signal<number | null>(null);
   protected readonly time = computed(() => `${clock(this.elapsed())} / ${clock(this.duration())}`);
-  protected readonly downloading = signal(false);
 
   protected readonly cardClass =
     'flex min-w-0 flex-1 items-center gap-2 rounded-xl p-1 text-left hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
@@ -319,7 +313,13 @@ export class MessageMediaComponent {
     const url = this.media().url;
     if (!url) return;
     soundOnly(null);
-    this.view.emit({ kind, url, name: this.name(), poster: this.thumb() });
+    this.view.emit({
+      kind,
+      url,
+      downloadUrl: this.media().download_url ?? null,
+      name: this.name(),
+      poster: this.thumb(),
+    });
   }
 
   protected onPreviewError(): void {
@@ -332,6 +332,14 @@ export class MessageMediaComponent {
     const latest = this.media().url;
     if (latest && latest !== this.url()) this.url.set(latest);
     else this.failed.set(true);
+  }
+
+  /** The connection may be back: starts over with the last URLs signed. */
+  protected retry(): void {
+    this.url.set(this.media().url);
+    this.thumbUrl.set(this.media().thumb_url ?? null);
+    this.thumbFailed.set(false);
+    this.failed.set(false);
   }
 
   protected toggleAudio(): void {
@@ -373,13 +381,8 @@ export class MessageMediaComponent {
     this.elapsed.set(audio.currentTime);
   }
 
-  protected async download(): Promise<void> {
-    const url = this.media().url;
-    if (!url || this.downloading()) return;
-    this.downloading.set(true);
-    const result = await downloadMedia(url, this.name());
-    this.downloading.set(false);
-    if (result === 'opened') this.toast.info(DOWNLOAD_NOTICES.opened);
-    if (result === 'blocked') this.toast.error(DOWNLOAD_NOTICES.blocked);
+  protected download(): void {
+    const { url, download_url } = this.media();
+    if (url) downloadMedia(download_url, url);
   }
 }

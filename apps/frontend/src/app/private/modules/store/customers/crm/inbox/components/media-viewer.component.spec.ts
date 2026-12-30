@@ -32,7 +32,14 @@ describe('MediaViewerComponent (QUI-1524)', () => {
       providers: [provideZonelessChangeDetection()],
     });
     fixture = TestBed.createComponent(MediaViewerComponent);
-    const view: MediaView = { kind: 'image', url: PHOTO, name: 'camisa.jpg', poster: null, ...extra };
+    const view: MediaView = {
+      kind: 'image',
+      url: PHOTO,
+      downloadUrl: null,
+      name: 'camisa.jpg',
+      poster: null,
+      ...extra,
+    };
     fixture.componentRef.setInput('view', view);
     closed = 0;
     fixture.componentInstance.closed.subscribe(() => closed++);
@@ -48,6 +55,17 @@ describe('MediaViewerComponent (QUI-1524)', () => {
     expect(image().getAttribute('src')).toBe(PHOTO);
     expect(el<HTMLAnchorElement>('viewer-open').target).toBe('_blank');
     expect(el('viewer-download')).not.toBeNull();
+  });
+
+  it('downloads by the URL signed as attachment', async () => {
+    const downloadUrl = 'https://files.example/a.jpg?attachment=camisa.jpg';
+    await render({ downloadUrl });
+    const followed: string[] = [];
+    spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
+      followed.push(this.href);
+    });
+    el('viewer-download').click();
+    expect(followed).toEqual([downloadUrl]);
   });
 
   it('closes with the X and with a click outside, not with a click on the photo', async () => {
@@ -93,7 +111,13 @@ describe('MediaViewerComponent (QUI-1524)', () => {
     await render({ kind: 'pdf', url: 'about:blank', name: 'a.pdf' });
     expect(el('viewer-pdf')).toBeNull();
     const url = `${location.origin}/no-existe.pdf`;
-    fixture.componentRef.setInput('view', { kind: 'pdf', url, name: 'a.pdf', poster: null });
+    fixture.componentRef.setInput('view', {
+      kind: 'pdf',
+      url,
+      downloadUrl: null,
+      name: 'a.pdf',
+      poster: null,
+    });
     fixture.detectChanges();
     expect(el<HTMLIFrameElement>('viewer-pdf').getAttribute('src')).toBe(url);
   });

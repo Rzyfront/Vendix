@@ -13,7 +13,7 @@ import {
 } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { IconComponent } from '../../../../../../../shared/components';
-import { DOWNLOAD_NOTICES, MediaView, downloadMedia } from './message-media.utils';
+import { MediaView, downloadMedia } from './message-media.utils';
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
@@ -83,14 +83,9 @@ const DRAG_SLOP = 4;
           aria-label="Descargar"
           title="Descargar"
           data-testid="viewer-download"
-          [disabled]="downloading()"
           (click)="download()"
         >
-          <app-icon
-            [name]="downloading() ? 'loader-2' : 'download'"
-            [spin]="downloading()"
-            [size]="20"
-          ></app-icon>
+          <app-icon name="download" [size]="20"></app-icon>
         </button>
         <button
           type="button"
@@ -103,9 +98,6 @@ const DRAG_SLOP = 4;
           <app-icon name="x" [size]="20"></app-icon>
         </button>
       </header>
-      @if (notice()) {
-        <p class="shrink-0 px-3 pb-2 text-center text-sm" role="status">{{ notice() }}</p>
-      }
       <div
         #stage
         class="min-h-0 flex-1 overflow-auto"
@@ -207,8 +199,6 @@ export class MediaViewerComponent {
     const base = this.baseWidth();
     return base === null ? null : base * this.zoom();
   });
-  protected readonly downloading = signal(false);
-  protected readonly notice = signal('');
 
   protected drag: { x: number; y: number; left: number; top: number } | null = null;
   /** The click that ends a drag must not close the viewer. */
@@ -300,12 +290,8 @@ export class MediaViewerComponent {
     stage.scrollTop = this.drag.top - dy;
   }
 
-  protected async download(): Promise<void> {
-    if (this.downloading()) return;
-    this.notice.set('');
-    this.downloading.set(true);
-    const { url, name } = this.view();
-    this.notice.set(DOWNLOAD_NOTICES[await downloadMedia(url, name)]);
-    this.downloading.set(false);
+  protected download(): void {
+    const { downloadUrl, url } = this.view();
+    downloadMedia(downloadUrl, url);
   }
 }

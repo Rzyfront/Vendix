@@ -1,5 +1,5 @@
-import { downloadBlob } from '../../../../../../../shared/utils/download-blob.util';
 import type { CrmMessage, CrmMessageMedia } from '../crm-inbox.interface';
+import { followDownloadUrl } from '../crm-inbox.utils';
 
 /** How the inbox shows a file (QUI-1524). */
 export type MediaKind = 'image' | 'sticker' | 'video' | 'audio' | 'pdf' | 'document';
@@ -8,6 +8,8 @@ export type MediaKind = 'image' | 'sticker' | 'video' | 'audio' | 'pdf' | 'docum
 export interface MediaView {
   kind: 'image' | 'video' | 'pdf';
   url: string;
+  /** Null when the API does not send it yet. */
+  downloadUrl: string | null;
   name: string;
   poster: string | null;
 }
@@ -64,7 +66,7 @@ export function mediaKind(media: CrmMessageMedia): MediaKind {
   return isPdf ? 'pdf' : 'document';
 }
 
-/** Name on screen and of the downloaded file: «Foto.jpg» when it came without one. */
+/** Name on screen: «Foto.jpg» when it came without one. */
 export function mediaName(media: CrmMessageMedia): string {
   if (media.filename) return media.filename;
   const extension = storedExtension(media.url);
@@ -115,33 +117,14 @@ export function clock(seconds: number | null): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-export type DownloadResult = 'saved' | 'opened' | 'blocked';
-
 /**
- * Saves the file with its name. The storage is another origin, so the browser
- * ignores `download` on a link: the file is read first. When it cannot be read
- * it opens in a new window, to be saved from there.
+ * Saves the file with its name: the API signs `downloadUrl` as an attachment.
+ * Without it (an API not updated yet) the file opens in a new window.
  */
-export async function downloadMedia(url: string, name: string): Promise<DownloadResult> {
-  try {
-    // `no-store`: the copy an <img> left in the cache has no CORS headers.
-    const response = await fetch(url, { cache: 'no-store' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    downloadBlob(await response.blob(), name);
-    return 'saved';
-  } catch {
-    const opened = window.open(url, '_blank');
-    if (!opened) return 'blocked';
-    opened.opener = null;
-    return 'opened';
-  }
+export function downloadMedia(downloadUrl: string | null | undefined, url: string): void {
+  if (downloadUrl) followDownloadUrl(downloadUrl);
+  else window.open(url, '_blank', 'noopener');
 }
-
-export const DOWNLOAD_NOTICES: Record<DownloadResult, string> = {
-  saved: '',
-  opened: 'El archivo se abrió en otra ventana: guárdalo desde ahí.',
-  blocked: 'No se pudo descargar el archivo. Inténtalo de nuevo.',
-};
 
 let playing: HTMLAudioElement | null = null;
 

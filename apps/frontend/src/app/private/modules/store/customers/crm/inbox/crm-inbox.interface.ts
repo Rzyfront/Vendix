@@ -160,6 +160,8 @@ export interface CrmMessageMedia {
   filename: string | null;
   /** Original file, by signed URL. */
   url: string | null;
+  /** QUI-1524 · Signed URL that saves the original with its name instead of showing it. */
+  download_url?: string | null;
   /**
    * QUI-1524 · Small still picture of a photo or sticker. Null in older
    * messages and in other files: use `url`. An animated sticker only moves in `url`.
