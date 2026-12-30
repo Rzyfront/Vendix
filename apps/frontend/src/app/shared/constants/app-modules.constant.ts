@@ -398,6 +398,11 @@ export const APP_MODULES: {
           description: 'Cupones de descuento',
         },
         {
+          key: 'marketing_loyalty',
+          label: 'Fidelidad',
+          description: 'Tarjeta de sellos y premios',
+        },
+        {
           key: 'marketing_anuncios',
           label: 'Anuncios',
           description: 'Creatividades promocionales con IA',

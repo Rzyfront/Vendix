@@ -648,6 +648,19 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     expect(await evaluate(during)).toMatchObject({ stamps: 0, reason: 'program_inactive' });
   });
 
+  it('lo pagado antes de pausar conserva su sello aunque se mida después; lo de la pausa no', async () => {
+    const w = await world();
+    const pay = (days: number) => sell(w, 30_000, { paid_at: day(days) });
+    const [before, during, after] = [await pay(1), await pay(3), await pay(5)];
+    const change = (data: Prisma.loyalty_programsUncheckedUpdateInput) =>
+      prisma.loyalty_programs.update({ where: { id: w.program_id }, data });
+    await change({ status: 'paused', paused_at: day(2) });
+    expect(await evaluate(before)).toMatchObject({ stamps: 1, balance: 1 });
+    await change({ status: 'active', resumed_at: day(4) });
+    expect(await evaluate(during)).toMatchObject({ stamps: 0, reason: 'program_inactive' });
+    expect(await evaluate(after)).toMatchObject({ stamps: 1, balance: 2 });
+  });
+
   it('«Termina» al completar: no da más sellos, y si se anula el premio entran las que esperaban', async () => {
     const w = await world({ stamps_required: 3, on_complete: 'stop' });
     const [first] = await fill(w, 3);
@@ -664,13 +677,16 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     const product = await prisma.products.create({
       data: { store_id: w.store_id, name: 'Hamburguesa sencilla', slug: `premio-${run}`, base_price: 22_000 },
     });
-    await prisma.loyalty_program_versions.update({ where: { id: w.version_id }, data: { reward_product_id: product.id } });
+    const variant = await prisma.product_variants.create({
+      data: { product_id: product.id, name: 'Doble', sku: `premio-doble-${run}` },
+    });
+    await prisma.loyalty_program_versions.update({ where: { id: w.version_id }, data: { reward_product_id: product.id, reward_variant_id: variant.id } });
     await fill(w, 2);
     const last = await sell(w, 30_000);
     await ledger.evaluate({ type: 'order', id: last.id }, NOON);
     const reward = await prisma.loyalty_rewards.findFirstOrThrow({ where: { account_id: w.account_id } });
     expect(reward).toMatchObject({
-      product_id: product.id, product_name: 'Hamburguesa sencilla', earned_store_id: w.store_id,
+      product_id: product.id, variant_id: variant.id, product_name: 'Hamburguesa sencilla · Doble', earned_store_id: w.store_id,
       earned_source_type: 'order', earned_source_id: last.id, order_id: null, status: 'available',
     });
     expect(Number(reward.fallback_value)).toBe(22_000);

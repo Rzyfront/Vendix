@@ -2,6 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
+import { QrService } from '@common/services/qr.service';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { CustomersModule } from '../customers/customers.module';
@@ -9,7 +10,9 @@ import { OrderHistoryModule } from '../orders/order-history/order-history.module
 import { WalletModule } from '../wallet/wallet.module';
 import { LoyaltyCardsController } from './cards/loyalty-cards.controller';
 import { LoyaltyCardsService } from './cards/loyalty-cards.service';
+import { LoyaltyCustomersService } from './cards/loyalty-customers.service';
 import { LoyaltyTurnService } from './cards/loyalty-turn.service';
+import { LoyaltyController } from './loyalty.controller';
 import { GooglePassPlatform } from './passes/google/google-pass.platform';
 import { GooglePassService } from './passes/google/google-pass.service';
 import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
@@ -33,12 +36,15 @@ import { PassImagesService } from './passes/pass-images.service';
 import { PassLogoController } from './passes/pass-logo.controller';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
+import { LoyaltyCatalogService } from './programs/loyalty-catalog.service';
+import { LoyaltyProgramsService } from './programs/loyalty-programs.service';
 import { LoyaltyCreditService } from './rewards/loyalty-credit.service';
 import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
 import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
 import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
 import { LoyaltySettingsService } from './settings/loyalty-settings.service';
+import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.service';
 
 /** QUI-1492 — tarjeta de fidelidad (`odd/tasks/fidelidad.md`). */
 @Module({
@@ -53,6 +59,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
   ],
   controllers: [
     LoyaltyAdminController,
+    LoyaltyController,
     LoyaltyCardsController,
     LoyaltySalesController,
     LoyaltyIssuersController,
@@ -93,6 +100,11 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
       useFactory: (google: GooglePassPlatform) => [google],
       inject: [GooglePassPlatform],
     },
+    LoyaltyStoreSettingsService,
+    LoyaltyCatalogService,
+    LoyaltyProgramsService,
+    LoyaltyCustomersService,
+    QrService,
   ],
   exports: [
     LoyaltySettingsService,

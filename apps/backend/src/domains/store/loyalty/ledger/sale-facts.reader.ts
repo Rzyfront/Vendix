@@ -88,6 +88,10 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
         select: {
           product_id: true,
           variant_id: true,
+          coupons: {
+            where: { applies_to: 'SPECIFIC_PRODUCTS' },
+            select: { store_id: true, coupon_products: { select: { product_id: true } } },
+          },
           program_version: {
             select: {
               store_items: {
@@ -148,10 +152,19 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
   }
 
   // El producto del premio en esta sede: el que se ganó o su equivalente.
-  const reward_units = order.loyalty_rewards.map((reward) => [
-    reward,
-    ...reward.program_version.store_items.filter((row) => row.store_id === order.store_id),
-  ]);
+  // Si después se borró su presentación, solo el cupón recuerda qué se descontó.
+  const reward_units = order.loyalty_rewards.map((reward) => {
+    const options = [
+      reward,
+      ...reward.program_version.store_items.filter((row) => row.store_id === order.store_id),
+    ].map(({ product_id, variant_id }) => ({ product_id, variant_id }));
+    const discounted = reward.coupons
+      .filter((coupon) => coupon.store_id === order.store_id)
+      .flatMap((coupon) => coupon.coupon_products)
+      .filter(({ product_id }) => !options.some((row) => row.product_id === product_id))
+      .map(({ product_id }) => ({ product_id, variant_id: null }));
+    return [...options, ...discounted];
+  });
   const net = netAmounts(order);
   // Primero la línea que quedó en $0: la misma hamburguesa puede ir pagada en otra.
   const rewarded = new Set<number>();

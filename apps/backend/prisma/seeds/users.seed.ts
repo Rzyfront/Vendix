@@ -356,6 +356,7 @@ export async function seedUsers(
           marketing: true,
           marketing_promotions: true,
           marketing_coupons: true,
+          marketing_loyalty: true,
           marketing_social_sales: true,
           // Analytics - ALL enabled
           analytics: true,
@@ -412,6 +413,7 @@ export async function seedUsers(
           marketing: true,
           marketing_promotions: true,
           marketing_coupons: true,
+          marketing_loyalty: true,
           marketing_social_sales: true,
           // Analytics - ALL enabled
           analytics: true,
@@ -455,6 +457,7 @@ export async function seedUsers(
           marketing: true,
           marketing_promotions: true,
           marketing_coupons: true,
+          marketing_loyalty: true,
           marketing_social_sales: true,
           // Analytics - ALL enabled
           analytics: true,

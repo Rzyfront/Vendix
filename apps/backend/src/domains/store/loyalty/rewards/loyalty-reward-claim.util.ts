@@ -10,6 +10,7 @@ import type { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { resolvePreDiscountLineTax } from '../../promotions/open-order-promotion.util';
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
+import { keepsRewards } from '../programs/program-stores';
 import {
   isRewardReturned,
   type RewardedProduct,
@@ -111,9 +112,9 @@ export async function isStoreInProgram(
 ): Promise<boolean> {
   const joined = await tx.loyalty_program_stores.findUnique({
     where: { program_id_store_id: { program_id, store_id } },
-    select: { active: true, program: { select: { status: true } } },
+    select: { active: true, left_at: true, program: { select: { ends_at: true } } },
   });
-  return joined != null && (joined.active || joined.program.status === 'ended');
+  return joined != null && keepsRewards(joined, joined.program.ends_at);
 }
 
 const PRICED_PRODUCT = {
@@ -484,7 +485,9 @@ async function rewardedProduct(
     where: { version_id: reward.program_version_id, store_id, role: 'reward', product_id },
     select: { variant_id: true },
   });
-  const variant_id = equivalent ? equivalent.variant_id : reward.variant_id;
+  // La sede pudo cambiar o perder su equivalente: la presentación del premio es de otro producto.
+  const own = reward.product_id === product_id ? reward.variant_id : null;
+  const variant_id = equivalent ? equivalent.variant_id : own;
   const product = await tx.products.findUnique({ where: { id: product_id }, include: PRICED_PRODUCT });
   const variant =
     variant_id == null

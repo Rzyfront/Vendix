@@ -5,6 +5,7 @@ import { Action } from '@ngrx/store';
 import { MockStore, provideMockStore } from '@ngrx/store/testing';
 import { Observable, Subject, of } from 'rxjs';
 
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import { StoreUser, StoreUserDetail } from '../interfaces/store-user.interface';
@@ -70,6 +71,7 @@ describe('StoreUserEditModalComponent (QUI-1275)', () => {
             checkUsernameAvailability: () => of({ available: true }),
           },
         },
+        { provide: AccessGateService, useValue: { loyaltyAvailable: signal(false) } },
         {
           provide: ToastService,
           useValue: { success: () => undefined, error: () => undefined },

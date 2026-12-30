@@ -28,6 +28,9 @@ const PROGRAM = {
   inactivity_months: null,
   program_terms: null,
   many_stores: false,
+  starts_on: '2027-07-01',
+  ends_on: null,
+  ended: false,
 };
 const OFFER: LoyaltyOffer = { ...PROGRAM, terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'] } };
 const CARD: LoyaltyCardView = {
@@ -92,6 +95,15 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     expect(el.textContent).not.toContain('Si ya tenías tarjeta');
     expect(el.textContent).not.toContain('Si la mesa está');
     expect(el.querySelector<HTMLInputElement>('[data-testid="promotions"]')?.checked).toBeFalse();
+  });
+
+  it('dice hasta cuándo se suman sellos; sin fecha de fin no dice nada', async () => {
+    const { el } = await render(LoyaltyEnrollComponent, { offer: () => of({ ...OFFER, ends_on: '2027-07-31' }) });
+    expect(el.querySelector('[data-testid="end"]')?.textContent).toContain('Termina el 31/07/2027');
+    expect(el.textContent).toContain('Vigente desde el 01/07/2027.');
+    TestBed.resetTestingModule();
+    const open = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER) });
+    expect(open.el.querySelector('[data-testid="end"]')).toBeNull();
   });
 
   it('un premio en saldo a favor entra solo: no pone días para usarlo', async () => {
@@ -203,6 +215,11 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(el.textContent).not.toContain('una vez para ver todos');
   });
 
+  it('dice que la promoción ya terminó y hasta cuándo valen los premios', async () => {
+    const { el } = await render(LoyaltyCardComponent, { card: () => of({ ...CARD, ends_on: '2027-07-31', ended: true }) });
+    expect(el.querySelector('[data-testid="end"]')?.textContent).toContain('Terminó el 31/07/2027. Ya no se suman sellos');
+  });
+
   it('con Google Wallet: el botón oficial abre el enlace de Google', async () => {
     const saveToGoogle = jasmine.createSpy().and.returnValue(of({ url: 'https://pay.google.com/gp/v/save/x' }));
     const { page, el } = await render(LoyaltyCardComponent, {
@@ -302,6 +319,21 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(close).toHaveBeenCalledOnceWith(TOKEN);
     expect(el.textContent).toContain('Eliminamos tu tarjeta');
     expect(el.textContent).not.toContain('Ana');
+  });
+
+  it('la tienda dejó la tarjeta: dice dónde se reclaman los premios y no ofrece activar otra', async () => {
+    const left = (details?: unknown) => () =>
+      throwError(() => new HttpErrorResponse({ status: 404, error: { error_code: 'LOYALTY_CARD_STORE_LEFT', message: '', details } }));
+    const { el } = await render(LoyaltyCardComponent, { card: left({ stores: ['Sede Centro', 'Sede Norte'] }) });
+    const text = el.querySelector('[data-testid="left"]')?.textContent;
+    expect(text).toContain('Esta tienda ya no tiene esta tarjeta');
+    expect(text).toContain('Sede Centro');
+    expect(text).toContain('Sede Norte');
+    expect(el.textContent).not.toContain('no está disponible');
+    expect(el.querySelector('a')).toBeNull();
+    TestBed.resetTestingModule();
+    const unnamed = await render(LoyaltyCardComponent, { card: left() });
+    expect(unnamed.el.textContent).toContain('en las otras sedes de la promoción');
   });
 
   it('enlace de otra tienda o anulado: no disponible; apagada: 404', async () => {

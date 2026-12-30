@@ -65,6 +65,8 @@ interface AccessGateState {
   industries?: string[];
   org_panel_ui?: Record<string, boolean> | null;
   plan?: PlanGateState | null;
+  /** Solo llega, en `true`, si Vendix ofrece la tarjeta de fidelidad a la tienda. */
+  loyalty?: boolean;
 }
 
 /** Max wait for the gate state before a guard falls back to audit. */
@@ -108,6 +110,8 @@ export class AccessGateService {
   /** Sellable plans with each switch on, cheapest first (paywall offers). */
   readonly planSwitchOffers = signal<Readonly<Partial<Record<PlanSwitchKey, PlanOffer[]>>>>({});
   readonly currentPlan = signal<CurrentPlan | null>(null);
+  /** QUI-1492: apagada hasta que el servidor diga lo contrario. */
+  readonly loyaltyAvailable = signal(false);
 
   /** `false` only when the plan in force has the switch off. */
   planSwitch(key: PlanSwitchKey): boolean | null {
@@ -152,6 +156,7 @@ export class AccessGateService {
     this.mode.set('audit');
     this.industries.set(null);
     this.orgPanelUi.set(null);
+    this.loyaltyAvailable.set(false);
     this.resetPlan();
 
     const url = `${environment.apiUrl}/${this.prefix(app)}/access-gate`;
@@ -168,6 +173,7 @@ export class AccessGateService {
         );
         this.orgPanelUi.set(state?.org_panel_ui ?? null);
         this.applyPlan(state?.plan ?? null);
+        this.loyaltyAvailable.set(state?.loyalty === true);
         this.loadedFor = scopeKey;
         this.failedAt = null;
       })

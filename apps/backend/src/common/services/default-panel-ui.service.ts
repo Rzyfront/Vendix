@@ -159,6 +159,10 @@ export class DefaultPanelUIService {
         marketing: true,
         marketing_promotions: true,
         marketing_coupons: true,
+        // QUI-1492. default_visible_for_privileged_users=true: aparece sola cuando
+        // Vendix la ofrece a la tienda. show_new_badge=no (`UNANNOUNCED_PANEL_KEYS`):
+        // mientras no se ofrezca, el aviso anunciaría un módulo que no se ve.
+        marketing_loyalty: true,
         marketing_anuncios: true,
         marketing_email_templates: true,
         marketing_social_sales: true,

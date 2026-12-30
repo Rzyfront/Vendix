@@ -106,6 +106,7 @@ export const MODULE_ROUTES: Record<string, string> = {
   marketing: '/admin/marketing/promotions',
   marketing_promotions: '/admin/marketing/promotions',
   marketing_coupons: '/admin/marketing/coupons',
+  marketing_loyalty: '/admin/marketing/loyalty',
   marketing_anuncios: '/admin/marketing/anuncios',
   marketing_email_templates: '/admin/marketing/email-templates',
   // Configuración → Conectores (key kept from the former Social Sales module)

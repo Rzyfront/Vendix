@@ -32,6 +32,7 @@
 **/core/app-update/unsaved-work.service.spec.ts
 **/core/guards/auth.guard.spec.ts
 **/core/guards/landing-only.guard.spec.ts
+**/core/guards/loyalty.guard.spec.ts
 **/core/guards/panel-ui.guard.spec.ts
 **/core/guards/store-dashboard.guard.spec.ts
 **/core/guards/vex-access.guard.spec.ts
@@ -76,6 +77,7 @@
 **/core/services/vex-turn-activity.service.spec.ts
 **/core/services/vex-voice-announcer.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
+**/core/services/vexi-ui-command.service.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/services/vexi-voice-pipeline.service.spec.ts
 **/core/services/voice-move-notice.service.spec.ts
@@ -313,6 +315,10 @@
 **/manufacturing/services/plant-selection.util.spec.ts
 **/manufacturing/settings/components/plant-form-modal/plant-form.util.spec.ts
 **/marketing/anuncios/services/ad-reference-images.spec.ts
+**/marketing/loyalty/components/loyalty-cards.component.spec.ts
+**/marketing/loyalty/loyalty.component.spec.ts
+**/marketing/loyalty/services/loyalty-poster.service.spec.ts
+**/marketing/loyalty/utils/loyalty-card.util.spec.ts
 **/members-list-page/members-list-page.component.spec.ts
 **/memberships/access/components/access-settings-forms.spec.ts
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
@@ -547,6 +553,7 @@
 **/products/components/tax-excel-modal/tax-excel-modal.component.spec.ts
 **/products/components/tax-quick-create.component.spec.ts
 **/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts
+**/products/pages/product-create-page/product-create-page.loyalty-notice.spec.ts
 **/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts
 **/products/pages/product-create-page/product-create-page.retried-photo.spec.ts
 **/products/pages/product-create-page/product-create-page.state-options.spec.ts

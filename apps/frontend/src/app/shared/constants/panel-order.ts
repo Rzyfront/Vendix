@@ -111,7 +111,7 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
   { key: 'ecommerce', children: ['apps', 'ecommerce', 'customers_crm'] },
   {
     key: 'marketing',
-    children: ['marketing_promotions', 'marketing_coupons', 'marketing_anuncios'],
+    children: ['marketing_promotions', 'marketing_coupons', 'marketing_loyalty', 'marketing_anuncios'],
   },
   // Industry modules, together: a store only sees the ones of its industries.
   {

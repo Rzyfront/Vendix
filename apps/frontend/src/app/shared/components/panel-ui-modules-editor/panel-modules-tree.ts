@@ -116,10 +116,27 @@ const STORE_TREE = storeTree(PANEL_CATALOG);
 const STORE_TREE_WITH_APPS = storeTree(PANEL_CATALOG_WITH_APPS);
 const ORGANIZATION_TREE = organizationTree();
 
-/** Without knowing the store, «Apps» is included so that no switch is missing. */
-export function panelModulesTree(appType: string, appsEnabled = true): readonly PanelModuleNode[] {
+const withoutLoyalty = (tree: readonly PanelModuleNode[]): readonly PanelModuleNode[] =>
+  tree.map((node) =>
+    node.key === 'marketing'
+      ? { ...node, children: node.children.filter((child) => child.key !== 'marketing_loyalty') }
+      : node,
+  );
+const STORE_TREE_WITHOUT_LOYALTY = withoutLoyalty(STORE_TREE);
+const STORE_TREE_WITH_APPS_WITHOUT_LOYALTY = withoutLoyalty(STORE_TREE_WITH_APPS);
+
+/**
+ * Without knowing the store, «Apps» is included so that no switch is missing.
+ * «Fidelidad» is left out of the stores Vendix does not offer it to.
+ */
+export function panelModulesTree(
+  appType: string,
+  appsEnabled = true,
+  loyaltyAvailable = true,
+): readonly PanelModuleNode[] {
   if (appType === 'ORG_ADMIN') return ORGANIZATION_TREE;
   if (appType !== 'STORE_ADMIN') return [];
+  if (!loyaltyAvailable) return appsEnabled ? STORE_TREE_WITH_APPS_WITHOUT_LOYALTY : STORE_TREE_WITHOUT_LOYALTY;
   return appsEnabled ? STORE_TREE_WITH_APPS : STORE_TREE;
 }
 

@@ -4,7 +4,7 @@ import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
-import { type LoyaltyCard, LoyaltyCardsService } from '../../cards/loyalty-cards.service';
+import { type LoyaltyCard, LoyaltyCardsService, storeReward } from '../../cards/loyalty-cards.service';
 import { LoyaltyTurnService } from '../../cards/loyalty-turn.service';
 import { PassImagesService } from '../pass-images.service';
 import {
@@ -83,8 +83,9 @@ export class GooglePassPlatform implements PassPlatform {
 
   private async content(card: LoyaltyCard, id: string, class_id: string) {
     const store_id = card.store_id ?? card.account.program.owner_store_id;
-    const [progress, store, domain] = await Promise.all([
+    const [progress, { ends_on }, store, domain] = await Promise.all([
       this.cards.progress(card),
+      this.cards.validity(card.account.program),
       this.prisma.stores.findUniqueOrThrow({
         where: { id: store_id },
         select: { name: true, timezone: true, store_settings: { select: { settings: true } } },
@@ -105,6 +106,8 @@ export class GooglePassPlatform implements PassPlatform {
       scan_code: card.scan_code,
       verified: card.link_status === 'confirmed',
       progress,
+      goal: storeReward(progress.version, store_id),
+      ends_on,
       store: {
         name: store.name,
         timezone: resolveTimezoneCascade(store.timezone, settings?.general?.timezone),
