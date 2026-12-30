@@ -725,7 +725,8 @@ describe('KitchenTicketDataProvider', () => {
 
       it('la comanda de otra estación no repite lo que ya salió en esta', async () => {
         const data = await paper({ kitchen: 'hybrid', events: [fire(2, 2)] }).provider.fetchDocumentData(3, 1);
-        expect(names(data)).toEqual([[1, 'Plato 1']]);
+        // Los platos de su ticket, también el ya entregado; la gaseosa salió en la otra.
+        expect(names(data)).toEqual([[1, 'Plato 1'], [1, 'Plato 2']]);
       });
     });
 
