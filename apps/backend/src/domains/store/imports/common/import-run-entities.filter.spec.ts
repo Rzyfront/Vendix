@@ -1,0 +1,161 @@
+import { randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { importRunEntitiesWhere, importRunRangesWhere, type ImportRunEntity } from './import-run-entities.filter';
+
+/**
+ * e2-11 · «Ver lo importado» (odd/tasks/importador-universal.md §16.5, SP17).
+ *
+ * Como dueño de una tienda, quiero abrir desde el resultado de una importación
+ * los productos y clientes que cargó, para revisarlos sin buscarlos uno por uno.
+ *
+ * The second block runs the SQL and the list against a real Postgres:
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
+ */
+const RUN = '00000000-0000-4000-8000-000000000012';
+
+describe('importRunRangesWhere', () => {
+  it('sin registros no deja ninguno: nunca una condición vacía', () => {
+    expect(importRunRangesWhere([])).toEqual({ id: { in: [] } });
+  });
+
+  it('una carga seguida es un solo rango; lo suelto va por id', () => {
+    expect(importRunRangesWhere([{ from: 501, to: 620 }])).toEqual({ id: { gte: 501, lte: 620 } });
+    expect(importRunRangesWhere([{ from: 3, to: 3 }, { from: 9, to: 9 }])).toEqual({ id: { in: [3, 9] } });
+    expect(importRunRangesWhere([{ from: 3, to: 3 }, { from: 5, to: 8 }])).toEqual({
+      OR: [{ id: { in: [3] } }, { id: { gte: 5, lte: 8 } }],
+    });
+  });
+});
+
+describe('importRunEntitiesWhere', () => {
+  const client = (rows: unknown[]) => ({ $queryRaw: jest.fn().mockResolvedValue(rows) });
+
+  it('la tienda, la importación y el destino viajan como parámetros', async () => {
+    const db = client([{ from: 1, to: 2 }]);
+    expect(await importRunEntitiesWhere(db as never, 7, RUN.toUpperCase(), 'products')).toEqual({ id: { gte: 1, lte: 2 } });
+    const query = db.$queryRaw.mock.calls[0][0] as Prisma.Sql;
+    // Run, items and records: the three carry the store.
+    expect(query.values.filter((v) => v === 7)).toHaveLength(3);
+    expect(query.values).toEqual(expect.arrayContaining([RUN, 'products', 'created', 'updated']));
+  });
+
+  it.each([undefined, null, '', '12', ['a'], `${RUN}' OR 1=1`])('un id ilegible (%p) no consulta y no deja ninguno', async (id) => {
+    const db = client([]);
+    expect(await importRunEntitiesWhere(db as never, 7, id, 'customers')).toEqual({ id: { in: [] } });
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describeTwoStores('«Ver lo importado» en Postgres real', () => {
+  afterAll(closeTwoStoreHarness);
+  jest.setTimeout(300_000);
+
+  const item = (h: TwoStoreHarness, run: HarnessRun, entity: string, entity_id: number, over: Record<string, string> = {}) =>
+    h.insert('import_run_items', {
+      run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id: run.table_id,
+      entity, entity_id, action: 'created', revert_status: 'pending', ...over,
+    });
+  const product = async (h: TwoStoreHarness, store: HarnessStore) =>
+    (await h.insert('products', { store_id: store.store_id, state: 'active' }))!;
+  const customer = async (h: TwoStoreHarness, store: HarnessStore) => {
+    const id = (await h.insert('users', { organization_id: store.organization_id }))!;
+    await h.insert('store_users', { store_id: store.store_id, user_id: id });
+    return id;
+  };
+  /** The ids each list shows, with the store filter both lists already carry. */
+  const shown = async (h: TwoStoreHarness, store: HarnessStore, publicId: string, entity: ImportRunEntity) => {
+    const imported = await importRunEntitiesWhere(h.tx as never, store.store_id, publicId, entity);
+    const query = { select: { id: true }, orderBy: { id: 'asc' as const } };
+    const rows =
+      entity === 'products'
+        ? await h.tx.products.findMany({ ...query, where: { AND: [{ store_id: store.store_id }, imported] } })
+        : await h.tx.users.findMany({ ...query, where: { AND: [{ store_users: { some: { store_id: store.store_id } } }, imported] } });
+    return rows.map((r) => r.id);
+  };
+
+  it('120 productos y 40 clientes; al deshacer 10 quedan 110; otra tienda no ve nada', () =>
+    withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const products: number[] = [];
+      for (let i = 0; i < 120; i += 1) {
+        // Products of the same store that this import did not touch, and of another store.
+        if (i % 25 === 0) await product(h, h.a);
+        if (i % 10 === 0) await product(h, h.b);
+        products.push(await product(h, h.a));
+        await item(h, run, 'products', products[i], { action: i < 100 ? 'created' : 'updated' });
+      }
+      const customers: number[] = [];
+      for (let i = 0; i < 40; i += 1) {
+        if (i % 7 === 0) await customer(h, h.b);
+        customers.push(await customer(h, h.a));
+        await item(h, run, 'customers', customers[i]);
+      }
+
+      expect(await shown(h, h.a, run.public_id, 'products')).toEqual(products);
+      expect(await shown(h, h.a, run.public_id, 'customers')).toEqual(customers);
+      for (const other of [h.b, h.c]) {
+        expect(await shown(h, other, run.public_id, 'products')).toEqual([]);
+        expect(await shown(h, other, run.public_id, 'customers')).toEqual([]);
+      }
+      expect(await shown(h, h.a, randomUUID(), 'products')).toEqual([]);
+
+      const undone = products.filter((_, i) => i % 12 === 0);
+      expect(undone).toHaveLength(10);
+      await h.tx.import_run_items.updateMany({
+        where: { run_id: run.id, store_id: run.store_id, entity: 'products', entity_id: { in: undone } },
+        data: { revert_status: 'reverted' },
+      });
+      expect(await shown(h, h.a, run.public_id, 'products')).toEqual(products.filter((id) => !undone.includes(id)));
+    }));
+
+  it('lo que solo quedó nombrado no es importado; lo que no se pudo deshacer sigue', () =>
+    withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const [linked, stock, blocked, failed, variant] = [
+        await product(h, h.a), await product(h, h.a), await product(h, h.a), await product(h, h.a), await product(h, h.a),
+      ];
+      await item(h, run, 'products', linked, { action: 'linked' });
+      await item(h, run, 'products', stock, { action: 'stock_set' });
+      await item(h, run, 'products', blocked, { revert_status: 'blocked' });
+      await item(h, run, 'products', failed, { revert_status: 'failed' });
+      await item(h, run, 'product_variants', variant);
+      expect(await shown(h, h.a, run.public_id, 'products')).toEqual([blocked, failed]);
+    }));
+
+  it('50.000 productos cargados, y 30.000 salteados de un catálogo de 60.000, se listan y se cuentan', () =>
+    withTwoStores(async (h) => {
+      const bulk = async (run: HarnessRun, total: number, every: string) => {
+        await h.tx.$executeRaw(Prisma.sql`
+          INSERT INTO products (store_id, name, slug, base_price, state, created_at, updated_at)
+          SELECT ${h.a.store_id}, 'P' || g, ${run.public_id} || g, 1, 'active', now(), now() FROM generate_series(1, ${total}::int) g`);
+        return h.tx.$executeRaw(Prisma.sql`
+          INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, entity, entity_id, action)
+          SELECT ${run.id}, ${run.store_id}, ${run.organization_id}, ${run.table_id}, 'products', p.id, 'created'
+            FROM products p WHERE p.store_id = ${h.a.store_id} AND p.slug LIKE ${`${run.public_id}%`} AND ${Prisma.raw(every)}`);
+      };
+      for (const [total, every, expected] of [
+        [50_000, 'true', 50_000],
+        // Pseudo-random halves: the shape with the most ranges.
+        [60_000, `get_byte(decode(md5(p.name), 'hex'), 0) < 128`, 30_000],
+      ] as const) {
+        const run = await h.createRun(h.a);
+        const loaded = await bulk(run, total, every);
+        expect(Math.abs(loaded - expected)).toBeLessThan(1_000);
+        const imported = await importRunEntitiesWhere(h.tx as never, h.a.store_id, run.public_id, 'products');
+        const where = { AND: [{ store_id: h.a.store_id }, imported] };
+        const started = Date.now();
+        expect(await h.tx.products.count({ where })).toBe(loaded);
+        const page = await h.tx.products.findMany({ where, orderBy: { created_at: 'desc' }, skip: 40, take: 20, select: { id: true } });
+        expect(page).toHaveLength(20);
+        console.log(`import_run ${loaded} de ${total}: ${Date.now() - started} ms, ${'OR' in imported ? imported.OR.length : 1} condiciones`);
+      }
+    }));
+});

@@ -4352,6 +4352,61 @@ describe('ProductsService', () => {
     });
   });
 
+  // e2-11 — «Ver productos importados» → «Seleccionar todos» toma esos mismos.
+  describe('filtro import_run («Ver lo importado»)', () => {
+    const RUN = '00000000-0000-4000-8000-000000000012';
+    const RANGE = { id: { gte: 501, lte: 620 } };
+    let queryRaw: jest.Mock;
+
+    beforeEach(() => {
+      queryRaw = jest.fn().mockResolvedValue([{ from: 501, to: 620 }]);
+      (mockPrismaService as any).$queryRaw = queryRaw;
+      mockPrismaService.products.findMany.mockReset().mockResolvedValue([]);
+      mockPrismaService.products.count.mockReset().mockResolvedValue(0);
+    });
+    afterEach(() => {
+      delete (mockPrismaService as any).$queryRaw;
+    });
+
+    const whereOf = async (run: () => Promise<unknown>) => {
+      mockPrismaService.products.findMany.mockClear();
+      mockPrismaService.products.count.mockClear();
+      await run();
+      const { where } = mockPrismaService.products.findMany.mock.calls[0][0];
+      expect(mockPrismaService.products.count.mock.calls[0][0].where).toEqual(where);
+      return where;
+    };
+
+    it('findAll y findIds usan el mismo where, sumado a los demás filtros', async () => {
+      const query = { import_run: RUN, brand_id: 4 } as ProductQueryDto;
+      const list = await whereOf(() => service.findAll({ ...query, page: 1, limit: 10 }));
+      const ids = await whereOf(() => service.findIds(query));
+      expect(list.AND).toEqual([expect.objectContaining({ brand_id: 4 }), RANGE]);
+      expect(ids).toEqual(list);
+      // La tienda es la del contexto, nunca de la consulta.
+      expect(queryRaw.mock.calls[0][0].values).toEqual(expect.arrayContaining([1, RUN, 'products']));
+    });
+
+    it('una importación de otra tienda deja la lista vacía, no la lista completa', async () => {
+      queryRaw.mockResolvedValue([]);
+      const query = { import_run: RUN } as ProductQueryDto;
+      expect((await whereOf(() => service.findAll(query))).AND[1]).toEqual({ id: { in: [] } });
+      expect((await whereOf(() => service.findIds(query))).AND[1]).toEqual({ id: { in: [] } });
+    });
+
+    it('sin import_run no consulta nada ni cambia el where', async () => {
+      expect(await whereOf(() => service.findAll({} as ProductQueryDto))).not.toHaveProperty('AND');
+      expect(queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('la búsqueda guardada cambia con la importación y al deshacer parte de ella', () => {
+      const key = (where: unknown) =>
+        (service as any).buildSmartSearchCacheKey(1, 'cafe', {}, null, where);
+      expect(key(RANGE)).not.toBe(key(null));
+      expect(key({ id: { gte: 501, lte: 610 } })).not.toBe(key(RANGE));
+    });
+  });
+
   describe('Hotelería R5 — noches "Noche – {tipo}" (findAll)', () => {
     const run = async (extra: Partial<ProductQueryDto>) => {
       mockPrismaService.products.findMany.mockResolvedValue([]);
@@ -6617,6 +6672,28 @@ describe('ProductsService', () => {
         key({ search: 'cafe', without_category: true }),
       );
       expect(key({ search: 'cafe', without_brand: false })).toBe(base);
+    });
+
+    it('import_run con texto: manda el where filtrado, nunca el raw que no lo conoce (e2-11)', async () => {
+      const { calls } = primeTx([{ id: 999 }], 1);
+      (mockPrismaService as any).$queryRaw = jest.fn().mockResolvedValue([{ from: 5, to: 6 }]);
+      mockPrismaService.products.findMany.mockResolvedValue([]);
+      mockPrismaService.products.count.mockResolvedValue(0);
+      const query = { search: 'cafe', import_run: '00000000-0000-4000-8000-000000000012' };
+      try {
+        await RequestContextService.run(CTX_1, () => service.findIds(query as any));
+        await RequestContextService.run(CTX_1, () =>
+          service.findAll({ ...query, page: 1, limit: 10 } as any),
+        );
+      } finally {
+        delete (mockPrismaService as any).$queryRaw;
+      }
+      expect(calls).toEqual([]);
+      const wheres = mockPrismaService.products.findMany.mock.calls.map((c: any[]) => c[0].where);
+      expect(wheres).toHaveLength(2);
+      for (const where of wheres) {
+        expect(where.AND).toContainEqual({ id: { gte: 5, lte: 6 } });
+      }
     });
 
     it('findIds: throw operativo del raw → fail-open a legacy', async () => {

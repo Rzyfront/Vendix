@@ -71,6 +71,10 @@ import {
 } from './services/sale-uoms-sync.util';
 import { lodgingNightProductMessage } from './services/lodging-night-product.util';
 import { PRODUCT_NOT_PLAN_WHERE } from './services/product-plan.util';
+import {
+  importRunEntitiesWhere,
+  type ImportRunIdFilter,
+} from '../imports/common/import-run-entities.filter';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   assertSaleUomsValid as assertSaleUomsValidShared,
@@ -2165,9 +2169,28 @@ export class ProductsService {
     return query.pos_optimized ? false : undefined;
   }
 
+  /**
+   * «Ver lo importado»: productos que creó o actualizó esa importación de la
+   * tienda del contexto (sin lo deshecho). `null` = sin filtro.
+   */
+  private async resolveImportRunWhere(
+    query: ProductQueryDto,
+    storeId: number | null | undefined,
+  ): Promise<ImportRunIdFilter | null> {
+    if (query.import_run === undefined) return null;
+    if (!storeId) return { id: { in: [] } };
+    return importRunEntitiesWhere(
+      this.prisma,
+      storeId,
+      query.import_run,
+      'products',
+    );
+  }
+
   private buildProductWhere(
     query: ProductQueryDto,
-    smartAllowed?: boolean | null,
+    smartAllowed: boolean | null | undefined,
+    importRunWhere: ImportRunIdFilter | null,
   ): Prisma.productsWhereInput {
     const {
       search,
@@ -2311,6 +2334,7 @@ export class ProductsService {
       );
     }
     extra.push(...catalogFilterWhere(query));
+    if (importRunWhere) extra.push(importRunWhere);
     if (!pos_optimized && query.usage_nature) {
       extra.push(
         usageNatureListWhere(query.usage_nature) as Prisma.productsWhereInput,
@@ -2338,7 +2362,15 @@ export class ProductsService {
       query,
       context?.store_id,
     );
-    const where = this.buildProductWhere(query, smartSearch.smartAllowed);
+    const importRunWhere = await this.resolveImportRunWhere(
+      query,
+      context?.store_id,
+    );
+    const where = this.buildProductWhere(
+      query,
+      smartSearch.smartAllowed,
+      importRunWhere,
+    );
 
     // C.3 (DB-17): con texto + path trigram, el conjunto lo define el raw
     // (acentos incluidos: `cafe`⊃`Café`). El findMany/count Prisma NO vería
@@ -2353,6 +2385,8 @@ export class ProductsService {
       search &&
       !barcode &&
       storeId &&
+      // El raw trigram no conoce el filtro de importación: manda `where`.
+      !importRunWhere &&
       smartSearch.path === 'trigram' &&
       tokens.length > 0
     ) {
@@ -2744,6 +2778,7 @@ export class ProductsService {
     search: string,
     query: ProductQueryDto,
     registerLocationId: number | null = null,
+    importRunWhere: ImportRunIdFilter | null = null,
   ): string {
     const qhash = this.hashSearchQuery(search);
     const filter = [
@@ -2773,7 +2808,10 @@ export class ProductsService {
       catalogFilterCacheKey(query) +
       // QUI-1006 — el conjunto depende de la bodega de la caja: dos cajeros
       // de la misma tienda nunca comparten la lista rankeada.
-      (registerLocationId != null ? `|rl:${registerLocationId}` : '');
+      (registerLocationId != null ? `|rl:${registerLocationId}` : '') +
+      // Los productos de la importación, no su id: al deshacer parte de ella
+      // la lista guardada deja de servir.
+      (importRunWhere ? `|ir:${JSON.stringify(importRunWhere)}` : '');
     let fhash = 'nofilter';
     try {
       fhash = createHash('sha256').update(filter + unassigned).digest('hex').slice(0, 12);
@@ -2836,6 +2874,7 @@ export class ProductsService {
     skip: number;
     scanCap: number;
     registerLocationId?: number | null;
+    importRunWhere?: ImportRunIdFilter | null;
   }): Promise<SmartSearchRankOutcome | null> {
     const { where, search, tokens, storeId, query, page, limit, skip, scanCap } =
       args;
@@ -2844,6 +2883,7 @@ export class ProductsService {
       search,
       query,
       args.registerLocationId ?? null,
+      args.importRunWhere ?? null,
     );
 
     const cacheStart = Date.now();
@@ -3213,9 +3253,14 @@ export class ProductsService {
       context?.store_id,
     );
     const msPath = Date.now() - pathStart;
+    const importRunWhere = await this.resolveImportRunWhere(
+      query,
+      context?.store_id,
+    );
     const baseWhere = this.buildProductWhere(
       query,
       resolvedSearch.smartAllowed,
+      importRunWhere,
     );
 
     // B.2 (F-089): settings en single-flight por request — antes se leían 2
@@ -3292,10 +3337,12 @@ export class ProductsService {
           ],
         }
       : baseWhere;
-    // El raw trigram no conoce ese filtro (y su hidratación descarta el AND):
-    // bajo la bodega de la caja el rank corre en memoria (l2) sobre `where`.
+    // El raw trigram no conoce esos filtros (y su hidratación descarta el AND):
+    // bajo la bodega de la caja, o viendo lo de una importación, el rank corre
+    // en memoria (l2) sobre `where`.
     const smartSearch =
-      registerCatalogWhere && resolvedSearch.path === 'trigram'
+      (registerCatalogWhere || importRunWhere) &&
+      resolvedSearch.path === 'trigram'
         ? { ...resolvedSearch, path: 'l2' as PosSearchPath }
         : resolvedSearch;
     // Force stock_levels include under pos_optimized so the recomputed
@@ -3371,6 +3418,7 @@ export class ProductsService {
                 registerLocationId: registerCatalogWhere
                   ? posStockScope?.mainLocationId
                   : null,
+                importRunWhere,
               });
         if (outcome === null) {
           rankDegraded = true;

@@ -23,6 +23,7 @@ import {
   type ImportTargetKey,
   isImportTargetKey,
 } from '../contracts/imports-contract';
+import type { ImportRunEntity } from '../common/import-run-entities.filter';
 import { importRunAiTokens, importRunCountersOf } from '../progress/import-progress.event';
 import {
   ImportRunAccessService,
@@ -174,6 +175,12 @@ export interface ImportHistoryPage {
   page: number;
   limit: number;
   stats: ImportHistoryStats;
+}
+
+/** The import that created a record («Creado por la importación #12»). */
+export interface ImportOrigin {
+  public_id: string;
+  number: number;
 }
 
 export interface ImportActiveLock {
@@ -356,6 +363,21 @@ export class ImportHistoryService {
           ...(opens ? { public_id: run.public_id } : {}),
         }));
     });
+  }
+
+  /**
+   * SP17: the import that created this record, while its `created` item is not
+   * undone; `null` for a record made by hand, by another path or of another
+   * store. Only for `store:imports:read`: it names an import of anyone.
+   */
+  async originOf(entity: ImportRunEntity, entityId: number): Promise<ImportOrigin | null> {
+    if (this.viewer().runs !== 'all') throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    const item = await this.prisma.import_run_items.findFirst({
+      where: { entity, entity_id: entityId, action: 'created', revert_status: { not: 'reverted' } },
+      orderBy: { id: 'desc' },
+      select: { run: { select: { public_id: true, number: true } } },
+    });
+    return item ? { public_id: item.run.public_id, number: item.run.number } : null;
   }
 
   /**

@@ -25,6 +25,7 @@ import {
   IsNotEmpty,
   Matches,
   ArrayMinSize,
+  IsUUID,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -2107,6 +2108,14 @@ export class ProductQueryDto {
   @QueryBoolean()
   @IsBoolean()
   has_image?: boolean;
+
+  /**
+   * «Ver lo importado»: `public_id` de una importación. Deja los productos que
+   * creó o actualizó, sin los deshechos; una de otra tienda no deja ninguno.
+   */
+  @IsOptional()
+  @IsUUID()
+  import_run?: string;
 }
 
 // Product Variants DTOs

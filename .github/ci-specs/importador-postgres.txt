@@ -44,6 +44,7 @@ src/domains/store/imports/archive/sales-history/customer-sales-history.postgres.
 src/domains/store/imports/cleanup/import-retention.service.spec.ts
 src/domains/store/imports/cleanup/import-source-disposal.pg.spec.ts
 src/domains/store/imports/cleanup/import-store-purge.spec.ts
+src/domains/store/imports/common/import-run-entities.filter.spec.ts
 src/domains/store/imports/extract/xml-ubl-derive/import-received-xml.service.spec.ts
 src/domains/store/imports/ingest/duplicate-file.check.spec.ts
 src/domains/store/imports/ingest/import-source-remove.service.spec.ts

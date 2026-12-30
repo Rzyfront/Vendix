@@ -1,3 +1,4 @@
+import { CustomersController } from './customers.controller';
 import { CustomersService } from './customers.service';
 
 /**
@@ -50,6 +51,65 @@ describe('CustomersService — filtros por etiqueta y segmento', () => {
     expect(where.id).toEqual({ in: [3, 9] });
     expect(where.crm_customer_tags).toEqual({
       some: { store_id: STORE, tag_id: { in: [11] } },
+    });
+  });
+
+  describe('import_run («Ver clientes importados», e2-11)', () => {
+    const RUN = '00000000-0000-4000-8000-000000000012';
+    const withRun = (rows: { from: number; to: number }[]) => {
+      const world = build();
+      const queryRaw = jest.fn().mockResolvedValue(rows);
+      (world.service as any).prisma.$queryRaw = queryRaw;
+      return { ...world, queryRaw };
+    };
+
+    it('se suma al segmento, la etiqueta y la búsqueda, con la tienda explícita', async () => {
+      const { service, users, queryRaw } = withRun([{ from: 40, to: 79 }]);
+
+      await service.findAll(STORE, { import_run: RUN, customer_ids: [41, 90], tag_ids: [11], search: 'Ana' });
+
+      const where = users.findMany.mock.calls[0][0].where;
+      expect(where).toMatchObject({
+        id: { in: [41, 90] },
+        AND: [{ id: { gte: 40, lte: 79 } }],
+        store_users: { some: { store_id: STORE } },
+        crm_customer_tags: { some: { store_id: STORE } },
+      });
+      expect(where.OR.length).toBeGreaterThan(0);
+      expect(users.count.mock.calls[0][0].where).toEqual(where);
+      expect(queryRaw.mock.calls[0][0].values).toEqual(expect.arrayContaining([STORE, RUN, 'customers']));
+    });
+
+    it('de otra tienda, o ilegible, no deja a nadie y no da error', async () => {
+      const { service, users, queryRaw } = withRun([]);
+
+      await service.findAll(STORE, { import_run: RUN });
+      await service.findAll(STORE, { import_run: "x' OR 1=1" });
+
+      for (const [{ where }] of users.findMany.mock.calls) {
+        expect(where.AND).toEqual([{ id: { in: [] } }]);
+      }
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('el controlador lo lee de la URL, solo o junto a un segmento', async () => {
+      const findAll = jest.fn().mockResolvedValue({ data: [] });
+      const none = {} as never;
+      const segments = { resolveSaved: jest.fn(), memberIds: jest.fn().mockResolvedValue([41]) };
+      const controller = new CustomersController(
+        { findAll, segmentsOfStore: jest.fn().mockResolvedValue([{ id: 5, filter: {}, is_dynamic: true }]) } as never,
+        none, none, none, none, segments as never,
+      );
+      const list = (segment?: string, run?: string) =>
+        controller.findAll({ user: { store_id: STORE } } as never, undefined, undefined, undefined, undefined, undefined, undefined, segment, run);
+
+      await list(undefined, RUN);
+      await list('5', RUN);
+      await list(undefined, '');
+
+      expect(findAll.mock.calls[0]).toEqual([STORE, expect.objectContaining({ import_run: RUN })]);
+      expect(findAll.mock.calls[1]).toEqual([STORE, expect.objectContaining({ import_run: RUN, customer_ids: [41] })]);
+      expect(findAll.mock.calls[2][1]).not.toHaveProperty('import_run');
     });
   });
 
