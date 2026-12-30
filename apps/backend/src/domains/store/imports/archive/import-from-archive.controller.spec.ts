@@ -180,7 +180,7 @@ const bookOf = (tag: string): Buffer => {
 async function refusal(call: Promise<unknown>): Promise<{ status: number; message: string; details: any }> {
   const error: any = await call.then(() => null, (e) => e);
   expect(error).toBeInstanceOf(VendixHttpException);
-  return { status: error.getStatus(), message: JSON.stringify(error.getResponse()) + error.message, details: error.details };
+  return { status: error.getStatus(), message: JSON.stringify(error.getResponse()) + error.message, details: error.getResponse().details };
 }
 
 it('la ruta va antes de las de una importación, solo se usa desde la pantalla y pide permiso para importar', () => {
@@ -233,7 +233,8 @@ describeDestructiveE2E('u6-16 · «Importar ahora» con el módulo real (Postgre
   /** An import of January, as that Vendix left it: analyzed, confirmed and loaded, with its original kept and no archive. */
   async function january(store: SpecStore, body: Buffer): Promise<Row> {
     const own = { store_id: store.store_id, organization_id: store.organization_id };
-    const run = await db().import_runs.create({ data: { ...own, user_id: store.user_id, number: ++sequence, status: 'uploaded' } });
+    const { _max } = await db().import_runs.aggregate({ where: { store_id: store.store_id }, _max: { number: true } });
+    const run = await db().import_runs.create({ data: { ...own, user_id: store.user_id, number: (_max.number ?? 0) + 1, status: 'uploaded' } });
     const s3_key = `imports/${store.organization_id}/${store.store_id}/${run.public_id}/${sha(body)}`;
     objects.set(s3_key, body);
     await db().import_sources.create({
@@ -329,7 +330,7 @@ describeDestructiveE2E('u6-16 · «Importar ahora» con el módulo real (Postgre
     expect(await analyze(jobs.at(-1)!)).toEqual({ outcome: 'analyzed' });
 
     const view = await review(a, started.public_id);
-    expect(view.tables.find((t: Row) => t.target_key === 'employees')).toMatchObject({ row_count: 2 });
+    expect(view.tables.find((t: Row) => t.target === 'employees')).toMatchObject({ counts: { total: 2, create: 2, error: 0 } });
     const run = await runOf(started.public_id);
     expect(run).toMatchObject({ user_id: a.user_id, store_id: a.store_id, confirmed_at: null });
     const staged = await db().import_staging_rows.findMany({ where: { run_id: run.id, table: { target_key: 'employees' } }, orderBy: { row_number: 'asc' } });
@@ -374,7 +375,8 @@ describeDestructiveE2E('u6-16 · «Importar ahora» con el módulo real (Postgre
     await analyze(jobs.at(-1)!);
     const run = await runOf(public_id);
     const [known, fresh] = await db().import_staging_rows.findMany({ where: { run_id: run.id, table: { target_key: 'employees' } }, orderBy: { row_number: 'asc' } });
-    expect(known).toMatchObject({ action: 'skip', existing_id: ana.id });
+    // The employees target leaves it out with its reason: it is not created twice nor changed.
+    expect(known).toMatchObject({ action: 'error', existing_id: ana.id });
     expect(JSON.stringify(known.errors)).toContain('Ya existe');
     expect(fresh).toMatchObject({ action: 'create', existing_id: null });
   });

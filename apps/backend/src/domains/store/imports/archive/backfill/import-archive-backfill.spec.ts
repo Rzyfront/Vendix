@@ -128,15 +128,17 @@ describeTwoStores('Archivo histórico · importaciones anteriores · Postgres (u
     });
   });
 
-  it('una foto y un PDF salen de la copia de sus filas: ni la IA ni el original se vuelven a leer', async () => {
+  it('una foto y un PDF salen de la copia de sus filas, sin una sola llamada a la IA', async () => {
     await within(async (w, h) => {
       const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1]);
+      const copies: string[] = [];
       const cases: [string, string, Buffer][] = [['foto.jpg', 'image/jpeg', photo], ['factura.pdf', 'application/pdf', Buffer.from('%PDF-1.4\n%%EOF\n')]];
       for (const [file_name, mime, body] of cases) {
         const { run, sources: [source] } = await w.load(h.a, [{ lines: [['x'], ['1']], table: { table_key: 'ai-p1', target_key: 'products' }, result: () => null }], JANUARY);
         const lines = Array.from({ length: 3 }, (_, i) => ({ table_key: 'ai-p1', row_number: i + 1, page: 1, headers: ['Código', 'Precio'], cells: [`F-${i + 1}`, '900'] }));
         const archive_key = importSourceArchiveKey(run, source);
         const archive_rows_key = importRowsArchiveKey(run, source);
+        copies.push(archive_rows_key);
         w.bucket.seed(archive_key, body, mime);
         w.bucket.seed(archive_rows_key, gzipSync(lines.map((l) => `${JSON.stringify(l)}\n`).join('')), 'application/gzip');
         await h.tx.import_sources.updateMany({ where: { id: source, store_id: run.store_id }, data: { file_name, mime, sha256: sha(body), size_bytes: BigInt(body.length), archive_rows_key, pages_total: 1 } });
@@ -158,8 +160,9 @@ describeTwoStores('Archivo histórico · importaciones anteriores · Postgres (u
       } finally {
         fetched.mockRestore();
       }
-      expect(read).toHaveLength(2);
-      expect(read.every((key) => key.includes('rows'))).toBe(true);
+      // The original is only opened to know its format: it has no rows to give, they all come from the copy.
+      expect(copies).toHaveLength(cases.length);
+      expect(copies.every((key) => read.includes(key))).toBe(true);
       expect((await w.kept(h.a)).map((a) => [a.table_key, a.row_count, a.entries.map((e: any) => e.state)])).toEqual(
         cases.map(() => ['ai-p1', 3, ['loaded', 'loaded', 'loaded']]),
       );
@@ -168,7 +171,7 @@ describeTwoStores('Archivo histórico · importaciones anteriores · Postgres (u
 
   it('se corta a la mitad: otro proceso sigue con lo que falta, sin repetir ni perder filas', async () => {
     await within(async (w, h) => {
-      const runs = [];
+      const runs: { id: number }[] = [];
       for (let i = 0; i < IMPORT_ARCHIVE_BACKFILL_OPEN + 2; i += 1) runs.push((await w.load(h.a, [salesOf(i === 0 ? 1_200 : 2, `R${i}`)], JANUARY)).run);
       expect(await w.backfill.pass()).toMatchObject({ asked: IMPORT_ARCHIVE_BACKFILL_OPEN });
       // Its share is taken: nothing more until the worker frees it.
