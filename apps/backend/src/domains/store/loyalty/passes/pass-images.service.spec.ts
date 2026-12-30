@@ -15,6 +15,7 @@ describe('PassImagesService (QUI-1492)', () => {
   let files: Map<string, Buffer>;
   let program: Record<string, unknown> | null;
   const s3 = {
+    getBucketName: () => 'bucket-de-prueba',
     objectExistsStrict: jest.fn(async (key: string) => files.has(key)),
     downloadFile: jest.fn(async (key: string) => files.get(key)!),
     uploadFile: jest.fn(async (body: Buffer, key: string, _type: string) => {
@@ -22,7 +23,7 @@ describe('PassImagesService (QUI-1492)', () => {
       return key;
     }),
   };
-  const prisma = { loyalty_programs: { findUnique: async () => program } };
+  const prisma = { loyalty_programs: { findUnique: async () => program, findUniqueOrThrow: async () => program } };
   const service = new PassImagesService(prisma as never, s3 as never);
 
   beforeEach(() => {
@@ -74,5 +75,43 @@ describe('PassImagesService (QUI-1492)', () => {
     s3.objectExistsStrict.mockRejectedValueOnce(new Error('S3 caído'));
     await expect(service.logo(1)).rejects.toThrow('S3 caído');
     expect(s3.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('sin logo propio usa el de la tienda', async () => {
+    files.set(KEY, await image('#00ff00'));
+    program!.logo_s3_key = null;
+    program!.owner_store = { logo_url: `https://bucket-de-prueba.s3.us-east-1.amazonaws.com/${KEY}` };
+    expect(await service.logo(1)).toMatch(/^organizations\/org-9\/loyalty\/passes\/p-1\/logo-/);
+  });
+
+  describe('la dirección pública que lee Google', () => {
+    const ID = '00000000-0000-4000-8000-000000000001';
+    beforeEach(() => (program!.public_id = ID));
+
+    it('entrega el mismo PNG, sin firma que venza', async () => {
+      files.set(KEY, await image('#00ff00'));
+      const url = await service.publicUrl(1);
+      expect(url).toMatch(new RegExp(`^https://api\\.[^/]+/api/public/loyalty/logos/${ID}/logo-[0-9a-f]{16}\\.png$`));
+      const file = url.split('/').pop()!;
+      expect(await service.read(ID, file)).toBe(files.get(`organizations/org-9/loyalty/passes/${ID}/${file}`));
+    });
+
+    it('sin un logo utilizable, una estrella que se distingue del fondo', async () => {
+      files.set(KEY, Buffer.from('esto no es una imagen'));
+      const file = (await service.publicUrl(1)).split('/').pop()!;
+      expect(file).toBe('star-0000ff.png');
+      const png = (await service.read(ID, file))!;
+      expect(await sharp(png).metadata()).toMatchObject({ width: PASS_LOGO_PX, height: PASS_LOGO_PX });
+      expect((await pixel(png, 2, 2)).slice(0, 3)).toEqual([0, 0, 255]);
+      expect((await pixel(png, PASS_LOGO_PX / 2, PASS_LOGO_PX / 2)).slice(0, 3)).toEqual([255, 255, 255]);
+    });
+
+    it('no abre ningún otro archivo', async () => {
+      for (const file of ['logo.png', '../../logos/logo.webp', 'star-zz.png', 'logo-0123456789abcdef.png/..']) {
+        expect(await service.read(ID, file)).toBeNull();
+      }
+      expect(await service.read("x' OR 1=1", 'logo-0123456789abcdef.png')).toBeNull();
+      expect(s3.downloadFile).not.toHaveBeenCalled();
+    });
   });
 });

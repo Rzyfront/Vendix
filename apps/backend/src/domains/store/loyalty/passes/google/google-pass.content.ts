@@ -1,0 +1,135 @@
+import { formatMoney, formatNumber } from '../../../documents/templates/template-tokens';
+import type { CardProgress } from '../../cards/loyalty-cards.service';
+
+/** Una base copiada a otro ambiente nunca escribe sobre las tarjetas de producción. */
+const environment = (): string =>
+  (process.env.NODE_ENV ?? '').replace(/\W/g, '') || 'development';
+
+/** §10.2 — una clase por programa: si Google rechaza una, los demás comercios siguen. */
+export const googleClassId = (issuer_id: string, program_public_id: string): string =>
+  `${issuer_id}.vdx_${environment()}_${program_public_id}`;
+
+export const googleObjectId = (issuer_id: string, card_public_id: string): string =>
+  `${issuer_id}.vdx_${environment()}_card_${card_public_id}`;
+
+export interface GoogleClassInput {
+  id: string;
+  store_name: string;
+  title: string;
+  logo_url: string;
+  background: string | null;
+}
+
+export const googleClass = ({ id, store_name, title, logo_url, background }: GoogleClassInput) => ({
+  id,
+  issuerName: store_name,
+  programName: title,
+  programLogo: {
+    sourceUri: { uri: logo_url },
+    contentDescription: { defaultValue: { language: 'es-419', value: store_name } },
+  },
+  ...(background && /^#[0-9a-f]{6}$/i.test(background) && { hexBackgroundColor: background }),
+  // Es personal: sirve en los equipos de una sola cuenta.
+  multipleDevicesAndHoldersAllowedStatus: 'ONE_USER_ALL_DEVICES',
+});
+
+export interface GoogleObjectInput {
+  id: string;
+  class_id: string;
+  /** El nombre que escribió quien activó ESTE enlace. */
+  holder_name: string | null;
+  scan_code: string;
+  verified: boolean;
+  progress: CardProgress;
+  store: { name: string; timezone: string; currency: string; hostname: string | null };
+}
+
+/** Google dibuja hasta diez textos; con más premios basta ver los que vencen primero. */
+const MAX_REWARDS = 5;
+
+/**
+ * Lo que se ve en la billetera. Nunca lleva `notifyPreference`: sin él, cambiar el
+ * avance no suena (avisar es de `fidelidad-avisos`). Tampoco el enlace de la tarjeta,
+ * que es su única llave.
+ */
+export function googleObject(input: GoogleObjectInput) {
+  const { progress, store } = input;
+  const { version, stamps, rewards, paused } = progress;
+  const text = (id: string, header: string, body: string) => ({ id, header, body });
+  const goal = {
+    type: version.reward_type,
+    name: [version.reward_product?.name, version.reward_variant?.name].filter(Boolean).join(' · ') || null,
+    value: version.reward_value === null ? null : Number(version.reward_value),
+    max_discount: version.reward_max_discount === null ? null : Number(version.reward_max_discount),
+  };
+  return {
+    id: input.id,
+    classId: input.class_id,
+    state: 'ACTIVE',
+    accountName: shortName(input.holder_name),
+    loyaltyPoints: { label: 'Sellos', balance: { string: `${stamps} de ${version.stamps_required}` } },
+    barcode: { type: 'QR_CODE', value: input.scan_code, alternateText: input.scan_code },
+    textModulesData: [
+      ...rewards.slice(0, MAX_REWARDS).map((reward, index) =>
+        text(
+          `premio_${index + 1}`,
+          'Premio listo',
+          [
+            rewardText(reward, store.currency),
+            reward.reserved
+              ? 'apartado en una compra en curso'
+              : reward.expires_at && `hasta el ${dayText(reward.expires_at, store.timezone)}`,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        ),
+      ),
+      text('meta', 'Al completar la tarjeta', rewardText(goal, store.currency)),
+      ...(paused ? [text('pausa', 'Tu tarjeta está en pausa', 'Pregunta en la tienda.')] : []),
+      ...(input.verified
+        ? []
+        : [text('confirmar', 'Muéstrala en la caja', 'Una vez, para ver todos tus sellos.')]),
+    ],
+    linksModuleData: store.hostname
+      ? { uris: [{ id: 'tienda', uri: `https://${store.hostname}/`, description: store.name }] }
+      : null,
+  };
+}
+
+/** La tarjeta dejó de valer: pasa a «vencidas» y Google olvida el nombre y el avance. */
+export const googleExpiredObject = {
+  state: 'EXPIRED',
+  accountName: null,
+  loyaltyPoints: null,
+  barcode: null,
+  textModulesData: [],
+  linksModuleData: null,
+};
+
+/** «Laura Gómez» → «Laura G.» */
+export function shortName(name: string | null): string | null {
+  const [first, second] = (name ?? '').trim().split(/\s+/);
+  if (!first) return null;
+  return second ? `${first} ${[...second][0].toUpperCase()}.` : first;
+}
+
+/** Las mismas frases de la página de la tarjeta (`loyalty-text.util.ts`). */
+export function rewardText(
+  reward: { type: string; name: string | null; value: number | null; max_discount: number | null },
+  currency: string,
+): string {
+  const value = reward.value ?? 0;
+  switch (reward.type) {
+    case 'percent':
+      return `${formatNumber(value)} % de descuento${reward.max_discount ? ` (hasta ${formatMoney(reward.max_discount, currency)})` : ''}`;
+    case 'fixed':
+      return `${formatMoney(value, currency)} de descuento`;
+    case 'store_credit':
+      return `${formatMoney(value, currency)} de saldo a favor`;
+    default:
+      return `${reward.name ?? 'Producto'} gratis`;
+  }
+}
+
+const dayText = (date: Date, timeZone: string): string =>
+  new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'long', timeZone }).format(date);

@@ -85,6 +85,20 @@ export class PassSyncJob {
     return passes.length;
   }
 
+  /** Pone al día un pase ahora, sin esperar su turno en la cola. Si falla, queda en ella. */
+  async syncNow(pass_id: number): Promise<void> {
+    const vendix = await this.settings.platform();
+    const platforms = this.health.connected().filter((platform) => vendix.enabled && vendix[platform]);
+    if (!platforms.length) return;
+    const [pass] = await this.claim(platforms, pass_id);
+    if (!pass) return;
+    try {
+      await this.sync(pass, await this.open(pass.issuer_id));
+    } catch (error) {
+      await this.fail(pass, error);
+    }
+  }
+
   /** Cierra el aviso del emisor si ya no le quedan pases atascados. */
   async closeRecovered(issuer_id: number): Promise<void> {
     // Un pase que se pone al día vuelve a cero intentos.
@@ -94,7 +108,11 @@ export class PassSyncJob {
     if (!stuck) await this.health.recovered(stuckKey(issuer_id));
   }
 
-  private claim(platforms: WalletPlatform[]): Promise<PassToSync[]> {
+  private claim(platforms: WalletPlatform[], pass_id?: number): Promise<PassToSync[]> {
+    const turn =
+      pass_id === undefined
+        ? Prisma.sql`(p.next_attempt_at IS NULL OR p.next_attempt_at <= now())`
+        : Prisma.sql`p.id = ${pass_id}::int`;
     return this.prisma.$queryRaw<PassToSync[]>(Prisma.sql`
       UPDATE loyalty_passes SET
         attempts = attempts + 1,
@@ -106,7 +124,7 @@ export class PassSyncJob {
          WHERE p.platform IN (${Prisma.join(platforms)})
            AND p.synced_version < p.content_version
            AND p.status <> 'removed'
-           AND (p.next_attempt_at IS NULL OR p.next_attempt_at <= now())
+           AND ${turn}
          ORDER BY p.next_attempt_at NULLS FIRST, p.id
          LIMIT ${PASS_SYNC_BATCH}::int
          FOR UPDATE OF p SKIP LOCKED

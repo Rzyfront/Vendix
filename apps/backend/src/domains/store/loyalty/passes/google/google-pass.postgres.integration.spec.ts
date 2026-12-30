@@ -1,0 +1,398 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Logger } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import Redis from 'ioredis';
+import { Client } from 'pg';
+import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../../testing/destructive-e2e.guard';
+import { termsVersion } from '../../../../ecommerce/loyalty/loyalty-terms';
+import { EcommerceLoyaltyService } from '../../../../ecommerce/loyalty/ecommerce-loyalty.service';
+import { CustomersService } from '../../../customers/customers.service';
+import { OrderHistoryService } from '../../../orders/order-history/order-history.service';
+import { LoyaltyCardsService } from '../../cards/loyalty-cards.service';
+import { LoyaltyTurnService } from '../../cards/loyalty-turn.service';
+import { LoyaltyLedgerService } from '../../ledger/loyalty-ledger.service';
+import { LoyaltySecretsService } from '../../loyalty-secrets.service';
+import { LoyaltySettingsService } from '../../settings/loyalty-settings.service';
+import { IssuerHealthService } from '../issuer-health.service';
+import { IssuerResolver } from '../issuer-resolver.service';
+import { IssuersService } from '../issuers.service';
+import { fakeServiceAccount } from '../pass-platform.fakes-spec';
+import { PassSyncJob } from '../pass-sync.job';
+import { GooglePassPlatform } from './google-pass.platform';
+import { GooglePassService } from './google-pass.service';
+import { GoogleWalletClient } from './google-wallet.client';
+import { FakeGoogleWallet } from './google-wallet.fakes-spec';
+import { GoogleWalletLimiter } from './google-wallet.limiter';
+
+const migration = (name: string) =>
+  readFileSync(join(__dirname, `../../../../../../prisma/migrations/${name}/migration.sql`), 'utf8');
+const LONG_AGO = new Date('2026-01-01T00:00:00Z');
+/** El Redis de este trabajo de CI; en otra parte, el local. */
+const REDIS_PORT = Number(process.env.QUERY_BUDGET_REDIS_PORT ?? 6379);
+
+/** QUI-1492 — del botón a la billetera, con un Google falso y Postgres y Redis de verdad. */
+describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)', () => {
+  jest.setTimeout(120_000);
+  const run = Date.now();
+  const previous_key = process.env.LOYALTY_ENCRYPTION_KEY;
+  const google = new FakeGoogleWallet();
+  const redis = new Redis({ host: 'localhost', port: REDIS_PORT, db: 9, maxRetriesPerRequest: 3 });
+  const prisma = new GlobalPrismaService();
+  const raw = prisma.withoutScope();
+  const store_prisma = new StorePrismaService();
+  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const secrets = new LoyaltySecretsService();
+  const settings = new LoyaltySettingsService(prisma, audit as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings);
+  const turns = new LoyaltyTurnService(redis);
+  const cards = new LoyaltyCardsService(
+    prisma, settings, secrets, ledger,
+    new CustomersService(store_prisma, { emit: jest.fn() } as never),
+    new OrderHistoryService(store_prisma),
+    turns,
+  );
+  const resolver = new IssuerResolver(prisma, settings);
+  let loyalty: EcommerceLoyaltyService;
+  let wallet: GooglePassService;
+  let queue: PassSyncJob;
+  let issuers: IssuersService;
+  let organization_id: number;
+  let customer_role_id: number;
+  let vendix_issuer: number;
+  let next = 0;
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    process.env.LOYALTY_ENCRYPTION_KEY = 'clave-de-prueba-solo-para-este-spec-0002';
+    for (const level of ['log', 'warn', 'error'] as const) {
+      jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined);
+    }
+    const db = new Client({ connectionString: process.env.DATABASE_URL!.split('?')[0] });
+    await db.connect();
+    await db.query(migration('20270626090000_loyalty_core'));
+    await db.query(migration('20270626090900_loyalty_passes'));
+    await db.end();
+    await prisma.loyalty_passes.deleteMany({});
+    await prisma.loyalty_wallet_issuers.deleteMany({});
+    await google.start();
+    organization_id = (
+      await prisma.organizations.create({
+        data: { name: 'Google', slug: `google-${run}`, email: `google-${run}@example.com` },
+      })
+    ).id;
+    const role = { name: 'customer', organization_id: null, is_system_role: true };
+    customer_role_id = ((await raw.roles.findFirst({ where: role })) ?? (await raw.roles.create({ data: role }))).id;
+  });
+
+  beforeEach(async () => {
+    google.reset();
+    await redis.flushdb();
+    await prisma.loyalty_passes.deleteMany({});
+    await prisma.loyalty_wallet_issuers.deleteMany({});
+    await settings.updatePlatform({ enabled: true, all_stores: true, google: true }, null);
+    const client = new GoogleWalletClient(new GoogleWalletLimiter(redis), google.urls);
+    const images = { publicUrl: async (id: number) => `https://api.example.com/logo-${id}.png` };
+    const platform = new GooglePassPlatform(prisma, cards, turns, images as never, client, redis);
+    const health = new IssuerHealthService(
+      prisma, secrets,
+      { report: jest.fn(), recover: jest.fn() } as never,
+      { getPlatformOrganizationId: async () => organization_id } as never,
+      [platform],
+    );
+    queue = new PassSyncJob(prisma, settings, health);
+    issuers = new IssuersService(prisma, secrets, health, audit as never);
+    wallet = new GooglePassService(prisma, resolver, health, queue, turns, client);
+    loyalty = new EcommerceLoyaltyService(
+      prisma, settings, cards,
+      { checkEnroll: async () => undefined } as never,
+      { announceTableChanged: jest.fn() } as never,
+      {} as never,
+      { isEnforce: () => false } as never,
+      { signUrl: async () => undefined } as never,
+      wallet,
+    );
+    loyalty.enroll_floor_ms = 0;
+    vendix_issuer = await activeIssuer(null);
+    google.requests.length = 0;
+  });
+
+  afterAll(async () => {
+    await prisma.loyalty_passes.deleteMany({});
+    await prisma.loyalty_wallet_issuers.deleteMany({});
+    await settings.updatePlatform({ enabled: false, all_stores: false, google: false }, null);
+    if (previous_key === undefined) delete process.env.LOYALTY_ENCRYPTION_KEY;
+    else process.env.LOYALTY_ENCRYPTION_KEY = previous_key;
+    jest.restoreAllMocks();
+    await google.stop();
+    await redis.quit();
+    await store_prisma.$disconnect();
+    await prisma.$disconnect();
+  });
+
+  const activeIssuer = async (owner: number | null) => {
+    const { id } = await issuers.create(
+      {
+        label: `Emisor ${++next}`, organization_id: owner,
+        issuer_id: `33880000000000${String(next).padStart(5, '0')}`,
+        service_account_secret: fakeServiceAccount().file,
+      } as never,
+      null,
+    );
+    await issuers.activate(id, null);
+    return id;
+  };
+  const newPhone = () => `301${String(run % 1000).padStart(3, '0')}${String(++next).padStart(4, '0')}`;
+
+  /** Una tienda con su programa: 8 sellos, uno de regalo. */
+  const world = async () => {
+    const key = `${run}-${++next}`;
+    const { id: store_id } = await prisma.stores.create({
+      data: { name: `Tienda ${key}`, slug: `google-${key}`, organization_id, industries: ['retail'], timezone: 'America/Bogota' },
+    });
+    await prisma.store_loyalty_settings.create({ data: { store_id, enabled: true } });
+    const program = await prisma.loyalty_programs.create({
+      data: {
+        organization_id, owner_store_id: store_id, name: 'Club de prueba', status: 'active', bg_color: '#1E1B4B',
+        stores: { create: [{ store_id, joined_at: LONG_AGO }] },
+      },
+    });
+    const version = await prisma.loyalty_program_versions.create({
+      data: {
+        program_id: program.id, version: 1, earn_mode: 'purchase', stamps_required: 8, welcome_stamps: 1,
+        reward_type: 'percent', reward_value: 10, claim_days: 30,
+      },
+    });
+    await prisma.loyalty_programs.update({ where: { id: program.id }, data: { current_version_id: version.id } });
+    return { store_id, store_name: `Tienda ${key}`, program_public_id: program.public_id, version_id: version.id };
+  };
+  type World = Awaited<ReturnType<typeof world>>;
+  const site = (w: World, customer_id: number | null = null) => ({ store_id: w.store_id, organization_id, customer_id });
+
+  const newCustomer = async (store_id: number, phone: string) => {
+    const key = `${run}-${++next}`;
+    return (
+      await prisma.users.create({
+        data: {
+          organization_id, email: `g-${key}@example.com`, username: `g-${key}`, password: 'x',
+          first_name: 'Guardado', last_name: 'Reservado', phone,
+          user_roles: { create: { role_id: customer_role_id } }, store_users: { create: { store_id } },
+        },
+      })
+    ).id;
+  };
+  const enroll = async (w: World, phone = newPhone(), customer_id: number | null = null) =>
+    (
+      await loyalty.enroll(
+        site(w, customer_id),
+        {
+          first_name: 'Laura', last_name: 'Gómez', phone, marketing_opt_in: false,
+          terms_version: termsVersion(w.version_id, true), source: 'store_qr',
+        },
+        { ip: '10.0.0.1' },
+      )
+    ).card_token;
+  const save = (w: World, token: string) => loyalty.saveToGoogle(site(w), token);
+  const linkOf = (token: string) =>
+    prisma.loyalty_cards.findUniqueOrThrow({
+      where: { token_hash: secrets.hmac('token', token) },
+      include: { account: true, passes: true },
+    });
+  const buy = async (w: World, customer_id: number) => {
+    const { id } = await prisma.orders.create({
+      data: {
+        store_id: w.store_id, customer_id, order_number: `G-${run}-${++next}`, state: 'finished',
+        subtotal_amount: 20_000, grand_total: 20_000,
+        order_items: { create: { product_name: 'Producto', quantity: 1, unit_price: 20_000, total_price: 20_000 } },
+        payments: { create: { amount: 20_000, state: 'succeeded', paid_at: new Date() } },
+      },
+    });
+    await ledger.evaluate({ type: 'order', id });
+  };
+  /** Pasa el minuto de espera y corre la cola. */
+  const drain = async () => {
+    await prisma.loyalty_passes.updateMany({ data: { next_attempt_at: null } });
+    await queue.handle();
+  };
+  const onlyObject = () => {
+    expect(google.objects.size).toBe(1);
+    return [...google.objects.values()][0];
+  };
+
+  it('guardar crea la clase y el objeto, y el enlace lleva solo identificadores', async () => {
+    const w = await world();
+    const phone = newPhone();
+    const token = await enroll(w, phone);
+    await expect(loyalty.card(site(w), token)).resolves.toMatchObject({ wallets: { google: true } });
+
+    const { url } = await save(w, token);
+    const object = onlyObject();
+    const claims = new JwtService({}).decode(url.split('/').pop()!) as Record<string, unknown>;
+    expect(claims.payload).toEqual({ loyaltyObjects: [{ id: object.id, classId: object.classId }] });
+    expect(object).toMatchObject({ state: 'ACTIVE', accountName: 'Laura G.', loyaltyPoints: { balance: { string: '1 de 8' } } });
+    expect(google.classes.get(object.classId)).toMatchObject({
+      issuerName: w.store_name,
+      programName: 'Club de prueba', reviewStatus: 'UNDER_REVIEW', hexBackgroundColor: '#1E1B4B',
+    });
+    const sent = JSON.stringify(google.requests);
+    expect(sent).not.toContain(token);
+    expect(sent).not.toContain(phone);
+    expect(sent).not.toContain('Gómez');
+  });
+
+  it('una compra cambia el avance sola, sin sonar ni crear otro pase', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    await buy(w, (await linkOf(token)).account.customer_id);
+    await drain();
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('2 de 8');
+    expect(google.writes('loyaltyClass')).toHaveLength(1);
+    expect(JSON.stringify(google.requests)).not.toMatch(/notifyPreference|addMessage|TEXT_AND_NOTIFY/);
+    expect((await linkOf(token)).passes[0]).toMatchObject({ attempts: 0, last_error: null });
+  });
+
+  it('sin confirmar: el pase no muestra el nombre guardado ni el avance del dueño; al confirmar en caja, sí', async () => {
+    const w = await world();
+    const phone = newPhone();
+    const owner = await newCustomer(w.store_id, phone);
+    await enroll(w, phone, owner);
+    await buy(w, owner);
+    await buy(w, owner);
+    const token = await enroll(w, phone);
+    await save(w, token);
+    const page = await loyalty.card(site(w), token);
+    expect(page).toMatchObject({ verified: false, stamps: 1 });
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('1 de 8');
+    expect(JSON.stringify(google.requests)).not.toMatch(/Guardado|Reservado/);
+
+    await cards.confirmAtCounter({ card_public_id: (await linkOf(token)).public_id, store_id: w.store_id, user_id: owner });
+    await drain();
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('3 de 8');
+  });
+
+  it('sabe si la persona la guardó, si la quitó y si la volvió a guardar', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    const passes = async () => (await linkOf(token)).passes[0];
+    expect(await passes()).toMatchObject({ status: 'created', installed_at: null });
+    // Al minuto se vuelve a mirar, aunque no haya comprado.
+    expect((await passes()).content_version > (await passes()).synced_version).toBe(true);
+    onlyObject().hasUsers = true;
+    await drain();
+    expect(await passes()).toMatchObject({ status: 'installed', installed_at: expect.any(Date) });
+
+    onlyObject().hasUsers = false;
+    await buy(w, (await linkOf(token)).account.customer_id);
+    await drain();
+    expect(await passes()).toMatchObject({ status: 'removed', removed_at: expect.any(Date) });
+
+    await save(w, token);
+    expect(await passes()).toMatchObject({ status: 'created', removed_at: null });
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('2 de 8');
+  });
+
+  it('eliminar la tarjeta vence el pase y borra el nombre, aunque la hubiera quitado del celular', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    await prisma.loyalty_passes.updateMany({ data: { status: 'removed' } });
+    await loyalty.close(site(w), token);
+    await drain();
+    const object = onlyObject();
+    expect(object.state).toBe('EXPIRED');
+    for (const field of ['accountName', 'loyaltyPoints', 'barcode']) expect(object).not.toHaveProperty(field);
+    expect((await linkOf(token)).passes[0].status).toBe('voided');
+  });
+
+  it('dos toques a la vez crean un solo objeto', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    const [first, second] = await Promise.all([save(w, token), save(w, token)]);
+    expect(first.url).toMatch(/^https:\/\/pay\.google\.com/);
+    expect(second.url).toMatch(/^https:\/\/pay\.google\.com/);
+    expect(google.requests.filter(({ method, path }) => method === 'POST' && path === 'loyaltyObject')).toHaveLength(1);
+    expect((await linkOf(token)).passes).toHaveLength(1);
+  });
+
+  it('si Google rechaza la clase de un comercio, los demás siguen', async () => {
+    const [bad, good] = [await world(), await world()];
+    const tokens = [await enroll(bad), await enroll(good)];
+    for (const [index, w] of [bad, good].entries()) await save(w, tokens[index]);
+    for (const [id, saved] of google.classes) {
+      if (id.endsWith(bad.program_public_id)) saved.reviewStatus = 'REJECTED';
+    }
+    await redis.flushdb();
+    for (const [index, w] of [bad, good].entries()) await buy(w, (await linkOf(tokens[index])).account.customer_id);
+    await drain();
+    expect((await linkOf(tokens[0])).passes[0].last_error).toMatch(/^Google rechazó la tarjeta de esta tienda/);
+    const saved = [...google.objects.values()].find(({ classId }) => classId.endsWith(good.program_public_id))!;
+    expect(saved.loyaltyPoints.balance.string).toBe('2 de 8');
+    expect(await wallet.available(good.store_id)).toBe(true);
+  });
+
+  it('si Google no responde, lo dice, no da enlace y la cola lo intenta después', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    google.onRequest = () => ({ status: 503 });
+    await expect(save(w, token)).rejects.toMatchObject({ errorCode: 'LOYALTY_WALLET_FAILED' });
+    await expect(loyalty.card(site(w), token)).resolves.toMatchObject({ stamps: 1 });
+    google.onRequest = () => undefined;
+    await drain();
+    expect(onlyObject().state).toBe('ACTIVE');
+  });
+
+  it('clave rechazada: la tarjeta pasa al emisor nuevo al volver a guardarla', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    const before = onlyObject().id;
+    await prisma.loyalty_wallet_issuers.update({ where: { id: vendix_issuer }, data: { status: 'revoked' } });
+    await expect(save(w, token)).rejects.toMatchObject({ errorCode: 'LOYALTY_WALLET_NOT_AVAILABLE' });
+    await expect(loyalty.card(site(w), token)).resolves.toMatchObject({ wallets: { google: false } });
+
+    const replacement = await activeIssuer(null);
+    await save(w, token);
+    const [pass] = (await linkOf(token)).passes;
+    expect(pass.issuer_id).toBe(replacement);
+    expect(pass.object_ref).not.toBe(before);
+    expect(google.objects.has(pass.object_ref!)).toBe(true);
+  });
+
+  it.each([
+    ['Vendix apagado', { enabled: false }, 'LOYALTY_NOT_AVAILABLE'],
+    ['Google Wallet apagado', { google: false }, 'LOYALTY_WALLET_NOT_AVAILABLE'],
+  ])('%s: ni botón, ni pase, ni una petición', async (_, off, errorCode) => {
+    const w = await world();
+    const token = await enroll(w);
+    await settings.updatePlatform(off, null);
+    expect(await wallet.available(w.store_id)).toBe(false);
+    await expect(save(w, token)).rejects.toMatchObject({ errorCode });
+    await queue.handle();
+    expect(google.requests).toEqual([]);
+    expect(await prisma.loyalty_passes.count()).toBe(0);
+    if (errorCode === 'LOYALTY_WALLET_NOT_AVAILABLE') {
+      const offer = await loyalty.offer(site(w));
+      expect(offer!.terms.version).toBe(termsVersion(w.version_id));
+      expect(JSON.stringify(offer)).not.toMatch(/Google/);
+    }
+  });
+
+  it('entre varios servidores, nunca más de 10 peticiones en un segundo', async () => {
+    const servers = [1, 2, 3].map(() => new GoogleWalletLimiter(redis));
+    const times: number[] = [];
+    await Promise.all(
+      Array.from({ length: 30 }, async (_, index) => {
+        await servers[index % 3].wait(AbortSignal.timeout(20_000));
+        times.push(performance.now());
+      }),
+    );
+    times.sort((a, b) => a - b);
+    for (let index = 10; index < times.length; index++) {
+      expect(times[index] - times[index - 10]).toBeGreaterThan(1_000);
+    }
+  });
+});

@@ -10,12 +10,17 @@ import { LoyaltyCardsService } from './cards/loyalty-cards.service';
 import { LoyaltyTurnService } from './cards/loyalty-turn.service';
 import { LoyaltySecretsService } from './loyalty-secrets.service';
 import { LoyaltyLedgerService } from './ledger/loyalty-ledger.service';
+import { GooglePassPlatform } from './passes/google/google-pass.platform';
+import { GooglePassService } from './passes/google/google-pass.service';
+import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
+import { GoogleWalletLimiter } from './passes/google/google-wallet.limiter';
 import { IssuerHealthService } from './passes/issuer-health.service';
 import { IssuerResolver } from './passes/issuer-resolver.service';
 import { IssuerWatchJob } from './passes/issuer-watch.job';
 import { LoyaltyIssuersController } from './passes/issuers.controller';
 import { IssuersService } from './passes/issuers.service';
 import { PassImagesService } from './passes/pass-images.service';
+import { PassLogoController } from './passes/pass-logo.controller';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
@@ -24,7 +29,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 /** QUI-1492 — tarjeta de fidelidad (`odd/tasks/fidelidad.md`). */
 @Module({
   imports: [PrismaModule, ResponseModule, S3Module, CustomersModule, OrderHistoryModule],
-  controllers: [LoyaltyAdminController, LoyaltyCardsController, LoyaltyIssuersController],
+  controllers: [LoyaltyAdminController, LoyaltyCardsController, LoyaltyIssuersController, PassLogoController],
   providers: [
     LoyaltySettingsService,
     LoyaltySecretsService,
@@ -38,8 +43,17 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     IssuerWatchJob,
     PassImagesService,
     PassSyncJob,
-    // Sin billeteras conectadas la cola no toca la base; `fidelidad-google` agrega la suya.
-    { provide: PASS_PLATFORMS, useValue: [] },
+    { provide: GOOGLE_WALLET_URLS, useValue: GOOGLE_WALLET },
+    GoogleWalletLimiter,
+    GoogleWalletClient,
+    GooglePassPlatform,
+    GooglePassService,
+    // Para agregar otra billetera: implementar `PassPlatform` y sumarla aquí.
+    {
+      provide: PASS_PLATFORMS,
+      useFactory: (google: GooglePassPlatform) => [google],
+      inject: [GooglePassPlatform],
+    },
   ],
   exports: [
     LoyaltySettingsService,
@@ -48,6 +62,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltyCardsService,
     IssuerResolver,
     PassImagesService,
+    GooglePassService,
   ],
 })
 export class LoyaltyModule {}

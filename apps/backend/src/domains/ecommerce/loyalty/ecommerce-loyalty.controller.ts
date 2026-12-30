@@ -74,6 +74,15 @@ export class EcommerceLoyaltyController {
     return { success: true, data: await this.loyalty.updatePreferences(site, token, dto) };
   }
 
+  @Post('card/google')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  async google(@Req() req: SiteRequest, @Headers(CARD) token?: string) {
+    const site = await this.sites.resolve(req);
+    return { success: true, data: await this.loyalty.saveToGoogle(site, token) };
+  }
+
   @Post('card/close')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
