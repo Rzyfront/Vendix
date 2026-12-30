@@ -1,5 +1,6 @@
 import type { UomRef } from '@common/money-kernel/uom-conversion';
-import { asksMeasure, columnDecimal, doubtfulQuantity, inexactCost, measureCard, measureNotices, measureRow, measuredData, readMeasureAnswer, withMeasure, withStatedUnits, type ColumnDecimal, type MeasureColumn } from './products-measure';
+import { parseQuantityCell } from '../normalize/value-parsers';
+import { asksMeasure, columnDecimal, doubtfulQuantity, inexactCost, measureCard, measureNotices, measureRow, measuredData, needsColumn, readMeasureAnswer, withMeasure, withStatedUnits, type ColumnDecimal, type MeasureColumn } from './products-measure';
 
 /** u5-55 · «12,375 kg» of the file → 12.375 g, $32.000 per kg and $21 per g, as the product editor saves it. */
 const CATALOG = new Map<string, UomRef>(
@@ -182,6 +183,84 @@ describe('products-measure (u5-55)', () => {
       expect(row('12,375', '12375', 'kg', {}, 'both', { decimal: ',', typed: true }).stock_quantity).toBe('12.3750');
       expect(row('1.500', '1500', 'kg', {}, null, { decimal: ',', typed: true }).stock_quantity).toBe('1500');
     });
+  });
+
+  describe('la unidad escrita con punto («Kg.») (lista cerrada, 4a M1)', () => {
+    /** La columna entera, como la lee «Revisar»: con lo que prueban todas sus celdas. */
+    const column = (...texts: string[]) => {
+      const cells = texts.map((text) => ({ text, value: text }));
+      const use = columnDecimal(cells);
+      const read = (text: string) => String(parseQuantityCell(text)?.value);
+      return texts.map((text) => row(text, read(text), '', {}, use));
+    };
+    const stocked = (data: Record<string, unknown>, unit: string) => (convert(data, `measure:${unit}/`) as { measure?: { quantity: number } }).measure?.quantity;
+
+    it.each([
+      ['kg', ['0,850 kg', '12,375 kg'], [850, 12_375]],
+      ['kg', ['0,850 kg', '12,375 Kg.'], [850, 12_375]],
+      ['kg', ['0,850 kg', '12,375Kg.'], [850, 12_375]],
+      ['kg', ['0,850 kg', '12,375 Kgs.'], [850, 12_375]],
+      ['l', ['0,850 L', '12,375 Lts.'], [850, 12_375]],
+      ['lb', ['0,850 lb', '12,3750 Lb.'], [425, 6_187.5]],
+      ['kg', ['2,5 Kg.', '12,375 kg'], [2_500, 12_375]],
+      ['kg', ['2,5 Kg.', '12,375 Kg.'], [2_500, 12_375]],
+      ['kg', ['1.500 kg', '2,5 Kg.'], [1_500_000, 2_500]],
+      ['kg', ['1.500 Kg.', '2,5 Kg.'], [1_500_000, 2_500]],
+      ['g', ['1.500 gr.', '2,0 gr.'], [1_500, 2]],
+    ])('en %s, %j', (unit, texts, expected) => {
+      const rows = column(...texts);
+      // 6.187,5 g no caben en gramos enteros: queda en error, no redondeado.
+      expect(rows.map((data) => stocked(data, unit))).toEqual(expected.map((n) => (Number.isInteger(n) ? n : undefined)));
+      for (const data of rows) expect(doubtfulQuantity(data)).toBeNull();
+    });
+
+    it.each([[['12,375 Kg.']], [['12,375 Kg.', '8,250 Kg.']], [['12,375 Kg.', '8,250 Kgs.']]])('%j sin nada que lo pruebe: pregunta, con las dos lecturas', (texts) => {
+      const rows = column(...texts);
+      expect(rows.map(asksMeasure)).toEqual(texts.map(() => true));
+      const card = measureCard([{ name: 'Queso', data: rows[0], price: 32_000, cost: 21_000 }], null, CATALOG);
+      expect(card?.options.map((o) => o.description)).toEqual(['Queso: 12,375 kg entran como 12.375 g.', 'Queso: 12.375 kg entran como 12.375.000 g.', expect.any(String)]);
+      expect(needsColumn(texts[0])).toBe(true);
+    });
+  });
+
+  it.each(['Kilogramo (kg)', 'KG - Kilogramo', 'KG-Kilogramo', 'KGM', 'KGM - Kilogramo', 'Kilogramos [Kg.]'])('«%s» en la columna de unidad es el kilo', (unit) => {
+    const data = row('7,5', '7.5', unit);
+    expect(measureCard([{ name: 'Queso', data, price: 1, cost: 1 }], null, CATALOG)?.options[0].value).toBe('measure:kg/');
+    expect(convert(data, 'measure:kg/')).toMatchObject({ measure: { quantity: 7_500 } });
+  });
+
+  it.each(['Rollo (m)', 'Bulto - kg', 'Caja (12 kg)', 'kg - lb'])('«%s» no dice en qué medida va la cantidad: no se adivina', (unit) => {
+    expect(measureCard([{ name: 'Cable', data: row('7,5', '7.5', unit), price: 1, cost: 1 }], null, CATALOG)).toBeNull();
+  });
+
+  it.each([['LTR', 'l', 7_500], ['MTR', 'm', 7_500], ['GRM', 'g', undefined], ['MLT', 'ml', undefined]])('el código %s de la DIAN', (code, unit, quantity) => {
+    const result = convert(row('7,5', '7.5', code), `measure:${unit}/`) as { measure?: { quantity: number }; code?: string };
+    expect([result.measure?.quantity, result.code]).toEqual([quantity, quantity ? undefined : 'measure_not_exact']);
+  });
+
+  describe('otros títulos que dicen la unidad', () => {
+    const titled = (header: string, text: string) =>
+      withStatedUnits({ stock_quantity: '7.5' }, [{ field: 'stock_quantity', header: 'Cantidad', text: '7,5' }, { field: null, header, text }]);
+
+    it.each(['Presentación', 'Unidad base'])('«%s: kg»', (title) => {
+      expect(convert(titled(title, 'Kg'), 'measure:kg/')).toMatchObject({ measure: { quantity: 7_500 } });
+    });
+    it.each(['Caja x 12', 'Rollo', 'M', '500 g', ''])('«Presentación: %s» no dice nada de la cantidad', (text) => {
+      expect(titled('Presentación', text)).toEqual({ stock_quantity: '7.5' });
+    });
+  });
+
+  it('la tarjeta muestra las primeras que sí se convierten', () => {
+    const bad = ['250.5', '-3.5', '10.25', '0.5'].map((n, i) => ({ name: `Mala ${i}`, data: row(n, n, 'g'), price: 1, cost: 1 }));
+    const good = [{ name: 'Queso', data: row('2.5', '2.5', 'kg'), price: 1, cost: 1 }, { name: 'Jamón', data: row('1.5', '1.5', 'kg'), price: 1, cost: 1 }];
+    const card = measureCard([...bad, ...good], null, CATALOG);
+    expect(card?.options[0].description).toBe('Queso: 2,5 kg entran como 2.500 g.');
+    expect(card?.details.examples.map((e) => e.name)).toEqual(['Queso', 'Jamón']);
+    // También cuando ninguna dice su unidad, y con las dos lecturas.
+    const plain = measureCard([{ name: 'Mala', data: row('0.12345', '0.12345'), price: 1, cost: 1 }, { name: 'Aceite', data: row('7.5', '7.5'), price: 1, cost: 1 }], null, CATALOG);
+    expect(plain?.options[0].description).toBe('Aceite: 7,5 kg entran como 7.500 g.');
+    const doubts = measureCard([{ name: 'Mala', data: row('12,375', '12375', 'g'), price: 1, cost: 1 }, { name: 'Queso', data: row('12,375', '12375', 'kg'), price: 1, cost: 1 }], null, CATALOG);
+    expect(doubts?.options[0].description).toBe('Queso: 12,375 kg entran como 12.375 g.');
   });
 
   it('sin unidad en el archivo, la tarjeta dice que lo entero queda por unidad', () => {

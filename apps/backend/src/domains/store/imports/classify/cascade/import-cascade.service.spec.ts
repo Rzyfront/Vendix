@@ -350,6 +350,10 @@ describe('ImportCascadeService · nivel R (reglas)', () => {
       expect(await columnOf(title, 'kg', 'und', 'Rollo')).toEqual({ field: null, asked: false });
     });
 
+    it('«Medida» con el código y el nombre de la unidad tampoco es talla (u5-55)', async () => {
+      expect(await columnOf('Medida', 'Kilogramo (kg)', 'KG - Kilogramo', 'KGM')).toEqual({ field: null, asked: false });
+    });
+
     it('«Unidad de medida» con los códigos de la DIAN tampoco es talla', async () => {
       expect((await columnOf('Unidad de medida', '94', 'KGM')).field).toBeNull();
     });

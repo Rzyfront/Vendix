@@ -9,8 +9,8 @@ import {
   type UomRef,
 } from '@common/money-kernel/uom-conversion';
 import type { ImportDecisionOption } from '../contracts/imports-contract';
-import { isUnitTitle } from '../normalize/unit-columns';
-import { headerUnit, parseQuantityCell, separatorUse, unitOf } from '../normalize/value-parsers';
+import { isPresentationUnit, isUnitTitle, sizeAsUnit, writtenUnit } from '../normalize/unit-columns';
+import { headerUnit, parseQuantityCell, quantityFigure, separatorUse, unitOf } from '../normalize/value-parsers';
 import { canonicalNumberText } from '../staging/staging-layout';
 import { MEASURE_CARD } from '../staging/staging.types';
 
@@ -43,6 +43,8 @@ export interface StatedUnits {
   separator?: Separator;
   /** Why the column does not tell: both separators and no proof, or a proof of each one. */
   column?: 'mixed' | 'both';
+  /** «Medida: m» was taken as the size of the product, and may be its unit. */
+  size?: string;
 }
 
 type Separator = ',' | '.';
@@ -104,8 +106,8 @@ function figureOf(value: unknown): number | null {
   return text ? (parseQuantityCell(text)?.value ?? null) : null;
 }
 
-/** The figure of a cell, without its unit. */
-const figureIn = (text: string): string => text.replace(/[^\d.,]+$/, '').trim();
+/** The figure of a cell, without its unit: the same one {@link figureOf} reads, whatever the unit has («Kg.»). */
+const figureIn = (text: string): string => quantityFigure(text.trim()) ?? text.trim();
 /** «0,125», «7,5», «1234,567»: no thousands are written so. */
 const provesDecimal = (figure: string): Separator | null => {
   const use = separatorUse(figure);
@@ -161,13 +163,18 @@ export function withStatedUnits(data: Record<string, unknown>, columns: readonly
   const quantity = of('stock_quantity');
   if (!quantity) return data;
   const cell = parseQuantityCell(quantity.text);
-  const units = columns.filter((c) => !c.field && isUnitTitle(c.header)).map((c) => c.text);
-  const inColumn = units.map(unitOf).find((unit) => unit) ?? units.map(unknownUnit).find((unit) => unit);
+  const free = columns.filter((c) => !c.field);
+  const units = free.filter((c) => isUnitTitle(c.header)).map((c) => c.text);
+  const presented = free.find((c) => isPresentationUnit(c.header, c.text));
+  const inColumn = units.map(writtenUnit).find((unit) => unit) ?? units.map(unknownUnit).find((unit) => unit) ?? (presented && writtenUnit(presented.text));
   const said = cell?.unit ?? inColumn ?? unitOfHeader(quantity.header);
   const price = unitOfHeader(of('base_price')?.header);
   const cost = unitOfHeader(of('cost_price')?.header);
   const unit = said ?? price ?? cost;
   const stated: StatedUnits = unit ? { quantity: unit, ...(price ? { price } : {}), ...(cost ? { cost } : {}) } : {};
+  const size = of('variant_size');
+  const sized = size && !said ? sizeAsUnit(size.header, size.text) : null;
+  if (sized && CATALOG_CODE[sized]) stated.size = sized;
   let read = data;
   const figure = figureIn(quantity.text);
   const separator = separatorUse(figure)?.separator;
@@ -255,6 +262,9 @@ const NOT_CONVERTED: Readonly<Record<string, string>> = {
 /** The measure of a quantity with decimals nobody can be asked about, in words. */
 export const notConverted = (data: Record<string, unknown>): string | null =>
   hasFraction(figureOf(data.stock_quantity)) ? (NOT_CONVERTED[statedUnits(data).quantity ?? ''] ?? null) : null;
+
+/** The unit of a quantity with decimals that was taken as the size of the product: a size is not sold by halves. */
+export const unitAsSize = (data: Record<string, unknown>): string | null => (hasFraction(figureOf(data.stock_quantity)) ? (statedUnits(data).size ?? null) : null);
 
 /** A quantity without decimals and without a unit: it is loaded by unit, whatever the answer is. */
 export const countsWithoutUnit = (data: Record<string, unknown>): boolean => !statedUnits(data).quantity && !asksMeasure(data) && !!figureOf(data.stock_quantity);
@@ -509,9 +519,23 @@ export function measureCard(
       },
     ];
   };
-  const told = (of: readonly MeasureCandidate[], value: string): string =>
-    of
-      .flatMap((candidate) => exampleOf(candidate, value))
+  /** The first ones that convert: one with an error («250,5 g») shows nothing. */
+  const examplesOf = (of: readonly MeasureCandidate[], value: string, max: number): MeasureExample[] => {
+    const out: MeasureExample[] = [];
+    for (const candidate of of) {
+      if (out.length === max) break;
+      out.push(...exampleOf(candidate, value));
+    }
+    return out;
+  };
+  // What each option explains: one figure of each separator, or one row, first of the ones without a unit.
+  const explained: readonly (readonly MeasureCandidate[])[] =
+    doubtful.length > 0
+      ? ([',', '.'] as const).map((separator) => asked.filter(({ data }) => statedUnits(data).separator === separator))
+      : [without ? [...asked.filter(({ data }) => !statedUnits(data).quantity), ...asked] : asked];
+  const told = (value: string): string =>
+    explained
+      .flatMap((of) => examplesOf(of, value, 1))
       .map((e) => `${e.name}: ${measureNumber(e.quantity)} ${e.unit} entran como ${measureNumber(e.stock_quantity)} ${e.stock_unit}.`)
       .join(' ');
   // The same answer, in the same words, while it says all these rows need: it is not asked again.
@@ -534,7 +558,7 @@ export function measureCard(
   const options = bases.flatMap(([unit, label]) =>
     readings.map(([reading, ending]): ImportDecisionOption => {
       const value = answerValue(same ? [...same.units] : units, unit, reading);
-      const description = told(doubtful.length > 0 ? doubtful : [without ?? asked[0]], value);
+      const description = told(value);
       return { value, label: `${label}${ending}`, ...(description ? { description } : {}) };
     }),
   );
@@ -563,7 +587,7 @@ export function measureCard(
         (costUnit ? ` ${costAsPrice(costUnit)}` : '') +
         (without || unitless ? ' Las cantidades enteras que no dicen su unidad se cargan por unidad.' : ''),
       rows: asked.length,
-      examples: shown === null ? [] : sorted.slice(0, EXAMPLES).flatMap((candidate) => exampleOf(candidate, shown)),
+      examples: shown === null ? [] : examplesOf(sorted, shown, EXAMPLES),
       ...(kept ? { kept } : {}),
     },
   };

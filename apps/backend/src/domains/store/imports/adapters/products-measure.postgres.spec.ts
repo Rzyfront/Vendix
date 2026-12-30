@@ -529,6 +529,20 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       expect((await entriesOf(a, p, 1)).map((e: any) => Number(e.total_debit))).toEqual([259_875]);
     });
 
+    it('con «Actualizar», la fila dice de qué medida se tomó el costo y lo que entra por unidades', async () => {
+      const a = await createStore('A');
+      const [cheese, rice] = [`Q-${uid()}`, `R-${uid()}`];
+      for (const sku of [cheese, rice]) await byWeight(a, sku);
+      const headers = HEADERS.map((h) => (h === 'Precio' ? 'Precio por libra' : h));
+      const p = await preview(a, 'products', PRODUCT, [['Queso', cheese, 16_000, 10_500, '7,5', 'kg'], ['Arroz', rice, 4_000, 3_000, 8, 'lb']], headers);
+      const { revision } = await runOf(p);
+      await inStore(a, () => staging.setExistingChoices(p.run.public_id, p.table_id, { revision, choice: 'update' }));
+      await answer(a, p, (await cardOf(p)).options[0].value);
+      const rows = await rowsOf(a, p);
+      expect(codes(rows[0])).toEqual(expect.arrayContaining(['sold_by_measure', 'measure_cost_as_price']));
+      expect(codes(rows[1])).toContain('measure_not_used');
+    });
+
     it('sin cantidad, el costo por gramo de la primera carga no queda como el de una unidad', async () => {
       const a = await createStore('A');
       const sku = `Q-${uid()}`;
@@ -735,6 +749,36 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     expect(tables[0].target.key).toBe('products');
     return preview(store, 'products', headers.map((_, i) => tables[0].column_map.find((c) => c.column_index === i)?.field ?? `_${i}`), rows, headers);
   }
+
+  it('«0,850 kg» con «12,375 Kg.»: la tarjeta cuenta las dos y entran 850 g y 12.375 g', async () => {
+    const a = await createStore('A');
+    const [ham, cheese] = [`J-${uid()}`, `Q-${uid()}`];
+    const p = await preview(a, 'products', PRODUCT, [['Jamón', ham, 40_000, 30_000, '0,850 kg', ''], ['Queso', cheese, 32_000, 21_000, '12,375 Kg.', '']], HEADERS);
+    const card = await cardOf(p);
+    expect(card.suggested.details.examples.map((e: any) => [e.name, e.stock_quantity])).toEqual([['Jamón', 850], ['Queso', 12_375]]);
+    await answer(a, p, card.options[0].value);
+    expect((await load(a, p)).counters).toMatchObject({ created: 2, errors: 0 });
+    expect([(await seen(a, ham)).stock, await seen(a, cheese)]).toEqual([850, expect.objectContaining({ stock: 12_375, cost: 21, value: 259_875 })]);
+  });
+
+  it('«12,375 Kg.» sola también pregunta si se vende por peso', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, '12,375 Kg.', '']], HEADERS);
+    expect((await cardOf(p))?.suggested.details.rows).toBe(1);
+    expect(codes((await rowsOf(a, p))[0])).toContain('measure_pending');
+  });
+
+  it('«Medida: m» se toma como talla y con 2,5 la fila lo dice; sin esa columna, pregunta', async () => {
+    const a = await createStore('A');
+    const p = await analyzed(a, ['Código', 'Producto', 'Medida', 'Cantidad', 'Costo', 'Precio'], [[`T-${uid()}`, 'Tela lino', 'm', '2,5', '9000', '15000'], [`T-${uid()}`, 'Tela seda', 'm', '4', '9000', '15000']]);
+    const [linen, silk] = await rowsOf(a, p);
+    expect(says(linen).join(' ')).toContain('de la columna «Medida», se tomó como talla');
+    expect(says(silk).join(' ')).not.toContain('talla');
+    const table = await db().import_tables.findUniqueOrThrow({ where: { id: p.table_id } });
+    await db().import_tables.update({ where: { id: p.table_id }, data: { column_map: table.column_map.map((c: any) => (c.field === 'variant_size' ? { ...c, field: null } : c)) } });
+    await revalidate(a, p);
+    expect((await cardOf(p)).options[0].value).toBe('measure:m/');
+  });
 
   it.each(['Unidad de medida', 'Und medida', 'Medida', 'Tipo de unidad'])('«%s: kg», con los campos del análisis: pregunta por peso y 12,375 kg son 12.375 g', async (title) => {
     const a = await createStore('A');

@@ -140,6 +140,7 @@ import {
   readMeasureAnswer,
   readsDecimal,
   settlesDoubt,
+  unitAsSize,
   unusedMeasure,
   withMeasure,
   withoutMeasure,
@@ -1012,6 +1013,10 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
             ],
           });
         };
+        const size = unitAsSize(row.data);
+        if (!doubt && size && validation.issues.length !== others.length) {
+          return quantity('invalid_type', `La cantidad trae decimales y «${size}», de la columna «Medida», se tomó como talla. Si es la unidad, elige «No importar esta columna» en «Medida» y te preguntaremos cómo se vende.`);
+        }
         const measure = notConverted(row.data);
         if (!doubt && measure && validation.issues.length !== others.length) {
           return quantity('invalid_type', `La cantidad trae decimales y está en ${measure}, que no se pueden convertir. Escríbela en kg, g, lb, litros o metros.`);

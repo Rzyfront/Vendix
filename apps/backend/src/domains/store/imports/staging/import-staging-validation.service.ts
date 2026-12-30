@@ -292,7 +292,14 @@ const issue = (code: string, message: string, severity: 'error' | 'warning' = 'w
 
 const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: solo se tiene en cuenta la otra.');
 /** What the row of a product says of how it is sold (u5-55): also when the person chose to bring it back. */
-const MEASURE_NOTICES: ReadonlySet<string> = new Set(['measure_pending', 'sold_by_measure', 'measure_cost_rounded', 'quantity_doubtful']);
+const MEASURE_NOTICES: ReadonlySet<string> = new Set([
+  'measure_pending',
+  'sold_by_measure',
+  'measure_cost_as_price',
+  'measure_cost_rounded',
+  'measure_not_used',
+  'quantity_doubtful',
+]);
 const REACTIVATE_ISSUE = issue('will_reactivate', 'Se reactivará');
 const INACTIVE_ISSUE = issue('inactive_record', 'El registro existe pero está inactivo: decide si reactivarlo.');
 const INACTIVE_SKIPPED_ISSUE = issue('inactive_skipped', 'El registro está inactivo: la fila se omite.');
