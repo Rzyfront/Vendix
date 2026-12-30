@@ -1,8 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
-import { readEntryChains } from './entry-reversal-chain';
+import { MANUAL_SOURCE_TYPE } from '../../accounting/source-documents/source-document-registry';
+import { readEntryChains, type EntryChainState } from './entry-reversal-chain';
+import { formatAmount } from '../adapters/accounting/opening-balances.plan';
 import { STAGING_IGNORED_TABLE_STATUSES } from '../staging/staging.types';
 import { inRunFamily, runFamily } from './run-family';
+import { shareStockLines, type StockDebt, type StockLine } from './stock-debts';
 
 /**
  * Entity of the item where a run writes down the initial loads it took out
@@ -201,51 +204,144 @@ export async function undoPlaces(db: Db, organization_id: number, entry_ids: rea
 }
 
 /** Inventory that the entries of an import still owe: a sheet did not load, or brought less (PERLA-U311 Q2). */
-export interface InitialStockGap {
+export interface InitialStockGap extends StockDebt {
+  /** Below zero, what is left over. */
   missing: Prisma.Decimal;
   /** Difference the person accepted by typing CARGAR. */
   accepted: Prisma.Decimal | null;
-  /** Something is missing and nobody accepted it. */
+  /** Something is missing, nobody accepted it and no adjustment of the accountant covers it. */
   open: boolean;
+  /** Value of the loads whose stock was undone: they can never come back. `null` = none. */
+  undone: Prisma.Decimal | null;
+  /** Month of the first load that is out: the adjustment has to be in it. */
+  month: string;
 }
+
+export interface InitialStockGaps {
+  /** By the code that starts the account they were taken out of. */
+  gaps: ReadonlyMap<string, InitialStockGap>;
+  /** What the entries of the import left in the books, by account. */
+  lines: readonly StockLine[];
+}
+
+/** Whether the stock of the load of a register effect was undone. */
+export const stockUndoneSql = (effect: string): Prisma.Sql => {
+  const f = Prisma.raw(`"${effect}"`);
+  return Prisma.sql`EXISTS (SELECT 1 FROM "accounting_entries" u
+    JOIN "import_run_effects" a ON a."organization_id" = u."organization_id" AND a."kind" = 'inventory_adjustment'
+      AND a."ref_id" = u."source_id" AND a."compensated_by_ref_id" IS NOT NULL
+    WHERE u."id" = ${f}."ref_id" AND u."organization_id" = ${f}."organization_id")`;
+};
 
 /**
  * What the entries of the import said they would bring when its initial stock
- * went out, less what they brought. An entry undone later is not missing: the
- * person knows they took it out. One already undone when the stock went out
- * was never part of it. `null` = nothing of it is out.
+ * went out, less what they brought, account by account ({@link shareStockLines}).
+ * An entry undone later is not missing: the person knows they took it out. One
+ * already undone when the stock went out was never part of it. A load brought
+ * back by hand counts again and owes nothing.
  */
-export async function initialStockGap(db: Db, run: { id: number; organization_id: number }, prefix: string): Promise<InitialStockGap | null> {
+export async function initialStockGaps(db: Db, run: { id: number; organization_id: number }): Promise<InitialStockGaps> {
   const tenant = { organization_id: run.organization_id };
-  const [out] = await importScopedQueryRaw<{ expected: Prisma.Decimal | null; accepted: Prisma.Decimal | null; reversal_id: number | null }[]>(
+  const loads = await importScopedQueryRaw<
+    {
+      prefix: string; entry_id: number; entity_id: number; amount: Prisma.Decimal | null; expected: Prisma.Decimal | null; accepted: Prisma.Decimal | null;
+      stock_undone: boolean; period_id: number; month: string; starts: Date;
+    }[]
+  >(
     db,
-    importScopedSql`SELECT f."value_before" AS expected, f."value_after" AS accepted,
-        (WITH RECURSIVE "chain" AS (
-            SELECT f."ref_id" AS id, 0 AS depth
-            UNION ALL
-            SELECT x."id", k.depth + 1 FROM "chain" k JOIN "accounting_entries" x ON x."reversal_of_entry_id" = k.id AND x."source_type" = 'reversal'
-              AND ${tenantSql(tenant, 'x')} WHERE k.depth < ${MAX_CHAIN}
-          ) SELECT MAX(id) FROM "chain" WHERE depth > 0) AS reversal_id
+    importScopedSql`SELECT i."group_key" AS prefix, f."ref_id" AS entry_id, e."accounting_entity_id" AS entity_id, f."amount", f."value_before" AS expected, f."value_after" AS accepted,
+        ${stockUndoneSql('f')} AS stock_undone, p."id" AS period_id, p."name" AS month, p."start_date" AS starts
       FROM "import_run_effects" f JOIN "import_run_items" i ON i."id" = f."item_id" AND i."run_id" = f."run_id"
-      WHERE ${inRunFamily('i', run)} AND ${tenantSql(tenant, 'i')} AND i."entity" = ${INITIAL_STOCK_REGISTER} AND i."group_key" = ${prefix}
+      JOIN "accounting_entries" e ON e."id" = f."ref_id" AND e."organization_id" = i."organization_id"
+      JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id"
+      WHERE ${inRunFamily('i', run)} AND ${tenantSql(tenant, 'i')} AND i."entity" = ${INITIAL_STOCK_REGISTER}
         AND f."kind" = ${INITIAL_STOCK_REGISTER_EFFECT} AND f."compensated_by_ref_id" IS NULL AND f."ref_status" = 'posted'
-      ORDER BY f."id" DESC LIMIT 1`,
+      ORDER BY f."id"`,
   );
-  if (!out || out.expected === null) return null;
-  const [brought] = await importScopedQueryRaw<{ net: Prisma.Decimal }[]>(
+  const gaps = new Map<string, InitialStockGap>();
+  if (loads.length === 0) return { gaps, lines: [] };
+  const chains = new Map<number, EntryChainState>();
+  for (const entity_id of new Set(loads.map((l) => Number(l.entity_id)))) {
+    const own = loads.filter((l) => Number(l.entity_id) === entity_id).map((l) => Number(l.entry_id));
+    for (const [id, chain] of await readEntryChains(db, { ...tenant, accounting_entity_id: entity_id }, own)) chains.set(id, chain);
+  }
+  const chainOf = (l: { entry_id: number }) => chains.get(Number(l.entry_id));
+  const debts: (Omit<InitialStockGap, 'missing' | 'open'> & { period_id: number; entity_id: number })[] = [];
+  for (const prefix of new Set(loads.map((l) => l.prefix))) {
+    const own = loads.filter((l) => l.prefix === prefix);
+    const out = own.filter((l) => chainOf(l)?.kind === 'reverted').sort((x, y) => x.starts.getTime() - y.starts.getTime());
+    // What was said when the last one went out: it already counts the ones before.
+    const last = own[own.length - 1];
+    if (out.length === 0 || last.expected === null) continue;
+    const undone = out.filter((l) => l.stock_undone);
+    const chain = chainOf(last);
+    debts.push({
+      prefix,
+      expected: new Prisma.Decimal(last.expected),
+      accepted: last.accepted === null ? null : new Prisma.Decimal(last.accepted),
+      since: chain && chain.reversals > 0 ? chain.last_id : null,
+      undone: undone.length === 0 ? null : undone.reduce((sum, l) => sum.plus(l.amount ?? 0), new Prisma.Decimal(0)),
+      month: out[0].month,
+      period_id: Number(out[0].period_id),
+      entity_id: Number(out[0].entity_id),
+    });
+  }
+  if (debts.length === 0) return { gaps, lines: [] };
+  const found = await importScopedQueryRaw<{ code: string; net: Prisma.Decimal; undone_at: number | null }[]>(
     db,
-    importScopedSql`SELECT COALESCE(SUM(l."debit_amount" - l."credit_amount"), 0) AS net
+    importScopedSql`SELECT c."code", SUM(l."debit_amount" - l."credit_amount") AS net, x.undone_at
       FROM "import_run_items" i
       JOIN "accounting_entry_lines" l ON l."entry_id" = i."entity_id"
       JOIN "chart_of_accounts" c ON c."id" = l."account_id" AND c."organization_id" = i."organization_id"
-      WHERE ${inRunFamily('i', run)} AND ${tenantSql(tenant, 'i')} AND i."entity" = 'journal_entries' AND i."action" = 'posted' AND starts_with(c."code", ${prefix})
-        AND NOT EXISTS (SELECT 1 FROM "accounting_entries" x WHERE x."reversal_of_entry_id" = i."entity_id" AND ${tenantSql(tenant, 'x')}
-          AND x."id" < ${out.reversal_id === null ? 0 : Number(out.reversal_id)}::int
-          AND NOT EXISTS (SELECT 1 FROM "accounting_entries" y WHERE y."reversal_of_entry_id" = x."id" AND ${tenantSql(tenant, 'y')}))`,
+      LEFT JOIN LATERAL (SELECT MIN(x."id") AS undone_at FROM "accounting_entries" x WHERE x."reversal_of_entry_id" = i."entity_id" AND ${tenantSql(tenant, 'x')}
+        AND NOT EXISTS (SELECT 1 FROM "accounting_entries" y WHERE y."reversal_of_entry_id" = x."id" AND ${tenantSql(tenant, 'y')})) x ON true
+      WHERE ${inRunFamily('i', run)} AND ${tenantSql(tenant, 'i')} AND i."entity" = 'journal_entries' AND i."action" = 'posted'
+        AND EXISTS (SELECT 1 FROM unnest(${debts.map((d) => d.prefix)}::text[]) AS v(prefix) WHERE starts_with(c."code", v.prefix))
+      GROUP BY c."code", x.undone_at ORDER BY c."code"`,
   );
-  const missing = new Prisma.Decimal(out.expected).minus(brought?.net ?? 0);
-  const accepted = out.accepted === null ? null : new Prisma.Decimal(out.accepted);
-  return { missing, accepted, open: !missing.isZero() && !accepted?.eq(missing) };
+  const lines = found.map((l): StockLine => ({ account_code: l.code, net: new Prisma.Decimal(l.net), undone_at: l.undone_at === null ? null : Number(l.undone_at) }));
+  const missing = shareStockLines(debts, lines);
+  for (const { period_id: _period, entity_id: _entity, ...debt } of debts) {
+    const left = missing.get(debt.prefix)!;
+    gaps.set(debt.prefix, { ...debt, missing: left, open: !left.isZero() && !debt.accepted?.eq(left) });
+  }
+  // Out of time and with the stock already undone, only the accountant can put the difference in.
+  const adjustable = debts.filter((d) => d.undone && gaps.get(d.prefix)!.open);
+  if (adjustable.length > 0 && (await initialStockWayOut(db, run)) === 'none') {
+    for (const prefix of await adjustedByHand(db, run, adjustable.map((d) => ({ ...d, expected: missing.get(d.prefix)! })))) gaps.get(prefix)!.open = false;
+  }
+  return { gaps, lines };
+}
+
+/**
+ * Accounts whose difference (`expected`) the accountant put in with an entry of
+ * their own (PERLA-ASIENTOS 7): posted, written by a person, after the initial
+ * stock went out, in the month of the first load that is out, and for the
+ * exact amount. Another entry of that account says nothing about this one.
+ */
+async function adjustedByHand(db: Db, run: { organization_id: number }, debts: readonly (StockDebt & { period_id: number; entity_id: number })[]): Promise<string[]> {
+  const out: string[] = [];
+  const found = await importScopedQueryRaw<{ id: number; period_id: number; entity_id: number; code: string; net: Prisma.Decimal }[]>(
+    db,
+    importScopedSql`SELECT e."id", e."fiscal_period_id" AS period_id, e."accounting_entity_id" AS entity_id, c."code", SUM(l."debit_amount" - l."credit_amount") AS net
+      FROM "accounting_entries" e JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+      WHERE ${tenantSql({ organization_id: run.organization_id }, 'e')} AND e."status"::text = 'posted' AND e."entry_type"::text IN ('manual', 'adjustment')
+        AND (e."source_type" IS NULL OR e."source_type" = ${MANUAL_SOURCE_TYPE})
+        AND e."fiscal_period_id" = ANY(${debts.map((d) => d.period_id)}::int[])
+        AND EXISTS (SELECT 1 FROM unnest(${debts.map((d) => d.prefix)}::text[]) AS v(prefix) WHERE starts_with(c."code", v.prefix))
+      GROUP BY e."id", c."code" ORDER BY e."id"`,
+  );
+  let left = [...debts];
+  for (const id of new Set(found.map((l) => Number(l.id)))) {
+    const own = found.filter((l) => Number(l.id) === id);
+    const asked = left.filter((d) => d.period_id === Number(own[0].period_id) && d.entity_id === Number(own[0].entity_id) && id > (d.since ?? 0));
+    const lines = own.map((l): StockLine => ({ account_code: l.code, net: new Prisma.Decimal(l.net) }));
+    const rest = shareStockLines(asked, lines);
+    const covered = asked.filter((d) => rest.get(d.prefix)!.isZero()).map((d) => d.prefix);
+    out.push(...covered);
+    left = left.filter((d) => !covered.includes(d.prefix));
+  }
+  return out;
 }
 
 /** Why a period cannot close because of an import (§6.5.1 point 1.3). */
@@ -253,25 +349,40 @@ export type InitialStockWait =
   /** It took initial loads out and nothing counts instead: not published yet, or undone and not back. */
   | { kind: 'unpublished' }
   /** Part of what replaced them never loaded (PERLA-U311 Q2). */
-  | { kind: 'incomplete'; run_number: number; missing: Prisma.Decimal; way_out: InitialStockWayOut };
+  | { kind: 'incomplete'; run_number: number; missing: Prisma.Decimal; way_out: string };
 
 /**
  * How the person puts in what is missing: `continue` = a sheet never had its
  * turn (the load was cut or cancelled); `retry` = it failed; `none` = the 7
  * days are over, so neither those buttons nor the undo are there any more.
  */
-export type InitialStockWayOut = 'continue' | 'retry' | 'none';
+type InitialStockWayOut = 'continue' | 'retry' | 'none';
 
 const TURN_OVER = ['applied', 'failed', ...STAGING_IGNORED_TABLE_STATUSES];
 
-/** What the sheets of the import, and the close of the month, tell the person. */
-export const INITIAL_STOCK_WAY_OUT: Readonly<Record<InitialStockWayOut, string>> = {
+const INITIAL_STOCK_WAY_OUT: Readonly<Record<InitialStockWayOut, string>> = {
   continue: 'En el Importador, usa «Continuar» para cargar la hoja que falta, o deshaz la importación',
   retry: 'En el Importador, usa «Corregir ahora» para cargar la hoja que falta o para aceptar la diferencia (deja sus filas por fuera y escribe CARGAR), o deshaz la importación',
   none: 'Ya pasaron los 7 días para reintentar o deshacer: en Contabilidad, anula la reversión de la carga inicial y pide a tu contador que ajuste lo que ya trajeron tus asientos',
 };
 
-export async function initialStockWayOut(db: Db, run: { id: number; organization_id: number }, now = new Date()): Promise<InitialStockWayOut> {
+/**
+ * What the sheets of the import, and the close of the month, tell the person
+ * to do about a gap. After the 7 days, the stock that was undone must not come
+ * back to the books: voiding that reversal would bring goods nobody has
+ * (PERLA-ASIENTOS 7). `general`: without figures.
+ */
+export async function initialStockWayOutText(db: Db, run: { id: number; organization_id: number }, gap: InitialStockGap): Promise<{ message: string; general: string }> {
+  const way_out = await initialStockWayOut(db, run);
+  if (way_out !== 'none' || !gap.undone) return { message: INITIAL_STOCK_WAY_OUT[way_out], general: INITIAL_STOCK_WAY_OUT[way_out] };
+  const what = gap.missing.isNegative() ? 'lo que sobra' : 'el faltante';
+  const text = (amount: string, undone: string): string =>
+    `Ya pasaron los 7 días para reintentar o deshacer: pide a tu contador un ajuste por ${what}${amount} en la cuenta de inventario (${gap.prefix}), en un solo asiento con fecha de ${gap.month}; con eso podrás cerrar el mes. ` +
+    `No anules la reversión de la carga inicial: ese inventario${undone} ya lo deshiciste en bodega y volvería a tus libros sin que lo tengas`;
+  return { message: text(` ($${formatAmount(gap.missing.abs())})`, ` ($${formatAmount(gap.undone)})`), general: text('', '') };
+}
+
+async function initialStockWayOut(db: Db, run: { id: number; organization_id: number }, now = new Date()): Promise<InitialStockWayOut> {
   const [found] = await importScopedQueryRaw<{ in_time: boolean | null; waiting: boolean | null }[]>(
     db,
     importScopedSql`SELECT bool_or(r."status" NOT IN ('cancelled', 'expired') AND (r."undo_until" IS NULL OR r."undo_until" > ${now}::timestamptz)) AS in_time,
@@ -313,9 +424,9 @@ export async function periodWaitsForInitialStock(db: Db, organization_id: number
     if (!['queued', 'applying', 'reverting'].includes(status)) {
       const run = { id: Number(run_id), organization_id };
       const live = await liveHistoricalEntries(db, run, prefix, { any: true });
-      const gap = live.length > 0 ? await initialStockGap(db, run, prefix) : null;
+      const gap = live.length > 0 ? (await initialStockGaps(db, run)).gaps.get(prefix) : undefined;
       if (live.length > 0 && !gap?.open) continue;
-      if (gap) wait = { kind: 'incomplete', run_number: Number(number), missing: gap.missing, way_out: await initialStockWayOut(db, run) };
+      if (gap) wait = { kind: 'incomplete', run_number: Number(number), missing: gap.missing, way_out: (await initialStockWayOutText(db, run, gap)).message };
     }
     // Somebody may have put them back by hand.
     const chains = await readEntryChains(db, { organization_id, accounting_entity_id: Number(entity_id) }, loads.map((l) => Number(l.entry_id)));

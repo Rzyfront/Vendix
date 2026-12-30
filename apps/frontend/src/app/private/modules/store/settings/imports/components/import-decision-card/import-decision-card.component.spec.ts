@@ -451,6 +451,19 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(answers).toEqual([{ value: 'no' }]);
     });
 
+    it('sin permiso de ver los asientos: dice «no coincide» y quién responde, sin montos ni «Sí» (u5-61)', () => {
+      const told = 'Lo que trae tu balance no coincide con lo que vas a cargar. Lo tiene que responder quien pueda ver los asientos de tu contabilidad';
+      const el = d17('stock', null, told, null);
+      expect(el.querySelector('h3')!.textContent).toContain(told);
+      expect(el.textContent).not.toMatch(/\$|Recomendad/);
+      expect(el.textContent).not.toContain(YES);
+      const radios = el.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+      expect([radios.length, radios[0].checked]).toEqual([1, false]);
+      button(el, 'Guardar decisión').click();
+      fixture.detectChanges();
+      expect(answers).toEqual([]);
+    });
+
     it('80 en el balance y 100 por cargar: muestra la diferencia y pide CARGAR', () => {
       const el = d17('receivables', 'yes:80.00:100.00', 'El balance trae $80 y vas a cargar $100. Al balance le faltan $20', null);
       expect(el.querySelector('h3')!.textContent).toContain('le faltan $20');
@@ -467,7 +480,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     });
 
     it('coinciden: se guarda sin escribir; dos contabilidades que se compensan, no', () => {
-      choose(d17('payables', 'yes:100.00:100.00', 'Coinciden', 'yes:100.00:100.00'), YES);
+      choose(d17('payables', 'yes:100.00:100.00', 'Coinciden en total', 'yes:100.00:100.00'), YES);
       expect(answers).toEqual([{ value: 'yes:100.00:100.00' }]);
       TestBed.resetTestingModule();
       choose(d17('stock', 'yes:80.00:100.00+100.00:80.00', 'Norte y Sur', null), YES);

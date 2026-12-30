@@ -528,6 +528,11 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
   it('los saldos iniciales ya incluyen el inventario: carga las existencias sin anunciar ni crear asiento', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    // Without a balance to be in, the stock does not load (u5-61).
+    const { source_id } = await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[0] } });
+    await db().import_tables.create({
+      data: { store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'ready' },
+    });
     await db().import_decisions.create({
       data: {
         store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, table_id: null,
@@ -564,7 +569,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       await confirm(a, run);
       const { source_id } = await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[0] } });
       const balance = await db().import_tables.create({
-        data: { ...tenant, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'failed' },
+        data: { ...tenant, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'ready' },
       });
       await db().import_decisions.create({
         data: { ...tenant, run_id: run.id, kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: d17 === 'yes' ? 'yes:5000.00:5000.00' : d17 }, suggested: { value: null, column: 'stock' }, chosen_by: 'user' },

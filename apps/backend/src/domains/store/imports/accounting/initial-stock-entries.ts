@@ -11,6 +11,7 @@ import {
   INITIAL_STOCK_REGISTER_EFFECT,
   displacedHistoricalEntries,
   liveHistoricalEntries,
+  stockUndoneSql,
   type DisplacedEntry,
   type LiveHistoricalEntry,
 } from './initial-stock-period';
@@ -312,10 +313,7 @@ export class InitialStockEntries {
     const loads = await importScopedQueryRaw<{ id: bigint; ref_id: number; compensated_by_ref_id: number | null; closed: boolean; stock_undone: boolean }[]>(
       db,
       importScopedSql`SELECT f."id", f."ref_id", f."compensated_by_ref_id", (f."ref_status" IS DISTINCT FROM 'posted') AS closed,
-          EXISTS (SELECT 1 FROM "accounting_entries" e
-            JOIN "import_run_effects" a ON a."organization_id" = e."organization_id" AND a."kind" = 'inventory_adjustment'
-              AND a."ref_id" = e."source_id" AND a."compensated_by_ref_id" IS NOT NULL
-            WHERE e."id" = f."ref_id" AND e."organization_id" = f."organization_id") AS stock_undone
+          ${stockUndoneSql('f')} AS stock_undone
         FROM "import_run_effects" f
         WHERE f."run_id" = ${run.id} AND ${tenantSql(store, 'f')} AND f."item_id" = ${head.item_id} AND f."kind" = ${INITIAL_STOCK_REGISTER_EFFECT}
         ORDER BY f."id"`,

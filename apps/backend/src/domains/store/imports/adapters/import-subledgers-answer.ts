@@ -44,6 +44,27 @@ export const subledgerColumnOf = (suggested: unknown): string | null => {
   return typeof column === 'string' ? column : null;
 };
 
+/** Who answers what the reader may not see. */
+export const ASK_WHO_READS_BOOKS = 'Lo tiene que responder quien pueda ver los asientos de tu contabilidad';
+
+const MONEY = String.raw`-?\$[\d.,]*\d`;
+/** Parts of the errors of a load that say what a balance or the entries bring, and the same without the figures. */
+const BOOK_FIGURES: readonly (readonly [RegExp, string])[] = [
+  [new RegExp(`ahora traen ${MONEY} para (?:él|ella) y no los ${MONEY} que revisaste`), 'lo que traen ahora no coincide con lo que revisaste'],
+  [new RegExp(`no traían esta cartera y ahora traen ${MONEY}`), 'no traían esta cartera y ahora sí la traen'],
+  [new RegExp(`las cifras ya no son las que revisaste: .* suma ${MONEY}`), 'lo que traen no coincide con lo que revisaste'],
+];
+
+/**
+ * The error of a load for somebody who may not read the entries
+ * (PERLA-ASIENTOS 8): it says that it does not match and who has to answer.
+ * One without figures of the books stays as it is.
+ */
+export function withoutBookFigures(message: string): string {
+  const plain = BOOK_FIGURES.reduce((text, [figures, said]) => text.replace(figures, said), message);
+  return plain === message ? message : `${plain.replace(/\.$/, '')}. ${ASK_WHO_READS_BOOKS}`;
+}
+
 /** What the card saves of each accounting (`suggested.details.books`). */
 export interface SubledgersBook {
   /** Its stores (`null`: the central warehouse). */
@@ -67,6 +88,12 @@ const detailsOf = (suggested: unknown): Record<string, unknown> =>
   ((suggested as { details?: unknown } | null)?.details ?? {}) as Record<string, unknown>;
 const storeIds = (value: unknown): (number | null)[] | null =>
   Array.isArray(value) ? value.map((store: { id: number | null }) => (store.id === null ? null : Number(store.id))) : null;
+
+/** Every store whose books a card shows (`null`: the central warehouse); none when it does not say. */
+export const subledgersCardStores = (suggested: unknown): (number | null)[] => {
+  const { books, without } = detailsOf(suggested);
+  return [...(Array.isArray(books) ? (books as SubledgersBook[]).flatMap((b) => b.stores) : []), ...(storeIds(without) ?? [])];
+};
 
 /** Stores (`null`: the central warehouse) an answer speaks for. */
 export type SubledgersStores = ReadonlySet<number | null>;

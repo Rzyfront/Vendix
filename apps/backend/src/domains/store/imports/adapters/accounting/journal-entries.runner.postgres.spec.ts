@@ -1490,7 +1490,8 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       // A register is of one sheet: the other one took out the loads of another account.
       const second = await db().import_run_items.create({ data: { ...copy, table_id: (await tableOf(job, 1)).id, group_key: '14' } });
       for (const { id: _id, item_id: _item, ...effect } of await db().import_run_effects.findMany({ where: { item_id: id } })) {
-        await db().import_run_effects.create({ data: { ...effect, item_id: second.id } });
+        // A line covers one account only, the most specific (u5-61): the other one says its own.
+        await db().import_run_effects.create({ data: { ...effect, item_id: second.id, value_before: 300 } });
       }
       const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
       await (target() as any).tellMissing(db(), run);
@@ -1743,6 +1744,125 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
         return /inventory/.test(input.mapping_key) && found?.account_code?.startsWith('1435') ? { ...found, account_id: other.id, account_code: other.code } : found;
       });
       expect([await card(), await told()]).toEqual([expect.stringContaining('$300 menos en la cuenta 1435'), expect.stringContaining('Faltan $300 de inventario en la cuenta 1435')]);
+    });
+
+    // ── u5-61 · lo que Perla pide antes de encender los asientos ──
+
+    /** $300 missing in 14 and in `deep`, which 14 contains. */
+    async function owingInTwo(deep: string) {
+      const { store, job } = await halfLoaded();
+      const [{ id, ...copy }] = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'initial_stock_entries' } });
+      await db().import_run_items.update({ where: { id }, data: { group_key: deep } });
+      const second = await db().import_run_items.create({ data: { ...copy, table_id: (await tableOf(job, 1)).id, group_key: '14' } });
+      for (const { id: _id, item_id: _item, ...effect } of await db().import_run_effects.findMany({ where: { item_id: id } })) {
+        await db().import_run_effects.create({ data: { ...effect, item_id: second.id, value_before: 300 } });
+      }
+      const child = async (amount: number) => {
+        const created = await createRun(store, [sheet(purchase('FC-2', amount))]);
+        await db().import_runs.update({ where: { id: created.run_id }, data: { parent_run_id: job.run_id } });
+        return created;
+      };
+      return { store, job, child };
+    }
+
+    it.each(['143505', '1435'])('u5-61 · $300 sobre faltantes de $300 en 14 y %s: cubren la más específica y faltan $300 en 14', async (deep) => {
+      const { store, job, child } = await owingInTwo(deep);
+      const run = await child(300);
+      const { plan } = await preview(store, run);
+      expect(plan.pending).toMatchObject({ kind: 'stock_difference', details: { missing: '300.00', account: '14' }, message: expect.stringContaining('$300 menos en la cuenta 14') });
+      expect(plan.pending!.message).not.toContain(deep);
+      // The other sheet is still the one that failed: it says what is left in the account above.
+      expect(await respond(store, run, { stock_difference: DIFFERENCE })).toEqual([]);
+      await execute(store, run);
+      expect(await statusOf(run)).toBe('completed');
+      const accepted = Object.fromEntries((await db().import_run_effects.findMany({ where: { run_id: job.run_id, item: { entity: INITIAL_STOCK_REGISTER } }, include: { item: true } })).map((e: any) => [e.item.group_key, e.value_after && Number(e.value_after)]));
+      expect(accepted).toEqual({ [deep]: null, 14: 300 });
+      await db().import_run_effects.updateMany({ where: { run_id: job.run_id }, data: { value_after: null } });
+      await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('le faltan $300') });
+      await inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }));
+      expect(await noticesOf(job, 'initial_stock_missing', 1)).toEqual([expect.stringMatching(/^Faltan \$300 de inventario en la cuenta 14:/)]);
+    });
+
+    it.each(['143505', '1435'])('u5-61 · $600 sobre faltantes de $300 en 14 y %s: no falta ni sobra nada', async (deep) => {
+      const { store, job, child } = await owingInTwo(deep);
+      const run = await child(600);
+      expect(await respond(store, run)).toEqual([]);
+      await execute(store, run);
+      expect([await errorsOf(run), await statusOf(run), await noticesOf(job, 'initial_stock_missing', 1)]).toEqual([[], 'completed', []]);
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it('u5-61 · un asiento de la importación que se anula a mano después no vuelve a faltar', async () => {
+      const { store, job } = await halfLoaded();
+      await loadRetry(store, job, [sheet(purchase('FC-2', 300))]);
+      const last = (await historical(store)).at(-1);
+      await inStore(store, () => module.get(JournalEntryFlowService).void(last.id));
+      await inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }));
+      expect(await noticesOf(job, 'initial_stock_missing', 1)).toEqual([]);
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    /** An entry the accountant writes in Contabilidad → Asientos and posts. */
+    async function byHand(store: SpecStore, debit: number, { day = '2026-10-31', codes = ['143505', '370505'], type = 'adjustment' } = {}): Promise<number> {
+      const accounts = await db().chart_of_accounts.findMany({ where: { accounting_entity_id: store.entity, code: { in: codes } } });
+      const { id: fiscal_period_id } = await db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, start_date: { lte: new Date(day) }, end_date: { gte: new Date(day) } } });
+      const [on, off] = codes.map((code) => accounts.find((a: any) => a.code === code).id);
+      return inStore(store, async () => {
+        const created: any = await entries.create({
+          entry_type: type, fiscal_period_id, entry_date: day, description: 'Ajuste del inventario inicial',
+          lines: [{ account_id: on, debit_amount: debit, credit_amount: 0 }, { account_id: off, debit_amount: 0, credit_amount: debit }],
+        } as any);
+        await module.get(JournalEntryFlowService).post(created.id);
+        return created.id;
+      }, { is_super_admin: true });
+    }
+    const overdue = (job: { run_id: number }) => db().import_runs.update({ where: { id: job.run_id }, data: { undo_until: new Date(Date.now() - 60_000) } });
+
+    it.each(['adjustment', 'manual'])('u5-61 · a los 7 días con el inventario ya deshecho: manda al ajuste del contador, y ese asiento (%s) libera el mes', async (type) => {
+      const { store, loads, job } = await halfLoaded();
+      await undoStock(store, loads);
+      await overdue(job);
+      const settle = () => inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }));
+      await settle();
+      const refused: any = await closeMonth(store).catch((e) => e);
+      const [notice] = await noticesOf(job, 'initial_stock_missing', 1);
+      for (const text of [refused.message, notice]) {
+        expect(text).toMatch(/pide a tu contador un ajuste por el faltante \(\$300\) en la cuenta de inventario \(1435\), en un solo asiento con fecha de Octubre 2026/);
+        expect(text).toMatch(/No anules la reversión de la carga inicial: ese inventario \(\$1\.000\) ya lo deshiciste en bodega y volvería a tus libros sin que lo tengas/);
+        expect(text).not.toMatch(/Corregir ahora|Continuar|, anula la reversión/);
+      }
+      const { general } = (await tableOf(job, 1)).decided_by.notices[0].params;
+      expect(general).toMatch(/pide a tu contador un ajuste por el faltante en la cuenta de inventario/);
+      expect(general).not.toContain('$');
+
+      // Another amount, another month or another account is not that adjustment.
+      await byHand(store, 299, { type });
+      await byHand(store, 300, { type, day: '2026-11-30' });
+      await byHand(store, 300, { type, codes: ['510506', '110505'] });
+      await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('$300') });
+
+      const id = await byHand(store, 300, { type });
+      await settle();
+      expect(await noticesOf(job, 'initial_stock_missing', 1)).toEqual([]);
+      // Voided, it does not count any more.
+      await inStore(store, () => module.get(JournalEntryFlowService).void(id));
+      await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('$300') });
+      await byHand(store, 300, { type });
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it('u5-61 · antes de los 7 días, o con la mercancía todavía en bodega, un asiento a mano no reemplaza la hoja que falta', async () => {
+      const inTime = await halfLoaded();
+      await undoStock(inTime.store, inTime.loads);
+      await byHand(inTime.store, 300);
+      await expect(closeMonth(inTime.store)).rejects.toMatchObject({ message: expect.stringContaining('«Corregir ahora»') });
+      const kept = await halfLoaded();
+      await overdue(kept.job);
+      await byHand(kept.store, 300);
+      await expect(closeMonth(kept.store)).rejects.toMatchObject({ message: expect.stringContaining('anula la reversión de la carga inicial y pide a tu contador') });
     });
 
     it('Q2 · la carga se cancela entre dos hojas: el aviso y el cierre nombran «Continuar»', async () => {

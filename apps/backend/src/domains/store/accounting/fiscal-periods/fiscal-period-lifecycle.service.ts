@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
-import { INITIAL_STOCK_WAY_OUT, periodWaitsForInitialStock } from '../../imports/accounting/initial-stock-period';
+import { periodWaitsForInitialStock } from '../../imports/accounting/initial-stock-period';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 
 /** Puerta por la que llega el cierre o la reapertura (queda en la auditoría). */
@@ -501,7 +501,7 @@ export class FiscalPeriodLifecycleService {
         throw new VendixHttpException(
           ErrorCodes.ACC_CONFLICT_001,
           waits.kind === 'incomplete'
-            ? `Inventario inicial revertido, falta publicar los asientos: a la importación #${waits.run_number} le ${waits.missing.isNegative() ? 'sobran' : 'faltan'} $${waits.missing.abs().toNumber().toLocaleString('es-CO', { maximumFractionDigits: 2 })} de inventario. ${INITIAL_STOCK_WAY_OUT[waits.way_out]}.`
+            ? `Inventario inicial revertido, falta publicar los asientos: a la importación #${waits.run_number} le ${waits.missing.isNegative() ? 'sobran' : 'faltan'} $${waits.missing.abs().toNumber().toLocaleString('es-CO', { maximumFractionDigits: 2 })} de inventario. ${waits.way_out}.`
             : 'Inventario inicial revertido, falta publicar los asientos: espera a que termine la importación para cerrar el mes. Si ya terminó y anulaste sus asientos a mano, deshaz la importación en el Importador o, en Contabilidad, anula la reversión de la carga inicial.',
         );
       }

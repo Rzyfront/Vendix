@@ -37,6 +37,8 @@ import {
   subledgersSeenOf,
   subledgersSpeakFor,
   subledgersStoresOf,
+  subledgersSubject,
+  withoutBookFigures,
   type SubledgerColumn,
   type SubledgersNow,
   newlyBrought,
@@ -237,7 +239,10 @@ const OPENING_GONE_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este 
 const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
   `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}`;
 const OPENING_BRINGS_MESSAGE = 'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: falta decir si ya incluyen este';
-type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow' | 'takeTurns'>;
+/** «Sí» with no balance in the books: like the portfolio, the row does not load (PERLA-ASIENTOS 4). */
+const OPENING_NOT_POSTED_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero no hay ningún balance publicado: sin él, este inventario no quedaría en tus libros';
+const OPENING_NOT_POSTED_RETRY = 'Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No» para cargarlo con su asiento';
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow' | 'takeTurns' | 'readsBooks'>;
 
 /**
  * Preview card of a governed store (§5.3.2 «Vista previa»): `request` asks
@@ -1133,14 +1138,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // The parts of «Dividir» are one file: the products go in part 1 and
       // their stock may come in part 2 (§12.1).
       const runIds = runId === null ? [] : [runId, ...(await importSplitOtherParts(db, storeId, runId)).map((part) => part.id)];
+      const retried = runId === null ? [] : await this.retriedRuns(db, storeId, runId);
       const createdByRun = (entity: string, id: Prisma.Sql): Prisma.Sql =>
         runId === null
           ? Prisma.sql`false`
-          : Prisma.sql`EXISTS (SELECT 1 FROM "import_run_items" own
+          : Prisma.sql`(${retried.length === 0 ? Prisma.sql`false` : this.leftWithoutStock(store, retried, entity, id)} OR EXISTS (SELECT 1 FROM "import_run_items" own
               WHERE own."run_id" = ANY(${runIds}::int[]) AND ${tenantSql(store, 'own')}
                 AND ((own."entity" = ${entity} AND own."entity_id" = ${id} AND own."action" = 'created')
                   OR (own."entity" = 'products' AND own."entity_id" = p."id" AND own."action" = 'updated'
-                    AND own."before" ->> 'state' = 'archived')))`;
+                    AND own."before" ->> 'state' = 'archived'))))`;
       const found = await rows<{
         id: number;
         sku: string;
@@ -1233,6 +1239,31 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       products,
       locations: locations.map((l) => ({ ...l, id: toId(l.id) })),
     };
+  }
+
+  /** Imports this one retries («Corregir ahora»), of any generation. */
+  private async retriedRuns(db: Pick<Db, '$queryRaw'>, store_id: number, run_id: number): Promise<number[]> {
+    const found = await rows<{ id: number }>(
+      db,
+      importScopedSql`WITH RECURSIVE "up" AS (
+          SELECT r."id", r."parent_run_id" FROM "import_runs" r WHERE r."id" = ${run_id} AND ${tenantSql({ store_id }, 'r')}
+          UNION SELECT p."id", p."parent_run_id" FROM "import_runs" p JOIN "up" u ON p."id" = u."parent_run_id" WHERE ${tenantSql({ store_id }, 'p')}
+        ) SELECT "id" FROM "up" WHERE "id" <> ${run_id}`,
+    );
+    return found.map((r) => toId(r.id));
+  }
+
+  /**
+   * Created by an import this one retries, and its stock never moved: the row
+   * that failed there may still give it its initial stock. Once anything moved
+   * it, nobody touches it, as with any product of the store (§18.4.2).
+   */
+  private leftWithoutStock(store: ImportTenantScope, retried: readonly number[], entity: string, id: Prisma.Sql): Prisma.Sql {
+    return Prisma.sql`(EXISTS (SELECT 1 FROM "import_run_items" was
+        WHERE was."run_id" = ANY(${[...retried]}::int[]) AND ${tenantSql(store, 'was')}
+          AND was."entity" = ${entity} AND was."entity_id" = ${id} AND was."action" = 'created')
+      AND NOT EXISTS (SELECT 1 FROM "inventory_movements" moved WHERE moved."product_id" = p."id")
+      AND NOT EXISTS (SELECT 1 FROM "stock_levels" had WHERE had."product_id" = p."id" AND had."quantity_on_hand" <> 0))`;
   }
 
   /**
@@ -2800,7 +2831,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   async applyPage(
     stagingRows: ImportStagingRow[],
-    ctx: ApplyCtx & { options?: { movement?: MovementKind | null } },
+    ctx: ApplyCtx & { options?: { movement?: MovementKind | null; granted?: readonly string[] | 'all' } },
   ): Promise<InventoryApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     const storeId = snapshot.store_id;
@@ -2878,25 +2909,29 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     let objection: Promise<string | null> | undefined;
     const readAnswer = async (): Promise<string | null> => {
       // «No» to a balance that did bring it is about that stock: it posts.
-      if (included !== null && (!reviewed || (!included_yes && reviewed.left.gt(0)))) return null;
+      if (included !== null && !included_yes && (!reviewed || reviewed.left.gt(0))) return null;
       const now = await this.balanceNow(tx, { store_id: storeId, organization_id: organizationId }, toId(run.id), reviewed?.stores ?? [stockStore]);
-      if (!reviewed) return now && OPENING_UNANSWERED_MESSAGE;
+      // Neither the balance of this import nor another one: without an entry it would be in no books (PERLA-ASIENTOS 4).
+      if (included_yes && !now) return !reviewed || reviewed.subject === subledgersSubject([], true) ? OPENING_NOT_POSTED_MESSAGE : OPENING_GONE_MESSAGE;
+      if (!reviewed) return included === null ? now && OPENING_UNANSWERED_MESSAGE : null;
       // «No» was the only answer, because it brought nothing.
       if (!included_yes) return now && newlyBrought(reviewed, now) ? OPENING_BRINGS_MESSAGE : null;
-      // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
+      // The balance of this import loads after its stock: if it fails then, the result says so (`opening_missing`).
+      if (!now) return null;
       if (reviewed.subject !== null && countsOnRun(reviewed.subject)) {
-        if (!now) return countsOnBoth(reviewed.subject) ? OPENING_GONE_MESSAGE : null;
         if (now.subject !== reviewed.subject) return OPENING_CHANGED_MESSAGE;
         if (!countsOnBoth(reviewed.subject)) return null;
         // The one that was already there is compared by itself: another import may have used part of it.
         if (!now.live || !reviewed.live) return OPENING_CHANGED_MESSAGE;
         return now.live.eq(reviewed.live) ? null : openingLeftMessage(reviewed.live, now.live);
       }
-      if (!now) return OPENING_GONE_MESSAGE;
       if (now.subject !== reviewed.subject || !now.left) return OPENING_CHANGED_MESSAGE;
       return now.left.gt(0) && now.left.eq(reviewed.left) ? null : openingLeftMessage(reviewed.left, now.left);
     };
     const unanswered = (): Promise<string | null> => (objection ??= readAnswer());
+    let may_see: Promise<boolean> | undefined;
+    const maySeeBooks = (): Promise<boolean> =>
+      (may_see ??= Promise.resolve(this.opening()?.readsBooks({ store_id: storeId, organization_id: organizationId }, ctx.options?.granted ?? [], reviewed?.stores ?? [stockStore]) ?? false));
     // Whoever loads against the same balance takes turns: the turn goes before any row, or two pages could wait for each other.
     const waits = parsedRows.some(({ row, parsed }) =>
       parsed && row.status !== 'excluded' && row.status !== 'error' && tableMovement.get(String(row.table_id)) === 'initial_stock' && !this.leftOut(row, 'initial_stock'));
@@ -2997,7 +3032,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const question = plan.movement === 'initial_stock' ? await unanswered() : null;
       // Without a value it changes no books, and «Revisar» did not ask about it either.
       if (question && (included !== null || (await this.costsSomething(tx, organizationId, storeId, at, loc.id, parsed.unit_cost)))) {
-        fail(INVENTORY_OPENING_UNANSWERED, `${question}. ${this.openingRetry}`);
+        // Created by the row itself, the product is already there on the next try: only by hand.
+        if (question === OPENING_NOT_POSTED_MESSAGE && !derivedTables.has(tableId)) fail('IMPORT_ROW_INVALID', `${question}. ${OPENING_NOT_POSTED_RETRY}`);
+        else fail(INVENTORY_OPENING_UNANSWERED, `${(await maySeeBooks()) ? question : withoutBookFigures(question)}. ${this.openingRetry}`);
         continue;
       }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the

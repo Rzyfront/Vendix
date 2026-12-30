@@ -244,7 +244,7 @@ const uid = () => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
 
 async function world(
   h: TwoStoreHarness,
-  options: { method?: Method; store?: HarnessStore; opening?: () => { balanceNow: jest.Mock } } = {},
+  options: { method?: Method; store?: HarnessStore; opening?: () => { balanceNow: jest.Mock; readsBooks?: jest.Mock } } = {},
 ): Promise<World> {
   const store = options.store ?? h.a;
   const tx = h.tx;
@@ -714,7 +714,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
 
   it('D17 «sin asiento»: the effect is skipped_by_decision and nothing is emitted', async () => {
     await withTwoStores(async (h) => {
-      const w = await world(h);
+      // The balance of this import, about to be loaded.
+      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => ({ subject: 'run', left: null })) }) });
       await h.insert('import_decisions', {
         run_id: w.run.id,
         store_id: w.store.store_id,
@@ -774,13 +775,13 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     ['«Sí» y otra importación lo usó todo', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 0 }, 'ya no les queda saldo de inventario'],
     ['«Sí» y todo sigue igual', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 15 }, null],
     ['«Sí» al balance de esta importación, que todavía no carga', { subject: 'run', left: 15 }, 'yes', { subject: 'run', left: null }, null],
-    ['«Sí» al balance de esta importación, que falló', { subject: 'run', left: 15 }, 'yes', null, null],
+    ['«Sí» al balance de esta importación, que falló', { subject: 'run', left: 15 }, 'yes', null, 'no hay ningún balance publicado'],
     ['«No» porque no traía inventario, y ahora sí', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:2', left: 15 }, 'ahora sí lo traen'],
     ['«No» porque no traía inventario, y sigue sin traerlo', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:1', left: 0 }, null],
     ['«No» viendo que lo traía', { subject: 'live:1', left: 15 }, 'no', { subject: 'live:1', left: 15 }, null],
   ])('D17 al cargar: %s (u5-39)', async (_name, seen, said, now, why) => {
     await withTwoStores(async (h) => {
-      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => now && { ...now, left: now.left === null ? null : new Prisma.Decimal(now.left) }) }) });
+      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => now && { ...now, left: now.left === null ? null : new Prisma.Decimal(now.left) }), readsBooks: jest.fn(async () => true) }) });
       await h.insert('import_decisions', {
         run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
         kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: said === 'yes' ? 'yes:15.00:15.00' : 'no' },
@@ -789,7 +790,9 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const sku = `SKU-${uid()}`;
       await w.product({ sku });
       const { results } = await w.load('initial_stock', [{ sku, quantity: 3, unit_cost: 5 }]);
-      expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: 'opening_unanswered', message: expect.stringContaining(why) } });
+      expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: seen.subject === 'run' ? 'IMPORT_ROW_INVALID' : 'opening_unanswered', message: expect.stringContaining(why) } });
+      // Like the portfolio: it is loaded again with its balance, not by hand (u5-61).
+      if (seen.subject === 'run' && why !== null) return expect(results[0].error?.message).toContain('Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No» para cargarlo con su asiento');
       // The next try leaves out the stock of a product the store already has: it says where to load it.
       if (why !== null) expect(results[0].error?.message).toMatch(/\. Carga su cantidad en Inventario → Ajustes → Carga con plantilla\. Esa carga crea su asiento: si tu balance ya trae este inventario, quedaría dos veces/);
     });

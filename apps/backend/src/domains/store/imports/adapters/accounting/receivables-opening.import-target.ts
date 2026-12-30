@@ -29,8 +29,8 @@ import {
   type PortfolioHistory,
 } from '../../accounting/portfolio-overlap';
 import { keptInBalance } from '../../accounting/included-in-balance';
-import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, newlyBrought, subledgersBalances, subledgersSeenOf } from '../import-subledgers-answer';
-import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
+import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, newlyBrought, subledgersBalances, subledgersSeenOf, withoutBookFigures } from '../import-subledgers-answer';
+import { mayReadBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import { isChangingChoice, shownChanges } from '../../match/import-existing-choice';
@@ -1271,8 +1271,16 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       return await this.write(rows, ctx as ImportApplyPageCtx);
     } catch (error) {
       if (isEntryNumberConflict(error)) throw numberConflict();
-      throw refusal(error) ?? error;
+      throw refusal(error) ?? (error instanceof ImportTableError ? await this.sayableTo(ctx as ImportApplyPageCtx, error) : error);
     }
+  }
+
+  /** An error with figures of the books, for whoever loads without permission to see them (PERLA-ASIENTOS 8). */
+  private async sayableTo({ snapshot, options }: ImportApplyPageCtx, error: ImportTableError): Promise<ImportTableError> {
+    const message = withoutBookFigures(error.message);
+    if (message === error.message) return error;
+    const shared = (await this.deps.fiscalScope.getFiscalScope(snapshot.organization_id)) === 'ORGANIZATION';
+    return mayReadBooks(options.granted ?? [], shared, snapshot.store_id) ? error : new ImportTableError(error.code, message);
   }
 
   private async write(rows: ImportStagingRow[], ctx: ImportApplyPageCtx): Promise<ImportApplyRowResult[]> {

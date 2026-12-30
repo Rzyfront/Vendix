@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import type { ImportDecisionOption } from '../../contracts/imports-contract';
-import { SUBLEDGERS_NO, countsOnBoth, subledgersYesValue, type SubledgerColumn, type SubledgersBook } from '../import-subledgers-answer';
+import { ASK_WHO_READS_BOOKS, SUBLEDGERS_NO, countsOnBoth, isSubledgersYes, subledgersYesValue, type SubledgerColumn, type SubledgersBook } from '../import-subledgers-answer';
 import { formatAmount } from './opening-balances.plan';
 
 /**
@@ -50,6 +50,8 @@ export interface SubledgersCard {
     message: string;
     stores?: { id: number | null; name: string }[];
     without?: { id: number | null; name: string }[];
+    /** The card for who may not read the entries: without figures and without «Sí» (PERLA-ASIENTOS 8). */
+    general: { message: string; no: string };
     books: (SubledgersBook & { account: string; accounts: string[]; balance: string; used: string; coming: string; difference: string; live?: string })[];
   };
 }
@@ -68,10 +70,10 @@ const money = (amount: Decimal): string => `$${formatAmount(amount)}`;
 const leftOf = (b: SubledgersFigures): Decimal => b.balance.minus(b.used);
 export const bringsSubledger = (b: SubledgersFigures): boolean => leftOf(b).gt(0);
 
-/** «Coinciden» or who is short, never as if the rest were a mistake. */
+/** «Coinciden en total» (the whole group is compared, not account by account) or who is short, never as if the rest were a mistake. */
 function gapText(b: SubledgersFigures): string {
   const difference = b.coming.minus(leftOf(b));
-  if (difference.isZero()) return 'Coinciden';
+  if (difference.isZero()) return 'Coinciden en total';
   return difference.gt(0)
     ? `Al balance le faltan ${money(difference)}`
     : `Al balance le quedan ${money(difference.abs())} que esta carga no trae`;
@@ -98,6 +100,32 @@ function noneText(b: SubledgersFigures, column: SubledgerColumn): string {
 }
 
 /**
+ * The question about the balances as somebody who may not read the entries
+ * sees it (PERLA-ASIENTOS 8): no figures, and no «Sí» to give without them. An
+ * answer already given is told in words, because its value has the amounts.
+ */
+export function subledgersCardWithoutFigures<T extends { chosen: string | null; suggested: string | null; options: ImportDecisionOption[]; details?: Record<string, unknown> }>(
+  view: T,
+): T {
+  const { general, books: _books, ...details } = (view.details ?? {}) as Record<string, unknown> & { general?: Partial<SubledgersCard['details']['general']> };
+  const answered = isSubledgersYes(view.chosen);
+  const message = general?.message ?? `¿Tus saldos contables ya incluyen lo que vas a cargar? ${ASK_WHO_READS_BOOKS}.`;
+  return {
+    ...view,
+    chosen: answered ? null : view.chosen,
+    suggested: isSubledgersYes(view.suggested) ? null : view.suggested,
+    options: view.options.filter((o) => !isSubledgersYes(o.value)).map((o) => ({ ...o, description: general?.no ?? '' })),
+    details: { ...details, message: answered ? `${message} Ya se respondió que sí los incluyen.` : message },
+  };
+}
+
+/** The same card for who may: the text without figures is not for them. */
+export function subledgersCardWithFigures<T extends { details?: Record<string, unknown> }>(view: T): T {
+  const { general: _general, ...details } = view.details ?? {};
+  return view.details ? { ...view, details } : view;
+}
+
+/**
  * `several`: the stores the file puts stock in go to different accountings, so
  * the card names the ones it asks about; `rest`: some of them have no balance.
  */
@@ -116,9 +144,11 @@ export function subledgersCardOf(
   const total = books.reduce((sum, b) => sum.plus(b.coming), books[0].coming.minus(books[0].coming));
   const names = namesText(storesOf(asked).map((s) => s.name));
 
+  const asks = `¿${names ? `Los saldos contables de ${names}` : 'Tus saldos contables'} ya incluyen ${what}?`;
+
   const said: string[] = [];
   if (bringing.length > 0) {
-    said.push(several ? `¿Los saldos contables de ${names} ya incluyen ${what}?` : `¿Tus saldos contables ya incluyen ${what}?`);
+    said.push(asks);
     said.push(...bringing.map((b) => `${of(b, figuresText(b, column))}.`));
     if (without.length > 0) said.push(...without.map((b) => `${of(b, noneText(b, column))}: ahí se carga con su asiento.`));
   } else {
@@ -157,6 +187,12 @@ export function subledgersCardOf(
     subject: books.map((b) => `${b.stores.map((id) => id ?? 'central').join('+')}=${b.subject}${bringsSubledger(b) ? '' : '/none'}`).join('|'),
     details: {
       message: said.join(' '),
+      general: {
+        message: bringing.length > 0
+          ? `${asks} ${same ? '' : 'El saldo no coincide con lo que vas a cargar. '}${ASK_WHO_READS_BOOKS}.`
+          : `${asks} No encontramos ahí ese saldo: ${what} se carga con su asiento para que no quede por fuera de tu contabilidad.`,
+        no: yes ? 'Su asiento se suma a los saldos del balance. Si es lo mismo, quedará dos veces.' : 'Es la única forma de que quede en tus libros.',
+      },
       ...(several ? { stores: storesOf(asked), without: storesOf(without) } : {}),
       books: asked.map((b) => ({
         stores: b.stores,
