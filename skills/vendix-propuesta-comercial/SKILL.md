@@ -21,7 +21,7 @@ El documento **siempre** sale a nombre de Rafael Eduardo Martínez Frontado (Ger
 | Caso | Tipo | Hojas |
 |---|---|---|
 | Prospecto, aún no tiene Vendix | `propuesta` | 7 |
-| Ya tiene un plan: explicar la asistencia y ofrecer el siguiente plan | `cliente` | 5 |
+| Ya tiene un plan: explicar la asistencia y ofrecer el siguiente plan | `cliente` | 5 o 6 |
 
 ## Reglas que van en TODA propuesta
 
@@ -72,10 +72,14 @@ Parte de `examples/cliente-restaurante.json`. Averigua antes: plan, ciclo, preci
 | Campo | Qué poner |
 |---|---|
 | `plan_actual` | `nombre`, `ciclo`, `precio`, `periodo` (opcional) e `incluye_fe` |
-| `capacidades` | De 6 a 8, solo lo que su plan ya permite y su industria usa |
+| `capacidades` | De 4 a 8, solo lo que su plan ya permite y su industria usa (para «lo que ya tiene» compacto: 4) |
 | `ten_en_cuenta` | Límites de su plan. La nota de facturación opcional sale sola |
-| `asistencia` | `gratis_utilizada` (sí o no) y `estado`: qué se ha usado hasta hoy |
-| `plan_sugerido` | `nombre`, `intro`, `incluye_fe`, `mensual`, `anual`, `comparacion` (6 o 7 filas) y `condiciones` |
+| `asistencia` | Ya no se imprime: la hoja de asistencia explica el servicio al final y no dice si el cliente ya usó el paquete gratuito |
+| `plan_sugerido` | `nombre`, `intro`, `incluye_fe`, `mensual`, `anual`, `comparacion` (6 o 7 filas) y `condiciones`. Opcional: `puntos` (2 tarjetas: `etiqueta`, `titulo`, `texto`) para destacar lo nuevo al inicio de la sección |
+| `ejemplo_whatsapp` | Opcional. `titulo`, `estado` y `mensajes` (`de`: `cliente` o `bot`, `texto`, `hora`). Agrega la hoja «Ejemplos de cómo funcionaría lo nuevo» con el chat imitando WhatsApp |
+| `ejemplo_validacion` | Opcional. `banco`, `monto`, `pagador`, `pedido`, `puntaje`, `checks` y `pie`. Junto al de WhatsApp arma esa hoja con la validación automática de pagos |
+
+Orden de las hojas: 1 portada · 2 lo que ya tiene (compacto) · 3 el plan sugerido con su inversión · 4 ejemplos · 5 asistencia personalizada, como «Adicional para tener en cuenta» al final · 6 condiciones, cierre y firma. El plan va primero y la asistencia después: el documento vende el plan.
 
 ## 4. Genera y verifica
 
@@ -84,7 +88,7 @@ skills/vendix-propuesta-comercial/scripts/render.sh propuesta|cliente --data <da
 ```
 
 - Prepara un entorno virtual en `$TMPDIR` la primera vez (jinja2, qrcode, pypdf). Requiere Python 3 y Google Chrome o Chromium (`CHROME_PATH` si no está en la ruta estándar).
-- Imprime `OK <ruta>` con 7 páginas (`propuesta`) o 5 (`cliente`) o la lista de problemas. `DESBORDE-PAGINA-N` significa que el texto de esa hoja no cabe: acorta los campos de esa página y vuelve a generar. Nunca entregues un PDF con problemas.
+- Imprime `OK <ruta>` con 7 páginas (`propuesta`) o 5 o 6 (`cliente`, 6 si trae ejemplos) o la lista de problemas. `DESBORDE-PAGINA-N` significa que el texto de esa hoja no cabe: acorta los campos de esa página y vuelve a generar. Nunca entregues un PDF con problemas.
 - Mira las hojas antes de entregar (por ejemplo `pdftoppm -r 45 -png` y abre las imágenes) y borra los temporales.
 
 ## 5. Entrega
@@ -95,7 +99,8 @@ Responde con la ruta del PDF y un resumen: cliente, industrias usadas, plan y pr
 
 - `templates/_base.html.j2`: estilos de marca, portada, firma, contacto y detector de desbordes (lo usa también el skill de hardware).
 - `templates/propuesta.html.j2`: las 7 hojas para prospectos.
-- `templates/cliente.html.j2`: las 5 hojas para quien ya tiene plan.
+- `templates/cliente.html.j2`: las 5 hojas para quien ya tiene plan, más una hoja opcional de ejemplos (`ejemplo_whatsapp` / `ejemplo_validacion`).
+- `templates/_mock_whatsapp.html.j2` y `templates/_mock_validacion.html.j2`: los mockups reutilizables de la hoja de ejemplos (chat de pedido por WhatsApp y validación automática de un pago).
 - `scripts/render.sh` y `scripts/render.py`: motor compartido (`propuesta` | `cliente` | `hardware`).
 - `assets/`: logo, ícono, firma, fuentes DM Sans y Urbanist (OFL), `emisor.json`.
 - `references/industrias.md`: qué ofrece Vendix por industria y cómo detectarla.

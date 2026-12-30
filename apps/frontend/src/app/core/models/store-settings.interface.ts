@@ -698,6 +698,13 @@ export interface RestaurantSettings {
   /** QUI-1457 — the KDS confirms «Iniciar» and «Listo» in a window. Missing/null resolves to ON. */
   kds_confirm_status_change?: boolean;
   /**
+   * QUI-1505 — «Qué se entrega desde cocina». Missing/null keys resolve to the
+   * default (everything but tables). Read via `resolveKdsDeliverableTypes`.
+   */
+  kds_deliverable_types?: Partial<
+    Record<'table' | 'counter' | 'takeaway' | 'home_delivery' | 'scheduled', boolean>
+  >;
+  /**
    * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
    * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.
    */

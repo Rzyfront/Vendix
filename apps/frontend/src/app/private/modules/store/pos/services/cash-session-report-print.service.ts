@@ -34,7 +34,7 @@ const REPORT_PRINT_STYLES = `
   .csr .store { text-align: center; font-weight: bold; font-size: 13px; }
   .csr .meta { text-align: center; font-size: 11px; margin: 2px 0; }
   .csr h2 { font-size: 12px; margin: 8px 0 2px; padding-top: 4px; border-top: 1px dashed #000; text-transform: uppercase; }
-  .csr table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  .csr table { width: 100%; table-layout: auto; border-collapse: collapse; }
   .csr td { vertical-align: top; padding: 1px 0; overflow-wrap: anywhere; }
   .csr .amount { width: 40%; text-align: right; white-space: nowrap; padding-left: 6px; }
   .csr .note { font-size: 11px; border: 1px solid #000; padding: 2px 4px; margin-top: 4px; }

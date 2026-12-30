@@ -3,7 +3,8 @@ import type { StandardPrintDataModel, StandardPrintItem } from '../interfaces/st
 /**
  * QUI-1443 · Comanda de cocina: el diseño por defecto.
  *
- * Sin logo, sin datos legales y sin precios; la mesa en lo más grande y cada
+ * Sin logo, sin datos legales y sin precios (salvo que la tienda encienda el
+ * valor de los productos, QUI-1506); la mesa en lo más grande y cada
  * plato en su propio bloque. Las medidas son las del diseño aprobado (px sobre
  * 560 de ancho en 80 mm y 410 en 58 mm) y se pasan a milímetros del ancho
  * imprimible real, así sale igual a 180 y a 203 puntos.
@@ -41,6 +42,10 @@ export interface KitchenSheetItemInfo {
   cancelled?: { units: number; before: number; left: number };
   /** Adicionales, término, acompañantes y lo que se quita, en orden. */
   lines?: string[];
+  /** QUI-1506 — valor de la línea en esta comanda. Solo sale con `show_item_values`. */
+  value?: number;
+  /** QUI-1507 — no se prepara: va al final, bajo «Para entregar». */
+  to_deliver?: boolean;
 }
 
 type Escape = (value: unknown) => string;
@@ -113,6 +118,9 @@ const BASE_FONT_PT = 11;
 /** Rollo de 80 mm como mucho: en una hoja carta la comanda no se estira. */
 const MAX_WIDTH_MM = 76;
 
+/** Título de los productos que no se preparan (QUI-1507). */
+export const TO_DELIVER = 'Para entregar';
+
 export class KitchenSheet {
   private readonly info: KitchenSheetInfo;
   private readonly size: typeof WIDE;
@@ -128,6 +136,8 @@ export class KitchenSheet {
     contentWidthMm: number,
     fontSizePt: number | undefined,
     private readonly esc: Escape,
+    /** QUI-1506 — la plantilla muestra el valor de cada producto. */
+    private readonly showValues = false,
   ) {
     const doc = data.document ?? ({} as StandardPrintDataModel['document']);
     const extra = data.custom_variables ?? {};
@@ -219,7 +229,15 @@ export class KitchenSheet {
 
   items(sectionId: string): string {
     const items = this.data.items ?? [];
-    return `<div class="ks ks-items" data-section-id="${this.esc(sectionId)}">${items.map((item) => this.item(item)).join('')}${this.footer(items)}</div>`;
+    return `<div class="ks ks-items" data-section-id="${this.esc(sectionId)}">${items
+      .map((item, at) => `${this.deliverTitle(items, at)}${this.item(item)}`)
+      .join('')}${this.footer(items)}</div>`;
+  }
+
+  /** QUI-1507 — separa lo que se entrega sin preparar de los platos. */
+  private deliverTitle(items: StandardPrintItem[], at: number): string {
+    if (!items[at].kitchen?.to_deliver || items[at - 1]?.kitchen?.to_deliver) return '';
+    return `<div class="ks-deliver"${this.fitStyle(TO_DELIVER, this.size.total, this.room)}>${TO_DELIVER}</div>`;
   }
 
   private item(item: StandardPrintItem): string {
@@ -241,7 +259,12 @@ export class KitchenSheet {
     ].filter(Boolean);
     const { size } = this;
     const dish = this.room - size.qtyW - size.gap;
-    return `<div class="ks-item"><div class="ks-qty ks-ink"${qtyFont === this.size.qty ? '' : ` style="font-size: ${this.mm(qtyFont)}"`}>${qty}</div><div class="ks-dish"><div class="ks-name${gone ? ' ks-gone' : ''}"${this.fitStyle(text(item.product_name), size.name, dish)}>${this.esc(item.product_name)}</div>${this.lines(item)
+    const name = `<div class="ks-name${gone ? ' ks-gone' : ''}"${this.fitStyle(text(item.product_name), size.name, dish)}>${this.esc(item.product_name)}</div>`;
+    const value = this.showValues && !gone && item.kitchen?.value !== undefined ? text(item.total_price_formatted) : '';
+    const title = value
+      ? `<div class="ks-top">${name}<div class="ks-value"${this.fitStyle(value, size.line, dish)}>${this.esc(value)}</div></div>`
+      : name;
+    return `<div class="ks-item"><div class="ks-qty ks-ink"${qtyFont === this.size.qty ? '' : ` style="font-size: ${this.mm(qtyFont)}"`}>${qty}</div><div class="ks-dish">${title}${this.lines(item)
       .map((line) => `<div class="ks-line"${this.fitStyle(line, size.line, dish - size.line * 0.4 - 9)}><span>•</span><span>${this.esc(line)}</span></div>`)
       .join('')}${boxes.map((box) => `<div class="ks-box"${this.fitStyle(box, size.box, dish - 34)}>${this.esc(box)}</div>`).join('')}</div></div>`;
   }
@@ -259,10 +282,15 @@ export class KitchenSheet {
 
   private footer(items: StandardPrintItem[]): string {
     if (this.info.mark === 'CANCELADO') return '';
-    const total = items
+    // Lo «Para entregar» no se cuenta como plato; si no hay platos, se cuenta aparte.
+    const dishes = items.filter((item) => !item.kitchen?.to_deliver);
+    const total = (dishes.length ? dishes : items)
       .filter((item) => item.kitchen?.mark !== 'CANCELADO')
       .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
-    const noun = this.info.several_areas ? 'producto' : isDrinksArea(text(this.info.area)) ? 'bebida' : 'plato';
+    const noun =
+      this.info.several_areas || !dishes.length
+        ? 'producto'
+        : isDrinksArea(text(this.info.area)) ? 'bebida' : 'plato';
     const count = `${quantity(total)} ${noun}${total === 1 ? '' : 's'}`;
     const rest = text(this.info.rest);
     const restWidth = this.room - textEm(count) * this.size.total - 14;
@@ -312,7 +340,25 @@ export class KitchenSheet {
     .ks-dish .ks-box { margin-top: ${mm(10)}; }
     .ks-foot { display: flex; justify-content: space-between; align-items: baseline; column-gap: ${mm(14)}; margin-top: ${mm(20)}; border-top: ${mm(3)} dashed #000; padding-top: ${mm(13)}; font-size: ${mm(s.total)}; break-inside: avoid; }
     .ks-foot > span:first-child { flex: none; }
-    .ks-rest { text-align: right; font-size: ${mm(s.rest)}; }`;
+    .ks-rest { text-align: right; font-size: ${mm(s.rest)}; }${this.showValues ? this.valueCss() : ''}${
+      this.data.items?.some((item) => item.kitchen?.to_deliver)
+        ? `
+    .ks-deliver { margin-top: ${mm(20)}; border-top: ${mm(3)} dashed #000; padding-top: ${mm(13)}; font-size: ${mm(s.total)}; break-after: avoid; }
+    .ks-items > .ks-deliver:first-child { margin-top: 0; border-top: 0; }`
+        : ''
+    }`;
+  }
+
+  /**
+   * El valor va a la derecha del nombre; si no caben los dos en el renglón,
+   * baja al siguiente. Así el nombre conserva su letra y sus renglones.
+   */
+  private valueCss(): string {
+    const { size } = this;
+    return `
+    .ks-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: ${this.mm(size.gap)}; }
+    .ks-top .ks-name { max-width: 100%; }
+    .ks-value { margin-left: auto; font-size: ${this.mm(size.line)}; line-height: 1.25; white-space: nowrap; }`;
   }
 }
 
@@ -341,7 +387,8 @@ export function kitchenSheetVariables(): StandardPrintDataModel {
         total_price: 0,
         notes: variable('items[].notes'),
         packaging_label: variable('items[].packaging_label'),
-        kitchen: { lines: [variable('items[].variant_attributes'), variable('items[].modifiers')] },
+        total_price_formatted: 'Valor',
+        kitchen: { lines: [variable('items[].variant_attributes'), variable('items[].modifiers')], value: 0 },
       },
     ],
     taxes: [],

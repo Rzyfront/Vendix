@@ -6,6 +6,8 @@ import {
 } from '../settings/interfaces/store-settings.interface';
 import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from './kitchen-mode.util';
 import { kitchenRoundDocumentId } from './kitchen-station-document.util';
+import { kitchenCorrectionDocumentId } from './kitchen-correction-document.util';
+import type { KitchenPaper } from './kitchen-paper.util';
 
 /**
  * QUI-1484 — «Enviar a cocina al pedir» (`restaurant.kitchen_auto_fire`). Regla
@@ -39,6 +41,8 @@ export interface KitchenPrintRequest {
   order_id: number;
   /** Se canceló algo de este ticket: puede tocar una hoja «Cancelado». */
   cancelled_ticket_id?: number;
+  /** QUI-1507 — se canceló una línea sin fila de cocina: pudo salir en una hoja. */
+  cancelled_on_paper?: boolean;
 }
 
 /** Lo que un envío automático dejó en cocina. */
@@ -371,13 +375,67 @@ export async function queueCorrectionInTx(
   return true;
 }
 
+/**
+ * QUI-1507 — cocina física: una línea que solo va en papel queda con menos
+ * unidades (cancelar una parte o «Modificar productos»). `paper` se lee ANTES de
+ * bajar la cantidad. Se corrige lo que ya pudo salir; una hoja en cola saldrá con
+ * la cantidad nueva. `null` = ninguna hoja dice de más.
+ */
+export async function correctPaperLineInTx(
+  tx: Prisma.TransactionClient,
+  args: {
+    store_id: number;
+    order_id: number;
+    paper: KitchenPaper | null;
+    order_item_id: number;
+    /** Unidades con las que queda la línea. */
+    keep: number;
+    requested_by?: number | null;
+  },
+): Promise<{ document_id: string; central: boolean } | null> {
+  const sends = (args.paper?.sends ?? []).filter(
+    (send) => send.line.id === args.order_item_id && send.quantity > 0,
+  );
+  if (sends.length === 0) return null;
+  const tasks = await tx.kitchen_print_tasks.findMany({
+    where: {
+      store_id: args.store_id,
+      kitchen_ticket_id: { in: sends.map((send) => send.ticket_id) },
+      kind: 'comanda',
+    },
+    select: { kitchen_ticket_id: true, status: true, error_code: true, claim_id: true },
+  });
+  // Sin fila en la cola la imprimió una pantalla.
+  const onPaper = sends.filter((send) => {
+    const own = tasks.filter((task) => task.kitchen_ticket_id === send.ticket_id);
+    return own.length === 0 || own.some(comandaMayBeOnPaper);
+  });
+  const before = onPaper.reduce((total, send) => total + send.quantity, 0);
+  if (before <= args.keep) return null;
+  const { ticket_id } = onPaper[onPaper.length - 1];
+  const document_id = kitchenCorrectionDocumentId(
+    ticket_id,
+    -args.order_item_id,
+    before - args.keep,
+    before,
+  );
+  const central = await queueCorrectionInTx(tx, {
+    store_id: args.store_id,
+    order_id: args.order_id,
+    ticket_id,
+    document_id,
+    requested_by: args.requested_by,
+  });
+  return { document_id, central };
+}
+
 // ------------------------------------------------- hoja «Cancelado» completa
 
 /**
  * `document_id` de la hoja con los platos cancelados de una comanda:
  * `"<ticketId>:cancelled:<primera línea>"`. Las líneas están en la cola
  * (`kitchen_print_tasks.item_ids`): cancelar todo el pedido saca una hoja, no
- * una por plato.
+ * una por plato. Negativa = línea que solo va en papel (`kitchen-paper.util.ts`).
  */
 export const kitchenCancelledDocumentId = (ticketId: number, firstItemId: number): string =>
   `${ticketId}:cancelled:${firstItemId}`;
@@ -385,6 +443,6 @@ export const kitchenCancelledDocumentId = (ticketId: number, firstItemId: number
 export function parseKitchenCancelledDocumentId(
   documentId: number | string,
 ): { ticketId: number; kitchenTicketItemId: number } | null {
-  const match = /^([1-9]\d*):cancelled:([1-9]\d*)$/.exec(String(documentId));
+  const match = /^([1-9]\d*):cancelled:(-?[1-9]\d*)$/.exec(String(documentId));
   return match ? { ticketId: Number(match[1]), kitchenTicketItemId: Number(match[2]) } : null;
 }

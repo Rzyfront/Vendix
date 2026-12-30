@@ -1396,6 +1396,29 @@ function autoFinishedEventLabel(payload: OrderEvent['payload']): string | null {
   return `Finalizada automáticamente al validar el pago${who}`;
 }
 
+/** QUI-1505 — desde qué pantalla se entregó; los eventos viejos no lo traen. */
+function deliveredFromLabel(evt: Pick<OrderEvent, 'event_type' | 'payload'>): string | null {
+  if (evt.event_type !== 'item_delivered' && evt.event_type !== 'kitchen_delivered') return null;
+  const station = evt.payload?.['station_name'];
+  const kitchen =
+    typeof station === 'string' && station
+      ? `Entregado desde cocina · ${station}`
+      : 'Entregado desde cocina';
+  if (evt.event_type === 'kitchen_delivered') return kitchen;
+  switch (evt.payload?.['from']) {
+    case 'kitchen':
+      return kitchen;
+    case 'table':
+      return 'Entregado desde la mesa';
+    case 'station':
+      return 'Entregado desde la estación';
+    case 'order':
+      return 'Entregado desde la orden';
+    default:
+      return null;
+  }
+}
+
 /**
  * order-truth-and-invoice-tz plan, Step 7 — deterministic label map by
  * `event_type` for the order_events-backed timeline (`legacy:false`). Pure:
@@ -1489,6 +1512,8 @@ export function orderEventLabel(
   if (evt.event_type === 'item_delivered' && evt.payload?.['automatic'] === true) {
     return 'Entregado automáticamente';
   }
+  const deliveredFrom = deliveredFromLabel(evt);
+  if (deliveredFrom) return deliveredFrom;
   if (
     evt.event_type === 'item_auto_delivery_failed' ||
     evt.event_type === 'item_awaiting_confirmation'
@@ -2473,6 +2498,13 @@ export class OrderDetailsPageComponent {
    * "Enviar a cocina" UI only when this is non-empty.
    */
   readonly pendingKitchenItems = computed<OrderItem[]>(() => {
+    const waiting = new Set(this.unfiredKitchenItems().map((it) => it.id));
+    // QUI-1507 — cocina física: también lo que solo va en la comanda.
+    for (const id of this.order()?.kitchen_paper_pending_item_ids ?? []) waiting.add(id);
+    return (this.order()?.order_items ?? []).filter((it) => waiting.has(it.id));
+  });
+  /** Lo que la cocina o su estación deben recibir: la orden espera por ello. */
+  private readonly unfiredKitchenItems = computed<OrderItem[]>(() => {
     const order = this.order();
     if (!order?.order_items) return [];
     // QUI-1278 — productos con entrega por KDS aún sin enviar (el backend
@@ -3286,7 +3318,7 @@ export class OrderDetailsPageComponent {
 
   readonly kitchenBlocksWholeOrder = computed<boolean>(
     () =>
-      this.pendingKitchenItems().length > 0 ||
+      this.unfiredKitchenItems().length > 0 ||
       this.undeliveredKitchenItems().length > 0,
   );
 
@@ -3453,7 +3485,7 @@ export class OrderDetailsPageComponent {
         type: 'alert',
         color: 'info',
         icon: 'chef-hat',
-        label: `Hay ${this.pendingKitchenItems().length + this.undeliveredKitchenItems().length} plato(s) pendientes de cocina. Entrega o cancela esos platos antes de despachar toda la orden; los productos directos se pueden entregar por separado.`,
+        label: `Hay ${this.unfiredKitchenItems().length + this.undeliveredKitchenItems().length} plato(s) pendientes de cocina. Entrega o cancela esos platos antes de despachar toda la orden; los productos directos se pueden entregar por separado.`,
       } as OrderActionConfig);
     }
 
@@ -8680,6 +8712,8 @@ export class OrderDetailsPageComponent {
         ids.add(row.kitchen_ticket_id);
       }
     }
+    // QUI-1507 — física imprime la primera: los platos van antes.
+    for (const id of this.order()?.kitchen_paper_ticket_ids ?? []) ids.add(id);
     return Array.from(ids);
   });
 

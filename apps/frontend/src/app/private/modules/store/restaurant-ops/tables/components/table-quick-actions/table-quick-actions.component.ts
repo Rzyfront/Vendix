@@ -103,7 +103,10 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
    */
   private readonly menuState = computed<TableAccountState>(() => {
     const state = this.accountState();
-    const nothingToFire = this.table().active_session?.account?.to_fire_count === 0;
+    const nothingToFire =
+      this.table().active_session?.account?.to_fire_count === 0 &&
+      // QUI-1507: el plano solo cuenta platos.
+      this.paperPendingIds().size === 0;
     return nothingToFire ? { ...state, pendingFire: 0 } : state;
   });
 

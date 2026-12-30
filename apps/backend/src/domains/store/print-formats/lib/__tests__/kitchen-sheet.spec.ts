@@ -16,6 +16,7 @@ import { PrintFormatsService } from '../../services/print-formats.service';
 import { PrintGatewayService } from '../../services/print-gateway.service';
 import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
 import { PrintTemplateCompilerService } from '../../services/print-template-compiler.service';
+import { validatePrintFormatDefinition } from '../../schemas/ajv-instance';
 import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../kitchen-fire-log';
 import { isDrinksArea, kitchenRestLabel, kitchenTime, shortOrderNumber } from '../kitchen-sheet';
 import { CLASSIC_KITCHEN_SECTIONS, usesKitchenSheet } from '../kitchen-sheet-definition';
@@ -121,6 +122,72 @@ describe('la comanda impresa', () => {
   });
 });
 
+/**
+ * QUI-1506 · Como dueño de un restaurante, quiero que la comanda pueda mostrar
+ * el valor de cada producto, para que el mismo papel diga cuánto cuesta.
+ */
+describe('QUI-1506: valor de los productos', () => {
+  const valued = (value: number | undefined, over: Record<string, unknown> = {}) =>
+    order({ items: [{ index: 1, quantity: 2, product_name: 'Hamburguesa', total_price: 0, kitchen: { value, ...over } }] });
+  const shown = (definition = factory()): PrintFormatDefinition => ({ ...definition, show_item_values: true });
+  const full = (data: unknown, definition: PrintFormatDefinition) =>
+    composer.compose(definition, data as StandardPrintDataModel, 'dummy');
+  const classic = (): PrintFormatDefinition => ({ ...factory(), sections: clone(CLASSIC_KITCHEN_SECTIONS) });
+  const custom = (custom_template: string): PrintFormatDefinition => ({ ...factory(), custom_template });
+  const own = '{{#each items}}<b>{{product_name}}</b>{{/each}}';
+
+  it.each([
+    ['nueva', factory()],
+    ['nueva en 58 mm', on58(factory())],
+    ['anterior', classic()],
+    ['personalizada', custom(own)],
+  ])('apagado, la comanda %s sale idéntica aunque lleguen los valores', (_name, definition) => {
+    expect(full(valued(42000), definition)).toBe(full(valued(undefined), definition));
+    expect(full(valued(42000), { ...definition, show_item_values: false })).toBe(full(valued(undefined), definition));
+  });
+
+  it.each([['80', factory()], ['58', on58(factory())]])('en %s mm sale junto al nombre, que no cambia', (_mm, definition) => {
+    const html = print(valued(42000), shown(definition));
+    expect(html).toContain(
+      '<div class="ks-top"><div class="ks-name">Hamburguesa</div><div class="ks-value">$42.000</div></div>',
+    );
+    expect(full(valued(42000), shown(definition))).toMatch(/\.ks-top \{[^}]*flex-wrap: wrap/);
+  });
+
+  it('una cortesía muestra $0; un plato cancelado no lleva valor', () => {
+    expect(print(valued(0), shown())).toContain('<div class="ks-value">$0</div>');
+    expect(print(valued(42000, { mark: 'CANCELADO' }), shown())).not.toContain('ks-value');
+    expect(print(valued(undefined), shown())).not.toContain('ks-value');
+  });
+
+  it('la comanda anterior de la tienda también lo muestra, sin cambiar de diseño', () => {
+    const html = print(valued(42000), shown(classic()));
+    expect(html).toContain('<span>Hamburguesa</span>');
+    expect(html).toContain('>$42.000</span>');
+    expect(html).not.toContain('ks-item');
+  });
+
+  it('la plantilla personalizada lo lleva junto al nombre, o donde ya usa el total', () => {
+    expect(print(valued(42000), shown(custom(own)))).toContain('<b>Hamburguesa · $42.000</b>');
+    const withTotal = print(
+      valued(42000),
+      shown(custom('{{#each items}}<b>{{product_name}}</b><i>{{total_price_formatted}}</i>{{/each}}')),
+    );
+    expect(withTotal).toContain('<b>Hamburguesa</b><i>$42.000</i>');
+  });
+
+  it('el interruptor se guarda y no cuenta como cambiar el diseño', () => {
+    const gateway: PrintGatewayService = Object.create(PrintGatewayService.prototype);
+    const paper = on58(factory()).paper;
+    for (const saved of [{ paper, show_item_values: true }, { ...classic(), paper, show_item_values: true }]) {
+      const merged = gateway.mergeDefinition(factory(), clone(saved));
+      expect(usesKitchenSheet(merged)).toBe(true);
+      expect(merged.show_item_values).toBe(true);
+    }
+    expect(validatePrintFormatDefinition(clone({ ...shown(), v: 2 })).valid).toBe(true);
+  });
+});
+
 describe('con la letra agrandada en el editor', () => {
   /** Avances reales de Arial negrita (em), de las letras usadas aquí. */
   const EM: Record<string, number> = {
@@ -167,15 +234,15 @@ describe('con la letra agrandada en el editor', () => {
     ) as Array<[number, number, string, string, string]>,
   )('%s mm a %s pt: «%s», «%s» y «%s» caben sin partirse', (width, pt, place, area, dish) => {
     const { font, pad, dishLeft } = at(width, pt, place, area, dish);
-    const content = width === 58 ? 48 : 72;
+    const content = width === 58 ? 45 : 69;
     expect(word(place) * font('ks-place')).toBeLessThanOrEqual(content);
     expect((word(area.toUpperCase()) + em('8:42 p. m.')) * font('ks-bar') + pad('ks-bar') * 2).toBeLessThanOrEqual(content);
     expect(word(dish) * font('ks-name')).toBeLessThanOrEqual(content - dishLeft);
   });
 
-  it('con la letra de fábrica las medidas son las del diseño aprobado', () => {
+  it('con la letra de fábrica las proporciones son las del diseño aprobado', () => {
     const { font } = at(80, 11, 'Mesa 12', 'Cocina', 'Bandeja paisa');
-    const px = (value: number) => (value * 72) / 560;
+    const px = (value: number) => (value * 69) / 560;
     expect(font('ks-place')).toBeCloseTo(px(78), 2);
     expect(font('ks-bar')).toBeCloseTo(px(30), 2);
     expect(font('ks-name')).toBeCloseTo(px(37), 2);
@@ -282,5 +349,37 @@ describe('textos de la comanda', () => {
     expect(kitchenRestLabel(['Barra', 'Parrilla'])).toBe('Resto: sale en Parrilla · Bebidas: salen en Barra');
     expect(kitchenRestLabel([])).toBeUndefined();
     expect(isDrinksArea('Barra de sushi')).toBe(false);
+  });
+});
+
+/**
+ * QUI-1507 — 1 hamburguesa y 2 gaseosas: arriba la hamburguesa, y al final
+ * «Para entregar» con las 2 gaseosas.
+ */
+describe('QUI-1507 · «Para entregar»', () => {
+  const burger = { index: 1, quantity: 1, product_name: 'Hamburguesa' };
+  const soda = {
+    index: 2, quantity: 2, product_name: 'Gaseosa', notes: 'Bien fría',
+    kitchen: { lines: ['Manzana'], to_deliver: true },
+  };
+
+  it.each([['80 mm', factory()], ['58 mm', on58(factory())]])('%s: va aparte y al final', (_l, definition) => {
+    const html = print(order({ items: [burger, soda, { ...soda, product_name: 'Agua' }] }), definition);
+    const at = ['Hamburguesa', 'Para entregar', 'Gaseosa', 'Manzana', 'Bien fría', 'Agua'].map((t) => html.indexOf(t));
+    expect(at.every((n) => n >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(html.match(/Para entregar/g)).toHaveLength(1);
+    expect(html).toContain('<span>1 plato</span>');
+  });
+
+  it('solo bebidas: cuenta productos, no platos', () => {
+    const html = print(order({ items: [soda] }));
+    expect(html).toContain('Para entregar');
+    expect(html).toContain('<span>2 productos</span>');
+  });
+
+  it('sin esos productos la comanda no cambia, ni en su hoja de estilos', () => {
+    const html = composer.compose(factory(), order({ items: [burger] }) as any, 'dummy');
+    expect(html).not.toContain('ks-deliver');
   });
 });

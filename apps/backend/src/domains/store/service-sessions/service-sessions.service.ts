@@ -3354,7 +3354,7 @@ export class ServiceSessionsService {
     if (item.cancelled_at) {
       throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} fue cancelado; no se puede entregar.`);
     }
-    await this.orderFlow.deliverOrderItem(session.order_id!, itemId);
+    await this.orderFlow.deliverOrderItem(session.order_id!, itemId, { from: 'station' });
     await this.logItemDelivered(storeId, userId ?? null, sessionId, session.order_id!, item);
     return this.findOne(sessionId);
   }

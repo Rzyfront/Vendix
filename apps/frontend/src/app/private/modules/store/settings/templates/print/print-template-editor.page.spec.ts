@@ -1227,4 +1227,32 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       expect(banner()).toBeNull();
     });
   });
+
+  /**
+   * QUI-1506 · Como dueño de un restaurante, quiero encender «Valor de los
+   * productos» en la plantilla de la comanda, para que el papel diga cuánto
+   * cuesta cada plato.
+   */
+  describe('QUI-1506: valor de los productos en la comanda', () => {
+    const card = () => fixture.debugElement.query(By.css('[data-testid="print-editor-item-values"]'));
+    const button = () => card().query(By.css('button')).nativeElement as HTMLButtonElement;
+    const kitchen = (): StorePrintFormatDetail => ({ ...detail(), format_type: 'kitchen_ticket', name: 'Comanda de cocina' });
+
+    it('sale apagado y al encenderlo queda en el borrador', async () => {
+      await setup({ formatType: 'kitchen_ticket' }, () => client.getFormatDetail.and.returnValue(of(kitchen())));
+      expect(button().getAttribute('aria-pressed')).toBe('false');
+
+      button().click();
+      await settle();
+
+      expect(button().getAttribute('aria-pressed')).toBe('true');
+      expect(page()['facade'].draftDefinition()?.show_item_values).toBeTrue();
+      expect(page().hasUnsavedChanges()).toBeTrue();
+    });
+
+    it('otro documento no lo ofrece', async () => {
+      await setup({ formatType: 'pos_sale_ticket' });
+      expect(card()).toBeNull();
+    });
+  });
 });

@@ -65,7 +65,7 @@ describe('BrowserPrintStationService', () => {
   it('saca la hoja con sus copias, avisa antes de empezar y confirma', async () => {
     summary.set({ this_agent: { id: 1, name: 'Caja' } });
     await settle();
-    expect(printGatewayHtml).toHaveBeenCalledOnceWith(JOB.html, 2);
+    expect(printGatewayHtml).toHaveBeenCalledOnceWith(JOB.html, 2, { sandbox: true });
     expect(api.startInBrowser).toHaveBeenCalledBefore(printGatewayHtml);
     expect(outcome()).toEqual([[3, 'printed']]);
     expect(api.claimInBrowser).toHaveBeenCalledTimes(2);

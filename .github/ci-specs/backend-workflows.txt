@@ -365,6 +365,7 @@ src/domains/store/kds/voice/kds-voice.controller.spec.ts
 src/domains/store/kds/voice/kds-voice.service.spec.ts
 src/domains/store/kitchen-fire/addon-return.spec.ts
 src/domains/store/kitchen-fire/auto-delivery.util.spec.ts
+src/domains/store/kitchen-fire/kds-deliverable-types.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
@@ -372,6 +373,7 @@ src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-table-note.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
 src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
+src/domains/store/kitchen-fire/kitchen-paper.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
@@ -383,6 +385,7 @@ src/domains/store/layaway/layaway.http-contract.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
 src/domains/store/loyalty/passes/issuer-key.spec.ts
 src/domains/store/loyalty/passes/pass-images.service.spec.ts
+src/domains/store/loyalty/rules/loyalty-rules.spec.ts
 src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
 src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
@@ -599,6 +602,7 @@ src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
+src/domains/store/service-reminders/service-reminders.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/served-line.util.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

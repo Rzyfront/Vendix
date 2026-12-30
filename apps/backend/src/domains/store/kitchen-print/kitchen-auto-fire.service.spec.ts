@@ -237,6 +237,13 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
     expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
   });
 
+  it('QUI-1507: un programado de solo bebidas, ya cobrado y cerrado, saca su hoja a la hora', async () => {
+    const t = setup({ order: { channel: 'pos', state: 'finished' } });
+    await t.service.sendDueScheduled(7);
+    expect(t.scheduled.sendToKitchen).not.toHaveBeenCalled();
+    expect(t.fire.sendPendingDeliveryLines).toHaveBeenCalledWith(9, { allowScheduled: true, fromServer: true });
+  });
+
   it('un programado va a su hora y su falla se avisa una sola vez', async () => {
     const ok = setup({ order: { channel: 'pos' } });
     await ok.service.sendDueScheduled(7);

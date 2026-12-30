@@ -34,6 +34,17 @@
 - Una billetera se conecta implementando `PassPlatform` y agregándola a `PASS_PLATFORMS`. Hoy la lista está vacía y la cola no consulta la base.
 - Para agregar Apple después: el emisor de Vendix no firma para tiendas sin `multi_brand_approved`, y marcarlo pide nota y deja auditoría; el de una organización pide marcar que hay contrato de proveedor firmado (falta esa columna). Hoy no se puede crear, activar ni usar uno de Apple.
 
+**Sellos** (`loyalty/rules/`, sin base de datos; `LoyaltyLedgerService`, único que escribe en el libro)
+- No se suma «por evento»: se mira la venta, se calcula cuántos sellos le corresponden hoy y se escribe la diferencia. Repetirlo o cambiar el orden da lo mismo.
+- La venta se lee con la tarjeta ya bloqueada. Orden de los bloqueos: orden → tarjeta → premio → saldo.
+- La espera solo mira ventas anteriores; si una cambia, las siguientes se vuelven a medir en orden.
+- Una venta conserva las reglas con que se midió (`loyalty_evaluations.version`; 0 = sin medir). La tarjeta empezada conserva las suyas hasta completarla.
+- El cliente es el que estaba al pagar, según el historial de la orden.
+- Un premio se anula solo si faltan sellos y nadie lo ha usado ni apartado. Si no, la tarjeta queda en negativo.
+- Devolver una compra cuyos sellos ya vencieron no deja debiendo esos sellos. Vencen los más nuevos; los que ya gastó un premio sí se deben.
+- A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
+- Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -47,7 +58,8 @@
 ## Tasks
 - [x] T1 Tablas, interruptores y permisos (`fidelidad-base`)
 - [ ] T2 Configurar el programa (`fidelidad-config`)
-- [ ] T3 Sellos por compra, anulaciones y devoluciones
+- [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
+- [ ] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [ ] T4 Tarjeta del cliente y caja
 - [ ] T5 Premios
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
@@ -59,3 +71,12 @@
 - 2026-12-29 · T6a. Sin migraciones. Las claves de Google no traen fecha en el archivo: si se les puso una, se escribe en la pantalla. `fidelidad-google` debe implementar `PassPlatform` (respetando `signal`) y lanzar `PassIssuerRevokedError` cuando Google rechace la clave.
 - 2026-12-29 · T6a, corrección 1. Telegram repetía el aviso cada día y daba por resuelto lo que seguía mal; además tapaba la fecha. Probado con el bot real durante 75 días simulados.
 - 2026-12-29 · T6a, corrección 2. Una falla larga abría ticket y correo cada 7 días, y una que volvía no avisaba por Telegram (`PlatformIncidentService.recover`). Un emisor «Probado» que falla vuelve a «Sin probar», y corregir el ID de uno activo borra el error anterior.
+
+- 2026-12-29 · T3a. Nada llama todavía a `LoyaltyLedgerService`: `fidelidad-sellos` lo conecta. Métodos: `evaluate(venta)`, `welcome(tarjeta)` y `expire(tarjeta)`.
+- 2026-12-29 · `payments.customer_id` casi nunca se guarda: quién estaba al pagar sale de `order_events` (`customer_changed`).
+- 2026-12-29 · El premio en saldo a favor nace `available`; `fidelidad-saldo` lo acredita y lo pasa a `credited`.
+- 2026-12-29 · Al soltar un premio (`fidelidad-premio`), volver a evaluar la compra que lo ganó.
+- 2026-12-29 · T3a, corrección 1. El sello de regalo puede completar la tarjeta: el premio queda a nombre de la última compra que dio sello.
+- 2026-12-29 · Pendiente en `fidelidad-config`: guardar la hora de la pausa (y del bloqueo de una tarjeta). Hoy una compra pagada antes de la pausa y evaluada después se queda sin sello, porque nadie sabe cuándo se pausó.
+- 2026-12-29 · Por confirmar en `fidelidad-config`: pasar de «Termina» a «Empieza otra» no reabre las tarjetas ya completas. Si se deja así, la pantalla debe avisarlo.
+- 2026-12-29 · Pendiente en `fidelidad-sellos`: si el avance guardado no es la suma del libro, abrir un incidente; hoy solo queda en el registro del servidor.

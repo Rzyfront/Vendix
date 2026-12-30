@@ -11,7 +11,7 @@ const composer = new PrintLayoutComposerService(new PrintTemplateCompilerService
 
 const ROLL_80 = { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 1.5, copies: 1 };
 const ROLL_58 = { format: 'thermal_58', width_mm: 58, is_roll: true, margin_mm: 1.5, copies: 1 };
-const CONTENT_MM = { thermal_80: 72, thermal_58: 48 } as Record<string, number>;
+const CONTENT_MM = { thermal_80: 69, thermal_58: 45 } as Record<string, number>;
 
 const column = (id: string, key: string, label: string, width_percent: number) => ({
   id, key, label, width_percent, enabled: true, align: 'right', format: 'text',
@@ -179,7 +179,7 @@ describe('columnas del tiquete en rollo (T150)', () => {
     const table = itemsOf(html);
     // El título hereda la letra de la sección: no lleva el punto menos de siempre.
     expectNothingSplit(table, 'thermal_80', 10);
-    table.heads.forEach((h) => expect(widestMm(h.text.toUpperCase(), ptOf(h, 10))).toBeLessThanOrEqual((widthOf(h) / 100) * 72 - 1.06));
+    table.heads.forEach((h) => expect(widestMm(h.text.toUpperCase(), ptOf(h, 10))).toBeLessThanOrEqual((widthOf(h) / 100) * CONTENT_MM.thermal_80 - 1.06));
   });
 
   it('58 mm: productos devueltos y cuotas tampoco parten montos ni fechas', () => {

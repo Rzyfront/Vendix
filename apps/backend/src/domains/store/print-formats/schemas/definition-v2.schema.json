@@ -417,6 +417,10 @@
       "type": "string",
       "maxLength": 100000,
       "description": "Plantilla Handlebars opcional. Máximo 100KB (~10K tokens). Se compila en runtime. Validación de balance de `{{` y `}}` se aplica en código (no schema)."
+    },
+    "show_item_values": {
+      "type": "boolean",
+      "description": "QUI-1506 · Solo `kitchen_ticket`: la comanda muestra el valor de cada producto. Ausente = apagado."
     }
   },
   "examples": [

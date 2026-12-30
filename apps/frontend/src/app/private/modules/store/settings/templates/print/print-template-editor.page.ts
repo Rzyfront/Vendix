@@ -14,6 +14,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { catchError, firstValueFrom, map, of, switchMap } from 'rxjs';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { ToggleComponent } from '../../../../../../shared/components/toggle/toggle.component';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
@@ -147,6 +148,7 @@ const NOT_EDITABLE_HERE_NOTE =
     TemplateVexProposalBarComponent,
     TemplateVexHostComponent,
     TicketLogoSizeComponent,
+    ToggleComponent,
   ],
   providers: [TemplateVariableTargetRegistry],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -271,6 +273,26 @@ const NOT_EDITABLE_HERE_NOTE =
             (definitionChanged)="onDefinitionChanged($event)"
             (applyToAll)="logoSizeToApply.set($event)"
           />
+        }
+
+        @if (canEdit() && facade.editorFormatType() === 'kitchen_ticket' && facade.draftDefinition(); as draft) {
+          <section
+            class="flex items-center gap-3 rounded-2xl border border-border bg-surface p-3 md:p-4"
+            data-testid="print-editor-item-values"
+          >
+            <div class="min-w-0 flex-1">
+              <h3 class="text-sm font-semibold text-text-primary">Valor de los productos</h3>
+              <p class="mt-1 text-xs text-text-secondary">
+                Muestra a la derecha de cada producto lo que cuesta en la orden, con sus adiciones.
+              </p>
+            </div>
+            <app-toggle
+              ariaLabel="Valor de los productos"
+              [checked]="draft.show_item_values === true"
+              [disabled]="facade.isSaving() || vex.previewing()"
+              (toggled)="setItemValues(draft, $event)"
+            />
+          </section>
         }
 
         <app-template-edit-tabs
@@ -963,6 +985,11 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     // A read-only template never becomes dirty.
     if (!this.canEdit()) return;
     this.facade.updateDraftDefinition(() => definition);
+  }
+
+  /** QUI-1506: `false` is stored too, so it also turns off the one of an assigned template. */
+  protected setItemValues(draft: PrintFormatDefinition, show_item_values: boolean): void {
+    this.onDefinitionChanged({ ...draft, show_item_values });
   }
 
   /** A click on the paper opens that block's properties (on a phone, the edit tab). */

@@ -20,6 +20,7 @@ import {
   ticketPhrase,
   type KdsVoiceKind,
 } from '../utils/kds-voice-phrases.util';
+import type { KdsDeliverableTypes } from '../utils/kds-deliverable-types';
 import { isCooking, KdsVoiceTracker, type KdsVoiceEvent } from '../utils/kds-voice-tracker.util';
 import { KdsVoicePlayerService } from './kds-voice-player.service';
 import { KdsVoicePreferencesService } from './kds-voice-preferences.service';
@@ -36,6 +37,8 @@ export interface KdsVoiceView {
   available: boolean;
   /** QUI-1458 — «Entregas automáticas» encendida en la tienda. */
   autoDelivery?: boolean;
+  /** QUI-1505 — qué pedidos entrega la cocina: si no es ella, la voz dice quién. */
+  deliverableTypes?: KdsDeliverableTypes;
 }
 
 export interface KdsVoiceNotice {
@@ -119,6 +122,7 @@ export class KdsVoiceService {
   private readonly storeVoice = inject(StoreVoiceModeService);
 
   private readonly tracker = new KdsVoiceTracker();
+  private deliverableTypes?: KdsDeliverableTypes;
   private readonly phrases = new Map<string, ArrayBuffer>();
   private queue: Announcement[] = [];
   private current: Announcement | null = null;
@@ -213,6 +217,7 @@ export class KdsVoiceService {
 
   observe(view: KdsVoiceView): void {
     this.tickets = view.tickets;
+    this.deliverableTypes = view.deliverableTypes;
     if (view.stationId !== this.stationId || !view.available) {
       this.stationId = view.stationId;
       this.tracker.reset();
@@ -281,7 +286,7 @@ export class KdsVoiceService {
       const { kind, ticket } = event;
       if (kind !== 'delayed') this.forgetOlder(ticket);
       if (this.preferences.announces(kind)) {
-        this.queue.push({ kind, ticketId: ticket.id, phrase: ticketPhrase(kind, ticket) });
+        this.queue.push({ kind, ticketId: ticket.id, phrase: ticketPhrase(kind, ticket, this.deliverableTypes) });
       }
     }
     void this.speakQueue();
@@ -367,7 +372,7 @@ export class KdsVoiceService {
       return [
         item.kind === 'expired'
           ? item
-          : { ...item, phrase: ticketPhrase(item.kind, ticket) },
+          : { ...item, phrase: ticketPhrase(item.kind, ticket, this.deliverableTypes) },
       ];
     });
   }

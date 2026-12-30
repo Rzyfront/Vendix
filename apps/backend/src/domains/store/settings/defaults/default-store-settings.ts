@@ -2,6 +2,7 @@ import { StoreSettings } from '../interfaces/store-settings.interface';
 import { CURRENT_SCHEMA_VERSION } from '../migrations/settings-migrator.service';
 import { createDefaultFiscalStatusBlock } from '@common/interfaces/fiscal-status.interface';
 import { StoreIndustry } from '../../stores/dto/index';
+import { KDS_DELIVERABLE_DEFAULTS } from '../../kitchen-fire/kds-deliverable-types';
 
 export function getDefaultStoreSettings(): StoreSettings {
   return {
@@ -580,6 +581,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       kds_voice_enabled: false,
       // QUI-1457 — encendido: «Iniciar» y «Listo» abren la ventana de confirmación.
       kds_confirm_status_change: true,
+      // QUI-1505 — cocina entrega todo menos lo de mesa, como siempre.
+      kds_deliverable_types: { ...KDS_DELIVERABLE_DEFAULTS },
       kds_delivery_mode: 'off',
       // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
       block_close_without_payment: false,

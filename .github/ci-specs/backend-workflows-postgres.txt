@@ -28,6 +28,7 @@ src/domains/store/inventory/shared/services/oversell-available.postgres.integrat
 src/domains/store/inventory/shared/services/stock-batch.postgres.integration.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
 src/domains/store/layaway/layaway-accounting.postgres.integration.spec.ts
+src/domains/store/loyalty/ledger/loyalty-ledger.postgres.integration.spec.ts
 src/domains/store/loyalty/loyalty.postgres.integration.spec.ts
 src/domains/store/loyalty/passes/passes.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts

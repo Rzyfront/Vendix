@@ -23126,6 +23126,7 @@ model loyalty_evaluations {
   paid_at                DateTime? @db.Timestamptz(6)
   customer_id_at_payment Int?
   evaluated_at           DateTime  @default(now()) @db.Timestamptz(6)
+  /// Versión del programa con que se midió: la conserva al volver a evaluarla. 0 = sin medir.
   version                Int       @default(1)
 
   store   stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
