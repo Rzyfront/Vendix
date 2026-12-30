@@ -2502,7 +2502,7 @@ export class OrderDetailsPageComponent {
    */
   readonly pendingKitchenItems = computed<OrderItem[]>(() => {
     const waiting = new Set(this.unfiredKitchenItems().map((it) => it.id));
-    // QUI-1507 — cocina física: también lo que solo va en la comanda.
+    // QUI-1507 — cocina física e híbrida: también lo que solo va en la comanda.
     for (const id of this.order()?.kitchen_paper_pending_item_ids ?? []) waiting.add(id);
     return (this.order()?.order_items ?? []).filter((it) => waiting.has(it.id));
   });

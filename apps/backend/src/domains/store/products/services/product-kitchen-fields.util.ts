@@ -93,6 +93,7 @@ export function resolveKitchenFields(
     product_type?: string | null;
     kds_id?: number | null;
     kds_delivery?: boolean | null;
+    paper_delivery?: boolean | null;
   } | null,
   context: KitchenContext,
 ): KitchenResolution {
@@ -176,15 +177,17 @@ export function resolveKitchenFields(
   const { station } = row;
   if (station === undefined || station === '') return result;
   // La estación aplica a platos y, desde QUI-1278, a productos con entrega
-  // por KDS (no marcados «No»).
+  // por KDS (no marcados «No»). QUI-1518 — también a los elegidos para la
+  // comanda de papel, igual que en la edición masiva.
   if (
     type !== 'prepared' &&
-    (type === 'service' || effectiveKdsDelivery === false)
+    (type === 'service' ||
+      (effectiveKdsDelivery === false && existing?.paper_delivery !== true))
   ) {
     result.warnings.push({
       code: 'KITCHEN_STATION_ONLY_PREPARED',
       message:
-        'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS: se ignora en esta fila.',
+        'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS o incluidos en la comanda: se ignora en esta fila.',
       field: 'kitchen_station',
     });
     return result;

@@ -253,7 +253,7 @@ export abstract class TableAccountActions {
     ),
   );
 
-  /** QUI-1507 — cocina física: lo elegido que no se prepara y aún no sale en la comanda. */
+  /** QUI-1507 — cocina física e híbrida: lo elegido que no se prepara y aún no sale en la comanda. */
   protected readonly paperPendingIds = computed<ReadonlySet<number>>(
     () => new Set(this.session()?.order?.kitchen_paper_pending_item_ids ?? []),
   );

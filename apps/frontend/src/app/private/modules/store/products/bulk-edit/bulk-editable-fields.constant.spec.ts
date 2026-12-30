@@ -38,6 +38,7 @@ import {
 } from './bulk-edit-field-control.component';
 import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
 import {
+  getBulkEditCatalogGroups,
   isMissingBulkBrand,
   isMissingBulkCategories,
   isValidOptionalRoundTo,
@@ -49,8 +50,11 @@ import {
   type BulkEditFieldContext,
 } from './bulk-edit.interface';
 
-function keysOf(ctx: BulkEditFieldContext, groupKey?: string): string[] {
-  return getVisibleBulkEditGroups(ctx)
+function keysOf(
+  ctx: Omit<BulkEditFieldContext, 'kitchenMode'> & Partial<BulkEditFieldContext>,
+  groupKey?: string,
+): string[] {
+  return getVisibleBulkEditGroups({ kitchenMode: 'hybrid', ...ctx })
     .filter((group) => !groupKey || group.key === groupKey)
     .flatMap((group) => group.fields.map((field) => field.key as string));
 }
@@ -76,6 +80,18 @@ describe('bulk-editable-fields registry (QUI-752)', () => {
     const retail = keysOf({ targetType: 'physical', industries: ['retail'] });
     expect(retail).not.toContain('kds_delivery');
     expect(retail).not.toContain('paper_delivery');
+  });
+
+  it('QUI-1518: Física solo ofrece la comanda, Virtual solo el KDS, Híbrida las dos', () => {
+    const offered = { physical: ['paper_delivery'], virtual: ['kds_delivery'], hybrid: ['kds_delivery', 'paper_delivery'] };
+    for (const kitchenMode of ['physical', 'virtual', 'hybrid'] as const) {
+      const ctx = { targetType: 'physical' as const, industries: ['restaurant'], kitchenMode };
+      const delivery = (keys: string[]) => keys.filter((key) => key.endsWith('_delivery')).sort();
+      expect(delivery(keysOf(ctx))).withContext(kitchenMode).toEqual(offered[kitchenMode]);
+      // Lo que pinta la página: tampoco deshabilitada con motivo.
+      const shown = getBulkEditCatalogGroups(ctx).flatMap((group) => group.fields.map((field) => field.key as string));
+      expect(delivery(shown)).withContext(kitchenMode).toEqual(offered[kitchenMode]);
+    }
   });
 
   it('prepared sin industria restaurant no incluye kds_id', () => {
@@ -965,7 +981,7 @@ describe('QUI-1122 — duración en la edición masiva', () => {
 
 describe('T37.5 — impuestos en la edición masiva', () => {
   const groups = () =>
-    getVisibleBulkEditGroups({ targetType: 'physical', industries: ['retail'] });
+    getVisibleBulkEditGroups({ targetType: 'physical', industries: ['retail'], kitchenMode: 'virtual' });
   const taxField = (approver: boolean) =>
     lockTaxField(groups(), approver)
       .flatMap((group) => group.fields)

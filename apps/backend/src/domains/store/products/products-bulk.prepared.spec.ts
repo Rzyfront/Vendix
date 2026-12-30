@@ -243,6 +243,14 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
     expect(soda.kds_id).toBeUndefined();
   });
 
+  it('QUI-1518: con KDS en «No», un producto elegido para la comanda conserva la estación de la fila', async () => {
+    db = [product({ id: 1, name: 'Agua', sku: 'AG-1', product_type: 'physical', kds_delivery: false, paper_delivery: true })];
+    const buffer = csv(H, 'Agua,AG-1,3000,físico,Parrilla,');
+    expect(codes((await analyze(buffer)).products[0].warnings)).not.toContain('KITCHEN_STATION_ONLY_PREPARED');
+    await load(buffer);
+    expect(productsService.update.mock.calls[0][1]).toMatchObject({ kds_id: 10 });
+  });
+
   it('«Tipo» vacío o plantilla antigua sin columnas: conserva tipo y estación; nuevo = físico', async () => {
     db = [product({ id: 1, name: 'A', sku: 'A-1', product_type: 'prepared', kds_id: 10 })];
     const old = csv('Nombre,SKU,Precio Venta', 'A,A-1,2000', 'N,N-1,1000');

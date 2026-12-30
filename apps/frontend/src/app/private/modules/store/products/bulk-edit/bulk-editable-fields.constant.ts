@@ -798,6 +798,7 @@ export const BULK_EDITABLE_FIELDS = [
     control: 'selector',
     productTypes: STOCKABLE_TYPES,
     requiresIndustry: 'restaurant',
+    kitchenOutput: 'screen',
     options: KDS_DELIVERY_OPTIONS,
   },
   {
@@ -811,6 +812,7 @@ export const BULK_EDITABLE_FIELDS = [
     control: 'selector',
     productTypes: STOCKABLE_TYPES,
     requiresIndustry: 'restaurant',
+    kitchenOutput: 'paper',
     options: KDS_DELIVERY_OPTIONS,
   },
 
@@ -1340,6 +1342,19 @@ export function isBulkEditFieldIndustryAllowed(
   return true;
 }
 
+/**
+ * QUI-1518 — `true` si el modo de cocina tiene la salida del campo: Física solo
+ * papel, Virtual solo pantalla, Híbrida las dos. Igual que en la ficha.
+ */
+export function isBulkEditFieldKitchenAllowed(
+  field: BulkEditableField,
+  ctx: BulkEditFieldContext,
+): boolean {
+  if (field.kitchenOutput === 'screen') return ctx.kitchenMode !== 'physical';
+  if (field.kitchenOutput === 'paper') return ctx.kitchenMode !== 'virtual';
+  return true;
+}
+
 /** `true` si el campo aplica al tipo objetivo elegido. */
 export function isBulkEditFieldTypeAllowed(
   field: BulkEditableField,
@@ -1357,6 +1372,7 @@ export function getVisibleBulkEditFields(
 ): readonly BulkEditableField[] {
   return (BULK_EDITABLE_FIELDS as readonly BulkEditableField[]).filter(
     (field) =>
+      isBulkEditFieldKitchenAllowed(field, ctx) &&
       isBulkEditFieldTypeAllowed(field, ctx) &&
       isBulkEditFieldIndustryAllowed(field, ctx),
   );
@@ -1430,14 +1446,18 @@ function missingIndustryReason(industry: string | null): string {
  * Catálogo COMPLETO (QUI-1410): lo que no aplica también se devuelve, con su
  * `lockedReason`, para que se vea deshabilitado en vez de desaparecer. Dentro
  * de cada grupo va primero lo disponible, y los grupos sin nada disponible van
- * al final.
+ * al final. Lo que no existe en el modo de cocina de la tienda no se devuelve
+ * (QUI-1518).
  */
 export function getBulkEditCatalogGroups(
   ctx: BulkEditFieldContext,
 ): readonly BulkEditVisibleGroup[] {
   const groups = BULK_EDIT_FIELD_GROUPS.map((group) => {
     const fields = (BULK_EDITABLE_FIELDS as readonly BulkEditableField[])
-      .filter((field) => field.group === group.key)
+      .filter(
+        (field) =>
+          field.group === group.key && isBulkEditFieldKitchenAllowed(field, ctx),
+      )
       .map((field) => {
         const lockedReason = describeBulkEditUnavailable(field, ctx);
         return lockedReason ? { ...field, lockedReason } : field;

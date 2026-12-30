@@ -1527,6 +1527,7 @@ export class ProductsBulkService {
         product_type: true,
         kds_id: true,
         kds_delivery: true,
+        paper_delivery: true,
       },
     });
     const skuMap = new Map<
@@ -1540,6 +1541,7 @@ export class ProductsBulkService {
         product_type: BulkProductType;
         kds_id: number | null;
         kds_delivery: boolean | null;
+        paper_delivery: boolean | null;
       }
     >();
     // Solo dueños NO archivados: un archivado no ocupa el slug.
@@ -1569,6 +1571,7 @@ export class ProductsBulkService {
             product_type: p.product_type ?? 'physical',
             kds_id: p.kds_id ?? null,
             kds_delivery: p.kds_delivery ?? null,
+            paper_delivery: p.paper_delivery ?? null,
           });
         }
       }
@@ -1672,6 +1675,7 @@ export class ProductsBulkService {
         product_type: string | null;
         kds_id: number | null;
         kds_delivery: boolean | null;
+        paper_delivery: boolean | null;
         track_inventory?: boolean;
       }
     >();
@@ -2329,6 +2333,7 @@ export class ProductsBulkService {
             kitchen.kdsDelivery !== undefined
               ? kitchen.kdsDelivery
               : (existingForType?.kds_delivery ?? null),
+          paper_delivery: existingForType?.paper_delivery ?? null,
           track_inventory: item.track_inventory,
         });
       }
@@ -3549,7 +3554,8 @@ export class ProductsBulkService {
             PRODUCT_TYPE_CELL_LABELS[p.product_type as BulkProductType] ?? '',
           'Estación de cocina':
             p.product_type === 'prepared' ||
-            (p.product_type !== 'service' && p.kds_delivery !== false)
+            (p.product_type !== 'service' &&
+              (p.kds_delivery !== false || p.paper_delivery === true))
               ? (p.kds?.name ?? '')
               : '',
           // QUI-1278 — vacío = según la tienda; al recargar se conserva.

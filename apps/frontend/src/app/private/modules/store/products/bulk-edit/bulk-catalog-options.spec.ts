@@ -140,9 +140,9 @@ describe('Edición masiva completa (QUI-1410)', () => {
 
   describe('cambiar', () => {
     const contexts: BulkEditFieldContext[] = [
-      { targetType: 'physical', industries: ['retail'] },
-      { targetType: 'service', industries: ['service'] },
-      { targetType: 'prepared', industries: ['restaurant', 'manufacturing'] },
+      { targetType: 'physical', industries: ['retail'], kitchenMode: 'hybrid' },
+      { targetType: 'service', industries: ['service'], kitchenMode: 'hybrid' },
+      { targetType: 'prepared', industries: ['restaurant', 'manufacturing'], kitchenMode: 'hybrid' },
     ];
 
     it('todas las opciones se ven siempre: las que no aplican, con motivo', () => {
@@ -160,6 +160,7 @@ describe('Edición masiva completa (QUI-1410)', () => {
       const mixed = getBulkEditCatalogGroups({
         targetType: 'physical',
         industries: ['service'],
+        kitchenMode: 'hybrid',
       }).flatMap((g) => g.fields);
       expect(
         mixed.find((field) => field.key === 'requires_booking')!.lockedReason,
@@ -187,6 +188,7 @@ describe('Edición masiva completa (QUI-1410)', () => {
           getBulkEditCatalogGroups({
             targetType: 'physical',
             industries: ['restaurant'],
+            kitchenMode: 'hybrid',
           }),
         );
         fixture.detectChanges();

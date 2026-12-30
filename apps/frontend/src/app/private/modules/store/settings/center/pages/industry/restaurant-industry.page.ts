@@ -12,6 +12,7 @@ import { SettingRowComponent } from '../../components/setting-row.component';
 import { SettingsGroupComponent } from '../../components/settings-group.component';
 import { SettingsPageStateComponent } from '../../components/settings-page-state.component';
 import { openGroupIds } from '../../settings-open-groups';
+import { normalizeHybridPrintTrigger } from '../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { StoreSettingsDraft } from '../../store-settings-draft';
 
 /** Industria › Restaurante: mesas, cocina, tickets y pantallas. */
@@ -57,6 +58,7 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
                 entry="comanda-sin-preparar"
                 name="Incluir en la comanda productos que no se preparan"
                 hint="Como agua o gaseosa: salen al final, en «Para entregar»"
+                [warning]="looseSheetWarning()"
                 layout="stacked"
               >
                 <app-setting-choice
@@ -147,6 +149,17 @@ export class RestaurantIndustryPage {
   protected readonly printsOnPaper = computed(
     () => this.isPhysical() || this.draft.restaurant().kitchen_mode === 'hybrid',
   );
+  /** QUI-1518 — sin plato en la hoja nadie toca «Iniciar», y con «Al preparar» no sale sola. */
+  protected readonly looseSheetWarning = computed(() => {
+    const { kitchen_mode, hybrid_printing, paper_delivery_mode } = this.draft.restaurant();
+    const waits =
+      kitchen_mode === 'hybrid' &&
+      (paper_delivery_mode ?? 'off') !== 'off' &&
+      normalizeHybridPrintTrigger(hybrid_printing?.print_trigger) === 'on_preparation';
+    return waits
+      ? 'Con «Al preparar», si su comanda no lleva platos no sale sola: usa «Imprimir comanda»'
+      : '';
+  });
   /** Same rule as Comandas: only with screens, and who may change the store settings. */
   protected readonly canChangeScreens = computed(
     () => !this.isPhysical() && this.canChangeSettings(),

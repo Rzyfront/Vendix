@@ -21,8 +21,12 @@ describe('Industria › Restaurante', () => {
   let api: jasmine.SpyObj<StoreSettingsService>;
   let fixture: ComponentFixture<RestaurantIndustryPage>;
 
-  async function open(mode: KitchenMode, canUpdate = true): Promise<void> {
-    let stored = { restaurant: { kitchen_mode: mode } } as StoreSettings;
+  async function open(
+    mode: KitchenMode,
+    canUpdate = true,
+    extra: Partial<NonNullable<StoreSettings['restaurant']>> = {},
+  ): Promise<void> {
+    let stored = { restaurant: { kitchen_mode: mode, ...extra } } as StoreSettings;
     const answer = () => ({ success: true, data: stored }) as ApiResponse<StoreSettings>;
     api = jasmine.createSpyObj<StoreSettingsService>('StoreSettingsService', ['getSettings', 'saveSettingsNow']);
     api.getSettings.and.callFake(() => of(answer()));
@@ -103,6 +107,16 @@ describe('Industria › Restaurante', () => {
     expect(api.saveSettingsNow.calls.mostRecent().args[0]).toEqual({
       restaurant: { kds_delivery_mode: 'selected' },
     } as never);
+  });
+
+  it('en Híbrida avisa que con «Al preparar» una comanda sin platos no sale sola', async () => {
+    const LOOSE = 'si su comanda no lleva platos no sale sola';
+    await open('hybrid', true, { hybrid_printing: { print_trigger: 'on_preparation' } });
+    expect(text()).not.toContain(LOOSE);
+    await choose('Todos los físicos', card('Cocina')!);
+    expect(card('Cocina')!.textContent).toContain(LOOSE);
+    await choose('Al enviar', card('Cocina')!);
+    expect(text()).not.toContain(LOOSE);
   });
 
   it('al pasar a Física sin guardar aún, la opción sale una sola vez, en «Cocina»', async () => {

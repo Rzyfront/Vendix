@@ -77,6 +77,7 @@ import {
   type StickyHeaderActionButton,
 } from '../../../../../shared/components/index';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
+import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import {
   UomService,
   type UnitOfMeasure,
@@ -201,6 +202,7 @@ export class ProductsBulkEditPageComponent {
   private readonly brandsService = inject(BrandsService);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly kdsStationsService = inject(KdsStationsService);
+  private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   private readonly plantsService = inject(ManufacturingPlantsService);
   private readonly officialFiscal = inject(StoreOfficialFiscalService);
   private readonly toastService = inject(ToastService);
@@ -353,6 +355,7 @@ export class ProductsBulkEditPageComponent {
     targetType: this.targetType(),
     industries: this.industries(),
     currentTypes: this.currentTypes(),
+    kitchenMode: this.kitchenTicketPrint.kitchenMode(),
   }));
 
   readonly typeOptions = computed(() =>

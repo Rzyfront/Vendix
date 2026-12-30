@@ -10,8 +10,8 @@ describe('printableKitchenTicketIds (QUI-1518)', () => {
     expect(printableKitchenTicketIds([row(1), row(2, true)], [3, 1], true)).toEqual([1, 3]);
   });
 
-  it('en híbrida, si no hay otra cosa, se puede imprimir lo de la pantalla', () => {
-    expect(printableKitchenTicketIds([row(2, true)], undefined, true)).toEqual([2]);
+  it('en híbrida, si solo hay algo de la pantalla, no hay comanda para imprimir', () => {
+    expect(printableKitchenTicketIds([row(2, true)], undefined, true)).toEqual([]);
   });
 
   it('en los demás modos no cambia, y lo cancelado nunca cuenta', () => {

@@ -11,7 +11,7 @@ interface TicketRow {
  *
  * QUI-1518 — en híbrida, lo que solo está «Por entregar» en el KDS no es una
  * comanda: sale en papel si se eligió para el papel. Si la orden no tiene nada
- * más, se conserva para que quien toque el botón pueda imprimirlo.
+ * más, no hay comanda, igual que en la confirmación de la venta.
  */
 export function printableKitchenTicketIds(
   items: ReadonlyArray<{ kitchen_ticket_items?: readonly TicketRow[] | null }>,
@@ -20,10 +20,11 @@ export function printableKitchenTicketIds(
 ): number[] {
   const rows = items
     .flatMap((item) => item.kitchen_ticket_items ?? [])
-    .filter((row) => row.status !== 'cancelled' && row.kitchen_ticket?.status !== 'cancelled');
-  const idsOf = (list: readonly TicketRow[]) => [
-    ...new Set([...list.map((row) => row.kitchen_ticket_id), ...(paperTicketIds ?? [])]),
-  ];
-  const sheets = idsOf(isHybridKitchen ? rows.filter((row) => !row.is_delivery_only) : rows);
-  return sheets.length > 0 ? sheets : idsOf(rows);
+    .filter(
+      (row) =>
+        row.status !== 'cancelled' &&
+        row.kitchen_ticket?.status !== 'cancelled' &&
+        !(isHybridKitchen && row.is_delivery_only),
+    );
+  return [...new Set([...rows.map((row) => row.kitchen_ticket_id), ...(paperTicketIds ?? [])])];
 }
