@@ -53,9 +53,9 @@ export interface RunStockCatalog {
 const CREATES: ReadonlySet<string> = new Set(['create', 'upsert']);
 
 /** Statuses of the other part of «Dividir» that leave nothing in the store: it never loads, or it was undone. */
-const PART_WITHOUT_PRODUCTS: ReadonlySet<string> = new Set(['cancelled', 'expired', 'failed', 'reverted']);
+export const PART_WITHOUT_PRODUCTS: ReadonlySet<string> = new Set(['cancelled', 'expired', 'failed', 'reverted']);
 /** The ones that already loaded: what counts is in the store. */
-const PART_LOADED: ReadonlySet<string> = new Set(['completed', 'partial', 'reverting', 'partially_reverted']);
+export const PART_LOADED: ReadonlySet<string> = new Set(['completed', 'partial', 'reverting', 'partially_reverted']);
 
 interface ProductsTree {
   previewTree(rows: ImportStagingRow[]): Promise<ProductsPreviewGroup[]>;

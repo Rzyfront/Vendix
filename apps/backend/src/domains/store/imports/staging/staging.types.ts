@@ -44,9 +44,10 @@ export interface ImportTargetCard {
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
  * and `opening_includes_advances` ask one card per account, and
  * `opening_includes_subledgers` one for the stock, the receivables and the
- * payables: there it carries which (§6.4, §18.6.1).
+ * payables: there it carries which (§6.4, §18.6.1). Next to the `location` card
+ * of a table, `location:new` asks whether to create the warehouses it names (u6-07).
  */
-const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers'];
+const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers', 'location'];
 export const importDecisionKey = (kind: string, column?: string | null): string => (column && COLUMN_KINDS.includes(kind) ? `${kind}:${column}` : kind);
 
 /**
