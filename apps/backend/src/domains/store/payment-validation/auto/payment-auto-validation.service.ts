@@ -32,6 +32,17 @@ const UNPAID_STATES = ['pending', 'cancelled'];
 /** Pasado este tiempo, una transferencia ya cobrada sin su aviso la revisa una persona. */
 const COLLECTED_SWEEP_MS = 24 * 60 * 60_000;
 
+/** La pausa se avisa si dura: un fallo de lectura o un cambio de plan en curso no alarman. */
+const PAUSE_NOTICE_AFTER_MS = 30 * 60_000;
+
+type PauseCause = 'plan' | 'ai_off' | 'ai_balance';
+
+const PAUSE_TEXT: Record<PauseCause, string> = {
+  plan: 'Tu plan no incluye la validación automática con IA. Tus ajustes se conservan y vuelve sola cuando tu plan la incluya.',
+  ai_off: 'Requiere la IA encendida. Enciéndela en Pagos, en la pestaña del asistente, para que vuelva a validar.',
+  ai_balance: 'Requiere IA y no hay saldo disponible. Sigue sola cuando vuelva el saldo.',
+};
+
 /**
  * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
  * delega: confirmar, reservar el aviso y dejar el registro lo hace
@@ -44,6 +55,8 @@ const COLLECTED_SWEEP_MS = 24 * 60 * 60_000;
 @Injectable()
 export class PaymentAutoValidationService {
   private readonly logger = new Logger(PaymentAutoValidationService.name);
+  /** Tiendas en pausa vistas por este proceso: desde cuándo, y si ya se avisó. */
+  private readonly paused = new Map<number, { cause: PauseCause; since: number; told: boolean }>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -78,7 +91,12 @@ export class PaymentAutoValidationService {
     const settings = await this.matching.getSettings();
     const since = settings.auto_enabled_at;
     if (!settings.enabled || settings.mode !== 'auto' || !since) return 0;
-    if (!settings.ai_enabled || !(await this.planAllows()) || !(await this.aiAvailable())) return 0;
+    const cause = await this.pauseCause(settings);
+    if (cause) {
+      await this.notifyPaused(cause);
+      return 0;
+    }
+    this.paused.delete(RequestContextService.getStoreId() as number);
     const collectedSince = new Date(Math.max(since.getTime(), Date.now() - COLLECTED_SWEEP_MS));
     const pending = (await this.matching.loadPendingPayments({ from: collectedSince })).filter(
       (payment) => payment.source_type !== 'payment_request' && payment.registered_at.getTime() >= since.getTime(),
@@ -97,6 +115,52 @@ export class PaymentAutoValidationService {
       }
     }
     return validated;
+  }
+
+  private async pauseCause(settings: ResolvedAssistantSettings): Promise<PauseCause | null> {
+    if (!(await this.planAllows())) return 'plan';
+    if (!settings.ai_enabled) return 'ai_off';
+    return (await this.aiAvailable()) ? null : 'ai_balance';
+  }
+
+  /**
+   * Avisa una vez por causa que la automática quedó en pausa. Si después volvió
+   * a validar, una pausa nueva se avisa otra vez. Nunca frena el barrido.
+   */
+  private async notifyPaused(cause: PauseCause): Promise<void> {
+    const storeId = RequestContextService.getStoreId() as number;
+    let pause = this.paused.get(storeId);
+    if (pause?.cause !== cause) {
+      pause = { cause, since: Date.now(), told: false };
+      this.paused.set(storeId, pause);
+    }
+    if (pause.told || Date.now() - pause.since < PAUSE_NOTICE_AFTER_MS) return;
+    try {
+      const last = await this.prisma.payment_validation_records.findFirst({
+        where: { store_id: storeId, validation_source: 'assistant', validated_at: { not: null } },
+        orderBy: { validated_at: 'desc' },
+        select: { id: true },
+      });
+      const key = `payment_auto_paused:${cause}:${last?.id ?? 0}`;
+      const sent = await this.prisma.notifications.findFirst({
+        where: { store_id: storeId, type: 'payment_auto_validated', data: { path: ['pause_key'], equals: key } },
+        select: { id: true },
+      });
+      if (!sent) {
+        await this.notifications.createAndBroadcast(
+          storeId,
+          'payment_auto_validated',
+          'La validación automática de pagos está en pausa',
+          `${PAUSE_TEXT[cause]} Mientras tanto, una persona valida cada pago.`,
+          { route: '/admin/payments/assistant', pause_key: key },
+          { dedupe_key: key, rethrow: true },
+        );
+      }
+      pause.told = true;
+    } catch (error) {
+      // Sin avisar todavía: la vuelta siguiente lo intenta otra vez.
+      this.logger.warn(`PAYVAL_AUTO pause notification failed store=${storeId}: ${(error as Error)?.message}`);
+    }
   }
 
   /** `true` solo si ESTA llamada validó el pago. */

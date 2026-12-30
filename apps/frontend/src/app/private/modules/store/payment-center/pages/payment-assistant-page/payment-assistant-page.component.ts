@@ -100,10 +100,10 @@ export class PaymentAssistantPageComponent {
   /** On, but the store has not accepted the current disclaimer: it only suggests (QUI-1464). */
   readonly disclaimerPending = computed(() => {
     const s = this.settings();
-    return !!s?.enabled && s.mode === 'auto' && s.auto_plan.included && !!this.disclaimer.current()?.pending;
+    return !!s?.enabled && s.mode === 'auto' && !!s.auto_plan?.included && !!this.disclaimer.current()?.pending;
   });
   /** Plans that include the automatic validation, as the person reads them (QUI-1522). */
-  readonly autoPlanNames = computed(() => this.settings()?.auto_plan.plans.join(' o ') || 'AI Business');
+  readonly autoPlanNames = computed(() => this.settings()?.auto_plan?.plans.join(' o ') || 'AI Business');
   /** The automatic validation always works with AI: while it is chosen, the AI cannot be turned off. */
   readonly aiLocked = computed(() => {
     const s = this.settings();
@@ -119,7 +119,7 @@ export class PaymentAssistantPageComponent {
   readonly autoActiveText = computed(() => {
     const s = this.settings();
     if (s?.mode !== 'auto' || !s.auto?.enabled_at) return '';
-    if (!s.auto_plan.included) return 'En pausa: tu plan no la incluye. Tus ajustes se conservan.';
+    if (!s.auto_plan?.included) return 'En pausa: tu plan no la incluye. Tus ajustes se conservan.';
     if (!s.ai.enabled) return 'En pausa: requiere IA. Enciéndela más abajo, en «Inteligencia artificial».';
     if (this.aiNoBalance()) return 'En pausa: requiere IA y ahora no hay saldo. Sigue sola cuando vuelva el saldo.';
     if (this.disclaimerPending()) return 'En pausa: falta aceptar el aviso de responsabilidad.';

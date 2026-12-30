@@ -374,6 +374,12 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
         }
       });
 
+      it('a server that does not say yet whether the plan includes it does not break the page', async () => {
+        const fixture = setup(active({ ...locked([]), auto_plan: undefined }));
+        await flush();
+        expect(textOf(fixture)).toContain('está disponible en el plan AI Business.');
+      });
+
       it('a store that had it and changed plan sees it paused with its settings kept, and can go back', async () => {
         disclaimer.current.set({ ...DISCLAIMER, pending: true });
         const fixture = setup(active({ auto_threshold: 91, ...locked([]) }));

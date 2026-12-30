@@ -66,8 +66,8 @@ export interface AssistantSettings {
   supported_banks: AssistantSupportedBank[];
   ai: { available: boolean; enabled: boolean };
   mode_options: AssistantModeOption[];
-  /** Does the plan include the automatic validation? If not, the plans on sale that do (QUI-1522). */
-  auto_plan: { included: boolean; plans: string[] };
+  /** Does the plan include the automatic validation? If not, the plans on sale that do. Missing on a server older than QUI-1522: treated as not included. */
+  auto_plan?: { included: boolean; plans: string[] };
   /** Who turned the automatic validation on and when; null while it is off. */
   auto?: { enabled_at: string | null; enabled_by: string | null } | null;
   limits: AssistantLimits;

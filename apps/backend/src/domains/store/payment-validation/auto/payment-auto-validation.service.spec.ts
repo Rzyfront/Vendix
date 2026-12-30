@@ -98,6 +98,8 @@ function build() {
     /** Lo que responden el plan y el saldo de IA de la tienda. */
     planIncludes: true,
     aiAllowed: true,
+    /** Avisos de pausa ya guardados, de este servidor o de otro. */
+    sentPauses: [] as string[],
   };
 
   const tables: Record<string, any> = {
@@ -159,6 +161,7 @@ function build() {
       },
     },
     payment_ai_analyses: { findMany: async () => state.analyses },
+    notifications: { findFirst: async ({ where }: any) => state.sentPauses.find((key) => key === where.data.equals) ?? null },
     ...Object.fromEntries(
       OUTSIDE_ORDERS.map((name) => [name, {
         findMany: async (args: any) => {
@@ -633,6 +636,73 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
 
       Object.assign(t.state, before);
       expect(await t.sweep()).toBe(1);
+    });
+
+    describe('aviso de pausa', () => {
+      let now: number;
+      beforeEach(() => {
+        now = REGISTERED.getTime();
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+      });
+      afterEach(() => jest.restoreAllMocks());
+      const later = (minutes: number) => { now += minutes * 60_000; };
+
+      it.each<[string, string, (s: ReturnType<typeof build>['state']) => void]>([
+        ['plan', 'Tu plan no incluye', (s) => { s.planIncludes = false; }],
+        ['ai_off', 'IA encendida', (s) => { s.settings.ai_enabled = false; }],
+        ['ai_balance', 'no hay saldo', (s) => { s.aiAllowed = false; }],
+      ])('si la pausa dura, avisa una sola vez (%s)', async (cause, text, change) => {
+        const t = build();
+        change(t.state);
+        await t.sweep();
+        later(29);
+        await t.sweep();
+        expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
+        later(1);
+        // Un fallo al avisar no frena el barrido y se reintenta.
+        t.notifications.createAndBroadcast.mockRejectedValueOnce(new Error('x'));
+        for (let i = 0; i < 4; i += 1) expect(await t.sweep()).toBe(0);
+        expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(2);
+        const key = `payment_auto_paused:${cause}:0`;
+        expect(t.notifications.createAndBroadcast).toHaveBeenLastCalledWith(
+          STORE, 'payment_auto_validated', expect.stringContaining('en pausa'), expect.stringContaining(text),
+          { route: '/admin/payments/assistant', pause_key: key }, { dedupe_key: key, rethrow: true },
+        );
+      });
+
+      it('una interrupción corta no avisa: al volver, la cuenta empieza de nuevo', async () => {
+        const t = build();
+        t.state.notices = [];
+        t.state.aiAllowed = false;
+        await t.sweep();
+        later(20);
+        t.state.aiAllowed = true;
+        await t.sweep();
+        t.state.aiAllowed = false;
+        await t.sweep();
+        later(20);
+        await t.sweep();
+        expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
+      });
+
+      it('si ya se avisó, otro servidor no repite; tras volver a validar, una pausa nueva sí se avisa', async () => {
+        const t = build();
+        t.state.sentPauses = ['payment_auto_paused:plan:0'];
+        t.state.planIncludes = false;
+        await t.sweep();
+        later(30);
+        await t.sweep();
+        expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
+
+        t.state.planIncludes = true;
+        expect(await t.sweep()).toBe(1);
+        t.notifications.createAndBroadcast.mockClear();
+        t.state.planIncludes = false;
+        await t.sweep();
+        later(30);
+        await t.sweep();
+        expect(t.notifications.createAndBroadcast.mock.calls.map((call) => call[4].pause_key)).toEqual(['payment_auto_paused:plan:50']);
+      });
     });
 
     it('el plan se pierde entre el barrido y el pago: ese pago ya no se valida', async () => {
