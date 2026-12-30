@@ -214,6 +214,13 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
       return { store, sku, other, run };
     };
 
+    it('si no, pregunta aunque la hoja de productos venga de última', async () => {
+      const { store, main } = await booked();
+      const sku = `P-${w.uid()}`;
+      const run = await w.preview(store, [batches(...two(sku, main.code)), stock({ sku, location: main.code, quantity: 60 }), products(sku)]);
+      expect((await cardOf(run))?.suggested.details.differences).toEqual([{ sku, stock: 60, batches: 50, moved: false }]);
+    });
+
     it('si no, pregunta; con «Cargar los lotes» queda la suma de los lotes', async () => {
       const { store, sku, other, run } = await differ();
       await w.answer(store, run, 'document_total', 'batches');

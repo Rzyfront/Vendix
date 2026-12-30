@@ -441,6 +441,16 @@ function asWritten(data: Record<string, unknown>): Record<string, unknown> {
   return { ...rest, ...from };
 }
 
+/**
+ * All that is wrong with row `r` may have been said before its product, or the
+ * unit of it, was known («15 kg» of a product not yet by weight): its cells
+ * are read again to compare them, and what still cannot be read does not count.
+ */
+const STALE_ERRORS = Prisma.sql`NOT EXISTS (
+  SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r."errors") = 'array' THEN r."errors" ELSE '[]'::jsonb END) e
+  WHERE e ->> 'severity' = 'error'
+    AND NOT (e ->> 'field' IN ('quantity', 'unit_cost') OR (e ->> 'field' = 'sku' AND e ->> 'code' = 'not_found')))`;
+
 /** The cells of this sheet by the names {@link withStatedUnits} reads. */
 const MEASURED_FIELDS: Readonly<Record<string, string>> = { quantity: 'stock_quantity', unit_cost: 'cost_price' };
 
@@ -1816,7 +1826,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const batched = apart ? new Set<string>() : await this.inBatches(db, storeId, runId);
     const target: string = apart ? STOCK_KEY : this.key;
     const loads = apart
-      ? Prisma.sql`(r."action" = 'create' OR r."errors" @> ${JSON.stringify([{ code: STOCK_IN_BATCHES }])}::jsonb) AND r."status" NOT IN ('error', 'excluded')`
+      ? Prisma.sql`(((r."action" = 'create' OR r."errors" @> ${JSON.stringify([{ code: STOCK_IN_BATCHES }])}::jsonb) AND r."status" NOT IN ('error', 'excluded'))
+          OR (r."status" = 'error' AND ${STALE_ERRORS}))`
       : Prisma.sql`r."action" = 'create' AND r."status" IN ('valid', 'warning')`;
     const out: InitialStockLine[] = [];
     const taken = new Set<string>();
