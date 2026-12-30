@@ -322,6 +322,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'wallet_transaction.debited': doc('Billetera', null),
   'wallet.credited': doc('Billetera', null),
   'wallet.debited': doc('Billetera', null),
+  // QUI-1492 — `source_id` = loyalty_rewards.id.
+  'loyalty.credit_granted': doc('Premio en saldo a favor', null),
+  'loyalty.credit_reverted': doc('Premio en saldo a favor retirado', null),
   'platform_invoice.payment_received': doc('Pago de la plataforma', null),
   'platform_invoice.payment_refunded': doc('Pago de la plataforma devuelto', null),
   'vendor_support_document.approved': doc('Documento soporte', null),

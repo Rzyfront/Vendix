@@ -29,7 +29,7 @@ describe('Mapeos · toda clave del catálogo tiene grupo en la pantalla (r7 H6)'
     ['un comercio', false],
     ['la plataforma (incluye saas_*)', true],
   ])('ninguna clave de /keys queda sin grupo para %s', (_name, is_platform) => {
-    const keys = buildMappingKeyCatalog(is_platform).map((entry) => entry.key);
+    const keys = buildMappingKeyCatalog(is_platform, true).map((entry) => entry.key);
     expect(keys.some((key) => key.startsWith('saas_'))).toBe(is_platform);
     const orphans = keys.filter((key) => !prefixes.some((prefix) => key.startsWith(prefix)));
     expect(orphans).toEqual([]);
