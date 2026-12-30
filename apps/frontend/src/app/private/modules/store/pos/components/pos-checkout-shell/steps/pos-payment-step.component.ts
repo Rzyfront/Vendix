@@ -886,19 +886,33 @@ export class PosPaymentStepComponent implements OnInit {
     );
   });
   /**
-   * QUI-1528: a saved order in $0 is not charged here: it closes with
-   * «Finalizar Orden» in its detail, so the footer says so. A home delivery
-   * closes through its dispatch instead: its detail has no such action.
+   * QUI-1528: why a $0 total is not finished here and where it closes. A saved
+   * order closes with «Finalizar Orden» in its detail, and an open table bill
+   * with «Cerrar mesa»; products not saved in that bill do not say what it owes,
+   * so the hint does not send the cashier to close it. A home delivery closes
+   * through its dispatch: no hint.
    */
-  private readonly savedZeroOrderHint = computed<string | null>(() => {
+  private readonly zeroTotalHint = computed<string | null>(() => {
     const cart = this.cartState();
     if (!cart || cart.items.length === 0) return null;
-    if (this.editingOrderId() == null && cart.linkedOrderId == null) return null;
-    if (this.tableId() != null || this.sessionId() != null) return null;
     if (this.checkoutIntent() === 'delivery') return null;
-    return cart.hasUnsavedChanges
-      ? 'La orden queda en $0: guárdala y ciérrala con «Finalizar Orden» en su detalle'
-      : 'La orden queda en $0: ciérrala con «Finalizar Orden» en su detalle';
+    const saved = this.editingOrderId() != null || cart.linkedOrderId != null;
+    if (this.sessionId() != null) {
+      if (!saved) return 'La mesa tiene una cuenta abierta: no se puede finalizar en $0 desde aquí';
+      return cart.hasUnsavedChanges
+        ? 'La cuenta queda en $0: guárdala y ciérrala con «Cerrar mesa» en Mesas'
+        : 'La cuenta queda en $0: ciérrala con «Cerrar mesa» en Mesas';
+    }
+    if (saved) {
+      if (this.tableId() != null) return null;
+      return cart.hasUnsavedChanges
+        ? 'La orden queda en $0: guárdala y ciérrala con «Finalizar Orden» en su detalle'
+        : 'La orden queda en $0: ciérrala con «Finalizar Orden» en su detalle';
+    }
+    // Fully discounted, but no direct method can record the $0 payment.
+    return this.allowZeroPayment() && !this.noCharge() && !this.awaitingDefaultMethod()
+      ? 'Para finalizar en $0, activa Efectivo u otro medio de pago directo en la tienda'
+      : null;
   });
   /** True while the collector has nothing to charge («Sin costo» or full discount). */
   readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
@@ -967,8 +981,8 @@ export class PosPaymentStepComponent implements OnInit {
     const partial = c?.isPartialPayment() ?? false;
     let hint: string | null = null;
     if (c && !c.canSubmit()) {
-      if (total === 0 && this.savedZeroOrderHint()) {
-        hint = this.savedZeroOrderHint();
+      if (total === 0 && this.zeroTotalHint()) {
+        hint = this.zeroTotalHint();
       } else if (c.mode() === 'credito') {
         hint = !c.customer() ? 'Selecciona un cliente para vender a crédito' : null;
       } else if (c.bankAccountHint()) {

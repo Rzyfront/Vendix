@@ -280,7 +280,10 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
 
       const onlyGateway = open({ methods: [wompi] });
       expect(onlyGateway.fixture.componentInstance.noCharge()).toBeFalse();
-      expect(onlyGateway.cta().disabled).toBeTrue();
+      expect(onlyGateway.cta()).toEqual(jasmine.objectContaining({
+        disabled: true,
+        hint: 'Para finalizar en $0, activa Efectivo u otro medio de pago directo en la tienda',
+      }));
     });
 
     it('una mesa sin cuenta abierta también se finaliza', () => {
@@ -325,6 +328,22 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
       ]) {
         expect(open(options).cta().hint ?? '').not.toContain('Finalizar Orden');
       }
+    });
+
+    it('una mesa con cuenta abierta en $0 dice cómo cerrarla; sin guardar, no manda a cerrarla', () => {
+      const inputs = { tableId: 4, sessionId: 9 };
+      expect(open({ inputs, cart: { linkedOrderId: 7 } }).cta()).toEqual(jasmine.objectContaining({
+        disabled: true,
+        hint: 'La cuenta queda en $0: ciérrala con «Cerrar mesa» en Mesas',
+      }));
+      expect(open({ inputs, cart: { linkedOrderId: 7, hasUnsavedChanges: true } }).cta().hint).toContain('guárdala');
+      expect(open({ inputs }).cta()).toEqual(jasmine.objectContaining({
+        disabled: true,
+        hint: 'La mesa tiene una cuenta abierta: no se puede finalizar en $0 desde aquí',
+      }));
+
+      const partial = { subtotal: 20000, taxAmount: 0, discountAmount: 12000, total: 8000 };
+      expect(open({ inputs, summary: partial, cart: { linkedOrderId: 7 } }).cta().hint ?? '').not.toContain('$0');
     });
 
     it('QUI-1160: la venta «Sin costo» (sin descuento) sigue sin medio de pago', () => {
