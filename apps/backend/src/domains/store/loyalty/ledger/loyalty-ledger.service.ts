@@ -128,6 +128,14 @@ const refused = (message: string) =>
 /** La venta cambió de cliente entre buscar la tarjeta y tomar su turno. */
 class CardMoved extends Error {}
 
+const earnRules = (version: Version) => ({
+  earn_mode: version.earn_mode as LoyaltyEarnMode,
+  min_purchase: Number(version.min_purchase),
+  amount_per_stamp: version.amount_per_stamp == null ? null : Number(version.amount_per_stamp),
+  max_stamps_per_sale: version.max_stamps_per_sale,
+  cooldown_minutes: version.cooldown_minutes,
+});
+
 const sourceKey = (source: LoyaltySource) => ({
   source_type: source.type,
   source_id: source.id,
@@ -648,13 +656,7 @@ export class LoyaltyLedgerService {
       : owedStamps(
           { ...sale, lines: await this.earningLines(tx, sale, version) },
           sale.source,
-          {
-            earn_mode: version.earn_mode as LoyaltyEarnMode,
-            min_purchase: Number(version.min_purchase),
-            amount_per_stamp: version.amount_per_stamp == null ? null : Number(version.amount_per_stamp),
-            max_stamps_per_sale: version.max_stamps_per_sale,
-            cooldown_minutes: version.cooldown_minutes,
-          },
+          earnRules(version),
           {
             stamped: await this.stampedBefore(locked, sale, version.cooldown_minutes),
             multiplier: benefit?.multiplier ?? 1,
@@ -770,6 +772,24 @@ export class LoyaltyLedgerService {
       return 'before_program';
     }
     return paid_at < card.created_at && !sale.enrolled_from_sale ? 'before_card' : null;
+  }
+
+  /**
+   * Si la compra, ya pagada, cumple para dar sello con esas condiciones. No mira la espera
+   * ni la tarjeta. Solo lee.
+   */
+  async qualifies(source: LoyaltySource, version: Version): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const sale = await readLoyaltySale(db, source);
+    if (!sale) return false;
+    const lines = await this.earningLines(db, sale, version);
+    const facts =
+      sale.balance_due > 0.01 || !sale.paid_at
+        ? // Lo que falta por pagar no es algo que la ruta dejó de entregar.
+          { ...sale, lines, balance_due: 0, paid_at: new Date(), undelivered_amount: 0 }
+        : { ...sale, lines };
+    const context = { stamped: [], multiplier: 1, card_full: false };
+    return owedStamps(facts, source, earnRules(version), context).stamps > 0;
   }
 
   private async earningLines(tx: Tx, sale: LoyaltySale, version: Version) {
