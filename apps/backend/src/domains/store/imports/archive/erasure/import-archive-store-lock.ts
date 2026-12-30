@@ -4,9 +4,10 @@ import type Redis from 'ioredis';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 
-/** Longer than any of those steps takes; a dead process lets go by itself. */
+/** A dead process lets go by itself; a live one renews it, however long it takes. */
 const TTL_SECONDS = 15 * 60;
 const RELEASE = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
+const RENEW = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end`;
 const BUSY_TEXT = 'Ya hay un cambio en curso en los datos del sistema anterior de esta tienda. Espera a que termine e intenta de nuevo.';
 
 /**
@@ -26,9 +27,14 @@ export class ImportArchiveStoreLock {
     if ((await this.redis.set(key, token, 'EX', TTL_SECONDS, 'NX')) !== 'OK') {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, BUSY_TEXT, { reason: 'archive_busy' });
     }
+    const renewal = setInterval(() => {
+      this.redis.eval(RENEW, 1, key, token, TTL_SECONDS).catch((error: unknown) => this.logger.warn(`Lock ${key} not renewed: ${(error as Error)?.message}`));
+    }, (TTL_SECONDS * 1000) / 3);
+    renewal.unref?.();
     try {
       return await work();
     } finally {
+      clearInterval(renewal);
       await this.redis.eval(RELEASE, 1, key, token).catch((error: unknown) => {
         this.logger.warn(`Lock ${key} not released (it expires): ${(error as Error)?.message}`);
       });
