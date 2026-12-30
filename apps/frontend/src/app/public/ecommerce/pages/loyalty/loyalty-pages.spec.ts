@@ -45,6 +45,7 @@ const CARD: LoyaltyCardView = {
   stamps: 5,
   can_redeem: false,
   rewards: [],
+  benefits: [],
   movements: [],
   wallets: { google: false },
   preferences: { promotions: false, notices: true },
@@ -297,6 +298,20 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(el.querySelector('[data-testid="movements"]')?.textContent).toContain('05/07/2027 · Sede Norte');
     expect(el.querySelector('[data-testid="reward"]')?.textContent).toContain('Vence el 05/08/2027');
     expect(el.textContent).not.toContain('una vez para ver todos');
+  });
+
+  it('muestra el beneficio de una campaña, su código y dónde vale', async () => {
+    const benefit = { message: 'Vuelve pronto', ends_at: '2027-07-06T02:00:00Z', store_name: 'Sede Norte', timezone: 'America/Bogota' };
+    const { el } = await render(LoyaltyCardComponent, {
+      card: () => of({
+        ...CARD,
+        benefits: [{ ...benefit, kind: 'double_stamp', coupon_code: null }, { ...benefit, kind: 'coupon', coupon_code: 'VUELVE', ends_at: null }],
+      }),
+    });
+    const [stamp, coupon] = Array.from(el.querySelectorAll('[data-testid="benefit"]')).map((node) => node.textContent ?? '');
+    expect(stamp).toContain('Doble sello');
+    expect(stamp).toMatch(/Vale en Sede Norte hasta el 05\/07\/2027/);
+    expect(coupon).toContain('Código: VUELVE');
   });
 
   it('dice que la promoción ya terminó y hasta cuándo valen los premios', async () => {

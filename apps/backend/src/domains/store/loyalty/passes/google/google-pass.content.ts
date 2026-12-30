@@ -1,5 +1,5 @@
 import { formatMoney, formatNumber } from '../../../documents/templates/template-tokens';
-import type { CardProgress, storeReward } from '../../cards/loyalty-cards.service';
+import type { CardBenefit, CardProgress, storeReward } from '../../cards/loyalty-cards.service';
 import type { PassNotice } from '../pass-platform';
 
 /** Una base copiada a otro ambiente nunca escribe sobre las tarjetas de producción. */
@@ -52,6 +52,7 @@ export interface GoogleObjectInput {
 
 /** Google dibuja hasta diez textos; con más premios basta ver los que vencen primero. */
 const MAX_REWARDS = 5;
+const MAX_BENEFITS = 2;
 
 /**
  * Lo que se ve en la billetera. Nunca lleva `notifyPreference`: sin él, cambiar el
@@ -61,6 +62,7 @@ const MAX_REWARDS = 5;
 export function googleObject(input: GoogleObjectInput) {
   const { progress, goal, ends_on, store } = input;
   const { version, stamps, rewards, paused } = progress;
+  const benefits = progress.benefits.slice(0, MAX_BENEFITS);
   const text = (id: string, header: string, body: string) => ({ id, header, body });
   return {
     id: input.id,
@@ -70,7 +72,10 @@ export function googleObject(input: GoogleObjectInput) {
     loyaltyPoints: { label: 'Sellos', balance: { string: `${stamps} de ${version.stamps_required}` } },
     barcode: { type: 'QR_CODE', value: input.scan_code, alternateText: input.scan_code },
     textModulesData: [
-      ...rewards.slice(0, MAX_REWARDS).map((reward, index) =>
+      ...benefits.map((benefit, index) =>
+        text(`beneficio_${index + 1}`, benefitTitle(benefit), benefitText(benefit, store.timezone)),
+      ),
+      ...rewards.slice(0, MAX_REWARDS - benefits.length).map((reward, index) =>
         text(
           `premio_${index + 1}`,
           'Premio listo',
@@ -99,6 +104,18 @@ export function googleObject(input: GoogleObjectInput) {
       : null,
   };
 }
+
+const benefitTitle = ({ kind, coupon_code }: CardBenefit): string =>
+  kind === 'coupon' ? `Cupón ${coupon_code ?? ''}`.trim() : 'Doble sello';
+
+/** Siempre con su fecha: Google no vuelve a pintar el pase cuando el beneficio termina. */
+const benefitText = ({ message, ends_at, store_name, timezone }: CardBenefit, fallback: string): string =>
+  [message, store_name, ends_at && `hasta el ${momentText(ends_at, timezone ?? fallback)}`].filter(Boolean).join(' · ');
+
+const momentText = (date: Date, timeZone: string): string =>
+  new Intl.DateTimeFormat('es-CO', {
+    day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', hour12: true, timeZone,
+  }).format(date);
 
 /** La tarjeta dejó de valer: pasa a «vencidas» y Google olvida el nombre y el avance. */
 export const googleExpiredObject = {

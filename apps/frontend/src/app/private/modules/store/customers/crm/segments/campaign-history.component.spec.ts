@@ -1,6 +1,7 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignHistoryQuery, CrmCampaign, CrmSegment } from '../shared/crm-segments.interface';
 import { CampaignHistoryComponent } from './campaign-history.component';
@@ -53,6 +54,7 @@ describe('CampaignHistoryComponent', () => {
     await TestBed.configureTestingModule({
       imports: [CampaignHistoryComponent],
       providers: [
+        { provide: AccessGateService, useValue: { loyaltyAvailable: signal(false) } },
         provideZonelessChangeDetection(),
         { provide: CrmSegmentsService, useValue: api },
       ],

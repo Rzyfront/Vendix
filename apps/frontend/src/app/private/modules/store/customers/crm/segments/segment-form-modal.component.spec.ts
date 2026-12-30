@@ -5,6 +5,7 @@ import { ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { CrmAdsService } from '../shared/crm-ads.service';
 import { CrmSegment } from '../shared/crm-segments.interface';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmService } from '../shared/crm.service';
 import { pipelineSegmentPreset } from './segment-conditions.utils';
@@ -34,6 +35,7 @@ describe('SegmentFormModalComponent desde un pipeline', () => {
     await TestBed.configureTestingModule({
       imports: [SegmentFormModalComponent],
       providers: [
+        { provide: AccessGateService, useValue: { loyaltyAvailable: signal(false) } },
         provideZonelessChangeDetection(),
         { provide: CrmSegmentsService, useValue: api },
         {
