@@ -294,7 +294,8 @@ describe('notification flow catalog', () => {
       // QUI-1484: + kitchen_dispatch_failed.
       // QUI-1482: + crm_campaign_finished.
       // QUI-1488: + payment_not_seen.
-      expect(enumTypes.length).toBe(124);
+      // QUI-1503: + learning_question_new, learning_question_answered.
+      expect(enumTypes.length).toBe(126);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -492,7 +493,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 134 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 135 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -514,7 +515,8 @@ describe('notification flow catalog', () => {
       // plus the kitchen ticket that did not come out (QUI-1484).
       // plus the end of a campaign send (QUI-1482).
       // plus the transfer that the bank has not announced (QUI-1488).
-      expect(adminFlows).toHaveLength(134);
+      // plus the answer to a question of a learning route (QUI-1503).
+      expect(adminFlows).toHaveLength(135);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -755,9 +757,10 @@ describe('notification flow catalog', () => {
     /**
      * QUI-1463 and QUI-1485 ask for these notices to reach the owner without
      * turning them on first; QUI-1482, for the end of a send to reach who
-     * confirmed it.
+     * confirmed it; QUI-1503, for the answer to reach who asked.
      */
     const ON_BY_TICKET = [
+      'learning_question_answered',
       'payment_attempts_rising',
       'ai_balance_low',
       'crm_campaign_finished',

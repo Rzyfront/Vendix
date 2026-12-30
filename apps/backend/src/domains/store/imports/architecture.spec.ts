@@ -832,6 +832,14 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
+  'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.propose':
+    SINGLE_RECORD,
+  'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.requestMedia':
+    SELECTION_ACTION,
+  'domains/superadmin/learning-routes/learning-routes-admin.controller.ts#LearningRoutesAdminController.saveDraft':
+    SINGLE_RECORD,
+  'domains/superadmin/learning-routes/learning-routes-admin.controller.ts#LearningRoutesAdminController.uploadImage':
+    MEDIA_OR_ATTACHMENT,
   'domains/superadmin/notification-sounds/notification-sounds.controller.ts#NotificationSoundsController.create':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/official-fiscal/reference-documents.controller.ts#ReferenceDocumentsController.create':
@@ -893,6 +901,8 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'upload/upload.controller.ts#UploadController.uploadFile':
     MEDIA_OR_ATTACHMENT,
+  'domains/video-library/learning-routes/learning-routes.controller.ts#LearningRoutesController.answerExam':
+    SINGLE_RECORD,
 };
 
 // ---------------------------------------------------------------------------

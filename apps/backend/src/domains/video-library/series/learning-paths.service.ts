@@ -51,19 +51,23 @@ export class LearningPathsService {
         series.flatMap((s: any) => s.items.map((i: any) => i.video_id as number)),
       ),
     ];
-    const done = new Set<number>(
-      videoIds.length
-        ? (
-            await this.prisma.user_learning_progress.findMany({
-              where: {
-                user_id: userId,
-                completed: true,
-                video_id: { in: videoIds },
-              },
-              select: { video_id: true },
-            })
-          ).map((p: { video_id: number }) => p.video_id)
-        : [],
+    const progress: Array<{
+      video_id: number;
+      completed: boolean;
+      seconds_watched: number;
+    }> = videoIds.length
+      ? await this.prisma.user_learning_progress.findMany({
+          where: { user_id: userId, video_id: { in: videoIds } },
+          select: { video_id: true, completed: true, seconds_watched: true },
+        })
+      : [];
+    const done = new Set(
+      progress.filter((p) => p.completed).map((p) => p.video_id),
+    );
+    const begun = new Set(
+      progress
+        .filter((p) => p.completed || p.seconds_watched > 0)
+        .map((p) => p.video_id),
     );
 
     return Promise.all(
@@ -76,6 +80,7 @@ export class LearningPathsService {
         thumbnail_url: await this.resolveMediaUrl(s.thumbnail_url),
         video_count: s.items.length,
         completed_count: s.items.filter((i: any) => done.has(i.video_id)).length,
+        started: s.items.some((i: any) => begun.has(i.video_id)),
       })),
     );
   }

@@ -1,0 +1,111 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  width: 100%;
+  max-width: 36rem;
+  color: white;
+}
+
+h2 {
+  margin: 0;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-bold);
+  line-height: 1.2;
+  outline: none;
+}
+
+p {
+  margin: 0;
+}
+
+.lx-step {
+  color: color-mix(in srgb, var(--color-primary) 65%, white);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+
+.lx-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.lx-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 3.25rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid color-mix(in srgb, white 30%, transparent);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, white 6%, transparent);
+  color: white;
+  font-size: var(--fs-base);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.lx-option:hover:not(:disabled) {
+  background: color-mix(in srgb, white 14%, transparent);
+}
+
+.lx-option:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+
+.lx-option:disabled {
+  cursor: default;
+}
+
+.lx-option.lx-right {
+  border-color: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 30%, transparent);
+}
+
+.lx-option.lx-wrong {
+  border-color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 30%, transparent);
+}
+
+.lx-explain {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, white 10%, transparent);
+  line-height: 1.4;
+}
+
+.lx-error {
+  font-size: var(--fs-sm);
+}
+
+.lx-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.lx-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  text-align: center;
+}
+
+.lx-result .lx-actions {
+  justify-content: center;
+}
+
+.lx-score {
+  font-size: var(--fs-3xl);
+  font-weight: var(--fw-bold);
+  color: color-mix(in srgb, var(--color-primary) 65%, white);
+}

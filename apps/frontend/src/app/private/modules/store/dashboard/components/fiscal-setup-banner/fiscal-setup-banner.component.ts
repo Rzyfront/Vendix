@@ -11,7 +11,7 @@ import { DOCUMENT } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { IconComponent } from '../../../../../../shared/components/index';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { FiscalOperationsService } from '../../../../fiscal-operations/services/fiscal-operations.service';
 import { FiscalConfigChecklist } from '../../../../fiscal-operations/interfaces/fiscal-operations.interface';
