@@ -35,7 +35,9 @@ src/domains/store/imports/apply/import-apply.products.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.reconciler.spec.ts
 src/domains/store/imports/apply/import-apply.runner.spec.ts
 src/domains/store/imports/apply/import-archive-job.spec.ts
+src/domains/store/imports/archive/attachments/import-archive-attachments.postgres.spec.ts
 src/domains/store/imports/archive/backfill/import-archive-backfill.spec.ts
+src/domains/store/imports/archive/erasure/import-archive-erasure.postgres.spec.ts
 src/domains/store/imports/archive/import-archive-export.processor.spec.ts
 src/domains/store/imports/archive/import-archive-folded.postgres.spec.ts
 src/domains/store/imports/archive/import-archive-query.service.spec.ts

@@ -1,0 +1,463 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { S3Service } from '@common/services/s3.service';
+import { purgeS3Versions } from '../../cleanup/import-s3-purge';
+import { ImportRunAccessService } from '../../staging/import-run-access.service';
+import { ImportArchiveAttachmentsRepository } from '../attachments/import-archive-attachments.repository';
+import { ImportArchiveAttachmentsService, attachmentsOwner, importAttachmentsUploadPrefix } from '../attachments/import-archive-attachments.service';
+import type { ImportPersonEraseDto, ImportPersonPreviewDto } from '../dto/import-archive-erasure.dto';
+import { ImportArchiveExportService } from '../import-archive-export.service';
+import { importArchiveSecret, importDocumentHmac, maskArchiveColumns } from '../import-archive-index';
+import { IMPORT_ARCHIVE_AUDIT_ACTIONS, ImportArchiveQueryService, columnNames, importArchiveLabel, type ImportArchiveSet } from '../import-archive-query.service';
+import { IMPORT_ORIGINAL_DELETE_WORD, ImportSourceArchiveService } from '../import-source-archive.service';
+import { ImportArchiveContent, type ArchiveChunk } from './import-archive-content';
+import { ImportArchiveErasureRepository } from './import-archive-erasure.repository';
+import { ImportArchiveStoreLock } from './import-archive-store-lock';
+import { IMPORT_ERASED_TEXT, ImportPersonDocument, ImportPersonRows, importNameKey, isWholeName } from './import-person-matcher';
+
+/** A request ends before whoever waits for it (nginx, the browser) gives up: the rest goes in the next one. */
+export const IMPORT_PERSON_BUDGET_MS = 15_000;
+const SETS_PER_READ = 50;
+/** Objects of S3 read or written at once. */
+const CHUNKS_AT_ONCE = 8;
+/** Names of the person shown to confirm the rows without a document. */
+const MAX_NAMES = 20;
+
+const DOCUMENT_TEXT = 'Escribe el documento completo de la persona, con todos sus números.';
+const SECRET_TEXT = 'No podemos buscar a una persona en este momento. Ya avisamos a soporte.';
+const UNAVAILABLE_TEXT = 'No pudimos terminar. Lo que ya se borró queda borrado: repite la solicitud para completarla.';
+
+export interface ImportPersonSetImpact {
+  archive_id: number;
+  label: string;
+  import_number: number;
+  rows: number;
+}
+
+/** What a request finds (`preview`) or erased, of the sets it got to. */
+export interface ImportPersonImpact {
+  /** Rows of the person: `by_index + by_content + same_invoice + same_name`. */
+  rows: number;
+  /** Found by the document in the index. */
+  by_index: number;
+  /** Found only in what the rows say: «CardCode», «Recibí de», a note. */
+  by_content: number;
+  /** Other lines of their invoices, which say nobody's document. */
+  same_invoice: number;
+  /** Rows of somebody else that name them: only that data goes. */
+  mentions: number;
+  /** Rows without a document and with one of the `names` of the request: none without them. */
+  same_name: number;
+  attachments: number;
+  /** Original files that have to be deleted whole. */
+  originals: number;
+  sets: ImportPersonSetImpact[];
+  /** How the person is called in those rows. */
+  names: string[];
+  /** Sets with their document in the title: all of it may be about them. */
+  about: ImportPersonSetImpact[];
+  /** Sets with their data that cannot be touched yet: their import has not kept everything. */
+  blocked: ImportPersonSetImpact[];
+  /** `null`: there is nothing left to look at. */
+  next: number | null;
+  /** Only in the last answer: where nobody could look. */
+  unseen: { open: number; failed: number; unread: number; unlinked: number } | null;
+}
+
+/** What one set has of the person. */
+interface Found {
+  index: Set<number>;
+  content: Set<number>;
+  invoice: Set<number>;
+  named: Set<number>;
+  mentions: Map<number, number[]>;
+  /** Rows already erased whose content an attempt that was cut left. */
+  left: Set<number>;
+  /** Objects to write again. */
+  chunks: Set<number>;
+  names: Map<string, string>;
+  hmacs: Set<string>;
+  attachments: number[];
+  about: boolean;
+  /** The file itself is called like them. */
+  file: boolean;
+}
+
+/**
+ * The request of a person to have their data deleted (§18.2, S20; u6-14).
+ *
+ * Como dueño de una tienda, quiero borrar los datos de una persona que me lo
+ * pidió con solo escribir su documento, para cumplirle sin perder los de los
+ * demás clientes.
+ *
+ * - The index does not know everybody (`document_hmac` is empty when the
+ *   document came in «CardCode» or «Recibí de»), so every object of the store
+ *   is also looked into, and the answer says how many rows each way found.
+ * - Rows are never taken out: they stay empty, with «Dato eliminado a solicitud».
+ * - The original cannot be edited, so it is deleted; while its import has not
+ *   kept every row, that set waits (deleting it would lose everybody else's).
+ * - It goes by parts and keeps nothing between them, because what it would keep
+ *   is the document: `next` says where to go on. An attempt that is cut is
+ *   repeated from the start and ends what was left.
+ */
+@Injectable()
+export class ImportPersonErasureService {
+  private readonly logger = new Logger(ImportPersonErasureService.name);
+  private readonly content: ImportArchiveContent;
+  /** For the tests. */
+  budgetMs = IMPORT_PERSON_BUDGET_MS;
+
+  constructor(
+    private readonly repo: ImportArchiveErasureRepository,
+    private readonly files: ImportArchiveAttachmentsRepository,
+    private readonly attachments: ImportArchiveAttachmentsService,
+    private readonly archive: ImportArchiveQueryService,
+    private readonly originals: ImportSourceArchiveService,
+    private readonly downloads: ImportArchiveExportService,
+    private readonly access: ImportRunAccessService,
+    private readonly lock: ImportArchiveStoreLock,
+    private readonly s3: S3Service,
+  ) {
+    this.content = new ImportArchiveContent(s3);
+  }
+
+  /** Changes nothing: what {@link erase} would do. */
+  async preview(dto: ImportPersonPreviewDto): Promise<ImportPersonImpact> {
+    const person = this.personOf(dto);
+    if (!dto.after) await this.archive.recordStore(IMPORT_ARCHIVE_AUDIT_ACTIONS.person_searched, {});
+    return this.walk(dto.after ?? 0, async (set, impact) => {
+      const found = await this.find(set, person);
+      if (!isTouched(found)) return;
+      const state = await this.stateOf(set);
+      if (state === 'waiting') return void impact.blocked.push(impactOf(set, rowsOf(found).size));
+      add(impact, set, found);
+      if (state === 'ready' && !impact.seen.has(set.source_id)) impact.originals += 1;
+      impact.seen.add(set.source_id);
+    });
+  }
+
+  async erase(dto: ImportPersonEraseDto): Promise<ImportPersonImpact> {
+    const person = this.personOf(dto);
+    if (dto.typed_confirmation.trim().toUpperCase() !== IMPORT_ORIGINAL_DELETE_WORD) {
+      throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, `Escribe ${IMPORT_ORIGINAL_DELETE_WORD} para confirmar.`);
+    }
+    const { store_id, organization_id } = this.access.context() as { store_id: number; organization_id: number };
+    const owner = { store_id, organization_id };
+    return this.lock.hold(store_id, async () => {
+      let touched = !dto.after;
+      try {
+        return await this.walk(dto.after ?? 0, async (set, impact) => {
+          const found = await this.find(set, person);
+          if (isTouched(found)) {
+            if ((await this.stateOf(set)) === 'waiting') return void impact.blocked.push(impactOf(set, rowsOf(found).size));
+            touched = true;
+            impact.originals += await this.eraseFrom(set, person, found);
+          }
+          await this.finish(set);
+          add(impact, set, found);
+        });
+      } catch (error) {
+        throw this.unavailable(error);
+      } finally {
+        // Also when it was cut: an Excel made before has what is already erased.
+        if (touched) await this.forgetCopies(owner);
+      }
+    });
+  }
+
+  // ─── Going through the store ────────────────────────────────────────────
+
+  private async walk(after: number, look: (set: ImportArchiveSet, impact: Walked) => Promise<void>): Promise<ImportPersonImpact> {
+    const store_id = this.access.context().store_id as number;
+    const until = Date.now() + this.budgetMs;
+    const impact: Walked = {
+      rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, originals: 0,
+      sets: [], names: [], about: [], blocked: [], next: null, unseen: null, seen: new Set(),
+    };
+    const answer = ({ seen: _seen, ...rest }: Walked): ImportPersonImpact => rest;
+    let last = after;
+    try {
+      for (;;) {
+        const sets = await this.repo.sets(store_id, last, SETS_PER_READ);
+        for (const set of sets) {
+          await look(set, impact);
+          last = set.id;
+          // At least one goes in each request: it always ends.
+          if (Date.now() >= until) return answer({ ...impact, next: last });
+        }
+        if (sets.length < SETS_PER_READ) break;
+      }
+      impact.unseen = { ...(await this.repo.incomplete(store_id)), ...(await this.repo.unknown(store_id)) };
+      return answer(impact);
+    } catch (error) {
+      throw this.unavailable(error);
+    }
+  }
+
+  /** Whether the import kept everything: only then its original may go. */
+  private async stateOf(set: ImportArchiveSet): Promise<'none' | 'waiting' | 'ready'> {
+    const run = await this.repo.run(set);
+    // Being written right now: what is erased would come back.
+    if (run.archive_status === 'pending' || run.archive_status === 'writing') return 'waiting';
+    return this.originals.erasable(run, set.source_id);
+  }
+
+  // ─── Finding ────────────────────────────────────────────────────────────
+
+  private async find(set: ImportArchiveSet, person: Person): Promise<Found> {
+    const [chunks, indexed, erased, names] = await Promise.all([
+      this.repo.chunks(set),
+      this.repo.byDocument(set, person.hmacs),
+      this.repo.erased(set),
+      this.files.names(attachmentsOwner(set)),
+    ]);
+    const found: Found = {
+      index: new Set(), content: new Set(), invoice: new Set(), named: new Set(), mentions: new Map(), left: new Set(), chunks: new Set(),
+      names: new Map(), hmacs: new Set(person.hmacs), attachments: [], about: false,
+      file: person.document.isIn(set.source.file_name),
+    };
+    if (found.file) found.about = true;
+    if (person.document.isIn(set.name) || columnNames(set.columns).some((name) => person.document.isIn(name))) found.about = true;
+    const inIndex = new Map(indexed.map((row) => [row.row_number, row.chunk]));
+
+    await atOnce(chunks, async (chunk) => {
+      const text = await this.content.text(set, chunk);
+      const mine = [...inIndex].filter(([, at]) => at === chunk).map(([row]) => row);
+      // Lost: the index is all there is of those rows.
+      if (text === null) return mine.forEach((row) => found.index.add(row));
+      if (mine.length === 0 && person.names.size === 0 && erased.size === 0 && !person.document.maybeIn(text)) return;
+      const { head, lines } = this.content.parse(text);
+      const rows = new ImportPersonRows(head.columns, person.document);
+      if (isAbout(head, person.document)) {
+        found.about = true;
+        found.chunks.add(chunk);
+      }
+      for (const { n, c, r } of lines) {
+        if (erased.has(n)) {
+          if (c.length > 0 || r) {
+            found.left.add(n);
+            found.chunks.add(chunk);
+          }
+          continue;
+        }
+        const seen = rows.find(c, r);
+        const name = rows.nameOf(c);
+        const key = importNameKey(name);
+        if (seen?.role === 'mention') {
+          found.mentions.set(n, seen.cells);
+          for (const at of seen.cells) {
+            const hmac = importDocumentHmac(person.secret, set.run.store_id, c[at] ?? '');
+            if (hmac) found.hmacs.add(hmac);
+          }
+        } else if (seen || inIndex.has(n)) {
+          (inIndex.has(n) ? found.index : found.content).add(n);
+          if (name && isWholeName(key)) found.names.set(key, name);
+        } else if (person.names.has(key) && !rows.namesAnother(c)) found.named.add(n);
+        else continue;
+        found.chunks.add(chunk);
+      }
+    });
+    await this.findInvoices(set, person, found);
+    const owned = rowsOf(found);
+    const linked = owned.size > 0 ? await this.repo.attachmentsOf(set, [...owned]) : [];
+    // «52123456.pdf»: unless that is the number of the invoice of somebody else.
+    const called = names.filter((file) => person.document.isIn(file.file_name) && !person.document.isIn(file.document_number)).map((file) => file.id);
+    found.attachments = [...new Set([...linked, ...called])];
+    return found;
+  }
+
+  /**
+   * The other lines of an invoice of the person, which only have its number.
+   * Not when somebody else is in it too (a voucher with several third parties).
+   */
+  private async findInvoices(set: ImportArchiveSet, person: Person, found: Found): Promise<void> {
+    const mine = rowsOf(found);
+    if (mine.size === 0) return;
+    const others = await this.repo.sameNumber(set, [...mine]);
+    if (others.length === 0) return;
+    const names = new Set([...found.names.keys(), ...person.names]);
+    const shared = new Set<string>();
+    const byChunk = new Map<number, typeof others>();
+    for (const row of others) byChunk.set(row.chunk!, [...(byChunk.get(row.chunk!) ?? []), row]);
+    await atOnce([...byChunk], async ([chunk, rows]) => {
+      const text = await this.content.text(set, chunk);
+      if (text === null) return rows.forEach((row) => shared.add(row.number));
+      const { head, lines } = this.content.parse(text);
+      const reader = new ImportPersonRows(head.columns, person.document);
+      const cells = new Map(lines.map((line) => [line.n, line.c]));
+      for (const row of rows) if (!reader.isOfNobodyElse(cells.get(row.row_number) ?? [], names)) shared.add(row.number);
+    });
+    for (const row of others) {
+      if (shared.has(row.number)) continue;
+      found.invoice.add(row.row_number);
+      found.mentions.delete(row.row_number);
+      found.named.delete(row.row_number);
+      found.chunks.add(row.chunk!);
+    }
+  }
+
+  // ─── Erasing ────────────────────────────────────────────────────────────
+
+  /** Answers how many originals were deleted. */
+  private async eraseFrom(set: ImportArchiveSet, person: Person, found: Found): Promise<number> {
+    const run = await this.repo.run(set);
+    // First of all: once the rows are empty, nothing would say that it has to go.
+    const original = (await this.originals.erasable(run, set.source_id)) === 'ready';
+    if (original) await this.originals.erase(run, set.source_id);
+    const mentions = [...found.mentions.keys()];
+    const numbers = mentions.length > 0 ? await this.repo.numbersOf(set, mentions) : [];
+    const columns = columnNames(set.columns);
+    await this.repo.erase(set, {
+      rows: [...rowsOf(found)],
+      mentions,
+      unnumbered: numbers.filter((row) => person.document.isIn(row.document_number)).map((row) => row.row_number),
+      hmacs: [...found.hmacs],
+      attachments: found.attachments,
+      name: person.document.isIn(set.name) ? IMPORT_ERASED_TEXT : null,
+      columns: columns.some((name) => person.document.isIn(name)) ? withoutPerson(columns, person.document).map((name) => ({ name })) : null,
+    });
+    const blank = new Set([...rowsOf(found), ...found.left]);
+    await atOnce([...found.chunks], async (chunk) => {
+      const text = await this.content.text(set, chunk);
+      if (text !== null) await this.content.write(set, chunk, cleaned(this.content.parse(text), person.document, blank, found.mentions));
+    });
+    // The last one: with it, a new attempt knows that this set is not done.
+    if (found.file) await this.repo.renameOriginal(set, IMPORT_ERASED_TEXT);
+    await this.archive.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.person_erased, {
+      files: [{ sha256: set.source.sha256 }],
+      by_index: found.index.size,
+      by_content: found.content.size,
+      same_invoice: found.invoice.size,
+      same_name: found.named.size,
+      mentions: found.mentions.size,
+      attachments: found.attachments.length,
+      original_deleted: original,
+    });
+    return original ? 1 : 0;
+  }
+
+  /** Also in a set without the person: an attempt that was cut may have left this. */
+  private async finish(set: ImportArchiveSet): Promise<void> {
+    await this.content.forgetOldVersions(set);
+    await this.attachments.purgeCondemned(attachmentsOwner(set));
+  }
+
+  private async forgetCopies(owner: { store_id: number; organization_id: number }): Promise<void> {
+    try {
+      await this.downloads.forgetStore(owner);
+      const { complete } = await purgeS3Versions(this.s3, importAttachmentsUploadPrefix(owner));
+      if (!complete) throw new Error('versions of uploaded ZIPs left');
+    } catch (error) {
+      throw this.unavailable(error);
+    }
+  }
+
+  // ─── ────────────────────────────────────────────────────────────────────
+
+  private personOf(dto: ImportPersonPreviewDto): Person {
+    const document = ImportPersonDocument.of(dto.document);
+    if (!document) throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, DOCUMENT_TEXT);
+    const secret = importArchiveSecret();
+    if (!secret) {
+      this.logger.error('IMPORT_ARCHIVE_SECRET is not set: nobody can be erased');
+      throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, SECRET_TEXT);
+    }
+    const store_id = this.access.context().store_id as number;
+    const hmacs = document.written().map((text) => importDocumentHmac(secret, store_id, text)).filter((hmac): hmac is string => hmac !== null);
+    return { document, secret, hmacs, names: new Set((dto.names ?? []).map(importNameKey).filter(isWholeName)) };
+  }
+
+  private unavailable(error: unknown): VendixHttpException {
+    if (error instanceof VendixHttpException) return error;
+    this.logger.error(`Data of a person not erased: ${(error as Error)?.message ?? error}`);
+    return new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, UNAVAILABLE_TEXT);
+  }
+}
+
+interface Person {
+  document: ImportPersonDocument;
+  secret: string;
+  hmacs: string[];
+  /** {@link importNameKey} of the names somebody confirmed. */
+  names: ReadonlySet<string>;
+}
+
+type Walked = ImportPersonImpact & { seen: Set<number> };
+
+/** Rows that are left empty. */
+const rowsOf = (found: Found): Set<number> => new Set([...found.index, ...found.content, ...found.invoice, ...found.named]);
+
+/** Something of the set has to change. */
+const isTouched = (found: Found): boolean =>
+  rowsOf(found).size > 0 || found.mentions.size > 0 || found.left.size > 0 || found.attachments.length > 0 || found.about;
+
+const impactOf = (set: ImportArchiveSet, rows: number): ImportPersonSetImpact => ({
+  archive_id: set.id, label: importArchiveLabel(set.kind), import_number: set.run.number, rows,
+});
+
+function add(impact: Walked, set: ImportArchiveSet, found: Found): void {
+  const rows = rowsOf(found).size;
+  impact.rows += rows;
+  impact.by_index += found.index.size;
+  impact.by_content += found.content.size;
+  impact.same_invoice += found.invoice.size;
+  impact.same_name += found.named.size;
+  impact.mentions += found.mentions.size;
+  impact.attachments += found.attachments.length;
+  if (rows > 0 || found.mentions.size > 0 || found.attachments.length > 0) impact.sets.push(impactOf(set, rows));
+  if (found.about) impact.about.push(impactOf(set, rows));
+  const known = new Set(impact.names.map(importNameKey));
+  for (const [key, name] of found.names) if (!known.has(key) && impact.names.length < MAX_NAMES) impact.names.push(name);
+}
+
+/** The title of the sheet or the names of its columns say the document. */
+function isAbout({ columns, name, head }: ArchiveChunk['head'], document: ImportPersonDocument): boolean {
+  return document.isIn(name) || columns.some((column) => document.isIn(column)) || !!head?.some(({ c, r }) => [...c, ...Object.values(r ?? {}).map(String)].some((cell) => document.isIn(cell)));
+}
+
+/**
+ * Names of columns without the person. A document as a name means that the
+ * first row of the data took the place of the header, so what is next to it is
+ * also theirs («52123456 · Laura Gómez»): only known headers stay.
+ */
+function withoutPerson(columns: readonly string[], document: ImportPersonDocument): string[] {
+  const masked = maskArchiveColumns(columns);
+  return columns.map((name, at) => (document.isIn(name) || masked[at] !== name ? `Columna ${at + 1}` : name));
+}
+
+function cleaned({ head, lines }: ArchiveChunk, document: ImportPersonDocument, blank: ReadonlySet<number>, mentions: ReadonlyMap<number, number[]>): ArchiveChunk {
+  const about = isAbout(head, document);
+  return {
+    head: about
+      ? {
+          columns: head.columns.some((name) => document.isIn(name)) ? withoutPerson(head.columns, document) : head.columns,
+          // Whole: the name may be in the line above the document.
+          ...(head.name === undefined ? {} : { name: document.isIn(head.name) ? IMPORT_ERASED_TEXT : head.name }),
+        }
+      : head,
+    lines: lines.map((line) => {
+      if (blank.has(line.n)) return { n: line.n, c: [] };
+      const cells = mentions.get(line.n);
+      if (!cells) return line;
+      const { r, ...rest } = line;
+      const raw = Object.entries(r ?? {}).filter(([at]) => !cells.includes(Number(at)));
+      return { ...rest, c: line.c.map((cell, at) => (cells.includes(at) && cell !== '' ? IMPORT_ERASED_TEXT : cell)), ...(raw.length > 0 ? { r: Object.fromEntries(raw) } : {}) };
+    }),
+  };
+}
+
+/** A few at a time; the first failure is told once the ones on their way end. */
+async function atOnce<T>(items: readonly T[], work: (item: T) => Promise<unknown>): Promise<void> {
+  const left = [...items];
+  const worker = async (): Promise<void> => {
+    try {
+      for (let next = left.shift(); next !== undefined; next = left.shift()) await work(next);
+    } catch (error) {
+      left.length = 0;
+      throw error;
+    }
+  };
+  const results = await Promise.allSettled(Array.from({ length: CHUNKS_AT_ONCE }, worker));
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failed) throw failed.reason;
+}

@@ -1,0 +1,148 @@
+import { Injectable } from '@nestjs/common';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
+import type { AttachmentNumber } from './import-attachment-names';
+
+/** The set the attachments are of. */
+export interface AttachmentsOwner {
+  archive_id: number;
+  store_id: number;
+  organization_id: number;
+}
+
+export interface AttachmentRow {
+  id: number;
+  file_name: string;
+  document_number: string | null;
+  mime: string;
+  size_bytes: number;
+  s3_key: string;
+  created_at: Date;
+}
+
+export interface NewAttachment {
+  file_name: string;
+  document_number: string | null;
+  mime: string;
+  size_bytes: number;
+  sha256: string;
+  s3_key: string;
+  created_by: number | null;
+}
+
+/** Only what is whole and nobody asked to delete is ever shown. */
+const SHOWN = { stored_at: { not: null }, deleted_at: null } as const;
+const ROW = { id: true, file_name: true, document_number: true, mime: true, size_bytes: true, s3_key: true, created_at: true } as const;
+
+/** Rows of `import_archive_attachments` (u6-14): the store goes in every query. */
+@Injectable()
+export class ImportArchiveAttachmentsRepository {
+  constructor(private readonly prisma: StorePrismaService) {}
+
+  private get db() {
+    return this.prisma.withoutScope();
+  }
+
+  private where<W extends object>(owner: AttachmentsOwner, where: W) {
+    return tenantWhere({ store_id: owner.store_id }, { ...where, archive_id: owner.archive_id });
+  }
+
+  /** The numbers of the set that are one of `keys`, and of how many people each one is. */
+  async numbers(owner: AttachmentsOwner, keys: readonly string[]): Promise<Map<string, AttachmentNumber[]>> {
+    const known = new Map<string, AttachmentNumber[]>();
+    if (keys.length === 0) return known;
+    const rows = await importScopedQueryRaw<AttachmentNumber[]>(
+      this.db,
+      importScopedSql`SELECT f.number, f.key, f.parties FROM (
+          SELECT e."document_number" AS number,
+            UPPER(REGEXP_REPLACE(e."document_number", '[^A-Za-z0-9]', '', 'g')) AS key,
+            COUNT(DISTINCT e."document_hmac")::int AS parties
+          FROM "import_archive_entries" e
+          WHERE e."archive_id" = ${owner.archive_id} AND ${tenantSql({ store_id: owner.store_id }, 'e')} AND e."document_number" IS NOT NULL
+          GROUP BY e."document_number"
+        ) f WHERE f.key = ANY(${[...keys]}::text[])`,
+    );
+    for (const row of rows) known.set(row.key, [...(known.get(row.key) ?? []), row]);
+    return known;
+  }
+
+  /**
+   * The row of a file about to be kept. `stored`: the same file is already
+   * there. One that was left half-way is taken again, with its key.
+   */
+  async claim(owner: AttachmentsOwner, file: NewAttachment): Promise<{ id: number; s3_key: string; stored: boolean }> {
+    await this.db.import_archive_attachments.createMany({ data: [{ ...owner, ...file }], skipDuplicates: true });
+    const row = await this.db.import_archive_attachments.findFirst({
+      where: this.where(owner, { sha256: file.sha256, file_name: file.file_name }),
+      select: { id: true, s3_key: true, stored_at: true },
+    });
+    if (!row) throw new Error(`attachment of archive ${owner.archive_id} not written`);
+    return { id: row.id, s3_key: row.s3_key, stored: row.stored_at !== null };
+  }
+
+  /** `false`: the set or the store was deleted meanwhile. */
+  async markStored(owner: AttachmentsOwner, id: number, number: string | null): Promise<boolean> {
+    const { count } = await this.db.import_archive_attachments.updateMany({
+      where: this.where(owner, { id, deleted_at: null }),
+      data: { stored_at: new Date(), document_number: number },
+    });
+    return count > 0;
+  }
+
+  page(owner: AttachmentsOwner, filter: { document_number?: string | null }, after: number, take: number): Promise<AttachmentRow[]> {
+    return this.db.import_archive_attachments.findMany({
+      where: this.where(owner, { ...SHOWN, ...filter, id: { gt: after } }),
+      select: ROW,
+      orderBy: { id: 'asc' },
+      take,
+    });
+  }
+
+  async counts(owner: AttachmentsOwner): Promise<{ total: number; unlinked: number }> {
+    const [total, unlinked] = await Promise.all([
+      this.db.import_archive_attachments.count({ where: this.where(owner, SHOWN) }),
+      this.db.import_archive_attachments.count({ where: this.where(owner, { ...SHOWN, document_number: null }) }),
+    ]);
+    return { total, unlinked };
+  }
+
+  find(owner: AttachmentsOwner, id: number): Promise<AttachmentRow | null> {
+    return this.db.import_archive_attachments.findFirst({ where: this.where(owner, { ...SHOWN, id }), select: ROW });
+  }
+
+  /** Number of a row of the set; `null` when it has none or its data was erased. */
+  async numberOf(owner: AttachmentsOwner, row: number): Promise<string | null> {
+    const entry = await this.db.import_archive_entries.findFirst({
+      where: this.where(owner, { row_number: row, state: { not: 'erased' } }),
+      select: { document_number: true },
+    });
+    return entry?.document_number ?? null;
+  }
+
+  /** Names to look for a person in; also of one whose object is not whole. */
+  names(owner: AttachmentsOwner): Promise<{ id: number; file_name: string; document_number: string | null }[]> {
+    return this.db.import_archive_attachments.findMany({
+      where: this.where(owner, { deleted_at: null }),
+      select: { id: true, file_name: true, document_number: true },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  /** Asked to be deleted and still there. */
+  async condemned(owner: AttachmentsOwner, take: number): Promise<{ id: number; s3_key: string }[]> {
+    return this.db.import_archive_attachments.findMany({
+      where: this.where(owner, { deleted_at: { not: null } }),
+      select: { id: true, s3_key: true },
+      orderBy: { id: 'asc' },
+      take,
+    });
+  }
+
+  async condemnAll(owner: AttachmentsOwner): Promise<void> {
+    await this.db.import_archive_attachments.updateMany({ where: this.where(owner, { deleted_at: null }), data: { deleted_at: new Date() } });
+  }
+
+  async forget(owner: AttachmentsOwner, ids: readonly number[]): Promise<void> {
+    await this.db.import_archive_attachments.deleteMany({ where: this.where(owner, { id: { in: [...ids] }, deleted_at: { not: null } }) });
+  }
+}

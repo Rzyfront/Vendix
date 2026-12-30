@@ -319,6 +319,12 @@ export function archiveDocumentColumns(columns: readonly string[]): { party: num
   return { party: documents.filter((at) => !has(columns[at], SOMEBODY_ELSE)), others: documents.filter((at) => has(columns[at], SOMEBODY_ELSE)) };
 }
 
+/**
+ * The word that says a column is of somebody of the row who is not its third
+ * party («Cédula vendedor», «Vendedor» → `vendedor`); `null` for the rest.
+ */
+export const archiveOtherPerson = (header: string): string | null => SOMEBODY_ELSE.exec(words(header))?.[1] ?? null;
+
 /** Values looked at to know how a column writes its dates and figures. */
 const SAMPLE_ROWS = 200;
 

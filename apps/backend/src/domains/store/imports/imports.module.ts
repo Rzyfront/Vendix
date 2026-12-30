@@ -8,8 +8,16 @@ import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
+import { ImportArchiveAttachmentsController } from './archive/attachments/import-archive-attachments.controller';
+import { ImportArchiveAttachmentsRepository } from './archive/attachments/import-archive-attachments.repository';
+import { ImportArchiveAttachmentsService } from './archive/attachments/import-archive-attachments.service';
 import { ImportArchiveBackfillRepository } from './archive/backfill/import-archive-backfill.repository';
 import { ImportArchiveBackfillService } from './archive/backfill/import-archive-backfill.service';
+import { ImportArchiveErasureController } from './archive/erasure/import-archive-erasure.controller';
+import { ImportArchiveErasureRepository } from './archive/erasure/import-archive-erasure.repository';
+import { ImportArchiveSetErasureService } from './archive/erasure/import-archive-set-erasure.service';
+import { ImportArchiveStoreLock } from './archive/erasure/import-archive-store-lock';
+import { ImportPersonErasureService } from './archive/erasure/import-person-erasure.service';
 import { ImportArchiveModule } from './archive/import-archive.module';
 import { ImportArchiveController } from './archive/import-archive.controller';
 import { ImportArchiveExportProcessor } from './archive/import-archive-export.processor';
@@ -160,6 +168,9 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
  * - u6-16: the archive of the imports made before u6-02 (`archive/backfill/`,
  *   every minute, worker only) and «Importar ahora»
  *   (`ImportFromArchiveController`): a new import of a kept original.
+ * - u6-14: its attachments (`archive/attachments/`, a ZIP with PDFs and images)
+ *   and what is deleted of it (`archive/erasure/`): a whole set or the data of a
+ *   person. One change per store at a time (`ImportArchiveStoreLock`).
  * - u6-06: the sales it keeps, in the profile of their customer
  *   (`CustomerSalesHistoryController`).
  * - u5-05: the one history of the store (`history/`): imports plus the
@@ -213,6 +224,8 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportHistoryController,
     ImportArchiveController,
     ImportFromArchiveController,
+    ImportArchiveAttachmentsController,
+    ImportArchiveErasureController,
     CustomerSalesHistoryController,
     ImportsController,
     ImportReportsController,
@@ -278,6 +291,12 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportArchiveBackfillRepository,
     ImportArchiveBackfillService,
     ImportFromArchiveService,
+    ImportArchiveStoreLock,
+    ImportArchiveAttachmentsRepository,
+    ImportArchiveAttachmentsService,
+    ImportArchiveErasureRepository,
+    ImportArchiveSetErasureService,
+    ImportPersonErasureService,
     InventoryAdjustmentsImportTargetsRegistrar,
     OpeningBalancesImportTargetsRegistrar,
     AgentImportCounterService,

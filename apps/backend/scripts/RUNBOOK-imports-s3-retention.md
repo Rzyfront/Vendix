@@ -40,6 +40,9 @@ de este documento es ítem 5 de alto riesgo (infraestructura) y es
 | Descargar | `GET store/imports/:public_id/sources/:source_id/original` (`store:imports:archive:read`). El backend lee el objeto, comprueba el sha256 y lo envía como adjunto; sin URL firmada. Si el archivo tiene empleados o nómina exige además `store:payroll:employees:read` o `store:payroll:runs:read`. Auditoría: `import.original_downloaded` |
 | Eliminar | `DELETE` en la misma ruta (`store:imports:archive:delete`, cuerpo `{ "typed_confirmation": "ELIMINAR" }`). Borra todas las versiones y marca todas las fuentes de la tienda con esa clave. No se recupera. Auditoría: `import.original_deleted` |
 | Excel del archivo histórico (u6-04) | `POST store/imports/archive/:archive_id/export` deja una copia en `imports/<org>/<store>/archive-exports/<export_id>.xlsx` (AES256, mismos permisos IAM de `imports/*`). Se puede descargar 24 h; la borra la regla de 4 días del punto 4. No es un original: se vuelve a armar cuando se pida |
+| Adjuntos del archivo histórico (u6-14) | PDF e imágenes que la persona sube en un ZIP: `imports-archive/<org>/<store>/<public_id>/attachments/<archive_id>/<uuid>` (AES256). La fila (`import_archive_attachments`) se escribe antes que el objeto: nada queda en S3 sin una fila que lo nombre. El ZIP llega por PUT prefirmado a `imports/<org>/<store>/archive-attachments/<upload_id>.zip` y se borra con sus versiones al terminar de revisarlo; el que nadie terminó lo borra la regla de 4 días del punto 4 |
+| Eliminar un conjunto (u6-14) | `DELETE store/imports/archive/:archive_id` (`store:imports:archive:delete`, `ELIMINAR`). Borra con todas sus versiones `…/tables/<source_id>/<table_key>/`, sus adjuntos y los Excel ya armados de la tienda (`archive-exports/`), y después su índice. El original solo se va si se pide (`with_original`). La fuente queda con `archive_tables_deleted_at` y el archivo no se vuelve a armar. Auditoría: `import.archive_set_deleted` |
+| Borrar a una persona (u6-14) | `POST store/imports/archive/erasure/preview` y `…/erasure` (mismo permiso; el documento va solo en el cuerpo). Busca por el índice y dentro de cada trozo, borra el original que la contiene, reescribe los trozos y **borra sus versiones no actuales en ese momento**, sin esperar la regla del punto 4a. También sus adjuntos y todos los Excel armados de la tienda. Si la importación no tiene `archive_status = complete`, ese conjunto no se toca y la respuesta lo dice (`blocked`). Si S3 falla a la mitad: 503, y repetir la solicitud termina lo que faltó. Auditoría: `import.archive_person_searched` y `import.archive_person_erased`, sin el documento. **No** alcanza las copias de seguridad de la base ni lo ya cargado en los módulos |
 | Borrar la tienda | `StoresService.remove` (tienda y superadmin) borra las tablas `import_*` en la misma transacción que la tienda (`cleanup/import-store-purge.ts`; toda tabla `import_*` nueva se suma ahí). Después del commit borra `imports-archive/<org>/<store>/` e `imports/<org>/<store>/` con todas sus versiones. Si S3 falla, la tienda ya no existe y no hay reintento automático: la alerta crítica `IMPORT_STORE_FILES_DELETE_FAILED` trae el prefijo que hay que borrar a mano. Si el proceso muere justo entre el commit y S3 no sale alerta: esos prefijos los encuentra la revisión 8 del punto 7. Una tienda que nunca importó no consulta S3. Desactivarla no borra nada |
 | Alertas | `IMPORT_SOURCE_ARCHIVE_UNREADABLE`: falta o cambió un original guardado (S3, política del punto 1b o una regla de ciclo de vida que lo expiró, punto 4a) |
 
@@ -441,11 +444,14 @@ u4-02 prueba en staging si el modelo sembrado acepta `provider.zdr = true`
    3. Confirmar otra y cancelarla en cola:
       `aws s3api list-object-versions --bucket <bucket> --prefix imports-archive/<org>/<store>/<public_id>/`
       → sin `Versions` ni `DeleteMarkers`.
-   4. Eliminar el original de la primera (escribir ELIMINAR) → el mismo listado queda vacío y la descarga responde 404.
+   4. Eliminar el original de la primera (escribir ELIMINAR) → su clave ya no sale en ese listado y la descarga responde 404. Sus filas guardadas (`tables/`) siguen.
    5. `aws s3api put-object` sin `--server-side-encryption AES256` sobre `imports-archive/x`, con las credenciales
       del backend → `AccessDenied`.
    6. Pasados 5 días, la descarga de una importación conservada sigue respondiendo el mismo archivo (la regla de
       4 días no la alcanza).
+   7. Desde O6 (u6-14), con el archivo ya completo: subir un ZIP con un PDF, borrar a una persona de prueba y eliminar
+      después el conjunto. Tras lo primero, ninguna clave del run tiene dos versiones; tras lo segundo, no queda nada bajo
+      `…/<public_id>/tables/` ni `…/<public_id>/attachments/`, ni bajo `imports/<org>/<store>/archive-exports/`.
 8. **Prefijos de tiendas que ya no existen** (u6-01; solo lectura, una vez al mes y tras cada borrado de tienda con
    el backend reiniciándose): listar las tiendas con archivos,
    `aws s3api list-object-versions --bucket <bucket> --prefix imports-archive/ --query '[Versions[].Key, DeleteMarkers[].Key][]' --output text | tr '\t' '\n' | cut -d/ -f2,3 | sort -u`

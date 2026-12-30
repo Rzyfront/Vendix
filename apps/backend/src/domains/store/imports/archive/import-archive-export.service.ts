@@ -18,6 +18,7 @@ import type { ImportJobSnapshot } from '../contracts/import-target-handler.types
 import { neutralizeReportText, type ImportReportCell } from '../reports/import-report-cells';
 import { writeImportReportWorkbook, type ImportReportSheet } from '../reports/import-report-workbook';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import { purgeS3Versions } from '../cleanup/import-s3-purge';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { ImportArchiveFilterDto } from './dto/import-archive.dto';
 import {
@@ -275,12 +276,33 @@ export class ImportArchiveExportService {
     return same ? view : { ...view, status: 'failed', rows_done: 0, made_at: null, expires_at: null, message: CHANGED_TEXT };
   }
 
-  /** The state of every row of the set and why, in one figure: with one that changes, it is another. */
+  /**
+   * Whoever asked for a file of this store loses it (u6-14): it may have the
+   * data that was just deleted. One being made right now sees that its set
+   * changed ({@link statesOf}) and leaves no file.
+   */
+  async forgetStore(owner: { store_id: number; organization_id: number }): Promise<void> {
+    const jobs = (await this.queue.getJobs([...IN_PROGRESS, 'completed', 'failed'])) as (Job<ImportArchiveExportJobData> | undefined)[];
+    for (const job of jobs) {
+      if (job?.data?.store_id !== owner.store_id) continue;
+      // Locked by its worker: it ends by itself, without a file.
+      await job.remove().catch((error: unknown) => this.logger.warn(`Archive export ${job.id} not removed: ${(error as Error)?.message}`));
+    }
+    const { complete } = await purgeS3Versions(this.s3, importArchiveExportKey(owner, '').replace(/\.xlsx$/, ''));
+    if (!complete) throw new Error('versions of archive exports left');
+  }
+
+  /**
+   * The state of every row of the set and why, in one figure: with one that
+   * changes, it is another. Also with what was deleted of its content, which moves
+   * the clock of the set.
+   */
   private async statesOf(set: ImportArchiveSet): Promise<string> {
     const [{ states }] = await importScopedQueryRaw<{ states: string }[]>(
       this.prisma.withoutScope(),
       importScopedSql`SELECT COUNT(*)::text || ':' || COALESCE(SUM(hashtextextended(
-          jsonb_build_array(e."row_number", e."state", e."reason", e."entity", e."entity_id")::text, 0)), 0)::text AS states
+          jsonb_build_array(e."row_number", e."state", e."reason", e."entity", e."entity_id")::text, 0)), 0)::text
+          || ':' || COALESCE((SELECT a."updated_at"::text FROM "import_archives" a WHERE a."id" = ${set.id} AND ${tenantSql({ store_id: set.run.store_id }, 'a')}), '') AS states
         FROM "import_archive_entries" e WHERE e."archive_id" = ${set.id} AND ${tenantSql({ store_id: set.run.store_id }, 'e')}`,
     );
     return states;
@@ -337,7 +359,13 @@ export class ImportArchiveExportService {
     try {
       await Promise.race([writeImportReportWorkbook(file, sheets), broken]);
       if (states !== (await this.statesOf(set)) || (await this.archive.standing(set)) !== 'settled') return { rows: 0, size: null };
-      const { size } = await this.s3.putFileEncrypted(importArchiveExportKey(data, data.export_id), path, XLSX_CONTENT_TYPE);
+      const key = importArchiveExportKey(data, data.export_id);
+      const { size } = await this.s3.putFileEncrypted(key, path, XLSX_CONTENT_TYPE);
+      // Deleted while it was sent: whoever deleted it may have looked before this file arrived.
+      if (states !== (await this.statesOf(set))) {
+        await purgeS3Versions(this.s3, key, { exactKey: true });
+        return { rows: 0, size: null };
+      }
       return { rows: total, size, states };
     } finally {
       file.destroy();
