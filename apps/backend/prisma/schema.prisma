@@ -1548,6 +1548,7 @@ model stores {
   dispatch_routes          dispatch_routes[]
   dispatch_route_positions dispatch_route_positions[]
   vehicles                 vehicles[]
+  dispatch_couriers        dispatch_couriers[]
 
   // Print Formats Hub
   store_print_format_configs store_print_format_configs[]
@@ -17539,6 +17540,25 @@ model vehicles {
   @@unique([store_id, plate])
   @@index([store_id, is_active])
   @@index([primary_driver_id])
+}
+
+/// Nombres de quien lleva el despacho, guardados por tienda para elegirlos con
+/// un toque. Las remisiones guardan su propio texto (`courier_name`): editar,
+/// unir o borrar aquí no las cambia.
+model dispatch_couriers {
+  id              Int       @id @default(autoincrement())
+  store_id        Int
+  name            String    @db.VarChar(255)
+  /// Sin mayúsculas, tildes ni espacios de más (`normalizeSearchText`).
+  normalized_name String    @db.VarChar(255)
+  uses_count      Int       @default(0)
+  last_used_at    DateTime? @db.Timestamptz(6)
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, normalized_name])
 }
 
 model dispatch_routes {

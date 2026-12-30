@@ -7570,6 +7570,26 @@ export const ErrorCodes = {
     devMessage:
       'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
   },
+  DSP_COURIER_FIND_001: {
+    code: 'DSP_COURIER_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Ese nombre ya no está en la lista. Actualiza la pantalla.',
+  },
+  DSP_COURIER_DUP_001: {
+    code: 'DSP_COURIER_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ese nombre ya está guardado.',
+  },
+  DSP_COURIER_NAME_001: {
+    code: 'DSP_COURIER_NAME_001',
+    httpStatus: 400,
+    devMessage: 'Escribe un nombre con letras o números.',
+  },
+  DSP_COURIER_MERGE_001: {
+    code: 'DSP_COURIER_MERGE_001',
+    httpStatus: 400,
+    devMessage: 'Elige otro nombre para unirlo.',
+  },
   DSP_ORDER_DELIVERY_001: {
     code: 'DSP_ORDER_DELIVERY_001',
     httpStatus: 400,

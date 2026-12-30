@@ -1,0 +1,67 @@
+# Despacho rápido: platos, tiquete y domiciliarios
+
+Estado: aprobado por Rafael el 30-dic-2026 (15:30). En desarrollo.
+Base revisada: origin/main f324582775 y origin/develop (30-dic-2026), por lectura de código.
+
+## Lo que pidió Rafael (30-dic-2026, textual)
+
+1. «que se pudiera cambiar […] que los tickets de despacho salgan no juntos pero si automáticamente después del ticket de la factura POS o factura electrónica cuando la orden tiene envíos configurados»
+2. «tener una configuración para que la aplicación autoimprima el despacho»; «solo para las órdenes que tienen envíos»
+3. «hacer el flujo de despachos para que los despachos rápidos como en restaurantes no sean tan tediosos de estar [dando] tantos clics»
+4. «con ese tema del despacho directo, cuando la persona mete el nombre, poder guardar esos nombres como aliases»; «se verían como entradas rápidas encima del input»
+5. «poder gestionar esos domiciliarios externos, por si acaso yo guardo tres [Juanes], poder borrar dos»
+6. «que sea óptimo y no sea tan fastidioso y sea obviamente configurable para todos»
+7. Aprobado: al despachar se marcan como entregados los platos listos, opcional por tienda.
+8. «permitir que en este caso el botón de despacho está habilitado para el KDS físico y que, al despachar, ya se entregue todo, y se imprima el despacho»
+9. «Primero darle clic al nombre y luego en despachar. El clic en nombre lo que hace es llenar el input automáticamente.»
+10. «En lo de cocina física, sí, está bien. Activemos lo de entrada para todos los que usen cocina física.»
+11. «todo lo que me dijiste ahorita de dónde gestionar, sí, inclúyelo. Y dale, empecemos el desarrollo y lo unimos a develop en cuanto esté»
+
+## Cómo está hoy
+
+- El tiquete ya se imprime solo al vender con envío: `paper.auto_print` ausente cuenta como encendido para `dispatch_ticket` (`pos-auto-print-policy.ts`).
+- En el POS lo disparan dos cadenas (`pos.component` con origen `sale_completed` y `pos-order-confirmation` con `confirmation`). La primera no espera a la factura electrónica, así que el tiquete puede salir antes. La deduplicación de 30 s descarta la segunda.
+- `deliverWholeOrder` («Entrega completa») y la remisión del asistente no imprimen el tiquete.
+- `kitchenHandoffBlocker` solo deja pasar platos `delivered` o `expired`. Un plato `ready` bloquea.
+- En cocina física el plato nace `in_preparation` y nadie lo mueve hasta entregarlo a mano.
+- `dispatch_notes.courier_name` es texto libre. No hay lista de nombres.
+
+## Specs
+
+- **S1 · Cuándo se imprime (1, 2, 6).** Ajuste por tienda: nunca, al vender, al despachar, ambos. Solo órdenes con envío. Al vender sale después del ticket o de la factura electrónica, también si la DIAN tarda, falla o queda en contingencia. Si el ticket de venta no se imprime solo, el tiquete sale igual.
+- **S2 · Tiquete al despachar (3, 8).** «Entrega completa» y remisión lo imprimen con el nombre del domiciliario, desde el POS, el listado y el detalle. Una vez por despacho. Si la impresora falla, el despacho queda hecho y se ofrece reimprimir.
+- **S3 · Entregar al despachar (3, 7).** Ajuste por tienda. Con pantalla o híbrida: los platos `ready` se entregan; si alguno está pendiente o en preparación, no se despacha y se dice cuál.
+- **S4 · Cocina física (8, 10).** «Despachar» habilitado con platos sin entregar. Al confirmar se entregan todos. Encendido de entrada en todas las tiendas con cocina física, actuales y nuevas. Un plato con la comanda cancelada sigue bloqueando con su mensaje.
+- **S5 · Todo o nada (7, 8).** Entregar platos, crear la remisión y marcarla entregada es una sola operación del servidor, con reintento seguro. Si algo falla (stock, dirección), no queda nada a medias. Inventario y recetas se descuentan una sola vez.
+- **S6 · Método predeterminado (3, 6).** Preguntar siempre, Entrega completa, Remisión con ruta o Enviar a despacho. Solo se elige entre los métodos activos. De entrada: Preguntar siempre, igual que hoy.
+- **S7 · Domiciliarios rápidos (4, 9).** Al despachar, un nombre nuevo se guarda solo en la tienda. En «¿Quién lleva el despacho?» salen como botones encima del campo, los más usados primero. Tocar uno llena el campo; «Despachar» confirma. Mayúsculas, tildes y espacios de más no crean otro nombre.
+- **S8 · Gestión (5).** Configuración → Industria → Despachos → Domiciliarios rápidos → Gestionar: agregar, editar, unir y borrar. Los despachos anteriores conservan el nombre que tenían.
+
+## Tareas
+
+- **T1 (S7, S8):** tabla de nombres por tienda con nombre normalizado único, usos y último uso; endpoints con permiso y aislamiento por tienda; migración aditiva.
+- **T2 (S3, S4, S5):** operación única de despacho en el servidor; las reglas de `canDispatchOrder` y `canSendFromList` reciben el modo de cocina y el ajuste. Quien no lo use conserva el bloqueo actual.
+- **T3 (S1, S3, S4, S6):** ajustes nuevos con sus valores de entrada; las tiendas actuales conservan lo que tienen, salvo S4.
+- **T4 (S1, S2):** un solo camino de impresión del tiquete en el POS, después de la factura; impresión al despachar en las tres pantallas.
+- **T5 (S6, S7):** ventana de domiciliario con nombres rápidos y aviso de platos.
+- **T6 (S8):** pantalla de configuración y gestión.
+
+Web responsive, sin tocar `apps/mobile`. Mockups: aprobación junto con este plan.
+
+## Pruebas que debe traer
+
+- Física: despacha con platos en preparación, entrega todos, inventario una vez, imprime una vez.
+- Pantalla e híbrida: todo listo despacha; uno pendiente bloquea y lo nombra; ajuste apagado se comporta como hoy.
+- Fallo de stock a mitad: ningún plato, remisión ni orden cambia.
+- Doble clic o reintento: una sola remisión.
+- Impresión: las cuatro opciones con ticket POS y con factura electrónica aceptada, en contingencia, fallida y demorada.
+- Nombres: «juan», «Juan » y «JUAN» son uno; otra tienda no los ve; unir y borrar no cambian remisiones viejas.
+
+Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER ni MAJOR, con CI verde.
+
+## Decisiones
+
+- **D1 (9):** el nombre rápido solo llena el campo; se confirma con «Despachar».
+- **D2 (11):** enlace «Gestionar» junto a los nombres en la ventana de despacho, visible solo con permiso de ajustes. Abre la misma lista de S8.
+- **D3 (11):** PR a develop y unión con revisión ≥90 sin BLOCKER ni MAJOR y CI verde. Nada a main.
+- **D4 (supuesto, avisado a Rafael):** en cocina física el tiquete al despachar queda encendido de entrada. El de la venta se conserva solo donde hoy está encendido, para no quitarle nada a nadie. Las demás tiendas conservan lo que tienen.

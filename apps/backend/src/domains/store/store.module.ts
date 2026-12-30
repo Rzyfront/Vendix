@@ -61,6 +61,7 @@ import { AIChatModule } from './ai-chat/ai-chat.module';
 import { VendixWhatsappAssistantModule } from './vendix-whatsapp-assistant/vendix-whatsapp-assistant.module';
 import { VexiModule } from './vexi/vexi.module';
 import { VexModule } from './vex/vex.module';
+import { DispatchCouriersModule } from './dispatch-couriers/dispatch-couriers.module';
 import { DispatchNotesModule } from './dispatch-notes/dispatch-notes.module';
 import { DispatchRoutesModule } from './dispatch-routes/dispatch-routes.module';
 import { CarrierModule } from './carrier/carrier.module';
@@ -190,6 +191,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     VendixWhatsappAssistantModule,
     VexiModule,
     VexModule,
+    DispatchCouriersModule,
     DispatchNotesModule,
     DispatchRoutesModule,
     CarrierModule,
