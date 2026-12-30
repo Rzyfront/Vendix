@@ -387,6 +387,11 @@ import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
 import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '../../coupons/coupon-usage.util';
+import {
+  claimLoyaltyRewardInTx,
+  releaseCancelledLoyaltyRewardInTx,
+  releaseLoyaltyRewardInTx,
+} from '../../loyalty/rewards/loyalty-reward-claim.util';
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
 import {
@@ -3360,6 +3365,20 @@ export class OrderFlowService {
         });
       }
       throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
+    }
+
+    // QUI-1492 — el premio se aparta antes de reservar inventario, guardar el pago o
+    // llamar a la pasarela. Si no se puede, la orden queda como estaba.
+    if (order.coupon_id) {
+      await this.prisma.$transaction((tx) =>
+        claimLoyaltyRewardInTx(tx, {
+          coupon_id: order.coupon_id!,
+          order_id: orderId,
+          settled: false,
+          confirmed: preClaimState !== 'draft' && preClaimState !== 'created',
+          unless_returned: true,
+        }),
+      );
     }
 
     // QUI-1488 — los pagos de la mesa que esperan al banco, leídos con la orden ya
@@ -10234,14 +10253,40 @@ export class OrderFlowService {
             },
           })
         : null;
+    // QUI-1492 — si salió el producto del premio, el cliente lo recupera.
+    const tables = order?.coupon_id ? await this.openTableServiceInTx(tx, order, orderId) : null;
+    const reward = order?.coupon_id
+      ? await releaseCancelledLoyaltyRewardInTx(tx, {
+          order_id: orderId,
+          cancelled_item_ids: cancelled.partialTax == null ? cancelled.orderItemIds : [],
+          requotes: tables != null,
+        })
+      : 'none';
+    // El premio que se suelta se lleva su descuento: quedan los de los demás productos.
     // Cancelar solo unas unidades no se lleva la parte del descuento de la línea.
-    const discountOverride = await this.discountWithoutCancelledLinesInTx(
-      tx, order, orderId, cancelled.partialTax == null ? cancelled.orderItemIds : [],
-      cancelled.delivered,
-    );
+    const discountOverride =
+      reward === 'released'
+        ? await this.discountOfLiveLinesInTx(tx, orderId)
+        : await this.discountWithoutCancelledLinesInTx(
+            tx, order, orderId, cancelled.partialTax == null ? cancelled.orderItemIds : [],
+            cancelled.delivered,
+          );
     const after = await this.recalcOrderTotalsFromActiveLinesInTx(
       tx, order, orderId, discountOverride != null ? { discountOverride } : undefined,
     );
+    // La mesa abierta recotiza aquí mismo: el premio puede pasar a otro producto igual.
+    // Al cancelar lo entregado ya lo hace quien llama, con el sobrante.
+    if (tables && reward !== 'none' && !cancelled.delivered) {
+      await tables.repriceAccountInTx(tx, orderId);
+      await syncOrderBalanceFromPayments(tx, orderId);
+      const repriced = await tx.orders.findFirst({
+        where: { id: orderId },
+        select: { grand_total: true },
+      });
+      await this.syncPendingCodAmountInTx(
+        tx, orderId, order.payments ?? [], Number(repriced?.grand_total ?? 0),
+      );
+    }
     if (!before) return false;
     return this.lowerCreditDebtInTx(tx, order, orderId, before, after, cancelled);
   }
@@ -10457,6 +10502,18 @@ export class OrderFlowService {
       new Prisma.Decimal(header?.discount_amount ?? 0),
     );
     return Prisma.Decimal.max(0, next).toDecimalPlaces(2).toNumber();
+  }
+
+  /** Lo que descuentan los productos que siguen en la orden. */
+  private async discountOfLiveLinesInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+  ): Promise<number> {
+    const { _sum } = await tx.order_items.aggregate({
+      where: { order_id: orderId, cancelled_at: null },
+      _sum: { discount_amount: true },
+    });
+    return Number(_sum.discount_amount ?? 0);
   }
 
   /**
@@ -11268,6 +11325,7 @@ export class OrderFlowService {
         creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
           orderItemIds: [orderItemId],
           partialTax: partial.cancelledMoney.tax_cancelled,
+          delivered: true,
         });
         await settle();
         if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
@@ -11578,13 +11636,21 @@ export class OrderFlowService {
   }
 
   /** Solo una mesa abierta recotiza: en las demás cuentas cada producto conserva su descuento. */
+  private async openTableServiceInTx(
+    tx: Prisma.TransactionClient,
+    order: { payment_form?: string | null },
+    orderId: number,
+  ): Promise<TableSessionsService | null> {
+    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
+    return tables && (await this.findOpenTableInTx(tx, orderId)) ? tables : null;
+  }
+
   private async readOpenAccountCouponInTx(
     tx: Prisma.TransactionClient,
     order: { id: number; payment_form?: string | null },
   ): Promise<OpenOrderCoupon | null> {
-    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
-    if (!tables || !(await this.findOpenTableInTx(tx, order.id))) return null;
-    return tables.readAppliedCouponInTx(tx, order.id);
+    const tables = await this.openTableServiceInTx(tx, order, order.id);
+    return tables ? tables.readAppliedCouponInTx(tx, order.id) : null;
   }
 
   private async repriceOpenTableInTx(
@@ -11592,8 +11658,8 @@ export class OrderFlowService {
     order: { id: number; payment_form?: string | null },
     keepCoupon: OpenOrderCoupon | null,
   ): Promise<{ open: boolean; coupon: KeptCouponResult | null }> {
-    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
-    if (!tables || !(await this.findOpenTableInTx(tx, order.id))) return { open: false, coupon: null };
+    const tables = await this.openTableServiceInTx(tx, order, order.id);
+    if (!tables) return { open: false, coupon: null };
     return { open: true, coupon: await tables.repriceAccountInTx(tx, order.id, { keepCoupon }) };
   }
 
@@ -13533,6 +13599,7 @@ export class OrderFlowService {
       // agote el `usage_limit` (el historial en order_promotions se conserva).
       await releaseOrderPromotionUsage(tx, orderId);
       if (releasesCoupon) await releaseOrderCouponUse(tx, freshOrder);
+      if (freshOrder.coupon_id) await releaseLoyaltyRewardInTx(tx, { order_id: orderId });
 
       // QUI-1089 (P1-1): la orden cancelada no deja reservas ocupando la
       // estación o al profesional. Una reserva con anticipo se conserva: su
@@ -15606,6 +15673,15 @@ export class OrderFlowService {
 
       // QUI-1406 — el pedido vuelve con su descuento: gasta otra vez el cupón.
       if (couponReleased) await retakeOrderCouponUse(tx, order);
+      // QUI-1492 — y su premio, si sigue libre; si no, dice por qué y no se reactiva.
+      if (order.coupon_id) {
+        await claimLoyaltyRewardInTx(tx, {
+          coupon_id: order.coupon_id,
+          order_id: orderId,
+          user_id: userId ?? null,
+          settled: false,
+        });
+      }
 
       // QUI-1361 — the debt comes back with the sale, once: a second click waits
       // for the lock taken above and finds the order already reactivated.
@@ -19353,6 +19429,8 @@ export class OrderFlowService {
     orderId: number,
     transaction?: Prisma.TransactionClient,
     afterCommit: Array<() => Promise<void>> = [],
+    /** `false`: contra entrega, el dinero todavía no llega y el premio sigue apartado. */
+    settled = true,
   ): Promise<void> {
     const client = transaction ?? this.prisma;
     const order = await client.orders.findFirst({
@@ -19391,6 +19469,19 @@ export class OrderFlowService {
       },
     });
     if (!order?.coupon_id) return;
+
+    // QUI-1492 — antes de mirar `coupon_uses`: una orden que se cobra después de
+    // confirmada ya tiene la fila y su premio seguía apartado.
+    const claimReward = (tx: Prisma.TransactionClient) =>
+      claimLoyaltyRewardInTx(tx, {
+        coupon_id: order.coupon_id!,
+        order_id: orderId,
+        user_id: RequestContextService.getUserId() ?? null,
+        settled,
+        unless_returned: true,
+      });
+    if (transaction) await claimReward(transaction);
+    else await this.prisma.$transaction(claimReward);
 
     // Idempotencia: si ya hay un `coupon_uses` para esta orden, no
     // hacemos nada. La UNIQUE implícita `(order_id, coupon_id)` no está
@@ -19656,7 +19747,7 @@ export class OrderFlowService {
     const order = await this.prisma.$transaction(async (tx) => {
       // Como en el POS, el cupón se usa al confirmar la venta: el recaudo de la
       // ruta no lo registra.
-      await this.commitCouponUseForOrder(orderId, tx, publishCoupon);
+      await this.commitCouponUseForOrder(orderId, tx, publishCoupon, false);
       await tx.payments.create({
         data: {
           order_id: orderId,

@@ -1102,6 +1102,9 @@ export class TableSessionPageComponent extends TableAccountActions implements On
                       ? 'Plato cancelado como merma'
                       : 'Plato cancelado de la cuenta',
                   );
+                  if (s.loyalty_reward_released) {
+                    this.toastService.info('El premio volvió a la tarjeta del cliente: lo puede usar en otra compra.');
+                  }
                 },
                 error: (err: unknown) => {
                   this.removingItemId.set(null);
@@ -1400,6 +1403,9 @@ export class TableSessionPageComponent extends TableAccountActions implements On
                 ? 'Plato cancelado como merma'
                 : 'Plato cancelado de la cuenta',
           );
+          if (s.loyalty_reward_released) {
+            this.toastService.info('El premio volvió a la tarjeta del cliente: lo puede usar en otra compra.');
+          }
         },
         error: (err: unknown) => {
           this.removingItemId.set(null);

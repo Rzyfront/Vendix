@@ -1587,7 +1587,8 @@ export class CrmCampaignsService {
         : content.channel === 'email' && !!dto.email_template_enabled;
     if (!templated) return null;
     const coupon = await this.prisma.coupons.findFirst({
-      where: { id: dto.coupon_id },
+      // Un premio de fidelidad es de un solo cliente: no va en una campaña.
+      where: { id: dto.coupon_id, loyalty_reward_id: null },
       select: { id: true },
     });
     if (!coupon) {

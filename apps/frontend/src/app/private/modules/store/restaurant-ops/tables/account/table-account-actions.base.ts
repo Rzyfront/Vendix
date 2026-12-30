@@ -854,6 +854,9 @@ export abstract class TableAccountActions {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.announceAdded(items.length, beforeIds);
+          if (s.loyalty_reward_released) {
+            this.toastService.info('El premio ya no aplica en esta cuenta y volvió a la tarjeta del cliente.');
+          }
           // QUI-1306: flag «Enviar a cocina al agregar productos» (Configuración → Mesas).
           // QUI-1484: manda el servidor; los ajustes de este equipo pueden ser viejos.
           if (
@@ -1270,6 +1273,9 @@ export abstract class TableAccountActions {
               ? 'Cliente removido de la cuenta'
               : 'Cliente asignado a la cuenta',
           );
+          if (s.loyalty_reward_released) {
+            this.toastService.info('El premio volvió a la tarjeta del cliente anterior.');
+          }
         },
         error: (err: unknown) => {
           this.isAssigningCustomer.set(false);

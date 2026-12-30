@@ -4540,6 +4540,7 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     applyTen();
     const { items, cart_subtotal } = lastRequest();
     expect(items.map((i: any) => i.line_total)).toEqual([10000, 11900, 108000, 11900]);
+    expect(items.map((i: any) => i.variant_id)).toEqual([null, 8, null, null]);
     expect(cart_subtotal).toBe(141800);
     expect(items[2]).toEqual(jasmine.objectContaining({ applied_price_tier_id: 6, unit_price: 54000, quantity: 2 }));
     expect(summary().total).toBe(127620);
@@ -4793,6 +4794,44 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     expect(lastRequest().items.map((item: any) => [item.line_total, item.promotion_discount]))
       .toEqual([[22000, 4400], [8000, undefined]]);
     expect(lastRequest().cart_subtotal).toBe(25600);
+  });
+
+  describe('QUI-1492: el servidor rechaza el código de un premio', () => {
+    const rejectReward = (error_code: string, message: string) =>
+      validateCoupon.and.returnValue(
+        throwError(() => new HttpErrorResponse({ status: 409, error: { error_code, message } })),
+      );
+
+    it('al escribir uno ya usado, dice en qué orden está', () => {
+      setItems([line(1, 22000)]);
+      rejectReward('LOYALTY_REWARD_TAKEN', 'Este premio ya está en la orden #1042.');
+      let message = '';
+      service.applyCode('premio').subscribe({ error: (e: Error) => (message = e.message) });
+      expect(message).toBe('Este premio ya está en la orden #1042.');
+      expect(service.getAppliedCoupon()).toBeNull();
+    });
+
+    const changes: Array<[string, string, string, () => void]> = [
+      ['quitar el producto', 'LOYALTY_REWARD_PRODUCT_MISSING', 'Agrega a la venta el producto del premio.',
+        () => setItems([line(2, 8000)])],
+      ['cambiar de cliente', 'LOYALTY_REWARD_OTHER_CUSTOMER',
+        'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+        () => service.setCustomer({ id: 77, first_name: 'Luis' } as any).subscribe()],
+    ];
+    for (const [name, code, message, change] of changes) {
+      it(`con el premio puesto, ${name} lo quita, dice por qué y deja cobrar`, () => {
+        setItems([line(1, 22000), line(2, 8000)]);
+        applyTen();
+        rejectReward(code, message);
+        change();
+        TestBed.tick();
+        settle();
+        expect(service.getAppliedCoupon()).toBeNull();
+        expect(toast.warning).toHaveBeenCalledOnceWith(message, 'Se quitó el código DIEZ');
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(service.couponBlocksCharge()).toBeFalse();
+      });
+    }
   });
 
   it('un cupón de valor fijo nunca descuenta más que lo que dejan las promociones', () => {

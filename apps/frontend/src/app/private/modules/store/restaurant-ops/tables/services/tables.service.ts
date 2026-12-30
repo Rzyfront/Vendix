@@ -440,10 +440,10 @@ export class TablesService {
   addItems(
     sessionId: number,
     items: TableSessionAddItem[],
-  ): Observable<TableSession> {
+  ): Observable<TableSession & { loyalty_reward_released?: boolean }> {
     const dto: AddItemsToTableSessionDto = { items };
     return this.http
-      .post<ApiResponse<TableSession>>(
+      .post<ApiResponse<TableSession & { loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/add-items`,
         dto,
       )
@@ -516,9 +516,9 @@ export class TablesService {
       /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
       expected_quantity?: number;
     },
-  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }> {
+  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean; loyalty_reward_released?: boolean }> {
     return this.http
-      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }>>(
+      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean; loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/items/${orderItemId}/cancel`,
         body,
       )
@@ -830,9 +830,9 @@ export class TablesService {
   assignCustomer(
     sessionId: number,
     customerId: number | null,
-  ): Observable<TableSession> {
+  ): Observable<TableSession & { loyalty_reward_released?: boolean }> {
     return this.http
-      .patch<ApiResponse<TableSession>>(
+      .patch<ApiResponse<TableSession & { loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/customer`,
         { customer_id: customerId },
       )

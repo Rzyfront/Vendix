@@ -907,6 +907,26 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
   LOYALTY_ISSUER_CHANGED:
     'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  LOYALTY_REWARD_NOT_FOUND:
+    'No se encontró ese premio.',
+  LOYALTY_REWARD_TAKEN:
+    'Este premio ya se usó en otra venta.',
+  LOYALTY_REWARD_EXPIRED:
+    'Este premio venció. Quítalo de la venta para poder cobrarla.',
+  LOYALTY_REWARD_VOID:
+    'Este premio ya no vale: se devolvió la compra con la que se ganó.',
+  LOYALTY_REWARD_OTHER_CUSTOMER:
+    'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  LOYALTY_REWARD_SAME_SALE:
+    'Este premio se ganó con esta misma compra. Se puede usar en la próxima.',
+  LOYALTY_REWARD_STORE:
+    'Este premio no se puede usar en esta sede.',
+  LOYALTY_REWARD_CARD_BLOCKED:
+    'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_STORE_CREDIT:
+    'Este premio es saldo a favor: se usa como medio de pago.',
+  LOYALTY_REWARD_PRODUCT_MISSING:
+    'Agrega a la venta el producto del premio.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',

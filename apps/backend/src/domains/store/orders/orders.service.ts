@@ -219,6 +219,10 @@ import {
   type GrossDiscountSplit,
 } from '../taxes/utils/order-discount-tax.util';
 import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
+import {
+  claimLoyaltyRewardInTx,
+  releaseLoyaltyRewardInTx,
+} from '../loyalty/rewards/loyalty-reward-claim.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import { AuditService, AuditAction, AuditResource } from '@common/audit/audit.service';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
@@ -6729,11 +6733,18 @@ export class OrdersService {
     //     ajusta una vez si el código cambió.
     let couponId: number | null = existingOrder.coupon_id ?? null;
     let couponDiscount = 0;
+    let isLoyaltyReward = false;
+    /** El cliente con el que va a quedar la orden: el dueño del premio. */
+    const loyaltyCustomerId =
+      dto.customer_id === null || dto.customer_alias != null
+        ? (dto.customer_id ?? null)
+        : (dto.customer_id ?? existingOrder.customer_id ?? null);
     // Cupón por línea (índice de `dto.items`); null = entre toda la venta.
     let couponByLine: number[] | null = null;
-    const requestedCode =
-      codePromotionId != null ? '' : (dto.coupon_code || '').trim();
     const currentCode = (existingOrder.coupon_code || '').trim();
+    const typedCode = codePromotionId != null ? '' : (dto.coupon_code || '').trim();
+    // Los códigos se guardan en mayúsculas; el que la orden ya tiene se respeta tal cual.
+    const requestedCode = typedCode === currentCode ? typedCode : typedCode.toUpperCase();
     const couponChanged = requestedCode !== currentCode;
 
     if (requestedCode) {
@@ -6758,6 +6769,9 @@ export class OrdersService {
           .filter(({ item }) => item.product_id);
         const cartItems = couponLines.map(({ item, index }) => ({
           product_id: item.product_id as number,
+          variant_id: item.product_variant_id ?? null,
+          quantity: Number(item.quantity || 0),
+          weight: item.weight == null ? null : Number(item.weight),
           category_id: null,
           category_ids: editorCategoryMap.get(Number(item.product_id)) ?? null,
           line_total: lineGross[index],
@@ -6776,9 +6790,11 @@ export class OrdersService {
             orderCouponId: existingOrder.coupon_id ?? null,
             orderState: existingOrder.state,
             keepInactiveUsedByOrder: !couponChanged,
+            loyalty: { customer_id: loyaltyCustomerId },
           },
         );
         couponId = validation.coupon_id;
+        isLoyaltyReward = validation.loyalty_reward_id != null;
         couponDiscount = roundMoney(
           Math.min(validation.discount_amount || 0, remainingSubtotal),
         );
@@ -6806,6 +6822,8 @@ export class OrdersService {
           },
           orderId,
         );
+        // QUI-1492 — por qué no sirve el premio se dice tal cual.
+        if (err instanceof VendixHttpException && err.errorCode?.startsWith('LOYALTY_')) throw err;
         // Round 1 MAJOR #9: el error ya no se silencia — se traduce al código
         // de promoción/cupón inválido. La causa original viaja en `details`
         // para depuración sin filtrar PII.
@@ -7801,22 +7819,49 @@ export class OrdersService {
       //      el filtro sería aceptado por la FK y mutaba su contador.
       //      Ahora el `where` exige `store_id` (la relación es `store`,
       //      singular FK) para garantizar pertenencia.
+      // QUI-1492 — mientras la orden tenga el cupón de un premio, el premio es de ella.
+      if (isLoyaltyReward && couponId) {
+        await claimLoyaltyRewardInTx(tx, {
+          coupon_id: couponId,
+          order_id: orderId,
+          user_id: userId || null,
+          customer_id: loyaltyCustomerId,
+          discount_gross: couponDiscount,
+          settled: false,
+        });
+      } else if (couponChanged && existingOrder.coupon_id) {
+        await releaseLoyaltyRewardInTx(tx, { order_id: orderId });
+      }
       if (!isDraft && couponChanged) {
         if (currentCode && existingOrder.coupon_id) {
-          const dec = await tx.coupons.updateMany({
-            where: {
-              id: existingOrder.coupon_id,
-              store_id: storeId,
-              current_uses: { gt: 0 },
-            },
-            data: { current_uses: { decrement: 1 } },
-          });
-          if (dec.count === 0) {
-            throw new VendixHttpException(
-              ErrorCodes.ORD_EDIT_COUPON_COMMIT_001,
-              undefined,
-              { stage: 'decrement', coupon_id: existingOrder.coupon_id },
-            );
+          // QUI-1492 — soltar el premio ya dejó en 0 el contador de su cupón.
+          const releasedReward =
+            existingOrder.coupon_id === couponId
+              ? null
+              : await tx.coupons.findFirst({
+                  where: {
+                    id: existingOrder.coupon_id,
+                    store_id: storeId,
+                    loyalty_reward_id: { not: null },
+                  },
+                  select: { id: true },
+                });
+          if (!releasedReward) {
+            const dec = await tx.coupons.updateMany({
+              where: {
+                id: existingOrder.coupon_id,
+                store_id: storeId,
+                current_uses: { gt: 0 },
+              },
+              data: { current_uses: { decrement: 1 } },
+            });
+            if (dec.count === 0) {
+              throw new VendixHttpException(
+                ErrorCodes.ORD_EDIT_COUPON_COMMIT_001,
+                undefined,
+                { stage: 'decrement', coupon_id: existingOrder.coupon_id },
+              );
+            }
           }
           if (tx.coupon_uses?.deleteMany) {
             await tx.coupon_uses.deleteMany({

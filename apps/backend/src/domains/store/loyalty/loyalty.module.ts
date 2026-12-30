@@ -32,6 +32,9 @@ import { PassImagesService } from './passes/pass-images.service';
 import { PassLogoController } from './passes/pass-logo.controller';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
+import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
+import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
+import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
 import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 
@@ -50,6 +53,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltyCardsController,
     LoyaltySalesController,
     LoyaltyIssuersController,
+    LoyaltyRewardsController,
     PassLogoController,
   ],
   providers: [
@@ -59,6 +63,8 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltyTurnService,
     LoyaltyCardsService,
     LoyaltyBalanceAlert,
+    LoyaltyRewardsService,
+    LoyaltyRewardSweepJob,
     PlatformOrgService,
     LoyaltyEvaluateQueue,
     LoyaltyEvaluateProcessor,
