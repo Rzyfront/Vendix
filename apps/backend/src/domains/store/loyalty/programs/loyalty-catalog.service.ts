@@ -237,7 +237,7 @@ export class LoyaltyCatalogService {
   }
 
   /** Productos con impuestos, sin envío ni propina: lo mismo que cuenta para el sello. */
-  private async averageSale(store_id: number, min_purchase: number, now: Date): Promise<number | null> {
+  async averageSale(store_id: number, min_purchase: number, now: Date): Promise<number | null> {
     const [row] = await this.db.$queryRaw<Array<{ average: number | null }>>(Prisma.sql`
       SELECT AVG(base)::float8 AS average
         FROM (SELECT grand_total - COALESCE(shipping_cost, 0) - COALESCE(tip_amount, 0) AS base

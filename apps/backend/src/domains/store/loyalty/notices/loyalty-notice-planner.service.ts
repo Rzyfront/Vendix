@@ -4,7 +4,7 @@ import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { evaluateContactWindow } from '../../accounts-receivable/utils/ley-2300-contact-policy.util';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
-import { noticeClass, type NoticeKind, PROMPT_MS, startOfDay } from './notice-rules';
+import { noticeClass, noticeKey, type NoticeKind, PROMPT_MS, startOfDay } from './notice-rules';
 
 const DAY = 86_400_000;
 /** Se avisa cuando le faltan tres días al premio. */
@@ -167,9 +167,15 @@ export class LoyaltyNoticePlanner {
 
   /**
    * Anuncia un beneficio a quienes lo recibieron; lo llama la campaña que lo crea. `at`:
-   * cuándo, y de ahí el primer momento permitido. Repetirlo no avisa otra vez.
+   * cuándo, y de ahí el primer momento permitido. Repetirlo no avisa otra vez. Con
+   * `account_id`, solo a esa tarjeta.
    */
-  async announceBenefit(benefit_id: number, at: Date | null = null, now = new Date()): Promise<number> {
+  async announceBenefit(
+    benefit_id: number,
+    at: Date | null = null,
+    now = new Date(),
+    account_id: number | null = null,
+  ): Promise<number> {
     return this.plan('benefit', Prisma.sql`
       SELECT a.organization_id, b.store_id, a.id AS account_id, NULL::int AS reward_id, b.id AS benefit_id,
              b.campaign_id, 'benefit:' || b.id || ':' || a.id AS dedupe_key, ${at}::timestamptz AS not_before
@@ -178,7 +184,17 @@ export class LoyaltyNoticePlanner {
         JOIN loyalty_accounts a ON a.id = ba.account_id AND a.status = 'active' AND a.notices_enabled
         JOIN loyalty_program_stores s ON s.program_id = a.program_id AND s.store_id = b.store_id AND s.active
         JOIN stores st ON st.id = s.store_id AND st.is_active
-       WHERE b.id = ${benefit_id}::int`, now, at && at > now ? at : now);
+       WHERE b.id = ${benefit_id}::int
+         ${account_id === null ? Prisma.empty : Prisma.sql`AND a.id = ${account_id}::int`}`, now, at && at > now ? at : now);
+  }
+
+  /** «Reintentar fallidos» de una campaña: el aviso que no sonó vuelve a la fila. */
+  async reopenBenefit(benefit_id: number, account_id: number, now = new Date()): Promise<number> {
+    const { count } = await this.prisma.loyalty_notices.updateMany({
+      where: { dedupe_key: noticeKey.benefit(benefit_id, account_id), status: 'failed' },
+      data: { status: 'scheduled', attempts: 0, not_before: null, last_error: null, created_at: now },
+    });
+    return count;
   }
 
   /** Tarjetas de un programa en curso, en la sede de su última compra. */

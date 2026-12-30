@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { consentGranted } from '../domains/store/customers/consent/customer-consent';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -19,6 +19,7 @@ import { ConsoleMessagingProvider } from './providers/console.provider';
 import { MetaCloudMessagingProvider } from './providers/meta-cloud.provider';
 import { SnsSmsMessagingProvider } from './providers/sns-sms.provider';
 import { SesEmailMessagingProvider } from './providers/ses-email.provider';
+import { loyaltyAccountId, LoyaltyCardChannelRegistry } from './queue/loyalty-card-channel.registry';
 import { SmsSpendService } from './spend/sms-spend.service';
 import { maskAddress } from './utils/mask-address.util';
 import {
@@ -77,6 +78,7 @@ export class MessagingService {
     whatsapp: (message) => this.sendWhatsapp(message),
     sms: (message) => this.sendSms(message),
     email: (message) => this.sendEmail(message),
+    loyalty_card: (message) => this.sendLoyaltyCard(message),
   };
 
   constructor(
@@ -89,6 +91,8 @@ export class MessagingService {
     private readonly sesEmail: SesEmailMessagingProvider,
     private readonly smsSpend: SmsSpendService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional()
+    private readonly loyaltyCards?: LoyaltyCardChannelRegistry,
   ) {}
 
   sendText(input: SendTextInput): Promise<SendResult> {
@@ -153,7 +157,9 @@ export class MessagingService {
         );
       }
 
-      if (this.isDryRun()) {
+      // Nothing leaves Vendix here: the benefit is written on the card, and its
+      // notice follows its own rules. So it does not depend on the dry-run.
+      if (message.channel !== 'loyalty_card' && this.isDryRun()) {
         return this.consoleProvider.send(message);
       }
 
@@ -302,6 +308,19 @@ export class MessagingService {
     return this.sesEmail.send(message, channel);
   }
 
+  /** Gives the benefit of the campaign to one card (QUI-1492). */
+  private async sendLoyaltyCard(message: OutboundMessage): Promise<SendResult> {
+    const channel = this.loyaltyCards?.get();
+    const account_id = loyaltyAccountId(message.to);
+    if (!channel || !account_id || !message.campaign_id) {
+      return {
+        ...this.failure('CHANNEL_NOT_CONFIGURED', 'La tarjeta de fidelidad no está disponible'),
+        provider: 'loyalty_card',
+      };
+    }
+    return channel.deliver({ campaign_id: message.campaign_id, store_id: message.store_id, account_id });
+  }
+
   /**
    * Consent read at send time (PLAN-CRM §6): an opt-out after the campaign
    * was built still stops the message. WhatsApp marketing needs a «sí»
@@ -321,6 +340,8 @@ export class MessagingService {
       whatsapp: () => consentGranted(link.whatsapp_consent),
       sms: () => link.sms_consent !== 'opted_out',
       email: () => link.email_consent !== 'opted_out',
+      // The benefits of the card are part of having it; its notices have their own switch.
+      loyalty_card: () => true,
     };
     return allowed[message.channel]();
   }
