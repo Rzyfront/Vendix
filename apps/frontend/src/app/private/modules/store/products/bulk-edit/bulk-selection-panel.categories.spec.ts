@@ -16,6 +16,7 @@ import { ManufacturingPlantsService } from '../../manufacturing/services/manufac
 import { UomService } from '../../inventory/services/uom.service';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
+import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { BrandsService } from '../services/brands.service';
 import { CategoriesService } from '../services/categories.service';
 import { TaxesService } from '../services/taxes.service';
@@ -245,6 +246,10 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
           },
           { provide: KdsStationsService, useValue: { listStations: () => NEVER } },
           {
+            provide: KitchenTicketPrintService,
+            useValue: { kitchenMode: signal('physical') },
+          },
+          {
             provide: ManufacturingPlantsService,
             useValue: { list: () => NEVER },
           },
@@ -265,6 +270,8 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
         ProductsBulkEditPageComponent,
       ).componentInstance;
       expect(page.categoryOptions()).toEqual([{ value: 5, label: 'Bebidas' }]);
+      // QUI-1518 — los campos siguen el modo de cocina de la tienda.
+      expect(page.fieldContext().kitchenMode).toBe('physical');
 
       page.onSelectAllFiltered();
       page.onFiltersChanged({
