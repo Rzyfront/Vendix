@@ -25,6 +25,7 @@
 **/app/app-init-boot.spec.ts
 **/apps/landing-builder/landing-builder-page.component.spec.ts
 **/bank-reconciliation/bank-accounts.import.spec.ts
+**/billing-profile-form/billing-profile-form.component.spec.ts
 **/bulk-uploads/pages/bulk-upload-history-page.component.spec.ts
 **/bulk-uploads/services/bulk-upload-job.service.spec.ts
 **/core/app-update/*.spec.ts
@@ -112,6 +113,8 @@
 **/customers/components/customer-list/customer-list.component.spec.ts
 **/customers/components/customer-modal/customer-document-error.spec.ts
 **/customers/components/customer-modal/customer-modal.component.spec.ts
+**/customers/crm/inbox/chat-order/chat-order-booking.component.spec.ts
+**/customers/crm/inbox/chat-order/chat-order-booking.utils.spec.ts
 **/customers/crm/inbox/chat-order/chat-order-lines.utils.spec.ts
 **/customers/crm/inbox/chat-order/chat-order-modal.component.spec.ts
 **/customers/crm/inbox/components/agent-pending-actions.component.spec.ts
@@ -979,10 +982,11 @@
 **/super-admin/learning-routes/learning-routes.routes.spec.ts
 **/super-admin/learning-routes/pages/learning-route-editor.page.spec.ts
 **/super-admin/learning-routes/pages/learning-routes-list.page.spec.ts
+**/super-admin/learning-routes/questions/learning-inbox.page.spec.ts
 **/super-admin/learning-routes/state/learning-route-doc.spec.ts
 **/super-admin/learning-routes/state/learning-route-editor.store.spec.ts
-**/super-admin/learning-routes/questions/learning-inbox.page.spec.ts
 **/super-admin/loyalty/loyalty-admin.component.spec.ts
+**/super-admin/loyalty/loyalty-issuers.component.spec.ts
 **/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts
 **/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts
 **/super-admin/monitoring/services/monitoring-alerts.service.spec.ts
@@ -993,6 +997,7 @@
 **/super-admin/roles/utils/superadmin-assignable-roles.spec.ts
 **/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts
 **/super-admin/subscriptions/pages/ai-rates/ai-rates.component.spec.ts
+**/super-admin/subscriptions/pages/ai-topups/ai-topup-invoicing.component.spec.ts
 **/super-admin/subscriptions/pages/ai-topups/ai-topup-offers.component.spec.ts
 **/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts
 **/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts

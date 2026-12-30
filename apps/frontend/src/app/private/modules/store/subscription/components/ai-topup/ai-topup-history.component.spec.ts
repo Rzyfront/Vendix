@@ -1,9 +1,10 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { AiTopupHistoryComponent } from './ai-topup-history.component';
 import { AiTopup, AiTopupService } from '../../services/ai-topup.service';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 describe('AiTopupHistoryComponent (QUI-1475)', () => {
@@ -76,5 +77,60 @@ describe('AiTopupHistoryComponent (QUI-1475)', () => {
       fixture.componentInstance.leftLabel(row(4, { state: 'pending', awaiting_payment }));
     expect(label(true)).toBe('Pago sin confirmar');
     expect(label(false)).toBe('Pago en confirmación');
+  });
+
+  it('shows the invoice and the credit note, and downloads them (QUI-1502)', () => {
+    const invoiced = (status: 'in_process' | 'issued' | 'credited', number: string | null, credit: string | null = null) =>
+      ({ invoice: { status, number, credit_note_number: credit } });
+    const service = jasmine.createSpyObj<AiTopupService>('AiTopupService', [
+      'getHistory',
+      'downloadDocument',
+    ]);
+    service.getHistory.and.returnValue(
+      of({
+        data: [
+          row(4, { ...invoiced('credited', 'FV2', 'NC1'), state: 'reversed' }),
+          row(3, invoiced('issued', 'FV1')),
+          row(2, invoiced('in_process', null)),
+          row(1, { invoice: null }),
+        ],
+        meta: { total: 4 },
+      }),
+    );
+    service.downloadDocument.and.returnValue(throwError(() => ({ status: 500 })));
+    const toast = jasmine.createSpyObj<ToastService>('toast', ['error']);
+    TestBed.configureTestingModule({
+      imports: [AiTopupHistoryComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AiTopupService, useValue: service },
+        { provide: ToastService, useValue: toast },
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(AiTopupHistoryComponent);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const items = Array.from(root.querySelectorAll('li')).map((li) => li.textContent ?? '');
+
+    expect(items[0]).toContain('Factura FV2');
+    expect(items[0]).toContain('Nota crédito NC1');
+    expect(items[1]).toContain('Factura FV1');
+    expect(items[2]).toContain('Factura en proceso');
+    expect(items[3]).not.toContain('Factura');
+
+    root.querySelectorAll('li')[0].querySelectorAll('button')[1].click();
+    expect(service.downloadDocument).toHaveBeenCalledOnceWith(4, 'credit_note');
+    expect(toast.error).toHaveBeenCalled();
+    expect(fixture.componentInstance.downloading()).toBeNull();
+
+    const save = spyOn(HTMLAnchorElement.prototype, 'click');
+    service.downloadDocument.and.returnValue(of(new Blob(['pdf'])));
+    fixture.componentInstance.download(row(3), 'invoice', 'FV1');
+    expect(service.downloadDocument.calls.mostRecent().args).toEqual([3, 'invoice']);
+    expect(save).toHaveBeenCalled();
   });
 });

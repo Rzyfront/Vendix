@@ -193,7 +193,7 @@ const RESTAURANTES: SectorPageContent = {
     },
     {
       question: '¿Necesito cargar recetas para usar la pantalla de cocina?',
-      text: 'Para iniciar la preparación de un plato en la pantalla de cocina, el plato necesita su receta. Sin receta, la cocina ve el pedido, pero no puede iniciarlo.',
+      text: 'No. La cocina puede iniciar, terminar y entregar un plato sin receta. La receta sirve para descontar los ingredientes del inventario y conocer el costo del plato.',
       evidence: 'apps/frontend/src/app/private/modules/store/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.component.html',
     },
     { question: '¿Se conecta con Rappi u otras apps de domicilio?', text: 'No.', evidence: 'Búsqueda en código sin integraciones' },

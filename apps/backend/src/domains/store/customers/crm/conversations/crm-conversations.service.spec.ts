@@ -563,6 +563,43 @@ describe('CrmConversationsService', () => {
       expect(second.meta).toEqual({ has_more: false, next_before_id: null });
     });
 
+    it('QUI-1524: la foto lleva su miniatura firmada y el tamaño del original', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((r: Row) => r.id === 101)!, {
+        media: [{ type: 'image', s3_key: 'org/store/crm/a.jpg', thumb_key: 'org/store/crm/thumb_a.webp', size_bytes: 184320 }],
+      });
+      const { data } = await service.messages(1, {});
+      const [media] = data.find((m) => m.id === 101)!.media;
+      expect(media).toMatchObject({
+        url: 'https://signed.example/org/store/crm/a.jpg',
+        thumb_url: 'https://signed.example/org/store/crm/thumb_a.webp',
+        size_bytes: 184320,
+      });
+      expect(media).not.toHaveProperty('thumb_key');
+    });
+
+    it('QUI-1524: un mensaje viejo (sin miniatura ni tamaño) conserva su enlace', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const { data } = await service.messages(1, {});
+      expect(data.find((m) => m.id === 101)!.media[0]).toMatchObject({
+        url: 'https://signed.example/org/store/crm/a.jpg',
+        thumb_url: null,
+        size_bytes: null,
+      });
+    });
+
+    it('QUI-1524: un documento lleva su tamaño, sin miniatura', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((r: Row) => r.id === 101)!, {
+        media: [{ type: 'document', filename: 'lista.pdf', s3_key: 'org/store/crm/b.pdf', size_bytes: 900 }],
+      });
+      const { data } = await service.messages(1, {});
+      expect(data.find((m) => m.id === 101)!.media[0]).toMatchObject({ thumb_url: null, size_bytes: 900 });
+    });
+
     it('QUI-1517: un mensaje editado lleva cuándo se editó y lo que decía antes', async () => {
       const { service, prisma } = setup();
       as('ownerA');

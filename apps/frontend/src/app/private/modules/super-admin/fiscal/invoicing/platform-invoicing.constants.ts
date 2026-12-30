@@ -193,6 +193,7 @@ export const COLLECTION_STATUS_OPTIONS = [
   { value: 'pending', label: 'Pendientes' },
   { value: 'partial', label: 'Parciales' },
   { value: 'paid', label: 'Pagadas' },
+  { value: 'refunded', label: 'Devueltas' },
 ];
 
 export function collectionStatusLabel(status?: string | null): string {
@@ -205,6 +206,8 @@ export function collectionStatusLabel(status?: string | null): string {
       return 'Pendiente';
     case 'overdue':
       return 'Vencida';
+    case 'refunded':
+      return 'Pago devuelto';
     default:
       return '—';
   }
@@ -216,6 +219,7 @@ export const COLLECTION_STATUS_COLOR_MAP: Record<string, string> = {
   partial: 'warning',
   pending: 'secondary',
   overdue: 'error',
+  refunded: 'secondary',
 };
 
 export function collectionStatusBadgeClasses(status?: string | null): string {
@@ -242,6 +246,8 @@ export function paymentMethodLabel(method?: string | null): string {
       return 'Efectivo';
     case 'bank_transfer':
       return 'Transferencia';
+    case 'wompi':
+      return 'Wompi';
     case 'card':
       return 'Tarjeta';
     case 'other':
