@@ -98,7 +98,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => printsTickets } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => printsTickets } },
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },

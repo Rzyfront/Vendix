@@ -495,6 +495,7 @@
 **/pos/services/pos-order.service.spec.ts
 **/pos/services/pos-payment.service.spec.ts
 **/pos/services/pos-pre-cuenta-print.service.spec.ts
+**/pos/services/pos-product-sort-preference.service.spec.ts
 **/pos/services/pos-product.service.spec.ts
 **/pos/services/pos-restaurant-integration.service.spec.ts
 **/pos/services/pos-sale-replacement.service.spec.ts
@@ -546,6 +547,7 @@
 **/products/pages/product-create-page/product-create-page.retried-photo.spec.ts
 **/products/pages/product-create-page/product-create-page.state-options.spec.ts
 **/products/products.component.url-filters.spec.ts
+**/products/utils/product-kds-delivery.util.spec.ts
 **/products/utils/product-list-url.util.spec.ts
 **/products/utils/product-stock-display.util.spec.ts
 **/products/utils/product.utils.spec.ts
@@ -630,6 +632,7 @@
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/kitchen-fire.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
+**/restaurant-ops/kds/utils/printable-tickets.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
 **/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
 **/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts
@@ -905,6 +908,7 @@
 **/store/products/services/products.service.bulk-images.spec.ts
 **/store/products/services/taxes.service.spec.ts
 **/store/products/utils/lighten-image-zip.spec.ts
+**/store/reported-payments/reported-payments.spec.ts
 **/store/reservations/components/business-hours/business-hours.component.spec.ts
 **/store/reservations/components/calendar/booking-day-span.util.spec.ts
 **/store/reservations/components/calendar/booking-stack.util.spec.ts
@@ -932,6 +936,7 @@
 **/store/settings/ai-agents/vex-settings.component.spec.ts
 **/store/settings/ai-agents/vex-whatsapp.component.spec.ts
 **/store/settings/center/components/settings-save-bar.component.spec.ts
+**/store/settings/center/editors/reported-payments.editor.spec.ts
 **/store/settings/domains/components/domain-form-modal.component.spec.ts
 **/store/settings/security/security-settings.component.spec.ts
 **/store/settings/shipping/**/*.spec.ts

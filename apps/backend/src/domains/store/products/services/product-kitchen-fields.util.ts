@@ -1,5 +1,6 @@
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { resolveKitchenPaperPolicy } from '../../kitchen-fire/kds-delivery.util';
 import type { BulkValidationMessage } from '../dto/bulk-product-analysis.dto';
 import {
   PRODUCT_TYPE_CELL_LABELS,
@@ -36,6 +37,8 @@ export interface KitchenRow {
 export interface KitchenContext {
   isRestaurant: boolean;
   stations: { id: number; name: string; is_active: boolean }[];
+  /** QUI-1518 — «Según la tienda» también va en la comanda («Todos los físicos»). */
+  paperByDefault?: boolean;
 }
 
 export interface KitchenResolution {
@@ -56,6 +59,37 @@ export interface KitchenResolution {
 const isKnownType = (type: string): type is BulkProductType =>
   Object.prototype.hasOwnProperty.call(PRODUCT_TYPE_CELL_LABELS, type);
 
+/** QUI-1518 — lo que decide `paperByDefaultOf`, en una sola lectura de la tienda. */
+export const PAPER_STORE_SELECT = {
+  industries: true,
+  store_settings: { select: { settings: true } },
+} as const;
+
+/** QUI-1518 — ¿la tienda pone en la comanda todo lo que no se prepara? */
+export function paperByDefaultOf(
+  store: {
+    industries: unknown;
+    store_settings?: { settings: unknown } | null;
+  } | null,
+): boolean {
+  const policy = resolveKitchenPaperPolicy({
+    industries: store?.industries,
+    settings: store?.store_settings?.settings,
+  });
+  return policy.enabled && policy.mode === 'all';
+}
+
+/**
+ * QUI-1518 — ¿la comanda de papel usa la estación de este producto? Regla única
+ * de la edición masiva, la carga y la descarga.
+ */
+export function paperUsesStation(
+  paperDelivery: boolean | null | undefined,
+  paperByDefault: boolean | undefined,
+): boolean {
+  return paperDelivery ?? paperByDefault ?? false;
+}
+
 /**
  * Industria y estaciones de la tienda, solo si el archivo trae platos o la
  * columna de estación: el resto de cargas no consulta nada nuevo.
@@ -75,7 +109,7 @@ export async function loadKitchenContext(
   const [store, stations] = await Promise.all([
     prisma.stores.findUnique({
       where: { id: storeId },
-      select: { industries: true },
+      select: PAPER_STORE_SELECT,
     }),
     prisma.kds.findMany({
       where: { store_id: storeId },
@@ -83,7 +117,11 @@ export async function loadKitchenContext(
       orderBy: { id: 'asc' },
     }),
   ]);
-  return { isRestaurant: storeIsRestaurant(store?.industries), stations };
+  return {
+    isRestaurant: storeIsRestaurant(store?.industries),
+    stations,
+    paperByDefault: paperByDefaultOf(store),
+  };
 }
 
 /** `existing` es el producto que la fila actualizaría; null = producto nuevo. */
@@ -93,6 +131,7 @@ export function resolveKitchenFields(
     product_type?: string | null;
     kds_id?: number | null;
     kds_delivery?: boolean | null;
+    paper_delivery?: boolean | null;
   } | null,
   context: KitchenContext,
 ): KitchenResolution {
@@ -176,15 +215,18 @@ export function resolveKitchenFields(
   const { station } = row;
   if (station === undefined || station === '') return result;
   // La estación aplica a platos y, desde QUI-1278, a productos con entrega
-  // por KDS (no marcados «No»).
+  // por KDS (no marcados «No»). QUI-1518 — también a los elegidos para la
+  // comanda de papel, igual que en la edición masiva.
   if (
     type !== 'prepared' &&
-    (type === 'service' || effectiveKdsDelivery === false)
+    (type === 'service' ||
+      (effectiveKdsDelivery === false &&
+        !paperUsesStation(existing?.paper_delivery, context.paperByDefault)))
   ) {
     result.warnings.push({
       code: 'KITCHEN_STATION_ONLY_PREPARED',
       message:
-        'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS: se ignora en esta fila.',
+        'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS o incluidos en la comanda: se ignora en esta fila.',
       field: 'kitchen_station',
     });
     return result;

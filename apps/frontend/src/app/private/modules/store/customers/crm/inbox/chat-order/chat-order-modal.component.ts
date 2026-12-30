@@ -1594,7 +1594,7 @@ export class ChatOrderModalComponent implements OnInit {
     // QUI-1507: a printed kitchen ticket may also list products that are not prepared.
     if (
       !retry &&
-      !this.kitchenPrint.printsOnlyNew() &&
+      !this.kitchenPrint.listsUnprepared() &&
       !this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')
     ) {
       return;

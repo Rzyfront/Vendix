@@ -44,6 +44,16 @@ describe('Qué hace la tienda con las transferencias (QUI-1488)', () => {
     expect([isAwaitingBank(resent), isRejectedAwaitedTransfer(resent)]).toEqual([true, false]);
   });
 
+  it('QUI-1519: un aviso rechazado tampoco respalda un cobro, hasta que llegue otro comprobante', () => {
+    const report = {
+      state: 'pending', receipt_uploaded_at: new Date('2026-12-29T09:00:00Z'),
+      gateway_response: { reported_payment: { source: 'staff' }, metadata: { bank_rejected_at: REJECTED_AT } },
+    };
+    expect(isRejectedAwaitedTransfer(report)).toBe(true);
+    expect(isRejectedAwaitedTransfer({ ...report, receipt_uploaded_at: new Date('2026-12-29T10:05:00Z') })).toBe(false);
+    expect(isRejectedAwaitedTransfer({ ...report, state: 'succeeded' })).toBe(false);
+  });
+
   describe('cobrar una orden o una mesa', () => {
     const leg = (store_payment_method_id: number, amount = 1000) => ({ store_payment_method_id, amount });
     const decide = (over: Record<string, unknown> = {}) =>
@@ -62,6 +72,12 @@ describe('Qué hace la tienda con las transferencias (QUI-1488)', () => {
       const transfer = leg(TRANSFER);
       const rejected = awaited({}, { bank_rejected_at: REJECTED_AT });
       expect(decide({ legs: [transfer], manualPendingPayments: [rejected] })).toBe(transfer);
+    });
+
+    it('QUI-1519: haberla avisado no es verla en el banco: también espera', () => {
+      const transfer = leg(TRANSFER);
+      const report = { gateway_response: { reported_payment: { source: 'staff' }, table_session_id: 7 } };
+      expect(decide({ legs: [transfer], manualPendingPayments: [report] })).toBe(transfer);
     });
 
     it.each([

@@ -22,6 +22,7 @@ import type {
   ManualPaymentMethod,
   PaymentContext,
   PaymentSubmit,
+  PresetPaymentLeg,
 } from './payment-collector.model';
 
 /**
@@ -57,6 +58,7 @@ import type {
         layout="columns"
         [autoSelectMethod]="true"
         [paymentResetKey]="openings()"
+        [presetLegs]="presetLegs()"
         [amount]="amount()"
         [remainingBalance]="remainingBalance()"
         [paymentMethods]="paymentMethods()"
@@ -151,6 +153,8 @@ export class PaymentModalComponent {
   readonly context = input<PaymentContext>('generic');
   readonly currencyDecimals = input<number>();
   readonly walletInfo = input<{ balance: number } | null>(null);
+  /** QUI-1519 — pagos avisados con los que abre el cobro. */
+  readonly presetLegs = input<readonly PresetPaymentLeg[]>([]);
 
   // Forwarded capability flags (undefined → context default in the collector)
   readonly allowCash = input<boolean | undefined>(undefined);

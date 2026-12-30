@@ -24,6 +24,7 @@ import {
   ServiceModality,
   ServicePricingType,
 } from '../interfaces/product.interface';
+import type { KitchenMode } from '../../../../../core/models/store-settings.interface';
 import type { ProductUsageNature } from '../utils/usage-nature.util';
 import type { ProductionSite } from '../../../../../shared/utils/production-site.util';
 
@@ -252,6 +253,8 @@ export interface BulkEditableChanges {
   kds_id?: number | null;
   /** QUI-1278 — `null` = «Según la tienda», `true` = Sí, `false` = No. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa, con los mismos valores. */
+  paper_delivery?: boolean | null;
 
   // ===== Ecommerce (unidad suelta) =====
   offer_loose_unit?: boolean;
@@ -648,6 +651,11 @@ export interface BulkEditableField {
    * efectivas de la tienda (semántica OR: basta que UNA la tenga).
    */
   requiresIndustry?: string;
+  /**
+   * QUI-1518 — a dónde lleva el producto en cocina. Sin esa salida en el modo de
+   * la tienda (Física no tiene pantalla, Virtual no tiene papel) no se ofrece.
+   */
+  kitchenOutput?: 'screen' | 'paper';
   /** La industria se exige siempre, aunque los productos ya sean de ese tipo. */
   strictIndustry?: boolean;
   /**
@@ -716,4 +724,6 @@ export interface BulkEditFieldContext {
    * industria que habilitaba ese tipo se haya desactivado.
    */
   currentTypes?: readonly BulkEditProductTypeValue[];
+  /** QUI-1518 — modo de cocina de la tienda: decide `kitchenOutput`. */
+  kitchenMode: KitchenMode;
 }

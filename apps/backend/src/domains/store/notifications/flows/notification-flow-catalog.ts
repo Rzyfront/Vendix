@@ -516,9 +516,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando alguien escanea el QR de una mesa que requiere aprobación del personal para abrir.',
     { keywords: ['mesa', 'qr', 'escaneo', 'aprobar'], delivery: 'targeted' },
   ),
-  admin('table_payment_pending', 'restaurant', 'Pago de mesa en proceso', 'Cuando un comensal inicia el pago en línea de su mesa.', {
-    keywords: ['mesa', 'pago', 'wompi', 'en línea'],
-  }),
+  admin(
+    'table_payment_pending',
+    'restaurant',
+    'Aviso de pago por registrar',
+    'Cuando un mesero o un cliente avisa que ya pagó, con su comprobante. Caja lo revisa y registra el pago.',
+    { keywords: ['mesa', 'pago', 'aviso', 'comprobante', 'caja'] },
+  ),
   admin('table_payment_confirmed', 'restaurant', 'Pago de mesa confirmado', 'Cuando se confirma el pago de una mesa, en línea o registrado por el personal.', {
     keywords: ['mesa', 'pago', 'confirmado', 'wompi'],
   }),

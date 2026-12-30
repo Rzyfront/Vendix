@@ -319,6 +319,11 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
       });
   }
 
+  protected override registerReports(): void {
+    this.leaving.emit();
+    super.registerReports();
+  }
+
   protected override viewOrder(): void {
     this.leaving.emit();
     super.viewOrder();

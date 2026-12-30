@@ -2991,6 +2991,12 @@ model products {
   /// false = No. La regla vive en `kitchen-fire/kds-delivery.util.ts`.
   kds_delivery Boolean?
 
+  /// QUI-1518 — «Incluir en la comanda» (papel) de un producto que no se
+  /// prepara. Independiente de `kds_delivery`. NULL = según la tienda
+  /// (`store_settings.settings.restaurant.paper_delivery_mode`), true = Sí,
+  /// false = No. La regla vive en `kitchen-fire/kds-delivery.util.ts`.
+  paper_delivery Boolean?
+
   /// QUI-655 — back-relations de exclusion: este producto figura como el
   /// COMPONENTE excluido de la receta de otro plato.
   excluded_in_order_items   order_item_exclusions[]          @relation("order_item_exclusion_component")
@@ -15971,6 +15977,11 @@ model subscription_plans {
   /// Default false for new plans; migration 20270117090000 backfills true on
   /// every existing plan except the Vendix Impulsa and Emprendedor lines.
   auto_accounting_enabled Boolean                         @default(false)
+  /// QUI-1522: automatic payment validation (always with AI). false = the
+  /// stores of the plan only get the score and recommendation. Unlike the
+  /// other switches it must be explicitly true: no plan, no automatic
+  /// validation. Default false on every plan.
+  auto_payment_validation_enabled Boolean                 @default(false)
   /// QUI-1093: how many STORE_ADMIN device sessions of one store may be open
   /// at the same time. NULL = unlimited (default for every existing plan).
   max_concurrent_sessions Int?

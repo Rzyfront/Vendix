@@ -141,6 +141,17 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // QUI-1519 — con un pago avisado hay un comprobante por revisar: decide caja.
+            ...(['staff', 'diner'] as const).map((source) => ({
+              NOT: {
+                payments: {
+                  some: {
+                    state: 'pending' as const,
+                    gateway_response: { path: ['reported_payment', 'source'], equals: source },
+                  },
+                },
+              },
+            })),
             // QUI-1311: una orden que quedó sin ítems activos no se cierra
             // sola; la tienda decide entre cancelarla y modificarla. Espejo de
             // `isEmptiedOrder`, en positivo: `refunded_qty` nulo haría que un

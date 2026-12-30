@@ -154,7 +154,7 @@ export class KitchenAutoFireService {
       },
     });
     for (const { id, order_id, order } of due) {
-      // QUI-1507 — solo bebidas y ya cobrado: en cocina física su hoja sale a la hora.
+      // QUI-1507 — solo bebidas y ya cobrado: en cocina física o híbrida su hoja sale a la hora.
       const paidAhead = order.state === 'finished';
       if ((CLOSED_STATES.has(order.state) && !paidAhead) || order.state === 'draft') continue;
       if (awaitsPayment(order)) continue;

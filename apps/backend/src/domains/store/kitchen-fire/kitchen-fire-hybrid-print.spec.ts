@@ -138,6 +138,18 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
       expect(t.ticket.auto_printed_at).toBeInstanceOf(Date);
     });
 
+    it('QUI-1518: un ticket que solo tiene productos «Por entregar» no reclama comanda', async () => {
+      const t = build(hybrid('on_preparation'));
+      await t.service.startPreparation(40, { claimAutoPrint: true });
+      const claim = t.prisma.kitchen_tickets.updateMany.mock.calls.find(
+        ([{ where }]: any) => 'auto_printed_at' in where,
+      )[0];
+      expect(claim.where.OR).toEqual([
+        { items: { none: {} } },
+        { items: { some: { is_delivery_only: false } } },
+      ]);
+    });
+
     it('volver a «En espera» e iniciar otra vez no reimprime', async () => {
       const t = build(hybrid('on_preparation'));
       await t.service.startPreparation(40, { claimAutoPrint: true });

@@ -91,7 +91,7 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
             tipPolicy: () => null,
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false, printCorrection } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => false, printCorrection } },
         {
           provide: OrderDetailSseService,
           useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null), kitchenChange },
@@ -140,7 +140,7 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
   it('QUI-1512 — con la orden ya entregada avisa que cocina no recibe la nota', () => {
     const success = spyOn(TestBed.inject(ToastService), 'success');
     const warning = spyOn(TestBed.inject(ToastService), 'warning');
-    const save = (state: string, status: string) => {
+    const save = (state: string, status: string, over: Record<string, unknown> = {}) => {
       success.calls.reset();
       warning.calls.reset();
       const { page } = open();
@@ -148,6 +148,7 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
       page.order.set(order(false, {
         state,
         order_items: [{ ...item, kitchen_ticket_items: [{ kitchen_ticket_id: 90, status }] }],
+        ...over,
       }) as never);
       page.openOrderNoteEditor();
       page.noteEditorText.set('sin sal');
@@ -160,6 +161,8 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
     expect(save('delivered', 'delivered')).toEqual([0, 1]);
     expect(save('delivered', 'ready')).toEqual([1, 0]); // sigue en la pantalla de cocina
     expect(save('processing', 'delivered')).toEqual([1, 0]);
+    // QUI-1518 — solo salió una hoja con productos que no se preparan.
+    expect(save('delivered', '', { order_items: [], kitchen_paper_ticket_ids: [91] })).toEqual([0, 1]);
   });
 
   it('QUI-1512 — el detalle dice qué líneas van «Para llevar»', () => {

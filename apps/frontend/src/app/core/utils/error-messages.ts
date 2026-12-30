@@ -1837,6 +1837,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_AUTO_REQUIRES_AI:
+    'La validación automática requiere IA. Para apagar la IA, vuelve primero a «Solo indicador».',
   PAYVAL_DISCLAIMER_REQUIRED:
     'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.',
   PAYVAL_SOURCE_NOT_FOUND:
@@ -1856,6 +1858,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYVAL_HOLD_ASSISTANT_OFF:
     'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.',
   PAYVAL_INSIGHTS_STORE_DENIED: 'No tienes permiso para ver los pagos de esa sede.',
+  REPORTED_PAYMENT_FORBIDDEN_001:
+    'Tu rol no puede avisar pagos en esta tienda. Pídele a caja que lo registre.',
+  REPORTED_PAYMENT_NOT_ALLOWED_001:
+    'Esta cuenta no recibe avisos de pago.',
+  REPORTED_PAYMENT_CLOSED_001:
+    'Caja ya registró o retiró este aviso. Actualiza la cuenta.',
+  REPORTED_PAYMENT_LIMIT_001:
+    'Esta cuenta ya tiene 5 avisos de pago por registrar. Espera a que caja registre uno.',
+  REPORTED_PAYMENT_RECEIPT_REQUIRED_001:
+    'Sube el comprobante para avisar el pago.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

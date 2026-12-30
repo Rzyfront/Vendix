@@ -9498,6 +9498,12 @@ export const ErrorCodes = {
   PAYVAL_RECEIPT_TOO_LARGE: { code: 'PAYVAL_RECEIPT_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 10 MB. Comprime la imagen o el PDF e inténtalo de nuevo.' },
   PAYVAL_RECEIPT_PAYMENT_VOID: { code: 'PAYVAL_RECEIPT_PAYMENT_VOID', httpStatus: 409, devMessage: 'Este pago está anulado y no recibe comprobante.' },
   PAYVAL_RECEIPT_CONFLICT: { code: 'PAYVAL_RECEIPT_CONFLICT', httpStatus: 409, devMessage: 'El comprobante cambió mientras subías el tuyo. Recarga e inténtalo de nuevo.' },
+  // QUI-1519 — avisos de pago del mesero o del comensal.
+  REPORTED_PAYMENT_FORBIDDEN_001: { code: 'REPORTED_PAYMENT_FORBIDDEN_001', httpStatus: 403, devMessage: 'Tu rol no puede avisar pagos en esta tienda. Pídele a caja que lo registre.' },
+  REPORTED_PAYMENT_NOT_ALLOWED_001: { code: 'REPORTED_PAYMENT_NOT_ALLOWED_001', httpStatus: 409, devMessage: 'Esta cuenta no recibe avisos de pago.' },
+  REPORTED_PAYMENT_CLOSED_001: { code: 'REPORTED_PAYMENT_CLOSED_001', httpStatus: 409, devMessage: 'Caja ya registró o retiró este aviso. Actualiza la cuenta.' },
+  REPORTED_PAYMENT_LIMIT_001: { code: 'REPORTED_PAYMENT_LIMIT_001', httpStatus: 409, devMessage: 'Esta cuenta ya tiene 5 avisos de pago por registrar. Espera a que caja registre uno.' },
+  REPORTED_PAYMENT_RECEIPT_REQUIRED_001: { code: 'REPORTED_PAYMENT_RECEIPT_REQUIRED_001', httpStatus: 400, devMessage: 'Sube el comprobante para avisar el pago.' },
   // QUI-1351 — comprobante que sube el comensal desde su mesa.
   PAYVAL_RECEIPT_DINER_TOO_LARGE: { code: 'PAYVAL_RECEIPT_DINER_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.' },
   PAYVAL_RECEIPT_DINER_NOT_PENDING: { code: 'PAYVAL_RECEIPT_DINER_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente: no necesitas subir el comprobante.' },
@@ -9514,6 +9520,8 @@ export const ErrorCodes = {
   // QUI-1449 — validación automática (en pruebas).
   PAYVAL_AUTO_ACK_REQUIRED: { code: 'PAYVAL_AUTO_ACK_REQUIRED', httpStatus: 409, devMessage: 'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.' },
   PAYVAL_AUTO_REQUIRES_ASSISTANT: { code: 'PAYVAL_AUTO_REQUIRES_ASSISTANT', httpStatus: 409, devMessage: 'Activa el asistente de validación antes de elegir la validación automática.' },
+  // QUI-1522 — la automática valida con la comparación de datos y la IA juntas.
+  PAYVAL_AUTO_REQUIRES_AI: { code: 'PAYVAL_AUTO_REQUIRES_AI', httpStatus: 409, devMessage: 'La validación automática requiere IA. Para apagar la IA, vuelve primero a «Solo indicador».' },
   // QUI-1464 — aviso de responsabilidad del asistente.
   PAYVAL_DISCLAIMER_REQUIRED: { code: 'PAYVAL_DISCLAIMER_REQUIRED', httpStatus: 409, devMessage: 'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.' },
   PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },

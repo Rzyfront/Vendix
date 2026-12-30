@@ -79,6 +79,11 @@ import {
 import { uomRatio } from '@common/money-kernel/uom-conversion';
 import { Prisma, type products } from '@prisma/client';
 import { formatNumber } from '../documents/templates/template-tokens';
+import {
+  PAPER_STORE_SELECT,
+  paperByDefaultOf,
+  paperUsesStation,
+} from './services/product-kitchen-fields.util';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   findReservedInventoryChanges,
@@ -138,7 +143,7 @@ const PURCHASE_FACTOR_DERIVED_MESSAGE =
   'El factor de compra de este producto lo calcula el catálogo de unidades; cambia las unidades en vez del factor.';
 
 const KDS_ONLY_PREPARED_MESSAGE =
-  'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS.';
+  'La estación de cocina solo aplica a platos preparados y a productos que van al KDS o a la comanda.';
 
 /** Mismo texto que `assertTiersAllowed()` (tiers-variants-exclusive.util). */
 const tiersOverVariantsMessage = (total: number): string =>
@@ -263,6 +268,7 @@ const BULK_EDITABLE_FIELDS: readonly string[] = [
   'account_code',
   'kds_id',
   'kds_delivery',
+  'paper_delivery',
   'buffer_minutes',
   'is_eligible_for_home_service',
   'offer_loose_unit',
@@ -478,6 +484,7 @@ export class ProductsBulkEditService {
       batch.payload,
       products,
     );
+    const paperByDefault = await this.loadPaperByDefault(batch.payload);
     const derivedFactorProductIds = await this.loadDerivedFactorProductIds(
       batch.payload,
       products.filter((product) => product.state !== ProductState.ARCHIVED),
@@ -912,6 +919,7 @@ export class ProductsBulkEditService {
         batch,
         ingredientCapableStores,
         activeRecipeProductIds,
+        paperByDefault,
         { ...dto.changes, ...adjustPlan?.values },
         changes.length > 0,
         rehearsal.costUnits?.next.name ?? null,
@@ -2763,6 +2771,7 @@ export class ProductsBulkEditService {
     batch: EffectiveChanges,
     ingredientCapableStores: Map<number, boolean>,
     activeRecipeProductIds: Set<number>,
+    paperByDefault: boolean,
     /** Lo pedido, antes de neutralizar, con los ajustes ya calculados. */
     asked: Record<string, any>,
     hasChanges: boolean,
@@ -2890,17 +2899,24 @@ export class ProductsBulkEditService {
     }
 
     // La estación de cocina tiene efecto en platos preparados y, desde
-    // QUI-1278, en productos con entrega por KDS (no marcados «No»).
+    // QUI-1278, en productos con entrega por KDS (no marcados «No»). QUI-1518 —
+    // también en los elegidos para la comanda de papel.
     const effectiveProductType =
       effective.payload.product_type ?? product.product_type;
     const effectiveKdsDelivery =
       effective.payload.kds_delivery !== undefined
         ? effective.payload.kds_delivery
         : (product.kds_delivery ?? null);
+    const effectivePaperDelivery =
+      effective.payload.paper_delivery !== undefined
+        ? effective.payload.paper_delivery
+        : (product.paper_delivery ?? null);
     if (
       effective.payload.kds_id != null &&
       effectiveProductType !== ProductType.PREPARED &&
-      (effectiveProductType === ProductType.SERVICE || effectiveKdsDelivery === false)
+      (effectiveProductType === ProductType.SERVICE ||
+        (effectiveKdsDelivery === false &&
+          !paperUsesStation(effectivePaperDelivery, paperByDefault)))
     ) {
       warnings.push(KDS_ONLY_PREPARED_MESSAGE);
     }
@@ -2958,6 +2974,23 @@ export class ProductsBulkEditService {
       select: { product_id: true },
     });
     return new Set(recipes.map((recipe) => recipe.product_id));
+  }
+
+  /**
+   * QUI-1518 — ¿«Según la tienda» lleva el producto a la comanda? Solo se
+   * consulta cuando el lote asigna una estación.
+   */
+  private async loadPaperByDefault(
+    payload: Record<string, any>,
+  ): Promise<boolean> {
+    const storeId = RequestContextService.getStoreId();
+    if (payload.kds_id == null || !storeId) return false;
+    return paperByDefaultOf(
+      await this.prisma.stores.findUnique({
+        where: { id: storeId },
+        select: PAPER_STORE_SELECT,
+      }),
+    );
   }
 
   /**
