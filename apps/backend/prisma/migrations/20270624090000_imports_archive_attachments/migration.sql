@@ -8,10 +8,14 @@
 -- los datos guardados de ese archivo; el archivo histórico no los vuelve a escribir.
 -- `import_sources.archive_erase_requested_at`: ya se borró a una persona de esas
 -- filas y falta borrar el original; un borrado que se cortó se termina por aquí.
+-- `import_sources.archive_rows_deleted_at`: se eliminó al menos una hoja de ese
+-- archivo y su original puede tener todavía lo que decía.
+-- `import_archives.erase_started_at`: se borró a una persona de ese conjunto y
+-- faltan por quitar versiones anteriores de sus trozos en S3.
 --
 -- DATA IMPACT:
--- Tables affected: import_archive_attachments (nueva), import_sources (2 columnas
---   nuevas, sin DEFAULT)
+-- Tables affected: import_archive_attachments (nueva), import_sources (3 columnas
+--   nuevas, sin DEFAULT), import_archives (1 columna nueva, sin DEFAULT)
 -- Expected row changes: ninguna
 -- Destructive operations: ninguna
 -- FK/cascade risk: ninguno; la FK de la tabla nueva es RESTRICT y lleva la
@@ -22,6 +26,8 @@ SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE "import_sources" ADD COLUMN IF NOT EXISTS "archive_tables_deleted_at" TIMESTAMPTZ(6);
 ALTER TABLE "import_sources" ADD COLUMN IF NOT EXISTS "archive_erase_requested_at" TIMESTAMPTZ(6);
+ALTER TABLE "import_sources" ADD COLUMN IF NOT EXISTS "archive_rows_deleted_at" TIMESTAMPTZ(6);
+ALTER TABLE "import_archives" ADD COLUMN IF NOT EXISTS "erase_started_at" TIMESTAMPTZ(6);
 
 CREATE TABLE IF NOT EXISTS "import_archive_attachments" (
   "id" SERIAL NOT NULL,
