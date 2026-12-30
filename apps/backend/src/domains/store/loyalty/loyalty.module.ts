@@ -4,6 +4,11 @@ import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { CustomersModule } from '../customers/customers.module';
+import { OrderHistoryModule } from '../orders/order-history/order-history.module';
+import { LoyaltyCardsController } from './cards/loyalty-cards.controller';
+import { LoyaltyCardsService } from './cards/loyalty-cards.service';
+import { LoyaltyTurnService } from './cards/loyalty-turn.service';
 import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
 import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
 import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalty-evaluate.queue';
@@ -31,13 +36,22 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     PrismaModule,
     ResponseModule,
     S3Module,
+    CustomersModule,
+    OrderHistoryModule,
     BullModule.registerQueue({ name: LOYALTY_EVALUATE_QUEUE }),
   ],
-  controllers: [LoyaltyAdminController, LoyaltySalesController, LoyaltyIssuersController],
+  controllers: [
+    LoyaltyAdminController,
+    LoyaltyCardsController,
+    LoyaltySalesController,
+    LoyaltyIssuersController,
+  ],
   providers: [
     LoyaltySettingsService,
     LoyaltySecretsService,
     LoyaltyLedgerService,
+    LoyaltyTurnService,
+    LoyaltyCardsService,
     LoyaltyBalanceAlert,
     PlatformOrgService,
     LoyaltyEvaluateQueue,
@@ -55,6 +69,13 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     // Sin billeteras conectadas la cola no toca la base; `fidelidad-google` agrega la suya.
     { provide: PASS_PLATFORMS, useValue: [] },
   ],
-  exports: [LoyaltySettingsService, LoyaltySecretsService, LoyaltyLedgerService, IssuerResolver, PassImagesService],
+  exports: [
+    LoyaltySettingsService,
+    LoyaltySecretsService,
+    LoyaltyLedgerService,
+    LoyaltyCardsService,
+    IssuerResolver,
+    PassImagesService,
+  ],
 })
 export class LoyaltyModule {}

@@ -676,7 +676,10 @@ export class EcommerceTablesService {
     }
     // Visita terminada: quien ocupa la mesa ahora es otro grupo.
     if (activeSession && !session_closed && !session_moved) {
-      customer = await this.resolveOrderCustomer(activeSession.order_id);
+      customer =
+        (await this.resolveOrderCustomer(activeSession.order_id)) ??
+        // Sin cliente en la orden, pero alguien ya activó su tarjeta en esta mesa.
+        (await this.unconfirmedCard(activeSession.order_id));
     }
 
     // F1 (roku-shop-checkout-tarifa-detalle-orden) — `resolve` es
@@ -689,7 +692,8 @@ export class EcommerceTablesService {
     if (customer) {
       const viewerId = RequestContextService.getUserId();
       if (viewerId !== customer.id) {
-        customer = { id: customer.id, name: this.firstNameOf(customer.name) };
+        const typed = await this.unconfirmedCard(activeSession!.order_id, customer.id);
+        customer = { id: customer.id, name: this.firstNameOf((typed ?? customer).name) };
       }
     }
 
@@ -863,6 +867,41 @@ export class EcommerceTablesService {
       id: order.customer_id,
       name: await this.resolveCustomerName(order.customer_id),
     };
+  }
+
+  /**
+   * QUI-1492 §13.2 — alguien activó la tarjeta de fidelidad en esta mesa con el
+   * celular de un cliente, y nadie ha confirmado que sea él. En la mesa se ve el
+   * nombre que esa persona escribió (o «Cliente» si eliminó la tarjeta), nunca el
+   * guardado. La orden puede seguir sin cliente: se ve igual que con un celular nuevo,
+   * para no decir si ya era de alguien. Con `customer_id`, solo su tarjeta cuenta.
+   */
+  private async unconfirmedCard(
+    order_id: number,
+    customer_id?: number,
+  ): Promise<{ id: number; name: string } | null> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        loyalty_card_orders: {
+          where: {
+            card: {
+              confirmed_at: null,
+              ...(customer_id !== undefined && { account: { customer_id } }),
+            },
+          },
+          orderBy: { card_id: 'desc' },
+          select: {
+            card: { select: { holder_name: true, account: { select: { customer_id: true } } } },
+          },
+          take: 1,
+        },
+      },
+    });
+    const card = order?.loyalty_card_orders?.[0]?.card;
+    return card
+      ? { id: card.account.customer_id, name: card.holder_name ?? 'Cliente' }
+      : null;
   }
 
   // --------------------------------------------------------- add order items

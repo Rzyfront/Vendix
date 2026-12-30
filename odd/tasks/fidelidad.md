@@ -46,6 +46,24 @@
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
 
+**El enlace de la tarjeta** (`loyalty/cards/`, `ecommerce/loyalty/`, páginas `/fidelidad` y `/fidelidad/:token`)
+Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe de quien lo tiene:
+| Enlace | Cuándo | Avance | Premios | Compras | Premio en línea |
+|---|---|---|---|---|---|
+| `new` | El celular no era de ningún cliente | ✓ | ✓ | | |
+| `unconfirmed` | Ya era de un cliente, sin sesión | Solo lo de ese teléfono | | | |
+| `confirmed` | La caja lo confirmó o entró con su cuenta | ✓ | ✓ | ✓ | ✓ |
+- La respuesta es igual exista o no el cliente, y nunca trae el nombre guardado: se muestra el que la persona escribió.
+- Lo que responde un enlace sin confirmar espera en el enlace; pasa a la tarjeta cuando la caja lo confirma. Al confirmar uno se anulan los demás sin confirmar.
+- Abrirlo con la sesión del dueño no confirma ese enlace, que pudo crear otra persona: le da uno propio, anula el que abrió y no aplica nada de lo que se respondió en él.
+- La compra desde la que se activa sin confirmar da sello por el enlace (`loyalty_card_orders`), pero la orden sigue sin cliente: la factura y las reseñas saldrían a nombre del dueño del celular. Pasa a su nombre cuando la caja confirma, si no tiene factura ni cartera. Un cliente identificado que ponga la caja antes de cobrar manda sobre el enlace.
+- En la mesa, quien ya se identificó sin celular en esa visita y activa con el mismo nombre completa esa ficha. Si solo dio el correo, o el celular ya era de un cliente, suma sin mezclar fichas. Con otro nombre es otra persona: no suma, y la página lo avisa a todos los de la mesa.
+- El permiso de promociones es de la sede donde se activó, y la tarjeta la nombra aunque se abra en otra.
+- Casilla de promociones sin marcar: queda de baja quien nunca había respondido; un permiso ya aceptado no cambia. Al confirmar en caja, un «sí» solo se aplica si es la última respuesta (`marketing_answered_at`); un «no» siempre se aplica.
+- Una venta ya pagada solo pasa a nombre de quien activa si su tarjeta nace en esa activación. Con una de antes (también eliminada y vuelta a activar) la venta no cambia ni da sello: el tiquete trae ese enlace impreso. La mesa sin pagar sí.
+- La tienda sale del dominio; si `x-store-id` no coincide, el enlace no abre.
+- Eliminar la tarjeta quita nombre, celular y enlaces; ventas y libro quedan.
+
 **Cuándo se mide una venta** (`loyalty/evaluator/`)
 - El cobro solo deja un aviso en la cola `loyalty-evaluate`; no espera ni falla por esto. La venta se mide aparte.
 - Si el aviso se pierde, lo recoge un barrido cada 5 minutos (72 horas) y otro cada noche (90 días).
@@ -68,7 +86,9 @@
 - [ ] T2 Configurar el programa (`fidelidad-config`)
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
 - [x] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
-- [ ] T4 Tarjeta del cliente y caja
+- [x] T4a Activar y ver la tarjeta por enlace (`fidelidad-activar`)
+- [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
+- [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [ ] T5 Premios
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [ ] T6b Google Wallet, avisos y campañas
@@ -87,9 +107,18 @@
 - 2026-12-29 · T3a, corrección 1. El sello de regalo puede completar la tarjeta: el premio queda a nombre de la última compra que dio sello.
 - 2026-12-29 · Pendiente en `fidelidad-config`: guardar la hora de la pausa (y del bloqueo de una tarjeta). Hoy una compra pagada antes de la pausa y evaluada después se queda sin sello, porque nadie sabe cuándo se pausó.
 - 2026-12-29 · Por confirmar en `fidelidad-config`: pasar de «Termina» a «Empieza otra» no reabre las tarjetas ya completas. Si se deja así, la pantalla debe avisarlo.
+- 2026-12-29 · T4a. Migración `20270701090000_loyalty_card_link_answers`: seis columnas opcionales en `loyalty_cards`. Para la caja queda `POST store/loyalty/cards/:id/confirm`; si varios clientes tienen ese celular, responde `LOYALTY_CARD_CUSTOMER_REQUIRED` con la lista.
+- 2026-12-29 · `/fidelidad` recibe el pedido en `?pedido=<enlace del pedido>` y la mesa por el QR ya abierto: `fidelidad-tienda` solo tiene que enlazar.
+- 2026-12-29 · Pendiente en `fidelidad-premio-linea`: `POST card/reward/:id/prepare`. Debe exigir `canRedeemOnline`.
+- 2026-12-29 · Pendiente en `fidelidad-google`: el botón de la billetera y, en `loyalty-terms.ts`, decir qué datos recibe Google (sube `TEXT_VERSION`).
+- 2026-12-30 · T4a, corrección 1. Una venta sin cliente con factura viva (también en borrador) o cartera abierta no pasa a nombre de quien activa la tarjeta: no se enlaza y no da sello. Por confirmar con Rafael si debe sumar igual.
+- 2026-12-30 · Pendiente en `fidelidad-tienda`: el QR propio abre `/fidelidad` a secas, igual que un enlace de la tienda, así que hoy se registra como `store_qr`. La franja debe marcar su origen para distinguirlos.
 - 2026-12-29 · T3b. Se conecta el cálculo a las ventas. Marcar «No llegó» o deshacerlo emite `payment_validation.collected_changed`; el dinero no se mueve.
 - 2026-12-29 · T3b. El barrido mira también abonos de Cartera, separados y verificaciones, no solo pagos y devoluciones. No mira lo anterior a la entrada de la sede al programa.
 - 2026-12-29 · T3b. El descuadre entre avance y libro ya abre un incidente (`loyalty_ledger`).
 - 2026-12-29 · Pendiente en `fidelidad-premio`: marcar usado el premio al pagar y soltarlo al cancelar la orden. `preview` lista los premios disponibles sin mirar si aplican a esa venta.
-- 2026-12-29 · Pendiente en `fidelidad-activar`: al inscribirse desde el enlace de una compra ya pagada, llamar a `LoyaltyEvaluatorService.wake` con esa compra. Ni los avisos de venta ni el barrido ven una inscripción.
 - 2026-12-30 · T3b, corrección 1. Anular el pago, corregir el cliente y cobrar de nuevo dejaba el sello en la tarjeta del primero, y `preview` mostraba sus premios al segundo. La salida del hotel anota `customer_changed` al facturar a una empresa: el sello es del huésped que pagó.
+- 2026-12-30 · T4a, corrección 2. Con tiquetes ajenos se podía llenar una tarjeta que ya existía. Al unir `fidelidad-sellos`, si medir la compra falla al activar, se pide otra vez con `LoyaltyEvaluatorService.wake`.
+- 2026-12-30 · Por confirmar con Rafael: quien ya tiene tarjeta y compra en línea sin entrar a su cuenta no suma después con el enlace del pedido, si la compra ya estaba pagada y sin cliente.
+- 2026-12-30 · T4a, corrección 3. `GET ecommerce/loyalty/card` puede traer `card_token`: el enlace propio que reemplaza al que se abrió. `fidelidad-google` debe crear el pase con ese enlace, porque los del anterior quedan anulados.
+- 2026-12-30 · T4a, corrección 4. Activar con el celular de otro cliente ya no pone ese cliente en la orden: el sello va por el enlace y la factura sale como antes. En la mesa, quien solo dio su nombre o su correo también suma. `fidelidad-tienda` y `fidelidad-caja` no deben leer `orders.customer_id` para saber si una compra tiene tarjeta: usar `GET store/loyalty/orders/:id`.

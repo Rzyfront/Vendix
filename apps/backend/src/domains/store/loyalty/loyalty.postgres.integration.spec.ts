@@ -14,7 +14,7 @@ import { isLoyaltyOpen, LoyaltySettingsService } from './settings/loyalty-settin
 
 const MIGRATIONS = join(__dirname, '../../../../prisma/migrations');
 const NAMES = readdirSync(MIGRATIONS)
-  .filter((name) => /^20270626\d+_(loyalty_|refunds_created_at)/.test(name))
+  .filter((name) => /^2027(0626|0701)\d+_(loyalty_|refunds_created_at)/.test(name))
   .sort();
 
 const OURS = `(rel.relname LIKE 'loyalty_%' OR rel.relname IN ('store_loyalty_settings', 'coupons', 'crm_campaigns', 'refunds'))`;
@@ -168,7 +168,7 @@ describeDestructiveE2E('Tarjeta de fidelidad contra Postgres real (QUI-1492)', (
   });
 
   it('las migraciones, corridas dos veces, dejan lo mismo que el esquema', async () => {
-    expect(NAMES).toHaveLength(12);
+    expect(NAMES).toHaveLength(13);
     const migrated = await catalog(db);
     expect(migrated.columns).toEqual(fromSchema.columns);
     expect(migrated.keys).toEqual(fromSchema.keys);

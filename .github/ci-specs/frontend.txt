@@ -564,6 +564,7 @@
 **/public/booking-page/booking-page-home.component.spec.ts
 **/public/comparisons/comparison-page.component.spec.ts
 **/public/dynamic-landing/**/*.spec.ts
+**/public/ecommerce/pages/loyalty/loyalty-pages.spec.ts
 **/public/implementation/implementation-page.component.spec.ts
 **/public/landing-page/landing-offer.component.spec.ts
 **/public/landing-page/landing-page.service.spec.ts
@@ -580,6 +581,7 @@
 **/public/tools/margin-calculator/margin-calculator-page.component.spec.ts
 **/public/tools/margin-calculator/margin-calculator.spec.ts
 **/public/vendix-whatsapp.spec.ts
+**/public/vexi-public/vexi-public-widget.component.spec.ts
 **/quotations/pages/quotation-detail/quotation-detail.component.spec.ts
 **/rack-page/rack-page.memory.spec.ts
 **/reports/components/report-viewer/report-viewer.component.spec.ts

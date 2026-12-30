@@ -50,6 +50,7 @@ export const CONSENT_SOURCE_LABELS: Record<string, string> = {
   whatsapp_button: 'Botón de baja de la plantilla de WhatsApp',
   unsubscribe_link: 'Enlace de baja',
   bulk_edit: 'Edición masiva',
+  loyalty_signup: 'Tarjeta de fidelidad',
 };
 
 /** Labels of `crm_consent_events.consent`. */

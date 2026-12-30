@@ -297,6 +297,49 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
   });
 
+  describe('QUI-1492: orden a nombre de un cliente por una tarjeta sin confirmar', () => {
+    const card = (holder_name: string | null) => ({ card: { holder_name, account: { customer_id: 9 } } });
+    const seen = async (loyalty_card_orders: object[], customer_id: number | null = 9) => {
+      mockTableFound();
+      setBehavior('menu_only');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      prismaMock.orders.findFirst.mockImplementation(async ({ select }: any) =>
+        select.loyalty_card_orders
+          ? { loyalty_card_orders }
+          : { customer_id },
+      );
+      prismaMock.users = {
+        findFirst: jest.fn().mockResolvedValue({ first_name: 'Guardado', last_name: 'Reservado' }),
+      };
+      return (await service.resolveByToken(TOKEN)).customer;
+    };
+
+    it('en la mesa se ve el nombre que escribió, no el guardado', async () => {
+      expect(await seen([card('Ana Prueba')])).toEqual({ id: 9, name: 'Ana' });
+    });
+
+    it('si la orden sigue sin cliente, se ve igual', async () => {
+      expect(await seen([card('Ana Prueba')], null)).toEqual({ id: 9, name: 'Ana' });
+      expect(await seen([], null)).toBeNull();
+    });
+
+    it('solo cuenta la tarjeta del cliente que tiene hoy la orden', async () => {
+      await seen([]);
+      const asked = prismaMock.orders.findFirst.mock.calls.find(([args]: any) => args.select?.loyalty_card_orders);
+      expect(asked[0].select.loyalty_card_orders.where).toEqual({
+        card: { confirmed_at: null, account: { customer_id: 9 } },
+      });
+    });
+
+    it('si eliminó la tarjeta, «Cliente»', async () => {
+      expect(await seen([card(null)])).toEqual({ id: 9, name: 'Cliente' });
+    });
+
+    it('sin tarjeta, el primer nombre de siempre', async () => {
+      expect(await seen([])).toEqual({ id: 9, name: 'Guardado' });
+    });
+  });
+
   describe('mark_occupied', () => {
     it('calls tablesService.update with status=occupied', async () => {
       mockTableFound();
