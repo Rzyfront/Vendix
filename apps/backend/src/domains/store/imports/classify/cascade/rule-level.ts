@@ -45,7 +45,9 @@ import {
   namesGoods,
   namesRecord,
   isCrewFile,
+  onlyNamesContacts,
   onlyNamesPeople,
+  onlyNamesRecords,
   peopleInTitle,
   openingOf,
   SETTLED_PAYROLL,
@@ -135,6 +137,8 @@ export type RuleOutcome =
       candidates: RuleCandidate[];
       /** It may be history (§18.3): only the person picks its module, no later level suggests one. */
       undecided?: true;
+      /** Only the name of a business made it doubt: it does not say what the list is, so what the store confirmed for these headers counts. */
+      unnamed?: true;
       /** Customers only because nothing says otherwise ({@link listedCustomers}): what the store confirmed for these headers wins. */
       deduced?: true;
       /** Nothing in it is of a module (§18.3): unless a later level names one, it is only kept. */
@@ -425,9 +429,27 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
 const isFileOfOthers = (name: string): boolean => {
   const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(?=\d)/g, '$1 ').replace(/[^\p{L}\d]+/gu, ' ');
   if (isCrewFile(name.replace(/^.*\//, '').replace(/\.\w+$/, ''))) return true;
-  // «clientes por vendedor.xlsx» is of customers.
-  return isListOfOthers(words.replace(/^(.*\bclientes) por \S+/i, '$1')) || /\b(terceros?)\b/.test(headerKey(words)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(words));
+  // «clientes por vendedor.xlsx» and «clientes y contactos.xlsx» are of customers.
+  const whose = words.replace(/^(.*\bclientes) por \S+/i, '$1');
+  return isListOfOthers(PARTY_SHEET_NAMES.customers!.test(headerKey(whose)) ? whose.replace(/\bcontactos?\b/gi, ' ') : whose) || /\b(terceros?)\b/.test(headerKey(words)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(words));
 };
+
+/**
+ * The titles without «CONTACTOS» when the sheet, a column or the file already
+ * says customers and none of them, nor another title, says somebody else: a
+ * customer is a contact too (u5-58).
+ */
+function withoutContacts(input: CascadeTableInput): readonly string[] {
+  const titles = input.titles ?? [];
+  const isContacts = (title: string) => onlyNamesContacts(title) && peopleInTitle(title)?.who === 'doubt';
+  if (!input.table || !titles.some(isContacts)) return titles;
+  const files = (input.file_names ?? []).map((name) => name.replace(/[^\p{L}\d]+/gu, ' '));
+  const signs = [tableName(input), ...input.table.columns.map((c) => c.header)];
+  const others = titles.filter((title) => !isContacts(title));
+  const saysOther = (name: string) => (isListOfOthers(name) && !onlyNamesContacts(name)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(name));
+  if (input.file_names?.some(isFileOfOthers) || [...signs, ...others].some(saysOther)) return titles;
+  return [...signs, ...files].some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name))) ? others : titles;
+}
 
 /** The table has no sheet and is called as its file («ferreteria.csv», also inside a ZIP). */
 function isNamedAsFile(input: CascadeTableInput): boolean {
@@ -583,10 +605,12 @@ const verdictOf = (rule: RuleOutcome): string =>
  * things, the person is asked. It never touches what is already settled (the
  * export of another system, a template, a module that is off, the archive, the
  * module its sheet or its own columns say, {@link isSettled}), it never takes a
- * table out of a module that is on, and it never makes one history by itself:
+ * table out of a module that is on, it only sets one aside when it is the name
+ * of that list ({@link onlyNamesRecords}), and it never makes one past stock by itself:
  * Revisar does not see the titles, and the lock of a history is read again there.
  */
-export function ruleLevel(input: CascadeTableInput, given: RuleLevelOptions): RuleOutcome {
+export function ruleLevel(read: CascadeTableInput, given: RuleLevelOptions): RuleOutcome {
+  const input = { ...read, titles: withoutContacts(read) } as CascadeTableInput;
   // A module that is off and whose data the archive keeps meanwhile (warehouses, u6-07) is only a kind of the archive.
   const options = { ...given, catalog: given.catalog.filter((spec) => !(given.deferredKinds[spec.key] && isImportUnsupportedKind(spec.key))) };
   const named = ruleByName(input, options);
@@ -647,7 +671,12 @@ export function ruleLevel(input: CascadeTableInput, given: RuleLevelOptions): Ru
   const sheet = tableName(input);
   const sheetSpeaks = isListSheet(sheet) || speaks(sheet, ruleByName({ ...input, titles: undefined }, options));
   const archives = titled.kind === 'unsupported' && (!!named.target || !!titled.locked || isPastStock(titled.unsupported_kind));
-  if (verdicts.size === 1 && !sheetSpeaks && !archives) return titled;
+  if (verdicts.size === 1 && !sheetSpeaks && !archives) {
+    if (titled.kind === 'target') return titled;
+    // To set a table aside the title has to be the name of the list, not the one of a business (u5-58).
+    const says = (text: string) => verdictOf(readAs(text)) === verdictOf(titled);
+    return said.some(({ title }) => onlyNamesRecords(title, says)) ? titled : { ...undecided, unnamed: true };
+  }
   return undecided;
 }
 

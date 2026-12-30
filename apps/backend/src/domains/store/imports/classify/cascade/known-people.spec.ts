@@ -649,7 +649,7 @@ describe('lo que la tienda ya confirmó manda sobre lo deducido (u5-54)', () => 
     employees: ['first_name', 'document_number', 'phone'],
   };
   /** The real memory over rows in memory. */
-  async function remembering(target: string, headers = HEADERS): Promise<ImportCascadeService> {
+  async function remembering(target: string, headers = HEADERS, fields: string[] = FIELDS[target]): Promise<ImportCascadeService> {
     const rows: Record<string, any>[] = [];
     const match = (row: Record<string, any>, where: Record<string, unknown>) => Object.entries(where).every(([k, v]) => row[k] === v);
     const cache = new MappingCacheService({
@@ -662,7 +662,7 @@ describe('lo que la tienda ya confirmó manda sobre lo deducido (u5-54)', () => 
     } as never);
     await cache.remember({
       store_id: 1, organization_id: 1, headers, format: 'sheet', target_key: target as never, movement: null,
-      columns: new Map(headers.map((_h, i) => [i, FIELDS[target][i]])),
+      columns: new Map(headers.map((_h, i) => [i, fields[i]])),
     });
     expect(rows).toHaveLength(1);
     return service(false, cache);
@@ -694,6 +694,140 @@ describe('lo que la tienda ya confirmó manda sobre lo deducido (u5-54)', () => 
     const using = await remembering('suppliers');
     expect(await first('Clientes', PEOPLE, {}, using)).toEqual(CUSTOMERS);
     expect(await first('Hoja1', [['CLIENTES'], ...PEOPLE], {}, using)).toEqual(CUSTOMERS);
+  });
+
+  /** u5-58: «Hotel Las Reservas» no dice qué lista es, así que vale lo que esos encabezados ya fueron en esta tienda. */
+  it('bajo el nombre del negocio vale lo confirmado para esos encabezados, y solo en esa tienda', async () => {
+    const headers = ['Fecha', 'Cliente', 'Total'];
+    const using = await remembering('customers', headers, ['birth_date', 'first_name', 'notes']);
+    const rows = [['Hotel Las Reservas'], headers, ['2026-01-02', 'Ana', '120000'], ['2026-01-03', 'Luis', '80000']];
+    expect(await first('Hoja1', rows, {}, using)).toEqual(CUSTOMERS);
+    expect(await first('Hoja1', rows, { store_id: 2 }, using)).toEqual(ASKED);
+    expect(await first('Hoja1', [['CITAS'], ...rows.slice(1)], {}, using)).toEqual({ key: 'bookings_history', asks: false });
+  });
+
+  /** El recuerdo no guarda el título: no sabe si la respuesta fue para una lista de clientes o de los dos grupos. */
+  it('dos grupos o dos títulos contrarios siguen preguntando aunque haya un recuerdo', async () => {
+    for (const target of ['suppliers', 'customers']) {
+      const using = await remembering(target);
+      for (const titles of [['Clientes y proveedores'], ['CLIENTES', 'PROVEEDORES'], ['EMPLEADOS']])
+        expect([target, titles, await first('Hoja1', [...titles.map((t) => [t]), ...PEOPLE], {}, using)]).toEqual([target, titles, ASKED]);
+    }
+  });
+});
+
+/**
+ * Como dueña de un spa que se llama «Spa Citas y Belleza», quiero que Vendix me
+ * pregunte qué es mi hoja de fechas, clientes y totales, y no la guarde sola
+ * como citas por el nombre de mi negocio (u5-58).
+ */
+describe('el nombre de un negocio no archiva ni difiere una tabla en duda (u5-58)', () => {
+  const PAST = ['2026-01-02', '2026-01-03'];
+  const FUTURE = ['2027-02-02', '2027-02-03'];
+  const CELLS: Record<string, [string, string]> = {
+    Cliente: ['Ana Prueba', 'Luis Prueba'], Total: ['120000', '80000'], Valor: ['120000', '80000'], Hora: ['10:00', '11:00'],
+    Servicio: ['Corte', 'Manicure'], Concepto: ['Primera', 'Segunda'],
+  };
+  const dated = (headers: string, days: string[]) => {
+    const names = headers.split(', ');
+    return [names, ...[0, 1].map((i) => names.map((h) => (h === 'Fecha' ? days[i] : CELLS[h][i])))];
+  };
+  const TABLES = ['Fecha, Cliente, Total', 'Cliente, Servicio, Fecha, Hora', 'Fecha, Hora, Cliente, Servicio', 'Fecha, Concepto, Valor'];
+
+  it.each([
+    ...['Hotel Reservas del Mar SAS', 'Spa Citas y Belleza', 'Tareas y Oficios SAS', 'Cotizaciones y Acabados', 'Separes y Regalos Luna'],
+    ...['Peluquería Citas Bellas', 'Hotel Las Reservas', 'Cotizaciones Rápidas', 'Cupones y Regalos', 'Agenda Bella', 'Vehículos del Sur', 'Promociones La 14'],
+  ])('«%s» → pregunta, con fechas pasadas y futuras', async (title) => {
+    for (const headers of TABLES)
+      for (const days of [PAST, FUTURE])
+        for (const using of [today, everything]) {
+          const plain = await first('Hoja1', dated(headers, days), {}, using);
+          // What the columns alone already say does not change.
+          expect([headers, days[0], await first('Hoja1', [[title], ...dated(headers, days)], {}, using)]).toEqual([headers, days[0], plain.key ? plain : ASKED]);
+        }
+    expect(await first('Hoja1', [[title], ...dated('Fecha, Cliente, Total', PAST)])).toEqual(ASKED);
+  });
+
+  it.each([
+    ['CITAS', 'bookings_history', 'bookings_opening'],
+    ['Reservas de enero', 'bookings_history', 'bookings_opening'],
+    ['LISTADO DE RESERVAS 2026', 'bookings_history', 'bookings_opening'],
+    ['Agenda de citas', 'bookings_history', 'bookings_opening'],
+    ['Agenda semanal', 'bookings_history', 'bookings_opening'],
+    ['Reservas de habitaciones', 'bookings_history', 'bookings_opening'],
+    ['Citas médicas', 'bookings_history', 'bookings_opening'],
+    ['Citas sede norte', 'bookings_history', 'bookings_opening'],
+    ['COTIZACIONES', 'quotes', 'quotes'],
+    ['Cotizaciones pendientes', 'quotes', 'quotes'],
+    ['PLAN SEPARE', 'layaway_opening', 'layaway_opening'],
+    ['Separes', 'layaway_opening', 'layaway_opening'],
+    ['Tareas', 'crm_records', 'crm_records'],
+  ])('«%s» es el nombre de la lista: decide', async (title, past, future) => {
+    expect(await first('Hoja1', [[title], ...dated('Fecha, Cliente, Total', PAST)])).toEqual({ key: past, asks: false });
+    expect(await first('Hoja1', [[title], ...dated('Fecha, Cliente, Total', FUTURE)])).toEqual({ key: future, asks: false });
+    // Also under the name of the business.
+    expect(await first('Hoja1', [['Ferretería Prueba'], [title], ...dated('Fecha, Cliente, Total', PAST)])).toEqual({ key: past, asks: false });
+  });
+
+  it('el nombre de la hoja sigue como estaba', async () => {
+    expect(await first('Hotel Las Reservas', dated('Fecha, Cliente, Total', PAST))).toEqual({ key: 'bookings_history', asks: false });
+    expect(await first('Citas', [['Spa Citas y Belleza'], ...dated('Fecha, Cliente, Total', PAST)])).toEqual({ key: 'bookings_history', asks: false });
+  });
+});
+
+/** Un cliente también es un contacto: si algo ya dice «clientes», no hay nada que preguntar (u5-58). */
+describe('«Contactos» junto a otra seña que dice clientes (u5-58)', () => {
+  const CONTACT = list('Nombre, Celular, Correo');
+  const NIT = list('Cliente, NIT, Teléfono');
+  const inFile = async (file: string, sheet: string, rows: string[][]) => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: sheet, rows });
+    const [read] = (await today.classify({ ...RUN, tables: [{ ...inputOf(sheet, table), file_names: [file] }] })).tables;
+    return { key: kindOf(read), asks: asks(read) };
+  };
+
+  it.each(['CONTACTOS', 'Listado de contactos', 'Clientes y contactos', 'Contactos y clientes'])('«%s» en la hoja «Clientes» o sobre la columna «Cliente» → Clientes', async (title) => {
+    for (const using of [today, everything]) {
+      for (const rows of [CONTACT, NIT, list('Nombre, Cédula, Celular')]) expect(await first('Clientes', [[title], ...rows], {}, using)).toEqual(CUSTOMERS);
+      expect(await first('Hoja1', [[title], ...NIT], {}, using)).toEqual(CUSTOMERS);
+    }
+  });
+
+  it.each(['Contactos clientes.xlsx', 'clientes y contactos.xlsx', 'Contactos_Clientes 2026.xlsx'])('el archivo «%s» no hace dudar', async (file) => {
+    expect(await inFile(file, 'Hoja1', CONTACT)).toEqual(CUSTOMERS);
+    expect(await inFile(file, 'Hoja1', [['CONTACTOS'], ...CONTACT])).toEqual(CUSTOMERS);
+  });
+
+  it('sin otra seña, o si alguna dice otro grupo, se sigue preguntando', async () => {
+    for (const title of ['CONTACTOS', 'Clientes y contactos']) expect(await first('Hoja1', [[title], ...CONTACT])).toEqual(ASKED);
+    for (const title of ['Contactos de proveedores', 'Contactos y empleados', 'SOCIOS', 'Clientes y proveedores']) expect(await first('Clientes', [[title], ...CONTACT])).toEqual(ASKED);
+    expect(await first('Clientes', [['CONTACTOS'], ['PROVEEDORES'], ...CONTACT])).toEqual(ASKED);
+    expect(await inFile('contactos.xlsx', 'Hoja1', CONTACT)).toEqual(ASKED);
+    expect(await inFile('contactos clientes y proveedores.xlsx', 'Hoja1', CONTACT)).toEqual(ASKED);
+    expect(await inFile('contactos clientes y empleados.xlsx', 'Hoja1', CONTACT)).toEqual(ASKED);
+    expect(await inFile('proveedores.xlsx', 'Clientes', [['CONTACTOS'], ...CONTACT])).toEqual(ASKED);
+  });
+});
+
+describe('el título frente a un código a secas, y con su sede o su fecha (u5-58)', () => {
+  it('«Código» no dice de quién es: «CLIENTES» encima decide; «Código proveedor» sí lo dice: pregunta', async () => {
+    expect(await first('Hoja1', list('Código, Nombre, NIT, Teléfono'))).toEqual(SUPPLIERS);
+    expect(await first('Hoja1', [['CLIENTES'], ...list('Código, Nombre, NIT, Teléfono')])).toEqual(CUSTOMERS);
+    expect(await first('Clientes', list('Código, Nombre, NIT, Teléfono'))).toEqual(CUSTOMERS);
+    expect(await first('Hoja1', [['CLIENTES'], ...list('Código proveedor, Nombre, NIT, Teléfono')])).toEqual(ASKED);
+  });
+
+  it.each(['Clientes de Bogotá', 'Clientes sede norte', 'Clientes al 31 de diciembre', 'CLIENTES SANTA MARTA'])('«%s» decide igual que como nombre de hoja', async (title) => {
+    for (const headers of ['Nombre, NIT, Teléfono', 'Nombre, Cédula, Celular', 'Nombre, Celular, Correo']) {
+      expect([headers, await first(title, list(headers))]).toEqual([headers, CUSTOMERS]);
+      expect([headers, await first('Hoja1', [[title], ...list(headers)])]).toEqual([headers, CUSTOMERS]);
+    }
+    expect(await first('Proveedores', [[title], ...list('Nombre, NIT, Teléfono')])).toEqual(ASKED);
+  });
+
+  it('con otra palabra, o con otro grupo, sigue preguntando', async () => {
+    for (const title of ['Clientes de crédito', 'Clientes fiados', 'Clientes y proveedores de Bogotá', 'Empleados sede norte', 'Sede Norte'])
+      expect([title, await first('Hoja1', [[title], ...list('Nombre, Cédula, Celular')])]).toEqual([title, ASKED]);
+    expect(await first('Clientes', [['Proveedores de Bogotá'], ...list('Nombre, NIT, Teléfono')])).toEqual(ASKED);
   });
 });
 
