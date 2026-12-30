@@ -7831,6 +7831,26 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'La tarjeta de fidelidad no está disponible para esta tienda.',
   },
+  LOYALTY_CARD_NOT_FOUND: {
+    code: 'LOYALTY_CARD_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'La tarjeta no existe, se dio de baja o es de otra tienda.',
+  },
+  LOYALTY_TERMS_CHANGED: {
+    code: 'LOYALTY_TERMS_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Las condiciones de la tarjeta cambiaron desde que se abrió la página.',
+  },
+  LOYALTY_ENROLL_BUSY: {
+    code: 'LOYALTY_ENROLL_BUSY',
+    httpStatus: 429,
+    devMessage: 'Demasiadas activaciones seguidas o una en curso con el mismo celular.',
+  },
+  LOYALTY_CARD_CUSTOMER_REQUIRED: {
+    code: 'LOYALTY_CARD_CUSTOMER_REQUIRED',
+    httpStatus: 409,
+    devMessage: 'Varios clientes de la tienda tienen ese celular: hay que elegir de quién es la tarjeta.',
+  },
   LOYALTY_ENCRYPTION_KEY_MISSING: {
     code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
     httpStatus: 500,

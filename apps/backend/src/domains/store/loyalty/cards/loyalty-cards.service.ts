@@ -1,0 +1,718 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma, user_state_enum } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import {
+  findStoreCustomersByContact,
+  isSamePhone,
+  phoneDigits,
+  typedPhoneIdentifier,
+} from '../../../../messaging/contacts/contact-customer-resolver';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import {
+  type ConsentChanges,
+  type ConsentDb,
+  recordConsentChanges,
+} from '../../customers/consent/customer-consent';
+import { CustomersService } from '../../customers/customers.service';
+import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { LoyaltySecretsService } from '../loyalty-secrets.service';
+import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
+import { isCardToken, newCardToken, newScanCode } from './card-codes';
+import {
+  type CardSource,
+  consentAtConfirmation,
+  consentAtSignup,
+  consentFromCard,
+  type LinkStatus,
+  type PromotionConsent,
+  seesWholeCard,
+} from './card-link.rules';
+import { LoyaltyTurnService } from './loyalty-turn.service';
+
+type Tx = Prisma.TransactionClient;
+
+const VERSION = {
+  reward_product: { select: { name: true } },
+  reward_variant: { select: { name: true } },
+} as const;
+
+const PROGRAM = {
+  current_version: { include: VERSION },
+  stores: { where: { active: true }, select: { store_id: true } },
+} as const;
+
+export type LoyaltyVersion = Prisma.loyalty_program_versionsGetPayload<{ include: typeof VERSION }>;
+export type LoyaltyProgram = Prisma.loyalty_programsGetPayload<{ include: typeof PROGRAM }>;
+/** Un programa que hoy recibe clientes nuevos. */
+export type OpenProgram = LoyaltyProgram & { current_version: LoyaltyVersion };
+
+const CARD = {
+  account: {
+    include: {
+      program: { include: PROGRAM },
+      cycle_version: { include: VERSION },
+      customer: { select: { id: true, phone: true } },
+    },
+  },
+} as const;
+export type LoyaltyCard = Prisma.loyalty_cardsGetPayload<{ include: typeof CARD }>;
+
+const CONSENT = {
+  whatsapp_consent: true,
+  sms_consent: true,
+  email_consent: true,
+  consent_updated_at: true,
+} as const;
+
+export interface EnrollInput {
+  store_id: number;
+  program: OpenProgram;
+  first_name: string;
+  last_name?: string;
+  phone: string;
+  marketing_opt_in: boolean;
+  terms_version: string;
+  source: CardSource;
+  /** La orden desde la que se activa: la de la mesa o la que acaba de hacer. */
+  order_id?: number | null;
+  /** Quien entró con su cuenta en esta tienda. */
+  session_customer_id?: number | null;
+}
+
+interface Holder {
+  customer_id: number;
+  status: Exclude<LinkStatus, 'revoked'>;
+  phone_key: string | null;
+}
+
+/** Lo que aceptó, como queda en la tarjeta. */
+interface AcceptedTerms {
+  terms_version: string | null;
+  terms_source: string;
+  terms_accepted_at: Date;
+}
+
+const closedAccount = () => ({
+  status: 'closed',
+  closed_at: new Date(),
+  phone_key: null,
+  notices_enabled: false,
+});
+
+/** Otra activación con el mismo celular ganó el puesto. */
+class HolderMoved extends Error {}
+
+const isRaced = (error: unknown): boolean =>
+  error instanceof HolderMoved ||
+  (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002');
+
+/** QUI-1492 — quién tiene una tarjeta, sus enlaces y sus datos. Los sellos son del libro. */
+@Injectable()
+export class LoyaltyCardsService {
+  private readonly logger = new Logger(LoyaltyCardsService.name);
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly settings: LoyaltySettingsService,
+    private readonly secrets: LoyaltySecretsService,
+    private readonly ledger: LoyaltyLedgerService,
+    private readonly customers: CustomersService,
+    private readonly history: OrderHistoryService,
+    private readonly turns: LoyaltyTurnService,
+  ) {}
+
+  /** El programa que la tienda ofrece hoy, o `null`. No mira los interruptores. */
+  async openProgram(store_id: number, now = new Date()): Promise<OpenProgram | null> {
+    const joined = await this.prisma.loyalty_program_stores.findFirst({
+      where: { store_id, active: true },
+      select: { program: { include: PROGRAM } },
+    });
+    const program = joined?.program;
+    if (!program?.current_version || program.status !== 'active') return null;
+    if (program.starts_at && program.starts_at > now) return null;
+    if (program.ends_at && program.ends_at <= now) return null;
+    return program as OpenProgram;
+  }
+
+  /** El celular en formato internacional, o `null` si no es un número válido. */
+  normalizePhone(phone: string): string | null {
+    const value = typedPhoneIdentifier(phone)?.value ?? '';
+    if (!/^\+\d{10,15}$/.test(value)) return null;
+    // En Colombia, un celular: diez cifras que empiezan por 3.
+    return value.startsWith('+57') && !/^\+573\d{9}$/.test(value) ? null : value;
+  }
+
+  // ── Activar ────────────────────────────────────────────────────────────────
+
+  /** Da un enlace nuevo a quien activa. `phone` ya viene normalizado. */
+  async enroll(input: EnrollInput): Promise<{ card_token: string; status: LinkStatus }> {
+    const phone_key = this.secrets.hmac('phone', input.phone);
+    const { card, token } = await this.turns.run(`${input.program.id}:${phone_key}`, () =>
+      this.enrollInTurn(input, phone_key),
+    );
+    // La tarjeta ya existe: un fallo de los sellos no la quita.
+    try {
+      if (input.order_id) await this.linkOrder(card, input.order_id, input.store_id);
+      await this.ledger.welcome(card.account_id);
+    } catch (error) {
+      this.logger.error(`Tarjeta ${card.id}: activada sin sellos al día: ${(error as Error).message}`);
+    }
+    return { card_token: token, status: card.link_status as LinkStatus };
+  }
+
+  private async enrollInTurn(input: EnrollInput, phone_key: string) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.openCard(input, await this.findHolder(input, phone_key));
+      } catch (error) {
+        if (!isRaced(error) || attempt === 3) throw error;
+      }
+    }
+  }
+
+  /** De quién es la tarjeta. Solo crea un cliente si el celular no es de nadie. */
+  private async findHolder(input: EnrollInput, phone_key: string): Promise<Holder> {
+    const { store_id, program, phone } = input;
+    if (input.session_customer_id) {
+      const customer = await this.sessionCustomer(input.session_customer_id, store_id);
+      if (customer) {
+        return {
+          customer_id: customer.id,
+          status: 'confirmed',
+          phone_key: isSamePhone(phone, customer.phone) ? phone_key : null,
+        };
+      }
+    }
+
+    const known = (customer_id: number): Holder => ({ customer_id, status: 'unconfirmed', phone_key });
+    const account = await this.prisma.loyalty_accounts.findFirst({
+      where: { program_id: program.id, phone_key, status: { not: 'closed' } },
+      select: { id: true, customer: { select: { id: true, phone: true, state: true } } },
+    });
+    if (account) {
+      const { customer } = account;
+      if (customer.state !== user_state_enum.archived && isSamePhone(phone, customer.phone)) {
+        return known(customer.id);
+      }
+      // Ese cliente cambió de número o lo archivaron: el celular queda libre.
+      await this.prisma.loyalty_accounts.update({
+        where: { id: account.id },
+        data: { phone_key: null },
+      });
+    }
+
+    const contact = { kind: 'phone', value: phone } as const;
+    const others = program.stores.map((row) => row.store_id).filter((id) => id !== store_id);
+    for (const id of [store_id, ...others]) {
+      const owners = await findStoreCustomersByContact(this.prisma, id, contact);
+      if (owners.length) return known(await this.pickOwner(owners, input));
+    }
+
+    const guest = await this.inStore(store_id, program.organization_id, () =>
+      this.customers.resolveTableGuestCustomer(store_id, {
+        first_name: input.first_name,
+        last_name: input.last_name,
+        // Como lo escribe la gente aquí, para que las demás búsquedas lo encuentren.
+        phone: phone.startsWith('+57') ? phone.slice(3) : phoneDigits(phone),
+      }),
+    );
+    return guest.was_created
+      ? { customer_id: guest.customer_id, status: 'new', phone_key }
+      : known(guest.customer_id);
+  }
+
+  /** Varios clientes con el mismo celular: el de esta orden, el que ya tiene tarjeta o el más antiguo. */
+  private async pickOwner(owners: number[], { order_id, store_id, program }: EnrollInput) {
+    if (owners.length === 1) return owners[0];
+    if (order_id) {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: order_id, store_id },
+        select: { customer_id: true },
+      });
+      if (order?.customer_id && owners.includes(order.customer_id)) return order.customer_id;
+    }
+    const account = await this.prisma.loyalty_accounts.findFirst({
+      where: { program_id: program.id, customer_id: { in: owners }, status: { not: 'closed' } },
+      orderBy: { id: 'asc' },
+      select: { customer_id: true },
+    });
+    return account?.customer_id ?? owners[0];
+  }
+
+  private sessionCustomer(id: number, store_id: number) {
+    return this.prisma.users.findFirst({
+      where: {
+        id,
+        state: { not: user_state_enum.archived },
+        store_users: { some: { store_id } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      },
+      select: { id: true, phone: true },
+    });
+  }
+
+  private openCard(input: EnrollInput, holder: Holder) {
+    const { store_id, program } = input;
+    const token = newCardToken();
+    return this.prisma.$transaction(async (tx: Tx) => {
+      // Un cliente de otra sede del programa: aquí también es cliente, y su permiso es de esta tienda.
+      await tx.store_users.upsert({
+        where: { store_id_user_id: { store_id, user_id: holder.customer_id } },
+        create: { store_id, user_id: holder.customer_id },
+        update: {},
+      });
+      const account = await this.openAccount(tx, program, store_id, holder, {
+        terms_version: input.terms_version,
+        terms_source: input.source,
+        terms_accepted_at: new Date(),
+      });
+      const card = await tx.loyalty_cards.create({
+        data: {
+          account_id: account.id,
+          token_hash: this.secrets.hmac('token', token),
+          token_enc: this.secrets.encrypt(token),
+          scan_code: newScanCode(),
+          link_status: holder.status,
+          created_via: input.source,
+          store_id,
+          holder_name: [input.first_name, input.last_name].filter(Boolean).join(' ').slice(0, 80),
+          marketing_opt_in: input.marketing_opt_in || null,
+          terms_version: input.terms_version,
+          ...(holder.status === 'confirmed' && {
+            confirmed_by: holder.customer_id,
+            confirmed_at: new Date(),
+            confirmed_how: 'account',
+          }),
+        },
+      });
+      if (holder.status === 'confirmed') await this.revokeUnproven(tx, account.id, card.id);
+      const row = await this.consentOf(tx, store_id, holder.customer_id);
+      await this.saveConsent(tx, {
+        store_id,
+        customer_id: holder.customer_id,
+        changes: consentAtSignup(input.marketing_opt_in, holder.status, row),
+      });
+      return { card, token };
+    });
+  }
+
+  /**
+   * La tarjeta del cliente en el programa: la que tenía, la que cerró o una nueva.
+   * Un desconocido no cambia lo que aceptó el dueño ni le prende los avisos.
+   */
+  private async openAccount(
+    tx: Tx,
+    program: OpenProgram,
+    store_id: number,
+    holder: Holder,
+    terms: AcceptedTerms,
+  ) {
+    const { customer_id, status } = holder;
+    const owner = holder.phone_key
+      ? await tx.loyalty_accounts.findFirst({
+          where: { program_id: program.id, phone_key: holder.phone_key, status: { not: 'closed' } },
+          select: { customer_id: true },
+        })
+      : null;
+    const shared = owner !== null && owner.customer_id !== customer_id;
+    // Con la persona comprobada, su celular puede ser también el de otra tarjeta.
+    if (shared && status !== 'confirmed') throw new HolderMoved();
+    const phone_key = shared ? null : holder.phone_key;
+    const proven = status !== 'unconfirmed';
+    const existing = await tx.loyalty_accounts.findUnique({
+      where: { program_id_customer_id: { program_id: program.id, customer_id } },
+    });
+    if (!existing) {
+      return tx.loyalty_accounts.create({
+        data: {
+          organization_id: program.organization_id,
+          program_id: program.id,
+          customer_id,
+          phone_key,
+          cycle_version_id: program.current_version.id,
+          enrolled_store_id: store_id,
+          notices_enabled: proven,
+          ...terms,
+        },
+      });
+    }
+    const closed = existing.status === 'closed';
+    return tx.loyalty_accounts.update({
+      where: { id: existing.id },
+      data: {
+        ...(phone_key && { phone_key }),
+        ...(closed && { status: 'active', closed_at: null, notices_enabled: proven }),
+        ...(proven && terms),
+      },
+    });
+  }
+
+  /**
+   * La compra desde la que activó. Si la orden no tiene cliente queda a su nombre;
+   * nunca reemplaza a otro. `order_id` lo da el servidor, a partir del enlace de la
+   * mesa o del pedido.
+   */
+  private async linkOrder(
+    card: { id: number; account_id: number },
+    order_id: number,
+    store_id: number,
+  ): Promise<void> {
+    const { customer_id, organization_id } = await this.prisma.loyalty_accounts.findUniqueOrThrow({
+      where: { id: card.account_id },
+      select: { customer_id: true, organization_id: true },
+    });
+    const linked = await this.inStore(store_id, organization_id, () =>
+      this.prisma.$transaction(async (tx: Tx) => {
+        const { count } = await tx.orders.updateMany({
+          where: { id: order_id, store_id, customer_id: null },
+          // Una orden lleva cliente o alias, nunca los dos (`orders_customer_xor_alias`).
+          data: { customer_id, customer_alias: null, updated_at: new Date() },
+        });
+        if (count > 0) {
+          await this.history.record(tx, {
+            orderId: order_id,
+            storeId: store_id,
+            type: 'customer_changed',
+            payload: { from_customer_id: null, to_customer_id: customer_id },
+          });
+        } else {
+          const own = await tx.orders.count({ where: { id: order_id, store_id, customer_id } });
+          if (own === 0) return false;
+        }
+        await tx.loyalty_card_orders.createMany({
+          data: [{ card_id: card.id, order_id }],
+          skipDuplicates: true,
+        });
+        return true;
+      }),
+    );
+    if (linked) await this.ledger.evaluate({ type: 'order', id: order_id });
+  }
+
+  // ── El enlace ──────────────────────────────────────────────────────────────
+
+  /** El enlace vigente, si su programa funciona en esta tienda. */
+  async findByToken(token: unknown, store_id: number): Promise<LoyaltyCard> {
+    const card = isCardToken(token)
+      ? await this.prisma.loyalty_cards.findUnique({
+          where: { token_hash: this.secrets.hmac('token', token) },
+          include: CARD,
+        })
+      : null;
+    return this.usableIn(card, store_id);
+  }
+
+  private usableIn(card: LoyaltyCard | null, store_id: number): LoyaltyCard {
+    const here = card?.account.program.stores.some((row) => row.store_id === store_id);
+    if (!card || !here || card.link_status === 'revoked' || card.account.status === 'closed') {
+      throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+    }
+    return card;
+  }
+
+  /** Abrirla con la sesión de su dueño la confirma. */
+  async confirmWithSession(
+    card: LoyaltyCard,
+    store_id: number,
+    session_customer_id: number | null,
+  ): Promise<LoyaltyCard> {
+    if (card.link_status === 'confirmed' || card.account.customer_id !== session_customer_id) {
+      return card;
+    }
+    if (!(await this.sessionCustomer(session_customer_id, store_id))) return card;
+    await this.confirmCard(card, store_id, { by: session_customer_id, how: 'account' });
+    return this.usableIn(
+      await this.prisma.loyalty_cards.findUnique({ where: { id: card.id }, include: CARD }),
+      store_id,
+    );
+  }
+
+  /** La caja confirma con la persona presente. Si varios tienen ese celular, elige. */
+  async confirmAtCounter(input: {
+    card_public_id: string;
+    store_id: number;
+    user_id: number;
+    customer_id?: number;
+  }): Promise<{ card_id: string; customer_id: number; link_status: LinkStatus }> {
+    const { store_id } = input;
+    if (!isLoyaltyAvailable(await this.settings.switches(store_id))) {
+      throw new VendixHttpException(ErrorCodes.LOYALTY_NOT_AVAILABLE);
+    }
+    const card = this.usableIn(
+      await this.prisma.loyalty_cards.findUnique({
+        where: { public_id: input.card_public_id },
+        include: CARD,
+      }),
+      store_id,
+    );
+    const current = card.account.customer_id;
+    const done = (customer_id: number) =>
+      ({ card_id: card.public_id, customer_id, link_status: 'confirmed' }) as const;
+
+    if (card.link_status === 'confirmed') {
+      if (input.customer_id && input.customer_id !== current) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_VALIDATION_001,
+          'Esta tarjeta ya se confirmó a nombre de otro cliente.',
+        );
+      }
+      return done(current);
+    }
+
+    const candidates = await this.candidates(card, store_id);
+    if (candidates.length > 1 && !input.customer_id) {
+      throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_CUSTOMER_REQUIRED, undefined, {
+        candidates,
+      });
+    }
+    const customer_id = input.customer_id ?? current;
+    if (!candidates.some((row) => row.id === customer_id)) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        'Ese cliente no tiene el celular de esta tarjeta.',
+      );
+    }
+    await this.confirmCard(card, store_id, { by: input.user_id, how: 'counter', customer_id });
+    return done(customer_id);
+  }
+
+  /** Los clientes de la tienda con el celular de la tarjeta; siempre incluye al actual. */
+  private async candidates(card: LoyaltyCard, store_id: number) {
+    const { customer } = card.account;
+    const contact = typedPhoneIdentifier(customer.phone);
+    const ids = contact ? await findStoreCustomersByContact(this.prisma, store_id, contact) : [];
+    const rows = await this.prisma.users.findMany({
+      where: { id: { in: [...new Set([customer.id, ...ids])] } },
+      orderBy: { id: 'asc' },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      name: [row.first_name, row.last_name].filter(Boolean).join(' '),
+    }));
+  }
+
+  private async confirmCard(
+    { id, account_id, account }: LoyaltyCard,
+    store_id: number,
+    who: { by: number; how: 'counter' | 'account'; customer_id?: number },
+  ): Promise<void> {
+    const customer_id = who.customer_id ?? account.customer_id;
+    const final_account_id = await this.prisma.$transaction(async (tx: Tx) => {
+      await tx.$queryRaw`SELECT id FROM loyalty_accounts WHERE id = ${account_id} FOR UPDATE`;
+      // Con el turno tomado: otra caja pudo confirmar o anular mientras tanto.
+      const card = await tx.loyalty_cards.findUniqueOrThrow({ where: { id } });
+      if (card.link_status === 'revoked' || card.account_id !== account_id) {
+        throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+      }
+      const target =
+        customer_id === account.customer_id
+          ? account_id
+          : await this.moveCard(tx, card, account, store_id, customer_id);
+
+      const first = await tx.loyalty_cards.count({
+        where: { account_id: target, id: { not: id }, confirmed_at: { not: null } },
+      });
+      await tx.loyalty_cards.update({
+        where: { id },
+        data: {
+          account_id: target,
+          link_status: 'confirmed',
+          confirmed_by: who.by,
+          confirmed_at: new Date(),
+          confirmed_how: who.how,
+        },
+      });
+      await this.revokeUnproven(tx, target, id);
+      // Lo que la persona respondió en este enlace pasa a su tarjeta.
+      const notices = card.notices_enabled ?? (first === 0 && card.link_status === 'unconfirmed' ? true : null);
+      await tx.loyalty_accounts.update({
+        where: { id: target },
+        data: {
+          ...(notices !== null && { notices_enabled: notices }),
+          ...(card.terms_version && {
+            terms_version: card.terms_version,
+            terms_source: card.created_via,
+            terms_accepted_at: card.created_at,
+          }),
+        },
+      });
+      const signup_store_id = card.store_id ?? store_id;
+      const row = await this.consentOf(tx, signup_store_id, customer_id);
+      await this.saveConsent(tx, {
+        store_id: signup_store_id,
+        customer_id,
+        actor_user_id: who.by,
+        changes: consentAtConfirmation(card, row.consent_updated_at),
+      });
+      return target;
+    });
+    if (final_account_id !== account_id) {
+      await this.ledger
+        .welcome(final_account_id)
+        .catch((error: Error) =>
+          this.logger.error(`Tarjeta ${id}: sin sello de regalo: ${error.message}`),
+        );
+    }
+  }
+
+  /**
+   * El celular lo comparten varios y la tarjeta quedó a nombre de otro: pasa el
+   * enlace, nunca los sellos. La anterior se cierra si nadie la ha usado.
+   */
+  private async moveCard(
+    tx: Tx,
+    card: { id: number; created_via: string; terms_version: string | null; created_at: Date },
+    from: LoyaltyCard['account'],
+    store_id: number,
+    customer_id: number,
+  ): Promise<number> {
+    const program = from.program;
+    if (!program.current_version) throw new VendixHttpException(ErrorCodes.LOYALTY_NOT_AVAILABLE);
+    const [links, sales] = await Promise.all([
+      tx.loyalty_cards.count({
+        where: { account_id: from.id, id: { not: card.id }, link_status: { not: 'revoked' } },
+      }),
+      tx.loyalty_evaluations.count({ where: { account_id: from.id, desired_stamps: { gt: 0 } } }),
+    ]);
+    // Una bloqueada no se cierra: volver a activarla la desbloquearía.
+    if (links === 0 && sales === 0 && from.status === 'active') {
+      await tx.loyalty_accounts.update({ where: { id: from.id }, data: closedAccount() });
+    }
+    const target = await this.openAccount(
+      tx,
+      program as OpenProgram,
+      store_id,
+      { customer_id, status: 'confirmed', phone_key: from.phone_key },
+      {
+        terms_version: card.terms_version,
+        terms_source: card.created_via,
+        terms_accepted_at: card.created_at,
+      },
+    );
+    return target.id;
+  }
+
+  /** Al confirmar uno, los demás enlaces que nadie confirmó dejan de abrir. */
+  private async revokeUnproven(tx: Tx, account_id: number, except_id: number): Promise<void> {
+    await this.revoke(tx, {
+      account_id,
+      id: { not: except_id },
+      link_status: { in: ['new', 'unconfirmed'] },
+    });
+  }
+
+  /** Un enlace anulado no abre, no se puede reenviar y no guarda el nombre. */
+  private async revoke(tx: Tx, where: Prisma.loyalty_cardsWhereInput): Promise<void> {
+    const cards = await tx.loyalty_cards.findMany({ where, select: { id: true } });
+    if (!cards.length) return;
+    const ids = cards.map((card) => card.id);
+    await tx.loyalty_cards.updateMany({
+      where: { id: { in: ids } },
+      data: { link_status: 'revoked', revoked_at: new Date(), token_enc: '', holder_name: null },
+    });
+    await tx.loyalty_passes.updateMany({
+      where: { card_id: { in: ids }, status: { in: ['created', 'installed'] } },
+      data: { status: 'voided', content_version: { increment: 1 } },
+    });
+  }
+
+  // ── Mis datos ──────────────────────────────────────────────────────────────
+
+  async updatePreferences(
+    card: LoyaltyCard,
+    change: { promotions?: boolean; notices?: boolean },
+  ): Promise<void> {
+    const { customer_id } = card.account;
+    await this.prisma.$transaction(async (tx: Tx) => {
+      await tx.loyalty_cards.update({
+        where: { id: card.id },
+        data: { marketing_opt_in: change.promotions, notices_enabled: change.notices },
+      });
+      if (change.notices !== undefined && seesWholeCard(card.link_status)) {
+        await tx.loyalty_accounts.update({
+          where: { id: card.account_id },
+          data: { notices_enabled: change.notices },
+        });
+      }
+      if (change.promotions !== undefined && card.store_id) {
+        const row = await this.consentOf(tx, card.store_id, customer_id);
+        await this.saveConsent(tx, {
+          store_id: card.store_id,
+          customer_id,
+          changes: consentFromCard(change.promotions, card.link_status, row),
+        });
+      }
+    });
+  }
+
+  /**
+   * La persona elimina su tarjeta. Quedan las ventas, el libro sin nombre ni
+   * celular y la prueba de lo que aceptó. Un enlace sin confirmar solo se borra a
+   * sí mismo: no puede cerrar la tarjeta de otro.
+   */
+  async close(card: LoyaltyCard): Promise<void> {
+    await this.prisma.$transaction(async (tx: Tx) => {
+      if (!seesWholeCard(card.link_status)) return this.revoke(tx, { id: card.id });
+      const { account_id } = card;
+      await tx.$queryRaw`SELECT id FROM loyalty_accounts WHERE id = ${account_id} FOR UPDATE`;
+      const { status } = await tx.loyalty_accounts.findUniqueOrThrow({
+        where: { id: account_id },
+        select: { status: true },
+      });
+      await tx.loyalty_accounts.update({
+        where: { id: account_id },
+        // Una bloqueada pierde sus datos y sigue bloqueada: activarla otra vez no la libera.
+        data: { ...closedAccount(), ...(status === 'blocked' && { status }) },
+      });
+      await this.revoke(tx, { account_id, link_status: { not: 'revoked' } });
+      await tx.loyalty_notices.deleteMany({ where: { account_id } });
+    });
+  }
+
+  /** Los permisos del cliente en la tienda; sin fila, nadie le ha preguntado. */
+  async consentOf(
+    db: Pick<Tx, 'store_users'>,
+    store_id: number,
+    customer_id: number,
+  ): Promise<PromotionConsent & { consent_updated_at: Date | null }> {
+    const row = await db.store_users.findUnique({
+      where: { store_id_user_id: { store_id, user_id: customer_id } },
+      select: CONSENT,
+    });
+    return {
+      whatsapp: row?.whatsapp_consent ?? 'unknown',
+      sms: row?.sms_consent ?? 'unknown',
+      email: row?.email_consent ?? 'unknown',
+      consent_updated_at: row?.consent_updated_at ?? null,
+    };
+  }
+
+  private async saveConsent(
+    tx: Tx,
+    input: {
+      store_id: number;
+      customer_id: number;
+      changes: ConsentChanges;
+      actor_user_id?: number;
+    },
+  ): Promise<void> {
+    await recordConsentChanges(tx as unknown as ConsentDb, { ...input, source: 'loyalty_signup' });
+  }
+
+  /** Los servicios de la tienda leen la tienda del contexto, no de un parámetro. */
+  private inStore<T>(store_id: number, organization_id: number, work: () => Promise<T>): Promise<T> {
+    return RequestContextService.runIsolated(
+      {
+        store_id,
+        organization_id,
+        request_id: RequestContextService.getRequestId() ?? undefined,
+        is_super_admin: false,
+        is_owner: false,
+      },
+      async () => await work(),
+    );
+  }
+}

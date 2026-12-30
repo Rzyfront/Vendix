@@ -557,6 +557,7 @@
 **/public/booking-page/booking-page-home.component.spec.ts
 **/public/comparisons/comparison-page.component.spec.ts
 **/public/dynamic-landing/**/*.spec.ts
+**/public/ecommerce/pages/loyalty/loyalty-pages.spec.ts
 **/public/implementation/implementation-page.component.spec.ts
 **/public/landing-page/landing-offer.component.spec.ts
 **/public/landing-page/landing-page.service.spec.ts

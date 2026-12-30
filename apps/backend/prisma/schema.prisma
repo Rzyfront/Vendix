@@ -1614,6 +1614,7 @@ model stores {
   loyalty_program_stores      loyalty_program_stores[]
   loyalty_program_store_items loyalty_program_store_items[]
   loyalty_accounts_enrolled   loyalty_accounts[]            @relation("loyalty_accounts_enrolled_store")
+  loyalty_cards                    loyalty_cards[]
   loyalty_ledger              loyalty_ledger[]
   loyalty_evaluations         loyalty_evaluations[]
   loyalty_rewards_earned      loyalty_rewards[]             @relation("loyalty_rewards_earned_store")
@@ -23377,12 +23378,23 @@ model loyalty_cards {
   created_via   String    @db.VarChar(20)
   created_at    DateTime  @default(now()) @db.Timestamptz(6)
   revoked_at    DateTime? @db.Timestamptz(6)
+  /// Tienda donde se activó: su permiso de promociones es de esa tienda.
+  store_id         Int?
+  /// El nombre que escribió la persona, nunca el que ya tenía guardado la tienda.
+  holder_name      String?  @db.VarChar(80)
+  /// true: aceptó promociones · false: las apagó en la tarjeta · vacío: no marcó la casilla.
+  marketing_opt_in Boolean?
+  /// Avisos de un enlace sin confirmar; confirmado, manda la cuenta.
+  notices_enabled  Boolean?
+  terms_version    String?  @db.VarChar(20)
 
   account loyalty_accounts      @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store   stores?               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   orders  loyalty_card_orders[]
   passes  loyalty_passes[]
 
   @@index([account_id])
+  @@index([store_id])
 }
 
 /// Qué compras puede ver un enlace sin confirmar.
