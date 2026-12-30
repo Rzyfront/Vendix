@@ -137,7 +137,7 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
     expect(row('f_chg')).toBe('Cambio / Vuelto: $10.000');
   });
 
-  it.each(papers)('QUI-1528 · %s: un cupón que cubre la venta imprime subtotal, descuento y total $0', async (_name, paper) => {
+  it.each(papers)('QUI-1528 · %s: un cupón que cubre la venta imprime el descuento y el total $0', async (_name, paper) => {
     const { row, html } = await print(
       {
         subtotal_amount: 12000,
@@ -149,7 +149,9 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
       },
       paper,
     );
-    expect(row('f_sub')).toMatch(/\$12\.000$/);
+    // El tiquete de mostrador va sobre el bruto (`money_basis: 'gross'`): no
+    // imprime la fila de subtotal; el descuento y el total sí salen.
+    expect(row('f_sub')).toBeNull();
     expect(row('f_disc')).toMatch(/-\s*\$12\.000$/);
     expect(row('f_tot')).toMatch(/\$0$/);
     expect(row('f_paym')).toBe('Método de Pago (Efectivo): $0');
