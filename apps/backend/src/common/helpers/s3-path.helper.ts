@@ -240,6 +240,18 @@ export class S3PathHelper {
   }
 
   /**
+   * QUI-1524 — fotos y documentos que la tienda envía desde la Bandeja.
+   * @returns {storePath}/crm/whatsapp-media/outbound/{conversationId}
+   */
+  buildCrmOutboundMediaPath(
+    org: S3OrgContext,
+    store: S3StoreContext,
+    conversationId: number,
+  ): string {
+    return `${this.buildStorePath(org, store)}/crm/whatsapp-media/outbound/${conversationId}`;
+  }
+
+  /**
    * Builds the path for bank account logo uploads
    * @returns organizations/{org_slug}-{org_id}/stores/{store_slug}-{store_id}/bank-account-logos
    */
