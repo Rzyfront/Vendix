@@ -152,10 +152,10 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
       const store = await booked();
       const juan = await w.customer(store);
       const sku = `TV-${w.uid()}`;
-      if (known) await w.product(store, { sku, track_inventory: true });
+      if (known) await w.product(store, { sku, track_inventory: true, cost_price: 100_000 });
       const run = await w.preview(store, [
         ...(known ? [] : [{ target: 'products' as const, rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000 }] }]),
-        { target: 'inventory_adjustments', movement: 'initial_stock', rows: [{ sku, quantity: 1, unit_cost: 100_000 }] },
+        { target: 'inventory_adjustments', movement: known ? 'stock_count' : 'initial_stock', rows: [{ sku, quantity: 1, unit_cost: 100_000 }] },
         plans({ party_tax_id: juan.document_number, product_sku: sku }),
       ]);
       expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
