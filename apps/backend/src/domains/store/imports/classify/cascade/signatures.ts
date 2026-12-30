@@ -47,8 +47,19 @@ export function formatSignature(
 const wordsOf = (value: string): string => headerKey(value).replace(/\b(n|nro|num|numero)\b/g, 'no');
 
 /** The same word in singular and in plural: «clientes» and «cliente», «proveedores» and «proveedor». */
-const stemsOf = (value: string): string =>
+export const stemsOf = (value: string): string =>
   wordsOf(value).split(' ').map((word) => (word.length > 3 ? word.replace(/(es|s|e)$/, '') : word)).join(' ');
+
+/** `new HeaderSet([text], stemsOf).has(...phrases)` for many texts: the phrases are written once, not once per cell. */
+export function namesAnyOf(phrases: readonly string[]): (text: string) => boolean {
+  const keys = [...new Set(phrases.map(stemsOf))].filter(Boolean);
+  const words = new Set(keys.filter((key) => !key.includes(' ')));
+  const longer = keys.filter((key) => key.includes(' ')).map((key) => ` ${key} `);
+  return (text) => {
+    const read = stemsOf(text);
+    return read.split(' ').some((word) => words.has(word)) || longer.some((key) => ` ${read} `.includes(key));
+  };
+}
 
 /** Header keys of a table with whole-word lookups (same idea as the mapper). */
 class HeaderSet {
@@ -614,7 +625,9 @@ export class RowsBeyondSample {
   private width = -1;
   private ended: ((cells: readonly string[]) => boolean) | null = null;
   private seen: 'ended' | 'current' | undefined;
-  private isOther: (cells: readonly string[]) => boolean = () => false;
+  /** `null`: the table is not of persons, so nobody asks whose its rows are ({@link isCustomerList}). */
+  private isOther: ((cells: readonly string[]) => boolean) | null = null;
+  private skipped = false;
   private otherSeen = false;
 
   constructor(
@@ -626,17 +639,21 @@ export class RowsBeyondSample {
 
   /** `headers` may grow: a column that was empty until this row. */
   add(headers: readonly { header: string }[], cells: readonly { raw: string }[]): void {
-    if (this.seen === 'current' && this.otherSeen) return;
-    if (headers.length !== this.width) {
+    const grew = headers.length !== this.width;
+    if (!grew && this.seen === 'current' && (this.otherSeen || !this.isOther)) return;
+    if (grew) {
       this.width = headers.length;
       const names = headers.map((c) => c.header);
-      this.isOther = otherIn(names);
+      this.isOther = isOfPersons(new HeaderSet(names, stemsOf)) ? otherIn(names) : null;
+      // It turned out to be of persons after rows nobody looked at: a doubt.
+      if (this.isOther && this.skipped) this.otherSeen = true;
       const t = tableFacts(names, []);
       const what = planOrBooking(t, this.sheet)?.what;
       this.ended = what ? rowEndedOf(what, t.columns, this.sheet, this.today) : null;
     }
     const texts = cells.map((cell) => cell.raw);
-    this.otherSeen ||= this.isOther(texts);
+    if (this.isOther) this.otherSeen ||= this.isOther(texts);
+    else this.skipped = true;
     if (this.seen !== 'current') this.seen = this.ended?.(texts) ? 'ended' : 'current';
   }
 
@@ -1625,17 +1642,20 @@ const CUSTOMER_VALUES: ReadonlySet<string> = new Set(
   ].map(stemsOf),
 );
 /** Who a name or a note says the person is, when it is not a customer («Proveedor de quesos», «Cajera»). */
-const SAYS_OTHER = [
+export const SAYS_OTHER: readonly string[] = [
   ...[...SUPPLIER, 'proveedora', 'distribuidor', 'distribuidora', 'contratista'],
   ...STAFF,
   ...STAFF_JOBS.filter((job) => job !== 'personal'),
   ...['operario', 'operaria', 'cocinero', 'cocinera', 'domiciliario', 'domiciliaria', 'mensajero', 'mensajera', 'barbero', 'estilista'],
 ];
 /** The same in a note, where it is not the surname of anybody. */
-const NOTE_SAYS_OTHER = [
+export const NOTE_SAYS_OTHER: readonly string[] = [
   ...SAYS_OTHER,
   ...['barbera', 'mecanico', 'mecanica', 'bodeguero', 'bodeguera', 'secretaria', 'secretario', 'tecnico', 'tecnica', 'auxiliar', 'jefe', 'administrador', 'administradora', 'nos vende'],
 ];
+
+const saysOther = namesAnyOf(SAYS_OTHER);
+const noteSaysOther = namesAnyOf(NOTE_SAYS_OTHER);
 
 const isNumber = (word: string): boolean => /^\d*$/.test(word);
 
@@ -1700,6 +1720,9 @@ export const isCrewFile = (name: string): boolean => /^(mi )?(equipo|cuadrilla|a
 
 const isDocumentColumn = (set: HeaderSet): boolean => set.only(PERSON_DOCUMENT, ['tipo', 'type', 'nit', ...SUPPLIER]);
 
+/** It names persons with their document: only then it matters whose its rows are. */
+const isOfPersons = (h: HeaderSet): boolean => h.has(...PERSON_NAME) && isDocumentColumn(h);
+
 /** The column says which kind of person each one is («Tipo», «Estado»): only a closed list of values is of a customer. */
 const isKindColumn = (header: string): boolean => {
   const words = stemsOf(header).split(' ');
@@ -1718,9 +1741,8 @@ function otherIn(headers: readonly string[]): (cells: readonly string[]) => bool
     if (isKindColumn(header)) return (cell) => !isCustomerValue(cell);
     const column = new HeaderSet([header], stemsOf);
     if (isDocumentColumn(column)) return (cell) => /nit/i.test(cell) || COMPANY_NIT.test(cell.replace(/[\s.-]/g, ''));
-    const saysOther = (cell: string, words = SAYS_OTHER) => new HeaderSet([cell], stemsOf).has(...words);
     if (column.has(...PERSON_NAME)) return (cell) => COMPANY_NAME.test(cell) || saysOther(cell);
-    return column.has('nota', 'observacion', 'comentario') ? (cell) => saysOther(cell, NOTE_SAYS_OTHER) : () => false;
+    return column.has('nota', 'observacion', 'comentario') ? noteSaysOther : () => false;
   });
   return (cells) => cells.some((raw, i) => {
     const cell = (raw ?? '').trim();
@@ -1736,10 +1758,65 @@ export const isBusinessName = (name: string): boolean => COMPANY_NAME.test(name.
  * more word («Clientes Felices», «Taller Los Socios») makes it a name of its own.
  */
 export function onlyNamesPeople(name: string): boolean {
-  const words = stemsOf(name).split(' ').filter((word) => !isNumber(word));
+  const words = stemsOf(withoutPlaces(name)).split(' ').filter((word) => !isNumber(word));
   const who = new Set([...LISTED_PARTIES, ...STAFF, ...STAFF_JOBS, ...STAFF_SHEET].map(stemsOf));
   const names = words.filter((word) => who.has(word) || LISTS_OF_OTHERS.has(word));
   return names.length > 0 && words.every((word) => names.includes(word) || isNeutralName(word)) && !namesGoods(name);
+}
+
+/** Where or when, in the name of a list: «Clientes de Bogotá», «Citas sede norte», «Clientes al 31 de diciembre». */
+const PLACE_WORDS: ReadonlySet<string> = new Set(
+  [
+    ...['sede', 'sucursal', 'zona', 'norte', 'sur', 'oriente', 'occidente', 'centro', 'colombia', 'al'],
+    ...['bogota', 'medellin', 'cali', 'barranquilla', 'cartagena', 'bucaramanga', 'cucuta', 'pereira', 'manizales', 'armenia', 'ibague', 'neiva'],
+    ...['villavicencio', 'pasto', 'popayan', 'monteria', 'valledupar', 'sincelejo', 'riohacha', 'tunja', 'yopal', 'florencia', 'quibdo', 'soacha', 'envigado', 'itagui', 'palmira'],
+  ].map(stemsOf),
+);
+const withoutLongPlaces = (key: string): string => key.replace(/\b(santa marta|san andres)\b/g, 'colombia');
+/** The word does not change which list it is. */
+const isLoose = (word: string): boolean => isNumber(word) || isNeutralName(word) || PLACE_WORDS.has(stemsOf(word));
+
+/** What the name of a list of records may add: how they are, whose they are, and the words that only go with them. */
+const RECORD_QUALIFIERS: ReadonlySet<string> = new Set(
+  [
+    ...['pendiente', 'activo', 'activa', 'vigente', 'vencido', 'vencida', 'abierto', 'abierta', 'cerrado', 'cerrada', 'terminado', 'terminada', 'finalizado', 'finalizada'],
+    ...['confirmado', 'confirmada', 'cancelado', 'cancelada', 'anulado', 'anulada', 'entregado', 'entregada', 'atendido', 'atendida', 'enviado', 'enviada', 'aprobado', 'aprobada'],
+    ...['anterior', 'pasado', 'pasada', 'historico', 'historica', 'historial', 'proximo', 'proxima', 'futuro', 'futura', 'semana', 'dia', 'hoy'],
+    ...['semanal', 'mensual', 'diario', 'diaria', 'habitacion', 'mesa', 'medica', 'cliente', 'plan', 'descuento'],
+    ...['programado', 'programada', 'agendado', 'agendada', 'realizado', 'realizada', 'por', 'atender', 'vencer', 'pagado', 'pagada', 'pagar', 'turno', 'mis', 'nuestro', 'nuestra', 'control'],
+  ].map(stemsOf),
+);
+
+/**
+ * A word that leaves the name of a list of records as it is. A place only as
+ * where they are («Citas sede norte», «Reservas de Bogotá»): «Centro de
+ * Citas», «Reservas del Sur» and «Separes La 14» may be businesses, and so may
+ * «Reservas y Productos», which names two things.
+ */
+function fitsRecords(words: readonly string[], at: number): boolean {
+  const word = words[at];
+  const before = words[at - 1] ?? '';
+  if (at === 0 && /^(el|la|los|las)$/.test(word)) return false;
+  if (namesGoods(word) && (before === 'y' || words[at + 1] === 'y')) return false;
+  if (/^(el|la)$/.test(before) && (isNumber(word) || word === 'mesa')) return false;
+  if (!PLACE_WORDS.has(stemsOf(word))) return isLoose(word) || RECORD_QUALIFIERS.has(stemsOf(word));
+  if (word === 'al') return /^\d/.test(words[at + 1] ?? '');
+  const listed = words.slice(0, at).some((other) => !isLoose(other));
+  return listed && (/^(sede|sucursal|zona)$/.test(word) || /^(de|en|sede|sucursal|zona)$/.test(before));
+}
+
+/**
+ * A title IS the name of a list of records («CITAS», «Reservas de enero») when
+ * every word of it is needed to say so, or says nothing else. `says`: whether a
+ * text alone leads to the same kind. One word to spare («Spa Citas y Belleza»,
+ * «Cotizaciones Rápidas») makes it a name of its own: the one of a business.
+ */
+export function onlyNamesRecords(title: string, says: (text: string) => boolean): boolean {
+  if (isBusinessName(title)) return false;
+  const words = withoutLongPlaces(headerKey(title.replace(/[&+]/g, ' y '))).split(' ').filter(Boolean);
+  return words.every(
+    (word, at) => fitsRecords(words, at) || says(word) || !says(words.filter((_word, i) => i !== at).join(' ')),
+  );
 }
 
 /** «Equipo de trabajo», «RRHH»: the staff, in words that alone say something else. */
@@ -1755,6 +1832,20 @@ const PEOPLE_WORDS: ReadonlyMap<string, 'customers' | 'suppliers' | 'staff' | 'j
   ...['cliente', 'customer'].map((word) => [stemsOf(word), 'customers'] as const),
   ...['proveedor', 'supplier'].map((word) => [stemsOf(word), 'suppliers'] as const),
 ]);
+
+/**
+ * «Clientes de Bogotá», «CLIENTES - Sede Norte»: the name of a list of
+ * customers without where or when they are. Only after that word, and only when
+ * nobody else is named: «Centro de Clientes» and «Proveedores del Sur» may be
+ * the name of the business, and it stays whole.
+ */
+function withoutPlaces(name: string): string {
+  const at = name.search(/\b(clientes|contactos)\b/i);
+  const others = headerKey(name).split(' ').some((word) => !/^contactos?$/.test(word) && (PEOPLE_WORDS.get(stemsOf(word)) ?? 'customers') !== 'customers');
+  if (at < 0 || others) return name;
+  const rest = name.slice(at).replace(/\b(santa marta|san andr[eé]s)\b/gi, ' ');
+  return name.slice(0, at) + rest.replace(/[\p{L}\d]+/gu, (word) => (PLACE_WORDS.has(stemsOf(word)) ? ' ' : word));
+}
 
 /**
  * Whose list a title says the table is. `customers` / `suppliers`: it is the
@@ -1779,7 +1870,7 @@ export function peopleInTitle(title: string): { who: 'customers' | 'suppliers' }
   let whole = !namesGoods(title);
   let many = false;
   let listed = false;
-  for (const part of title.split(/\s[-–—|·/]\s|[:(]/)) {
+  for (const part of withoutPlaces(title).split(/\s[-–—|·/]\s|[:(]/)) {
     const words = plain(part);
     const from = words.findIndex(says);
     if (from < 0) continue;
@@ -1808,6 +1899,12 @@ export function peopleInTitle(title: string): { who: 'customers' | 'suppliers' }
   // «Proveedores Unidos SAS» is a business; «Empleados Acme SAS» or «Listado de proveedores de Acme SAS», its list.
   if (isBusinessName(title) && !groups.has('staff') && !listed) return null;
   return { who: 'doubt', both, clear: whole || (groups.has('staff') && !isBusinessName(title)) };
+}
+
+/** «CONTACTOS», «Clientes y contactos»: it names contacts and, at most, the customers, who are contacts too. */
+export function onlyNamesContacts(name: string): boolean {
+  const words = headerKey(withoutPlaces(name)).split(' ').filter((word) => !isNumber(word) && !isNeutralName(word) && !/^(mis?|nuestr[oa]s?|sus?|directorio)$/.test(word));
+  return words.some((word) => /^contactos?$/.test(word)) && words.every((word) => /^(contactos?|clientes?)$/.test(word));
 }
 
 /** The name is of products, prices or stock («Lista de precios clientes mayoristas»). */
@@ -1849,7 +1946,7 @@ export function isCustomerList(
   othersBeyond = false,
 ): boolean {
   const h = new HeaderSet(headers, stemsOf);
-  if (!h.has(...PERSON_NAME) || !isDocumentColumn(h) || !h.has(...LIST_CONTACT, 'direccion', 'domicilio')) return false;
+  if (!isOfPersons(h) || !h.has(...LIST_CONTACT, 'direccion', 'domicilio')) return false;
   if (othersBeyond || !names.every(isNeutralName)) return false;
   // A column without a name and without data is only the width of the sheet.
   const blank = (header: string, i: number) => /^columna \d+$/.test(headerKey(header)) && rows.every((row) => !(row[i] ?? '').trim());

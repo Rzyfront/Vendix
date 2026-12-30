@@ -13,7 +13,19 @@ import type { CascadeTableInput } from './cascade.types';
 import { buildKQuestions } from './classifier-level';
 import { decisionStatus } from './decision-rule';
 import { ruleLevel } from './rule-level';
-import { formatSignature, headerSignature, historyEvidence, isSupplierDataHeader, offModuleSignature, warehouseList } from './signatures';
+import {
+  NOTE_SAYS_OTHER,
+  RowsBeyondSample,
+  SAYS_OTHER,
+  formatSignature,
+  headerSignature,
+  historyEvidence,
+  isCustomerList,
+  isSupplierDataHeader,
+  offModuleSignature,
+  stemsOf,
+  warehouseList,
+} from './signatures';
 import { RegistryCascadeTargetCatalog } from './target-catalog';
 
 /** The kind a table says it is, or `null`; `'weak'` when it only may be. */
@@ -459,6 +471,49 @@ describe('hojas de bodegas (u6-07)', () => {
       return Object.keys(questions.target.criteria).filter((choice) => choice.endsWith('locations'));
     };
     expect([offered(ON), offered(OFF), offered(TODAY)]).toEqual([['locations'], ['unsupported:locations'], ['unsupported:locations']]);
+  });
+});
+
+/** The rows past the sample are read one by one: the words are written once, and what they say does not change (u5-58). */
+describe('las filas después de la muestra (u5-58)', () => {
+  const DAY = '2026-12-30';
+  const after = (headers: string[], ...rows: string[][]) => {
+    const beyond = new RowsBeyondSample('Hoja1', DAY);
+    for (const row of rows) beyond.add(headers.map((header) => ({ header })), row.map((raw) => ({ raw })));
+    return beyond;
+  };
+  /** Phrase by phrase, as it was read before. */
+  const phraseByPhrase = (cell: string, phrases: readonly string[]) => phrases.some((phrase) => ` ${stemsOf(cell)} `.includes(` ${stemsOf(phrase)} `));
+  const TEXTS = [
+    ...NOTE_SAYS_OTHER.flatMap((word) => [word, `${word}s`, word.toUpperCase(), `Ana ${word} de la sede`, `${word}ndo`, `pre${word}`]),
+    ...['Ana Pérez', 'nos', 'vende', 'Nos vende pan', 'nos  vende', 'vende y nos paga', 'Paga a tiempo', 'Mecánico', 'mecánica del barrio', 'Jefferson', 'Técnicas', '¿Auxiliar?', '-', '3005550090'],
+  ];
+
+  it.each<[string, readonly string[]]>([
+    ['Nombre', SAYS_OTHER],
+    ['Notas', NOTE_SAYS_OTHER],
+  ])('columna «%s»: dice lo mismo que palabra por palabra', (column, phrases) => {
+    const headers = column === 'Nombre' ? ['Nombre', 'Cédula', 'Celular'] : ['Nombre', 'Cédula', 'Celular', column];
+    const row = (text: string) => (column === 'Nombre' ? [text, '1090000900', '3005550090'] : ['Ana', '1090000900', '3005550090', text]);
+    const read = TEXTS.map((text) => [text, after(headers, row(text)).others]);
+    expect(read).toEqual(TEXTS.map((text) => [text, phraseByPhrase(text, phrases)]));
+    expect(new Set(read.map(([, others]) => others))).toEqual(new Set([true, false]));
+  });
+
+  it('una tabla que no es de personas no se revisa, y tampoco sería de clientes si se revisara', () => {
+    const headers = ['Código', 'Producto', 'Proveedor', 'Tipo'];
+    const beyond = after(headers, ['A1', 'Arroz', 'Proveedor Uno', 'Proveedor'], ['A2', 'Panela', 'Granos SAS', 'Empleado']);
+    expect([beyond.others, beyond.beyond]).toEqual([false, 'current']);
+    for (const others of [false, true]) expect(isCustomerList(headers, ['Hoja1'], [], others)).toBe(false);
+  });
+
+  it('si una columna que aparece después la vuelve de personas, lo que no se revisó es una duda', () => {
+    const beyond = new RowsBeyondSample('Hoja1', DAY);
+    const columns = [{ header: 'Nombre' }, { header: 'Celular' }];
+    beyond.add(columns, [{ raw: 'Granos Andinos SAS' }, { raw: '3005550090' }]);
+    expect(beyond.others).toBe(false);
+    beyond.add([...columns, { header: 'Cédula' }], [{ raw: 'Ana' }, { raw: '3005550091' }, { raw: '1090000900' }]);
+    expect(beyond.others).toBe(true);
   });
 });
 

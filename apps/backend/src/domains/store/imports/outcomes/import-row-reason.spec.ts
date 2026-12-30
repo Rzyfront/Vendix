@@ -114,6 +114,73 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
       expect((await reasonOf([failed(code, { stage: 'apply', message })], code)).reason).toContain(message);
   });
 
+  /** u5-58: what the message quotes from the file is not of a program, whatever its shape. */
+  it.each([
+    'Ya existe un producto con el SKU A_1',
+    'El SKU CAF_01 ya está en uso',
+    'El correo ana_p@x.com ya está registrado',
+    'El correo ana_prueba@x.co ya existe',
+    'Precio inválido: 12,000',
+    'Categoría o marca inválida',
+    'Código incorrecto.',
+    'Ya existe un cliente con el documento 1.090.000.900',
+    'Ya existe un cliente con la cédula 1.100.200.150',
+    'Cliente duplicado',
+    'Sin existencias',
+    'Producto no encontrado',
+    'SKU repetido: CAF_01',
+    'La marca Default no existe',
+    'El servicio de Data Center no existe',
+    'El SKU de la variante CAF_01 ya existe',
+    'El producto Servidor HP ya existe',
+    'La marca miMarca no existe',
+    'La marca adiDas no existe',
+    'La marca adidasKids no existe',
+  ])('«%s» dice qué dato falló: se muestra', async (message) => {
+    for (const code of ['writer_failed', 'writer_rejected', 'IMPORT_ROW_INVALID'])
+      expect((await reasonOf([failed(code, { stage: 'apply', message })], code)).reason).toContain(message);
+  });
+
+  it.each([
+    'Error interno del servidor',
+    'Empty file or no valid data',
+    'No default AI provider configured',
+    'No record',
+    'El campo tax_id ya existe',
+    'El SKU product_id no existe',
+    'El SKU TAX_ID no existe',
+    // Con la misma forma que «TAX_ID», no se distingue de un nombre interno: en la duda, oculto.
+    'El SKU CAF_ROJO ya está en uso',
+    'El SKU uq_store_1 ya existe',
+    'La referencia fk_products_1 no existe',
+    'El SKU products_sku_1 ya existe',
+    'La marca brandId no existe',
+    'El Servidor no responde',
+    'JSON inválido',
+    'UUID inválido',
+    'Payload inválido',
+    'Tenant inválido',
+    'Token inválido',
+    'Enum inválido: active',
+    'String inválido',
+    'Parámetro inválido: store id',
+    'Clave duplicada: 23505',
+    'La referencia FK_PRODUCTS no existe',
+    'Default provider no existe',
+    'Ya existe la columna document_number del cliente',
+    'No se pudo guardar: INV_STOCK_001',
+    'El código P2002_A no se reconoce',
+    'No se pudo conectar con 10.100.200.150',
+    'No se pudo conectar con el documento 10.100.200.150:5432',
+    'No se pudo abrir postgres://app_user@db.interna.com para la fila',
+  ])('«%s» es de un programa: sigue oculto', async (message) => {
+    for (const code of ['writer_failed', 'writer_rejected', 'IMPORT_ROW_INVALID']) {
+      const { reason } = await reasonOf([failed(code, { stage: 'apply', message })], code);
+      expect(reason).not.toContain(message);
+      expect(reason).toMatch(/Revisa (la fila|sus datos)/);
+    }
+  });
+
   it.each(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EHOSTUNREACH', 'EPIPE', 'EAI_AGAIN'])('«%s» sigue oculto', async (name) => {
     const { reason } = await reasonOf([failed('writer_failed', { stage: 'apply', message: `No se pudo guardar la fila: ${name}` })], 'writer_failed');
     expect(reason).not.toContain(name);
