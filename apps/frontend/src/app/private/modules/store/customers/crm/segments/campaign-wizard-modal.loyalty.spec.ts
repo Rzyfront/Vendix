@@ -11,7 +11,7 @@ import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade'
 import { ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
-import { CampaignChannel, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
+import { CampaignChannel, CampaignEstimate, CrmSegment, SegmentPreview } from '../shared/crm-segments.interface';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 
@@ -52,7 +52,7 @@ describe('CampaignWizardModalComponent — tarjeta de fidelidad (QUI-1492)', () 
     api.activeCoupons.and.returnValue(of([]));
     api.emailTemplates.and.returnValue(of([]));
     api.campaignSendWindow.and.returnValue(of({ allowed: true, reason: null, send_at: '2026-10-27T15:00:00Z' }));
-    api.previewSegment.and.returnValue(of({ count: 2 } as never));
+    api.previewSegment.and.returnValue(of({ count: 2, sample: [], filter: { op: 'and', rules: [] } } satisfies SegmentPreview));
     api.createSegment.and.returnValue(of({ id: 9, name: 'Tarjeta: les falta 1 sello' } as CrmSegment));
     api.estimateCampaign.and.returnValue(of(ESTIMATE));
     await TestBed.configureTestingModule({

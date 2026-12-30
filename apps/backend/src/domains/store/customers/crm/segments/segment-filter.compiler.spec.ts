@@ -70,10 +70,10 @@ describe('segment filter compiler', () => {
     it('QUI-1492: asks about the loyalty card in force in the store', () => {
       const now = '2026-10-31T15:00:00.000Z';
       const card = compile(one('loyalty.has_card', 'exists', true));
-      expect(card.text).toMatch(/^EXISTS \(\s+SELECT 1 FROM "loyalty_accounts" a/);
+      expect(card.text).toMatch(/^\(EXISTS \(\s+SELECT 1 FROM "loyalty_accounts" a/);
       expect(card.text).toContain('ps."store_id" = su."store_id" AND ps."active"');
       expect(card.values).toEqual([now]);
-      expect(compile(one('loyalty.has_card', 'exists', false)).text).toMatch(/^NOT EXISTS/);
+      expect(compile(one('loyalty.has_card', 'exists', false)).text).toMatch(/^\(NOT EXISTS \(/);
 
       const missing = compile(one('loyalty.missing', 'lte', 1));
       expect(missing.text).toContain('(v."stamps_required" - a."stamps_balance") <= $2::int');
