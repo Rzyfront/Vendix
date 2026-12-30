@@ -361,8 +361,8 @@ export class ImportCascadeService {
 
     // ── C ──
     for (const w of work) {
-      // It may be history: only the person picks its module. When only the name of a business over it doubts, it is read as without it.
-      if (w.rule.undecided && !w.rule.unnamed) continue;
+      // It may be history: only the person picks its module.
+      if (w.rule.undecided) continue;
       // A settled table still looks: a confirmed choice beats R's synonym guesses.
       const guessed = [...w.state.values()].some((c) => c.decided_by === 'rule' && c.confidence !== null && c.confidence < 1);
       if (this.isSettled(w) && !guessed && !w.rule.deduced) continue;

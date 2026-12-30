@@ -137,8 +137,6 @@ export type RuleOutcome =
       candidates: RuleCandidate[];
       /** It may be history (§18.3): only the person picks its module, no later level suggests one. */
       undecided?: true;
-      /** Only the name of a business made it doubt, not its columns: what the store confirmed for these headers counts, as without that name. */
-      unnamed?: true;
       /** Customers only because nothing says otherwise ({@link listedCustomers}): what the store confirmed for these headers wins. */
       deduced?: true;
       /** Nothing in it is of a module (§18.3): unless a later level names one, it is only kept. */
@@ -443,10 +441,11 @@ const isFileOfOthers = (name: string): boolean => {
 /**
  * The titles with «CONTACTOS» read as «Clientes» when the sheet, a column,
  * another title or the file already says customers and none of them says
- * somebody else: a customer is a contact too (u5-58).
+ * somebody else, nor does the module it was opened from: a customer is a contact too (u5-58).
  */
-function contactsAsCustomers(input: CascadeTableInput): readonly string[] {
+function contactsAsCustomers(input: CascadeTableInput, options: RuleLevelOptions): readonly string[] {
   const titles = input.titles ?? [];
+  if (PEOPLE_CONTEXTS.has(options.contextHint ?? '')) return titles;
   const isContacts = (title: string) => onlyNamesContacts(title) && peopleInTitle(title)?.who === 'doubt';
   if (!input.table || !titles.some(isContacts)) return titles;
   const files = input.file_names ?? [];
@@ -618,7 +617,7 @@ const verdictOf = (rule: RuleOutcome): string =>
  * Revisar does not see the titles, and the lock of a history is read again there.
  */
 export function ruleLevel(input: CascadeTableInput, given: RuleLevelOptions): RuleOutcome {
-  const titles = contactsAsCustomers(input);
+  const titles = contactsAsCustomers(input, given);
   if (titles !== input.titles && titles.length > 0) {
     const rule = readTable({ ...input, titles: [...titles] }, given);
     // Only to take it to Clientes: under any other module the title was a doubt, and it still is.
@@ -692,7 +691,7 @@ function readTable(input: CascadeTableInput, given: RuleLevelOptions): RuleOutco
     if (titled.kind === 'target') return titled;
     // To set a table aside the title has to be the name of the list, not the one of a business (u5-58).
     const says = (text: string) => verdictOf(readAs(text)) === verdictOf(titled);
-    return said.some(({ title }) => onlyNamesRecords(title, says)) ? titled : { ...undecided, ...(named.kind === 'target' && !named.undecided ? { unnamed: true as const } : {}) };
+    return said.some(({ title }) => onlyNamesRecords(title, says)) ? titled : undecided;
   }
   return undecided;
 }

@@ -1757,10 +1757,10 @@ export const isBusinessName = (name: string): boolean => COMPANY_NAME.test(name.
  * more word («Clientes Felices», «Taller Los Socios») makes it a name of its own.
  */
 export function onlyNamesPeople(name: string): boolean {
-  const words = stemsOf(withoutLongPlaces(headerKey(name))).split(' ').filter((word) => !isNumber(word));
+  const words = stemsOf(withoutPlaces(name)).split(' ').filter((word) => !isNumber(word));
   const who = new Set([...LISTED_PARTIES, ...STAFF, ...STAFF_JOBS, ...STAFF_SHEET].map(stemsOf));
   const names = words.filter((word) => who.has(word) || LISTS_OF_OTHERS.has(word));
-  return names.length > 0 && words.every((word) => names.includes(word) || isLoose(word)) && !namesGoods(name);
+  return names.length > 0 && words.every((word) => names.includes(word) || isNeutralName(word)) && !namesGoods(name);
 }
 
 /** Where or when, in the name of a list: «Clientes de Bogotá», «Citas sede norte», «Clientes al 31 de diciembre». */
@@ -1782,19 +1782,21 @@ const RECORD_QUALIFIERS: ReadonlySet<string> = new Set(
     ...['confirmado', 'confirmada', 'cancelado', 'cancelada', 'anulado', 'anulada', 'entregado', 'entregada', 'atendido', 'atendida', 'enviado', 'enviada', 'aprobado', 'aprobada'],
     ...['anterior', 'pasado', 'pasada', 'historico', 'historica', 'historial', 'proximo', 'proxima', 'futuro', 'futura', 'semana', 'dia', 'hoy'],
     ...['semanal', 'mensual', 'diario', 'diaria', 'habitacion', 'mesa', 'medica', 'cliente', 'plan', 'descuento'],
-    ...['programado', 'programada', 'agendado', 'agendada', 'realizado', 'realizada', 'por', 'atender', 'vencer', 'mis', 'nuestro', 'nuestra', 'control'],
+    ...['programado', 'programada', 'agendado', 'agendada', 'realizado', 'realizada', 'por', 'atender', 'vencer', 'pagado', 'pagada', 'pagar', 'turno', 'mis', 'nuestro', 'nuestra', 'control'],
   ].map(stemsOf),
 );
 
 /**
  * A word that leaves the name of a list of records as it is. A place only as
  * where they are («Citas sede norte», «Reservas de Bogotá»): «Centro de
- * Citas», «Reservas del Sur» and «Separes La 14» may be businesses.
+ * Citas», «Reservas del Sur» and «Separes La 14» may be businesses, and so may
+ * «Reservas y Productos», which names two things.
  */
 function fitsRecords(words: readonly string[], at: number): boolean {
   const word = words[at];
   const before = words[at - 1] ?? '';
   if (at === 0 && /^(el|la|los|las)$/.test(word)) return false;
+  if (namesGoods(word) && (before === 'y' || words[at + 1] === 'y')) return false;
   if (/^(el|la)$/.test(before) && (isNumber(word) || word === 'mesa')) return false;
   if (!PLACE_WORDS.has(stemsOf(word))) return isLoose(word) || RECORD_QUALIFIERS.has(stemsOf(word));
   if (word === 'al') return /^\d/.test(words[at + 1] ?? '');
@@ -1810,7 +1812,7 @@ function fitsRecords(words: readonly string[], at: number): boolean {
  */
 export function onlyNamesRecords(title: string, says: (text: string) => boolean): boolean {
   if (isBusinessName(title)) return false;
-  const words = withoutLongPlaces(headerKey(title)).split(' ').filter(Boolean);
+  const words = withoutLongPlaces(headerKey(title.replace(/[&+]/g, ' y '))).split(' ').filter(Boolean);
   return words.every(
     (word, at) => fitsRecords(words, at) || says(word) || !says(words.filter((_word, i) => i !== at).join(' ')),
   );
@@ -1831,6 +1833,20 @@ const PEOPLE_WORDS: ReadonlyMap<string, 'customers' | 'suppliers' | 'staff' | 'j
 ]);
 
 /**
+ * «Clientes de Bogotá», «CLIENTES - Sede Norte»: the name of a list of
+ * customers without where or when they are. Only after that word, and only when
+ * nobody else is named: «Centro de Clientes» and «Proveedores del Sur» may be
+ * the name of the business, and it stays whole.
+ */
+function withoutPlaces(name: string): string {
+  const at = name.search(/\b(clientes|contactos)\b/i);
+  const others = headerKey(name).split(' ').some((word) => !/^contactos?$/.test(word) && (PEOPLE_WORDS.get(stemsOf(word)) ?? 'customers') !== 'customers');
+  if (at < 0 || others) return name;
+  const rest = name.slice(at).replace(/\b(santa marta|san andr[eé]s)\b/gi, ' ');
+  return name.slice(0, at) + rest.replace(/[\p{L}\d]+/gu, (word) => (PLACE_WORDS.has(stemsOf(word)) ? ' ' : word));
+}
+
+/**
  * Whose list a title says the table is. `customers` / `suppliers`: it is the
  * name of that list and names nobody else. `doubt`: it names the staff, another
  * list of persons or two groups («Vendedores y sus clientes»), so it is not
@@ -1841,19 +1857,19 @@ const PEOPLE_WORDS: ReadonlyMap<string, 'customers' | 'suppliers' | 'staff' | 'j
  */
 export function peopleInTitle(title: string): { who: 'customers' | 'suppliers' } | { who: 'doubt'; both: boolean; clear: boolean } | null {
   const plain = (text: string) =>
-    withoutLongPlaces(headerKey(text)).replace(/\b(datos?|informacion) personal(es)?\b/g, 'datos').replace(STAFF_PHRASE, 'personal').split(' ').filter(Boolean);
+    headerKey(text).replace(/\b(datos?|informacion) personal(es)?\b/g, 'datos').replace(STAFF_PHRASE, 'personal').split(' ').filter(Boolean);
   if (/^(notas?|observacion(es)?|aviso|importante)$/.test(plain(title)[0] ?? '')) return null;
   const kindOf = (word: string) => {
     const kind = PEOPLE_WORDS.get(stemsOf(word));
     return kind === 'others' && !word.endsWith('s') ? undefined : kind;
   };
   const isMany = (word: string) => word.endsWith('s') || COLLECTIVE.has(word);
-  const says = (word: string) => !isLoose(word) && !/^(mis?|nuestr[oa]s?|directorio)$/.test(word);
+  const says = (word: string) => !isNumber(word) && !isNeutralName(word) && !/^(mis?|nuestr[oa]s?|directorio)$/.test(word);
   const groups = new Set<string>();
   let whole = !namesGoods(title);
   let many = false;
   let listed = false;
-  for (const part of title.split(/\s[-–—|·/]\s|[:(]/)) {
+  for (const part of withoutPlaces(title).split(/\s[-–—|·/]\s|[:(]/)) {
     const words = plain(part);
     const from = words.findIndex(says);
     if (from < 0) continue;
@@ -1886,7 +1902,7 @@ export function peopleInTitle(title: string): { who: 'customers' | 'suppliers' }
 
 /** «CONTACTOS», «Clientes y contactos»: it names contacts and, at most, the customers, who are contacts too. */
 export function onlyNamesContacts(name: string): boolean {
-  const words = headerKey(name).split(' ').filter((word) => !isLoose(word) && !/^(mis?|nuestr[oa]s?|sus?|directorio)$/.test(word));
+  const words = headerKey(withoutPlaces(name)).split(' ').filter((word) => !isNumber(word) && !isNeutralName(word) && !/^(mis?|nuestr[oa]s?|sus?|directorio)$/.test(word));
   return words.some((word) => /^contactos?$/.test(word)) && words.every((word) => /^(contactos?|clientes?)$/.test(word));
 }
 
