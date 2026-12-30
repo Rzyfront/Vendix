@@ -38,6 +38,7 @@ function build(opts: {
 }) {
   const plan = [...opts.plan, ...opts.rows.map((r) => r.account)];
   const base = {
+    platform_settings: { findUnique: jest.fn().mockResolvedValue(null) },
     organizations: {
       findUnique: jest.fn().mockResolvedValue({ is_platform: opts.is_platform ?? false }),
     },

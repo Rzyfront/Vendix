@@ -143,6 +143,8 @@ export function noticeText(input: {
   store: string;
   /** El premio ganado, o el que falta por ganar. */
   reward: string;
+  /** Saldo a favor: ya lo tiene, no hay nada que reclamar en la caja. */
+  credited: boolean;
   /** Último día del premio, ya escrito: «28 de enero». */
   until: string | null;
   stamps: number;
@@ -154,7 +156,9 @@ export function noticeText(input: {
     case 'reward_ready':
       return {
         title: 'Tu premio está listo',
-        body: `${reward} en ${store}. Muestra tu tarjeta en la caja${until ? ` hasta el ${until}` : ''}.`,
+        body: input.credited
+          ? `Ya tienes ${reward} en ${store}.`
+          : `${reward} en ${store}. Muestra tu tarjeta en la caja${until ? ` hasta el ${until}` : ''}.`,
       };
     case 'reward_expiring':
       return { title: `Tu premio vence el ${until}`, body: `${reward}. Úsalo en ${store}.` };

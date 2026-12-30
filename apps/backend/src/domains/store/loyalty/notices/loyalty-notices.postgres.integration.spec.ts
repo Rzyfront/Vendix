@@ -58,7 +58,7 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const secrets = new LoyaltySecretsService();
   const settings = new LoyaltySettingsService(prisma, audit as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never, { announce: jest.fn() } as never);
   const turns = new LoyaltyTurnService(redis);
   const cards = new LoyaltyCardsService(
     prisma, settings, secrets, ledger,
@@ -316,6 +316,14 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     expect(JSON.stringify(google.objects.get(c.object_ref!)!.textModulesData)).toContain('Premio listo');
     expect(await all()).toMatchObject([{ kind: 'reward_ready', class: 'service', channel: 'google', status: 'sent', attempts: 1 }]);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('un premio en saldo a favor, que se acredita solo, también avisa', async () => {
+    const w = await world();
+    const c = await card(w);
+    await reward(w, c, { reward_type: 'store_credit', reward_value: 5_000, status: 'credited', expires_at: null });
+    await job.handle();
+    expect(rang(c)).toMatchObject([{ header: 'Tu premio está listo', body: expect.stringMatching(/^Ya tienes .*5\.000 de saldo a favor/) }]);
   });
 
   it('una compra vieja que se midió de noche espera el horario', async () => {

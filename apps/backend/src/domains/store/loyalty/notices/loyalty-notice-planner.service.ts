@@ -64,7 +64,7 @@ export class LoyaltyNoticePlanner {
     const stores = await this.prisma.$queryRaw<Array<{ store_id: number }>>(Prisma.sql`
       SELECT DISTINCT r.earned_store_id AS store_id
         FROM loyalty_rewards r
-       WHERE r.earned_store_id = ANY(${open}::int[]) AND r.status = 'available'
+       WHERE r.earned_store_id = ANY(${open}::int[]) AND r.status IN ('available', 'credited')
          AND r.source = 'cycle' AND r.created_at > ${since}
          AND NOT EXISTS (SELECT 1 FROM loyalty_notices n WHERE n.dedupe_key = 'reward_ready:' || r.id)`);
     for (const { store_id } of stores) {
@@ -83,7 +83,7 @@ export class LoyaltyNoticePlanner {
                ) < (${paid_before}::timestamptz AT TIME ZONE 'UTC') THEN ${legal}::timestamptz END AS not_before
           FROM loyalty_rewards r
           JOIN loyalty_accounts a ON a.id = r.account_id AND a.status = 'active' AND a.notices_enabled
-         WHERE r.earned_store_id = ${store_id}::int AND r.status = 'available'
+         WHERE r.earned_store_id = ${store_id}::int AND r.status IN ('available', 'credited')
            AND r.source = 'cycle' AND r.created_at > ${since}`, now);
     }
   }

@@ -125,10 +125,13 @@ describe('Avisos de la tarjeta: medios y textos', () => {
   });
 
   it('dice lo que la persona necesita', () => {
-    const base = { store: 'Café Sol', reward: 'Capuchino gratis', until: '28 de enero', stamps: 4, required: 8, message: null };
+    const base = { store: 'Café Sol', reward: 'Capuchino gratis', until: '28 de enero', stamps: 4, required: 8, message: null, credited: false };
     expect(noticeText({ ...base, kind: 'reward_ready' })).toEqual({
       title: 'Tu premio está listo', body: 'Capuchino gratis en Café Sol. Muestra tu tarjeta en la caja hasta el 28 de enero.',
     });
+    expect(noticeText({ ...base, kind: 'reward_ready', reward: '$ 5.000 de saldo a favor', credited: true }).body).toBe(
+      'Ya tienes $ 5.000 de saldo a favor en Café Sol.',
+    );
     expect(noticeText({ ...base, kind: 'reward_expiring' }).title).toBe('Tu premio vence el 28 de enero');
     expect(noticeText({ ...base, kind: 'one_left' }).body).toBe('Uno más en Café Sol y ganas: Capuchino gratis.');
     expect(noticeText({ ...base, kind: 'away' }).body).toBe('Llevas 4 de 8 sellos para ganar: Capuchino gratis.');

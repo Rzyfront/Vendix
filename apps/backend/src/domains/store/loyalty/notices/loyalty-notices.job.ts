@@ -366,6 +366,7 @@ export class LoyaltyNoticesJob {
             },
             store.currency,
           ),
+      credited: reward?.reward_type === 'store_credit',
       until: reward?.expires_at ? dayText(reward.expires_at, store.timezone) : null,
       stamps: account.stamps_balance,
       required: version.stamps_required,
@@ -492,7 +493,8 @@ function isOver(notice: Notice, timezone: string, now: Date, has_benefit: boolea
   const running = program.status === 'active' && (!program.ends_at || program.ends_at > now);
   switch (notice.kind as NoticeKind) {
     case 'reward_ready':
-      return reward?.status === 'available' ? null : 'reward_gone';
+      // El saldo a favor se acredita solo, al ganarlo.
+      return reward?.status === 'available' || reward?.status === 'credited' ? null : 'reward_gone';
     case 'reward_expiring':
       return reward?.status === 'available' &&
         reward.expires_at &&
