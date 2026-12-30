@@ -75,7 +75,7 @@ const NO_ARCHIVE_RUN_FILTER: Prisma.import_runsWhereInput = {
  * that ended without being loaded. Right after the end of the run
  * (`import.run.finished`) and, as the durable net, on every hourly sweep.
  *
- * - Only the run that made a copy lets it go: a «Reintentar filas con error»
+ * - Only the run that made a copy lets it go: a «Corregir ahora»
  *   child holds its parent's and never touches it.
  * - «Dividir» shares one copy: it stays while a sibling is alive or loaded.
  * - An unverified copy (`archive_key` without `archived_at`) may still be

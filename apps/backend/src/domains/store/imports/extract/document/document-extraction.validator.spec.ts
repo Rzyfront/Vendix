@@ -1033,7 +1033,7 @@ describe('u4-03 · factura leída con IA en Revisar', () => {
       expect(w.db.rows('import_tables', { id: tables[0] })[0].document_header).toBe(stored);
     }));
 
-  it('«Reintentar errores» trae solo algunas filas: no se comparan con el total de la factura', () =>
+  it('«Corregir ahora» trae solo algunas filas: no se comparan con el total de la factura', () =>
     asAuthor(async () => {
       const w = build();
       const { run, tables, source } = await read(w, [{ rows: [TWO_LINES[1], ['TOTAL', '', '', '1.205.000']] }]);

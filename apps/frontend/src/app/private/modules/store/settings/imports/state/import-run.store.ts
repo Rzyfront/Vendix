@@ -210,6 +210,8 @@ export class ImportRunStore {
   readonly discardOpen = signal(false);
   /** Written by hand from «Analizando»: «Revisar» opens it to go on writing. */
   readonly manualTable = signal<ImportManualTable | null>(null);
+  /** Table of «Revisar» the person is in; it outlives the screen while another file is analyzed. */
+  readonly tableOnScreen = signal<string | null>(null);
   /** Valid `return` of this visit (survives the replace to `:public_id`). */
   readonly returnTo = computed(() => this.entrySig().returnTo);
 
@@ -272,6 +274,7 @@ export class ImportRunStore {
 
   /** Back to an empty «Subir» (route `new`). */
   reset(): void {
+    this.tableOnScreen.set(null);
     this.visit += 1;
     this.discardOpen.set(false);
     this.manualTable.set(null);

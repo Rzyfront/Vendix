@@ -139,7 +139,7 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
  * - u2-07: state machine services. `ImportRunOutcomesService` is bound to
  *   the post-move seam `ImportRunTransitionHooks` (bell to the author and
  *   `import.run.finished`); `ImportRunControlService` cancels in every
- *   status, closes a `partial` and creates the «Reintentar filas con error»
+ *   status, closes a `partial` and creates the «Corregir ahora»
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).

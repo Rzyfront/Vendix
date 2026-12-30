@@ -267,7 +267,7 @@ const TURN_OVER = ['applied', 'failed', ...STAGING_IGNORED_TABLE_STATUSES];
 /** What the sheets of the import, and the close of the month, tell the person. */
 export const INITIAL_STOCK_WAY_OUT: Readonly<Record<InitialStockWayOut, string>> = {
   continue: 'En el Importador, usa «Continuar» para cargar la hoja que falta, o deshaz la importación',
-  retry: 'En el Importador, usa «Reintentar filas con error» para cargar la hoja que falta o para aceptar la diferencia (deja sus filas por fuera y escribe CARGAR), o deshaz la importación',
+  retry: 'En el Importador, usa «Corregir ahora» para cargar la hoja que falta o para aceptar la diferencia (deja sus filas por fuera y escribe CARGAR), o deshaz la importación',
   none: 'Ya pasaron los 7 días para reintentar o deshacer: en Contabilidad, anula la reversión de la carga inicial y pide a tu contador que ajuste lo que ya trajeron tus asientos',
 };
 

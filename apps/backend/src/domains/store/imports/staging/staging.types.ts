@@ -41,6 +41,8 @@ export interface ImportTargetCard {
   column?: string;
 }
 
+/** `import_decisions.column` of how the products of a table are sold (u5-55), of kind `format`: it is of the whole table and not of one column. */
+export const MEASURE_CARD = 'measure';
 /** `column` of the cards that ask which service of Vendix a name of the file is (`service:corte`, u6-11): never the ref of a column. */
 export const BOOKING_SERVICE_CARD = 'service:';
 
@@ -55,7 +57,13 @@ export const BOOKING_SERVICE_CARD = 'service:';
  */
 const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers', 'location'];
 export const importDecisionKey = (kind: string, column?: string | null): string =>
-  column && (COLUMN_KINDS.includes(kind) || (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD))) ? `${kind}:${column}` : kind;
+  // How the products are sold (u5-55) is of the table; the rest of `format`, of a column.
+  column &&
+  (COLUMN_KINDS.includes(kind) ||
+    (kind === 'format' && column === MEASURE_CARD) ||
+    (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD)))
+    ? `${kind}:${column}`
+    : kind;
 
 /**
  * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
@@ -100,6 +108,16 @@ export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.h
 
 /** Warning of a row of Productos whose category or brand does not exist: the load creates it. */
 export const IMPORT_NEW_REFERENCE = 'will_create_reference';
+/** That notice with the name apart from its words: the screen does not read them. */
+export interface ImportNewReferenceIssue extends ImportRowIssue {
+  reference: string;
+}
+/** The notices a review left before they said it apart («Se creará la marca «Prueba».») get it when they are read. */
+export function withNewReference<T extends ImportRowIssue>(issue: T): T {
+  if (issue.code !== IMPORT_NEW_REFERENCE || (issue as Partial<ImportNewReferenceIssue>).reference) return issue;
+  const reference = /^Se creará la (?:categoría|marca) «(.+)»\.$/.exec(issue.message)?.[1];
+  return reference ? { ...issue, reference } : issue;
+}
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 
@@ -328,7 +346,7 @@ export interface StagingRunRecord {
   failure_code: string | null;
   split_group_id: string | null;
   split_part: number | null;
-  /** «Reintentar filas con error»: the run whose rows this one retries. */
+  /** «Corregir ahora»: the run whose rows this one retries. */
   parent_run_id?: number | null;
   /** Count per table and total, written when the load ends (§18.1, u6-21). */
   tally?: unknown;

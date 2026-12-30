@@ -53,7 +53,7 @@ const PLAIN_FIGURE = /^(-?)(\d+)(?:\.(\d{1,2}|\d{4,}))?$/;
 export type ImportFigureText = (field: string | null, value: string) => string;
 
 /**
- * «28000» → «$28.000», with the symbol and the separators of the store. Only
+ * «28000» → «$28.000», with the symbol, its side and the separators of the store. Only
  * how it looks: every decimal stays and what is edited or sent is the value.
  */
 export function injectImportFigures(): ImportFigureText {
@@ -66,7 +66,9 @@ export function injectImportFigures(): ImportFigureText {
     const [thousands, decimal] = style === 'comma_dot' ? [',', '.'] : [style === 'space_comma' ? '\u00a0' : '.', ','];
     const decimals = (figure[3] ?? '').replace(/0+$/, '');
     const text = figure[2].replace(/\B(?=(\d{3})+(?!\d))/g, thousands) + (decimals ? decimal + decimals : '');
-    return `${figure[1]}${kind === 'money' ? currency.currencySymbol() : ''}${text}`;
+    if (kind !== 'money') return `${figure[1]}${text}`;
+    const symbol = currency.currencySymbol();
+    return currency.currencyPosition() === 'before' ? `${figure[1]}${symbol}${text}` : `${figure[1]}${text}${symbol}`;
   };
 }
 

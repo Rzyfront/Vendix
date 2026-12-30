@@ -34,6 +34,7 @@ import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { ImportApplyRepository, LOAD_END_TX, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from '../revert/import-revert-interrupted';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
+import { quantityDecimals, withQuantityDecimals, type QuantityDecimals } from '../staging/quantity-decimals';
 import { STOCK_HISTORY_KEY, isAdvancesTable } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
@@ -136,13 +137,14 @@ function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
  * its failed rows, and a list still a list (§18.3); and, once the purge took
  * its headers, which permission its file asks for (u6-23).
  */
-function retryDecidedBy(value: unknown): { decided_by?: Prisma.InputJsonValue } {
+function retryDecidedBy(value: unknown, decimals: QuantityDecimals | null): { decided_by?: Prisma.InputJsonValue } {
   const from = record(value) ?? {};
   const kept: Record<string, unknown> = {};
   if (typeof from[STOCK_HISTORY_KEY] === 'boolean') kept[STOCK_HISTORY_KEY] = from[STOCK_HISTORY_KEY];
   if (Array.isArray(from[IMPORT_ARCHIVE_PERMISSIONS_KEY])) {
     kept[IMPORT_ARCHIVE_PERMISSIONS_KEY] = from[IMPORT_ARCHIVE_PERMISSIONS_KEY];
   }
+  if (decimals) return { decided_by: withQuantityDecimals(kept, decimals) };
   return Object.keys(kept).length ? { decided_by: kept as Prisma.InputJsonValue } : {};
 }
 
@@ -172,7 +174,7 @@ function retryExpenseHeader(table: { target_key: string | null; document_header:
  * - `closePartial`: `partial → completed` with `close_reason`
  *   (`user_closed`, or `auto_closed` at `undo_until`, used by u2-06). What a
  *   page cut in the middle left in the store is recognised first (u6-32).
- * - `retryErrors`: «Reintentar filas con error» creates a child run
+ * - `retryErrors`: «Corregir ahora» creates a child run
  *   (`parent_run_id`) with the rows that failed, ready to review.
  * - `excludeAdjustments` and `checkApprovals`: the two ways out of
  *   `needs_input(approval)` (§14.4).
@@ -514,7 +516,7 @@ export class ImportRunControlService {
   // ─── Retry rows with errors ─────────────────────────────────────────────
 
   /**
-   * «Reintentar filas con error» (§13.5): a child run (`parent_run_id`, same
+   * «Corregir ahora» (§13.5): a child run (`parent_run_id`, same
    * store by the composite FK) with the rows of the parent that ended in
    * `error`, their table definitions and their errors, in `ready` so its
    * Revisar opens with them. No file is copied: the child's sources keep the
@@ -616,7 +618,8 @@ export class ImportRunControlService {
               layout: table.layout,
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
-              ...retryDecidedBy(table.decided_by),
+              // Its rows are some of the column: they are read as the whole one told.
+              ...retryDecidedBy(table.decided_by, await quantityDecimals(tx, table)),
               ...retryExpenseHeader(table),
               apply_order: table.apply_order,
               status: 'ready',

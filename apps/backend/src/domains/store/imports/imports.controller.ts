@@ -204,7 +204,7 @@ export class ImportsController {
     );
   }
 
-  @ApiOperation({ summary: 'Reintentar filas con error: crea un run hijo con esas filas (§13.5)' })
+  @ApiOperation({ summary: 'Corregir ahora: crea un run hijo con esas filas (§13.5)' })
   @Post(':public_id/retry-errors')
   @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
