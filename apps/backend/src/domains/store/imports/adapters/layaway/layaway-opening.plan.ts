@@ -122,6 +122,8 @@ export interface LayawayPlan {
   table_errors: string[];
   /** What the plans that load have paid; with `table_errors`, what they would. */
   total: Decimal;
+  /** Of `total`, the plans that began after the cut-off ({@link STARTED_AFTER_CUTOFF}). */
+  late: Decimal;
 }
 
 /** What of accounting is switched off in the store, for {@link layawayFlowOffMessage}. */
@@ -334,6 +336,10 @@ const candidatesOf = (line: Line, { bySku, byName }: ProductIndex): LayawayProdu
   return line.product ? byName.get(partyNameKey(line.product)) ?? [] : [];
 };
 
+/** What a row names, also when Vendix does not have it; `null` = no product. */
+const namedBy = (line: Line, index: ProductIndex): string | null =>
+  candidatesOf(line, index)[0]?.key ?? (line.sku ? `s:${textKey(line.sku)}` : line.product ? `n:${partyNameKey(line.product)}` : null);
+
 /** The product of a row, or why it has none. */
 function productOf(line: Line, index: ProductIndex): LayawayProduct | null {
   const fail = (code: string, message: string): null => {
@@ -439,6 +445,12 @@ function articlesOf(rows: readonly Article[], total: Decimal): Article[] {
     say(rows.find((r) => !articles.some((a) => a.line === r.line))!.line, `«${name}» se repite en varias cuotas y lo tomamos como el mismo artículo, pero sumando cada fila da el total del plan`, 'Si son artículos distintos, escríbelos en la misma cuota.');
   } else if (loose.length > 0 && parts.length > 1) {
     say(loose[0], `«${name}» viene en una fila sin cuota y también en las cuotas, y lo tomamos como artículos distintos`, 'Si es el mismo, quita el producto de la fila sin cuota.');
+  } else {
+    // Two rows written the same are two units; one that only lacks a cell may be the same one again.
+    const written = articles.map((a) => known.get(a.line)!);
+    const cells = (a: Article): number => [a.quantity, a.unit_price].filter(Boolean).length;
+    const again = written.find((a) => written.some((b) => cells(a) < cells(b) && fits(a.quantity, b.quantity) && fits(a.unit_price, b.unit_price)));
+    if (again) say(again.line, `«${name}» se repite en una fila que no trae su cantidad o su precio, y lo tomamos como otro artículo`, 'Si es el mismo, quita esta fila.');
   }
   return articles;
 }
@@ -612,7 +624,8 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
       }
     }
     const open = cards.filter((c) => c === unseen || !c.options.some((o) => o.value === decisions[c.kind]));
-    return { rows, drafts: table_errors.length > 0 ? [] : drafts, cards, pending: open[0] ?? null, unanswered: open.map((c) => c.kind), table_errors, total };
+    const late = sumOf(drafts.filter((d) => d.start_date > cutoff.date).map((d) => d.paid));
+    return { rows, drafts: table_errors.length > 0 ? [] : drafts, cards, pending: open[0] ?? null, unanswered: open.map((c) => c.kind), table_errors, total, late };
   };
   if (input.accounting_excluded) {
     leaveOut(input.rows.map((r) => r.id), 'excluded_by_decision', 'No se carga: elegiste no cargar las tablas contables de esta importación.');
@@ -659,6 +672,17 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
       settle(whole, name);
       continue;
     }
+    // The same, installment by installment: in a file with one row for each, the doubt is of the rows that share it.
+    const [cancelled, over, current] = [whole.filter(isCancelled), whole.filter(isOver), stated.filter((l) => !isCancelled(l) && !isOver(l))];
+    const unclear = (l: Line, was: 'cancelada' | 'entregada o terminada'): void => {
+      l.issues.push(issue('status', 'plan_status_unclear', `El plan ${name} tiene una fila ${was} junto a esta, que no trae estado: escribe «Vigente» si sigue apartado, o «${was === 'cancelada' ? 'Cancelado' : 'Entregado'}» si también lo está.`));
+    };
+    const doubtful = unstated.filter((l) => !beside(l, current) && beside(l, [...cancelled, ...over]));
+    if (doubtful.length > 0) {
+      doubtful.forEach((l) => unclear(l, beside(l, cancelled) ? 'cancelada' : 'entregada o terminada'));
+      settle(whole, name);
+      continue;
+    }
     // A cancelled product of a plan that goes on: neither it nor its figures count. In its own installment, what is cancelled is the installment.
     const live = whole.filter((l) => !isCancelled(l));
     const out = whole.filter((l) => isCancelled(l) && (!is_part(l) || beside(l, live.filter(isStated))));
@@ -692,6 +716,9 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     // Delivered or finished: it goes to the archive, unless it still owes.
     const states = lines.filter(isStated);
     if (states.length > 0 && states.every(isOver) && !(by_row && pending.gt(0))) {
+      // Another installment of what was handed over says nothing new; another product may still be here.
+      const handed = (l: Line): boolean => states.some((o) => namedBy(o, index) === namedBy(l, index) && hasPart(o) && hasPart(l));
+      lines.filter((l) => !isStated(l) && namedBy(l, index) !== null && !handed(l)).forEach((l) => unclear(l, 'entregada o terminada'));
       if (!failed(lines) && pending.isZero()) {
         leaveOut(own, 'plan_ended', 'No se carga: el plan ya terminó. Solo entran los planes vigentes.', 'status');
         continue;
@@ -700,7 +727,9 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     } else {
       // Already handed over beside what is still set aside: setting it aside again would take a unit that is gone.
       const going = states.filter((l) => !isOver(l));
-      for (const line of states.filter((l) => isOver(l) && going.length > 0 && (!is_part(l) || beside(l, going)))) {
+      const here = new Set(live.filter((l) => !isOver(l)).map((l) => namedBy(l, index)).filter((key) => key !== null));
+      const gone = (l: Line): boolean => here.size > 0 && namedBy(l, index) !== null && !here.has(namedBy(l, index) as string);
+      for (const line of states.filter((l) => isOver(l) && (gone(l) || (going.length > 0 && (!is_part(l) || beside(l, going)))))) {
         line.issues.push(issue('status', 'plan_line_delivered', `Esta fila dice que ya terminó o se entregó, pero el plan ${name} sigue vigente: quítala y deja en el plan solo lo que falta por entregar, o corrige su estado.`));
       }
     }

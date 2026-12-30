@@ -820,9 +820,9 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
       await load(store, [await balance(store, 120_000)]);
       const job = await createRun(store, [plans(of(juan, tv), of(juan, tv, { paid: 50_000, start_date: '05/01/2027' }))]);
       const [card] = await advances(store, job);
-      expect([card.suggested, card.details.layaway, card.details.layaway_left_out]).toEqual(['layaway', 170_000, 50_000]);
+      expect([card.suggested, card.details.layaway, card.details.difference, card.details.layaway_left_out]).toEqual(['layaway', 120_000, 0, 50_000]);
       expect(card.details.message).toContain('$50.000 son de planes que empezaron después del corte');
-      expect(value === 'none' ? card.details.layaway : card.details.layaway - card.details.layaway_left_out).toBe(announced);
+      expect(value === 'none' ? card.details.layaway + card.details.layaway_left_out : card.details.layaway).toBe(announced);
       await answer(job, null, ADVANCES_KIND, value, card);
       // Answered, it is the same card: it does not ask again.
       expect((await advances(store, job))[0].subject).toBe(card.subject);
@@ -831,6 +831,20 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
       expect(await errorsOf(job)).toEqual([]);
       expect((await plansOf(store)).map((p) => Number(p.paid_amount))).toEqual(paid);
       expect([paid.reduce((sum, n) => sum + n, 0), await owed(store), (await unitsOf(tv))[1]]).toEqual([announced, value === 'none' ? 290_000 : 120_000, paid.length]);
+    });
+
+    it.each([30_000, 120_000])('u6-39 · con una sola unidad, el plan posterior al corte se la quita a otro de $%d: la tarjeta dice lo que entra con «Sí» y lo que queda fuera', async (paid) => {
+      const { store, juan, tv } = await ready();
+      await db().stock_levels.updateMany({ where: { product_id: tv.id }, data: { quantity_on_hand: 1, quantity_available: 1 } });
+      await load(store, [await balance(store, paid)]);
+      const job = await createRun(store, [plans(of(juan, tv, { paid: 50_000, start_date: '05/01/2027' }), of(juan, tv, { paid }))]);
+      const [card] = await advances(store, job);
+      expect([card.suggested, card.details.layaway, card.details.layaway_left_out]).toEqual(['layaway', paid, 50_000]);
+      await answer(job, null, ADVANCES_KIND, 'layaway', card);
+      await review(store, job, 'layaway_opening');
+      await execute(store, job);
+      expect(await errorsOf(job)).toEqual([]);
+      expect([(await plansOf(store)).map((p) => Number(p.paid_amount)), await owed(store), await unitsOf(tv)]).toEqual([[paid], paid, [1, 1, 0]]);
     });
 
     it('sin respuesta no carga; el que ya está cargado sin asiento toma su parte de la cuenta', async () => {

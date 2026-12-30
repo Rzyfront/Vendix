@@ -455,21 +455,22 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
     const person = await this.reader.personOf(tenant.store_id);
     // The card is the same whatever was answered: it reads both answers, with the rules of the load.
     const read = async (posts: boolean) => {
-      const out = { amount: D(0), cutoff: '', account: null as Account | null, shared: null as number | null, late: false };
+      const out = { amount: D(0), cutoff: '', account: null as Account | null, shared: null as number | null, late: D(0), any_late: false };
       for await (const found of this.inOrder(db, tenant, entity_id, run_id, sheets, person, [], posts)) {
         out.account = found.advance;
         out.shared = found.shared;
         out.amount = out.amount.plus(found.plan.total);
-        out.late ||= [...found.plan.rows.values()].some((r) => r.issues.some((i) => i.code === STARTED_AFTER_CUTOFF));
+        out.late = out.late.plus(found.plan.late);
+        out.any_late ||= [...found.plan.rows.values()].some((r) => r.issues.some((i) => i.code === STARTED_AFTER_CUTOFF));
         if (found.cutoff.date > out.cutoff) out.cutoff = found.cutoff.date;
       }
       return out;
     };
-    const { amount, cutoff, account, shared, late } = await read(true);
+    const { amount, cutoff, account, shared, late, any_late } = await read(true);
     if (!account || amount.isZero()) return null;
     // «Sí, los incluye» leaves out the plans of after the cut-off: the books of that day cannot have them.
-    const included = late ? (await read(false)).amount : amount;
-    return { source: 'layaway', account, amount, included, cutoff, shared, entity_id };
+    const included = any_late ? (await read(false)).amount : amount;
+    return { source: 'layaway', account, amount, included, late, cutoff, shared, entity_id };
   }
 
   /**

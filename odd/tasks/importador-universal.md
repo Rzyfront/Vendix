@@ -4097,11 +4097,12 @@ Por `JournalEntriesService.importEntries`, con `source_type` propio y cuentas de
 - Un estado escrito solo en algunas cuotas es de esas filas, no del plan entero.
 
 **Lectura del archivo de planes separe (u6-39).** No cambia asientos, llaves, montos ni reglas de deshacer.
-- **Producto repetido:** cuotas distintas que repiten el producto son el mismo artículo, aunque la cantidad o el precio vengan solo en una; dos filas de la misma cuota, o una sin cuota, son dos unidades. Si el archivo no permite saberlo (otra cantidad u otro precio, la suma de las filas da el total, o el producto viene sin cuota y también en varias), un aviso dice cuántas se apartan.
-- **Cancelado junto a otro:** un producto cancelado que repite la cuota de otro con estado vigente no se aparta y se dice. Si la otra fila no trae estado, error que lo pide: el plan no se omite callado. Una fila entregada junto a una vigente también pide corregirse.
-- **Estado:** se reconoce donde venga escrito («Pagado y entregado», «Separe anulado»); «Sin entregar» o «Pendiente por entregar» siguen vigentes. La clasificación y la carga usan la misma regla. Uno que no se reconoce («Devuelto») entra como vigente, con un aviso que lo nombra.
+- **Producto repetido:** cuotas distintas que repiten el producto son el mismo artículo, aunque la cantidad o el precio vengan solo en una; dos filas de la misma cuota, o una sin cuota, son dos unidades. Si el archivo no permite saberlo (otra cantidad u otro precio, la suma de las filas da el total, el producto viene sin cuota y también en varias, o una de las dos filas no trae su cantidad o su precio), un aviso dice cuántas se apartan.
+- **Cancelado junto a otro:** un producto cancelado que repite la cuota de otro con estado vigente no se aparta y se dice. Si la otra fila de esa cuota no trae estado, error que lo pide, tenga el plan una cuota o varias: el plan no se omite callado ni aparta de más.
+- **Entregado junto a otro:** igual, si comparte cuota con una fila sin estado. Una fila entregada junto a una vigente pide corregirse, y también si su producto no viene en ninguna fila que siga. Pagado completo, el plan solo se da por terminado si lo entregado cubre todos sus productos.
+- **Estado:** se reconoce donde venga escrito («Pagado y entregado», «Separe anulado»); «Sin entregar» o «Pendiente por entregar» siguen vigentes, y «Pago al día» o «Activo - cuota 3 cancelada» no son un plan pagado. La clasificación y la carga usan la misma regla. Uno que no se reconoce («Devuelto») entra como vigente, con un aviso que lo nombra.
 - **Fila quitada a mano** de un plan de varias: aviso en la primera fila del plan.
-- **Tarjeta de anticipos:** un plan que empezó después del corte no cuenta en lo que el balance incluye, y la tarjeta dice cuánto queda fuera con «Sí».
+- **Tarjeta de anticipos:** un plan que empezó después del corte no cuenta en lo que el balance incluye, y la tarjeta dice cuánto queda fuera con «Sí». Sus cifras de planes, suma y diferencia son las que el balance puede incluir.
 
 **Una sola cuenta de apertura (Perla, 2026-12-23, vinculante; u3-10).** No frena B1: u6-22 usa una llave que ya existe.
 

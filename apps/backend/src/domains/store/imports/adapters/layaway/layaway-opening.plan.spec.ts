@@ -167,6 +167,9 @@ describe('u6-10 · plan de los planes separe', () => {
       ['otra cantidad en la otra cuota: el mismo artículo, y se dice', [{ ...c1, ...two }, { ...c2, ...one }], { 'TV-1': 2 }, true],
       ['sumando cada cuota da el total: el mismo artículo, y se dice', [{ ...c1, ...one }, { ...c2, ...one }], { 'TV-1': 1 }, true],
       ['sin cuota y también en dos cuotas: 2, y se dice', [none, c1, c2], { 'TV-1': 2 }, true],
+      ['misma cuota, con cantidad y luego vacía: 3, y se dice', [{ ...c1, ...two }, c1], { 'TV-1': 3 }, true],
+      ['sin cuota con cantidad y vacía en la única cuota: 3, y se dice', [{ ...none, ...two }, c1], { 'TV-1': 3 }, true],
+      ['misma cuota, con cantidad y precio en las dos: 3, sin duda', [{ ...c1, ...two }, { ...c1, quantity: 1, unit_price: '100.000' }], { 'TV-1': 3 }, false],
     ] as const)('%s', (_what, rows, units, told) => {
       const found = plan(rows.map((data, i) => row(i + 1, data as Record<string, unknown>)));
       expect(rows.map((_, i) => said(found, i + 1)[0])).toEqual(rows.map(() => 'create'));
@@ -221,6 +224,80 @@ describe('u6-10 · plan de los planes separe', () => {
       const half = plan([row(1, { status: 'Vigente' }), row(2, { product_sku: 'RA-1', status: 'Entregado' })]);
       expect([said(half, 2), half.drafts]).toEqual([['error', ['plan_line_delivered']], []]);
     });
+  });
+
+  /** One row per installment: the status is decided by installment, however many the plan has. */
+  describe('u6-39 · una fila con estado junto a otra que no lo trae, en un plan de varias cuotas', () => {
+    const c1 = { installment_number: 1, installment_date: '30/12/2026', installment_amount: '120.000' };
+    const c2 = { installment_number: 2, installment_date: '30/01/2027', installment_amount: '180.000' };
+    const radio = { product_sku: 'RA-1' };
+    const priced = { quantity: 1, unit_price: '300.000' };
+    const of = (rows: readonly Record<string, unknown>[], all: Record<string, unknown> = {}) => plan(rows.map((data, i) => row(i + 1, { ...data, ...all })));
+    const units = (p: Plan) => p.drafts.flatMap((d) => d.items.map((i) => [i.product.sku, i.quantity]));
+
+    it.each([
+      ['cancelada, con otra cuota sin estado', [{ ...c1, status: 'Cancelado' }, c1, c2], 2],
+      ['cancelada, con otra cuota vigente', [{ ...c1, status: 'Cancelado' }, c1, { ...c2, status: 'Vigente' }], 2],
+      ['cancelada, con cantidad y precio en todas', [{ ...c1, ...priced, status: 'Cancelado' }, { ...c1, ...priced }, { ...c2, ...priced }], 2],
+      ['cancelada, con otro producto', [{ ...c1, status: 'Cancelado' }, { ...c1, ...radio }, c2, { ...c2, ...radio }], 2],
+      ['entregada, con otra cuota sin estado', [{ ...c1, status: 'Entregado' }, c1, c2], 2],
+      ['entregada, con otro producto', [{ ...c1, ...radio, status: 'Entregado' }, c1, c2], 2],
+    ] as const)('%s: pide el estado de la que no lo trae', (_what, rows, at) => {
+      const found = of(rows);
+      expect([found.drafts, said(found, at)[0], said(found, at)[1]]).toEqual([[], 'error', expect.arrayContaining(['plan_status_unclear'])]);
+      expect(words(found, at)).toContain('escribe «Vigente»');
+      expect(rows.map((_, i) => said(found, i + 1)[0])).toEqual(rows.map(() => 'error'));
+    });
+
+    it('dicho el estado, aparta solo lo que sigue', () => {
+      expect(units(of([{ ...c1, status: 'Cancelado' }, { ...c1, status: 'Vigente' }, c2]))).toEqual([['TV-1', 1]]);
+    });
+
+    it('cuota 1 cancelada o entregada y cuota 2 sin estado, del mismo producto: entra uno', () => {
+      for (const status of ['Cancelada', 'Entregado']) expect(units(of([{ ...c1, status }, c2]))).toEqual([['TV-1', 1]]);
+    });
+
+    it.each([
+      ['vigente', 'Entregado', { ...c2, status: 'Vigente' }],
+      ['sin estado', 'Entregado', c2],
+      ['vigente', 'Pagado y entregado', { ...c2, status: 'Vigente' }],
+    ])('un producto entregado en su propia cuota, con otro %s («%s»): pide corregirlo, no se aparta callado', (_what, status, other) => {
+      const found = of([{ ...c1, ...radio, status }, other]);
+      expect([said(found)[0], said(found)[1], found.drafts]).toEqual(['error', expect.arrayContaining(['plan_line_delivered']), []]);
+    });
+
+    it.each([
+      ['sin cuota', {}, {}],
+      ['en la misma cuota', c1, c1],
+      ['en cuotas distintas', c1, c2],
+    ])('pagado completo, uno entregado y otro sin estado %s: no se omite, pide el estado', (_what, one, other) => {
+      const none = { installment_number: null, installment_date: null, installment_amount: null };
+      const found = of([{ ...none, ...one, ...radio, status: 'Entregado' }, { ...none, ...other }], { paid: '300.000' });
+      expect([said(found), said(found, 2), found.drafts]).toEqual([['error', expect.arrayContaining(['plan_incomplete'])], ['error', ['plan_status_unclear']], []]);
+      expect(words(found, 2)).toContain('escribe «Vigente»');
+    });
+
+    it('pagado completo y entregado, con el estado solo en la primera cuota de cada producto: terminó', () => {
+      const found = of([{ ...c1, status: 'Entregado' }, { ...c1, ...radio, status: 'Entregado' }, c2, { ...c2, ...radio }], { paid: '300.000' });
+      expect([1, 2, 3, 4].map((id) => said(found, id))).toEqual([1, 2, 3, 4].map(() => ['skip', ['plan_ended']]));
+    });
+
+    it('«Pago al día» o «Activo - cuota 3 cancelada» en todas las cuotas: el plan entra con lo que debe', () => {
+      const half = { installment_amount: '90.000' };
+      for (const status of ['Pago al día', 'Vigente, pago al día', 'Pago atrasado', 'Activo - cuota 3 cancelada']) {
+        const found = of([{ ...c1, ...half }, { ...c2, ...half }], { status });
+        expect([status, due(found)]).toEqual([status, [['2026-12-30', 90_000], ['2027-01-30', 90_000]]]);
+      }
+    });
+  });
+
+  it('u6-39 · lo abonado de los planes que empezaron después del corte va aparte, aunque la tabla tenga un error', () => {
+    const rows = [row(1, { paid: '50.000', start_date: '05/01/2027' }), row(2, { plan_number: 'S-2', party_tax_id: '52000002', start_date: '31/12/2026' })];
+    for (const broken_accounts of [[], [{ label: 'Anticipos', configured_code: null }]]) {
+      const found = plan(rows, { broken_accounts });
+      expect([+found.total, +found.late]).toEqual([170_000, 50_000]);
+    }
+    expect(+plan(rows, { posts: false }).late).toBe(0);
   });
 
   describe('u6-39 · el estado, donde venga escrito', () => {
