@@ -1473,6 +1473,7 @@ private authFacade = inject(AuthFacade);
           const dishes = saleKitchenTicketIds(
             order?.order_items,
             this.kitchenTicketPrint.isPhysicalKitchen(),
+            this.kitchenTicketPrint.isHybridKitchen(),
           );
           // QUI-1507 — comandas con solo productos que no se preparan.
           const ids = [...new Set([...dishes, ...(order?.kitchen_paper_ticket_ids ?? [])])];

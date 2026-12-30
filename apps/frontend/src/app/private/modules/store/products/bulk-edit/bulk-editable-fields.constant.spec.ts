@@ -68,12 +68,14 @@ describe('bulk-editable-fields registry (QUI-752)', () => {
     const physical = keysOf({ targetType: 'physical', industries: ['restaurant'] });
     expect(physical).toContain('kds_id');
     expect(physical).toContain('kds_delivery');
+    expect(physical).toContain('paper_delivery');
     const prepared = keysOf({ targetType: 'prepared', industries: ['restaurant'] });
     expect(prepared).toContain('kds_delivery');
     const service = keysOf({ targetType: 'service', industries: ['restaurant'] });
     expect(service).not.toContain('kds_delivery');
     const retail = keysOf({ targetType: 'physical', industries: ['retail'] });
     expect(retail).not.toContain('kds_delivery');
+    expect(retail).not.toContain('paper_delivery');
   });
 
   it('prepared sin industria restaurant no incluye kds_id', () => {
@@ -144,11 +146,13 @@ describe('bulk-editable-fields registry (QUI-752)', () => {
       expect(coerceBulkEditValue(field('kds_id'), null)).toBeUndefined();
     });
 
-    it('kds_delivery: inherit → null, yes → true, no → false', () => {
-      expect(coerceBulkEditValue(field('kds_delivery'), 'inherit')).toBeNull();
-      expect(coerceBulkEditValue(field('kds_delivery'), 'yes')).toBe(true);
-      expect(coerceBulkEditValue(field('kds_delivery'), 'no')).toBe(false);
-      expect(coerceBulkEditValue(field('kds_delivery'), null)).toBeUndefined();
+    it('kds_delivery y paper_delivery: inherit → null, yes → true, no → false', () => {
+      for (const key of ['kds_delivery', 'paper_delivery'] as const) {
+        expect(coerceBulkEditValue(field(key), 'inherit')).withContext(key).toBeNull();
+        expect(coerceBulkEditValue(field(key), 'yes')).withContext(key).toBe(true);
+        expect(coerceBulkEditValue(field(key), 'no')).withContext(key).toBe(false);
+        expect(coerceBulkEditValue(field(key), null)).withContext(key).toBeUndefined();
+      }
     });
 
     it('account_code: vacío → null, código → string', () => {

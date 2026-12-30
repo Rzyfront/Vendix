@@ -253,6 +253,7 @@ import {
   awaitsStation,
   kitchenLineLabel,
 } from '../../../restaurant-ops/kds/utils/order-item-service-state.util';
+import { printableKitchenTicketIds } from '../../../restaurant-ops/kds/utils/printable-tickets.util';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { ResendDishModalComponent } from '../../../restaurant-ops/kds/components/resend-dish-modal/resend-dish-modal.component';
 import { PosShippingOption } from '../../../pos/models/shipping.model';
@@ -8700,22 +8701,13 @@ export class OrderDetailsPageComponent {
   }
 
   /** Ids distintos de tickets de cocina no cancelados de la orden. */
-  readonly printableTicketIds = computed<number[]>(() => {
-    const ids = new Set<number>();
-    for (const it of this.order()?.order_items ?? []) {
-      for (const row of it.kitchen_ticket_items ?? []) {
-        if (
-          row.status === 'cancelled' ||
-          row.kitchen_ticket?.status === 'cancelled'
-        )
-          continue;
-        ids.add(row.kitchen_ticket_id);
-      }
-    }
-    // QUI-1507 — física imprime la primera: los platos van antes.
-    for (const id of this.order()?.kitchen_paper_ticket_ids ?? []) ids.add(id);
-    return Array.from(ids);
-  });
+  readonly printableTicketIds = computed<number[]>(() =>
+    printableKitchenTicketIds(
+      this.order()?.order_items ?? [],
+      this.order()?.kitchen_paper_ticket_ids,
+      this.kitchenTicketPrint.isHybridKitchen(),
+    ),
+  );
 
   /** Boton "Imprimir comanda" (cocina fisica o hibrida, QUI-1301). */
   printKitchenTickets(): void {

@@ -1594,6 +1594,7 @@ const REQUIRED_WHEN_ACTIVE: ReadonlySet<BulkEditableFieldKey> = new Set([
   'plan_price_mode',
   'kds_id',
   'kds_delivery',
+  'paper_delivery',
   'sale_uoms',
 ]);
 
@@ -1834,8 +1835,8 @@ export function coerceBulkEditValue(
       ) {
         return null;
       }
-      // QUI-1278 — «Entrega por KDS»: Según la tienda → null, Sí/No → boolean.
-      if (field.key === 'kds_delivery') {
+      // «Entrega por KDS» e «Incluir en la comanda»: Según la tienda → null, Sí/No → boolean.
+      if (field.key === 'kds_delivery' || field.key === 'paper_delivery') {
         if (raw === 'yes') return true;
         if (raw === 'no') return false;
         return raw === 'inherit' ? null : undefined;

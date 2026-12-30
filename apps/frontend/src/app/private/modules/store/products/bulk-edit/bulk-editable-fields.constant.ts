@@ -237,7 +237,7 @@ const PLAN_PRICE_OPTIONS: readonly BulkEditFieldOption[] = [
   { value: 'per_group', label: 'Precio por paquete completo' },
 ];
 
-/** QUI-1278 — opciones de «Entrega por KDS»; `inherit` viaja como `null`. */
+/** Opciones de «Entrega por KDS» (QUI-1278) e «Incluir en la comanda» (QUI-1518); `inherit` viaja como `null`. */
 const KDS_DELIVERY_OPTIONS: readonly BulkEditFieldOption[] = [
   { value: 'inherit', label: 'Según la tienda' },
   { value: 'yes', label: 'Sí' },
@@ -790,10 +790,23 @@ export const BULK_EDITABLE_FIELDS = [
     // como «Por entregar». Físicos y preparados (un preparado solo cuando se
     // vende de su inventario, punto 15), igual que el backend.
     key: 'kds_delivery',
-    keywords: ['cocina', 'kds', 'entrega', 'por entregar', 'barra', 'comanda', 'bebidas'],
+    keywords: ['cocina', 'kds', 'entrega', 'por entregar', 'barra', 'bebidas'],
     label: 'Entrega por KDS',
     description:
-      'Si este producto llega al KDS como «Por entregar» o, con comandas en papel, sale en la comanda. «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
+      'Si este producto llega al KDS como «Por entregar». No cambia la comanda impresa. «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
+    group: 'restaurant',
+    control: 'selector',
+    productTypes: STOCKABLE_TYPES,
+    requiresIndustry: 'restaurant',
+    options: KDS_DELIVERY_OPTIONS,
+  },
+  {
+    // QUI-1518 — lo mismo en la comanda impresa, sin depender de la del KDS.
+    key: 'paper_delivery',
+    keywords: ['cocina', 'comanda', 'papel', 'impresa', 'entrega', 'para entregar', 'bebidas'],
+    label: 'Incluir en la comanda',
+    description:
+      'Si este producto, que no se prepara, sale al final de la comanda impresa, en «Para entregar». Aplica en cocina Física e Híbrida y no cambia el KDS. «Según la tienda» sigue el ajuste de la tienda. En un preparado solo aplica cuando se vende de su inventario.',
     group: 'restaurant',
     control: 'selector',
     productTypes: STOCKABLE_TYPES,

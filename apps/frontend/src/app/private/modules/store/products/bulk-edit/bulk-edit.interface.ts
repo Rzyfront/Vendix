@@ -252,6 +252,8 @@ export interface BulkEditableChanges {
   kds_id?: number | null;
   /** QUI-1278 — `null` = «Según la tienda», `true` = Sí, `false` = No. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa, con los mismos valores. */
+  paper_delivery?: boolean | null;
 
   // ===== Ecommerce (unidad suelta) =====
   offer_loose_unit?: boolean;

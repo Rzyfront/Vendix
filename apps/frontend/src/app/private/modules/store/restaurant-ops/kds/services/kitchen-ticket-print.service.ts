@@ -133,7 +133,7 @@ export class KitchenTicketPrintService {
     () =>
       this.isPhysicalKitchen() &&
       ['selected', 'all'].includes(
-        this.settingsFacade.settings()?.restaurant?.kds_delivery_mode ?? 'off',
+        this.settingsFacade.settings()?.restaurant?.paper_delivery_mode ?? 'off',
       ),
   );
 

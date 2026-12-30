@@ -706,9 +706,15 @@ export interface RestaurantSettings {
   >;
   /**
    * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
-   * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.
+   * «Por entregar». Missing/null resolves to `'off'`. Kitchens with screen only.
    */
   kds_delivery_mode?: KdsDeliveryMode;
+  /**
+   * QUI-1518 — products that are not prepared are printed on the paper ticket,
+   * under «Para entregar». Missing/null resolves to `'off'`. Kitchens that print
+   * only (physical and hybrid); independent from `kds_delivery_mode`.
+   */
+  paper_delivery_mode?: KdsDeliveryMode;
 }
 
 /**

@@ -14,7 +14,7 @@ import { SettingsCenterService } from '../../settings-center.service';
 import { SettingsDraftService } from '../../settings-draft.service';
 import { RestaurantIndustryPage } from './restaurant-industry.page';
 
-/** QUI-1514 · En cocina física, qué incluir en la comanda se elige en «Cocina». */
+/** QUI-1518 · Qué incluir en la comanda va en «Cocina»; qué va al KDS, en «Pantallas de cocina». */
 describe('Industria › Restaurante', () => {
   const PAPER = 'Incluir en la comanda productos que no se preparan';
   const SCREEN = 'Enviar al KDS productos que no se preparan';
@@ -31,7 +31,7 @@ describe('Industria › Restaurante', () => {
       return of(answer());
     });
     // What the center opens in each mode is checked in `settings-center.service.spec.ts`.
-    const closed = mode === 'physical' ? 'pantallas-cocina' : 'comanda-en-papel';
+    const closed = { physical: 'pantallas-cocina', virtual: 'comanda-en-papel', hybrid: '' }[mode];
     const sections = SETTINGS_SECTIONS.filter((section) => section.id === 'industria').map((section) => ({
       ...section,
       groups: section.groups.filter((group) => group.industry !== 'hospitality' && group.id !== closed),
@@ -55,8 +55,8 @@ describe('Industria › Restaurante', () => {
   const card = (label: string): HTMLElement | null =>
     (fixture.nativeElement as HTMLElement).querySelector(`section[aria-label="${label}"]`);
   const text = (): string => (fixture.nativeElement as HTMLElement).textContent ?? '';
-  const choose = async (label: string): Promise<void> => {
-    const option = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')].find(
+  const choose = async (label: string, within: HTMLElement = fixture.nativeElement as HTMLElement): Promise<void> => {
+    const option = [...within.querySelectorAll('button')].find(
       (button) => button.textContent?.trim() === label,
     );
     option!.click();
@@ -73,19 +73,37 @@ describe('Industria › Restaurante', () => {
     await choose('Los que yo elija');
     expect(await TestBed.inject(SettingsDraftService).save()).toBeTrue();
     expect(api.saveSettingsNow.calls.mostRecent().args[0]).toEqual({
-      restaurant: { kds_delivery_mode: 'selected' },
+      restaurant: { paper_delivery_mode: 'selected' },
     } as never);
   });
 
-  for (const mode of ['virtual', 'hybrid'] as const) {
-    it(`en ${mode} sigue en «Pantallas de cocina», con la voz y «Esta pantalla»`, async () => {
-      await open(mode);
-      const screens = card('Pantallas de cocina')!.textContent!;
-      for (const shown of [SCREEN, 'Usar voz en el KDS de esta tienda', 'Esta pantalla']) expect(screens).toContain(shown);
-      expect(card('Cocina')!.textContent).not.toContain('no se preparan');
-      expect(text()).not.toContain(PAPER);
-    });
-  }
+  it('en Virtual solo está la del KDS, en «Pantallas de cocina», con la voz y «Esta pantalla»', async () => {
+    await open('virtual');
+    const screens = card('Pantallas de cocina')!.textContent!;
+    for (const shown of [SCREEN, 'Usar voz en el KDS de esta tienda', 'Esta pantalla']) expect(screens).toContain(shown);
+    expect(card('Cocina')!.textContent).not.toContain('no se preparan');
+    expect(text()).not.toContain(PAPER);
+  });
+
+  it('en Híbrida están las dos, y elegir una no cambia la otra', async () => {
+    await open('hybrid');
+    expect(card('Cocina')!.textContent).toContain(PAPER);
+    expect(card('Cocina')!.textContent).not.toContain(SCREEN);
+    expect(card('Pantallas de cocina')!.textContent).toContain(SCREEN);
+    expect(card('Pantallas de cocina')!.textContent).not.toContain(PAPER);
+
+    await choose('Todos los físicos', card('Cocina')!);
+    expect(await TestBed.inject(SettingsDraftService).save()).toBeTrue();
+    expect(api.saveSettingsNow.calls.mostRecent().args[0]).toEqual({
+      restaurant: { paper_delivery_mode: 'all' },
+    } as never);
+
+    await choose('Los que yo elija', card('Pantallas de cocina')!);
+    expect(await TestBed.inject(SettingsDraftService).save()).toBeTrue();
+    expect(api.saveSettingsNow.calls.mostRecent().args[0]).toEqual({
+      restaurant: { kds_delivery_mode: 'selected' },
+    } as never);
+  });
 
   it('al pasar a Física sin guardar aún, la opción sale una sola vez, en «Cocina»', async () => {
     await open('virtual');
