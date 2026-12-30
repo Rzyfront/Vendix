@@ -6,18 +6,25 @@ import { CRM_AUDIO_FORMATS } from './crm-audio-format';
 /**
  * QUI-1524 · Files a person sends from the inbox. Limits and formats are the
  * ones of the WhatsApp Cloud API: images up to 5 MB, videos and audios up to
- * 16 MB and documents up to 100 MB.
+ * 16 MB, documents up to 100 MB and stickers up to 500 KB (100 KB if still).
  */
-export const CRM_ATTACHMENT_TYPES = ['image', 'video', 'audio', 'document'] as const;
+export const CRM_ATTACHMENT_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
 export type CrmAttachmentType = (typeof CRM_ATTACHMENT_TYPES)[number];
 
-const MB = 1024 * 1024;
+/** WhatsApp drops the text of these files: they go out alone. */
+export const CRM_CAPTIONLESS_TYPES: readonly CrmAttachmentType[] = ['audio', 'sticker'];
+
+const KB = 1024;
+const MB = 1024 * KB;
 export const CRM_ATTACHMENT_MAX_BYTES: Record<CrmAttachmentType, number> = {
   image: 5 * MB,
   video: 16 * MB,
   audio: 16 * MB,
   document: 100 * MB,
+  sticker: 500 * KB,
 };
+/** A sticker that does not move has a lower limit. */
+export const CRM_STILL_STICKER_MAX_BYTES = 100 * KB;
 
 /** WhatsApp cuts the text that goes with a file at this length. */
 export const CRM_CAPTION_MAX_LENGTH = 1024;
@@ -43,6 +50,7 @@ const SENDABLE_MIMES: Record<CrmAttachmentType, string[]> = {
   video: ['video/mp4'],
   audio: Object.values(CRM_AUDIO_FORMATS).map(({ mime }) => mime),
   document: Object.values(CRM_DOCUMENT_MIMES),
+  sticker: ['image/webp'],
 };
 
 /** `media[0]` of an outbound message. The key is stored, never a signed URL. */

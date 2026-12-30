@@ -307,6 +307,21 @@ describe('MetaCloudMessagingProvider', () => {
     expect((await sentWith(audio)).audio).toEqual({ link: audio.url });
   });
 
+  it('QUI-1524 · a video goes with its caption and a sticker with nothing but its link', async () => {
+    const sentAs = async (type: 'video' | 'sticker', url: string) => {
+      fetchSpy.mockClear();
+      fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.S' }] }));
+      await createProvider().send(message({ body: 'Hola', media: [{ type, url, filename: 'x' }] }), channel);
+      return JSON.parse(fetchSpy.mock.calls[0][1].body);
+    };
+    const video = await sentAs('video', 'https://cdn.test/v.mp4');
+    expect(video).toMatchObject({ type: 'video' });
+    expect(video.video).toEqual({ link: 'https://cdn.test/v.mp4', caption: 'Hola' });
+    const sticker = await sentAs('sticker', 'https://cdn.test/s.webp');
+    expect(sticker).toMatchObject({ type: 'sticker' });
+    expect(sticker.sticker).toEqual({ link: 'https://cdn.test/s.webp' });
+  });
+
   it('sends a document with caption and filename', async () => {
     fetchSpy.mockResolvedValue(
       jsonResponse(200, { messages: [{ id: 'wamid.D' }] }),
