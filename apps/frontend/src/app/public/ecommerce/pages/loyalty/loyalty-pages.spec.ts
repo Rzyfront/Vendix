@@ -167,10 +167,11 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
   });
 
   it('desde la franja o un pedido de la cuenta dice de dónde viene', async () => {
-    for (const [query, sent] of [
+    const cases: Array<[Record<string, string>, object]> = [
       [{ origen: 'tienda' }, { source: 'store_qr' }],
       [{ orden: '7' }, { source: 'checkout', order_id: 7 }],
-    ] as const) {
+    ];
+    for (const [query, sent] of cases) {
       const enroll = jasmine.createSpy().and.returnValue(of({ card_token: TOKEN }));
       const { page } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll }, { query });
       spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
