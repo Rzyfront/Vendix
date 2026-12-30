@@ -450,7 +450,11 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       stops: comparable(
         await db.dispatch_route_stops.findMany({
           ...stopWhere,
-          include: { return_dispatch_note: { include: { dispatch_note_items: true } } },
+          include: {
+            return_dispatch_note: {
+              include: { dispatch_note_items: { orderBy: { id: 'asc' } } },
+            },
+          },
         }),
       ),
       history: sorted(
@@ -459,7 +463,10 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
         }),
       ),
       notes: comparable(
-        await db.dispatch_notes.findMany({ ...byStore, include: { dispatch_note_items: true } }),
+        await db.dispatch_notes.findMany({
+          ...byStore,
+          include: { dispatch_note_items: { orderBy: { id: 'asc' } } },
+        }),
       ),
       orders: comparable(
         await db.orders.findMany({
