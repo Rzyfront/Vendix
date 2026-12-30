@@ -1,0 +1,240 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import { Component, provideZonelessChangeDetection, signal, Type } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { Meta } from '@angular/platform-browser';
+import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
+import { of, throwError } from 'rxjs';
+import { ColorUtils } from '../../../../core/utils/color.utils';
+import { TableContextService } from '../../../../private/modules/ecommerce/services/table-context.service';
+import { NotFoundRedirectComponent } from '../../../../shared/components/not-found-redirect/not-found-redirect.component';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency';
+import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
+import { LoyaltyCardComponent } from './loyalty-card.component';
+import { LoyaltyEnrollComponent } from './loyalty-enroll.component';
+import { LoyaltyCardView, LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
+
+const TOKEN = 'a'.repeat(43);
+const PROGRAM = {
+  store_name: 'Tienda Prueba',
+  title: 'Club de prueba',
+  logo_url: null,
+  colors: { background: '#1E1B4B', text: '#FFFFFF', accent: '#F59E0B' },
+  stamps_required: 8,
+  welcome_stamps: 1,
+  earn: { mode: 'purchase' as const, min_purchase: 15000, amount_per_stamp: null, max_stamps_per_sale: 1, cooldown_minutes: 240 },
+  reward: { type: 'product' as const, name: 'Hamburguesa', value: null, max_discount: null, claim_days: 30 },
+  inactivity_months: null,
+  program_terms: null,
+  many_stores: false,
+};
+const OFFER: LoyaltyOffer = { ...PROGRAM, terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'] } };
+const CARD: LoyaltyCardView = {
+  ...PROGRAM,
+  holder_name: 'Ana',
+  scan_code: 'VXF0123456789ABCDEF',
+  verified: false,
+  paused: false,
+  stamps: 5,
+  can_redeem: false,
+  rewards: [],
+  movements: [],
+  preferences: { promotions: false, notices: true },
+  terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'], accepted_at: '2027-07-05T17:00:00Z' },
+};
+const failure = (error_code: string, status = 409) =>
+  throwError(() => new HttpErrorResponse({ status, error: { error_code, message: '' } }));
+
+/** La 404 real mira la sesión y redirige; aquí basta saber que se muestra. */
+@Component({ selector: 'app-not-found-redirect', template: '404' })
+class NotFoundStub {}
+const SWAP_404 = { remove: { imports: [NotFoundRedirectComponent] }, add: { imports: [NotFoundStub] } };
+
+async function render<T>(page: Type<T>, api: object, options: { table?: string; pedido?: string } = {}) {
+  await TestBed.configureTestingModule({
+    imports: [page],
+    providers: [
+      provideZonelessChangeDetection(),
+      provideRouter([]),
+      { provide: LoyaltyPublicService, useValue: api },
+      { provide: TableContextService, useValue: { tableToken: signal(options.table ?? null) } },
+      { provide: CurrencyFormatService, useValue: { format: (value: number) => `$${value}` } },
+      {
+        provide: ActivatedRoute,
+        useValue: {
+          snapshot: {
+            paramMap: convertToParamMap({ token: TOKEN }),
+            queryParamMap: convertToParamMap(options.pedido ? { pedido: options.pedido } : {}),
+          },
+        },
+      },
+    ],
+  })
+    .overrideComponent(LoyaltyEnrollComponent, SWAP_404)
+    .overrideComponent(LoyaltyCardComponent, SWAP_404)
+    .compileComponents();
+  const fixture = TestBed.createComponent(page);
+  await fixture.whenStable();
+  return { fixture, page: fixture.componentInstance, el: fixture.nativeElement as HTMLElement };
+}
+
+describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
+  it('dice la promoción y la casilla de promociones sale sin marcar', async () => {
+    const { el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER) });
+    expect(el.textContent).toContain('Completa 8 sellos y recibe Hamburguesa gratis');
+    expect(el.textContent).toContain('Cada compra desde $15000 te da un sello.');
+    expect(el.textContent).toContain('Empiezas con un sello de regalo.');
+    expect(el.textContent).not.toMatch(/Apple|Google/);
+    expect(el.querySelector<HTMLInputElement>('[data-testid="promotions"]')?.checked).toBeFalse();
+  });
+
+  it('se activa sin marcarla y abre la tarjeta', async () => {
+    const enroll = jasmine.createSpy().and.returnValue(of({ card_token: TOKEN }));
+    const { page } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll });
+    const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    page.name.set(' Ana ');
+    page.phone.set('300 000 0001');
+    page.submit();
+    expect(enroll).toHaveBeenCalledOnceWith({
+      first_name: 'Ana', phone: '300 000 0001', marketing_opt_in: false, terms_version: '1.5', source: 'store_qr',
+    });
+    expect(navigate).toHaveBeenCalledOnceWith(['/fidelidad', TOKEN], { replaceUrl: true });
+  });
+
+  it('desde la mesa o un pedido lleva su enlace', async () => {
+    const enroll = jasmine.createSpy().and.returnValue(of({ card_token: TOKEN }));
+    const { page } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll }, { table: 'mesa-1', pedido: 'pedido-1' });
+    spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    page.name.set('Ana');
+    page.phone.set('3000000001');
+    page.promotions.set(true);
+    page.submit();
+    expect(enroll.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ source: 'table_qr', table_token: 'mesa-1', order_token: 'pedido-1', marketing_opt_in: true }),
+    );
+  });
+
+  it('sin nombre o con un celular incompleto lo dice y no envía', async () => {
+    const enroll = jasmine.createSpy();
+    const { fixture, page, el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll });
+    page.phone.set('300');
+    page.submit();
+    await fixture.whenStable();
+    expect(enroll).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Escribe tu nombre.');
+    expect(el.textContent).toContain('Escribe un número de celular válido.');
+  });
+
+  it('si cambiaron las condiciones, las vuelve a mostrar antes de aceptar', async () => {
+    const offer = jasmine.createSpy().and.returnValue(of(OFFER));
+    const { page } = await render(LoyaltyEnrollComponent, { offer, enroll: () => failure('LOYALTY_TERMS_CHANGED') });
+    page.name.set('Ana');
+    page.phone.set('3000000001');
+    page.submit();
+    expect(offer).toHaveBeenCalledTimes(2);
+    expect(page.sending()).toBeFalse();
+    expect(page.message()).not.toBe('');
+  });
+
+  it('apagada: la misma página 404 de siempre', async () => {
+    const { page, el } = await render(LoyaltyEnrollComponent, { offer: () => of(null) });
+    expect(page.state()).toBe('closed');
+    expect(el.querySelector('app-not-found-redirect')).not.toBeNull();
+    expect(el.querySelector('form')).toBeNull();
+  });
+});
+
+describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
+  it('sin confirmar: sellos, nombre escrito y el aviso de la caja, sin movimientos', async () => {
+    const { el } = await render(LoyaltyCardComponent, { card: () => of(CARD) });
+    expect(el.querySelector('[data-testid="stamps"]')?.textContent).toContain('5 de 8');
+    expect(el.querySelectorAll('[data-testid="stamp"] app-icon').length).toBe(5);
+    expect(el.textContent).toContain('Ana');
+    expect(el.textContent).toContain('Muestra esta tarjeta en la caja una vez para ver todos tus sellos.');
+    expect(el.querySelector('[data-testid="movements"]')).toBeNull();
+    expect(el.textContent).not.toMatch(/Apple|Google/);
+  });
+
+  it('confirmada: movimientos y premio listo', async () => {
+    const card: LoyaltyCardView = {
+      ...CARD,
+      verified: true,
+      can_redeem: true,
+      rewards: [{ id: 'r', type: 'product', name: 'Hamburguesa', value: null, max_discount: null, expires_at: '2027-08-05T17:00:00Z', reserved: false }],
+      movements: [{ kind: 'purchase', stamps: 1, at: '2027-07-05T17:00:00Z', store_name: 'Sede Norte', timezone: 'America/Bogota' }],
+    };
+    const { el } = await render(LoyaltyCardComponent, { card: () => of(card) });
+    expect(el.querySelector('[data-testid="movements"]')?.textContent).toContain('05/07/2027 · Sede Norte');
+    expect(el.querySelector('[data-testid="reward"]')?.textContent).toContain('Vence el 05/08/2027');
+    expect(el.textContent).not.toContain('una vez para ver todos');
+  });
+
+  it('el enlace no sale a otros sitios ni a buscadores, y al salir todo vuelve', async () => {
+    const { fixture } = await render(LoyaltyCardComponent, { card: () => of(CARD) });
+    const meta = TestBed.inject(Meta);
+    expect(meta.getTag('name="referrer"')?.content).toBe('no-referrer');
+    expect(meta.getTag('name="robots"')?.content).toBe('noindex, nofollow');
+    fixture.destroy();
+    expect(meta.getTag('name="referrer"')).toBeNull();
+  });
+
+  it('un cambio que falla deja la casilla como estaba', async () => {
+    const { fixture, page, el } = await render(LoyaltyCardComponent, {
+      card: () => of(CARD),
+      updatePreferences: () => failure('SYS_INTERNAL_001', 500),
+    });
+    const box = el.querySelector<HTMLInputElement>('[data-testid="promotions"]')!;
+    box.click();
+    await fixture.whenStable();
+    expect(box.checked).toBeFalse();
+    expect(page.message()).not.toBe('');
+  });
+
+  it('eliminar pide confirmar y después el enlace ya no abre', async () => {
+    const close = jasmine.createSpy().and.returnValue(of({ closed: true }));
+    const { fixture, page, el } = await render(LoyaltyCardComponent, { card: () => of(CARD), close });
+    el.querySelector<HTMLButtonElement>('[data-testid="delete"]')!.click();
+    expect(page.asking()).toBeTrue();
+    expect(close).not.toHaveBeenCalled();
+    page.remove();
+    await fixture.whenStable();
+    expect(close).toHaveBeenCalledOnceWith(TOKEN);
+    expect(el.textContent).toContain('Eliminamos tu tarjeta');
+    expect(el.textContent).not.toContain('Ana');
+  });
+
+  it('enlace de otra tienda o anulado: no disponible; apagada: 404', async () => {
+    const missing = await render(LoyaltyCardComponent, { card: () => failure('LOYALTY_CARD_NOT_FOUND', 404) });
+    expect(missing.el.textContent).toContain('Esta tarjeta no está disponible');
+    TestBed.resetTestingModule();
+    const off = await render(LoyaltyCardComponent, { card: () => failure('LOYALTY_NOT_AVAILABLE', 403) });
+    expect(off.el.querySelector('app-not-found-redirect')).not.toBeNull();
+  });
+});
+
+describe('colores de la tarjeta', () => {
+  const paint = (colors: LoyaltyCardView['colors'], stamps_required = 8) => {
+    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection()] });
+    const fixture = TestBed.createComponent(LoyaltyCardFaceComponent);
+    fixture.componentRef.setInput('program', { ...PROGRAM, colors, stamps_required });
+    fixture.componentRef.setInput('stamps', 3);
+    return fixture.componentInstance;
+  };
+
+  for (const [background, text, accent] of [
+    ['#FFFFFF', '#FFFFFF', '#FFFFFF'],
+    ['#FDE68A', '#FFFFFF', '#FEF3C7'],
+    ['#808080', '#777777', null],
+  ] as const) {
+    it(`${background}: la letra se lee aunque la tienda elija mal`, () => {
+      const face = paint({ background, text, accent }).paint();
+      expect(ColorUtils.contrastRatio(face.background, face.text)).toBeGreaterThanOrEqual(4.5);
+      expect(ColorUtils.contrastRatio(face.background, face.stamp)).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  it('más de diez sellos van en dos filas', () => {
+    expect(paint(PROGRAM.colors, 10).columns()).toContain('repeat(10,');
+    TestBed.resetTestingModule();
+    expect(paint(PROGRAM.colors, 15).columns()).toContain('repeat(8,');
+  });
+});

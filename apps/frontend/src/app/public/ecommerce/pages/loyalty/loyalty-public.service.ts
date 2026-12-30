@@ -1,0 +1,116 @@
+import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { Injectable, inject } from '@angular/core';
+import { Observable, map } from 'rxjs';
+import { environment } from '../../../../../environments/environment';
+
+export interface LoyaltyReward {
+  type: 'product' | 'percent' | 'fixed' | 'store_credit';
+  name: string | null;
+  value: number | null;
+  max_discount: number | null;
+}
+
+export interface LoyaltyProgramView {
+  store_name: string;
+  title: string;
+  logo_url: string | null;
+  colors: { background: string | null; text: string | null; accent: string | null };
+  stamps_required: number;
+  welcome_stamps: number;
+  earn: {
+    mode: 'purchase' | 'amount' | 'product';
+    min_purchase: number;
+    amount_per_stamp: number | null;
+    max_stamps_per_sale: number;
+    cooldown_minutes: number;
+  };
+  reward: LoyaltyReward & { claim_days: number };
+  inactivity_months: number | null;
+  program_terms: string | null;
+  many_stores: boolean;
+}
+
+export interface LoyaltyOffer extends LoyaltyProgramView {
+  terms: { version: string; text: string[] };
+}
+
+export interface LoyaltyCardView extends LoyaltyProgramView {
+  holder_name: string | null;
+  scan_code: string;
+  verified: boolean;
+  paused: boolean;
+  stamps: number;
+  can_redeem: boolean;
+  rewards: Array<LoyaltyReward & { id: string; expires_at: string | null; reserved: boolean }>;
+  movements: Array<{ kind: string; stamps: number; at: string; store_name: string; timezone: string | null }>;
+  preferences: { promotions: boolean; notices: boolean };
+  terms: { version: string | null; text: string[]; accepted_at: string };
+}
+
+export interface LoyaltyEnrollment {
+  first_name: string;
+  phone: string;
+  marketing_opt_in: boolean;
+  terms_version: string;
+  source: 'store_qr' | 'table_qr' | 'checkout';
+  table_token?: string;
+  order_token?: string;
+}
+
+const DEVICE_KEY = 'vendix_loyalty_device';
+
+/** Un número al azar por teléfono: el límite de intentos no castiga a quien comparte el wifi. */
+function deviceId(): string | null {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem(DEVICE_KEY, id);
+    }
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+/** QUI-1492 · Tarjeta del cliente. El enlace viaja en un encabezado, nunca en la dirección de la API. */
+@Injectable({ providedIn: 'root' })
+export class LoyaltyPublicService {
+  private readonly http = inject(HttpClient);
+  private readonly url = `${environment.apiUrl}/ecommerce/loyalty`;
+
+  offer(): Observable<LoyaltyOffer | null> {
+    return this.data(this.http.get<{ data: LoyaltyOffer | null }>(`${this.url}/offer`));
+  }
+
+  enroll(body: LoyaltyEnrollment): Observable<{ card_token: string }> {
+    const device = deviceId();
+    const headers = new HttpHeaders(device ? { 'X-Loyalty-Device': device } : {});
+    return this.data(this.http.post<{ data: { card_token: string } }>(`${this.url}/enroll`, body, { headers }));
+  }
+
+  card(token: string): Observable<LoyaltyCardView> {
+    return this.data(this.http.get<{ data: LoyaltyCardView }>(`${this.url}/card`, this.with(token)));
+  }
+
+  updatePreferences(
+    token: string,
+    change: Partial<LoyaltyCardView['preferences']>,
+  ): Observable<LoyaltyCardView> {
+    return this.data(
+      this.http.patch<{ data: LoyaltyCardView }>(`${this.url}/card/preferences`, change, this.with(token)),
+    );
+  }
+
+  close(token: string): Observable<{ closed: true }> {
+    return this.data(this.http.post<{ data: { closed: true } }>(`${this.url}/card/close`, {}, this.with(token)));
+  }
+
+  private with(token: string) {
+    return { headers: new HttpHeaders({ 'X-Loyalty-Card': token }) };
+  }
+
+  private data<T>(response: Observable<{ data: T }>): Observable<T> {
+    return response.pipe(map(({ data }) => data));
+  }
+}

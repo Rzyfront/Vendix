@@ -34,6 +34,19 @@
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
 
+**El enlace de la tarjeta** (`loyalty/cards/`, `ecommerce/loyalty/`, páginas `/fidelidad` y `/fidelidad/:token`)
+Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe de quien lo tiene:
+| Enlace | Cuándo | Avance | Premios | Compras | Premio en línea |
+|---|---|---|---|---|---|
+| `new` | El celular no era de ningún cliente | ✓ | ✓ | | |
+| `unconfirmed` | Ya era de un cliente, sin sesión | Solo lo de ese teléfono | | | |
+| `confirmed` | La caja lo confirmó o entró con su cuenta | ✓ | ✓ | ✓ | ✓ |
+- La respuesta es igual exista o no el cliente, y nunca trae el nombre guardado: se muestra el que la persona escribió.
+- Lo que responde un enlace sin confirmar espera en el enlace; pasa a la tarjeta cuando la caja lo confirma. Al confirmar uno se anulan los demás sin confirmar.
+- Casilla de promociones sin marcar: queda de baja quien nunca había respondido; un permiso ya aceptado no cambia.
+- La tienda sale del dominio; si `x-store-id` no coincide, el enlace no abre.
+- Eliminar la tarjeta quita nombre, celular y enlaces; ventas y libro quedan.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -49,7 +62,9 @@
 - [ ] T2 Configurar el programa (`fidelidad-config`)
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
 - [ ] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
-- [ ] T4 Tarjeta del cliente y caja
+- [x] T4a Activar y ver la tarjeta por enlace (`fidelidad-activar`)
+- [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
+- [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [ ] T5 Premios
 - [ ] T6 Google Wallet, avisos y campañas
 
@@ -64,3 +79,7 @@
 - 2026-12-29 · Pendiente en `fidelidad-config`: guardar la hora de la pausa (y del bloqueo de una tarjeta). Hoy una compra pagada antes de la pausa y evaluada después se queda sin sello, porque nadie sabe cuándo se pausó.
 - 2026-12-29 · Por confirmar en `fidelidad-config`: pasar de «Termina» a «Empieza otra» no reabre las tarjetas ya completas. Si se deja así, la pantalla debe avisarlo.
 - 2026-12-29 · Pendiente en `fidelidad-sellos`: si el avance guardado no es la suma del libro, abrir un incidente; hoy solo queda en el registro del servidor.
+- 2026-12-29 · T4a. Migración `20270701090000_loyalty_card_link_answers`: cinco columnas opcionales en `loyalty_cards`. Para la caja queda `POST store/loyalty/cards/:id/confirm`; si varios clientes tienen ese celular, responde `LOYALTY_CARD_CUSTOMER_REQUIRED` con la lista.
+- 2026-12-29 · `/fidelidad` recibe el pedido en `?pedido=<enlace del pedido>` y la mesa por el QR ya abierto: `fidelidad-tienda` solo tiene que enlazar.
+- 2026-12-29 · Pendiente en `fidelidad-premio-linea`: `POST card/reward/:id/prepare`. Debe exigir `canRedeemOnline`.
+- 2026-12-29 · Pendiente en `fidelidad-google`: el botón de la billetera y, en `loyalty-terms.ts`, decir qué datos recibe Google (sube `TEXT_VERSION`).
