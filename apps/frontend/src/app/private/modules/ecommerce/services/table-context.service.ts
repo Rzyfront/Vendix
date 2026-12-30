@@ -147,6 +147,29 @@ export interface PaymentMethodView {
   id: number;
   type: 'cash' | 'bank_transfer' | 'wompi' | 'wallet' | string;
   name: string;
+  /** QUI-1519 — se avisa con el comprobante; el efectivo solo pide que lo cobren. */
+  requires_receipt?: boolean;
+}
+
+export function methodNeedsReceipt(method: Pick<PaymentMethodView, 'type' | 'requires_receipt'>): boolean {
+  return method.requires_receipt ?? method.type !== 'cash';
+}
+
+/** Pago del comensal que caja aún no confirma. */
+export interface DinerPendingPayment {
+  payment_id: number;
+  amount: number;
+  method_type: string;
+  has_receipt: boolean;
+  /** QUI-1488 — caja ya lo confirmó; falta que llegue al banco. */
+  awaiting_bank?: boolean;
+  /** QUI-1488 — caja marcó que no llegó al banco. */
+  bank_rejected?: boolean;
+  store_payment_method_id?: number | null;
+  method_name?: string | null;
+  reference?: string | null;
+  /** QUI-1519 — lo avisó el comensal y caja no lo ha registrado: se corrige o se retira. */
+  editable?: boolean;
 }
 
 /**
@@ -302,16 +325,7 @@ export interface TableBill {
    */
   prints_vat_breakdown?: boolean;
   /** QUI-1351 — pagos manuales que caja aún no confirma. */
-  pending_payments?: Array<{
-    payment_id: number;
-    amount: number;
-    method_type: string;
-    has_receipt: boolean;
-    /** QUI-1488 — caja ya lo confirmó; falta que llegue al banco. */
-    awaiting_bank?: boolean;
-    /** QUI-1488 — caja marcó que no llegó al banco. */
-    bank_rejected?: boolean;
-  }>;
+  pending_payments?: DinerPendingPayment[];
   /** Propina sugerida informativa (no se paga por QR). null si no aplica. */
   suggested_tip?: {
     label: string;
@@ -452,7 +466,7 @@ export class TableContextService {
     const method = this.paymentPending()?.method;
     if (!method) return false;
     const chosen = this._paymentMethods().find((option) => String(option.id) === method);
-    return ['cash', 'bank_transfer', 'card'].includes(chosen?.type ?? method);
+    return ['cash', 'bank_transfer', 'card', 'voucher', 'paypal'].includes(chosen?.type ?? method);
   });
   /** QUI-1488 — caja ya confirmó el pago en espera; solo falta que llegue al banco. */
   readonly pendingAwaitsBank = computed(() => {
@@ -1300,6 +1314,8 @@ export class TableContextService {
   payTable(
     token: string,
     dto: PayTableRequestPayload,
+    /** QUI-1519 — comprobante del pago avisado. */
+    receipt: File | null = null,
   ): Observable<PayTableResult> {
     // HIGH-6 — vínculo muerto tras un cambio de mesa: nunca escribir ni
     // leer contra la cuenta que ahora ocupa esta mesa.
@@ -1309,7 +1325,7 @@ export class TableContextService {
     return this.http
       .post<{ success: boolean; data: PayTableResult }>(
         `${this.api_url}/${token}/pay`,
-        dto,
+        receipt ? this.noticeForm(dto, receipt) : dto,
         { headers: this.getHeaders() },
       )
       .pipe(
@@ -1322,10 +1338,67 @@ export class TableContextService {
               method: dto.store_payment_method_id.toString(),
               state: 'pending',
             });
+            if (receipt) this.receiptSentFor.update((ids) => new Set([...ids, result.payment_id]));
           }
         }),
         finalize(() => this.paying_table.set(false)),
       );
+  }
+
+  /** QUI-1519 — cambia un pago ya avisado mientras caja no lo registre. */
+  correctPayment(paymentId: number, dto: PayTableRequestPayload, receipt: File | null): Observable<void> {
+    const moved = this.movedGuard<void>();
+    if (moved) return moved;
+    this.paying_table.set(true);
+    return this.http
+      .patch<{ success: boolean }>(
+        `${this.api_url}/${this.requireToken()}/payments/${paymentId}`,
+        this.noticeForm(dto, receipt),
+        { headers: this.getHeaders() },
+      )
+      .pipe(
+        map(() => {
+          if (receipt) this.receiptSentFor.update((ids) => new Set([...ids, paymentId]));
+          this.paymentPending.set({
+            payment_id: paymentId,
+            amount: dto.amount ?? 0,
+            method: dto.store_payment_method_id.toString(),
+            state: 'pending',
+          });
+        }),
+        finalize(() => this.paying_table.set(false)),
+      );
+  }
+
+  /** QUI-1519 — retira un pago avisado por error. La cuenta no cambia. */
+  withdrawPayment(paymentId: number): Observable<void> {
+    const moved = this.movedGuard<void>();
+    if (moved) return moved;
+    this.paying_table.set(true);
+    return this.http
+      .delete<{ success: boolean }>(`${this.api_url}/${this.requireToken()}/payments/${paymentId}`, {
+        headers: this.getHeaders(),
+      })
+      .pipe(
+        map(() => {
+          if (this.paymentPending()?.payment_id === paymentId) this.paymentPending.set(null);
+          this.bill.update((bill) =>
+            bill
+              ? { ...bill, pending_payments: bill.pending_payments?.filter((p) => p.payment_id !== paymentId) }
+              : bill,
+          );
+        }),
+        finalize(() => this.paying_table.set(false)),
+      );
+  }
+
+  private noticeForm(dto: PayTableRequestPayload, receipt: File | null): FormData {
+    const form = new FormData();
+    form.append('store_payment_method_id', String(dto.store_payment_method_id));
+    if (dto.amount != null) form.append('amount', String(dto.amount));
+    if (dto.payment_reference) form.append('payment_reference', dto.payment_reference);
+    if (receipt) form.append('file', receipt, receipt.name || 'comprobante');
+    return form;
   }
 
   /**

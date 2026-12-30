@@ -126,6 +126,9 @@ interface ReportActor {
   extra?: Prisma.InputJsonObject;
 }
 
+/** Avisado y sin registrar: la que caja ya dejó esperando al banco no se registra otra vez. */
+const toRegister = (row: ReportRow): boolean => isReportedPayment(row) && !isAwaitingBank(row);
+
 const money = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
 /** QUI-1519 — avisos de pago de un mesero (`staff`) o del comensal (`diner`). */
@@ -150,7 +153,7 @@ export class ReportedPaymentsService {
     const [canReport, methods, reports] = await Promise.all([
       this.actorCanReport(),
       this.reportableMethods(),
-      this.toViews(order.payments.filter(isReportedPayment)),
+      this.toViews(order.payments.filter(toRegister)),
     ]);
     const { balanceDue, available } = this.balanceOf(order);
     return {
@@ -186,7 +189,7 @@ export class ReportedPaymentsService {
     const open = orders
       // Pagada por otro lado (en línea, por ejemplo): ya no hay nada que registrar.
       .filter((order) => this.blockedReason(order, this.balanceOf(order).balanceDue) === null)
-      .flatMap((order) => order.payments.filter(isReportedPayment).map((row) => ({ order, row })));
+      .flatMap((order) => order.payments.filter(toRegister).map((row) => ({ order, row })));
     const views = await this.toViews(open.map(({ row }) => row));
     return open
       .map(({ order }, index) => ({
@@ -194,6 +197,7 @@ export class ReportedPaymentsService {
         order_id: order.id,
         order_number: order.order_number,
         table_name: order.table_sessions[0]?.table?.name ?? null,
+        table_session_id: order.table_sessions[0]?.id ?? null,
       }))
       .sort((a, b) => a.payment_id - b.payment_id);
   }
@@ -384,6 +388,7 @@ export class ReportedPaymentsService {
   private blockedReason(order: ReportOrder, balanceDue: number): string | null {
     if (!REPORTABLE_ORDER_STATES.has(order.state)) return 'Esta orden ya no recibe pagos.';
     if (order.payment_form === '2') return 'Esta venta es a crédito: caja registra sus abonos.';
+    if (order.active_financial_split_id) return 'La cuenta está dividida: cada parte se paga por aparte.';
     if (order.lodging_folio) return 'Esta cuenta se paga en Hotelería.';
     if (balanceDue <= 0.01) return 'La cuenta ya está pagada: no queda saldo.';
     return null;

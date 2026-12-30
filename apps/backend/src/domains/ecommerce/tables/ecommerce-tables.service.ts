@@ -1730,6 +1730,10 @@ export class EcommerceTablesService {
       // valor, aunque el pago se registre sin ella. La validación automática lo
       // usa para no tomar ese dinero como el de otro cliente.
       const suggestedTip = methodType === 'bank_transfer' ? suggestedTipFor(order, amount) : null;
+      if (file) {
+        await this.assertDinerReceiptAttempts(store_id, session.id);
+        this.receiptUploads.assertReceiptFile(file, { diner: true });
+      }
       const payment = await this.prisma.payments.create({
         data: {
           order_id: session.order_id,
@@ -1750,6 +1754,13 @@ export class EcommerceTablesService {
           },
         },
       });
+
+      if (file) {
+        // El pago ya quedó pedido: si el archivo falla, lo puede enviar después.
+        await this.receiptUploads
+          .uploadForDiner(session.order_id, payment.id, file)
+          .catch((error: Error) => this.logger.warn(`Receipt of diner payment ${payment.id} not saved: ${error?.message}`));
+      }
 
       // Post-commit diner SSE — keeps the banner in sync without
       // forcing a refetch.

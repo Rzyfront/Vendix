@@ -797,6 +797,8 @@ export interface PaymentPendingView {
   awaiting_bank?: boolean;
   /** QUI-1488 — en Pagos marcaron que no llegó y no hay un comprobante nuevo. */
   bank_rejected?: boolean;
+  /** QUI-1519 — lo avisó un mesero o el cliente; caja aún no lo registra. */
+  reported?: { source: 'staff' | 'diner'; by_name: string | null } | null;
   /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
   has_receipt?: boolean;
   receipt_uploaded_at?: string | Date | null;

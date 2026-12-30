@@ -3418,6 +3418,12 @@
                 }
               </div>
             }
+            <app-report-payment-launcher
+              class="mt-2"
+              [orderId]="+orderData.id"
+              [refreshKey]="orderData"
+              (changed)="refreshOrder()"
+            />
           </app-card>
 
           <!-- 8. RESUMEN DE PAGO -->
@@ -3980,6 +3986,11 @@
                         {{ isAddiUnderReview(payment) ? 'Por revisar con Addi' : payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi' ? 'Esperando a Addi' : getPaymentStateLabel(payment.state) }}
                       </span>
                     </div>
+                    @if (reportedBy(payment); as who) {
+                      <p class="text-[11px] font-semibold text-primary mt-1" data-testid="payment-reported-by">
+                        Avisado por {{ who }} · Caja lo registra
+                      </p>
+                    }
                     @if (paymentCollectorLabel(payment); as collectedBy) {
                       <p class="text-[11px] font-medium text-text-secondary mt-1" data-testid="payment-collected-by">
                         Cobrado por: {{ collectedBy }}

@@ -942,8 +942,14 @@ export interface Payment {
       amount_received?: number;
       reference?: string;
       is_credit_payment?: boolean;
+      /** QUI-1488 — caja ya lo confirmó; falta que llegue al banco. */
+      awaiting_bank?: boolean;
+      bank_rejected_at?: string | null;
     };
+    /** QUI-1519 — lo avisó un mesero o el cliente; caja aún no lo registra. */
+    reported_payment?: { source: 'staff' | 'diner'; by_name?: string | null; at: string };
   };
+  gateway_reference?: string | null;
   created_at: string;
   updated_at: string;
   /** Cuenta de la división financiera a la que pertenece el pago. */

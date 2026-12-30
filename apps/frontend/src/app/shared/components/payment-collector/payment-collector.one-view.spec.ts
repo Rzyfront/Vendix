@@ -131,6 +131,55 @@ describe('Cobro en una sola vista — comportamiento', () => {
     expect(c.selectedMethod()?.id).toBe('2');
   });
 
+  describe('QUI-1519 · abre con lo que avisaron', () => {
+    const preset = (storePaymentMethodId: number, amount: number, reference?: string) => ({ storePaymentMethodId, amount, reference });
+
+    it('un aviso por toda la cuenta queda como pago único, con su referencia', () => {
+      mount({ presetLegs: [preset(3, 249000, 'REF-9')] });
+      expect(c.selectedMethod()?.id).toBe('3');
+      expect(c.multiEnabled()).toBeFalse();
+      c.triggerSubmit();
+      expect(sent[0]).toEqual(jasmine.objectContaining({ storePaymentMethodId: 3, amount: 249000, reference: 'REF-9' }));
+    });
+
+    it('un pago mixto abre con cada método y su monto, y se confirma tal cual', () => {
+      mount({ presetLegs: [preset(3, 200000, 'REF-1'), preset(1, 49000)] });
+      expect(amounts()).toEqual([200000, 49000]);
+      c.triggerSubmit();
+      expect(sent[0].legs?.map((leg) => [leg.storePaymentMethodId, leg.amount, leg.reference])).toEqual([
+        [3, 200000, 'REF-1'],
+        [1, 49000, undefined],
+      ]);
+    });
+
+    it('lo que no se avisó no se inventa: no deja cobrar hasta completar', () => {
+      mount({ presetLegs: [preset(3, 200000)] });
+      expect(amounts()).toEqual([200000]);
+      expect(c.canSubmit()).toBeFalse();
+      expect(c.missingHint()).not.toBeNull();
+    });
+
+    it('caja puede cambiar el método: vale lo que confirma', () => {
+      mount({ presetLegs: [preset(3, 249000, 'REF-9')] });
+      c.selectMethod(cash);
+      fixture.detectChanges();
+      c.triggerSubmit();
+      expect(sent[0].storePaymentMethodId).toBe(1);
+      expect(sent[0].reference).toBeFalsy();
+    });
+
+    it('un aviso que llega después del cobro abierto también se pone, una sola vez', () => {
+      mount();
+      fixture.componentRef.setInput('presetLegs', [preset(4, 249000)]);
+      fixture.detectChanges();
+      expect(c.selectedMethod()?.id).toBe('4');
+      c.selectMethod(cash);
+      fixture.componentRef.setInput('presetLegs', [preset(4, 249000)]);
+      fixture.detectChanges();
+      expect(c.selectedMethod()?.id).toBe('1');
+    });
+  });
+
   it('2 · la referencia nunca bloquea; escrita viaja, vacía no', () => {
     for (const m of [card, transfer, voucher]) {
       mount();

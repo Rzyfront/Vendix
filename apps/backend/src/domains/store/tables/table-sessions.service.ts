@@ -12,7 +12,7 @@ import {
   table_status_enum,
 } from '@prisma/client';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
-import { isReportedPayment } from '../reported-payments/reported-payment.util';
+import { isReportedPayment, reportedMark } from '../reported-payments/reported-payment.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -4597,7 +4597,9 @@ export class TableSessionsService {
       state: p.state,
       awaiting_bank: isAwaitingBank(p),
       bank_rejected: isRejectedAwaitedTransfer(p),
-      reported: isReportedPayment(p),
+      reported: isReportedPayment(p)
+        ? { source: reportedMark(p)?.source, by_name: reportedMark(p)?.by_name ?? null }
+        : null,
       created_at: p.created_at,
       paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,

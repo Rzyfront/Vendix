@@ -38,13 +38,18 @@ import { StoreUiService } from '../../modules/ecommerce/services/store-ui.servic
 import { StoreScrollMemoryService } from '../../modules/ecommerce/services/store-scroll-memory.service';
 import {
   TableContextService,
+  DinerPendingPayment,
   PaymentMethodView,
+  methodNeedsReceipt,
   PaymentTablePendingView,
 } from '../../modules/ecommerce/services/table-context.service';
 import { SearchAutocompleteComponent } from '../../modules/ecommerce/components/search-autocomplete';
 import { QuickFiltersBarComponent } from '../../modules/ecommerce/components/quick-filters-bar';
 import { quickFiltersEnabled } from '../../modules/ecommerce/utils/quick-filters.util';
 import { TableReceiptUploadComponent } from '../../modules/ecommerce/components/table-receipt-upload/table-receipt-upload.component';
+import { TablePaymentNoticeFormComponent } from '../../modules/ecommerce/components/table-payment-notice/table-payment-notice-form.component';
+import { TablePaymentNoticesComponent } from '../../modules/ecommerce/components/table-payment-notice/table-payment-notices.component';
+import { DialogService } from '../../../shared/components/dialog/dialog.service';
 import { TableWelcomeWizardComponent } from '../../modules/ecommerce/components/table-welcome-wizard/table-welcome-wizard.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthModalComponent } from './components/auth-modal/auth-modal.component';
@@ -143,6 +148,9 @@ interface FooterSettings {
     QuickFiltersBarComponent,
     // QUI-1351 — comprobante del pago de mesa.
     TableReceiptUploadComponent,
+    // QUI-1519 — avisar, corregir o retirar un pago de la mesa.
+    TablePaymentNoticeFormComponent,
+    TablePaymentNoticesComponent,
   ],
   // «Atrás» (y «Agregar a la orden» del detalle) vuelve a la misma altura de
   // la pantalla anterior.
@@ -1188,6 +1196,7 @@ export class StoreEcommerceLayoutComponent {
       });
     // Al abrir se muestra lo que falta de verdad, aunque se haya perdido un aviso.
     this.choosing_other_method.set(false);
+    this.payment_notice.set(null);
     this.table_context_service
       .getMyBill()
       .pipe(takeUntilDestroyed(this.destroy_ref))
@@ -1249,10 +1258,79 @@ export class StoreEcommerceLayoutComponent {
     this.table_context_service.acknowledgeSessionMoved();
   }
 
-  /** Cash / bank transfer — backend keeps the payment `pending` until staff confirm. */
+  // ── QUI-1519: pagos avisados ────────────────────────────────────────
+  private readonly dialog_service = inject(DialogService);
+  /** Aviso que se está llenando: uno nuevo (`payment: null`) o el que se corrige. */
+  readonly payment_notice = signal<{ methodId: number | null; payment: DinerPendingPayment | null } | null>(null);
+  private readonly awaited_payment = computed(() => {
+    const id = this.table_context_service.paymentPending()?.payment_id;
+    return this.table_context_service.bill()?.pending_payments?.find((payment) => payment.payment_id === id) ?? null;
+  });
+  /** El aviso ya enviado con su comprobante se cambia con «Corregir». */
+  readonly can_upload_receipt = computed(() => {
+    const awaited = this.awaited_payment();
+    return (
+      this.table_context_service.manualPaymentPending() &&
+      !(awaited?.editable && awaited.has_receipt && !awaited.bank_rejected)
+    );
+  });
+
+  editNotice(payment: DinerPendingPayment): void {
+    this.payment_notice.set({ methodId: payment.store_payment_method_id ?? null, payment });
+  }
+
+  onNoticeSent(): void {
+    this.payment_notice.set(null);
+    this.choosing_other_method.set(false);
+    this.toast_service.success('Listo: le avisamos a caja');
+    this.reloadTableBill();
+  }
+
+  async withdrawNotice(payment: DinerPendingPayment): Promise<void> {
+    const confirmed = await this.dialog_service.confirm({
+      title: 'Retirar el aviso',
+      message: 'Caja dejará de ver este pago. Tu cuenta no cambia.',
+      confirmText: 'Retirar',
+      cancelText: 'Volver',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
+    this.table_context_service
+      .withdrawPayment(payment.payment_id)
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe({
+        next: () => {
+          this.toast_service.success('Aviso retirado');
+          this.reloadTableBill();
+        },
+        error: (err) => {
+          this.toast_service.error(parseApiError(err).userMessage);
+          this.reloadTableBill();
+        },
+      });
+  }
+
+  private reloadTableBill(): void {
+    this.table_context_service
+      .getMyBill()
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe({ error: () => {} });
+  }
+
+  /**
+   * Efectivo: pide que pasen a cobrar. Los demás se avisan con su comprobante.
+   * El pago queda pendiente hasta que caja lo confirme.
+   */
   payWithManualMethod(method: PaymentMethodView): void {
     const token = this.table_context_service.tableToken();
     if (!token) return;
+    // Había pedido que le cobraran: elegir otro método cambia ese mismo aviso.
+    const awaited = this.awaited_payment();
+    const request = awaited?.editable && !awaited.has_receipt ? awaited : null;
+    if (request || methodNeedsReceipt(method)) {
+      this.payment_notice.set({ methodId: method.id, payment: request });
+      return;
+    }
     // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
     const amount = this.table_payable_amount() ?? undefined;
     this.table_context_service
@@ -1263,6 +1341,7 @@ export class StoreEcommerceLayoutComponent {
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
         next: (result) => {
+          this.reloadTableBill();
           this.choosing_other_method.set(false);
           this.payment_attempt.set({
             kind: 'cash',
@@ -1351,8 +1430,11 @@ export class StoreEcommerceLayoutComponent {
         return 'banknote';
       case 'bank_transfer':
         return 'building-2';
+      case 'card':
       case 'wompi':
         return 'credit-card';
+      case 'voucher':
+        return 'ticket';
       default:
         return 'circle-dollar-sign';
     }
@@ -1404,7 +1486,9 @@ export class StoreEcommerceLayoutComponent {
   /** QUI-1488 — con una transferencia en espera, lo que se agregó después sí se puede pagar. */
   readonly can_pay_rest = computed(
     () =>
-      this.table_context_service.pendingAwaitsBank() &&
+      (this.table_context_service.pendingAwaitsBank() ||
+        // QUI-1519 — pago mixto: lo ya avisado con comprobante está apartado.
+        (!!this.awaited_payment()?.editable && !!this.awaited_payment()?.has_receipt)) &&
       (this.table_context_service.bill()?.payable_amount ?? 0) > 0,
   );
 

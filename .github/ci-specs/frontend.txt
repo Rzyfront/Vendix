@@ -896,6 +896,7 @@
 **/store/products/services/products.service.bulk-images.spec.ts
 **/store/products/services/taxes.service.spec.ts
 **/store/products/utils/lighten-image-zip.spec.ts
+**/store/reported-payments/reported-payments.spec.ts
 **/store/reservations/components/business-hours/business-hours.component.spec.ts
 **/store/reservations/components/calendar/booking-day-span.util.spec.ts
 **/store/reservations/components/calendar/booking-stack.util.spec.ts
@@ -923,6 +924,7 @@
 **/store/settings/ai-agents/vex-settings.component.spec.ts
 **/store/settings/ai-agents/vex-whatsapp.component.spec.ts
 **/store/settings/center/components/settings-save-bar.component.spec.ts
+**/store/settings/center/editors/reported-payments.editor.spec.ts
 **/store/settings/domains/components/domain-form-modal.component.spec.ts
 **/store/settings/security/security-settings.component.spec.ts
 **/store/settings/shipping/**/*.spec.ts

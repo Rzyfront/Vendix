@@ -50,6 +50,7 @@ import {
   type PaymentLeg,
   type PaymentMode,
   type PaymentSubmit,
+  type PresetPaymentLeg,
   type WompiSlice,
 } from './payment-collector.model';
 
@@ -243,6 +244,12 @@ export class PaymentCollectorComponent implements OnInit {
    * abrir. Si no está entre los disponibles, se usa el de siempre.
    */
   readonly preferredMethod = input<{ id: string; bankAccountId?: number | null } | null>(null);
+  /**
+   * QUI-1519 — pagos avisados con los que abre el cobro (métodos, montos,
+   * referencia y cuenta). Se ponen una vez por apertura ({@link paymentResetKey});
+   * desde ahí manda la persona. Lo que no se avisó queda como «Falta».
+   */
+  readonly presetLegs = input<readonly PresetPaymentLeg[]>([]);
 
   // ── Capability inputs (undefined → context default) ────────────────────
   // NOTE: signal inputs cannot be `private` (NG1053), and because a parent
@@ -1277,6 +1284,19 @@ export class PaymentCollectorComponent implements OnInit {
       untracked(() => this.rebalanceLegs());
     });
 
+    // QUI-1519: los pagos avisados, antes que el método por defecto.
+    effect(() => {
+      const opening = `${this.context()}:${this.paymentResetKey()}`;
+      const legs = this.presetLegs();
+      const ready = this.resolvedMethods().length > 0;
+      if (!legs.length || !ready || this.mode() !== 'contado' || this.noChargeActive()) return;
+      untracked(() => {
+        if (this.presetAppliedTo === opening) return;
+        this.presetAppliedTo = opening;
+        this.applyPresetLegs(legs);
+      });
+    });
+
     // Método ya elegido al abrir (y tras cada reinicio), si el padre lo pide.
     effect(() => {
       if (!this.autoSelectMethod() || this.mode() !== 'contado' || this.noChargeActive()) return;
@@ -2094,6 +2114,51 @@ export class PaymentCollectorComponent implements OnInit {
         if (next !== cents) control.setValue(next / 100);
       }
     });
+  }
+
+  /** Apertura en la que ya se pusieron los pagos avisados. */
+  private presetAppliedTo: string | null = null;
+
+  /** Un aviso va como pago único; varios, o uno que no cubre el total, como tramos. */
+  private applyPresetLegs(presets: readonly PresetPaymentLeg[]): void {
+    const known: Array<{ method: PaymentMethod; preset: PresetPaymentLeg }> = [];
+    for (const preset of presets) {
+      const method = this.legMethodById(preset.storePaymentMethodId);
+      if (!method || !this.isAmountEditableMethod(method) || !(preset.amount > 0)) continue;
+      // Solo cabe un tramo en efectivo: varios avisos en efectivo se suman.
+      const cash =
+        method.type === PaymentMethodType.CASH
+          ? known.find((row) => row.method.type === PaymentMethodType.CASH)
+          : undefined;
+      if (cash) cash.preset = { ...cash.preset, amount: cash.preset.amount + preset.amount };
+      else known.push({ method, preset });
+    }
+    const [first] = known;
+    if (!first) return;
+    const coversAll = this.sameOnScreen(first.preset.amount, this.effectiveTotal());
+    if (known.length === 1 && (coversAll || this.config().allowAmountOverride || !this.config().allowMultiTender)) {
+      this.selectMethod(first.method, { advance: false, bankAccountId: first.preset.bankAccountId });
+      this.referenceControl.setValue(first.preset.reference ?? '');
+      if (!coversAll && this.config().allowAmountOverride && first.preset.amount < this.effectiveTotal()) {
+        this.amountOverrideControl.setValue(first.preset.amount);
+      }
+      return;
+    }
+    this.multiEnabled.set(true);
+    this.legsForm.clear();
+    for (const { method, preset } of known.slice(0, this.maxMultiLegs)) {
+      const group = this.createLegGroup({
+        method,
+        storePaymentMethodId: preset.storePaymentMethodId,
+        amount: preset.amount,
+      });
+      const account = this.legAccountsOf(method).find((row) => row.id === preset.bankAccountId);
+      if (account) group.controls.bankAccountId.setValue(account.id);
+      group.controls.reference.setValue(preset.reference ?? '');
+      // Lo avisado no se reparte solo si cambia el total: la pantalla dice cuánto falta o sobra.
+      group.controls.amountEdited.setValue(true);
+      this.legsForm.push(group);
+    }
   }
 
   /** Seed leg 1 with the live total (cash preferred, received pre-filled). */

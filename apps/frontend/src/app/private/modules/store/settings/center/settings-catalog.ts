@@ -677,6 +677,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        id: 'avisos-pago',
+        label: 'Avisos de pago',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/pagos/avisos-pago`,
+        settings: [
+          {
+            id: 'avisar-pagos', name: 'Los meseros pueden avisar pagos', hint: 'Caja los recibe y los registra',
+            keywords: 'mesero comprobante notificar mesa caja rol',
+          },
+        ],
+      },
+      {
         id: 'validacion-pagos',
         label: 'Validación de pagos',
         hosted: true,
