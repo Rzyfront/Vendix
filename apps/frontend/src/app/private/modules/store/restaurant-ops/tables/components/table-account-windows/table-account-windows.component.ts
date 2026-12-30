@@ -91,11 +91,11 @@ import { RoomChargeModalComponent } from '../../../../hospitality/reservations/c
         [isProcessing]="a.isAssigningCustomer()"
         (isOpenChange)="a.isAssignCustomerOpen.set($event)"
         (assign)="a.onAssignCustomer($event)"
-        [loyaltyCard]="loyalty.open()"
+        [loyaltyCard]="loyalty.canScan()"
         (loyaltyCardRequested)="a.isAssignCustomerOpen.set(false); cardWindow()?.open()"
       />
 
-      @if (loyalty.open()) {
+      @if (loyalty.canScan()) {
         <app-loyalty-card-window
           [customer]="a.loyaltyCustomer()"
           (picked)="a.onLoyaltyCustomerPicked($event)"

@@ -38,6 +38,14 @@ describe('LoyaltyCounterService (QUI-1492)', () => {
     expect(service.open()).toBeFalse();
   });
 
+  it('ver los sellos no alcanza para escanear', () => {
+    service.load();
+    answer(true);
+    expect([service.open(), service.canScan()]).toEqual([true, false]);
+    permissions.set(['store:loyalty:read', 'store:loyalty:enroll']);
+    expect(service.canScan()).toBeTrue();
+  });
+
   it('sigue cerrada mientras no responde, si está apagada o si falla', () => {
     service.load();
     expect(service.open()).toBeFalse();

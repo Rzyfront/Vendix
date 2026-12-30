@@ -55,6 +55,8 @@ export class LoyaltyCounterService {
   readonly offer = computed(() => this.state().offer);
   readonly requiresCard = computed(() => this.state().requires_card);
   readonly canEnroll = computed(() => this.has('store:loyalty:enroll'));
+  /** Escanear y dar tarjetas: escanear también registra en esta tienda al cliente de otra sede. */
+  readonly canScan = computed(() => this.open() && this.canEnroll());
   readonly canRedeem = computed(() => this.has('store:loyalty:redeem'));
   /** Cambia cuando una tarjeta se da o se confirma: hay que releer el avance. */
   readonly changes = signal(0);

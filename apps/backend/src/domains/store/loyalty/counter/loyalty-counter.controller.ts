@@ -23,9 +23,10 @@ export class LoyaltyCounterController {
     return this.response.success(await this.counter.status(staff().store_id));
   }
 
+  /** No es solo leer: el cliente de otra sede queda también en esta. */
   @Post('scan')
   @HttpCode(200)
-  @Permissions('store:loyalty:read')
+  @Permissions('store:loyalty:enroll')
   async scan(@Body() { code }: ScanLoyaltyCardDto) {
     return this.response.success(await this.counter.scan(staff().store_id, code));
   }

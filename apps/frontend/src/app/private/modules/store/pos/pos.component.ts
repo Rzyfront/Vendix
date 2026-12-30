@@ -892,12 +892,12 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
       (customerCreated)="onCustomerCreated($event)"
       (customerUpdated)="onCustomerUpdated($event)"
       (customerSelected)="onCustomerSelected($event)"
-      [loyaltyCard]="loyalty.open()"
+      [loyaltyCard]="loyalty.canScan()"
       (loyaltyCardRequested)="onLoyaltyCardRequested()"
     ></app-pos-customer-modal>
 
     <!-- QUI-1492 — tarjeta de fidelidad; sin la función encendida no existe. -->
-    @if (loyalty.open()) {
+    @if (loyalty.canScan()) {
       <app-loyalty-card-window [customer]="posLoyalty.customer()" (picked)="onLoyaltyCustomerPicked($event)" />
     }
 
