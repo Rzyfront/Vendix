@@ -953,4 +953,60 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       await get(w, `/${sets[0]}`).expect(404);
     });
   });
+
+  it('abrir un conjunto deja un registro en la auditoría, sin lo que la hoja traía; si no se pudo leer, ninguno (u6-16)', async () => {
+    await within(async (w, h) => {
+      const rows = FOUR.lines.slice(1);
+      const { run, sources, sets } = await w.keep(h.a, [{
+        ...FOUR,
+        lines: [['Ferretería Sol SAS'], ['NIT 900.123.456-7'], SALES, ...rows],
+        result: (n) => (n > 3 ? { outcome: 'out_of_scope', failure_code: 'historical_sales' } : null),
+        table: {
+          ...SALES_TABLE,
+          column_map: SALES.map((header, column_index) => ({ column_index, header })),
+          row_ledger: { received: rows.length, first_row: 4, last_row: 3 + rows.length, discarded: [] },
+        },
+      }]);
+      await get(w, '').expect(200);
+      expect(await w.audits('import.archive_set_viewed')).toEqual([]);
+      expect((await get(w, `/${sets[0]}`).expect(200)).body.data.above).toHaveLength(2);
+      const [log, ...more] = await w.audits('import.archive_set_viewed');
+      expect(more).toEqual([]);
+      expect(log).toMatchObject({
+        user_id: h.a.user_id, store_id: h.a.store_id, organization_id: h.a.organization_id, resource: 'import_run', resource_id: run.id,
+        metadata: { public_id: run.public_id, archive_id: sets[0] },
+      });
+      expect(JSON.stringify(log)).not.toMatch(/Ferretería|900\.?123/);
+
+      w.as(h.b);
+      await get(w, `/${sets[0]}`).expect(404);
+      w.as(h.a);
+      w.hooks.before = (name) => {
+        if (name === 'GetObjectCommand') throw new Error('S3 down');
+      };
+      expect((await get(w, `/${sets[0]}`)).status).toBeGreaterThanOrEqual(500);
+      expect(await w.audits('import.archive_set_viewed')).toHaveLength(1);
+      expect(sources).toHaveLength(1);
+    });
+  });
+
+  it('«Importar ahora» sale solo en lo que quedó por fuera, si Vendix ya lo carga y su original sigue ahí (u6-16)', async () => {
+    await within(async (w, h) => {
+      const sheet = (table: Record<string, unknown>): KeptSheet => ({ lines: [['Nombre', 'SKU'], ['Café', 'A-1']], table, result: () => ({ outcome: 'out_of_scope' }) });
+      const { run, sources, sets } = await w.keep(h.a, [
+        sheet({ deferred_kind: 'products', status: 'deferred' }),
+        sheet({ target_key: 'products' }),
+        sheet({ deferred_kind: 'employees', status: 'deferred' }),
+        FOUR,
+      ]);
+      const offered = async () => {
+        const { data } = (await get(w, '', { limit: 100 }).expect(200)).body;
+        return sets.map((id) => data.find((s: any) => s.id === id).can_import);
+      };
+      // Employees are still off in this phase, and sales never load.
+      expect(await offered()).toEqual([true, false, false, false]);
+      await h.tx.import_sources.updateMany({ where: { id: sources[0], store_id: run.store_id }, data: { archive_deleted_at: new Date() } });
+      expect(await offered()).toEqual([false, false, false, false]);
+    });
+  });
 });

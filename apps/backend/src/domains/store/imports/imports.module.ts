@@ -8,11 +8,15 @@ import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
+import { ImportArchiveBackfillRepository } from './archive/backfill/import-archive-backfill.repository';
+import { ImportArchiveBackfillService } from './archive/backfill/import-archive-backfill.service';
 import { ImportArchiveModule } from './archive/import-archive.module';
 import { ImportArchiveController } from './archive/import-archive.controller';
 import { ImportArchiveExportProcessor } from './archive/import-archive-export.processor';
 import { IMPORT_ARCHIVE_EXPORT_QUEUE, ImportArchiveExportService } from './archive/import-archive-export.service';
 import { ImportArchiveQueryService } from './archive/import-archive-query.service';
+import { ImportFromArchiveController } from './archive/import-from-archive.controller';
+import { ImportFromArchiveService } from './archive/import-from-archive.service';
 import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
@@ -151,6 +155,9 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
  *   every row of the file, written after the load by a job of `import-apply`.
  * - u6-04: what it keeps, only to consult it (`ImportArchiveController`): sets,
  *   rows and their Excel, made in its own queue `import-archive-export`.
+ * - u6-16: the archive of the imports made before u6-02 (`archive/backfill/`,
+ *   every minute, worker only) and «Importar ahora»
+ *   (`ImportFromArchiveController`): a new import of a kept original.
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
  * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
@@ -201,6 +208,7 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
   controllers: [
     ImportHistoryController,
     ImportArchiveController,
+    ImportFromArchiveController,
     ImportsController,
     ImportReportsController,
     ImportAiController,
@@ -261,6 +269,9 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportArchiveQueryService,
     ImportArchiveExportService,
     ImportArchiveExportProcessor,
+    ImportArchiveBackfillRepository,
+    ImportArchiveBackfillService,
+    ImportFromArchiveService,
     InventoryAdjustmentsImportTargetsRegistrar,
     OpeningBalancesImportTargetsRegistrar,
     AgentImportCounterService,

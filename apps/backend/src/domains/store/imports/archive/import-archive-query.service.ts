@@ -9,7 +9,7 @@ import { S3Service, isS3NotFoundError } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_DEFERRED_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/cascade/target-labels';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
-import { IMPORT_ROW_OUTCOMES, type ImportRowOutcome } from '../contracts/imports-contract';
+import { IMPORT_ROW_OUTCOMES, IMPORT_TARGET_KEYS, importTargetEnabled, type ImportRowOutcome } from '../contracts/imports-contract';
 import { importOutcomeReasonText, importRowIssueText } from '../outcomes/import-row-outcomes.labels';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { buildHeaderNames } from '../normalize/layout-detection';
@@ -17,11 +17,13 @@ import type { ImportArchiveFilterDto, ImportArchiveState, QueryImportArchivesDto
 import { ImportArchiveParty, importArchiveSecret, importDocumentHmac, importNameHmacs, importNameWords, readImportName } from './import-archive-index';
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
 import { importArchiveChunkKey } from './import-archive-writer.service';
+import { IMPORT_ARCHIVE_ORIGINAL_DELETED } from './backfill/import-archive-backfill.repository';
 import { IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_KEY } from './import-archive.repository';
 
 /** `audit_logs` of the historical archive (§18.2): the same resource as the original of an import. */
 const AUDIT_RESOURCE = 'import_run';
 export const IMPORT_ARCHIVE_AUDIT_ACTIONS = {
+  set_viewed: 'import.archive_set_viewed',
   row_viewed: 'import.archive_row_viewed',
   searched: 'import.archive_searched',
   export_requested: 'import.archive_export_requested',
@@ -76,6 +78,9 @@ const UNSETTLED_FILTER_TEXTS: Readonly<Record<Unsettled, string>> = {
   late: 'El estado de estas filas aún no está listo: a esta búsqueda le pueden faltar o sobrar resultados.',
 };
 const NOT_FULLY_READ_TEXT = 'El archivo no se leyó completo. Consúltalo en su original.';
+const ORIGINAL_DELETED_TEXT = 'El archivo original se eliminó antes de guardar sus filas, así que aquí no hay datos para consultar.';
+/** The only entry of a file without rows: no result will ever change it. */
+const FINAL_REASONS: readonly (string | null)[] = [IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_DELETED];
 const NOT_READ_TEXT = 'No pudimos leer este archivo. Consúltalo en su original.';
 
 const STATE_TEXTS: Readonly<Record<ImportArchiveState, string>> = {
@@ -203,6 +208,8 @@ export interface ImportArchiveSetView {
   columns?: string[];
   import: { public_id: string; number: number; completed_at: string | null };
   original: { source_id: number; file_name: string; available: boolean };
+  /** «Importar ahora»: it was only kept, Vendix loads its type now and its original is still there (u6-16). */
+  can_import: boolean;
   missing_permissions: string[];
 }
 
@@ -309,7 +316,7 @@ const columnNames = (columns: unknown): string[] =>
  * Who: `store:imports:archive:read`, over the imports the person may see (their
  * own, or everybody's with `store:imports:read`), and the read permission of
  * payroll for a set of employees or payroll, whichever import of the same file
- * recognized it. Nothing here writes, except the audit of each row somebody opens.
+ * recognized it. Nothing here writes, except the audit of each set, search or row somebody opens.
  */
 @Injectable()
 export class ImportArchiveQueryService {
@@ -344,11 +351,18 @@ export class ImportArchiveQueryService {
   async set(archiveId: string): Promise<ImportArchiveSetDetail> {
     const set = await this.open(archiveId);
     const [view] = await this.setViews([set]);
-    return { ...view, above: await this.aboveOf(set) };
+    const above = await this.aboveOf(set);
+    // What the sheet had above the table is content of the file: its look is audited as the one of a row.
+    await this.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.set_viewed);
+    return { ...view, above };
   }
 
   private async setViews(sets: readonly ImportArchiveSet[]): Promise<ImportArchiveSetView[]> {
-    const [missing, periods] = await Promise.all([this.missingPermissions(sets), this.periods(sets.map((s) => s.id))]);
+    const [missing, periods, leftOut] = await Promise.all([
+      this.missingPermissions(sets),
+      this.periods(sets.map((s) => s.id)),
+      this.leftOut(sets.filter((set) => this.isLoadable(set.kind))),
+    ]);
     return sets.map((set) => {
       const locked = missing.get(set.id) ?? [];
       return {
@@ -363,9 +377,35 @@ export class ImportArchiveQueryService {
         ...(locked.length ? {} : { columns: columnNames(set.columns) }),
         import: { public_id: set.run.public_id, number: set.run.number, completed_at: set.run.completed_at?.toISOString() ?? null },
         original: this.originalOf(set),
+        can_import: locked.length === 0 && leftOut.has(set.id) && this.originalOf(set).available,
         missing_permissions: locked,
       };
     });
+  }
+
+  /** Whether Vendix loads that type now. */
+  isLoadable(kind: string): boolean {
+    return (IMPORT_TARGET_KEYS as readonly string[]).includes(kind) && importTargetEnabled(kind);
+  }
+
+  /** Of `sets`, those whose table was only kept: its import had nowhere to load it. */
+  async leftOut(sets: readonly ImportArchiveSet[]): Promise<Set<number>> {
+    if (sets.length === 0) return new Set();
+    const tables = await this.prisma.import_tables.findMany({
+      where: {
+        store_id: this.access.context().store_id,
+        target_key: null,
+        OR: sets.map((set) => ({
+          run_id: set.run.id,
+          source_id: set.source_id,
+          table_key: set.table_key,
+          AND: [{ OR: [{ deferred_kind: set.kind }, { unsupported_kind: set.kind }] }],
+        })),
+      },
+      select: { run_id: true, source_id: true, table_key: true },
+    });
+    const kept = new Set(tables.map((t) => `${t.run_id}:${t.source_id}:${t.table_key}`));
+    return new Set(sets.filter((set) => kept.has(`${set.run.id}:${set.source_id}:${set.table_key}`)).map((set) => set.id));
   }
 
   private async aboveOf(set: ImportArchiveSet): Promise<string[][]> {
@@ -906,7 +946,7 @@ export class ImportArchiveQueryService {
     const results = standing === 'settled' ? await this.results(set, entries.filter((e) => e.chunk !== null && e.state !== 'erased')) : new Map<number, RowResult>();
     return entries.map((entry) => {
       const result = results.get(entry.row_number) ?? null;
-      const unsettled = standing !== 'settled' && entry.state !== 'erased' && entry.reason !== IMPORT_ARCHIVE_NOT_FULLY_READ ? standing : null;
+      const unsettled = standing !== 'settled' && entry.state !== 'erased' && !FINAL_REASONS.includes(entry.reason) ? standing : null;
       return {
         row_number: entry.row_number,
         ...(entry.state === 'erased'
@@ -927,6 +967,7 @@ export class ImportArchiveQueryService {
   private detailOf(entry: ImportArchiveEntryRow, result: RowResult | null): string {
     if (entry.state === 'erased') return STATE_TEXTS.erased;
     if (entry.reason === IMPORT_ARCHIVE_NOT_FULLY_READ) return NOT_FULLY_READ_TEXT;
+    if (entry.reason === IMPORT_ARCHIVE_ORIGINAL_DELETED) return ORIGINAL_DELETED_TEXT;
     // The mark of an original nobody could read.
     if (entry.chunk === null) return NOT_READ_TEXT;
     if (result) {

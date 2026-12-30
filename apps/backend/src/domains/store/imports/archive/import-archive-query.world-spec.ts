@@ -111,9 +111,9 @@ export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number)
   // One server for the whole case: one per request ends now and then in a «socket hang up».
   await app.listen(0, '127.0.0.1');
 
-  /** An import that loaded `sheets` (one CSV each) and whose archive is written by the real writer. */
-  async function keep(store: HarnessStore, sheets: KeptSheet[], run_values: Record<string, any> = {}) {
-    const run = await h.createRun(store, { archive_status: 'pending', ...run_values });
+  /** An import that loaded `sheets` (one CSV each), with its originals kept and its archive not written. */
+  async function load(store: HarnessStore, sheets: KeptSheet[], run_values: Record<string, any> = {}) {
+    const run = await h.createRun(store, run_values);
     const own = { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id };
     await h.tx.import_tables.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
     await h.tx.import_sources.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
@@ -144,6 +144,12 @@ export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number)
       }
       sources.push(id);
     }
+    return { run, sources };
+  }
+
+  /** The same, with its archive written by the real writer. */
+  async function keep(store: HarnessStore, sheets: KeptSheet[], run_values: Record<string, any> = {}) {
+    const { run, sources } = await load(store, sheets, { archive_status: 'pending', ...run_values });
     const written = await writer.execute({ id: run.id, store_id: run.store_id });
     if (written !== 'complete') throw new Error(`archive ${written}: ${JSON.stringify(alerts.capture.mock.calls)}`);
     const sets = await h.tx.import_archives.findMany({ where: { run_id: run.id, store_id: run.store_id }, orderBy: { id: 'asc' } });
@@ -163,7 +169,7 @@ export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number)
       throw error;
     }
   };
-  return { app, prisma, s3, bucket, hooks, alerts, writer, query, queue, downloads, processor, as, keep, audits, work };
+  return { app, prisma, s3, bucket, hooks, alerts, writer, query, queue, downloads, processor, as, load, keep, audits, work };
 }
 
 /** Sales of the previous system: number, document of the customer, date and total. */
