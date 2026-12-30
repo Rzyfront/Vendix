@@ -113,7 +113,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
-- [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
+- [x] T5b Saldo a favor con su asiento (`fidelidad-saldo`)
+- [ ] T5c Pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [ ] T6c Avisos y campañas (`fidelidad-avisos`)
@@ -163,3 +164,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.
 - 2026-12-30 · T5a, corrección 6. La caja no reconocía los rechazos `LOYALTY_*`: decía «el sistema no pudo» y frenaba el cobro. Ahora muestra el motivo y quita el código, igual que con un cupón. Una venta ya confirmada (contra entrega, por cobrar o enviada) se cobra aunque cambie el cliente de la orden; una sin confirmar (`draft`, `created`) sigue exigiendo al dueño o quitar el código. En la mesa, quitar un producto que no pasa por cocina también avisa que el premio volvió.
 - 2026-12-30 · Preguntas abiertas antes de encender, sin tocar: (1) premio de porcentaje o de valor fuera de una mesa: al cancelar un producto conserva su descuento completo (50 % sobre $30.000 y se cancela la hamburguesa de $22.000: la limonada queda en $0). Lo decide Rafael. (2) IVA del premio: hoy va igual que promociones y cupones (T268); falta que lo confirme el contador.
+- 2026-12-30 · T5b. El premio en saldo a favor entra solo al completar la tarjeta, en la billetera de la sede donde se ganó. Migración `20270704090000_seed_puc_523560_propaganda_y_publicidad` (solo inserta). Para `campanas`: acreditar con `LoyaltyCreditService.grantInTx` y avisar con `announce` después de guardar.
+- 2026-12-30 · T5b. Los asientos `loyalty.credit_granted` y `loyalty.credit_reverted` usan el número del premio. El retiro espera al del premio si sigue pendiente, y va al mismo libro con las mismas cuentas. Siguen el interruptor contable «billetera».
+- 2026-12-30 · T5b. Si el cliente ya gastó el saldo, el premio pasa a `used` y queda un sello en contra: una recarga posterior no se le descuenta.
+- 2026-12-30 · Por confirmar con el contador antes de encender: 523560 «Propaganda y Publicidad» como cuenta del premio. Es la de fábrica y se cambia en Mapeos; el catálogo ya tenía 529515 «Publicidad y Propaganda».

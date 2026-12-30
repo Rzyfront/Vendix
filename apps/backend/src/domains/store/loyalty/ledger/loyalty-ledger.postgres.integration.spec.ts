@@ -32,7 +32,7 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
   /** El cliente completo: `GlobalPrismaService` solo expone los modelos que declara. */
   const raw = prisma.withoutScope();
   const settings = new LoyaltySettingsService(prisma, { log: jest.fn().mockResolvedValue(undefined) } as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never, { announce: jest.fn() } as never);
   const run = Date.now();
   let db: Client;
   let organization_id: number;
