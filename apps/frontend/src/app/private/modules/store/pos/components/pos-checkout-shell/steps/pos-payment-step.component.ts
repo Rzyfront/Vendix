@@ -98,6 +98,7 @@ import { MultiSelectorOption } from '../../../../../../../shared/components/mult
 import { SavedSaleTotals, savedSaleTotals } from '../../../utils/saved-sale-totals.util';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
+import { PosLoyaltyComponent } from '../../pos-loyalty/pos-loyalty.component';
 
 /**
  * Cobro multimétodo de contado: traduce los tramos del collector al DTO del
@@ -195,6 +196,7 @@ export function isAdoptedOrEditedOrder(
     DepositPaymentModalComponent,
     PosSellerCodeFieldComponent,
     PosSaleReplacementNoticeComponent,
+    PosLoyaltyComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -332,6 +334,13 @@ export class PosPaymentStepComponent implements OnInit {
   protected readonly replacesCreditSale = computed(
     () =>
       !this.isAnonymous() && !this.isAlias() && this.saleReplacement.matches(this.cartState()),
+  );
+  protected readonly loyaltyAllowed = computed(
+    () =>
+      this.editingOrderId() == null &&
+      this.sessionId() == null &&
+      this.reservationContext() == null &&
+      this.cartState()?.linkedOrderId == null,
   );
   private readonly paymentService = inject(PosPaymentService);
   private readonly serialNumbersService = inject(SerialNumbersService);
@@ -865,7 +874,56 @@ export class PosPaymentStepComponent implements OnInit {
       Number(summary.discountAmount ?? 0) === 0
     );
   });
-  /** True while the collector is on the «Sin costo» step (nothing to charge). */
+  /**
+   * QUI-1528: a coupon or discount leaves a new counter sale in $0. It finishes
+   * without asking for a method or amount and records a $0 payment. An open
+   * table bill is excluded (the table may owe more than this cart), and so are
+   * saved orders, which finish from their detail.
+   */
+  readonly allowZeroPayment = computed<boolean>(() => {
+    const cart = this.cartState();
+    const summary = cart?.summary;
+    if (!cart || !summary || cart.items.length === 0) return false;
+    return (
+      this.autoExecute() &&
+      this.checkoutIntent() !== 'delivery' &&
+      this.editingOrderId() == null &&
+      cart.linkedOrderId == null &&
+      this.sessionId() == null &&
+      Number(summary.total) === 0 &&
+      Number(summary.subtotal) > 0
+    );
+  });
+  /**
+   * QUI-1528: why a $0 total is not finished here and where it closes. A saved
+   * order closes with «Finalizar Orden» in its detail, and an open table bill
+   * with «Cerrar mesa»; products not saved in that bill do not say what it owes,
+   * so the hint does not send the cashier to close it. A home delivery closes
+   * through its dispatch: no hint.
+   */
+  private readonly zeroTotalHint = computed<string | null>(() => {
+    const cart = this.cartState();
+    if (!cart || cart.items.length === 0) return null;
+    if (this.checkoutIntent() === 'delivery') return null;
+    const saved = this.editingOrderId() != null || cart.linkedOrderId != null;
+    if (this.sessionId() != null) {
+      if (!saved) return 'La mesa tiene una cuenta abierta: no se puede finalizar en $0 desde aquí';
+      return cart.hasUnsavedChanges
+        ? 'La cuenta queda en $0: guárdala y ciérrala con «Cerrar mesa» en Mesas'
+        : 'La cuenta queda en $0: ciérrala con «Cerrar mesa» en Mesas';
+    }
+    if (saved) {
+      if (this.tableId() != null) return null;
+      return cart.hasUnsavedChanges
+        ? 'La orden queda en $0: guárdala y ciérrala con «Finalizar Orden» en su detalle'
+        : 'La orden queda en $0: ciérrala con «Finalizar Orden» en su detalle';
+    }
+    // Fully discounted, but no direct method can record the $0 payment.
+    return this.allowZeroPayment() && !this.noCharge() && !this.awaitingDefaultMethod()
+      ? 'Para finalizar en $0, activa Efectivo u otro medio de pago directo en la tienda'
+      : null;
+  });
+  /** True while the collector has nothing to charge («Sin costo» or full discount). */
   readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
   /**
    * Base de la propina, la misma del servidor según a dónde va el cobro. La
@@ -932,7 +990,9 @@ export class PosPaymentStepComponent implements OnInit {
     const partial = c?.isPartialPayment() ?? false;
     let hint: string | null = null;
     if (c && !c.canSubmit()) {
-      if (c.mode() === 'credito') {
+      if (total === 0 && this.zeroTotalHint()) {
+        hint = this.zeroTotalHint();
+      } else if (c.mode() === 'credito') {
         hint = !c.customer() ? 'Selecciona un cliente para vender a crédito' : null;
       } else if (c.bankAccountHint()) {
         hint = c.bankAccountHint();
@@ -946,6 +1006,9 @@ export class PosPaymentStepComponent implements OnInit {
       return { label: 'Crear venta a crédito', disabled: disabledByState, hint, kind: 'credit' };
     }
     if (reservation) {
+      if (c?.noChargeActive()) {
+        return { label: 'Reservar y finalizar', disabled: disabledByState, hint, kind: 'reserve' };
+      }
       return partial
         ? { label: `Reservar y cobrar anticipo ${fmt(paid)}`, disabled: disabledByState, hint, kind: 'reserve-deposit' }
         : { label: `Reservar y cobrar ${fmt(total)}`, disabled: disabledByState, hint, kind: 'reserve' };

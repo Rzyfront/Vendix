@@ -1,7 +1,6 @@
 import { Component, computed, effect, inject, input, OnInit, output, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { map, Observable, of, Subscription, switchMap } from 'rxjs';
-import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { TableAccountActions } from '../../account/table-account-actions.base';
 import type { PaymentPendingView, SplitResult, Table, TableSession } from '../../interfaces';
 import {
@@ -66,7 +65,6 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
   readonly checking = signal<TableAccountActionId | null>(null);
   /** Después de cobrar: releer, preguntar si se cierra y cerrar. */
   private readonly settling = signal(false);
-  private readonly currencyFormat = inject(CurrencyFormatService);
   /** Pagos por confirmar que la persona ya vio aquí: no se le repiten. */
   private readonly seenPending = new Set<number>();
   private acted = false;

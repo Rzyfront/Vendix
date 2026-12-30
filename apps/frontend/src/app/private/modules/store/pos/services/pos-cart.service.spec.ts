@@ -31,6 +31,7 @@ import { WithholdingTaxService } from '../../withholding-tax/services/withholdin
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { PosRewardHoldService } from './pos-reward-hold.service';
 import { PosStationBookingService } from './pos-station-booking.service';
 import { PLAN_PAX_LOCKED_MESSAGE, PLAN_PAX_MIN_MESSAGE, planLinePax } from '../utils/plan-pax.util';
 import { PosPreCuentaPrintService } from './pos-pre-cuenta-print.service';
@@ -4408,6 +4409,17 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     });
   });
 
+  it('QUI-1492: mientras se pone el premio de la tarjeta no se cobra', () => {
+    const pending = signal(true);
+    setItems([line(1, 6000)]);
+    TestBed.inject(PosRewardHoldService).watch(pending);
+    expect(service.couponChecking()).toBeTrue();
+    expect(service.couponBlocksCharge()).toBeTrue();
+    pending.set(false);
+    expect(service.couponChecking()).toBeFalse();
+    expect(service.couponBlocksCharge()).toBeFalse();
+  });
+
   it('agregar un producto después del cupón: 6.000 → 17.900 descuenta 1.790 y cobra 16.110', () => {
     setItems([line(1, 6000)]);
     applyTen();
@@ -6279,6 +6291,9 @@ describe('PosCartService — carrito aparte (QUI-1312)', () => {
     const cart = TestBed.inject(PosCartService);
     TestBed.tick();
     expect(cart.cartState().items).toEqual([]);
+    // QUI-1492: tampoco espera el premio que se pone en la venta de la caja.
+    TestBed.inject(PosRewardHoldService).watch(() => true);
+    expect(cart.couponChecking()).toBeFalse();
     cart.clearCart().subscribe();
     TestBed.tick();
     expect(localStorage.getItem(KEY)).toBe(saved);

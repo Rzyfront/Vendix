@@ -350,6 +350,7 @@ src/domains/store/invoicing/dian-config/same-organization-nit.util.spec.ts
 src/domains/store/invoicing/establishments/fiscal-establishments.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
+src/domains/store/invoicing/invoice-data-requests/invoice-data-requests.service.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.order-refund-race.spec.ts
@@ -362,6 +363,7 @@ src/domains/store/invoicing/invoicing.service.spec.ts
 src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
 src/domains/store/invoicing/one-shot-emission.service.spec.ts
 src/domains/store/invoicing/pos/pos-fiscal-emission.service.spec.ts
+src/domains/store/invoicing/pos/pos-sale-completed.listener.spec.ts
 src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
@@ -395,6 +397,7 @@ src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/cards/card-codes.spec.ts
 src/domains/store/loyalty/cards/card-link.rules.spec.ts
 src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
@@ -413,6 +416,7 @@ src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
 src/domains/store/memberships/memberships.renew-tax.spec.ts
 src/domains/store/menus/menus.service.spec.ts
 src/domains/store/notifications/notification-bell-stream.filter.spec.ts
+src/domains/store/notifications/notifications-events.listener.spec.ts
 src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
@@ -538,6 +542,7 @@ src/domains/store/payments/payments.service.promo-gross-price.spec.ts
 src/domains/store/payments/payments.service.promo-line-discount.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
+src/domains/store/payments/payments.service.zero-total-pos.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
 src/domains/store/payments/services/addi-payments.service.spec.ts
 src/domains/store/payments/services/bank-accounts.service.spec.ts
@@ -583,6 +588,7 @@ src/domains/store/print-formats/listeners/cash-session-blind-close-email.listene
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
 src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec.ts
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
+src/domains/store/print-formats/providers/pos-sale-ticket-loyalty.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
 src/domains/store/print-formats/providers/ticket-refunds-section.spec.ts

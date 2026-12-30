@@ -2625,10 +2625,16 @@ export class PrintLayoutComposerService {
       ? `<div class="footer-cancellation-policy" data-element-id="f_cancellation_policy" data-section-id="sec_footer" data-token="document.cancellation_policy_text">${this.compiler.escapeHtml(policyText)}</div>`
       : '';
 
+    // QUI-1492 — tarjeta de fidelidad: sin dato la salida queda idéntica.
+    const loyaltyText = data.document?.loyalty_text;
+    const loyaltyLine = loyaltyText
+      ? `<div class="footer-msg" data-element-id="f_loyalty" data-section-id="sec_footer" data-token="document.loyalty_text">${this.compiler.escapeHtml(loyaltyText)}</div>`
+      : '';
+
     return `
       <div class="print-section section-footer" data-section-id="sec_footer">
         ${showMsg ? `<div class="footer-msg" data-element-id="f_msg" data-section-id="sec_footer" data-token="receipts.receipt_footer">${msgVal}</div>` : ''}
-        ${extraFooter}${courierLine ? `\n        ${courierLine}` : ''}${routeLine ? `\n        ${routeLine}` : ''}${policyLine ? `\n        ${policyLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
+        ${extraFooter}${loyaltyLine ? `\n        ${loyaltyLine}` : ''}${courierLine ? `\n        ${courierLine}` : ''}${routeLine ? `\n        ${routeLine}` : ''}${policyLine ? `\n        ${policyLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
         ${showPowered ? `<div class="powered-by" data-element-id="f_powered" data-section-id="sec_footer" data-token="system.powered_by">${poweredVal}</div>` : ''}
       </div>
     `;

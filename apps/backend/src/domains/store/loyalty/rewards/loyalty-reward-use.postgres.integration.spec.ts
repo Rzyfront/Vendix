@@ -51,6 +51,7 @@ import { TaxesService } from '../../taxes/taxes.service';
 import { newCardToken, newScanCode } from '../cards/card-codes';
 import { LoyaltyCardsService } from '../cards/loyalty-cards.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { LoyaltySalesService } from '../sales/loyalty-sales.service';
 import { readLoyaltySale } from '../ledger/sale-facts.reader';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
 import { releaseRewardVariants } from '../programs/reward-variant.guard';
@@ -1237,6 +1238,72 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     await db.$executeRaw`UPDATE orders SET state = 'cancelled' WHERE id = ${order.id}`;
     await sweep.run();
     expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', order_id: null });
+  });
+
+  it('si la tienda pide la tarjeta, el premio solo sale con la de su dueño', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { account_id } = await rewardOf(id);
+    const ask = (code?: string) => codeOf(as(w.shop, () => rewards.prepare(id, w.shop.store_id, code)));
+    await db.store_loyalty_settings.update({
+      where: { store_id: w.shop.store_id }, data: { redeem_requires_card: true },
+    });
+    const scan_code = `VXF${String(run).padStart(16, '0')}`;
+    const card = await db.loyalty_cards.create({
+      data: { account_id, token_hash: `t${run}`.padEnd(64, '0'), token_enc: 'x', scan_code, created_via: 'pos' },
+    });
+    expect([await ask(), await ask(scan_code)]).toEqual(['LOYALTY_REWARD_CARD_REQUIRED', 'LOYALTY_REWARD_CARD_REQUIRED']);
+    await db.loyalty_cards.update({ where: { id: card.id }, data: { link_status: 'confirmed' } });
+    expect(await ask(scan_code)).toBe('sin error');
+  });
+
+  it('antes de cobrar, la unidad que regala el premio no suma sello', async () => {
+    const w = await newWorld();
+    await db.loyalty_program_versions.update({
+      where: { id: w.version_id }, data: { earn_mode: 'product', max_stamps_per_sale: 5 },
+    });
+    await db.loyalty_program_items.create({ data: { version_id: w.version_id, product_id: w.burger.id } });
+    const { coupon_code } = await prepare(w.shop, await newReward(w));
+    const sales = new LoyaltySalesService(globalPrisma, loyalty, new LoyaltyLedgerService(globalPrisma, loyalty, quiet(), { announce: jest.fn() } as never));
+    const stamps = async (quantity: number, code?: string) =>
+      (
+        await sales.preview(w.shop.store_id, {
+          customer_id: w.customer_id, coupon_code: code, discounts: code ? 22_000 : 0,
+          items: [{ product_id: w.burger.id, quantity, total: 22_000 * quantity }, { product_id: w.lemonade.id, quantity: 1, total: 8_000 }],
+        })
+      ).stamps;
+    expect([await stamps(2), await stamps(2, coupon_code), await stamps(1, coupon_code)]).toEqual([2, 1, 0]);
+  });
+
+  it('antes de cobrar, con dos presentaciones la unidad gratis es la que gana el premio', async () => {
+    const w = await newWorld();
+    const [large, small] = await Promise.all(
+      [['Grande', 22_000], ['Sencilla', 15_000]].map(([name, price]) =>
+        db.product_variants.create({
+          data: { product_id: w.burger.id, name: String(name), sku: `dos-${name}-${run}`, price_override: price } as any,
+        }),
+      ),
+    );
+    const { coupon_code } = await prepare(w.shop, await newReward(w, { variant_id: small.id, fallback_value: 15_000 }));
+    const ledger = { preview: jest.fn().mockResolvedValue({ stamps: 0, reason: null, account_id: null }) };
+    const sales = new LoyaltySalesService(globalPrisma, loyalty, ledger as never);
+    const lines = async () => {
+      await sales.preview(w.shop.store_id, {
+        customer_id: w.customer_id, coupon_code, discounts: 15_000,
+        items: [
+          { product_id: w.burger.id, variant_id: large.id, quantity: 1, total: 22_000 },
+          { product_id: w.burger.id, variant_id: small.id, quantity: 1, total: 15_000 },
+        ],
+      });
+      return ledger.preview.mock.lastCall![0].lines.map((line: any) => [line.variant_id, line.net_amount, line.reward_units]);
+    };
+    expect(await lines()).toEqual([[large.id, 22_000, 0], [small.id, 0, 1]]);
+
+    // La presentación que entrega esta sede manda sobre la que se ganó.
+    await db.loyalty_program_store_items.create({
+      data: { version_id: w.version_id, store_id: w.shop.store_id, role: 'reward', product_id: w.burger.id, variant_id: large.id },
+    });
+    expect(await lines()).toEqual([[large.id, 7_000, 1], [small.id, 15_000, 0]]);
   });
 
   it('un cupón normal sigue igual', async () => {

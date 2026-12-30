@@ -22,6 +22,7 @@ import {
   selectDianConfigsErrorStatus,
   selectDianConfigsLoading,
 } from '../../invoicing/state/selectors/invoicing.selectors';
+import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
 import * as InvoicingActions from '../../invoicing/state/actions/invoicing.actions';
 
 @Component({ selector: 'app-modal', standalone: true, template: `<ng-content></ng-content><ng-content select="[slot=footer]"></ng-content>` })
@@ -92,6 +93,11 @@ class DispatchWizardStub {
   readonly closed = output<void>();
 }
 
+@Component({ selector: 'app-loyalty-sale-result', standalone: true, template: `` })
+class LoyaltyResultStub {
+  readonly orderId = input<number | null>(null);
+}
+
 @Component({ selector: 'app-shipping-address-modal', standalone: true, template: `` })
 class ShippingAddressStub {
   readonly customerId = input<unknown>(null);
@@ -111,6 +117,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockAuthFacade: any;
   let mockToastService: any;
   let mockTicketService: any;
+  let mockLoyalty: { open: jasmine.Spy; saleReady: jasmine.Spy };
   let mockRepartosService: any;
   let mockCurrencyService: any;
   let mockStoreSettingsFacade: any;
@@ -161,6 +168,10 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       info: jasmine.createSpy('info'),
     };
 
+    mockLoyalty = {
+      open: jasmine.createSpy('open').and.returnValue(false),
+      saleReady: jasmine.createSpy('saleReady').and.resolveTo(),
+    };
     mockTicketService = {
       shouldAutoPrint: jasmine.createSpy('shouldAutoPrint').and.returnValue(Promise.resolve(false)),
       printTicket: jasmine.createSpy('printTicket').and.returnValue(of(true)),
@@ -213,6 +224,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
         { provide: AuthFacade, useValue: mockAuthFacade },
         { provide: ToastService, useValue: mockToastService },
         { provide: PosTicketService, useValue: mockTicketService },
+        { provide: LoyaltyCounterService, useValue: mockLoyalty },
         { provide: RepartosService, useValue: mockRepartosService },
         { provide: CurrencyFormatService, useValue: mockCurrencyService },
         { provide: StoreSettingsFacade, useValue: mockStoreSettingsFacade },
@@ -251,7 +263,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     })
       .overrideComponent(PosOrderConfirmationComponent, {
         set: {
-          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub],
+          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub, LoyaltyResultStub],
         },
       })
       .compileComponents();
@@ -522,6 +534,32 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(mockTicketService.shouldAutoPrint).not.toHaveBeenCalled();
   });
 
+  it('QUI-1492: apagada, imprime sin preguntar por la tarjeta; encendida, espera los sellos y luego imprime', async () => {
+    mockTicketService.shouldAutoPrint.and.resolveTo(true);
+    activeFiscalAreasSignal.set([]);
+    const sell = async (id: number) => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', { ...sampleOrder, id, customer: { id: 5, first_name: 'Ana' } });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+    await sell(1001);
+    expect(mockLoyalty.saleReady).not.toHaveBeenCalled();
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+
+    mockLoyalty.open.and.returnValue(true);
+    let ready = (): void => undefined;
+    mockLoyalty.saleReady.and.returnValue(new Promise<void>((resolve) => (ready = () => resolve())));
+    component.printing.set(false);
+    await sell(1002);
+    expect(mockLoyalty.saleReady).toHaveBeenCalledOnceWith(1002);
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    ready();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(2);
+  });
+
   it('3. Venta con FE que recibe "issued" imprime Factura Electronica y notifica exito', async () => {
     mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(true));
     activeFiscalAreasSignal.set(['invoicing']);
@@ -659,6 +697,51 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       .allArgs()
       .map((args: unknown[]) => String(args[0]));
     expect(successMsgs.some((m) => m.includes('aceptada por la DIAN'))).toBe(false);
+  });
+
+  it('QUI-1528: una venta que un cupón deja en $0 imprime su ticket POS aunque no lleve factura', async () => {
+    activeFiscalAreasSignal.set(['invoicing']);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      ...sampleOrder,
+      payment: { method: 'Efectivo', amount: 0 },
+      grand_total: 0,
+      subtotal: 12000,
+      discount_amount: 12000,
+      tax_amount: 0,
+      items: [{ id: 1, name: 'Salchipapa', quantity: 1, unit_price: 12000, total_price: 12000, tax_amount: 0 }],
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.awaitingFiscalPrint()).toBe(true);
+
+    component.onFiscalStatus({
+      order_id: 1001,
+      state: 'not_applicable',
+      reason: 'nothing_to_invoice',
+      message: 'Esta venta no tiene valor a facturar.',
+      invoice_id: null,
+      invoice_number: null,
+      invoice_status: null,
+      cufe: null,
+      pdf_url: null,
+      blockers: [],
+      retry: null,
+      contingency_deadline: null,
+      invoice_data_token: null,
+    });
+    await fixture.whenStable();
+
+    expect(component.awaitingFiscalPrint()).toBe(false);
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    const [ticket, options] = mockTicketService.printTicket.calls.mostRecent().args;
+    expect(options.trigger).toBe('automatic');
+    expect(ticket).toEqual(jasmine.objectContaining({ orderId: 1001, discount: 12000, total: 0 }));
+    expect(component.fiscalFallbackNotice()).toBeNull();
+    expect(mockToastService.warning).not.toHaveBeenCalled();
+
+    component.printReceipt();
+    expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
   });
 
   it('settings legacy ON no auto-imprimen cuando el gate central está OFF', async () => {

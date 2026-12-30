@@ -240,7 +240,8 @@ describe('LoyaltyPreviewDto', () => {
 
   it('acepta una venta normal y rechaza montos imposibles', () => {
     expect(errors({ discounts: 1_000.5, order_id: 9 })).toEqual([]);
-    expect(errors({ items: [] })).toEqual(['items']);
+    // Sin productos todavía: la caja muestra el avance apenas se elige al cliente.
+    expect(errors({ items: [] })).toEqual([]);
     expect(errors({ items: [{ quantity: 1, total: -1 }] })).toEqual(['items']);
     expect(errors({ items: [{ quantity: 0, total: 1 }] })).toEqual(['items']);
     expect(errors({ discounts: 0.001 })).toEqual(['discounts']);

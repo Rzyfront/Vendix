@@ -4347,6 +4347,42 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         const order = (await service.findOne(83)).order as any;
         expect(order).toMatchObject({ tip_amount: 10000, balance_due: 60000, has_settled_payment: false });
       });
+
+      it('QUI-1492: marca la ficha compartida «Consumidor final» y no muestra ningún documento', async () => {
+        const customerWith = async (document_number: string | null) => {
+          (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+            ...findOneRow(),
+            order: {
+              ...findOneRow().order,
+              users: { id: 5, first_name: 'Ana', last_name: 'Prueba', document_number },
+              payments: [],
+            },
+          });
+          return (await service.findOne(83)).order!.customer;
+        };
+        const plain = { id: 5, first_name: 'Ana', last_name: 'Prueba' };
+        expect(await customerWith('222222222222')).toEqual({ ...plain, is_final_consumer: true });
+        expect(await customerWith('1020304050')).toEqual(plain);
+        expect(await customerWith(null)).toEqual(plain);
+      });
+
+      it('QUI-1492: expone el cupón de la cuenta y si es un premio; sin cupón no va a la base', async () => {
+        const read = jest.fn().mockResolvedValue({ code: 'PREMIO-ABCD2345', loyalty_reward_id: 7 });
+        prismaMock.coupons = { findFirst: read };
+        const viewWith = async (coupon_id: number | null) => {
+          (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+            ...findOneRow(),
+            order: { ...findOneRow().order, coupon_id, payments: [] },
+          });
+          return (await service.findOne(83)).order as any;
+        };
+        expect(await viewWith(null)).not.toHaveProperty('coupon');
+        expect(read).not.toHaveBeenCalled();
+
+        expect((await viewWith(9)).coupon).toEqual({ code: 'PREMIO-ABCD2345', is_reward: true });
+        read.mockResolvedValue({ code: 'AMIGOS10', loyalty_reward_id: null });
+        expect((await viewWith(9)).coupon).toEqual({ code: 'AMIGOS10', is_reward: false });
+      });
     });
 
     it('cancelOrderItem es idempotente: el segundo llamado ve cancelled_at y no reescribe', async () => {

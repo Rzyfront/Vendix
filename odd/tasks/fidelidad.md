@@ -149,10 +149,11 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
 - [x] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [x] T4a Activar y ver la tarjeta por enlace (`fidelidad-activar`)
-- [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
+- [x] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
 - [x] T5b Saldo a favor con su asiento (`fidelidad-saldo`)
+- [x] T5b-1 Botón «Usar premio» en la caja y la mesa (`fidelidad-caja`)
 - [ ] T5c Pedidos en línea y por WhatsApp (`fidelidad-premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
@@ -220,6 +221,14 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Las campañas de publicidad miden el horario en hora de Colombia; los avisos, en la de la sede, como pide el ticket. Los topes cuentan solo avisos de la tarjeta, no campañas ni cobranza.
 - 2026-12-30 · Eliminar la tarjeta borra también su historial de avisos: si la persona la activa otra vez esa semana, los topes empiezan de cero.
 - 2026-12-30 · Pendiente antes de encender: el texto de activación aún no dice que la tarjeta avisa de sellos, premios y beneficios. Lo revisa el abogado.
+- 2026-12-30 · `fidelidad-caja` · La caja y la mesa muestran sellos, premio y motivo con el mismo bloque; escanear elige al cliente; alta y confirmación en el mostrador; una línea en el tiquete. Decisiones:
+  - La entrada para escanear con cámara o dar la tarjeta está en la ventana de elegir cliente. Sin cliente o sin tarjeta el carrito queda idéntico.
+  - Un celular nuevo dado en el mostrador nace confirmado; uno que ya era de un cliente se confirma con la persona presente.
+  - El premio pone su producto por el mismo camino que cualquier otro. Si pide opciones, el código entra cuando el producto esté en la venta.
+  - En la mesa poner o quitar el premio pide `store:orders:update`, el permiso que ya tenía cambiar el código de una orden. El cajero base no lo tiene.
+  - En el cobro de una orden guardada solo se informa: el premio se pone al editarla.
+  - Cuando el producto del premio está en la venta, esa unidad no cuenta como compra en la vista previa.
+- 2026-12-30 · `fidelidad-caja`, corrección 2. El panel de la caja y la mesa solo se pintaba con tarjeta de hoy: el premio de una tarjeta que ya terminó llegaba del servidor y no se veía. Ahora basta con un premio para usar o ya puesto. «Pedir la tarjeta para entregar el premio» no frena los pedidos en línea: el enlace confirmado o la cuenta del dueño ya la muestran (`prepare(..., true)`). La vista previa elige la unidad gratis con `rewardDiscountByLine`, que mira la presentación.
 - 2026-12-30 · T2, corrección 9. Al borrar una presentación ya ganada, el premio valía por cualquier otra del producto. Ahora descuenta `fallback_value` (el premio se queda sin `product_id`) y la sede pierde ese equivalente; la venta donde se usó lo reconoce por su cupón. Una sede que tuvo la tarjeta hasta el último día entrega sus premios aunque la dueña no haya abierto otra; una que se retiró antes, no, tampoco cuando el programa queda `ended`.
 - 2026-12-30 · Condición para encender: «QR de la tienda y de las mesas» y «Al terminar una compra en línea» (`fidelidad-tienda`) y «Pedir la tarjeta para entregar el premio» (`fidelidad-caja`) se guardan, pero todavía nadie los lee. No encender la función en ninguna tienda antes de esas dos partes.
 - 2026-12-30 · T5c. Sin migraciones. Para `fidelidad-tienda`: `POST ecommerce/loyalty/card/reward/:id/prepare` (el `id` es el del premio en la tarjeta) da el código, y se manda como `coupon_code` con el encabezado `x-loyalty-card` en `coupon-preview`, `checkout` y `checkout/whatsapp`. El texto de `LOYALTY_REWARD_OTHER_CUSTOMER` está escrito para el cajero: ahí hay que cambiarlo.

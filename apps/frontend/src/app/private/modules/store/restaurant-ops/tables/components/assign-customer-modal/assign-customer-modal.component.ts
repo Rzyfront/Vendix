@@ -46,9 +46,14 @@ export class AssignCustomerModalComponent {
   /** Driven by the parent while the assign request is in flight. */
   readonly isProcessing = input<boolean>(false);
 
+  /** QUI-1492 — ofrecer la tarjeta de fidelidad. */
+  readonly loyaltyCard = input<boolean>(false);
+
   // ── Outputs ─────────────────────────────────────────────────────────
   readonly isOpenChange = output<boolean>();
   readonly closed = output<void>();
+  /** QUI-1492 — escanear o dar la tarjeta de fidelidad. */
+  readonly loyaltyCardRequested = output<void>();
   /** Emits the chosen customer id, or `null` to detach. */
   readonly assign = output<number | null>();
 

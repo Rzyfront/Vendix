@@ -8002,6 +8002,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La tarjeta de fidelidad de este cliente está bloqueada.',
   },
+  LOYALTY_REWARD_CARD_REQUIRED: {
+    code: 'LOYALTY_REWARD_CARD_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Esta tienda pide escanear la tarjeta del cliente para usar el premio.',
+  },
   LOYALTY_REWARD_STORE_CREDIT: {
     code: 'LOYALTY_REWARD_STORE_CREDIT',
     httpStatus: 422,
