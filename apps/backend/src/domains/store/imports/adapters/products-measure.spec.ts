@@ -1,6 +1,31 @@
 import type { UomRef } from '@common/money-kernel/uom-conversion';
 import { parseQuantityCell } from '../normalize/value-parsers';
-import { asksMeasure, columnDecimal, doubtfulQuantity, inexactCost, measureCard, measureNotices, measureRow, measuredData, needsColumn, readMeasureAnswer, withMeasure, withStatedUnits, type ColumnDecimal, type MeasureColumn } from './products-measure';
+import {
+  asksMeasure,
+  columnDecimal,
+  costInStock,
+  costUnitIn,
+  doubtfulQuantity,
+  inexactCost,
+  measureCard,
+  measureNotices,
+  measureRow,
+  measuredData,
+  needsColumn,
+  readInStock,
+  readMeasureAnswer,
+  stockBasis,
+  stockUnitOf,
+  stockedRow,
+  toStock,
+  withMeasure,
+  withStatedUnits,
+  withStocked,
+  withoutMeasure,
+  type ColumnDecimal,
+  type LiveRowInput,
+  type MeasureColumn,
+} from './products-measure';
 
 /** u5-55 · «12,375 kg» of the file → 12.375 g, $32.000 per kg and $21 per g, as the product editor saves it. */
 const CATALOG = new Map<string, UomRef>(
@@ -269,5 +294,96 @@ describe('products-measure (u5-55)', () => {
     const said = [{ name: 'Queso', data: row('7.5', '7.5', 'kg'), price: 1, cost: 1 }];
     expect(measureCard(said, null, CATALOG)?.details.message).not.toContain('enteras');
     expect(measureCard(said, null, CATALOG, true)?.details.message).toContain('Las cantidades enteras que no dicen su unidad se cargan por unidad.');
+  });
+});
+
+describe('un producto que la tienda ya lleva en otra unidad (u5-60)', () => {
+  const unit = (code: string) => CATALOG.get(code) as UomRef;
+  const cheese = { stock_uom: unit('g'), price_unit_quantity: 1000, pricing_type: 'weight' };
+  const read = (data: Record<string, unknown>, bare = false) => {
+    const reading = readInStock(data, unit('g'), CATALOG, null, bare);
+    return reading.kind === 'read' ? [reading.quantity, reading.notice] : [reading.kind, (reading as { code?: string }).code];
+  };
+  const live = (data: Record<string, unknown>, input: Partial<LiveRowInput> = {}) =>
+    stockedRow({
+      data,
+      product: cheese,
+      stock: unit('g'),
+      catalog: CATALOG,
+      answer: null,
+      counts: true,
+      adds: false,
+      file: { base_price: 32_000, sale_price: null, cost_price: null },
+      stored: { base_price: 32_000, sale_price: null, cost_price: 21 },
+      ...input,
+    });
+
+  it('una sola función convierte, exacta y con su signo', () => {
+    expect(toStock(7.5, unit('kg'), unit('g'))).toEqual({ quantity: 7_500 });
+    expect(toStock(-7.5, unit('kg'), unit('g'))).toEqual({ quantity: -7_500 });
+    expect(toStock(500, unit('g'), unit('kg'))).toEqual({ error: expect.stringContaining('no da un número entero de kg') });
+    expect(toStock(3_000_000, unit('kg'), unit('g'))).toEqual({ error: expect.stringContaining('más de lo que cabe') });
+    expect(toStock(1, unit('L'), unit('g'))).toBeNull();
+  });
+
+  it.each([
+    ['10 kg', row('10 kg', '10 kg'), [10_000, '10 kg entran como 10.000 g.']],
+    ['7,5 kg', row('7,5 kg', '7,5 kg'), [7_500, '7,5 kg entran como 7.500 g.']],
+    ['3 lb', row('3', '3', 'lb'), [1_500, '3 lb entran como 1.500 g.']],
+    ['500 g', row('500', '500', 'g'), [500, null]],
+    ['0', row('0', '0'), [0, null]],
+    ['sin unidad', row('10', '10'), ['error', 'stock_unit_required']],
+    ['la unidad solo en el título del precio', row('10', '10', '', { price: 'Precio por kg' }), ['error', 'stock_unit_required']],
+    ['und', row('10', '10', 'und'), ['error', 'stock_unit_not_converted']],
+    ['caja', row('10', '10', 'caja'), ['error', 'stock_unit_not_converted']],
+    ['otra dimensión', row('10', '10', 'ml'), ['error', 'stock_unit_not_converted']],
+    ['media milésima', row('0.0005', '0.0005', 'kg'), ['error', 'measure_not_exact']],
+    ['vacía', row('', ''), ['none', undefined]],
+  ])('la cantidad «%s»', (_name, data, expected) => {
+    expect(read(data)).toEqual(expected);
+  });
+
+  it('en la hoja de existencias un entero sin unidad va en la del producto, y se dice; con decimales, no', () => {
+    expect(read(row('10', '10'), true)).toEqual([10, 'Este producto lleva su inventario en g: la cantidad se lee como 10 g.']);
+    expect(read(row('7,5', '7.5'), true)).toEqual(['error', 'stock_unit_required']);
+  });
+
+  it('el error nombra la unidad del producto y cómo escribirla', () => {
+    const reading = readInStock(row('10', '10'), unit('g'), CATALOG);
+    expect(reading).toMatchObject({ message: expect.stringMatching(/lleva su inventario en g .*«10 kg» o «10 g»/) });
+  });
+
+  it('solo peso, volumen y largo tienen otra unidad; por unidades no hay nada que convertir', () => {
+    const each: UomRef = { code: 'unit', dimension: 'count', factor_to_base: 1 };
+    expect(stockUnitOf({ stock_uom: each })).toBeNull();
+    expect(stockBasis({ stock_uom: null })).toBeNull();
+    expect(stockBasis(cheese)).not.toBe(stockBasis({ ...cheese, price_unit_quantity: 1, pricing_type: 'unit' }));
+  });
+
+  it('la fila carga lo convertido y se puede volver a leer como la escribió el archivo', () => {
+    const data = row('10 kg', '10 kg');
+    const { stocked, issues } = live(data);
+    expect(issues).toEqual([expect.objectContaining({ field: 'stock_quantity', severity: 'warning', message: '10 kg entran como 10.000 g.' })]);
+    const marked = withStocked(data, stocked as NonNullable<typeof stocked>);
+    expect(measuredData(marked)).toMatchObject({ stock_quantity: '10000', base_price: '32000' });
+    expect(withoutMeasure(marked)).toEqual(data);
+  });
+
+  it('el precio va en la unidad que guarda el producto, o la fila lo pregunta', () => {
+    const pound = row('10', '10', 'kg', { price: 'Precio por lb' });
+    expect(live(pound, { file: { base_price: 16_000, sale_price: null, cost_price: null } }).stocked).toMatchObject({ base_price: 32_000 });
+    // 500 g a 32.000: es el precio que ya tiene, por kilo. A 40.000 nadie sabe de qué unidad es.
+    expect(live(row('500', '500', 'g')).stocked?.base_price).toBeUndefined();
+    const unclear = live(row('500', '500', 'g'), { file: { base_price: 40_000, sale_price: null, cost_price: null } });
+    expect(unclear.stocked).toBeNull();
+    expect(unclear.issues).toContainEqual(expect.objectContaining({ field: 'base_price', code: 'price_unit_unclear', severity: 'error' }));
+  });
+
+  it('el costo de una existencia inicial, por gramo', () => {
+    expect(costInStock(21_000, unit('kg'), unit('g'))).toEqual({ cost: 21, exact: true });
+    expect(costInStock(21_555, unit('kg'), unit('g'))).toEqual({ cost: 21.56, exact: false });
+    expect(costUnitIn(row('10', '10', 'kg'), unit('g'), CATALOG)?.code).toBe('kg');
+    expect(costUnitIn(row('10', '10'), unit('g'), CATALOG)?.code).toBe('g');
+    expect(costUnitIn(row('10', '10', 'kg', { cost: 'Costo por L' }), unit('g'), CATALOG)).toBeNull();
   });
 });
