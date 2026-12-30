@@ -1438,6 +1438,14 @@
                               }
                             </div>
                           }
+                          <!-- QUI-1512: la línea se empaca, como lo dice la comanda. -->
+                          @if (item.is_takeaway) {
+                            <div class="oi-desk-group" data-testid="order-item-takeaway">
+                              <app-badge variant="warning" size="sm">
+                                <span class="oi-desk-text"><app-icon name="shopping-bag" [size]="12" />Para llevar</span>
+                              </app-badge>
+                            </div>
+                          }
                           @if (row.note) {
                             <p
                               class="oi-desk-group flex items-start gap-1.5 rounded-xl border border-border bg-text-secondary/5 px-2 py-1 text-xs text-text-secondary"

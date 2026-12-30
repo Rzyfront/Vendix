@@ -14,6 +14,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { BadgeComponent } from '../../../../../../shared/components/badge/badge.component';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
@@ -134,6 +135,41 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
     request.flush({ success: true, data: { id: 1596, notes: 'todo sin sal', correction_document_ids } });
     expect(printCorrection).toHaveBeenCalledOnceWith(correction_document_ids);
     expect(page.noteEditorOpen()).toBeFalse();
+  });
+
+  it('QUI-1512 — con la orden ya entregada avisa que cocina no recibe la nota', () => {
+    const success = spyOn(TestBed.inject(ToastService), 'success');
+    const warning = spyOn(TestBed.inject(ToastService), 'warning');
+    const save = (state: string, status: string) => {
+      success.calls.reset();
+      warning.calls.reset();
+      const { page } = open();
+      const [item] = order(false).order_items;
+      page.order.set(order(false, {
+        state,
+        order_items: [{ ...item, kitchen_ticket_items: [{ kitchen_ticket_id: 90, status }] }],
+      }) as never);
+      page.openOrderNoteEditor();
+      page.noteEditorText.set('sin sal');
+      page.saveItemNote();
+      TestBed.inject(HttpTestingController)
+        .expectOne((r) => r.url.endsWith('/flow/notes'))
+        .flush({ success: true, data: { id: 1596, notes: 'sin sal' } });
+      return [success.calls.count(), warning.calls.count()];
+    };
+    expect(save('delivered', 'delivered')).toEqual([0, 1]);
+    expect(save('delivered', 'ready')).toEqual([1, 0]); // sigue en la pantalla de cocina
+    expect(save('processing', 'delivered')).toEqual([1, 0]);
+  });
+
+  it('QUI-1512 — el detalle dice qué líneas van «Para llevar»', () => {
+    const t = open();
+    const label = () => t.row()!.querySelector('[data-testid="order-item-takeaway"]');
+    expect(label()).toBeNull();
+    const [item] = order(false).order_items;
+    t.page.order.set(order(false, { order_items: [{ ...item, is_takeaway: true }] }) as never);
+    t.paint();
+    expect(label()!.textContent).toContain('Para llevar');
   });
 
   function open() {

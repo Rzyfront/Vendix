@@ -191,6 +191,23 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
       });
     });
 
+    it('agregar otra vez el mismo producto no hereda la nota ni «Para llevar»', () => {
+      const { component } = create();
+      const burger = { id: 30, name: 'Hamburguesa', base_price: 20000 } as unknown as Product;
+      component.addProduct(burger, null);
+      component.setNote(component.draft().at(-1)!, 'sin cebolla');
+      component.toggleTakeaway(component.draft().at(-1)!);
+      component.addProduct(burger, null);
+      component.addProduct(burger, null);
+      expect(component.changeSet().add).toEqual([
+        { product_id: 30, quantity: 1, notes: 'sin cebolla', is_takeaway: true },
+        { product_id: 30, quantity: 2 },
+      ]);
+      // «+» en la línea marcada sí suma a esa misma línea.
+      component.increment(component.draft().at(-2)!);
+      expect(component.changeSet().add![0].quantity).toBe(2);
+    });
+
     it('nota de la orden: solo viaja si cambió', () => {
       const { component } = create({ ...buildOrder(), notes: 'todo junto' } as Order);
       expect(component.orderNote()).toBe('todo junto');

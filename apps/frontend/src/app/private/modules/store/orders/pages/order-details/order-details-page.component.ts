@@ -8635,6 +8635,26 @@ export class OrderDetailsPageComponent {
     this.noteEditorItem.set(null);
   }
 
+  /**
+   * QUI-1512 — con la orden ya entregada o cerrada no sale hoja de corrección. Con
+   * pantalla, cocina aún la ve si el plato sigue en el tablero. `null` = nota general.
+   */
+  private kitchenMissesNote(item: OrderItem | null): boolean {
+    const order = this.order();
+    if (!order || !['shipped', 'delivered', 'finished'].includes(order.state)) return false;
+    const states = (item ? [item] : (order.order_items ?? []))
+      .filter((line) => line.cancelled_at == null)
+      .map((line) => this.kitchenStateFor(line)?.status)
+      .filter((status): status is string => !!status);
+    if (this.kitchenTicketPrint.isPhysicalKitchen()) {
+      return states.length > 0 || (!item && !!order.kitchen_paper_ticket_ids?.length);
+    }
+    return (
+      states.length > 0 &&
+      !states.some((status) => ['pending', 'in_preparation', 'ready'].includes(status))
+    );
+  }
+
   saveItemNote(): void {
     if (this.noteSaving()) return;
     const item = this.noteEditorItem();
@@ -8655,7 +8675,13 @@ export class OrderDetailsPageComponent {
           this.noteSaving.set(false);
           this.noteEditorOpen.set(false);
           this.noteEditorItem.set(null);
-          this.toastService.success('Nota actualizada');
+          if (this.kitchenMissesNote(item)) {
+            this.toastService.warning(
+              'Nota guardada, pero cocina no recibe este cambio: la orden ya se entregó o se cerró.',
+            );
+          } else {
+            this.toastService.success('Nota actualizada');
+          }
           this.refreshOrder();
         },
         error: (err: unknown) => {
@@ -9085,6 +9111,7 @@ export class OrderDetailsPageComponent {
       packageStock,
       hasDetails:
         attributes.length > 0 ||
+        !!item.is_takeaway ||
         !!note ||
         bookingPills.length > 0 ||
         !!item.price_override ||

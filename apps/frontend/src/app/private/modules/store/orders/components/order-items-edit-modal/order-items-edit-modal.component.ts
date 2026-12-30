@@ -29,7 +29,8 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
-import { bookingNoteText } from '../../../../../../shared/utils/booking-note.util';import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
+import { bookingNoteText } from '../../../../../../shared/utils/booking-note.util';
+import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ReasonChipsComponent } from '../../../../../../shared/components/reason-chips/reason-chips.component';
 import {
@@ -580,13 +581,26 @@ export class OrderItemsEditModalComponent {
     }
   }
 
-  private addToNewLine(source: OrderItemDraftLine): void {
-    const same = this.draft().find(
+  /**
+   * Línea nueva a la que se suma otra unidad del mismo producto. Una que ya tiene
+   * nota o «Para llevar» no sirve: la unidad agregada heredaría lo que nadie pidió.
+   */
+  private plainNewLine(
+    productId: number | null,
+    variantId: number | null,
+  ): OrderItemDraftLine | undefined {
+    return this.draft().find(
       (l) =>
         !l.existing &&
-        l.product_id === source.product_id &&
-        l.product_variant_id === source.product_variant_id,
+        l.product_id === productId &&
+        l.product_variant_id === variantId &&
+        !l.note.trim() &&
+        !l.takeaway,
     );
+  }
+
+  private addToNewLine(source: OrderItemDraftLine): void {
+    const same = this.plainNewLine(source.product_id, source.product_variant_id);
     if (same) {
       this.patchLine(same.key, same.quantity + 1);
       return;
@@ -687,9 +701,7 @@ export class OrderItemsEditModalComponent {
     if (this.hasVariants(product) && !variant) return;
 
     const variantId = variant?.id ?? null;
-    const same = this.draft().find(
-      (l) => !l.existing && l.product_id === product.id && l.product_variant_id === variantId,
-    );
+    const same = this.plainNewLine(product.id, variantId);
     if (same) {
       this.patchLine(same.key, same.quantity + 1);
       return;
