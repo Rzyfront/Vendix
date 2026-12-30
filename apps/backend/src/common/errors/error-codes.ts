@@ -8017,6 +8017,11 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Agrega a la venta el producto del premio.',
   },
+  LOYALTY_NOTICE_TEMPLATE_INVALID: {
+    code: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
+  },
 
   // MCP (Model Context Protocol)
   // Conexión de una IA externa (QUI-1385)

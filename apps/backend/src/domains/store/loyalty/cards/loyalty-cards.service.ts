@@ -42,7 +42,7 @@ import { LoyaltyTurnService } from './loyalty-turn.service';
 
 type Tx = Prisma.TransactionClient;
 
-const VERSION = {
+export const VERSION = {
   reward_product: { select: { name: true } },
   reward_variant: { select: { name: true, sku: true } },
   // Con qué producto cumple cada sede que comparte la tarjeta.
