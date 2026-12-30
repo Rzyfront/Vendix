@@ -44,6 +44,8 @@ export interface KitchenSheetItemInfo {
   lines?: string[];
   /** QUI-1506 — valor de la línea en esta comanda. Solo sale con `show_item_values`. */
   value?: number;
+  /** QUI-1507 — no se prepara: va al final, bajo «Para entregar». */
+  to_deliver?: boolean;
 }
 
 type Escape = (value: unknown) => string;
@@ -115,6 +117,9 @@ const NARROW: typeof WIDE = {
 const BASE_FONT_PT = 11;
 /** Rollo de 80 mm como mucho: en una hoja carta la comanda no se estira. */
 const MAX_WIDTH_MM = 76;
+
+/** Título de los productos que no se preparan (QUI-1507). */
+export const TO_DELIVER = 'Para entregar';
 
 export class KitchenSheet {
   private readonly info: KitchenSheetInfo;
@@ -224,7 +229,15 @@ export class KitchenSheet {
 
   items(sectionId: string): string {
     const items = this.data.items ?? [];
-    return `<div class="ks ks-items" data-section-id="${this.esc(sectionId)}">${items.map((item) => this.item(item)).join('')}${this.footer(items)}</div>`;
+    return `<div class="ks ks-items" data-section-id="${this.esc(sectionId)}">${items
+      .map((item, at) => `${this.deliverTitle(items, at)}${this.item(item)}`)
+      .join('')}${this.footer(items)}</div>`;
+  }
+
+  /** QUI-1507 — separa lo que se entrega sin preparar de los platos. */
+  private deliverTitle(items: StandardPrintItem[], at: number): string {
+    if (!items[at].kitchen?.to_deliver || items[at - 1]?.kitchen?.to_deliver) return '';
+    return `<div class="ks-deliver"${this.fitStyle(TO_DELIVER, this.size.total, this.room)}>${TO_DELIVER}</div>`;
   }
 
   private item(item: StandardPrintItem): string {
@@ -269,10 +282,15 @@ export class KitchenSheet {
 
   private footer(items: StandardPrintItem[]): string {
     if (this.info.mark === 'CANCELADO') return '';
-    const total = items
+    // Lo «Para entregar» no se cuenta como plato; si no hay platos, se cuenta aparte.
+    const dishes = items.filter((item) => !item.kitchen?.to_deliver);
+    const total = (dishes.length ? dishes : items)
       .filter((item) => item.kitchen?.mark !== 'CANCELADO')
       .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
-    const noun = this.info.several_areas ? 'producto' : isDrinksArea(text(this.info.area)) ? 'bebida' : 'plato';
+    const noun =
+      this.info.several_areas || !dishes.length
+        ? 'producto'
+        : isDrinksArea(text(this.info.area)) ? 'bebida' : 'plato';
     const count = `${quantity(total)} ${noun}${total === 1 ? '' : 's'}`;
     const rest = text(this.info.rest);
     const restWidth = this.room - textEm(count) * this.size.total - 14;
@@ -322,7 +340,13 @@ export class KitchenSheet {
     .ks-dish .ks-box { margin-top: ${mm(10)}; }
     .ks-foot { display: flex; justify-content: space-between; align-items: baseline; column-gap: ${mm(14)}; margin-top: ${mm(20)}; border-top: ${mm(3)} dashed #000; padding-top: ${mm(13)}; font-size: ${mm(s.total)}; break-inside: avoid; }
     .ks-foot > span:first-child { flex: none; }
-    .ks-rest { text-align: right; font-size: ${mm(s.rest)}; }${this.showValues ? this.valueCss() : ''}`;
+    .ks-rest { text-align: right; font-size: ${mm(s.rest)}; }${this.showValues ? this.valueCss() : ''}${
+      this.data.items?.some((item) => item.kitchen?.to_deliver)
+        ? `
+    .ks-deliver { margin-top: ${mm(20)}; border-top: ${mm(3)} dashed #000; padding-top: ${mm(13)}; font-size: ${mm(s.total)}; break-after: avoid; }
+    .ks-items > .ks-deliver:first-child { margin-top: 0; border-top: 0; }`
+        : ''
+    }`;
   }
 
   /**

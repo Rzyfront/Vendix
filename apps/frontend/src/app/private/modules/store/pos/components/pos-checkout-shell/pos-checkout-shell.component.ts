@@ -4363,8 +4363,8 @@ export class PosCheckoutShellComponent {
             updated?.order?.order_items ?? [],
             items,
           );
-          // …y de esos, solo los `prepared` que el cajero no marcó "usar
-          // stock". Mandar un retail al KDS le pondría
+          // …y de esos, los de la comanda en papel y los `prepared` que el
+          // cajero no marcó "usar stock". Mandar un retail al KDS le pondría
           // `inventory_consumed_at_fire=true` y el pago dejaría de descontar
           // su stock (ver skill vendix-restaurant-ops).
           const orderItemIds = this.preparedItemIdsFromOrder(
@@ -4598,7 +4598,9 @@ export class PosCheckoutShellComponent {
     return ids;
   }
 
+  /** Lo que se envía a cocina: platos y, en física, lo que solo va en la comanda (QUI-1507). */
   private preparedItemIdsFromOrder(order: any): number[] {
+    const onPaper = new Set<number>(order?.kitchen_paper_pending_item_ids ?? []);
     const items: any[] = order?.order_items ?? [];
     const cart = this.cartState()?.items ?? [];
     const skipKdsKeys = new Set<string>();
@@ -4615,7 +4617,8 @@ export class PosCheckoutShellComponent {
           it?.product?.product_type === 'prepared' ||
           it?.product_type === 'prepared' ||
           // La cuenta de mesa solo trae `item_type` (tipo al crear la línea).
-          it?.item_type === 'prepared',
+          it?.item_type === 'prepared' ||
+          onPaper.has(Number(it?.id)),
       )
       .map((it) => {
         const pid = Number(it?.product_id);

@@ -2498,6 +2498,13 @@ export class OrderDetailsPageComponent {
    * "Enviar a cocina" UI only when this is non-empty.
    */
   readonly pendingKitchenItems = computed<OrderItem[]>(() => {
+    const waiting = new Set(this.unfiredKitchenItems().map((it) => it.id));
+    // QUI-1507 — cocina física: también lo que solo va en la comanda.
+    for (const id of this.order()?.kitchen_paper_pending_item_ids ?? []) waiting.add(id);
+    return (this.order()?.order_items ?? []).filter((it) => waiting.has(it.id));
+  });
+  /** Lo que la cocina o su estación deben recibir: la orden espera por ello. */
+  private readonly unfiredKitchenItems = computed<OrderItem[]>(() => {
     const order = this.order();
     if (!order?.order_items) return [];
     // QUI-1278 — productos con entrega por KDS aún sin enviar (el backend
@@ -3311,7 +3318,7 @@ export class OrderDetailsPageComponent {
 
   readonly kitchenBlocksWholeOrder = computed<boolean>(
     () =>
-      this.pendingKitchenItems().length > 0 ||
+      this.unfiredKitchenItems().length > 0 ||
       this.undeliveredKitchenItems().length > 0,
   );
 
@@ -3478,7 +3485,7 @@ export class OrderDetailsPageComponent {
         type: 'alert',
         color: 'info',
         icon: 'chef-hat',
-        label: `Hay ${this.pendingKitchenItems().length + this.undeliveredKitchenItems().length} plato(s) pendientes de cocina. Entrega o cancela esos platos antes de despachar toda la orden; los productos directos se pueden entregar por separado.`,
+        label: `Hay ${this.unfiredKitchenItems().length + this.undeliveredKitchenItems().length} plato(s) pendientes de cocina. Entrega o cancela esos platos antes de despachar toda la orden; los productos directos se pueden entregar por separado.`,
       } as OrderActionConfig);
     }
 
@@ -8705,6 +8712,8 @@ export class OrderDetailsPageComponent {
         ids.add(row.kitchen_ticket_id);
       }
     }
+    // QUI-1507 — física imprime la primera: los platos van antes.
+    for (const id of this.order()?.kitchen_paper_ticket_ids ?? []) ids.add(id);
     return Array.from(ids);
   });
 

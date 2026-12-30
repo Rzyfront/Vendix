@@ -351,3 +351,35 @@ describe('textos de la comanda', () => {
     expect(isDrinksArea('Barra de sushi')).toBe(false);
   });
 });
+
+/**
+ * QUI-1507 — 1 hamburguesa y 2 gaseosas: arriba la hamburguesa, y al final
+ * «Para entregar» con las 2 gaseosas.
+ */
+describe('QUI-1507 · «Para entregar»', () => {
+  const burger = { index: 1, quantity: 1, product_name: 'Hamburguesa' };
+  const soda = {
+    index: 2, quantity: 2, product_name: 'Gaseosa', notes: 'Bien fría',
+    kitchen: { lines: ['Manzana'], to_deliver: true },
+  };
+
+  it.each([['80 mm', factory()], ['58 mm', on58(factory())]])('%s: va aparte y al final', (_l, definition) => {
+    const html = print(order({ items: [burger, soda, { ...soda, product_name: 'Agua' }] }), definition);
+    const at = ['Hamburguesa', 'Para entregar', 'Gaseosa', 'Manzana', 'Bien fría', 'Agua'].map((t) => html.indexOf(t));
+    expect(at.every((n) => n >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(html.match(/Para entregar/g)).toHaveLength(1);
+    expect(html).toContain('<span>1 plato</span>');
+  });
+
+  it('solo bebidas: cuenta productos, no platos', () => {
+    const html = print(order({ items: [soda] }));
+    expect(html).toContain('Para entregar');
+    expect(html).toContain('<span>2 productos</span>');
+  });
+
+  it('sin esos productos la comanda no cambia, ni en su hoja de estilos', () => {
+    const html = composer.compose(factory(), order({ items: [burger] }) as any, 'dummy');
+    expect(html).not.toContain('ks-deliver');
+  });
+});

@@ -2352,7 +2352,8 @@ export class PaymentsService {
         // required because the auto-fire runs later in the same
         // closure.
         const orderKitchenTickets = await tx.kitchen_tickets.findMany({
-          where: { order_id: order.id, status: { not: 'cancelled' } },
+          // QUI-1507 — una hoja sin platos no deja la venta esperando cocina.
+          where: { order_id: order.id, status: { not: 'cancelled' }, items: { some: {} } },
           select: { id: true },
         });
         let hasKitchenItems = (orderKitchenTickets?.length ?? 0) > 0;
@@ -2905,6 +2906,8 @@ export class PaymentsService {
         // fire de arriba ya los envió en su mismo ticket; sin platos se envían
         // aquí. No toca inventario. Un pedido programado espera la agenda.
         let kdsDeliveryTicketIds: number[] = [];
+        // QUI-1507 — cocina física: cuántos productos salieron solo en papel.
+        let paperItemCount = 0;
         if (
           !createPosPaymentDto.is_draft &&
           kitchenFireResult === null &&
@@ -2914,8 +2917,10 @@ export class PaymentsService {
             tx,
             order.store_id,
             order.id,
+            { paper: true },
           );
           kdsDeliveryTicketIds = delivery.createdTicketIds;
+          paperItemCount = delivery.paperItemIds?.length ?? 0;
           if (delivery.orderItemIds.length > 0) {
             hasKitchenItems = true;
           }
@@ -3894,6 +3899,7 @@ export class PaymentsService {
           closed_session_id: orderCreation.closedSessionId ?? null,
           // QUI-1278 — tickets «Por entregar» creados sin fire; SSE tras el commit.
           kds_delivery_ticket_ids: kdsDeliveryTicketIds,
+          paper_item_count: paperItemCount,
           // La proyección canónica devuelve la sesión pagada; la emisión
           // correspondiente ocurre exclusivamente después del commit.
           paid_session_id: paidSessionId,
@@ -4065,6 +4071,16 @@ export class PaymentsService {
           ctxStoreId,
           result.kds_delivery_ticket_ids,
         );
+        // QUI-1507 — la caja imprime esta hoja igual que la de un plato. Va
+        // después del aviso `kitchen.fired`: aquí no hubo consumo ni costo.
+        if (result.paper_item_count > 0) {
+          result.kitchen_fire = {
+            fired_count: result.paper_item_count,
+            kitchen_ticket_id: result.kds_delivery_ticket_ids[0],
+            kitchen_ticket_ids: result.kds_delivery_ticket_ids,
+            cogs_total: 0,
+          };
+        }
       }
 
       // QUI-1458 — en segundo plano: lo que no se prepara queda entregado con la

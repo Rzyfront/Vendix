@@ -2265,7 +2265,15 @@ export class EcommerceTablesService {
           );
         },
       );
-      if (!fireResult) return false;
+      if (!fireResult) {
+        // QUI-1507 — solo bebidas en cocina física: sale su hoja. Con pantalla, el
+        // alta ya las mandó a su estación y aquí no queda nada.
+        return (
+          (await this.kitchenFireService.sendPendingDeliveryLines(order_id, {
+            fromServer: true,
+          })) != null
+        );
+      }
       fired = true;
 
       await this.kitchenFireService.emitKitchenFiredAfterCommit(

@@ -154,10 +154,17 @@ export class KitchenAutoFireService {
       },
     });
     for (const { id, order_id, order } of due) {
-      if (CLOSED_STATES.has(order.state) || order.state === 'draft') continue;
+      // QUI-1507 — solo bebidas y ya cobrado: en cocina física su hoja sale a la hora.
+      const paidAhead = order.state === 'finished';
+      if ((CLOSED_STATES.has(order.state) && !paidAhead) || order.state === 'draft') continue;
       if (awaitsPayment(order)) continue;
       try {
-        await this.scheduledProduction.sendToKitchen(id);
+        if (paidAhead) {
+          await this.kitchenFire.sendPendingDeliveryLines(order_id, {
+            allowScheduled: true,
+            fromServer: true,
+          });
+        } else await this.scheduledProduction.sendToKitchen(id);
       } catch (error) {
         if (isNothingToSend(error) || this.told.has(id)) continue;
         this.told.add(id);

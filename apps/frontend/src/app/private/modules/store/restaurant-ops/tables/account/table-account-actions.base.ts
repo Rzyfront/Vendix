@@ -244,11 +244,18 @@ export abstract class TableAccountActions {
     return item.item_type === 'prepared';
   }
 
-  /** Pending items that are also `prepared` and still alive (visible kitchen targets). */
+  /** Pending `prepared` items still alive, plus what only goes on the paper ticket (QUI-1507). */
   protected readonly pendingPreparedItems = computed<TableSessionOrderItem[]>(() =>
     this.items().filter(
-      (it) => this.isPrepared(it) && !it.cancelled_at && !this.isItemFired(it),
+      (it) =>
+        !it.cancelled_at &&
+        ((this.isPrepared(it) && !this.isItemFired(it)) || this.paperPendingIds().has(it.id)),
     ),
+  );
+
+  /** QUI-1507 — cocina física: lo elegido que no se prepara y aún no sale en la comanda. */
+  protected readonly paperPendingIds = computed<ReadonlySet<number>>(
+    () => new Set(this.session()?.order?.kitchen_paper_pending_item_ids ?? []),
   );
 
   /** True when at least one prepared dish is still pending fire. */
@@ -850,7 +857,12 @@ export abstract class TableAccountActions {
             this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true
           ) {
             const newIds = (this.items() ?? [])
-              .filter((it) => !beforeIds.has(it.id) && this.isPrepared(it) && !this.isItemFired(it))
+              .filter(
+                (it) =>
+                  !beforeIds.has(it.id) &&
+                  ((this.isPrepared(it) && !this.isItemFired(it)) ||
+                    this.paperPendingIds().has(it.id)),
+              )
               .map((it) => it.id);
             const order = this.session()?.order;
             if (newIds.length > 0 && order) {

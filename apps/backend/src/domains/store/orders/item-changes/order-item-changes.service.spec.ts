@@ -69,6 +69,7 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
   const db: any = {
     orders: { findFirst: jest.fn().mockResolvedValue(order), update: jest.fn() },
     order_events: { findMany: jest.fn().mockResolvedValue([]) },
+    store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
     order_items: {
       findMany: jest.fn().mockResolvedValue(lines),
@@ -561,6 +562,64 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(data.skip_kds).toBe(false);
     expect(data).not.toHaveProperty('fulfillment_destination');
     expect(ctx.db.stock_levels.findMany).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1507 — bajar una bebida que ya salió en la comanda física', () => {
+    const soda = (over: Record<string, any> = {}) =>
+      mkLine(1, {
+        quantity: 3, total_price: 30, skip_kds: false,
+        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, kds_delivery: true },
+        ...over,
+      });
+    const lower = async (o: { mode?: string; task?: any; printed?: boolean } = {}) => {
+      const emitter = { emit: jest.fn() };
+      const ctx = build([soda()], {}, emitter);
+      ctx.db.store_settings.findFirst.mockResolvedValue({
+        settings: { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: o.mode ?? 'selected' } },
+      });
+      ctx.db.stores.findFirst = jest.fn().mockResolvedValue({ industries: ['restaurant'] });
+      ctx.db.order_events.findMany.mockImplementation(async ({ where }: any) =>
+        o.printed !== false && where?.event_type?.in?.includes('kitchen_fired')
+          ? [{
+              event_type: 'kitchen_fired', order_item_id: null,
+              payload: {
+                ticket_ids: [90],
+                paper_items: [{ order_item_id: 1, product_id: 11, product_variant_id: null, quantity: 3 }],
+              },
+            }]
+          : [],
+      );
+      ctx.db.kitchen_print_tasks = {
+        findMany: jest.fn().mockResolvedValue(o.task ? [{ kitchen_ticket_id: 90, ...o.task }] : []),
+        findFirst: jest.fn().mockResolvedValue(o.task ?? null),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      const result: any = await applyV(ctx, { update: [{ order_item_id: 1, quantity: 1 }] });
+      const asked = emitter.emit.mock.calls.filter(([name]) => name === 'kitchen.print_requested').length;
+      return { ctx, result, asked };
+    };
+
+    it('de 3 a 1: la pantalla que guardó imprime la corrección', async () => {
+      const { result, asked } = await lower();
+      expect(result.kitchen.correction_document_ids).toEqual(['90:correction:-1:2:3']);
+      expect(asked).toBe(0);
+    });
+
+    it('si la comanda la sacó el servidor, la corrección sale por la misma impresora', async () => {
+      const { ctx, result, asked } = await lower({
+        task: { status: 'printed', error_code: null, claim_id: null },
+      });
+      expect(result.kitchen.correction_document_ids).toBeUndefined();
+      expect(ctx.db.kitchen_print_tasks.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        kind: 'correction', kitchen_ticket_id: 90, document_id: '90:correction:-1:2:3',
+      });
+      expect(asked).toBe(1);
+    });
+
+    it('con «No», o si aún no había salido, no imprime nada', async () => {
+      expect((await lower({ mode: 'off' })).result.kitchen.correction_document_ids).toBeUndefined();
+      expect((await lower({ printed: false })).result.kitchen.correction_document_ids).toBeUndefined();
+    });
   });
 
   it('g) descuento line-driven: quitar una línea con descuento lo baja en ese monto', async () => {

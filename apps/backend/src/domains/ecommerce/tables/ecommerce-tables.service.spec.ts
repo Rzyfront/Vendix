@@ -901,6 +901,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
           firedItemIds: ids,
         }));
         kitchenFireService.emitKitchenFiredAfterCommit = jest.fn();
+        kitchenFireService.sendPendingDeliveryLines = jest.fn().mockResolvedValue(null);
         return (service as any).tryAutoFire(STORE_ID, ORDER_ID);
       };
 
