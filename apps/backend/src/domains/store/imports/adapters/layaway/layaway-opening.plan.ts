@@ -388,6 +388,28 @@ function byInstallment(lines: readonly Line[]): { parts: Line[][]; loose: Line[]
   return { parts, loose };
 }
 
+/**
+ * A unit cancelled beside others leaves in its installment only the ones that
+ * go on there: one more of that product anywhere else may be the cancelled
+ * one. Returns those rows, all of them of the same product as `out`.
+ */
+function mayBeCancelled(out: Line, whole: readonly Line[], index: ProductIndex): Line[] {
+  const product = namedBy(out, index);
+  if (product === null) return [];
+  const { parts, loose } = byInstallment(whole);
+  const of = (rows: readonly Line[]): Line[] => rows.filter((l) => !isCancelled(l) && !isOver(l) && namedBy(l, index) === product);
+  const units = (rows: readonly Line[]): Decimal => sumOf(rows.map((l) => l.quantity ?? D(1)));
+  const more = (rows: readonly Line[], than: readonly Line[]): boolean => rows.length > than.length || units(rows).gt(units(than));
+  const own = parts.find((rows) => rows.includes(out));
+  // Only a number, or nothing: it is of no installment, and what counts is the one that says most.
+  const by_installment = !!own && !!(out.part.date || out.part.amount);
+  const sure = by_installment
+    ? of(own as Line[]).filter(isStated)
+    : parts.map((rows) => of(rows).filter(isStated)).reduce<Line[]>((most, rows) => (more(rows, most) ? rows : most), []);
+  // Without installment, a row is another unit: it is in doubt only when it does not say its status.
+  return [...parts.map(of).filter((rows) => more(rows, sure)).flat(), ...of(loose).filter((l) => !isStated(l))];
+}
+
 /** One thing that is set aside, as its rows write it. */
 interface Article {
   line: Line;
@@ -486,7 +508,12 @@ function itemsOf(lines: readonly Line[], total: Decimal, index: ProductIndex, na
   // With another error in the plan, that one goes first.
   for (const { line, product } of failed(lines) ? [] : articles.filter((a) => a.rows.every(hasEnded))) {
     if (isOver(line)) line.issues.push(deliveredIssue(name));
-    else line.issues.push(issue('status', 'plan_status_unclear', `«${product.name}» viene aparte en esta fila cancelada del plan ${name}: si se canceló el producto, quita la fila; si solo es la cuota, déjala sin producto.`));
+    else {
+      const only = articles.every((a) => a.rows.every(hasEnded));
+      line.issues.push(issue('status', 'plan_status_unclear', only
+        ? `«${product.name}» solo viene en esta fila cancelada del plan ${name}: si solo se canceló la cuota, escribe «Pagada» o repite el producto en la cuota que sigue; si se canceló el producto, quita la fila y escribe en las demás el que sigue apartado.`
+        : `«${product.name}» viene aparte en esta fila cancelada del plan ${name}: si se canceló el producto, quita la fila; si solo es la cuota, déjala sin producto.`));
+    }
   }
   const items = articles
     .sort((a, b) => lines.indexOf(a.line) - lines.indexOf(b.line))
@@ -702,13 +729,18 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     const out = whole.filter((l) => isCancelled(l) && (!is_part(l) || beside(l, live.filter(isStated))));
     leaveOut(out.map((l) => l.row.id), 'plan_line_cancelled', 'No se carga: esta fila está cancelada o anulada; el resto del plan sí entra.', 'status');
     // What was left out comes back with no status, or that row had no installment and may speak of the whole plan: nobody guesses.
-    const back = unstated.filter((l) => out.some((o) => {
-      if (!is_part(o) && current.length === 0) return true;
-      const product = namedBy(o, index);
-      return product !== null && product === namedBy(l, index) && !current.some((c) => namedBy(c, index) === product);
-    }));
-    if (back.length > 0) {
-      back.forEach((l) => unclear(l, 'cancelada'));
+    const again = out.map((o) => ({ o, rows: mayBeCancelled(o, whole, index) })).filter(({ rows: found }) => found.length > 0);
+    const back = unstated.filter((l) => again.some(({ rows: found }) => found.includes(l)) || (current.length === 0 && out.some((o) => !is_part(o))));
+    if (back.length > 0 || again.length > 0) {
+      for (const l of back) {
+        const elsewhere = again.some(({ o, rows: found }) => is_part(o) && hasPart(l) && found.includes(l) && !sameInstallment(o.part, l.part));
+        if (!elsewhere) unclear(l, 'cancelada');
+        else l.issues.push(issue('status', 'plan_status_unclear', `El plan ${name} tiene «${l.product ?? l.sku}» cancelado en otra cuota y esta fila no trae estado: escribe «Vigente» en las dos si sigue apartado, o «Cancelado» si también lo está.`));
+      }
+      // Every row says its status and they do not agree.
+      for (const { o, rows: found } of again.filter(({ rows: all }) => all.every(isStated))) {
+        o.issues.push(issue('status', 'plan_status_unclear', `«${o.product ?? o.sku}» está cancelado en esta fila, pero otra cuota del plan ${name} trae más unidades vigentes (fila ${list(found.map((l) => String(l.row.row_number)))}): escribe «Cancelado» también allá, o «Vigente» aquí si sigue apartado.`));
+      }
       out.forEach((l) => rows.delete(l.row.id));
       settle(whole, name);
       continue;
@@ -755,8 +787,9 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
       const going = states.filter((l) => !isOver(l));
       const here = new Set(live.filter((l) => !isOver(l)).map((l) => namedBy(l, index)).filter((key) => key !== null));
       const gone = (l: Line): boolean => here.size > 0 && namedBy(l, index) !== null && !here.has(namedBy(l, index) as string);
-      for (const line of states.filter((l) => isOver(l) && (gone(l) || !is_part(l) || beside(l, going)))) {
-        line.issues.push(deliveredIssue(name));
+      for (const line of states.filter(isOver)) {
+        if (gone(line) || !is_part(line) || beside(line, going)) line.issues.push(deliveredIssue(name));
+        else line.issues.push(issue('status', 'plan_line_delivered', `Esta cuota dice que ya terminó o se entregó, pero otra del plan ${name} sigue: el plan entra como vigente y aparta su producto. Si ya se entregó, escribe «Entregado» en todas sus filas o quítalas.`, 'warning'));
       }
     }
 

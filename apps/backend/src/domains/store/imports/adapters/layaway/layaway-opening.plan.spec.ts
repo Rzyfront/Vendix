@@ -298,6 +298,55 @@ describe('u6-10 · plan de los planes separe', () => {
       expect(rows.map((_, i) => said(found, i + 1)[0])).toEqual(rows.map(() => 'error'));
     });
 
+    // Round 3: units, not products. A cancelled one leaves in its installment only those that go on there.
+    const [p1, p2] = half;
+    const on = { status: 'Vigente' };
+    const off = { status: 'Cancelado' };
+    const at_150 = { quantity: 1, unit_price: '150.000' };
+    it.each([
+      ['uno vigente y otro cancelado, y los dos vuelven sin estado', [{ ...p1, ...at_150, ...on }, { ...p1, ...at_150, ...off }, { ...p2, ...at_150 }, { ...p2, ...at_150 }], [3, 4]],
+      ['lo mismo, con la cuota sin estado primero', [p2, p2, { ...p1, ...on }, { ...p1, ...off }], [1, 2]],
+      ['los dos vuelven, uno con estado', [{ ...p1, ...on }, { ...p1, ...off }, { ...p2, ...on }, p2], [4]],
+      ['vuelve en una sola fila con las dos unidades', [{ ...p1, ...at_150, ...on }, { ...p1, ...at_150, ...off }, { ...p2, quantity: 2 }], [3]],
+      ['dos vigentes en una cuota y uno cancelado en la otra', [{ ...p1, ...on }, { ...p1, ...on }, { ...p2, ...on }, { ...p2, ...off }], [4]],
+      ['cancelado en una cuota y vigente en la otra', [{ ...p1, ...on }, { ...p1, ...radio, ...off }, { ...p2, ...on }, { ...p2, ...radio, ...on }], [2]],
+      ['vigente, cancelado y otro sin estado en la misma cuota', [{ ...p1, ...on }, { ...p1, ...off }, p1], [3]],
+      ['cancelado en su cuota y otro sin cuota ni estado', [{ ...p1, ...on }, { ...p1, ...off }, none], [3]],
+      ['cancelado sin cuota, uno vigente y dos sin estado', [{ ...none, ...off }, { ...p1, ...on }, p2, p2], [3, 4]],
+    ] as const)('unidades del mismo producto, %s: pide aclararlo', (_what, rows, at) => {
+      const found = of(rows);
+      expect(found.drafts).toEqual([]);
+      expect(rows.map((_, i) => i + 1).filter((id) => said(found, id)[1].includes('plan_status_unclear'))).toEqual(at);
+      expect(rows.map((_, i) => said(found, i + 1)[0])).toEqual(rows.map(() => 'error'));
+    });
+
+    it.each([
+      ['uno vigente y otro cancelado en las dos cuotas', [{ ...p1, ...on }, { ...p1, ...off }, { ...p2, ...on }, { ...p2, ...off }], 1],
+      ['uno vigente y otro cancelado, y uno solo sin estado después', [{ ...p1, ...on }, { ...p1, ...off }, p2], 1],
+      ['dos vigentes y uno cancelado, y los dos sin estado después', [{ ...p1, ...on }, { ...p1, ...on }, { ...p1, ...off }, p2, p2], 2],
+      ['cancelado sin cuota y uno vigente en las dos cuotas', [{ ...none, ...off }, { ...p1, ...on }, { ...p2, ...on }], 1],
+    ] as const)('unidades del mismo producto, %s: aparta solo lo que sigue', (_what, rows, count) => {
+      const found = of(rows);
+      expect(units(found).reduce((sum, [, quantity]) => sum + (quantity as number), 0)).toBe(count);
+    });
+
+    it('entregado en una cuota y el mismo producto en otra: entra uno, con aviso', () => {
+      for (const other of [c2, { ...c2, ...on }]) {
+        const found = of([{ ...c1, status: 'Entregado' }, other]);
+        expect([units(found), said(found)]).toEqual([[['TV-1', 1]], ['create', ['plan_line_delivered']]]);
+        expect(found.rows.get(1)!.issues[0].severity).toBe('warning');
+      }
+    });
+
+    it('el producto solo viene en la cuota cancelada: lo que aconseja el error sirve', () => {
+      const bare = { ...c2, ...on, product_sku: null };
+      const found = of([{ ...c1, status: 'Cancelada' }, bare]);
+      expect([said(found), found.drafts]).toEqual([['error', ['plan_status_unclear']], []]);
+      expect(words(found)).toMatch(/escribe «Pagada» o repite el producto/);
+      expect(units(of([{ ...c1, status: 'Pagada' }, bare]))).toEqual([['TV-1', 1]]);
+      expect(units(of([{ ...c1, status: 'Cancelada' }, { ...bare, product_sku: 'TV-1' }]))).toEqual([['TV-1', 1]]);
+    });
+
     it('lo que sigue vigente manda en la cantidad, no lo que terminó en otra cuota', () => {
       const priced_at = (quantity: number, unit_price: string) => ({ quantity, unit_price });
       expect(units(of([{ ...c1, ...priced_at(2, '150.000'), status: 'Entregado' }, { ...c2, ...priced_at(1, '300.000') }]))).toEqual([['TV-1', 1]]);
