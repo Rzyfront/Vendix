@@ -45,6 +45,7 @@ import {
   captureMetaAdReferral,
   parseMetaAdReferral,
 } from './meta-ad-referral';
+import { THUMBNAIL_MIME, whatsappMediaThumbnail } from './whatsapp-media-thumbnail';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
   NOTIFICATION_FLOW_WHATSAPP_RESTORED,
@@ -56,6 +57,8 @@ const PROVIDER = 'meta_cloud';
 /** QUI-1217 (9C): any customer message within 72 h counts as a reply. */
 const CAMPAIGN_REPLY_WINDOW_MS = 72 * 60 * 60 * 1000;
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
+/** QUI-1524: only these get a thumbnail for the chat bubble. */
+const THUMBNAIL_TYPES = ['image', 'sticker'];
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MEDIA_TIMEOUT_MS = 20_000;
 /** Size of `crm_conversations.contact_name`. */
@@ -148,6 +151,10 @@ interface StoredMedia {
   mime?: string;
   filename?: string;
   s3_key?: string;
+  /** Small WebP of a photo or sticker; absent when it could not be made. */
+  thumb_key?: string;
+  /** Size of the original file. */
+  size_bytes?: number;
   error?: string;
 }
 
@@ -1502,11 +1509,7 @@ export class MetaWhatsappInboundService {
 
     try {
       const resolved = await this.messaging.toResolvedChannel(channel);
-      media.s3_key = await this.copyMediaToS3(
-        channel.store_id,
-        resolved,
-        media,
-      );
+      await this.copyMediaToS3(channel.store_id, resolved, media);
     } catch (error) {
       const reason = (error as Error)?.message ?? 'unknown';
       if (!options.isLastAttempt) {
@@ -1520,11 +1523,12 @@ export class MetaWhatsappInboundService {
     return [media];
   }
 
+  /** Stores the file and writes its key, size and thumbnail on `media`. */
   private async copyMediaToS3(
     storeId: number,
     channel: ResolvedChannel,
     media: StoredMedia,
-  ): Promise<string> {
+  ): Promise<void> {
     if (!channel.access_token) throw new Error('channel has no access token');
     const headers = { Authorization: `Bearer ${channel.access_token}` };
 
@@ -1557,8 +1561,37 @@ export class MetaWhatsappInboundService {
     const mime = info.mime_type || media.mime || 'application/octet-stream';
     media.mime = mime;
     const extension = EXTENSIONS[mime.split(';')[0].trim()] ?? 'bin';
-    const key = `${await this.storeBasePath(storeId)}/crm/whatsapp-media/${media.media_id}.${extension}`;
-    return this.s3.uploadFile(buffer, key, mime);
+    const folder = `${await this.storeBasePath(storeId)}/crm/whatsapp-media`;
+    media.s3_key = await this.s3.uploadFile(
+      buffer,
+      `${folder}/${media.media_id}.${extension}`,
+      mime,
+    );
+    media.size_bytes = buffer.length;
+
+    if (THUMBNAIL_TYPES.includes(media.type) && mime.startsWith('image/')) {
+      const thumbKey = await this.storeThumbnail(
+        buffer,
+        `${folder}/thumb_${media.media_id}.webp`,
+      );
+      if (thumbKey) media.thumb_key = thumbKey;
+    }
+  }
+
+  /** Best effort: without a thumbnail the inbox shows the original. */
+  private async storeThumbnail(
+    file: Buffer,
+    key: string,
+  ): Promise<string | null> {
+    try {
+      const thumbnail = await whatsappMediaThumbnail(file);
+      return await this.s3.uploadFile(thumbnail, key, THUMBNAIL_MIME);
+    } catch (error) {
+      this.logger.warn(
+        `No thumbnail ${key}: ${(error as Error)?.message ?? 'unknown'}`,
+      );
+      return null;
+    }
   }
 
   private async storeBasePath(storeId: number): Promise<string> {
