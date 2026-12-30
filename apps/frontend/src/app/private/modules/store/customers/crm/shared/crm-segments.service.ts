@@ -272,10 +272,13 @@ export class CrmSegmentsService {
       .pipe(map((r) => r.data));
   }
 
-  /** When a send confirmed now, or for `at`, goes out (QUI-1495). */
-  campaignSendWindow(at: string | null): Observable<CampaignSendWindow> {
+  /**
+   * When a send confirmed now, or for `at`, goes out (QUI-1495). For the
+   * loyalty card, when its notice sounds: the benefit is there before.
+   */
+  campaignSendWindow(at: string | null, channel?: 'loyalty_card'): Observable<CampaignSendWindow> {
     return this.http
-      .get<ApiResponse<CampaignSendWindow>>(`${this.campaignsUrl}/send-window`, { params: toParams({ at }) })
+      .get<ApiResponse<CampaignSendWindow>>(`${this.campaignsUrl}/send-window`, { params: toParams({ at, channel }) })
       .pipe(map((r) => r.data));
   }
 

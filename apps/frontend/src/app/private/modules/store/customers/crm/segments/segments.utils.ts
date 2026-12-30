@@ -44,6 +44,8 @@ export interface FieldDef {
   operators: readonly SegmentOperator[];
   /** Fixed options of `enum` fields. */
   options?: readonly SelectOption[];
+  /** Only offered to stores with the loyalty card (QUI-1492). */
+  loyalty?: true;
 }
 
 const CONSENT_OPTIONS: SelectOption[] = Object.entries(CRM_CONSENT_LABELS).map(
@@ -75,6 +77,10 @@ export const SEGMENT_FIELDS: readonly FieldDef[] = [
   { key: 'consent.whatsapp', label: 'Consentimiento WhatsApp', kind: 'enum', operators: LIST_OPS, options: CONSENT_OPTIONS },
   { key: 'consent.sms', label: 'Consentimiento SMS', kind: 'enum', operators: LIST_OPS, options: CONSENT_OPTIONS },
   { key: 'consent.email', label: 'Consentimiento correo', kind: 'enum', operators: LIST_OPS, options: CONSENT_OPTIONS },
+  { key: 'loyalty.has_card', label: 'Tarjeta de fidelidad', kind: 'enum', operators: ['exists'], loyalty: true },
+  { key: 'loyalty.missing', label: 'Sellos que le faltan', kind: 'int', operators: ['eq', 'neq', 'gte', 'lte', 'between'], loyalty: true },
+  { key: 'loyalty.reward', label: 'Premio sin reclamar', kind: 'enum', operators: ['exists'], loyalty: true },
+  { key: 'loyalty.last_visit_days', label: 'Última visita con la tarjeta', kind: 'date', operators: ['within_days', 'older_than_days'], loyalty: true },
 ];
 
 export const SEGMENT_MAX_RULES = 20;
@@ -380,12 +386,21 @@ export const CAMPAIGN_CHANNEL_LABELS: Record<CampaignChannel, string> = {
   whatsapp: 'WhatsApp',
   sms: 'SMS',
   email: 'Correo',
+  loyalty_card: 'Tarjeta de fidelidad',
 };
+
+/** Channels a store can choose; the card only with the function on (QUI-1492). */
+export function campaignChannels(loyalty: boolean): CampaignChannel[] {
+  return (Object.keys(CAMPAIGN_CHANNEL_LABELS) as CampaignChannel[]).filter(
+    (channel) => loyalty || channel !== 'loyalty_card',
+  );
+}
 
 export const CAMPAIGN_CHANNEL_ICONS: Record<CampaignChannel, string> = {
   whatsapp: 'message-circle',
   sms: 'smartphone',
   email: 'mail',
+  loyalty_card: 'credit-card',
 };
 
 /**
@@ -399,11 +414,21 @@ export interface CampaignChannelCopy {
   costNote: string;
   /** Says who read it. */
   reads: boolean;
-  /** Says who answered. */
+  /** Says who answered or, on the card, who came back to buy. */
   replies: boolean;
+  /** Tells leaving from arriving. */
+  arrivals: boolean;
+  sent: { figure: string; badge: string; one: string; many: string };
+  reply: { figure: string; badge: string };
   read: { figure: string; badge: string; one: string; many: string };
   follow: { unread: string; readNoReply: string };
 }
+
+const SENT_COPY: Pick<CampaignChannelCopy, 'arrivals' | 'sent' | 'reply'> = {
+  arrivals: true,
+  sent: { figure: 'Enviados', badge: 'Enviado', one: 'enviado', many: 'enviados' },
+  reply: { figure: 'Contestaron', badge: 'Contestó' },
+};
 
 const READ_COPY: Pick<CampaignChannelCopy, 'read' | 'follow'> = {
   read: { figure: 'Leídos', badge: 'Leído', one: 'leído', many: 'leídos' },
@@ -416,6 +441,7 @@ export const CAMPAIGN_CHANNEL_COPY: Record<CampaignChannel, CampaignChannelCopy>
     costNote: 'Cobro de Meta por mensaje (USD)',
     reads: true,
     replies: true,
+    ...SENT_COPY,
     ...READ_COPY,
   },
   sms: {
@@ -423,6 +449,7 @@ export const CAMPAIGN_CHANNEL_COPY: Record<CampaignChannel, CampaignChannelCopy>
     costNote: 'Sin tope de SMS definido',
     reads: false,
     replies: false,
+    ...SENT_COPY,
     ...READ_COPY,
   },
   email: {
@@ -430,8 +457,20 @@ export const CAMPAIGN_CHANNEL_COPY: Record<CampaignChannel, CampaignChannelCopy>
     costNote: 'Valor en dólares (USD)',
     reads: true,
     replies: true,
+    ...SENT_COPY,
     read: { figure: 'Aperturas', badge: 'Abierto', one: 'apertura', many: 'aperturas' },
     follow: { unread: 'No lo abrieron', readNoReply: 'Lo abrieron y no contestaron' },
+  },
+  loyalty_card: {
+    contact: 'tarjeta activa que pueda recibirlo',
+    costNote: 'Poner el beneficio en la tarjeta no cuesta',
+    reads: false,
+    replies: true,
+    arrivals: false,
+    sent: { figure: 'En la tarjeta', badge: 'En la tarjeta', one: 'en la tarjeta', many: 'en la tarjeta' },
+    reply: { figure: 'Volvieron', badge: 'Volvió' },
+    read: READ_COPY.read,
+    follow: { unread: 'No han vuelto', readNoReply: 'No han vuelto' },
   },
 };
 
@@ -495,6 +534,14 @@ export function scheduleProblem(value: string): string | null {
   const iso = fromLocalInput(value);
   if (!iso) return 'Elige la fecha y la hora.';
   return new Date(iso).getTime() <= Date.now() ? 'La fecha de programación debe ser futura.' : null;
+}
+
+/** What the rewards may cost, in words; `money` writes the currency of the store. */
+export function prizeCostText(
+  prize: NonNullable<CampaignEstimate['prize_cost']>,
+  money: (amount: number) => string,
+): string {
+  return prize.amount === null ? 'Sin datos para calcularlo' : money(prize.amount);
 }
 
 /** What the notice says after confirming: a scheduled send names its date (QUI-1495). */

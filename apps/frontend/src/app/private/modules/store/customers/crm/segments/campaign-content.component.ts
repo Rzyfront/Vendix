@@ -6,6 +6,7 @@ import { WhatsappTemplatePreviewComponent } from '../../../settings/templates/wh
 import type { WaTemplateDesign } from '../../../../../../shared/constants/whatsapp-templates';
 import { EmailPreviewFrameComponent } from '../inbox/components/email-preview-frame.component';
 import { CampaignRecipient, CrmCampaign } from '../shared/crm-segments.interface';
+import { benefitText } from './campaign-loyalty.utils';
 import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.utils';
 
 /** Channel and message of a saved campaign; a WhatsApp one shows its template (QUI-1482). */
@@ -20,6 +21,9 @@ import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.util
         <app-icon [name]="icons[c.channel]" [size]="14"></app-icon>
         {{ labels[c.channel] }}
       </p>
+      @if (c.loyalty_benefit; as benefit) {
+        <p class="font-semibold text-[var(--color-text-primary)]" data-testid="campaign-benefit">{{ benefitText(benefit) }}</p>
+      }
       @if (c.channel === 'whatsapp') {
         <p class="break-words text-[var(--color-text-primary)]">
           Plantilla <strong>{{ c.template_name }}</strong> ({{ c.template_language }})
@@ -71,6 +75,7 @@ export class CampaignContentComponent {
   /** One customer of a send: the message shows with their data, as it left. */
   readonly sent = input<CampaignRecipient | null>(null);
 
+  protected readonly benefitText = benefitText;
   protected readonly icons = CAMPAIGN_CHANNEL_ICONS;
   protected readonly labels = CAMPAIGN_CHANNEL_LABELS;
   private readonly template = signal<WaTemplateDesign | null>(null);

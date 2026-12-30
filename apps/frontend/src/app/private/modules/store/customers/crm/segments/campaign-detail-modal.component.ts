@@ -30,6 +30,7 @@ import { CampaignLaunchComponent } from './campaign-launch.component';
 import { CampaignResultsComponent } from './campaign-results.component';
 import { CampaignRetryComponent } from './campaign-retry.component';
 import {
+  CAMPAIGN_CHANNEL_COPY,
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_STATUS_META,
   campaignSenderLabel,
@@ -164,8 +165,10 @@ type SendPanel = 'again' | 'retry' | 'follow';
                           <span class="block text-xs text-[var(--color-text-secondary)]">{{ segmentNames(run) }}</span>
                         </span>
                         <span class="flex flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
-                          <span>{{ run.recipients_sent }} enviados</span>
-                          <span>{{ run.recipients_delivered ?? 0 }} entregados</span>
+                          <span>{{ run.recipients_sent }} {{ copies[run.channel].sent.many }}</span>
+                          @if (copies[run.channel].arrivals) {
+                            <span>{{ run.recipients_delivered ?? 0 }} entregados</span>
+                          }
                           @if (run.recipients_pending) {
                             <span>{{ run.recipients_pending }} en proceso</span>
                           }
@@ -297,6 +300,7 @@ type SendPanel = 'again' | 'retry' | 'follow';
               } @else {
                 <app-crm-campaign-estimate
                   [estimate]="estimate()!"
+                  [benefitKind]="c.loyalty_benefit?.kind ?? null"
                   [templateName]="c.template_name"
                   [emailTemplateName]="c.email_template_enabled ? (c.email_template_name ?? null) : null"
                   [scheduled]="!!c.scheduled_at || moved()"
@@ -344,6 +348,7 @@ type SendPanel = 'again' | 'retry' | 'follow';
                 @if (estimate(); as est) {
                   <app-crm-campaign-estimate
                     [estimate]="est"
+                    [benefitKind]="c.loyalty_benefit?.kind ?? null"
                     [templateName]="c.template_name"
                     [emailTemplateName]="c.email_template_enabled ? (c.email_template_name ?? null) : null"
                     [sendAt]="newSendAt()"
@@ -534,9 +539,13 @@ export class CampaignDetailModalComponent {
     if (this.retrying()) {
       return 'Los mensajes que sigan en cola no se volverán a enviar. El envío conserva sus resultados.';
     }
+    if (c?.channel === 'loyalty_card') {
+      return 'Quienes sigan en cola no recibirán el beneficio. Quienes ya lo tienen en su tarjeta lo conservan.';
+    }
     return 'Los mensajes que sigan en cola no se enviarán. Los ya enviados no se pueden recuperar.';
   });
 
+  protected readonly copies = CAMPAIGN_CHANNEL_COPY;
   protected readonly usd = formatUsd;
   protected readonly dateTime = formatDateTime;
   protected readonly colombiaTime = formatColombiaDateTime;
@@ -573,7 +582,7 @@ export class CampaignDetailModalComponent {
       if (c.status !== 'sending' && !c.recipients_pending && c.cost != null) {
         rows.push({ label: 'Costo estimado de lo enviado', value: formatUsd(c.cost) });
       }
-      rows.push({ label: 'Costo real', value: 'El proveedor no lo informa' });
+      if (c.channel !== 'loyalty_card') rows.push({ label: 'Costo real', value: 'El proveedor no lo informa' });
     }
     return rows;
   });

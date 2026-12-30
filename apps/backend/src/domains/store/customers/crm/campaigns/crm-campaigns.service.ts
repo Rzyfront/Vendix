@@ -183,6 +183,8 @@ export interface CampaignEstimate {
   excluded_limit?: number;
   /** «Tarjeta de fidelidad» only: what the rewards may cost the store. */
   prize_cost?: LoyaltyPrizeCost;
+  /** When the double stamp of this send ends, already moved to its day. */
+  benefit_ends_at?: Date | null;
   /** Preview with the data of the first eligible recipient; `null` without any. */
   sample: CampaignSample | null;
 }
@@ -1518,7 +1520,7 @@ export class CrmCampaignsService {
     now: Date,
   ): Promise<{
     program_id: number | null;
-    estimate: Pick<CampaignEstimate, 'prize_cost' | 'excluded_limit'>;
+    estimate: Pick<CampaignEstimate, 'prize_cost' | 'benefit_ends_at' | 'excluded_limit'>;
   } | null> {
     const benefit = content.channel === 'loyalty_card' ? content.loyalty_benefit : null;
     if (!benefit && !asksForCard) return null;
@@ -1526,7 +1528,7 @@ export class CrmCampaignsService {
     const program_id = await channel.program(storeId, now);
     if (benefit) {
       const prize_cost = await channel.prizeCost(storeId, benefit, audience.eligible.length, now);
-      return { program_id, estimate: { prize_cost } };
+      return { program_id, estimate: { prize_cost, benefit_ends_at: benefit.ends_at } };
     }
     const over = await channel.overLimit(
       storeId,

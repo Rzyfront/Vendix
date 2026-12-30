@@ -14,6 +14,7 @@ import {
 import { DateRangeFilterComponent } from '../../../../../../shared/components/date-range-filter/date-range-filter.component';
 import type { DateRangeFilter } from '../../../../../../shared/interfaces/date-range-filter.interface';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
@@ -28,6 +29,7 @@ import {
   CAMPAIGN_CHANNEL_ICONS,
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_STATUS_META,
+  campaignChannels,
   campaignSenderLabel,
   formatUsd,
 } from './segments.utils';
@@ -64,7 +66,7 @@ const LIVE_MS = 15_000;
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 xl:items-end">
         <app-selector
           ariaLabel="Filtrar por canal"
-          [options]="channelOptions"
+          [options]="channelOptions()"
           [value]="channel()"
           (valueChange)="setChannel($event)"
         ></app-selector>
@@ -196,6 +198,7 @@ const LIVE_MS = 15_000;
 })
 export class CampaignHistoryComponent {
   private readonly api = inject(CrmSegmentsService);
+  private readonly gate = inject(AccessGateService);
   private readonly searchBox = viewChild(InputsearchComponent);
 
   readonly segments = input<CrmSegment[]>([]);
@@ -227,10 +230,10 @@ export class CampaignHistoryComponent {
   protected readonly statusMeta = CAMPAIGN_STATUS_META;
   protected readonly sender = (row: CrmCampaign) => campaignSenderLabel(row.sent_by);
 
-  protected readonly channelOptions: SelectorOption[] = [
+  protected readonly channelOptions = computed<SelectorOption[]>(() => [
     { value: '', label: 'Todos los canales' },
-    ...Object.entries(CAMPAIGN_CHANNEL_LABELS).map(([value, label]) => ({ value, label })),
-  ];
+    ...campaignChannels(this.gate.loyaltyAvailable()).map((value) => ({ value, label: CAMPAIGN_CHANNEL_LABELS[value] })),
+  ]);
   protected readonly statusOptions: SelectorOption[] = [
     { value: '', label: 'Todos los estados' },
     ...(['scheduled', 'sending', 'sent', 'failed', 'cancelled'] as const).map((value) => ({
@@ -329,11 +332,14 @@ export class CampaignHistoryComponent {
     };
     // Nobody received it yet: zeros would read as a failure.
     if (row.status === 'scheduled') return [cost];
+    const copy = CAMPAIGN_CHANNEL_COPY[row.channel];
     return [
       { label: row.recipients_total === 1 ? 'destinatario' : 'destinatarios', value: row.recipients_total },
-      { label: row.recipients_sent === 1 ? 'enviado' : 'enviados', value: row.recipients_sent },
-      { label: row.recipients_delivered === 1 ? 'entregado' : 'entregados', value: row.recipients_delivered ?? 0 },
-      ...(CAMPAIGN_CHANNEL_COPY[row.channel].reads
+      { label: row.recipients_sent === 1 ? copy.sent.one : copy.sent.many, value: row.recipients_sent },
+      ...(copy.arrivals
+        ? [{ label: row.recipients_delivered === 1 ? 'entregado' : 'entregados', value: row.recipients_delivered ?? 0 }]
+        : []),
+      ...(copy.reads
         ? [{ label: this.readLabel(row), value: row.recipients_read ?? 0 }]
         : []),
       { label: row.recipients_failed === 1 ? 'fallido' : 'fallidos', value: row.recipients_failed, bad: row.recipients_failed > 0 },

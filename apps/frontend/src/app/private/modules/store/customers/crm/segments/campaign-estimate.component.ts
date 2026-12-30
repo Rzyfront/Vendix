@@ -1,8 +1,10 @@
-import { Component, computed, input, model, output } from '@angular/core';
+import { Component, computed, inject, input, model, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { CampaignEstimate } from '../shared/crm-segments.interface';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { CampaignEstimate, LoyaltyBenefitKind } from '../shared/crm-segments.interface';
+import { formatDateTime } from '../shared/crm.utils';
 import { CampaignSendWindowComponent } from './campaign-send-window.component';
-import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.utils';
+import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, prizeCostText, SCHEDULED_TEMPLATE_NOTE } from './segments.utils';
 
 /**
  * What the person confirms before a campaign goes out (QUI-1482): recipients,
@@ -54,8 +56,31 @@ import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_N
         </div>
       </div>
 
+      @if (est.prize_cost) {
+        <div class="rounded-2xl border border-[var(--color-border)] p-3" data-testid="campaign-prize-cost">
+          <p class="text-xs text-[var(--color-text-secondary)]">Costo estimado de los premios</p>
+          <p class="text-2xl font-semibold text-[var(--color-text-primary)]">{{ prizeText() }}</p>
+          <p class="text-xs text-[var(--color-text-secondary)]">{{ prizeNote() }}</p>
+        </div>
+      }
+      @if (benefitKind() === 'early_reward') {
+        <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" data-testid="campaign-card-reset">
+          La tarjeta de cada persona vuelve a 0 sellos apenas recibe el premio. No se puede deshacer.
+        </p>
+      }
+      @if (est.benefit_ends_at) {
+        <p class="text-sm text-[var(--color-text-primary)]" data-testid="campaign-benefit-ends">
+          El doble sello dura hasta el <strong>{{ dateTime(est.benefit_ends_at) }}</strong>. Revisa que el mensaje diga lo mismo.
+        </p>
+      }
+
       <ul class="flex flex-col gap-1 text-sm text-[var(--color-text-secondary)]" role="list" aria-label="No la reciben">
-        <li>Se dieron de baja: <strong>{{ est.excluded_opted_out ?? 0 }}</strong></li>
+        @if (est.channel !== 'loyalty_card') {
+          <li>Se dieron de baja: <strong>{{ est.excluded_opted_out ?? 0 }}</strong></li>
+        }
+        @if (est.excluded_limit) {
+          <li data-testid="campaign-excluded-limit">Ya recibieron los avisos de la semana: <strong>{{ est.excluded_limit }}</strong></li>
+        }
         @if (est.excluded_unknown) {
           <li>Sin permiso registrado: <strong>{{ est.excluded_unknown }}</strong></li>
         }
@@ -94,6 +119,8 @@ import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_N
 
       <app-crm-campaign-send-window
         [at]="sendAt()"
+        [card]="est.channel === 'loyalty_card'"
+        [endsAt]="est.benefit_ends_at ?? null"
         (movedChange)="movedChange.emit($event)"
       ></app-crm-campaign-send-window>
 
@@ -125,7 +152,11 @@ import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_N
           />
           <span>
             Confirmo <strong>{{ est.recipients }}</strong> {{ est.recipients === 1 ? 'destinatario' : 'destinatarios' }}
-            y un costo estimado de <strong>{{ usd(est.estimated_cost) }}</strong>.
+            @if (est.prize_cost) {
+              y un costo estimado de los premios: <strong>{{ prizeText() }}</strong>.
+            } @else {
+              y un costo estimado de <strong>{{ usd(est.estimated_cost) }}</strong>.
+            }
           </span>
         </label>
       }
@@ -134,6 +165,8 @@ import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_N
 })
 export class CampaignEstimateComponent {
   readonly estimate = input.required<CampaignEstimate>();
+  /** What a loyalty card campaign gives. */
+  readonly benefitKind = input<LoyaltyBenefitKind | null>(null);
   /** WhatsApp template of the campaign. */
   readonly templateName = input<string | null>(null);
   /** Library template of an email campaign, only when it is the one sent. */
@@ -148,6 +181,20 @@ export class CampaignEstimateComponent {
   readonly confirmed = model(false);
 
   protected readonly copy = computed(() => CAMPAIGN_CHANNEL_COPY[this.estimate().channel]);
+  private readonly money = inject(CurrencyFormatService);
+  protected readonly dateTime = formatDateTime;
+  protected readonly prizeText = computed(() => {
+    const prize = this.estimate().prize_cost;
+    return prize ? prizeCostText(prize, (amount) => this.money.format(amount)) : '';
+  });
+  protected readonly prizeNote = computed(() => {
+    const prize = this.estimate().prize_cost;
+    if (!prize || prize.amount === null) return 'Aun así puedes enviarla: cada premio se registra cuando se entrega.';
+    const basis = { cost: 'el costo', price: 'el precio de venta', value: 'el valor' }[prize.basis];
+    return this.benefitKind() === 'double_stamp'
+      ? `Aproximado, con ${basis} del premio: cada persona queda un sello más cerca.`
+      : `Aproximado, con ${basis} del premio, si todas las personas lo usan.`;
+  });
   protected readonly usd = formatUsd;
   protected readonly templateNote = SCHEDULED_TEMPLATE_NOTE;
   protected readonly blocker = computed(() => estimateBlocker(this.estimate()));

@@ -149,9 +149,9 @@ export class CampaignFollowUpComponent {
     const replied = metrics.replied ?? 0;
     const follow = metrics.follow_up;
     const rows: Array<{ id: CampaignFollowUpGroup; label: string; count: number }> =
-      // An SMS tells neither who read it nor who answered.
+      // An SMS tells neither who read it nor who answered; the card, who has not come back.
       !copy.reads
-        ? [{ id: 'no_reply', label: 'Todos los que la recibieron', count: follow?.no_reply ?? Math.max(0, metrics.sent - replied) }]
+        ? [{ id: 'no_reply', label: copy.replies ? copy.follow.unread : 'Todos los que la recibieron', count: follow?.no_reply ?? Math.max(0, metrics.sent - replied) }]
         : [
             { id: 'unread', label: copy.follow.unread, count: follow?.unread ?? metrics.unread ?? 0 },
             {
@@ -160,7 +160,7 @@ export class CampaignFollowUpComponent {
               count: follow?.read_no_reply ?? metrics.read_no_reply ?? 0,
             },
           ];
-    if (copy.replies) rows.push({ id: 'replied', label: 'Contestaron', count: follow?.replied ?? replied });
+    if (copy.replies) rows.push({ id: 'replied', label: copy.reply.figure, count: follow?.replied ?? replied });
     const counted = this.counted();
     return rows.map((row) => (counted?.group === row.id ? { ...row, count: counted.customers } : row));
   });

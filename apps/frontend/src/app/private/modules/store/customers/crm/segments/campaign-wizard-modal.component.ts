@@ -11,6 +11,7 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
@@ -36,6 +37,16 @@ import {
 } from '../shared/crm-segments.interface';
 import { formatColombiaDateTime, formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
+import { CampaignLoyaltyFieldComponent } from './campaign-loyalty-field.component';
+import {
+  CARD_MESSAGE_MAX,
+  LoyaltyDraft,
+  LoyaltySendContext,
+  NEW_LOYALTY_DRAFT,
+  draftFromBenefit,
+  loyaltyContent,
+  loyaltyProblem,
+} from './campaign-loyalty.utils';
 import { CampaignSegmentsFieldComponent } from './campaign-segments-field.component';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import {
@@ -46,6 +57,7 @@ import {
   CAMPAIGN_CHANNEL_ICONS,
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_PLACEHOLDERS,
+  campaignChannels,
   estimateBlocker,
   formatUsd,
   scheduleProblem,
@@ -60,9 +72,13 @@ import { templatesUrl } from '../../../../../../shared/constants/templates-modul
  */
 type WizardStep = 'content' | 'review' | 'scheduled' | 'saved';
 
-const CHANNELS: CampaignChannel[] = ['whatsapp', 'sms', 'email'];
 const SMS_MAX = 1000;
-const BODY_LIMIT: Record<CampaignChannel, number> = { whatsapp: 5000, sms: SMS_MAX, email: 5000 };
+const BODY_LIMIT: Record<CampaignChannel, number> = {
+  whatsapp: 5000,
+  sms: SMS_MAX,
+  email: 5000,
+  loyalty_card: CARD_MESSAGE_MAX,
+};
 
 /** Dotted tokens a campaign knows (customer, promotion, store and extra data) with their labels. */
 const CAMPAIGN_TOKENS = WA_TEMPLATE_TOKENS.filter((t) =>
@@ -95,6 +111,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
     SpinnerComponent,
     TextareaComponent,
     CampaignEstimateComponent,
+    CampaignLoyaltyFieldComponent,
     CampaignSegmentsFieldComponent,
     TemplateAssignmentComponent,
     WhatsappTemplatePreviewComponent,
@@ -130,7 +147,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
             ></app-input>
 
             <app-crm-campaign-segments-field
-              [segments]="segments()"
+              [segments]="allSegments()"
               [known]="knownSegments()"
               [label]="prepared() ? 'Segmentos sugeridos (opcional)' : 'Segmentos'"
               [help]="
@@ -144,8 +161,8 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
 
             <div class="flex flex-col gap-1">
               <span class="text-sm font-medium text-[var(--color-text-primary)]">Canal</span>
-              <div class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Canal">
-                @for (option of channels; track option) {
+              <div class="grid gap-2" [class]="channels().length > 3 ? 'grid-cols-2' : 'grid-cols-3'" role="radiogroup" aria-label="Canal">
+                @for (option of channels(); track option) {
                   <button
                     type="button"
                     role="radio"
@@ -166,6 +183,15 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
             </div>
 
             @switch (channel()) {
+              @case ('loyalty_card') {
+                <app-crm-campaign-loyalty-field
+                  [(draft)]="loyalty"
+                  [context]="loyaltyContext()"
+                  [segments]="allSegments()"
+                  [(segmentIds)]="segmentIds"
+                  (segmentCreated)="onSegmentCreated($event)"
+                ></app-crm-campaign-loyalty-field>
+              }
               @case ('whatsapp') {
                 <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
                   <p class="text-xs text-[var(--color-text-secondary)]">
@@ -379,7 +405,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               <app-input
                 label="Programar envío (opcional)"
                 type="datetime-local"
-                helperText="Déjalo vacío para enviar apenas confirmes. Fuera del horario legal de publicidad sale en la siguiente hora permitida."
+                [helperText]="scheduleHelp()"
                 [ngModel]="scheduledAt()"
                 (ngModelChange)="scheduledAt.set($event)"
               ></app-input>
@@ -399,6 +425,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               }
               <app-crm-campaign-estimate
                 [estimate]="est"
+                [benefitKind]="channel() === 'loyalty_card' ? loyalty().kind : null"
                 [templateName]="templateName()"
                 [emailTemplateName]="templateSummary()"
                 [scheduled]="!!scheduledAt() || moved()"
@@ -575,6 +602,7 @@ export class CampaignWizardModalComponent {
     () => this.auth.isOwner() || this.auth.hasPermission('store:social_sales:manage'),
   );
   private readonly toast = inject(ToastService);
+  private readonly gate = inject(AccessGateService);
 
   readonly isOpen = model(false);
   /** Without a segment the wizard creates a prepared campaign (QUI-1133). */
@@ -588,7 +616,30 @@ export class CampaignWizardModalComponent {
   /** Send the prepared campaign just saved, now or on a date (QUI-1482). */
   readonly sendRequested = output<{ campaign: CrmCampaign; schedule: boolean }>();
 
-  protected readonly channels = CHANNELS;
+  /** A segment was created from here: the page lists it. */
+  readonly segmentCreated = output<void>();
+
+  /** The card shows only with the function on, or in a campaign that already uses it. */
+  protected readonly channels = computed(() =>
+    campaignChannels(this.gate.loyaltyAvailable() || this.channel() === 'loyalty_card'),
+  );
+  /** What the loyalty card campaign gives and says (QUI-1492). */
+  protected readonly loyalty = signal<LoyaltyDraft>(NEW_LOYALTY_DRAFT);
+  protected readonly loyaltyContext = computed<LoyaltySendContext>(() => ({
+    sendAt: this.sendAt(),
+    prepared: this.prepared(),
+    coupons: this.coupons(),
+  }));
+  private readonly createdSegments = signal<CrmSegment[]>([]);
+  protected readonly allSegments = computed(() => {
+    const listed = new Set(this.segments().map((segment) => segment.id));
+    return [...this.segments(), ...this.createdSegments().filter((segment) => !listed.has(segment.id))];
+  });
+  protected readonly scheduleHelp = computed(() =>
+    this.channel() === 'loyalty_card'
+      ? 'Déjalo vacío para entregar el beneficio apenas confirmes. El aviso suena en el horario de la sede.'
+      : 'Déjalo vacío para enviar apenas confirmes. Fuera del horario legal de publicidad sale en la siguiente hora permitida.',
+  );
   protected readonly labels = CAMPAIGN_CHANNEL_LABELS;
   protected readonly icons = CAMPAIGN_CHANNEL_ICONS;
   protected readonly placeholders = CAMPAIGN_PLACEHOLDERS;
@@ -733,6 +784,8 @@ export class CampaignWizardModalComponent {
         return this.emailMode() === 'template'
           ? !!this.templateId() && !!this.subject().trim()
           : !!this.subject().trim() && !!this.body().trim();
+      case 'loyalty_card':
+        return !loyaltyProblem(this.loyalty(), this.loyaltyContext());
     }
   });
 
@@ -759,8 +812,11 @@ export class CampaignWizardModalComponent {
     });
     // A previous error does not apply to another channel.
     effect(() => {
-      this.channel();
-      untracked(() => this.error.set(null));
+      const channel = this.channel();
+      untracked(() => {
+        this.error.set(null);
+        if (channel === 'loyalty_card') void this.loadCoupons();
+      });
     });
   }
 
@@ -776,6 +832,7 @@ export class CampaignWizardModalComponent {
       const upcoming = toLocalInput(campaign.scheduled_at);
       this.scheduledAt.set(upcoming && !scheduleProblem(upcoming) ? upcoming : '');
       this.channel.set(campaign.channel);
+      if (campaign.channel === 'loyalty_card') this.loyalty.set(draftFromBenefit(campaign));
       this.subject.set(campaign.subject ?? '');
       this.couponId.set(campaign.coupon_id ?? null);
       if (campaign.coupon_id) void this.loadCoupons();
@@ -934,6 +991,11 @@ export class CampaignWizardModalComponent {
     } finally {
       this.testing.set(false);
     }
+  }
+
+  protected onSegmentCreated(segment: CrmSegment): void {
+    this.createdSegments.update((list) => [...list, segment]);
+    this.segmentCreated.emit();
   }
 
   protected setVariable(index: number, value: string): void {
@@ -1181,6 +1243,9 @@ export class CampaignWizardModalComponent {
     const audience =
       ids.length === 1 ? { segment_id: ids[0] } : ids.length ? { segment_ids: ids } : {};
     const channel = this.channel();
+    if (channel === 'loyalty_card') {
+      return { ...audience, channel, ...loyaltyContent(this.loyalty(), this.loyaltyContext()) };
+    }
     if (channel === 'whatsapp') {
       const variables = this.variables().map((v) => v.trim()).filter(Boolean);
       return {
@@ -1228,6 +1293,7 @@ export class CampaignWizardModalComponent {
     this.waTemplatesLoaded = false;
     this.body.set('');
     this.subject.set('');
+    this.loyalty.set(NEW_LOYALTY_DRAFT);
     this.scheduledAt.set('');
     this.moved.set(false);
     this.templateId.set(null);

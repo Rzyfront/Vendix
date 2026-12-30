@@ -122,7 +122,7 @@ export interface SegmentMembersImportResult {
   total: number | null;
 }
 
-export type CampaignChannel = 'whatsapp' | 'sms' | 'email';
+export type CampaignChannel = 'whatsapp' | 'sms' | 'email' | 'loyalty_card';
 export type CampaignStatus =
   | 'draft'
   | 'scheduled'
@@ -135,6 +135,17 @@ export interface CampaignTemplateInput {
   name: string;
   language: string;
   variables?: string[];
+}
+
+/** What a campaign leaves on the loyalty card (QUI-1492). */
+export type LoyaltyBenefitKind = 'double_stamp' | 'early_reward' | 'coupon';
+
+export interface CampaignLoyaltyBenefit {
+  kind: LoyaltyBenefitKind;
+  starts_at?: string | null;
+  /** Only the double stamp chooses when it ends. */
+  ends_at?: string | null;
+  coupon_id?: number | null;
 }
 
 /**
@@ -157,6 +168,8 @@ export interface CampaignContentInput {
   email_template_enabled?: boolean;
   /** Coupon that fills the `{{promotion.*}}` tokens of the template. */
   coupon_id?: number;
+  /** Loyalty card only; `body` is the message people read on it. */
+  loyalty_benefit?: CampaignLoyaltyBenefit;
 }
 
 /** Active store coupon offered to an email template campaign (QUI-1131). */
@@ -244,6 +257,15 @@ export interface CampaignEstimate {
   excluded_duplicate: number;
   /** Retry only: failed messages that would fail again (QUI-1482). */
   excluded_not_retryable?: number;
+  /** To the segments of the card: already got every contact of the week (QUI-1492). */
+  excluded_limit?: number;
+  /**
+   * Loyalty card: what the rewards may cost the store, in its own currency.
+   * `null` when there is not enough data to tell.
+   */
+  prize_cost?: { amount: number | null; currency: string; basis: 'cost' | 'price' | 'value' };
+  /** Loyalty card: when the double stamp of this send ends. */
+  benefit_ends_at?: string | null;
   /** USD, up to 4 decimals. */
   estimated_cost: number;
   currency: 'USD';
@@ -320,6 +342,7 @@ export interface CrmCampaign {
   /** «Enviar este correo» switch of the campaign template. */
   email_template_enabled?: boolean;
   coupon_id?: number | null;
+  loyalty_benefit?: CampaignLoyaltyBenefit | null;
 }
 
 export interface CampaignMetrics {
@@ -381,6 +404,8 @@ export interface CampaignRecipient {
   error_code: string | null;
   /** Plain reason of a failed or bounced message (QUI-1482). */
   failure_reason?: string | null;
+  /** Loyalty card: it has the benefit, but its notice did not sound and why. */
+  notice_note?: string | null;
   sent_at: string | null;
   delivered_at: string | null;
   read_at: string | null;

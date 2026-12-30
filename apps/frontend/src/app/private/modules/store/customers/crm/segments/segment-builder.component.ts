@@ -8,6 +8,7 @@ import {
   MultiSelectorComponent,
   SelectorComponent,
 } from '../../../../../../shared/components';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { CrmService } from '../shared/crm.service';
 import { CrmAdsService } from '../shared/crm-ads.service';
 import { adLabel } from '../shared/crm.utils';
@@ -263,6 +264,7 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
 })
 export class SegmentBuilderComponent {
   private readonly crm = inject(CrmService);
+  private readonly gate = inject(AccessGateService);
   private readonly adsApi = inject(CrmAdsService);
 
   readonly draft = model.required<GroupDraft>();
@@ -316,6 +318,7 @@ export class SegmentBuilderComponent {
 
   /** A field whose lookup failed (no permission, offline) is not offered. */
   private isAvailable(field: FieldDef): boolean {
+    if (field.loyalty) return this.gate.loyaltyAvailable() || this.hasRule(this.draft(), field.key);
     if (field.kind === 'tag') return this.tagsLoaded();
     if (field.kind === 'stage' || field.kind === 'pipeline') return this.stagesLoaded();
     // An ad field stays while the draft uses it, even if its ad was deleted.
