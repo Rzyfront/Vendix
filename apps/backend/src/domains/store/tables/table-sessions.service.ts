@@ -1727,7 +1727,11 @@ export class TableSessionsService {
     /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
     units: { quantity?: number; expectedQuantity?: number } = {},
   ): Promise<
-    TableSessionView & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: true }
+    TableSessionView & {
+      kitchen_correction_document_ids?: string[];
+      item_cancel_stale?: true;
+      loyalty_reward_released?: true;
+    }
   > {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
@@ -1788,6 +1792,7 @@ export class TableSessionsService {
     // conservan las comandas de corrección (QUI-1333): al caller de mesa le
     // interesa la vista de la sesión, que recargamos para que vea el
     // `cancelled_at` nuevo.
+    const hadReward = await this.hasLoyaltyReward(session.order_id);
     const cancelled = await this.orderFlowService.cancelOrderItem(
       session.order_id,
       orderItemId,
@@ -1812,12 +1817,23 @@ export class TableSessionsService {
         : undefined;
     // y petición vieja (doble clic u otro equipo): no se canceló nada.
     const stale = !!cancelled && 'item_cancel_stale' in cancelled;
-    if (!correctionIds?.length && !stale) return view;
+    // QUI-1492 — al quitar el producto del premio, el cliente lo recupera: se dice.
+    const released = hadReward && !(await this.hasLoyaltyReward(session.order_id));
+    if (!correctionIds?.length && !stale && !released) return view;
     return {
       ...view,
       ...(correctionIds?.length ? { kitchen_correction_document_ids: correctionIds } : {}),
       ...(stale ? { item_cancel_stale: true as const } : {}),
+      ...(released ? { loyalty_reward_released: true as const } : {}),
     };
+  }
+
+  private async hasLoyaltyReward(orderId: number): Promise<boolean> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: { coupon: { select: { loyalty_reward_id: true } } },
+    });
+    return order?.coupon?.loyalty_reward_id != null;
   }
 
   /**

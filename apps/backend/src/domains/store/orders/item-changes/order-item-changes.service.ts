@@ -2301,6 +2301,9 @@ export class OrderItemChangesService {
           customer_id: order.customer_id ?? undefined,
           items: quoteItems.map((it) => ({
             product_id: it.product_id as number,
+            variant_id: it.variant_id,
+            quantity: Number(it.quantity || 0),
+            weight: it.weight,
             category_id: null,
             category_ids: categoriesOf(it.product_id),
             line_total: lineGross[it.index],
@@ -2314,6 +2317,7 @@ export class OrderItemChangesService {
           // `current_uses` que el editor subió SIN fila coupon_uses.
           orderCouponId: order.coupon_id ?? null,
           orderState: order.state,
+          loyalty: { customer_id: order.customer_id ?? null },
         };
         try {
           const validation = await this.couponsService.validate(couponDto, couponOpts);

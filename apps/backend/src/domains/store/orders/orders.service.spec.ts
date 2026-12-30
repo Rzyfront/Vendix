@@ -126,6 +126,7 @@ describe('OrdersService', () => {
       // explicitly so tests can simulate the race-loss branch (count=0).
       updateMany: jest.fn(),
     },
+    loyalty_rewards: { findMany: jest.fn().mockResolvedValue([]) },
     coupon_uses: {
       // Round 3.5 · F.18 coupon_uses.findFirst guard spec.
       // Mocked so the order-flow.service.ts commit guard test can

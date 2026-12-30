@@ -516,9 +516,9 @@ export class TablesService {
       /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
       expected_quantity?: number;
     },
-  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }> {
+  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean; loyalty_reward_released?: boolean }> {
     return this.http
-      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }>>(
+      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean; loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/items/${orderItemId}/cancel`,
         body,
       )
