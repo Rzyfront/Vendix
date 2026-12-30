@@ -113,10 +113,10 @@ export class LoyaltyRewardPickerComponent {
 
     // The saved product comes without its variants.
     effect(() => {
-      const [id, name] = [this.productId(), this.productName()];
-      if (!id || !name || untracked(this.product)?.id === id) return;
+      const id = this.productId();
+      if (!id || untracked(this.product)?.id === id) return;
       this.api
-        .products(name, untracked(this.storeId))
+        .products('', untracked(this.storeId), id)
         .pipe(
           catchError(() => of([])),
           takeUntilDestroyed(this.destroyRef),

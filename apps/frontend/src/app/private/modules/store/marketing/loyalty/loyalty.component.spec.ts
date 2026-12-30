@@ -295,7 +295,8 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     await mount();
     const stores = child(LoyaltyStoresComponent);
     api.share.and.returnValue(of({ ...PROGRAM, stores: [...PROGRAM.stores, BRANCH] }));
-    await stores.add({ store_id: 2, name: 'Sede Norte' });
+    await stores.add({ store_id: 2, name: 'Sede Norte', older_cards: 0 });
+    expect(dialog.confirm).not.toHaveBeenCalled();
     expect(api.share).not.toHaveBeenCalled();
     expect(stores.complete()).toBeFalse();
     stores.choice.update((choice) => choice && { ...choice, reward: { product_id: 50, variant_id: null, name: 'X' } });
@@ -305,6 +306,59 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     });
     await fixture.whenStable();
     expect(find('loyalty-shared-store')!.textContent).toContain('Sede Norte');
+  });
+
+  it('agregar una sede avisa si hay tarjetas empezadas con otro premio, aunque el de hoy no sea un producto', async () => {
+    const percent = { ...RULES, reward_type: 'percent' as const, reward_product_id: null, reward_value: 20 };
+    await mount({ ...PROGRAM, rules: percent });
+    const stores = child(LoyaltyStoresComponent);
+    api.share.and.returnValue(of(PROGRAM));
+    dialog.confirm.and.resolveTo(false);
+    await stores.add({ store_id: 2, name: 'Sede Norte', older_cards: 3 });
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('Hay 3 tarjetas empezadas');
+    expect(api.share).not.toHaveBeenCalled();
+    dialog.confirm.and.resolveTo(true);
+    await stores.add({ store_id: 2, name: 'Sede Norte', older_cards: 1 });
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('Hay 1 tarjeta empezada');
+    expect(api.share).toHaveBeenCalledTimes(1);
+  });
+
+  it('cambiar el tipo de premio vacía el valor; deshacer trae el guardado', async () => {
+    const rules = { ...RULES, reward_product_id: null, reward_value: 20, reward_max_discount: 5000 };
+    await mount({ ...PROGRAM, rules: { ...rules, reward_type: 'percent' } });
+    expect(editor.rules()).toEqual(jasmine.objectContaining({ reward_value: 20, reward_max_discount: 5000 }));
+    editor.form.controls.reward_type.setValue('percent');
+    expect(editor.rules().reward_value).toBe(20);
+    editor.form.controls.reward_type.setValue('fixed');
+    expect(editor.rules().reward_value).toBeNull();
+    expect(await editor.save()).toBeFalse();
+    expect(toast.warning).toHaveBeenCalledOnceWith('Escribe el valor del premio.');
+    editor.fill();
+    expect(editor.dirty()).toBeFalse();
+    expect(editor.rules()).toEqual(jasmine.objectContaining({ reward_value: 20, reward_max_discount: 5000 }));
+  });
+
+  it('unas condiciones de más de 1500 letras lo dicen en el campo y no se guardan', async () => {
+    await mount();
+    editor.form.patchValue({ terms_text: 'a'.repeat(1502) });
+    await fixture.whenStable();
+    expect(el.textContent).toContain('Máximo 1500 letras: sobran 2.');
+    expect(await editor.save()).toBeFalse();
+    expect(api.update).not.toHaveBeenCalled();
+    editor.form.patchValue({ terms_text: 'a'.repeat(1500) });
+    expect(editor.problem()).toBeNull();
+  });
+
+  it('las presentaciones del producto guardado se piden por su número', async () => {
+    await mount();
+    api.products.calls.reset();
+    api.products.and.returnValue(
+      of([{ id: 6, name: 'Perro', price: 9000, has_cost: true, variants: [{ id: 61, name: 'Grande', price: 9000 }] }]),
+    );
+    editor.form.patchValue({ reward_product_id: 6 });
+    await fixture.whenStable();
+    expect(api.products).toHaveBeenCalledOnceWith('', undefined, 6);
+    expect(el.textContent).toContain('Presentación');
   });
 
   it('al cambiar el premio pide el de cada sede y sigue guardando con la respuesta', async () => {

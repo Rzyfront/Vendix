@@ -68,6 +68,16 @@ describe('Marketing › Fidelidad · Clientes (QUI-1492)', () => {
     expect(page.ready()).toBeTrue();
   });
 
+  it('un motivo de más de 200 letras lo dice en el campo y no deja guardar', async () => {
+    await mount();
+    write(1, 'a'.repeat(203));
+    await fixture.whenStable();
+    expect(document.body.textContent).toContain('Máximo 200 letras: sobran 3.');
+    expect(page.ready()).toBeFalse();
+    write(1, `${'a'.repeat(200)}  `);
+    expect(page.ready()).toBeTrue();
+  });
+
   it('reintentar la misma corrección usa la misma llave; otra corrección, otra', async () => {
     await mount();
     api.adjust.and.returnValue(throwError(() => new Error('red')));

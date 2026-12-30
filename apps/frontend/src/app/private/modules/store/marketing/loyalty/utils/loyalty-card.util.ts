@@ -2,6 +2,8 @@ import type { LoyaltyDesign, LoyaltyRules } from '../services/loyalty.service';
 
 /** WCAG AA for normal text. */
 export const MIN_CONTRAST = 4.5;
+/** The server takes no more. */
+export const MAX_TERMS = 1500;
 const HEX = /^#[0-9a-f]{6}$/i;
 
 const channels = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
@@ -85,7 +87,16 @@ export function invalidRule(rules: LoyaltyRules): string | null {
   if (rules.reward_type === 'percent' && (rules.reward_value ?? 0) > 100) {
     return 'El descuento no puede pasar de 100 %.';
   }
+  if (tooLong(rules.terms_text, MAX_TERMS)) {
+    return `Acorta las condiciones adicionales: máximo ${MAX_TERMS} letras.`;
+  }
   return null;
+}
+
+/** Says how much to take out of a text that does not fit. */
+export function tooLong(text: string | null, max: number): string | undefined {
+  const extra = (text?.trim().length ?? 0) - max;
+  return extra > 0 ? `Máximo ${max} letras: sobran ${extra}.` : undefined;
 }
 
 /** What is missing before activating; the server checks the same. */

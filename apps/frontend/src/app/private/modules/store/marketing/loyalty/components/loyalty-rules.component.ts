@@ -8,6 +8,7 @@ import {
   type SelectorOption,
 } from '../../../../../../shared/components';
 import { LoyaltyEditorStore } from '../services/loyalty-editor.store';
+import { MAX_TERMS, tooLong } from '../utils/loyalty-card.util';
 import { LoyaltyItemsPickerComponent } from './loyalty-items-picker.component';
 import { LoyaltyRewardPickerComponent, type LoyaltyRewardPick } from './loyalty-reward-picker.component';
 
@@ -192,7 +193,8 @@ const choices = (
         <app-textarea
           formControlName="terms_text"
           label="Condiciones adicionales"
-          helperText="Se suman a las que Vendix escribe con tus reglas."
+          helperText="Se suman a las que Vendix escribe con tus reglas. Máximo 1500 letras."
+          [error]="termsError()"
           [rows]="3"
         />
       </div>
@@ -243,6 +245,9 @@ export class LoyaltyRulesComponent {
     choices([7, 15, 30, 60, 90, 180, 365], this.editor.rules().claim_days, (value) =>
       plural(value, 'día', 'días'),
     ),
+  );
+  protected readonly termsError = computed(() =>
+    tooLong(this.editor.rules().terms_text, MAX_TERMS),
   );
   protected readonly soldOut = computed(() => {
     const saved = this.editor.program()?.reward_product;

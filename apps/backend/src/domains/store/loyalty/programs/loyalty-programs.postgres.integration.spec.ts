@@ -307,7 +307,7 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
         { store_id: branch, reward_product_id, reward_variant_id: null, earn_product_ids: [] }, NOW,
       );
     expect(await programs.candidates(actor, program.id, NOW)).toContainEqual({
-      store_id: branch, name: 'Sede Norte', blocked: 'no_permission',
+      store_id: branch, name: 'Sede Norte', blocked: 'no_permission', older_cards: 0,
     });
     await expect(share(equal)).rejects.toEqual(code('LOYALTY_SHARE_FORBIDDEN'));
 
@@ -338,6 +338,42 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     const alone = await programs.unshare(actor, program.id, branch, NOW);
     expect(alone.stores).toHaveLength(1);
     expect((await programs.overview(guest, NOW)).program).toBeNull();
+  });
+
+  it('al agregar una sede dice cuántas tarjetas empezadas siguen con el premio de antes', async () => {
+    const { actor, store_id, rules, program } = await activeShop();
+    await newCard(program.id, store_id);
+    const [before, after] = [await newStore('Sede Antes'), await newStore('Sede Después')];
+    const share = async (branch: number) =>
+      programs.share(
+        actor, program.id,
+        { store_id: branch, reward_product_id: await newProduct(branch, 'Igual'), reward_variant_id: null, earn_product_ids: [] },
+        NOW,
+      );
+    const older = async () =>
+      Object.fromEntries((await programs.candidates(actor, program.id, NOW)).map((row) => [row.store_id, row.older_cards]));
+    await allow(actor.user_id, before);
+    await allow(actor.user_id, after);
+    // Esta sí escogió su equivalente del premio viejo.
+    await share(before);
+    await programs.unshare(actor, program.id, before, NOW);
+
+    // Otra regla con el mismo premio no deja a nadie atrás.
+    await programs.update(actor, program.id, { rules: { ...rules, stamps_required: 9 } }, NOW);
+    expect(await older()).toMatchObject({ [before]: 0, [after]: 0 });
+
+    const other = { ...rules, reward_product_id: await newProduct(store_id, 'Perro') };
+    await programs.update(actor, program.id, { rules: other }, NOW);
+    await newCard(program.id, store_id);
+    expect(await older()).toMatchObject({ [before]: 0, [after]: 1 });
+  });
+
+  it('un producto se busca por su número, solo en su tienda', async () => {
+    const { store_id, rules } = await newShop();
+    await newProduct(store_id, 'Hamburguesa doble');
+    const id = rules.reward_product_id!;
+    expect((await catalog.products(store_id, '', id)).map((product) => product.id)).toEqual([id]);
+    expect(await catalog.products(await newStore(), '', id)).toEqual([]);
   });
 
   it('una sede de otro dueño no ve ni toca el programa ni sus tarjetas', async () => {

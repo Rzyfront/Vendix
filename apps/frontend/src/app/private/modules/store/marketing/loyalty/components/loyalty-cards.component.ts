@@ -34,10 +34,12 @@ import {
   type LoyaltyMove,
   type LoyaltyReward,
 } from '../services/loyalty.service';
-import { debtText, progressText } from '../utils/loyalty-card.util';
+import { debtText, progressText, tooLong } from '../utils/loyalty-card.util';
 
 const PAGE_SIZE = 20;
 const MIN_REASON = 10;
+/** The server takes no more. */
+const MAX_REASON = 200;
 
 const FILTERS: ReadonlyArray<{ value: LoyaltyCardFilter; label: string }> = [
   { value: 'all', label: 'Todas' },
@@ -218,7 +220,8 @@ const signed = (stamps: number) => (stamps > 0 ? `+${stamps}` : `−${Math.abs(s
                 />
                 <app-textarea
                   label="Motivo"
-                  helperText="Mínimo 10 letras. Queda en el historial con tu nombre."
+                  helperText="Entre 10 y 200 letras. Queda en el historial con tu nombre."
+                  [error]="reasonError()"
                   [rows]="2"
                   [formControl]="reasonControl"
                 />
@@ -323,6 +326,7 @@ export class LoyaltyCardsComponent {
   private readonly reasonValue = toSignal(this.reasonControl.valueChanges, { initialValue: '' });
   private readonly stamps = computed(() => Number(this.stampsValue()) || 0);
   private readonly reason = computed(() => this.reasonValue().trim());
+  readonly reasonError = computed(() => tooLong(this.reason(), MAX_REASON));
   protected readonly saving = signal(false);
   /** Taking away more than there is only works by voiding a reward; the server refuses the rest. */
   private readonly tooMany = computed(() => {
@@ -330,7 +334,11 @@ export class LoyaltyCardsComponent {
     return !!card && this.stamps() < 0 && card.stamps + this.stamps() < 0 && !card.voidable_rewards;
   });
   readonly ready = computed(
-    () => this.stamps() !== 0 && this.reason().length >= MIN_REASON && !this.tooMany(),
+    () =>
+      this.stamps() !== 0 &&
+      this.reason().length >= MIN_REASON &&
+      !this.reasonError() &&
+      !this.tooMany(),
   );
   /** The same correction keeps its key: pressing twice or retrying writes it once. */
   private attempt: { of: string; key: string } | null = null;

@@ -129,6 +129,8 @@ export interface LoyaltyCandidate {
   store_id: number;
   name: string;
   blocked: 'has_program' | 'no_permission' | 'not_available' | null;
+  /** Cards already started with a reward or products this store would not have. */
+  older_cards: number;
 }
 
 export interface LoyaltyEquivalents {
@@ -261,9 +263,13 @@ export class LoyaltyService {
       .pipe(map(({ data }) => data));
   }
 
-  /** Without `store_id`, the products of the current store. */
-  products(search: string, store_id?: number): Observable<LoyaltyProduct[]> {
-    return this.get('products', { search, ...(store_id ? { store_id } : {}) });
+  /** Without `store_id`, the products of the current store. With `product_id`, only that one. */
+  products(search: string, store_id?: number, product_id?: number): Observable<LoyaltyProduct[]> {
+    return this.get('products', {
+      search,
+      ...(store_id ? { store_id } : {}),
+      ...(product_id ? { product_id } : {}),
+    });
   }
 
   categories(search: string): Observable<LoyaltyNamed[]> {

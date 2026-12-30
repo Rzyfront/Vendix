@@ -482,7 +482,7 @@ export class LoyaltyProgramsService {
   /** Las otras sedes de la organización y por qué alguna no se puede agregar. */
   async candidates(actor: LoyaltyActor, program_id: number, now = new Date()) {
     await this.assertAvailable(actor.store_id);
-    await this.owned(this.db, actor, program_id);
+    const older = await this.olderCards(await this.owned(this.db, actor, program_id));
     const stores = await this.db.stores.findMany({
       where: { organization_id: actor.organization_id, is_active: true, id: { not: actor.store_id } },
       select: {
@@ -506,10 +506,44 @@ export class LoyaltyProgramsService {
             : !isLoyaltyAvailable(await this.settings.switches(store.id))
               ? 'not_available'
               : null;
-        return { store_id: store.id, name: store.name, blocked };
+        const older_cards = older
+          .filter(({ uncovered }) => uncovered(store.id))
+          .reduce((sum, { cards }) => sum + cards, 0);
+        return { store_id: store.id, name: store.name, blocked, older_cards };
       }),
     );
     return rows.filter((row) => row != null);
+  }
+
+  /**
+   * Tarjetas empezadas con otro premio u otros productos que los de hoy. `share` solo pide
+   * los equivalentes de hoy: en una sede sin los de antes, esas usan los de la dueña.
+   */
+  private async olderCards(program: Program) {
+    const current = rulesOf(program.current_version!);
+    const [versions, accounts] = await Promise.all([
+      this.db.loyalty_program_versions.findMany({
+        where: { program_id: program.id, id: { not: program.current_version!.id } },
+        include: VERSION,
+      }),
+      this.db.loyalty_accounts.groupBy({
+        by: ['cycle_version_id'],
+        where: { program_id: program.id, status: 'active' },
+        _count: { _all: true },
+      }),
+    ]);
+    return versions.map((version) => {
+      const rules = rulesOf(version);
+      const roles = [
+        ...(rules.reward_type === 'product' && !sameReward(rules, current) ? ['reward'] : []),
+        ...(rules.earn_mode === 'product' && !sameEarnItems(rules, current) ? ['earn'] : []),
+      ];
+      return {
+        cards: accounts.find((row) => row.cycle_version_id === version.id)?._count._all ?? 0,
+        uncovered: (store_id: number) =>
+          roles.some((role) => !version.store_items.some((item) => item.store_id === store_id && item.role === role)),
+      };
+    });
   }
 
   /** Agrega una sede, o cambia sus productos equivalentes. */

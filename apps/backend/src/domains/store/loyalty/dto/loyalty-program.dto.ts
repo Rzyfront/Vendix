@@ -228,6 +228,12 @@ export class LoyaltyProductsQueryDto {
   @Min(1)
   store_id?: number;
 
+  /** Solo ese producto. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  product_id?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(100)

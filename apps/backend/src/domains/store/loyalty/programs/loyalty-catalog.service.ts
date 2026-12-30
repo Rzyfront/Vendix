@@ -109,10 +109,15 @@ export class LoyaltyCatalogService {
     }
   }
 
-  async products(store_id: number, search = ''): Promise<LoyaltyProductOption[]> {
+  /** Con `product_id`, solo ese: buscarlo por nombre puede dejarlo fuera de los 30. */
+  async products(store_id: number, search = '', product_id?: number): Promise<LoyaltyProductOption[]> {
     const name = search.trim();
     const rows = await this.db.products.findMany({
-      where: { ...sellable(store_id), ...(name ? { name: { contains: name, mode: 'insensitive' } } : {}) },
+      where: {
+        ...sellable(store_id),
+        ...(product_id ? { id: product_id } : {}),
+        ...(name ? { name: { contains: name, mode: 'insensitive' } } : {}),
+      },
       include: PRICED,
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 30,

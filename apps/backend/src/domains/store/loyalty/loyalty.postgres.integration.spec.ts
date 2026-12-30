@@ -332,8 +332,12 @@ describeDestructiveE2E('Tarjeta de fidelidad contra Postgres real (QUI-1492)', (
     expect(await open()).toBe(false);
     await settings.updatePlatform({ enabled: true, all_stores: true }, null);
     expect(await open()).toBe(true);
+    expect(await hideLoyaltyPermissions(global, store_id)).toEqual({});
     await settings.setAllowed(store_id, false, null);
     expect(await open()).toBe(false);
+    // Ofrecida a todas, pero bloqueada en esta: sus roles no la nombran.
+    expect(await hideLoyaltyPermissions(global, store_id)).toEqual({ NOT: { name: { startsWith: 'store:loyalty:' } } });
+    expect(await hideLoyaltyPermissions(global, tenant.b.store_id)).toEqual({});
     await settings.updatePlatform({ enabled: false, all_stores: false }, null);
   });
 

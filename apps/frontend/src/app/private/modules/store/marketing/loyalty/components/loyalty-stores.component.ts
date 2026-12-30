@@ -248,9 +248,14 @@ export class LoyaltyStoresComponent {
   }
 
   /** The products of the store are asked for only when the rules use them. */
-  async add({ store_id, name }: Pick<LoyaltyCandidate, 'store_id' | 'name'>): Promise<void> {
+  async add({
+    store_id,
+    name,
+    older_cards,
+  }: Pick<LoyaltyCandidate, 'store_id' | 'name' | 'older_cards'>): Promise<void> {
     const program = this.editor.program();
     if (!program) return;
+    if (older_cards && !(await this.editor.confirmOlderCards(name, older_cards))) return;
     if (this.needsItems()) {
       this.listOpen.set(false);
       this.open(store_id, name, program.rules, false);

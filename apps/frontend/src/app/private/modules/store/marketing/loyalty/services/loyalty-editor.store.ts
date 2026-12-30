@@ -214,6 +214,17 @@ export class LoyaltyEditorStore {
   readonly equivalentsRequest = signal<EquivalentsRequest | null>(null);
   private answerEquivalents: ((answer: LoyaltyEquivalents | null) => void) | null = null;
 
+  constructor() {
+    // «20 %» must not turn into «$20». `value` still has the type from before; when what is
+    // saved is put back, the amounts are filled after the type.
+    this.form.controls.reward_type.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe((type) => {
+        if (type === this.value().reward_type) return;
+        this.form.patchValue({ reward_value: null, reward_max_discount: null }, { emitEvent: false });
+      });
+  }
+
   money(value: number): string {
     return this.currency.format(value);
   }
@@ -326,6 +337,20 @@ export class LoyaltyEditorStore {
       title: `Cambiar productos de ${name}`,
       message: `El cambio también vale para las tarjetas ya empezadas: en ${name} usarán los productos nuevos desde ahora.`,
       confirmText: 'Cambiar',
+      cancelText: 'Cancelar',
+    });
+  }
+
+  /** The store is only asked for today's products: the cards started before keep the owner's. */
+  confirmOlderCards(name: string, cards: number): Promise<boolean> {
+    const started =
+      cards === 1
+        ? 'Hay 1 tarjeta empezada con otro premio u otros productos, y sigue así hasta completarse.'
+        : `Hay ${cards} tarjetas empezadas con otro premio u otros productos, y siguen así hasta completarse.`;
+    return this.dialog.confirm({
+      title: `Agregar ${name}`,
+      message: `${started} Mientras tanto, en ${name} pueden no sumar sellos o ganar un producto que allá no se vende.`,
+      confirmText: 'Agregar',
       cancelText: 'Cancelar',
     });
   }
