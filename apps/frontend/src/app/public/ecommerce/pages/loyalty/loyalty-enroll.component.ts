@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signa
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
+import { AuthFacade } from '../../../../core/store';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { TableContextService } from '../../../../private/modules/ecommerce/services/table-context.service';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
@@ -11,8 +12,9 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { LegalPreviewModalComponent } from '../../components/legal-preview-modal/legal-preview-modal.component';
 import { LegalService, PendingDocument } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
+import { closeOffer, markOrderUsed, rememberCard } from './loyalty-phone.util';
 import { LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
-import { earnText, endText, programRules, rewardText } from './loyalty-text.util';
+import { earnText, endText, programRules, rewardText, welcomeText } from './loyalty-text.util';
 
 /** QUI-1492 · `/fidelidad`: la oferta de la tienda y el alta con nombre y celular. */
 @Component({
@@ -43,10 +45,8 @@ import { earnText, endText, programRules, rewardText } from './loyalty-text.util
                 Completa {{ o.stamps_required }} sellos y recibe {{ reward() }}
               </h1>
               <p class="mt-1 text-sm">{{ earn() }}</p>
-              @if (o.welcome_stamps > 0) {
-                <p class="mt-1 text-sm font-semibold">
-                  Empiezas con {{ o.welcome_stamps === 1 ? 'un sello' : o.welcome_stamps + ' sellos' }} de regalo.
-                </p>
+              @if (welcome(o.welcome_stamps); as text) {
+                <p class="mt-1 text-sm font-semibold">{{ text }}</p>
               }
               @if (end(); as text) {
                 <p class="mt-1 text-sm" data-testid="end">{{ text }}</p>
@@ -101,6 +101,7 @@ import { earnText, endText, programRules, rewardText } from './loyalty-text.util
               }
               @if (order_token) {
                 <p class="text-xs text-text-secondary">
+                  Escribe el celular que diste en el pedido: con otro, esta compra puede no sumar.
                   Si ya tenías tarjeta, una compra que pagaste sin tus datos no suma sellos después.
                 </p>
               }
@@ -128,13 +129,17 @@ import { earnText, endText, programRules, rewardText } from './loyalty-text.util
 export class LoyaltyEnrollComponent {
   private readonly api = inject(LoyaltyPublicService);
   private readonly legal = inject(LegalService);
+  private readonly auth = inject(AuthFacade);
   private readonly table = inject(TableContextService);
   private readonly money = inject(CurrencyFormatService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly table_token = this.table.tableToken;
   /** `?pedido=`: el enlace del pedido que acaba de hacer. */
-  protected readonly order_token = inject(ActivatedRoute).snapshot.queryParamMap.get('pedido');
+  private readonly query = inject(ActivatedRoute).snapshot.queryParamMap;
+  protected readonly order_token = this.query.get('pedido');
+  /** `?orden=`: el número de un pedido de su cuenta. */
+  private readonly order_id = Number(this.query.get('orden')) || null;
 
   readonly state = signal<'loading' | 'ready' | 'closed' | 'error'>('loading');
   readonly offer = signal<LoyaltyOffer | null>(null);
@@ -148,6 +153,7 @@ export class LoyaltyEnrollComponent {
   readonly message = signal('');
   readonly sending = signal(false);
 
+  protected readonly welcome = welcomeText;
   private readonly format = (value: number) => this.money.format(value);
   readonly reward = computed(() => {
     const offer = this.offer();
@@ -212,6 +218,7 @@ export class LoyaltyEnrollComponent {
     if (Object.keys(errors).length > 0) return;
 
     const table_token = this.table_token();
+    const order = this.order_token || (this.order_id ? String(this.order_id) : null);
     this.sending.set(true);
     this.api
       .enroll({
@@ -219,13 +226,28 @@ export class LoyaltyEnrollComponent {
         phone,
         marketing_opt_in: this.promotions(),
         terms_version: offer.terms.version,
-        source: table_token ? 'table_qr' : this.order_token ? 'checkout' : 'store_qr',
+        // El QR propio de la tarjeta abre esta página a secas; la franja marca su origen.
+        source: table_token
+          ? 'table_qr'
+          : order
+            ? 'checkout'
+            : this.query.get('origen') === 'tienda'
+              ? 'store_qr'
+              : 'own_qr',
         ...(table_token && { table_token }),
-        ...(this.order_token && { order_token: this.order_token }),
+        ...(this.order_token
+          ? { order_token: this.order_token }
+          : this.order_id && { order_id: this.order_id }),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ card_token }) => void this.router.navigate(['/fidelidad', card_token], { replaceUrl: true }),
+        next: ({ card_token }) => {
+          closeOffer();
+          if (order) markOrderUsed(order);
+          // Con su cuenta no hace falta: la tarjeta es de la cuenta, no del teléfono.
+          if (!this.auth.isAuthenticated()) rememberCard(card_token);
+          void this.router.navigate(['/fidelidad', card_token], { replaceUrl: true });
+        },
         error: (error: unknown) => {
           this.sending.set(false);
           const { errorCode, userMessage, field } = parseApiError(error);

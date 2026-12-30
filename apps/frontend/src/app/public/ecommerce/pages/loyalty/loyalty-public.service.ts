@@ -37,6 +37,29 @@ export interface LoyaltyProgramView {
 
 export interface LoyaltyOffer extends LoyaltyProgramView {
   terms: { version: string; text: string[] };
+  /** La franja al abrir la tienda o la mesa. */
+  on_store_qr: boolean;
+}
+
+export type LoyaltyOnlineReward = LoyaltyReward & { id: string; expires_at: string | null; reserved: boolean };
+
+/** Los premios al pagar. `can_use: false`: falta confirmar la tarjeta. */
+export interface LoyaltyOnlineRewards {
+  can_use: boolean;
+  rewards: LoyaltyOnlineReward[];
+}
+
+/** El código de un premio y el producto que debe ir en el pedido (`null`: descuenta un valor). */
+export interface PreparedLoyaltyReward {
+  coupon_code: string;
+  product_id: number | null;
+  variant_id: number | null;
+}
+
+/** Un pedido: por su enlace, o por su número si es de la cuenta. */
+export interface LoyaltyOrderRef {
+  order_token?: string;
+  order_id?: number;
 }
 
 export interface LoyaltyCardView extends LoyaltyProgramView {
@@ -50,7 +73,7 @@ export interface LoyaltyCardView extends LoyaltyProgramView {
   paused: boolean;
   stamps: number;
   can_redeem: boolean;
-  rewards: Array<LoyaltyReward & { id: string; expires_at: string | null; reserved: boolean }>;
+  rewards: LoyaltyOnlineReward[];
   movements: Array<{ kind: string; stamps: number; at: string; store_name: string; timezone: string | null }>;
   /** Dónde se puede guardar hoy, además del enlace. */
   wallets: { google: boolean };
@@ -58,14 +81,13 @@ export interface LoyaltyCardView extends LoyaltyProgramView {
   terms: { version: string | null; text: string[]; accepted_at: string | null };
 }
 
-export interface LoyaltyEnrollment {
+export interface LoyaltyEnrollment extends LoyaltyOrderRef {
   first_name: string;
   phone: string;
   marketing_opt_in: boolean;
   terms_version: string;
-  source: 'store_qr' | 'table_qr' | 'checkout';
+  source: 'store_qr' | 'table_qr' | 'own_qr' | 'checkout';
   table_token?: string;
-  order_token?: string;
 }
 
 const DEVICE_KEY = 'vendix_loyalty_device';
@@ -92,6 +114,28 @@ export class LoyaltyPublicService {
 
   offer(): Observable<LoyaltyOffer | null> {
     return this.data(this.http.get<{ data: LoyaltyOffer | null }>(`${this.url}/offer`));
+  }
+
+  /** La oferta junto a un pedido, o `null` si esa compra no se puede juntar. */
+  orderOffer(order: LoyaltyOrderRef): Observable<LoyaltyProgramView | null> {
+    return this.data(
+      this.http.get<{ data: LoyaltyProgramView | null }>(`${this.url}/order-offer`, { params: { ...order } }),
+    );
+  }
+
+  /** Los premios para pagar. Sin enlace: los de quien entró con su cuenta. */
+  rewards(token: string | null): Observable<LoyaltyOnlineRewards | null> {
+    return this.data(
+      this.http.get<{ data: LoyaltyOnlineRewards | null }>(`${this.url}/rewards`, token ? this.with(token) : {}),
+    );
+  }
+
+  prepareReward(id: string, token: string | null): Observable<PreparedLoyaltyReward> {
+    return this.data(
+      this.http.post<{ data: PreparedLoyaltyReward }>(
+        `${this.url}/card/reward/${id}/prepare`, {}, token ? this.with(token) : {},
+      ),
+    );
   }
 
   enroll(body: LoyaltyEnrollment): Observable<{ card_token: string }> {

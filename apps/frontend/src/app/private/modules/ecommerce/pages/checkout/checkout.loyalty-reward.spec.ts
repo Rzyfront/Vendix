@@ -1,4 +1,4 @@
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -98,6 +98,28 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
       expect(checkout.prepareWompiPayment).toHaveBeenCalledTimes(1);
     }
     expect(component.completePlacedOrder).not.toHaveBeenCalled();
+  });
+
+  it('el premio viaja como cupón, con el enlace de la tarjeta; al quitarlo no queda nada', async () => {
+    answer({ total: 8000 });
+    component.useLoyaltyReward({ id: 'p1', label: 'Café gratis', coupon_code: 'PREMIO1', card_token: 'enlace-1' });
+    placeWithWompi();
+    expect(checkout.checkout.calls.mostRecent().args[0].coupon_code).toBe('PREMIO1');
+    expect(checkout.checkout.calls.mostRecent().args[3]).toBe('enlace-1');
+    answer({ total: 0, nothing_to_pay: true });
+    await placeWithAddi();
+    expect(checkout.checkout.calls.mostRecent().args[3]).toBe('enlace-1');
+    component.useLoyaltyReward(null);
+    placeWithWompi();
+    expect(checkout.checkout.calls.mostRecent().args[0].coupon_code).toBeUndefined();
+    expect(checkout.checkout.calls.mostRecent().args[3]).toBeUndefined();
+  });
+
+  it('un premio rechazado al confirmar se explica a quien compra', () => {
+    const taken = new HttpErrorResponse({ status: 409, error: { error_code: 'LOYALTY_REWARD_TAKEN', message: '' } });
+    expect(component.orderErrorText(taken)).toBe(
+      'Este premio ya se usó o está apartado en otro pedido.',
+    );
   });
 
   const placeWithAddi = async () => {

@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { Meta } from '@angular/platform-browser';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { Observable, of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../core/store';
 import { ColorUtils } from '../../../../core/utils/color.utils';
 import { TableContextService } from '../../../../private/modules/ecommerce/services/table-context.service';
 import { NotFoundRedirectComponent } from '../../../../shared/components/not-found-redirect/not-found-redirect.component';
@@ -12,6 +13,7 @@ import { LegalService } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyCardComponent } from './loyalty-card.component';
 import { LoyaltyEnrollComponent } from './loyalty-enroll.component';
+import { closeOffer, isOfferClosed, isOrderUsed, markOrderUsed, rememberCard, rememberedCard } from './loyalty-phone.util';
 import { isAppleMobile } from './private-page.util';
 import { LoyaltyCardView, LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
 
@@ -32,7 +34,7 @@ const PROGRAM = {
   ends_on: null,
   ended: false,
 };
-const OFFER: LoyaltyOffer = { ...PROGRAM, terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'] } };
+const OFFER: LoyaltyOffer = { ...PROGRAM, terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'] }, on_store_qr: true };
 const CARD: LoyaltyCardView = {
   ...PROGRAM,
   signup_store_name: 'Sede Centro',
@@ -56,7 +58,7 @@ const failure = (error_code: string, status = 409) =>
 class NotFoundStub {}
 const SWAP_404 = { remove: { imports: [NotFoundRedirectComponent] }, add: { imports: [NotFoundStub] } };
 
-async function render<T>(page: Type<T>, api: object, options: { table?: string; pedido?: string; legal?: () => Observable<unknown> } = {}) {
+async function render<T>(page: Type<T>, api: object, options: { table?: string; pedido?: string; query?: Record<string, string>; signedIn?: boolean; legal?: () => Observable<unknown> } = {}) {
   await TestBed.configureTestingModule({
     imports: [page],
     providers: [
@@ -65,13 +67,14 @@ async function render<T>(page: Type<T>, api: object, options: { table?: string; 
       { provide: LoyaltyPublicService, useValue: api },
       { provide: LegalService, useValue: { getPendingDocumentsForCustomer: options.legal ?? (() => of([])) } },
       { provide: TableContextService, useValue: { tableToken: signal(options.table ?? null) } },
+      { provide: AuthFacade, useValue: { isAuthenticated: signal(options.signedIn ?? false) } },
       { provide: CurrencyFormatService, useValue: { format: (value: number) => `$${value}` } },
       {
         provide: ActivatedRoute,
         useValue: {
           snapshot: {
             paramMap: convertToParamMap({ token: TOKEN }),
-            queryParamMap: convertToParamMap(options.pedido ? { pedido: options.pedido } : {}),
+            queryParamMap: convertToParamMap({ ...options.query, ...(options.pedido && { pedido: options.pedido }) }),
           },
         },
       },
@@ -84,6 +87,9 @@ async function render<T>(page: Type<T>, api: object, options: { table?: string; 
   await fixture.whenStable();
   return { fixture, page: fixture.componentInstance, el: fixture.nativeElement as HTMLElement };
 }
+
+beforeEach(() => localStorage.clear());
+afterAll(() => localStorage.clear());
 
 describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
   it('dice la promoción y la casilla de promociones sale sin marcar', async () => {
@@ -140,7 +146,7 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     page.phone.set('300 000 0001');
     page.submit();
     expect(enroll).toHaveBeenCalledOnceWith({
-      first_name: 'Ana', phone: '300 000 0001', marketing_opt_in: false, terms_version: '1.5', source: 'store_qr',
+      first_name: 'Ana', phone: '300 000 0001', marketing_opt_in: false, terms_version: '1.5', source: 'own_qr',
     });
     expect(navigate).toHaveBeenCalledOnceWith(['/fidelidad', TOKEN], { replaceUrl: true });
   });
@@ -158,6 +164,41 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     expect(enroll.calls.mostRecent().args[0]).toEqual(
       jasmine.objectContaining({ source: 'table_qr', table_token: 'mesa-1', order_token: 'pedido-1', marketing_opt_in: true }),
     );
+  });
+
+  it('desde la franja o un pedido de la cuenta dice de dónde viene', async () => {
+    for (const [query, sent] of [
+      [{ origen: 'tienda' }, { source: 'store_qr' }],
+      [{ orden: '7' }, { source: 'checkout', order_id: 7 }],
+    ] as const) {
+      const enroll = jasmine.createSpy().and.returnValue(of({ card_token: TOKEN }));
+      const { page } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll }, { query });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      page.name.set('Ana');
+      page.phone.set('3000000001');
+      page.submit();
+      expect(enroll.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining(sent));
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('al activarla, el teléfono la recuerda y no la vuelve a ofrecer; con su cuenta no guarda el enlace', async () => {
+    for (const signedIn of [false, true]) {
+      localStorage.clear();
+      const { page } = await render(
+        LoyaltyEnrollComponent,
+        { offer: () => of(OFFER), enroll: () => of({ card_token: TOKEN }) },
+        { pedido: 'pedido-1', signedIn },
+      );
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      page.name.set('Ana');
+      page.phone.set('3000000001');
+      page.submit();
+      expect(rememberedCard()).toBe(signedIn ? null : TOKEN);
+      expect(isOfferClosed()).toBeTrue();
+      expect(isOrderUsed('pedido-1')).toBeTrue();
+      TestBed.resetTestingModule();
+    }
   });
 
   it('sin nombre o con un celular incompleto lo dice y no envía', async () => {
@@ -308,6 +349,19 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(page.message()).not.toBe('');
   });
 
+  it('abrir la tarjeta la recuerda en el teléfono, sin reemplazar otra ni la de una cuenta', async () => {
+    const open = async (signedIn: boolean) => {
+      await render(LoyaltyCardComponent, { card: () => of(CARD) }, { signedIn });
+      TestBed.resetTestingModule();
+      return rememberedCard();
+    };
+    expect(await open(true)).toBeNull();
+    expect(await open(false)).toBe(TOKEN);
+    localStorage.clear();
+    rememberCard('c'.repeat(43));
+    expect(await open(false)).toBe('c'.repeat(43));
+  });
+
   it('eliminar pide confirmar y después el enlace ya no abre', async () => {
     const close = jasmine.createSpy().and.returnValue(of({ closed: true }));
     const { fixture, page, el } = await render(LoyaltyCardComponent, { card: () => of(CARD), close });
@@ -318,6 +372,7 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     await fixture.whenStable();
     expect(close).toHaveBeenCalledOnceWith(TOKEN);
     expect(el.textContent).toContain('Eliminamos tu tarjeta');
+    expect(rememberedCard()).toBeNull();
     expect(el.textContent).not.toContain('Ana');
   });
 
@@ -342,6 +397,27 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     TestBed.resetTestingModule();
     const off = await render(LoyaltyCardComponent, { card: () => failure('LOYALTY_NOT_AVAILABLE', 403) });
     expect(off.el.querySelector('app-not-found-redirect')).not.toBeNull();
+  });
+});
+
+describe('lo que recuerda el teléfono', () => {
+  it('la franja descansa 30 días desde que se cierra', () => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    expect(isOfferClosed(now)).toBeFalse();
+    closeOffer(now);
+    expect(isOfferClosed(now + 29 * day)).toBeTrue();
+    expect(isOfferClosed(now + 30 * day)).toBeFalse();
+  });
+
+  it('guarda los últimos 20 pedidos y, sin almacenamiento, no se daña', () => {
+    for (let id = 1; id <= 21; id++) markOrderUsed(String(id));
+    expect(isOrderUsed('1')).toBeFalse();
+    expect(isOrderUsed('21')).toBeTrue();
+    spyOn(Storage.prototype, 'getItem').and.throwError('bloqueado');
+    spyOn(Storage.prototype, 'setItem').and.throwError('bloqueado');
+    expect(() => rememberCard(TOKEN)).not.toThrow();
+    expect(rememberedCard()).toBeNull();
   });
 });
 

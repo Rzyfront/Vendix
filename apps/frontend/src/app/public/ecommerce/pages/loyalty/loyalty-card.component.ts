@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signa
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { fromEvent } from 'rxjs';
+import { AuthFacade } from '../../../../core/store';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { ConfirmationModalComponent } from '../../../../shared/components/confirmation-modal/confirmation-modal.component';
@@ -10,6 +11,7 @@ import { NotFoundRedirectComponent } from '../../../../shared/components/not-fou
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../shared/utils/date.util';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
+import { forgetCard, rememberCard, rememberedCard } from './loyalty-phone.util';
 import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward } from './loyalty-public.service';
 import { endText, movementText, programRules, rewardText } from './loyalty-text.util';
 import { isAppleMobile, keepLinkPrivate } from './private-page.util';
@@ -234,6 +236,7 @@ type Preference = keyof LoyaltyCardView['preferences'];
 })
 export class LoyaltyCardComponent {
   private readonly api = inject(LoyaltyPublicService);
+  private readonly auth = inject(AuthFacade);
   private readonly money = inject(CurrencyFormatService);
   private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
@@ -291,6 +294,8 @@ export class LoyaltyCardComponent {
         next: (card) => {
           if (this.state() === 'deleted') return;
           if (card.card_token) this.useLink(card.card_token);
+          // El enlace de otra persona no reemplaza al que ya se activó aquí.
+          else if (!this.auth.isAuthenticated() && !rememberedCard()) rememberCard(this.token);
           if (this.saving()) return;
           this.show(card);
           this.state.set('ready');
@@ -355,6 +360,7 @@ export class LoyaltyCardComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
+          forgetCard(this.token);
           this.card.set(null);
           this.state.set('deleted');
         },
@@ -376,6 +382,7 @@ export class LoyaltyCardComponent {
 
   /** Con su cuenta recibió un enlace propio: queda en la dirección y es el que se copia. */
   private useLink(token: string): void {
+    forgetCard(this.token);
     this.token = token;
     this.copied.set(false);
     this.replaced.set(true);
@@ -400,8 +407,10 @@ export class LoyaltyCardComponent {
 
   private fail(error: unknown): void {
     const { errorCode, details } = parseApiError(error);
-    if (errorCode === 'LOYALTY_CARD_NOT_FOUND') this.state.set('missing');
-    else if (errorCode === 'LOYALTY_CARD_STORE_LEFT') {
+    if (errorCode === 'LOYALTY_CARD_NOT_FOUND') {
+      forgetCard(this.token);
+      this.state.set('missing');
+    } else if (errorCode === 'LOYALTY_CARD_STORE_LEFT') {
       const stores: unknown = details?.stores;
       this.claimStores.set(Array.isArray(stores) ? stores.filter((name) => typeof name === 'string') : []);
       this.state.set('left');
