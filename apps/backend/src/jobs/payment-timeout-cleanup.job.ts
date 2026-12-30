@@ -71,9 +71,6 @@ export class PaymentTimeoutCleanupJob {
           // antes. Misma regla que `isZeroTotalServiceOrder`: alguna línea
           // viva y toda línea viva es un servicio.
           AND: [
-            // QUI-1533: el pedido de WhatsApp que registró la tienda espera su pago
-            // como cualquier venta de caja: no es un checkout abandonado.
-            { NOT: STAFF_WHATSAPP_WHERE },
             {
               NOT: {
                 grand_total: { lte: 0 },
@@ -181,6 +178,9 @@ export class PaymentTimeoutCleanupJob {
                 },
               ],
             },
+            // QUI-1533: el pedido de WhatsApp que registró la tienda espera su pago
+            // como cualquier venta de caja: no es un checkout abandonado.
+            { NOT: STAFF_WHATSAPP_WHERE },
           ],
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
           // por asignar (`pending_shipping_assignment`) se crean SIN fila de
