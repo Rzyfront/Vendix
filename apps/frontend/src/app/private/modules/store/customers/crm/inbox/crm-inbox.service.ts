@@ -24,6 +24,8 @@ import {
 } from './crm-inbox.interface';
 import type {
   ChatOrderDraft,
+  CreateChatBookingRequest,
+  CreateChatBookingResult,
   CreateChatOrderRequest,
   CreateChatOrderResult,
 } from './chat-order/chat-order.interface';
@@ -269,6 +271,13 @@ export class CrmInboxService {
   createOrder(id: number, data: CreateChatOrderRequest): Observable<CreateChatOrderResult> {
     return this.http
       .post<ApiResponse<CreateChatOrderResult>>(`${this.baseUrl}/${id}/orders`, data)
+      .pipe(map((response) => response.data));
+  }
+
+  /** QUI-1516 · Creates the reservation the person reviewed, through the agenda. */
+  createBooking(id: number, data: CreateChatBookingRequest): Observable<CreateChatBookingResult> {
+    return this.http
+      .post<ApiResponse<CreateChatBookingResult>>(`${this.baseUrl}/${id}/bookings`, data)
       .pipe(map((response) => response.data));
   }
 }

@@ -112,6 +112,8 @@
 **/customers/components/customer-list/customer-list.component.spec.ts
 **/customers/components/customer-modal/customer-document-error.spec.ts
 **/customers/components/customer-modal/customer-modal.component.spec.ts
+**/customers/crm/inbox/chat-order/chat-order-booking.component.spec.ts
+**/customers/crm/inbox/chat-order/chat-order-booking.utils.spec.ts
 **/customers/crm/inbox/chat-order/chat-order-lines.utils.spec.ts
 **/customers/crm/inbox/chat-order/chat-order-modal.component.spec.ts
 **/customers/crm/inbox/components/agent-pending-actions.component.spec.ts
