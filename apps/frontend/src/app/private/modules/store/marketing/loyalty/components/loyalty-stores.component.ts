@@ -321,7 +321,10 @@ export class LoyaltyStoresComponent {
       this.editor.resolveEquivalents(equivalents);
       return;
     }
-    if (this.changesProducts(choice) && !(await this.editor.confirmNewProducts(choice.name))) return;
+    if (this.changesProducts(choice)) {
+      const new_reward = this.changesReward(choice);
+      if (!(await this.editor.confirmNewProducts(choice.name, new_reward))) return;
+    }
     this.sharing.set(true);
     if (await this.editor.share(equivalents)) this.choice.set(null);
     this.sharing.set(false);
@@ -333,12 +336,20 @@ export class LoyaltyStoresComponent {
     if (while_saving) this.editor.resolveEquivalents(null);
   }
 
-  private changesProducts({ saved, reward, earn }: Choice): boolean {
+  private changesReward({ saved, reward }: Choice): boolean {
+    return (
+      !!saved &&
+      (reward.product_id !== (saved.reward_product?.id ?? null) ||
+        reward.variant_id !== (saved.reward_product?.variant_id ?? null))
+    );
+  }
+
+  private changesProducts(choice: Choice): boolean {
+    const { saved, earn } = choice;
     if (!saved) return false;
     const before = saved.earn_products.map(({ id }) => id);
     return (
-      reward.product_id !== (saved.reward_product?.id ?? null) ||
-      reward.variant_id !== (saved.reward_product?.variant_id ?? null) ||
+      this.changesReward(choice) ||
       earn.length !== before.length ||
       earn.some((id) => !before.includes(id))
     );

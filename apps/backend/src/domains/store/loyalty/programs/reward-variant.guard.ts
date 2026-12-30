@@ -125,9 +125,10 @@ export async function releaseRewardVariants(
            reward_product_id = CASE WHEN p.status = 'draft' THEN NULL ELSE v.reward_product_id END
       FROM loyalty_programs p
      WHERE p.id = v.program_id AND v.reward_variant_id IN (${ids})`);
-  await tx.$executeRaw(
-    Prisma.sql`UPDATE loyalty_program_store_items SET variant_id = NULL WHERE variant_id IN (${ids})`,
-  );
+  // Sin presentación, una sede o un premio ya ganado valdrían por cualquiera del producto. Sin
+  // producto descuentan `fallback_value`: también el apartado o usado, que puede volver.
+  await tx.$executeRaw(Prisma.sql`DELETE FROM loyalty_program_store_items WHERE variant_id IN (${ids})`);
+  await tx.$executeRaw(Prisma.sql`UPDATE loyalty_rewards SET product_id = NULL WHERE variant_id IN (${ids})`);
   return liveNotice(variants, live.filter(offered));
 }
 
@@ -157,8 +158,8 @@ function liveNotice(variants: RewardVariant[], live: LiveRewards[]): string | nu
   if (!total) return null;
   const names = [...new Set(live.map(({ variant_id }) => nameOf(variants, variant_id)))].join(', ');
   return total === 1
-    ? `Queda 1 premio de fidelidad sin reclamar de ${names}. El cliente lo sigue viendo con ese nombre.`
-    : `Quedan ${total} premios de fidelidad sin reclamar de ${names}. Los clientes los siguen viendo con ese nombre.`;
+    ? `Queda 1 premio de fidelidad sin reclamar de ${names}. El cliente lo sigue viendo con ese nombre y en la caja descuenta lo que valía al ganarlo.`
+    : `Quedan ${total} premios de fidelidad sin reclamar de ${names}. Los clientes los siguen viendo con ese nombre y en la caja descuentan lo que valían al ganarlos.`;
 }
 
 function refusal(name: string, first: RewardUse, uses: RewardUse[]): string {

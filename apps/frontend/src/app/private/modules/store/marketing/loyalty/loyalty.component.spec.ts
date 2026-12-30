@@ -339,7 +339,9 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     edit();
     stores.choice.update((choice) => choice && { ...choice, reward: { product_id: 51, variant_id: null, name: 'Y' } });
     await stores.confirm();
-    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('tarjetas ya empezadas');
+    const { message } = dialog.confirm.calls.mostRecent().args[0];
+    expect(message).toContain('tarjetas ya empezadas');
+    expect(message).toContain('Hay 2 premios sin reclamar: quien ganó el premio de hoy también recibirá allá el producto nuevo.');
     expect(api.share).not.toHaveBeenCalled();
     dialog.confirm.and.resolveTo(true);
     await stores.confirm();

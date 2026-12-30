@@ -26,6 +26,7 @@ import {
   contrast,
   invalidRule,
   missingRule,
+  rewardsLeft,
   sameDesign,
   sameRules,
 } from '../utils/loyalty-card.util';
@@ -353,10 +354,14 @@ export class LoyaltyEditorStore {
   }
 
   /** Unlike new rules, the products of a store also change for the cards already started. */
-  confirmNewProducts(name: string): Promise<boolean> {
+  confirmNewProducts(name: string, new_reward: boolean): Promise<boolean> {
+    const rewards = new_reward ? (this.program()?.counts.live_rewards ?? 0) : 0;
+    const won = rewards
+      ? ` ${rewardsLeft(rewards)}: quien ganó el premio de hoy también recibirá allá el producto nuevo.`
+      : '';
     return this.dialog.confirm({
       title: `Cambiar productos de ${name}`,
-      message: `El cambio también vale para las tarjetas ya empezadas: en ${name} usarán los productos nuevos desde ahora.`,
+      message: `El cambio también vale para las tarjetas ya empezadas: en ${name} usarán los productos nuevos desde ahora.${won}`,
       confirmText: 'Cambiar',
       cancelText: 'Cancelar',
     });

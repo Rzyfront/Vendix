@@ -6,6 +6,9 @@ export const MIN_CONTRAST = 4.5;
 export const MAX_TERMS = 1500;
 const HEX = /^#[0-9a-f]{6}$/i;
 
+export const rewardsLeft = (count: number): string =>
+  count === 1 ? 'Hay 1 premio sin reclamar' : `Hay ${count} premios sin reclamar`;
+
 const channels = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
 
 function luminance(hex: string): number {

@@ -43,6 +43,9 @@ import { RecipesService } from '../../recipes/recipes.service';
 import { TableSessionsService } from '../../tables/table-sessions.service';
 import { TaxesService } from '../../taxes/taxes.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { readLoyaltySale } from '../ledger/sale-facts.reader';
+import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
+import { releaseRewardVariants } from '../programs/reward-variant.guard';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { claimLoyaltyRewardInTx } from './loyalty-reward-claim.util';
 import { LoyaltyRewardSweepJob } from './loyalty-reward-sweep.job';
@@ -550,6 +553,39 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     expect(await db.invoices.count({ where: { store_id: w.shop.store_id } })).toBe(0);
     const again = await charge(w, [{ item: w.burger }], { coupon_code });
     expect(await rewardOf(reward_id)).toMatchObject({ status: 'used', order_id: again.order.id });
+  });
+
+  it('si después se borra la presentación, la venta conserva cuál fue el premio y, al devolverla, vale lo que valía', async () => {
+    const w = await newWorld();
+    const variant = await db.product_variants.create({
+      data: { product_id: w.burger.id, name: 'Sencilla', sku: `sen-${run}-${++next}`, price_override: 15_000 },
+    });
+    const reward_id = await newReward(w, { variant_id: variant.id, fallback_value: 15_000 });
+    const { coupon_code } = await prepare(w.shop, reward_id);
+    await db.stock_levels.create({
+      data: {
+        product_id: w.burger.id, product_variant_id: variant.id, location_id: w.shop.location_id,
+        quantity_on_hand: 5, quantity_available: 5, cost_per_unit: 5_000,
+      } as any,
+    });
+    const single = { item: { ...w.burger, price: 15_000 }, extra: { product_variant_id: variant.id } };
+    const sold = await charge(w, [single, { item: w.lemonade }], { coupon_code });
+    const order = await saved(sold.order.id);
+    expect(pesos(order.total)).toBe(8_000);
+    await db.$transaction(async (tx: any) => {
+      await releaseRewardVariants(tx, [variant]);
+      await cleanupVariantForeignKeys(tx, variant.id);
+      await tx.product_variants.delete({ where: { id: variant.id } });
+    });
+    const sale = await readLoyaltySale(db as any, { type: 'order', id: order.id });
+    expect(sale!.lines.map((line) => [line.product_id, line.reward_units])).toEqual([[w.burger.id, 1], [w.lemonade.id, 0]]);
+
+    await giveBack(w, order, [w.burger]);
+    expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', product_id: null, variant_id: null });
+    const again = await prepare(w.shop, reward_id);
+    expect(again).toMatchObject({ product_id: null, variant_id: null });
+    const second = await saved((await charge(w, [{ item: w.burger }], { coupon_code: again.coupon_code })).order.id);
+    expect(pesos(second.total)).toBe(7_000);
   });
 
   it('devolver la hamburguesa, anular el otro pago y volver a cobrar: no toma el premio otra vez', async () => {

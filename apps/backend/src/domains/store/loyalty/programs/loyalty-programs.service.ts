@@ -4,6 +4,7 @@ import { AuditResource, AuditService } from '@common/audit/audit.service';
 import { localDateString, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { stayedToTheEnd } from '../rewards/loyalty-reward-claim.util';
 import type { LoyaltyEarnMode } from '../rules/loyalty-rules.types';
 import type { LoyaltyActor } from '../settings/loyalty-actor';
 import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
@@ -136,7 +137,7 @@ export class LoyaltyProgramsService {
     });
     // `leaveEndedProgram` anota como salida el último día del programa.
     return rows
-      .filter(({ left_at, program }) => left_at && program.ends_at && left_at >= program.ends_at)
+      .filter(({ left_at, program }) => stayedToTheEnd(left_at, program.ends_at))
       .map(({ program }) => program);
   }
 

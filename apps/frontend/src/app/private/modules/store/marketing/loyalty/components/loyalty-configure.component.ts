@@ -15,14 +15,12 @@ import {
   storeToday,
 } from '../../../../../../shared/utils/date.util';
 import { LoyaltyEditorStore } from '../services/loyalty-editor.store';
+import { rewardsLeft } from '../utils/loyalty-card.util';
 import { LoyaltyCardPreviewComponent } from './loyalty-card-preview.component';
 import { LoyaltyDesignComponent } from './loyalty-design.component';
 import { LoyaltyOfferComponent } from './loyalty-offer.component';
 import { LoyaltyRulesComponent } from './loyalty-rules.component';
 import { LoyaltyStoresComponent } from './loyalty-stores.component';
-
-const rewardsLeft = (count: number) =>
-  count === 1 ? 'Hay 1 premio sin reclamar' : `Hay ${count} premios sin reclamar`;
 
 /** Tab «Configurar»: the card on one side and how it looks on the other. */
 @Component({

@@ -1453,14 +1453,14 @@ describe('ProductsService', () => {
       await expect(save(false)).resolves.toEqual({
         id: 1,
         loyalty_notice:
-          'Quedan 2 premios de fidelidad sin reclamar de «Grande». Los clientes los siguen viendo con ese nombre.',
+          'Quedan 2 premios de fidelidad sin reclamar de «Grande». Los clientes los siguen viendo con ese nombre y en la caja descuentan lo que valían al ganarlos.',
       });
       expect(mockPrismaService.product_variants.delete).toHaveBeenCalledWith({ where: { id: 7 } });
     });
 
     it('si ya nadie la necesita, suelta la referencia y guarda', async () => {
       await save();
-      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(3);
       expect(mockPrismaService.product_variants.delete).toHaveBeenCalledWith({ where: { id: 7 } });
     });
   });

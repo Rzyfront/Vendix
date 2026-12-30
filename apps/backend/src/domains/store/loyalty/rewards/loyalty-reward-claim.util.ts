@@ -103,6 +103,13 @@ export function assertRewardUsable(
   }
 }
 
+/**
+ * La sede tuvo la tarjeta hasta el último día: al abrir otra, la salida queda anotada con esa
+ * fecha. Una que se retiró antes no conserva los premios.
+ */
+export const stayedToTheEnd = (left_at: Date | null, ends_at: Date | null): boolean =>
+  left_at != null && ends_at != null && left_at >= ends_at;
+
 /** La sede sigue en el programa, o estaba cuando el programa terminó. */
 export async function isStoreInProgram(
   tx: LoyaltyTx,
@@ -111,9 +118,9 @@ export async function isStoreInProgram(
 ): Promise<boolean> {
   const joined = await tx.loyalty_program_stores.findUnique({
     where: { program_id_store_id: { program_id, store_id } },
-    select: { active: true, program: { select: { status: true } } },
+    select: { active: true, left_at: true, program: { select: { ends_at: true } } },
   });
-  return joined != null && (joined.active || joined.program.status === 'ended');
+  return joined != null && (joined.active || stayedToTheEnd(joined.left_at, joined.program.ends_at));
 }
 
 const PRICED_PRODUCT = {
@@ -484,7 +491,9 @@ async function rewardedProduct(
     where: { version_id: reward.program_version_id, store_id, role: 'reward', product_id },
     select: { variant_id: true },
   });
-  const variant_id = equivalent ? equivalent.variant_id : reward.variant_id;
+  // La sede pudo cambiar o perder su equivalente: la presentación del premio es de otro producto.
+  const own = reward.product_id === product_id ? reward.variant_id : null;
+  const variant_id = equivalent ? equivalent.variant_id : own;
   const product = await tx.products.findUnique({ where: { id: product_id }, include: PRICED_PRODUCT });
   const variant =
     variant_id == null
