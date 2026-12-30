@@ -309,17 +309,18 @@ export async function releaseReturnedLoyaltyRewardInTx(
  * Tras quitar productos de una venta sin cobrar: si salió el que llevaba el premio, lo
  * suelta y quita el cupón de la orden. Una mesa abierta recotiza, así que ahí el premio
  * pasa a otro producto igual si queda alguno; en las demás ventas cada producto conserva
- * su descuento y el premio se va con el suyo.
+ * su descuento y el premio se va con el suyo. Los totales los deja al día quien llama:
+ * con `released` sin el descuento del premio y con `kept`, en una mesa, recotizando.
  */
 export async function releaseCancelledLoyaltyRewardInTx(
   tx: LoyaltyTx,
   sale: { order_id: number; cancelled_item_ids: number[]; requotes: boolean },
-): Promise<boolean> {
+): Promise<'none' | 'kept' | 'released'> {
   const reward = await tx.loyalty_rewards.findFirst({
     where: { order_id: sale.order_id, status: { in: [...HELD] } },
     select: REWARD,
   });
-  if (!reward) return false;
+  if (!reward) return 'none';
   const { lines, store_id } = await readSoldLines(tx, sale.order_id);
   const live = lines.filter((line) => line.cancelled_at == null);
   const product = await rewardedProduct(tx, reward, store_id);
@@ -334,9 +335,9 @@ export async function releaseCancelledLoyaltyRewardInTx(
     const line = rewardedLine(before, product);
     return line != null && removed.has(line.id);
   };
-  if (!isGone()) return false;
+  if (!isGone()) return 'kept';
   await dropLoyaltyRewardInTx(tx, sale.order_id);
-  return true;
+  return 'released';
 }
 
 /** Suelta el premio y deja la orden sin su cupón. */

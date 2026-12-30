@@ -5304,7 +5304,8 @@ export class PaymentsService {
       return { coupon_id: null, coupon_code: null, discount_amount: 0 };
     }
 
-    let code = (dto.coupon_code || '').trim();
+    // Los códigos se guardan en mayúsculas, como al aplicarlo desde el detalle.
+    let code = (dto.coupon_code || '').trim().toUpperCase();
     let orderCouponId: number | null = null;
     let orderCustomerId: number | null = null;
     // `coupon_code: null` = la persona quitó el cupón. Si solo no llegó, el premio que la

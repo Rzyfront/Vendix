@@ -80,14 +80,26 @@ export class LoyaltyRewardSweepJob {
     where: Prisma.loyalty_rewardsWhereInput,
     work: (tx: LoyaltyTx, order: { id: number; coupon_id: number | null }) => Promise<unknown>,
   ): Promise<void> {
+    const held = { status: { in: ['reserved', 'used'] }, ...where } satisfies Prisma.loyalty_rewardsWhereInput;
     const rows = await this.prisma.loyalty_rewards.findMany({
-      where: { status: { in: ['reserved', 'used'] }, ...where },
-      select: { id: true, order: { select: { id: true, coupon_id: true } } },
+      where: held,
+      select: { id: true, order_id: true },
       orderBy: { updated_at: 'asc' },
       take: BATCH,
     });
-    for (const { id, order } of rows) {
-      if (order) await this.guard(id, () => this.prisma.$transaction((tx: LoyaltyTx) => work(tx, order)));
+    for (const { id, order_id } of rows) {
+      await this.guard(id, () =>
+        this.prisma.$transaction(async (tx: LoyaltyTx) => {
+          // Pudo cambiar desde la lectura (reactivarse, quitarle el cupón): se mira otra
+          // vez con la orden bloqueada.
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order_id} FOR UPDATE`;
+          const now = await tx.loyalty_rewards.findFirst({
+            where: { AND: [{ id, order_id }, held] },
+            select: { order: { select: { id: true, coupon_id: true } } },
+          });
+          if (now?.order) await work(tx, now.order);
+        }),
+      );
     }
   }
 

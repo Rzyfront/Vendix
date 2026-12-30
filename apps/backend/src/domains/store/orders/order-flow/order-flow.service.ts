@@ -10145,21 +10145,39 @@ export class OrderFlowService {
             },
           })
         : null;
+    // QUI-1492 — si salió el producto del premio, el cliente lo recupera.
+    const tables = order?.coupon_id ? await this.openTableServiceInTx(tx, order, orderId) : null;
+    const reward = order?.coupon_id
+      ? await releaseCancelledLoyaltyRewardInTx(tx, {
+          order_id: orderId,
+          cancelled_item_ids: cancelled.partialTax == null ? cancelled.orderItemIds : [],
+          requotes: tables != null,
+        })
+      : 'none';
+    // El premio que se suelta se lleva su descuento: quedan los de los demás productos.
     // Cancelar solo unas unidades no se lleva la parte del descuento de la línea.
-    const discountOverride = await this.discountWithoutCancelledLinesInTx(
-      tx, order, orderId, cancelled.partialTax == null ? cancelled.orderItemIds : [],
-      cancelled.delivered,
-    );
+    const discountOverride =
+      reward === 'released'
+        ? await this.discountOfLiveLinesInTx(tx, orderId)
+        : await this.discountWithoutCancelledLinesInTx(
+            tx, order, orderId, cancelled.partialTax == null ? cancelled.orderItemIds : [],
+            cancelled.delivered,
+          );
     const after = await this.recalcOrderTotalsFromActiveLinesInTx(
       tx, order, orderId, discountOverride != null ? { discountOverride } : undefined,
     );
-    // QUI-1492 — si salió el producto del premio, el cliente lo recupera.
-    if (order?.coupon_id) {
-      await releaseCancelledLoyaltyRewardInTx(tx, {
-        order_id: orderId,
-        cancelled_item_ids: cancelled.partialTax == null ? cancelled.orderItemIds : [],
-        requotes: (await this.findOpenTableInTx(tx, orderId)) != null,
+    // La mesa abierta recotiza aquí mismo: el premio puede pasar a otro producto igual.
+    // Al cancelar lo entregado ya lo hace quien llama, con el sobrante.
+    if (tables && reward !== 'none' && !cancelled.delivered) {
+      await tables.repriceAccountInTx(tx, orderId);
+      await syncOrderBalanceFromPayments(tx, orderId);
+      const repriced = await tx.orders.findFirst({
+        where: { id: orderId },
+        select: { grand_total: true },
       });
+      await this.syncPendingCodAmountInTx(
+        tx, orderId, order.payments ?? [], Number(repriced?.grand_total ?? 0),
+      );
     }
     if (!before) return false;
     return this.lowerCreditDebtInTx(tx, order, orderId, before, after, cancelled);
@@ -10376,6 +10394,18 @@ export class OrderFlowService {
       new Prisma.Decimal(header?.discount_amount ?? 0),
     );
     return Prisma.Decimal.max(0, next).toDecimalPlaces(2).toNumber();
+  }
+
+  /** Lo que descuentan los productos que siguen en la orden. */
+  private async discountOfLiveLinesInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+  ): Promise<number> {
+    const { _sum } = await tx.order_items.aggregate({
+      where: { order_id: orderId, cancelled_at: null },
+      _sum: { discount_amount: true },
+    });
+    return Number(_sum.discount_amount ?? 0);
   }
 
   /**
@@ -11185,6 +11215,7 @@ export class OrderFlowService {
         creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
           orderItemIds: [orderItemId],
           partialTax: partial.cancelledMoney.tax_cancelled,
+          delivered: true,
         });
         await settle();
         if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
@@ -11495,13 +11526,21 @@ export class OrderFlowService {
   }
 
   /** Solo una mesa abierta recotiza: en las demás cuentas cada producto conserva su descuento. */
+  private async openTableServiceInTx(
+    tx: Prisma.TransactionClient,
+    order: { payment_form?: string | null },
+    orderId: number,
+  ): Promise<TableSessionsService | null> {
+    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
+    return tables && (await this.findOpenTableInTx(tx, orderId)) ? tables : null;
+  }
+
   private async readOpenAccountCouponInTx(
     tx: Prisma.TransactionClient,
     order: { id: number; payment_form?: string | null },
   ): Promise<OpenOrderCoupon | null> {
-    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
-    if (!tables || !(await this.findOpenTableInTx(tx, order.id))) return null;
-    return tables.readAppliedCouponInTx(tx, order.id);
+    const tables = await this.openTableServiceInTx(tx, order, order.id);
+    return tables ? tables.readAppliedCouponInTx(tx, order.id) : null;
   }
 
   private async repriceOpenTableInTx(
@@ -11509,8 +11548,8 @@ export class OrderFlowService {
     order: { id: number; payment_form?: string | null },
     keepCoupon: OpenOrderCoupon | null,
   ): Promise<{ open: boolean; coupon: KeptCouponResult | null }> {
-    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
-    if (!tables || !(await this.findOpenTableInTx(tx, order.id))) return { open: false, coupon: null };
+    const tables = await this.openTableServiceInTx(tx, order, order.id);
+    if (!tables) return { open: false, coupon: null };
     return { open: true, coupon: await tables.repriceAccountInTx(tx, order.id, { keepCoupon }) };
   }
 

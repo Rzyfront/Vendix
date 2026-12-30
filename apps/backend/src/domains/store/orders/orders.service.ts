@@ -6741,9 +6741,10 @@ export class OrdersService {
         : (dto.customer_id ?? existingOrder.customer_id ?? null);
     // Cupón por línea (índice de `dto.items`); null = entre toda la venta.
     let couponByLine: number[] | null = null;
-    const requestedCode =
-      codePromotionId != null ? '' : (dto.coupon_code || '').trim();
     const currentCode = (existingOrder.coupon_code || '').trim();
+    const typedCode = codePromotionId != null ? '' : (dto.coupon_code || '').trim();
+    // Los códigos se guardan en mayúsculas; el que la orden ya tiene se respeta tal cual.
+    const requestedCode = typedCode === currentCode ? typedCode : typedCode.toUpperCase();
     const couponChanged = requestedCode !== currentCode;
 
     if (requestedCode) {
