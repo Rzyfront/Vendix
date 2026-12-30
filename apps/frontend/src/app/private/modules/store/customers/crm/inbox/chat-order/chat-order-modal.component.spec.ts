@@ -63,6 +63,7 @@ class ShippingStepStub {
   readonly initialMethodId = input<number | null>(null);
   readonly canOverridePrice = input(false);
   readonly addressForOrderOnly = input(false);
+  readonly customerAlias = input('');
   readonly methodsLoaded = signal(true);
   /** The only municipality the store delivers to, when there is one. */
   static only: Record<string, unknown> | null = null;
@@ -76,7 +77,8 @@ class ShippingStepStub {
   readonly addressByHand = signal(false);
   readonly shippingCost = computed(() => (this.address() ? 6000 : 0));
   readonly quoteResolving = signal(false);
-  readonly canConfirm = computed(() => !!this.address()?.['city']);
+  readonly quoteFailure = signal<'unlocated' | 'no_rate' | 'error' | null>(null);
+  readonly canConfirm = computed(() => !!this.address()?.['city'] && !this.quoteFailure());
   readonly showAddressErrors = signal(false);
   readonly clientDeliveryDetails = signal(null);
   readonly flashValidation = jasmine.createSpy('flashValidation');
@@ -332,8 +334,9 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         {
           provide: PosPaymentService,
           useValue: {
-            buildDraftPayload: (state: ReturnType<PosCartService['cartState']>, _user: number, _alias: undefined, shipping: { deliveryType: string } | null, takeaway = false) => ({
+            buildDraftPayload: (state: ReturnType<PosCartService['cartState']>, _user: number, alias: string | undefined, shipping: { deliveryType: string } | null, takeaway = false) => ({
               customer_id: state.customer?.id,
+              ...(!state.customer && alias ? { customer_alias: alias } : {}),
               items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes, ...(i.option_ids?.length ? { option_ids: i.option_ids } : {}), ...(i.option_notes?.length ? { option_notes: i.option_notes } : {}), ...(takeaway ? { is_takeaway: true } : {}) })),
               tiers: state.items.map((i) => i.applied_price_tier_id ?? null),
               ...(shipping ? { delivery_type: shipping.deliveryType } : {}),
@@ -412,6 +415,13 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     const target = all(id)[index];
     (target.querySelector('button') ?? target).click();
     await settle();
+  };
+  /** With something missing the button stays off and says what it is. */
+  const blocked = async (missing: string) => {
+    expect(all('create-order')[0].hasAttribute('disabled')).toBeTrue();
+    expect(text('create-hint')).toContain(missing);
+    await press('create-order');
+    expect(inbox.createOrder).not.toHaveBeenCalled();
   };
   const sent = () => inbox.createOrder.calls.mostRecent().args[1] as CreateChatOrderRequest;
 
@@ -506,9 +516,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     it('it is said in its line and the order waits for the answer', async () => {
       expect(all('line-dropped').length).toBe(1);
       expect(text('line-dropped')).toContain('ya no lo piden');
-      await press('create-order');
-      expect(inbox.createOrder).not.toHaveBeenCalled();
-      expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('Coca-Cola 400'));
+      await blocked('Coca-Cola 400');
     });
 
     it('«Quitar» takes it out of the order, and it returns if it is asked for again', async () => {
@@ -785,8 +793,126 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   it('a chat without customer asks for one before creating', async () => {
     await open({ ...conversation, customer: null });
     expect(text('customer-missing')).toContain('Falta el cliente');
-    await press('create-order');
-    expect(inbox.createOrder).not.toHaveBeenCalled();
+    await blocked('Elige o crea el cliente');
+  });
+
+  describe('alias instead of a customer (QUI-1513)', () => {
+    const noCustomer = { ...conversation, customer: null };
+    const step = () =>
+      fixture.debugElement.query(By.directive(ShippingStepStub)).componentInstance as ShippingStepStub;
+    const write = async (value: string) => {
+      const field = all('alias-input')[0] as HTMLInputElement;
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+      await settle();
+    };
+    const pickup = () =>
+      inbox.orderDraft.and.returnValue(
+        of(draftOf({ delivery: { type: null, address: null, city: null, phrase: null } })),
+      );
+
+    beforeEach(() => (settings = { pos: { allow_alias_sales: true } }));
+
+    it('the order is saved with the alias and without customer', async () => {
+      pickup();
+      await open(noCustomer);
+      await press('use-alias');
+      // The name of the chat is proposed and can be changed.
+      expect((all('alias-input')[0] as HTMLInputElement).value).toBe('Ana Ruiz');
+      await write('  ');
+      await blocked('Escribe el nombre o referencia');
+      await write(' Portería torre B ');
+      expect(all('create-hint').length).toBe(0);
+      await press('create-order');
+      expect(sent().sale['customer_alias']).toBe('Portería torre B');
+      expect(sent().sale['customer_id']).toBeUndefined();
+      expect(sent().sale['delivery_type']).toBe('pickup');
+    });
+
+    it('also serves a delivery, with the phone of the chat', async () => {
+      await open(noCustomer);
+      await blocked('usa un alias');
+      await press('use-alias');
+      expect(step().customerAlias()).toBe('Ana Ruiz');
+      expect(step().address()?.['phone_number']).toBe('+573005551234');
+      await press('create-order');
+      expect(sent().sale).toEqual(
+        jasmine.objectContaining({ customer_alias: 'Ana Ruiz', delivery_type: 'home_delivery' }),
+      );
+    });
+
+    it('replaces the customer of the chat, who comes back when it is removed', async () => {
+      pickup();
+      await open();
+      await press('use-alias');
+      expect(all('order-customer').length).toBe(0);
+      await press('remove-alias');
+      expect(text('order-customer')).toBe('Ana Ruiz');
+      await press('create-order');
+      expect(sent().sale['customer_id']).toBe(5);
+      expect(sent().sale['customer_alias']).toBeUndefined();
+    });
+
+    it('is not offered when the register does not accept it, and says where to turn it on', async () => {
+      settings = {};
+      await open(noCustomer);
+      expect(all('use-alias').length).toBe(0);
+      expect(text('alias-off')).toContain('Venta con nombre o referencia');
+    });
+
+    it('without customer nor alias it is created when the store accepts it', async () => {
+      settings = { pos: { allow_anonymous_sales: true } };
+      pickup();
+      await open(noCustomer);
+      await press('create-order');
+      expect(sent().sale['customer_id']).toBeUndefined();
+      expect(sent().sale['customer_alias']).toBeUndefined();
+    });
+  });
+
+  describe('what is missing of the delivery (QUI-1513)', () => {
+    const step = () =>
+      fixture.debugElement.query(By.directive(ShippingStepStub)).componentInstance as ShippingStepStub;
+    const say = (delivery: Partial<ChatOrderDraft['delivery']>) =>
+      inbox.orderDraft.and.returnValue(of(draftOf({ delivery: { ...draftOf().delivery, ...delivery } })));
+
+    it('asks for the address, and picking up in the store does not', async () => {
+      say({ address: null });
+      await open();
+      await blocked('Escribe la dirección');
+      expect(step().showAddressErrors()).toBeFalse();
+      await press('create-hint');
+      expect(step().showAddressErrors()).toBeTrue();
+      await press('delivery-pickup');
+      expect(all('create-hint').length).toBe(0);
+      await press('create-order');
+      expect(sent().sale['delivery_type']).toBe('pickup');
+    });
+
+    it('asks for the department and the city when the store delivers to several', async () => {
+      ShippingStepStub.only = null;
+      await open();
+      await blocked('departamento y la ciudad');
+      step().byHand({ city: 'Palmira', state_province: 'Valle' });
+      await settle();
+      await press('create-order');
+      expect(inbox.createOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('says when that address has no shipping rate', async () => {
+      await open();
+      step().quoteFailure.set('no_rate');
+      await settle();
+      await blocked('No hay tarifa de envío');
+    });
+  });
+
+  it('the summary lists the products with their quantity and the shipping (QUI-1513)', async () => {
+    await open();
+    const items = all('summary-item').map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
+    expect(items.sort()).toEqual(['Coca-Cola 400 x1', 'Hamburguesa x2']);
+    expect(text('shipping-total')).toContain('6000');
+    expect(text('order-total-mobile')).toContain('51000');
   });
 
   describe('the customer arrives after the address', () => {
@@ -900,7 +1026,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     it('typing a note does not ask for the shipping again; another product does', async () => {
       await open();
       const before = step().carts;
-      const note = document.querySelector<HTMLInputElement>('#chat-order-products > app-input input')!;
+      const note = document.querySelector<HTMLInputElement>('#chat-order-note > app-input input')!;
       note.value = 'tocar el timbre';
       note.dispatchEvent(new Event('input'));
       await settle();
@@ -1219,9 +1345,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       await press('line-candidate', 1);
       expect(text('line-loading')).toContain('Cargando las opciones');
       expect(all('line-review-additions').length).toBe(0);
-      await press('create-order');
-      expect(inbox.createOrder).not.toHaveBeenCalled();
-      expect(toast.warning).toHaveBeenCalledWith(jasmine.stringMatching('Cargando las opciones'));
+      await blocked('Cargando las opciones');
 
       pending.next([CHEESE]);
       pending.complete();
@@ -1306,9 +1430,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         await open();
         expect(all('line-issue').length).toBe(2);
         expect(text('line-issue')).toContain(REGISTER_REQUIRED_MESSAGE);
-        await press('create-order');
-        expect(toast.warning).toHaveBeenCalledWith(REGISTER_REQUIRED_MESSAGE);
-        expect(inbox.createOrder).not.toHaveBeenCalled();
+        await blocked(REGISTER_REQUIRED_MESSAGE);
 
         await type('coca');
         expect(text('line-search-empty')).toContain(REGISTER_REQUIRED_MESSAGE);
@@ -1335,9 +1457,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     await press('edit-messages');
     document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
     await settle();
-    await press('create-order');
-    expect(inbox.createOrder).not.toHaveBeenCalled();
-    expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('Volver a armar'));
+    await blocked('Volver a armar');
     await press('read-again');
     await press('create-order');
     expect(sent().message_ids).toEqual([1, 2, 3, 4]);
@@ -1420,7 +1540,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
 
   it('a note of the order that did not replace the one typed is said', async () => {
     await open();
-    const note = document.querySelector<HTMLInputElement>('#chat-order-products > app-input input')!;
+    const note = document.querySelector<HTMLInputElement>('#chat-order-note > app-input input')!;
     note.value = 'tocar el timbre';
     note.dispatchEvent(new Event('input'));
     await settle();
