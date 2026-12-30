@@ -1,6 +1,8 @@
 import {
   endTimeOf,
   namedDay,
+  readableDay,
+  readableTime,
   realDate,
   saysDate,
   saysPeople,
@@ -28,6 +30,14 @@ describe('QUI-1516 · datos de la reserva', () => {
     ['el 25 de diciembre', '2027-01-25', false],
     ['calle 5 #3-25', '2026-12-25', false],
     ['el viernes de la otra semana', '2026-12-31', false],
+    ['mesa para nochebuena', '2026-12-24', true],
+    ['mesa para Navidad', '2026-12-25', true],
+    ['para año nuevo', '2026-12-31', true],
+    ['para año nuevo', '2027-01-01', true],
+    ['para el fin de año', '2026-12-31', true],
+    ['mesa para nochebuena', '2026-12-25', false],
+    ['¡Feliz navidad! Una mesa para 4', '2026-12-25', false],
+    ['Feliz año nuevo, una mesa para 4', '2027-01-01', false],
   ])('«%s» dice %s: %s', (text, date, expected) => {
     expect(saysDate(text, date)).toBe(expected);
   });
@@ -53,6 +63,13 @@ describe('QUI-1516 · datos de la reserva', () => {
     ['un cuarto para las ocho', '19:45', true],
     ['a las 8', '21:00', false],
     ['una mesa', '20:00', false],
+    ['una mesa para 8 personas mañana', '20:00', false],
+    ['somos ocho', '20:00', false],
+    ['mesa para 8 mañana', '20:00', false],
+    ['mesa para 8 a las 8', '20:00', true],
+    ['reserva para 8 pm', '20:00', true],
+    ['reserva para 8:30', '20:30', true],
+    ['mesa para ocho y media', '20:30', true],
   ])('«%s» dice las %s: %s', (text, time, expected) => {
     expect(saysTime(text, time)).toBe(expected);
   });
@@ -69,6 +86,11 @@ describe('QUI-1516 · datos de la reserva', () => {
     expect(realDate('2026-02-30')).toBeNull();
     expect(realDate('viernes')).toBeNull();
     expect(namedDay('2026-12-25')).toBe('viernes 2026-12-25');
+  });
+
+  it('la fecha y la hora se dicen como las lee una persona', () => {
+    expect(readableDay('2026-12-24')).toBe('jueves, 24 de diciembre');
+    expect([readableTime('20:00'), readableTime('00:15')]).toEqual(['8:00 p. m.', '12:15 a. m.']);
   });
 
   it('el fin es el inicio más la duración, también pasada la medianoche', () => {

@@ -30,3 +30,5 @@ Notas técnicas: la reserva necesita un servicio reservable y un cliente registr
 - Risk: item 1 (la migración agrega un bloque a `ai_engine_applications.system_prompt`; una fila, idempotente).
 - L2. Corrección 1 de la revisión: una reserva parecida (mismo cliente, servicio, día y hora, o ya creada desde la conversación después de esos mensajes) se avisa y la persona decide; solo la misma petición devuelve la que ya existe.
 - Decisión por confirmar con Rafael: la mesa del mensaje solo queda elegida si la reserva es para hoy; para otro día va en la nota, porque la agenda la marca reservada desde ya.
+- L3. Corrección 2 de la revisión: si el servicio tiene profesionales y ninguno está libre a esa hora, la reserva del chat se rechaza (ventana y servidor). El rechazo es una opción que solo pide el chat (`requireFreeProvider`): el POS, la agenda y la tienda en línea siguen como estaban.
+- En «Reserva» la dirección del mensaje queda en la nota y siempre se avisa que la reserva genera su orden; se reconocen fechas con nombre («nochebuena») y «8 personas» no cuenta como hora.

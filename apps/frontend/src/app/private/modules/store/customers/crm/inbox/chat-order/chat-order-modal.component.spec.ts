@@ -1905,6 +1905,28 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(bookingSent().notes).toBe('Pago acordado: Nequi · sin timbre');
     });
 
+    it('a reservation alone keeps the address of the messages and says it makes its own order', async () => {
+      read({
+        ...booked, ...nothing, lines: [],
+        delivery: { type: 'delivery', address: 'Cra 5 #10-20', city: 'Cali', phrase: 'a domicilio' },
+      });
+      await open();
+      expect(text('booking-own-order')).toBe('La reserva genera su propia orden por el servicio.');
+      expect(text('booking-extras')).toContain('Dirección: Cra 5 #10-20, Cali');
+      await press('create-order');
+      expect(bookingSent().notes).toBe('Dirección: Cra 5 #10-20, Cali');
+    });
+
+    it('does not create a reservation at an hour without a free professional', async () => {
+      const cut = { ...service, booking_mode: 'provider_required', needs_provider: true };
+      read({ ...booked, ...nothing, lines: [], booking_options: { services: [cut], tables: [] } });
+      await open();
+      expect(all('create-order')[0].hasAttribute('disabled')).toBeTrue();
+      expect(text('create-hint')).toContain('Ningún profesional está libre');
+      await press('create-order');
+      expect(inbox.createBooking).not.toHaveBeenCalled();
+    });
+
     it('nobody said how to pay: the default method is not written as agreed', async () => {
       read({ ...booked, ...nothing, lines: [] });
       await open();

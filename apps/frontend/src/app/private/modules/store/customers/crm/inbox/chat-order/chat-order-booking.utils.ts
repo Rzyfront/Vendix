@@ -141,6 +141,8 @@ export function bookingIssue(
   form: ChatBookingForm,
   service: ChatBookingService | null,
   today: string,
+  /** The agenda says that hour is not free. */
+  busy = false,
 ): string | null {
   if (!service) return 'Elige el servicio de la reserva.';
   if (service.product_variants.length && !variantOf(form, service)) return 'Elige la opción de la reserva.';
@@ -148,6 +150,10 @@ export function bookingIssue(
   if (!form.date) return 'Elige la fecha de la reserva.';
   if (today && form.date < today) return 'La fecha de la reserva ya pasó: elige otra.';
   if (!form.time && !isDateOnlyBookingService(service)) return 'Elige la hora de la reserva.';
+  // Nobody would attend it; with a professional chosen in the calendar, the agenda decides.
+  if (busy && service.needs_provider && !form.scheduled?.provider_id) {
+    return 'Ningún profesional está libre a esa hora: elige otra.';
+  }
   // The calendar lets write a longer one.
   if (form.note.length > MAX_BOOKING_NOTE) return `Acorta la nota de la reserva: máximo ${MAX_BOOKING_NOTE} caracteres.`;
   return null;

@@ -176,10 +176,11 @@
               [customer]="customer()"
               (formChange)="setBooking($event)"
               (customerPicked)="useBookingCustomer($event)"
+              (busyChange)="bookingBusy.set($event)"
             ></app-crm-chat-order-booking>
-            @if (wantsOrder()) {
+            @if (!bookingService()?.requires_station) {
               <p class="mt-2 text-xs text-[var(--color-text-secondary)]" data-testid="booking-own-order">
-                La reserva genera su propia orden por el servicio, aparte de la del pedido.
+                La reserva genera su propia orden por el servicio{{ wantsOrder() ? ', aparte de la del pedido' : '' }}.
               </p>
             }
             @if (bookingPhrase(); as phrase) {

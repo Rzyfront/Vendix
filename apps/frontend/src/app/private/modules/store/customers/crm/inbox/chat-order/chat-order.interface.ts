@@ -73,6 +73,8 @@ export interface ChatBookingService {
   requires_booking?: boolean | null;
   requires_station?: boolean | null;
   booking_mode?: string | null;
+  /** It has professionals: it is only booked at an hour one of them is free. */
+  needs_provider?: boolean;
   service_duration_minutes?: number | null;
   service_duration_unit?: string | null;
   service_pricing_type?: string | null;

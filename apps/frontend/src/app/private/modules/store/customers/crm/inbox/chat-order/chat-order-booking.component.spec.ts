@@ -22,6 +22,7 @@ describe('ChatOrderBookingComponent (QUI-1516)', () => {
   let availability: jasmine.Spy;
   let form: ChatBookingForm;
   let customers: number[];
+  let busy: boolean[];
 
   const all = (id: string) =>
     Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
@@ -37,6 +38,7 @@ describe('ChatOrderBookingComponent (QUI-1516)', () => {
   async function open(change: Partial<ChatBookingForm> = {}, options: object = OPTIONS): Promise<void> {
     form = { ...emptyBooking(), product_id: 10, date: '2026-12-25', time: '20:00', people: 4, ...change };
     customers = [];
+    busy = [];
     TestBed.configureTestingModule({
       imports: [ChatOrderBookingComponent],
       providers: [
@@ -61,6 +63,7 @@ describe('ChatOrderBookingComponent (QUI-1516)', () => {
       fixture.componentRef.setInput('form', next);
     });
     fixture.componentInstance.customerPicked.subscribe((id) => customers.push(id));
+    fixture.componentInstance.busyChange.subscribe((value) => busy.push(value));
     await settle();
   }
 
@@ -72,10 +75,12 @@ describe('ChatOrderBookingComponent (QUI-1516)', () => {
     await open();
     expect(availability).toHaveBeenCalledOnceWith(10, '2026-12-25', '2026-12-25', undefined, undefined);
     expect(all('booking-busy')[0].textContent).toContain('no aparece libre');
+    expect(busy.at(-1)).toBeTrue();
     all('booking-hour')[1].click();
     await settle();
     expect(form.time).toBe('20:30');
     expect(all('booking-busy').length).toBe(0);
+    expect(busy.at(-1)).toBeFalse();
     expect(availability).toHaveBeenCalledTimes(1);
   });
 

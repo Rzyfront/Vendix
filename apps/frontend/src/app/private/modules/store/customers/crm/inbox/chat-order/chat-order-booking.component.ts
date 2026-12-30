@@ -194,6 +194,8 @@ export class ChatOrderBookingComponent {
   readonly formChange = output<ChatBookingForm>();
   /** Another customer was chosen inside the calendar. */
   readonly customerPicked = output<number>();
+  /** The day or the hour chosen is not free in the agenda. */
+  readonly busyChange = output<boolean>();
 
   protected readonly service = computed(
     () => this.options().services.find(({ id }) => id === this.form().product_id) ?? null,
@@ -262,6 +264,7 @@ export class ChatOrderBookingComponent {
   );
 
   constructor() {
+    effect(() => this.busyChange.emit(this.busy() !== null));
     effect((onCleanup) => {
       const query = this.query();
       this.free.set(null);

@@ -13,10 +13,21 @@ const MONTHS = [
   ['junio', 'jun'], ['julio', 'jul'], ['agosto', 'ago'], ['septiembre', 'setiembre', 'sept', 'sep'],
   ['octubre', 'oct'], ['noviembre', 'nov'], ['diciembre', 'dic'],
 ];
+/** Days with a name of their own, as `MM-DD`. */
+const NAMED_DAYS: ReadonlyArray<[RegExp, readonly string[]]> = [
+  [/\bnoche ?buena\b/, ['12-24']],
+  [/\bnavidad\b/, ['12-25']],
+  [/\b(noche ?vieja|fin de ano)\b/, ['12-31']],
+  // «Para año nuevo» is said of the night before and of the day itself.
+  [/\bano nuevo\b/, ['12-31', '01-01']],
+  [/\bsan valentin\b/, ['02-14']],
+  [/\bhalloween\b/, ['10-31']],
+];
 /** They name a day without saying which one: «en 8 días», «la otra semana». */
 const VAGUE_DAYS = ['dias', 'semana', 'finde', 'festivo'];
 /** They name no day: a greeting and «8 de la mañana». */
-const NOT_A_DAY = /\bbuen(os|as)? (dias?|tardes|noches)\b|\b(de|en|por) la (manana|tarde|noche)\b/g;
+const NOT_A_DAY =
+  /\bfeliz (navidad|ano)\b( nuevo\b)?|\bbuen(os|as)? (dias?|tardes|noches)\b|\b(de|en|por) la (manana|tarde|noche)\b/g;
 const NUMBER_WORDS: Readonly<Record<string, number>> = {
   un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8,
   nueve: 9, diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, veinte: 20,
@@ -86,6 +97,7 @@ export function saysDate(text: string, date: string, sentOn?: string, vague = tr
   const time = Date.parse(`${date}T00:00:00Z`);
   if (weekdays.includes(WEEKDAYS[new Date(time).getUTCDay()])) return true;
   if (writesDate(text, plain, date)) return true;
+  if (NAMED_DAYS.some(([name, days]) => days.includes(date.slice(5)) && name.test(plain))) return true;
   const relative = relativeDays(plain);
   if (relative.length) {
     if (!sentOn) return true;
@@ -95,6 +107,15 @@ export function saysDate(text: string, date: string, sentOn?: string, vague = tr
   return vague && !weekdays.length && said.some((word) => VAGUE_DAYS.includes(word));
 }
 
+const SPELLED = `(?:\\d{1,3}|${Object.keys(NUMBER_WORDS).join('|')})`;
+/** «8 personas», «somos 8», «mesa para 8»: how many come, not when. */
+const PEOPLE_COUNT = new RegExp(
+  `\\b${SPELLED} (?:personas?|pax|adult[oa]s?|nin[oa]s?|invitad[oa]s?|comensales|puestos?|sillas?)\\b|` +
+    `\\b(?:somos|seremos|(?:mesa|reserva) para) ${SPELLED}\\b` +
+    `(?! (?:\\d|[ap] ?m\\b|de la|en punto|y (?:media|cuarto)|horas?\\b))`,
+  'g',
+);
+
 /** `HH:mm` whose hour the messages say, in 12 or 24 hours. */
 export function saysTime(text: string, time: string): boolean {
   const hour = Number(time.slice(0, 2));
@@ -103,7 +124,7 @@ export function saysTime(text: string, time: string): boolean {
   if (hour === 0 && said.includes('medianoche')) return true;
   // «un cuarto para las ocho» is 7:45: the hour named is the next one.
   const hours = [hour, hour % 12 || 12, ...(time.endsWith('45') ? [(hour % 12) + 1] : [])];
-  return numbersIn(text).some((number) => hours.includes(number));
+  return numbersIn(said.join(' ').replace(PEOPLE_COUNT, ' ')).some((number) => hours.includes(number));
 }
 
 /** The number itself or the sum of two («2 adultos y 3 niños» are 5). */
@@ -119,6 +140,19 @@ export function saysPeople(text: string, people: number): boolean {
 /** `viernes 2026-12-25`: the weekday avoids that the AI counts days by itself. */
 export function namedDay(date: string): string {
   return `${WEEKDAYS[new Date(`${date}T00:00:00Z`).getUTCDay()]} ${date}`;
+}
+
+/** «jueves, 24 de diciembre», as the window shows it. */
+export function readableDay(date: string): string {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString('es-CO', {
+    weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC',
+  });
+}
+
+/** «8:00 p. m.» */
+export function readableTime(time: string): string {
+  const hour = Number(time.slice(0, 2));
+  return `${hour % 12 || 12}:${time.slice(3, 5)} ${hour < 12 ? 'a. m.' : 'p. m.'}`;
 }
 
 /** End of a booking typed by hand: the start plus the duration of the service. */

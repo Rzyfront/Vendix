@@ -290,6 +290,8 @@ export class ChatOrderModalComponent implements OnInit {
   protected readonly wantsOrder = computed(() => this.target() !== 'booking');
   protected readonly wantsBooking = computed(() => this.target() !== 'order');
   protected readonly booking = signal<ChatBookingForm>(emptyBooking());
+  /** The agenda says the hour on screen is not free. */
+  protected readonly bookingBusy = signal(false);
   /** The reservation was created and the order was not: only the order is missing. */
   protected readonly bookingDone = signal<CreateChatBookingResult | null>(null);
   private readonly pendingBooking = computed(() => this.wantsBooking() && !this.bookingDone());
@@ -324,13 +326,14 @@ export class ChatOrderModalComponent implements OnInit {
    */
   protected readonly bookingExtras = computed(() => {
     const contact = this.contactPhone()?.trim();
-    const address = this.draft()?.delivery.address;
+    const { address = null, city = null } = this.draft()?.delivery ?? {};
+    const place = address && city && !clean(address).includes(clean(city)) ? `${address}, ${city}` : address;
     const alone = !this.wantsOrder();
     const payment = alone ? this.agreedText() : null;
     const note = alone ? this.orderNote().trim() : '';
     return [
       contact && !samePhone(this.customer()?.phone, contact) ? `Teléfono de contacto: ${contact}` : null,
-      address && this.booking().scheduled?.service_location_type === 'home' ? `Dirección: ${address}` : null,
+      place && (alone || this.booking().scheduled?.service_location_type === 'home') ? `Dirección: ${place}` : null,
       payment ? `Pago acordado: ${payment}` : null,
       note && !clean(this.booking().note).includes(clean(note)) ? note : null,
     ].filter((text): text is string => !!text);
@@ -343,7 +346,7 @@ export class ChatOrderModalComponent implements OnInit {
       ? 'La tienda todavía no tiene servicios que se reserven: crea uno en Productos para agendarla.'
       : 'No tienes permiso para crear reservas.';
   });
-  private readonly bookingService = computed(
+  protected readonly bookingService = computed(
     () => this.bookingOptions()?.services.find(({ id }) => id === this.booking().product_id) ?? null,
   );
   /** Number of each section, as they are on screen. */
@@ -601,7 +604,7 @@ export class ChatOrderModalComponent implements OnInit {
     );
   });
   private readonly bookingMissing = computed(() =>
-    bookingIssue(this.booking(), this.bookingService(), this.bookingToday()),
+    bookingIssue(this.booking(), this.bookingService(), this.bookingToday(), this.bookingBusy()),
   );
   private readonly customerIssue = computed(() => {
     if (this.pendingBooking()) {

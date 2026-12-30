@@ -3,7 +3,7 @@ import { ChatBookingsService } from './chat-bookings.service';
 import { CreateChatBookingDto } from './dto/chat-orders.dto';
 
 const PERMISSIONS = ['store:crm_inbox:manage', 'store:reservations:create'];
-const service = (id: number, name: string, over = {}) => ({ id, name, product_variants: [], ...over });
+const service = (id: number, name: string, over = {}) => ({ id, name, product_variants: [], provider_services: [], ...over });
 const SAID = {
   service: 'mesa', date: '2026-12-25', time: '20:00', people: 4, place: null, note: null,
   phrase: 'una mesa para el viernes', phrases: {},
@@ -45,7 +45,7 @@ function setup(options: { services?: any[]; previous?: any; similar?: any[]; not
     addSystemNote: jest.fn(async (..._args: any[]) => 1),
   };
   const reservations = {
-    create: jest.fn(async (_dto: any) => ({ id: 88, booking_number: 'RES-88', start_time: '20:00' })),
+    create: jest.fn(async (_dto: any, _options?: any) => ({ id: 88, booking_number: 'RES-88', start_time: '20:00' })),
   };
   const bookings = new ChatBookingsService(prisma as any, conversations as any, reservations as any);
   return { bookings, prisma, conversations, reservations };
@@ -110,6 +110,19 @@ describe('QUI-1516 · ChatBookingsService', () => {
       expect((await asUser(() => many.bookings.propose(SAID, CONTEXT))).reservation).toMatchObject({ product_id: null });
     });
 
+    it('dice qué servicios necesitan un profesional libre', async () => {
+      const { bookings } = setup({
+        services: [
+          service(12, 'Corte', { booking_mode: 'provider_required', provider_services: [{ id: 1 }] }),
+          service(13, 'Lavado', { booking_mode: 'provider_required' }),
+          service(14, 'Mesa', { booking_mode: 'free_booking', provider_services: [{ id: 2 }] }),
+        ],
+      });
+      const { options } = await asUser(() => bookings.propose(null, CONTEXT));
+      expect(options?.services.map(({ needs_provider }) => needs_provider)).toEqual([true, false, false]);
+      expect(options?.services[0]).not.toHaveProperty('provider_services');
+    });
+
     it('sin permiso de reservas no lista nada; sin servicios lo dice con la lista vacía', async () => {
       const denied = setup();
       const answer = await asUser(() => denied.bookings.propose(SAID, CONTEXT), ['store:crm_inbox:manage']);
@@ -134,6 +147,8 @@ describe('QUI-1516 · ChatBookingsService', () => {
         table_id: 1, channel: 'whatsapp', notes: 'Personas: 4 · cumpleaños', cart_item_id: 'chat-request-0001',
       });
       expect(sent.skip_availability_check).toBeUndefined();
+      // Sin un profesional libre la agenda la rechaza.
+      expect(reservations.create.mock.calls[0][1]).toEqual({ requireFreeProvider: true });
       expect(conversations.addSystemNote).toHaveBeenCalledWith(5, expect.stringContaining('RES-88'), {
         business_ref_type: 'booking', business_ref_id: 88,
       });

@@ -213,7 +213,7 @@ export class ChatBookingsService {
           .filter(Boolean)
           .join(' · ') || undefined,
       cart_item_id: anchor,
-    } as CreateBookingDto);
+    } as CreateBookingDto, { requireFreeProvider: true });
 
     // The reservation exists: a failed note must not look like a failed reservation.
     try {
@@ -325,6 +325,11 @@ export class ChatBookingsService {
         plan_departure_mode: true,
         plan_min_pax: true,
         plan_max_pax: true,
+        provider_services: {
+          where: { provider: { is_active: true } },
+          select: { id: true },
+          take: 1,
+        },
         product_variants: {
           select: {
             id: true,
@@ -338,8 +343,10 @@ export class ChatBookingsService {
         },
       },
     });
-    return rows.map(({ product_variants, ...service }) => ({
+    return rows.map(({ product_variants, provider_services, ...service }) => ({
       ...service,
+      /** Only booked at an hour one of its professionals is free. */
+      needs_provider: service.booking_mode === 'provider_required' && provider_services.length > 0,
       product_variants: product_variants.map((variant) => ({
         id: variant.id,
         name: variantLabel(variant),

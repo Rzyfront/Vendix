@@ -51,6 +51,16 @@ describe('chat-order-booking.utils (QUI-1516)', () => {
     expect(issue({ variant_id: 1 }, { ...table, product_variants: [{ id: 1, name: 'VIP' }] })).toBeNull();
   });
 
+  it('an hour without a free professional is not booked, unless the calendar chose one', () => {
+    const cut = { ...table, booking_mode: 'provider_required', needs_provider: true };
+    expect(bookingIssue(filled(), cut, TODAY, true)).toContain('Ningún profesional');
+    expect(bookingIssue(filled(), cut, TODAY, false)).toBeNull();
+    // Without professionals the agenda has no hours to offer, and it is still booked.
+    expect(bookingIssue(filled(), { ...cut, needs_provider: false }, TODAY, true)).toBeNull();
+    const chosen = scheduleBooking(filled(), { date: '2026-12-25', start_time: '19:00', end_time: '20:00', provider_id: 3 });
+    expect(bookingIssue(chosen, cut, TODAY, true)).toBeNull();
+  });
+
   it('a package or a station is chosen in the calendar, and another day asks for it again', () => {
     const station = { ...table, requires_station: true };
     expect(needsCalendar(filled(), station)).toBeTrue();

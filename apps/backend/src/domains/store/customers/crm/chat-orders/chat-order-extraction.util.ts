@@ -2,7 +2,16 @@ import { parseMoneyCell } from '../../../../../common/money-kernel/parse-money-c
 import { normalizeSearchText } from '../../../../../common/utils/search-text.util';
 import { amountsIn } from './chat-order-amount.util';
 import { matchTokens, wordSimilarity } from './chat-order-match.util';
-import { namedDay, namesWeekday, realDate, saysDate, saysPeople, saysTime } from './chat-order-reservation.util';
+import {
+  namedDay,
+  namesWeekday,
+  readableDay,
+  readableTime,
+  realDate,
+  saysDate,
+  saysPeople,
+  saysTime,
+} from './chat-order-reservation.util';
 
 /** AI Engine application that reads the messages (`ai_engine_applications.key`). */
 export const CHAT_ORDER_APP_KEY = 'crm_chat_order_draft';
@@ -375,9 +384,14 @@ function readReservation(value: unknown, evidence: Evidence): ExtractedReservati
   const raw = asObject(value);
   const phrase = evidence.phrase(raw.phrase);
   if (!phrase) return null;
-  const keep = <T>(label: string, said: T | null, written: (value: T) => boolean): T | null => {
+  const keep = <T>(
+    label: string,
+    said: T | null,
+    written: (value: T) => boolean,
+    readable: (value: T) => string = String,
+  ): T | null => {
     if (said === null || written(said)) return said;
-    evidence.unconfirmed.add(`Reserva: ${label} ${String(said)}`);
+    evidence.unconfirmed.add(`Reserva: ${label} ${readable(said)}`);
     return null;
   };
   const time = asText(raw.time, 5);
@@ -385,11 +399,12 @@ function readReservation(value: unknown, evidence: Evidence): ExtractedReservati
   const written = (text: string) => evidence.share(text) >= 0.5;
   const said = {
     service: keep('servicio', asText(raw.service, 120), (text) => evidence.share(text) > 0),
-    date: keep('fecha', realDate(raw.date), (date) => evidence.saysDate(date)),
+    date: keep('fecha', realDate(raw.date), (date) => evidence.saysDate(date), readableDay),
     time: keep(
       'hora',
       time && /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : null,
       (hour) => saysTime(evidence.text, hour),
+      readableTime,
     ),
     people: keep(
       'personas',

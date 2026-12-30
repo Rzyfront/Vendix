@@ -216,7 +216,7 @@ describe('QUI-1312 · lectura de los mensajes', () => {
       );
       expect(result.reservation).toMatchObject({ date: null, time: null, people: null, place: 'terraza' });
       expect(result.unconfirmed).toEqual([
-        'Reserva: fecha 2026-12-24', 'Reserva: hora 21:00', 'Reserva: personas 6',
+        'Reserva: fecha jueves, 24 de diciembre', 'Reserva: hora 9:00 p. m.', 'Reserva: personas 6',
       ]);
     });
 
