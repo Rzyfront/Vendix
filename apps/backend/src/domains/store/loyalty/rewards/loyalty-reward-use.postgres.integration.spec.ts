@@ -844,35 +844,35 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     }
   });
 
-  describe('cancelar un producto desde el detalle de la orden', () => {
-    /** Orden creada sin cobrar, fuera de una mesa, con el premio puesto. */
-    const looseOrder = async (w: World, lines: Array<[Item, number]>) => {
-      const id = await newReward(w);
-      const { coupon_code } = await prepare(w.shop, id);
-      const net = (value: number) => Math.round((value / 1.08) * 100) / 100;
-      const { id: order_id } = await db.orders.create({
-        data: {
-          store_id: w.shop.store_id, order_number: `D-${run}-${++next}`, state: 'created', customer_id: w.customer_id,
-          subtotal_amount: 0, grand_total: 0,
-          order_items: {
-            create: lines.map(([item, quantity]) => ({
-              product_id: item.id, product_name: `P${item.id}`, quantity, unit_price: net(item.price),
-              final_unit_price: item.price, total_price: net(item.price * quantity),
-              tax_amount_item: item.price - net(item.price), tax_rate: 0.08,
-            })),
-          },
-        } as any,
-      });
-      await as(w.shop, () => orders.applyOrderCoupon(order_id, { coupon_code }));
-      expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
-      return { id, coupon_code, order_id };
-    };
-    const cancelLine = (w: World, order_id: number, line_id: number, units: object = {}) =>
-      as(w.shop, () => orderFlow.cancelOrderItem(order_id, line_id, 'Ya no lo quiere', undefined, units as any));
-    const headerOf = ({ total, discount_amount, tax_amount, coupon_id }: Saved) => ({
-      total: pesos(total), discount: Number(discount_amount), tax: pesos(tax_amount), coupon_id,
+  /** Orden creada sin cobrar, fuera de una mesa, con el premio puesto. */
+  const looseOrder = async (w: World, lines: Array<[Item, number]>) => {
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const net = (value: number) => Math.round((value / 1.08) * 100) / 100;
+    const { id: order_id } = await db.orders.create({
+      data: {
+        store_id: w.shop.store_id, order_number: `D-${run}-${++next}`, state: 'created', customer_id: w.customer_id,
+        subtotal_amount: 0, grand_total: 0,
+        order_items: {
+          create: lines.map(([item, quantity]) => ({
+            product_id: item.id, product_name: `P${item.id}`, quantity, unit_price: net(item.price),
+            final_unit_price: item.price, total_price: net(item.price * quantity),
+            tax_amount_item: item.price - net(item.price), tax_rate: 0.08,
+          })),
+        },
+      } as any,
     });
+    await as(w.shop, () => orders.applyOrderCoupon(order_id, { coupon_code }));
+    expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+    return { id, coupon_code, order_id };
+  };
+  const cancelLine = (w: World, order_id: number, line_id: number, units: object = {}) =>
+    as(w.shop, () => orderFlow.cancelOrderItem(order_id, line_id, 'Ya no lo quiere', undefined, units as any));
+  const headerOf = ({ total, discount_amount, tax_amount, coupon_id }: Saved) => ({
+    total: pesos(total), discount: Number(discount_amount), tax: pesos(tax_amount), coupon_id,
+  });
 
+  describe('cancelar un producto desde el detalle de la orden', () => {
     it('el premio vuelve con su descuento: se cobra lo demás completo y el premio sirve una sola vez', async () => {
       const w = await newWorld();
       const combo = await newProduct(w.shop, 'Combo', 50_000, 20_000);
@@ -934,6 +934,68 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
       expect([order.total, pesos(order.tax_amount)]).toEqual([8_000, 593]);
       expect(order.coupon_id).not.toBeNull();
       expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+    });
+  });
+
+  describe('dos renglones de la misma hamburguesa a distinto precio', () => {
+    /** Dos con queso a $26.000 y dos sencillas a $22.000: el premio va en las sencillas. */
+    const lines = (w: World): Array<[Item, number]> => [[{ ...w.burger, price: 26_000 }, 2], [w.burger, 2]];
+    const idsOf = (order: Saved) => {
+      const [plain, cheese] = [...order.order_items].sort((a, b) => Number(a.unit_price) - Number(b.unit_price));
+      expect([Number(cheese.discount_amount), pesos(plain.discount_amount)]).toEqual([0, 20_370]);
+      return { cheese: cheese.id, plain: plain.id };
+    };
+    const sell = async () => {
+      const w = await newWorld();
+      await db.products.update({ where: { id: w.burger.id }, data: { allow_pos_price_override: true } });
+      const reward_id = await newReward(w);
+      const { coupon_code } = await prepare(w.shop, reward_id);
+      const response = await charge(
+        w,
+        lines(w).map(([item, quantity]) => ({
+          item, quantity, extra: { final_unit_price: item.price, is_price_overridden: item.price !== w.burger.price, price_override_reason: 'Con queso' },
+        })),
+        { coupon_code },
+      );
+      const order = await saved(response.order.id);
+      expect(pesos(order.total)).toBe(74_000);
+      return { w, reward_id, coupon_code, order_id: order.id, ...idsOf(order) };
+    };
+    const refund = (w: World, order_id: number, order_item_id: number) =>
+      as(w.shop, () =>
+        refundFlow.createRefund(order_id, {
+          items: [{ order_item_id, quantity: 2, inventory_action: 'restock', location_id: w.shop.location_id }],
+          include_shipping: false, refund_method: 'cash', reason: 'Prueba',
+        } as any),
+      );
+
+    it('sin cobrar, quitar las de queso: el premio sigue apartado', async () => {
+      const w = await newWorld();
+      const { id, order_id } = await looseOrder(w, lines(w));
+      await cancelLine(w, order_id, idsOf(await saved(order_id)).cheese);
+      expect(pesos((await saved(order_id)).total)).toBe(22_000);
+      expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+    });
+
+    it('sin cobrar, quitar las sencillas: el premio vuelve y las de queso se cobran completas', async () => {
+      const w = await newWorld();
+      const { id, order_id } = await looseOrder(w, lines(w));
+      await cancelLine(w, order_id, idsOf(await saved(order_id)).plain);
+      expect(headerOf(await saved(order_id))).toEqual({ total: 52_000, discount: 0, tax: 3_852, coupon_id: null });
+      expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+    });
+
+    it('pagada, devolver las de queso: el premio sigue usado', async () => {
+      const { w, reward_id, coupon_code, order_id, cheese } = await sell();
+      await refund(w, order_id, cheese);
+      expect(await rewardOf(reward_id)).toMatchObject({ status: 'used', order_id });
+      expect(await codeOf(charge(w, [{ item: w.burger }], { coupon_code }))).toBe('LOYALTY_REWARD_TAKEN');
+    });
+
+    it('pagada, devolver las sencillas: el premio vuelve', async () => {
+      const { w, reward_id, order_id, plain } = await sell();
+      await refund(w, order_id, plain);
+      expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', order_id: null });
     });
   });
 

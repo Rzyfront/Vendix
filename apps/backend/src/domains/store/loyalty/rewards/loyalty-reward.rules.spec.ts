@@ -35,26 +35,68 @@ describe('Reglas del premio de fidelidad (QUI-1492)', () => {
     });
   });
 
-  const sold = (id: number, product_id: number, total: number, discount: number, returned = 0): SoldLine => ({
-    id, product_id, product_variant_id: null, quantity: 1, final_unit_price: total, total_price: total,
-    discount_amount: discount, returned,
+  const sold = (id: number, product_id: number, line_total: number, discount: number, extra: object = {}): SoldLine => ({
+    id, product_id, product_variant_id: null, quantity: 1, line_total, discount, returned: 0, ...extra,
   });
+  const back = { returned: 1 };
+  const prize = (discount_gross: number | null = 22_000) => ({ ...burger, max_units: 1, discount_gross });
 
   describe('cuándo vuelve', () => {
     it('devolver solo la limonada no lo devuelve; la hamburguesa sí', () => {
-      expect(isRewardReturned([sold(1, 1, 22_000, 22_000), sold(2, 2, 8_000, 0, 1)], burger)).toBe(false);
-      expect(isRewardReturned([sold(1, 1, 22_000, 22_000, 1), sold(2, 2, 8_000, 0)], burger)).toBe(true);
+      expect(isRewardReturned([sold(1, 1, 22_000, 22_000), sold(2, 2, 8_000, 0, back)], prize())).toBe(false);
+      expect(isRewardReturned([sold(1, 1, 22_000, 22_000, back), sold(2, 2, 8_000, 0)], prize())).toBe(true);
     });
 
     it('la línea del premio es la que quedó en $0, no otra hamburguesa pagada', () => {
-      const lines = [sold(1, 1, 22_000, 0, 1), sold(2, 1, 22_000, 22_000)];
-      expect(rewardedLine(lines, burger)?.id).toBe(2);
-      expect(isRewardReturned(lines, burger)).toBe(false);
+      const lines = [sold(1, 1, 22_000, 0, back), sold(2, 1, 22_000, 22_000)];
+      expect(rewardedLine(lines, prize())?.id).toBe(2);
+      expect(isRewardReturned(lines, prize())).toBe(false);
+    });
+
+    describe('dos renglones del mismo producto a distinto precio', () => {
+      /** Dos con queso y dos sencillas, descontadas como al cobrar. */
+      const sale = (promotion: (total: number) => number, price = burger.final_price, extra: object = {}) => {
+        const totals = [52_000, 44_000];
+        const promotions = totals.map(promotion);
+        const discounts = rewardDiscountByLine(
+          totals.map((total, i) => line(1, total, { quantity: 2, promotion_discount: promotions[i] })),
+          { ...burger, final_price: price },
+          1,
+        );
+        return {
+          given: discounts.reduce((sum, value) => sum + value, 0),
+          winner: 1 + discounts.findIndex((value) => value > 0),
+          lines: totals.map((total, i) =>
+            sold(i + 1, 1, total, promotions[i] + discounts[i], { quantity: 2, ...extra }),
+          ),
+        };
+      };
+
+      it.each([
+        ['sin promoción', () => 0],
+        ['con promoción en las dos', (total: number) => total / 2],
+        ['con promoción mayor en la que no lleva el premio', (total: number) => (total === 52_000 ? 30_000 : 0)],
+        ['con promoción en la que sí lo lleva', (total: number) => (total === 44_000 ? 2_000 : 0)],
+        ['con promoción de valor fijo repartida', (total: number) => (total * 60_000) / 96_000],
+      ])('%s: es la que se descontó', (_name, promotion) => {
+        const { lines, given, winner } = sale(promotion);
+        expect(rewardedLine(lines, prize(given))?.id).toBe(winner);
+        expect(rewardedLine([...lines].reverse(), prize(given))?.id).toBe(winner);
+      });
+
+      it('sigue siendo la misma si el catálogo cambia de precio después', () => {
+        const { lines, given, winner } = sale((total) => total / 2, 20_000, { catalog_price: 20_000 });
+        expect(rewardedLine(lines, prize(given))?.id).toBe(winner);
+      });
+
+      it('sin valor anotado usa la que tiene descuento', () => {
+        expect(rewardedLine(sale(() => 0).lines, prize(null))?.id).toBe(2);
+      });
     });
 
     it('un premio de valor vuelve cuando vuelve toda la venta', () => {
-      expect(isRewardReturned([sold(1, 1, 22_000, 5_000, 1), sold(2, 2, 8_000, 0)], null)).toBe(false);
-      expect(isRewardReturned([sold(1, 1, 22_000, 5_000, 1), sold(2, 2, 8_000, 0, 1)], null)).toBe(true);
+      expect(isRewardReturned([sold(1, 1, 22_000, 5_000, back), sold(2, 2, 8_000, 0)], null)).toBe(false);
+      expect(isRewardReturned([sold(1, 1, 22_000, 5_000, back), sold(2, 2, 8_000, 0, back)], null)).toBe(true);
     });
 
     it('le queda su vencimiento o una semana, lo que sea más tarde', () => {

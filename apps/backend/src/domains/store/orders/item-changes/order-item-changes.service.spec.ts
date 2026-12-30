@@ -93,6 +93,7 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
     inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
     product_categories: { findMany: jest.fn().mockResolvedValue([]) },
     coupon_uses: { findFirst: jest.fn().mockResolvedValue(null), update: jest.fn().mockResolvedValue({}) },
+    loyalty_rewards: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     promotions: { findMany: jest.fn().mockResolvedValue([{ id: 1, name: 'Promo X' }, { id: 2, name: 'Promo Y' }]) },
     price_tiers: { findMany: jest.fn().mockResolvedValue([]) },
     product_price_tier_assignments: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1445,6 +1446,17 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(p.totals.after.discount).toBe(12.5); // 2.5 de la línea restante + 10 manual
     await applyV(ctx, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' });
     expect(ctx.orderFlow.recalcOrderTotalsFromActiveLinesInTx).toHaveBeenCalledWith(ctx.db, expect.anything(), ORDER_ID, { discountOverride: 12.5 });
+  });
+
+  it.each([['premio', 71], ['cupón normal', undefined]])('QUI-1492) %s: el valor anotado del premio sigue al nuevo descuento', async (_name, loyalty_reward_id) => {
+    const ctx = build([mkLine(1, { discount_amount: 5 }), mkLine(2, { discount_amount: 5 })], { discount_amount: 10, coupon_code: 'C', coupon_id: 1 });
+    ctx.coupons.validate.mockResolvedValue({ coupon_id: 1, discount_amount: 6, loyalty_reward_id });
+    await applyV(ctx, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' });
+    expect(ctx.db.loyalty_rewards.updateMany.mock.calls).toEqual(
+      loyalty_reward_id
+        ? [[{ where: { id: 71, order_id: ORDER_ID, status: { in: ['reserved', 'used'] } }, data: { discount_gross: 6 } }]]
+        : [],
+    );
   });
 
   it('R3-6a) coupon_uses.discount_applied de ESTA orden sigue al nuevo descuento del cupón', async () => {

@@ -8,9 +8,11 @@
  */
 import type { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { resolvePreDiscountLineTax } from '../../promotions/open-order-promotion.util';
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
 import {
   isRewardReturned,
+  type RewardedProduct,
   type RewardProduct,
   releasedRewardExpiry,
   rewardedLine,
@@ -25,6 +27,7 @@ const REWARD = {
   status: true,
   source: true,
   order_id: true,
+  discount_gross: true,
   reward_type: true,
   product_id: true,
   variant_id: true,
@@ -113,6 +116,17 @@ export async function isStoreInProgram(
   return joined != null && (joined.active || joined.program.status === 'ended');
 }
 
+const PRICED_PRODUCT = {
+  product_tax_assignments: { include: { tax_categories: { include: { tax_rates: true } } } },
+} satisfies Prisma.productsInclude;
+
+/** Precio de hoy con impuesto. */
+const finalPrice = (product: object, variant: object | null): number =>
+  calculateVariantFinalPrice(
+    variant as Parameters<typeof calculateVariantFinalPrice>[0],
+    product as Parameters<typeof calculateVariantFinalPrice>[1],
+  );
+
 /**
  * El producto que entrega el premio en esa sede: su equivalente o el que se ganó.
  * `null` si el premio no es de producto o esa sede ya no lo vende: entonces descuenta
@@ -132,9 +146,7 @@ export async function resolveRewardProduct(
   if (target.product_id == null) return null;
   const product = await tx.products.findFirst({
     where: { id: target.product_id, store_id },
-    include: {
-      product_tax_assignments: { include: { tax_categories: { include: { tax_rates: true } } } },
-    },
+    include: PRICED_PRODUCT,
   });
   if (!product) return null;
   const variant =
@@ -150,10 +162,7 @@ export async function resolveRewardProduct(
     variant_id: variant?.id ?? null,
     name: product.name,
     is_archived: product.state === 'archived',
-    final_price: calculateVariantFinalPrice(
-      variant as Parameters<typeof calculateVariantFinalPrice>[0],
-      product as unknown as Parameters<typeof calculateVariantFinalPrice>[1],
-    ),
+    final_price: finalPrice(product, variant),
   };
 }
 
@@ -205,8 +214,9 @@ export async function claimLoyaltyRewardInTx(
   const reward = await lockLoyaltyReward(tx, reward_id);
   const held = isHeldByOrder(reward, claim.order_id);
   if (!held && claim.unless_returned) {
+    // Lo anotado en el premio, si algo queda, es de otra venta.
     const { lines, store_id } = await readSoldLines(tx, claim.order_id);
-    if (isRewardReturned(lines, await rewardedProduct(tx, reward, store_id))) return false;
+    if (isRewardReturned(lines, await rewardedProduct(tx, reward, store_id, null))) return false;
   }
   assertRewardUsable(
     reward,
@@ -239,7 +249,13 @@ export async function claimLoyaltyRewardInTx(
             used_at: now,
             used_store_id: order.store_id,
             used_by: claim.user_id ?? null,
-            cost_amount: await rewardCost(tx, reward, claim.order_id, order.store_id),
+            cost_amount: await rewardCost(
+              tx,
+              reward,
+              claim.order_id,
+              order.store_id,
+              claim.discount_gross ?? (held ? asNumber(reward.discount_gross) : null),
+            ),
           }
         : {}),
     },
@@ -391,6 +407,9 @@ async function freeReward(tx: LoyaltyTx, reward: LoyaltyReward): Promise<void> {
   });
 }
 
+const asNumber = (value: Prisma.Decimal | null): number | null =>
+  value == null ? null : Number(value);
+
 async function readSoldLines(
   tx: LoyaltyTx,
   order_id: number,
@@ -400,17 +419,8 @@ async function readSoldLines(
     select: {
       store_id: true,
       order_items: {
-        select: {
-          id: true,
-          product_id: true,
-          product_variant_id: true,
-          quantity: true,
-          unit_price: true,
-          final_unit_price: true,
-          total_price: true,
-          discount_amount: true,
-          cost_price: true,
-          cancelled_at: true,
+        include: {
+          order_item_taxes: true,
           refund_items: { where: { refunds: { state: 'completed' } }, select: { quantity: true } },
         },
         orderBy: { id: 'asc' },
@@ -419,19 +429,39 @@ async function readSoldLines(
   });
   return {
     store_id: order.store_id,
-    lines: order.order_items.map(({ refund_items, ...line }) => ({
-      ...line,
-      returned: refund_items.reduce((sum, row) => sum + row.quantity, 0),
-    })),
+    lines: order.order_items.map((line) => {
+      const base = Number(line.total_price);
+      // El mismo bruto que se usó para descontar el premio.
+      const line_total = base + resolvePreDiscountLineTax(line, line.order_item_taxes);
+      return {
+        id: line.id,
+        product_id: line.product_id,
+        product_variant_id: line.product_variant_id,
+        quantity: line.quantity,
+        weight: asNumber(line.weight),
+        line_total,
+        // Se guarda sin impuesto; el premio se anota con él.
+        discount: base > 0 ? (Number(line.discount_amount ?? 0) * line_total) / base : 0,
+        catalog_price: asNumber(line.catalog_final_price),
+        cost_price: line.cost_price,
+        cancelled_at: line.cancelled_at,
+        returned: line.refund_items.reduce((sum, row) => sum + row.quantity, 0),
+      };
+    }),
   };
 }
 
 /** El producto que se descontó en la venta; archivarlo después no lo cambia. */
-async function rewardedProduct(tx: LoyaltyTx, reward: LoyaltyReward, store_id: number) {
+async function rewardedProduct(
+  tx: LoyaltyTx,
+  reward: LoyaltyReward,
+  store_id: number,
+  discount_gross = asNumber(reward.discount_gross),
+): Promise<RewardedProduct | null> {
   if (reward.reward_type !== 'product') return null;
   const coupon = await tx.coupons.findFirst({
     where: { loyalty_reward_id: reward.id, store_id },
-    select: { applies_to: true, coupon_products: { select: { product_id: true } } },
+    select: { applies_to: true, max_units: true, coupon_products: { select: { product_id: true } } },
   });
   // Se preparó como valor porque la sede ya no vendía el producto.
   if (!coupon || coupon.applies_to !== 'SPECIFIC_PRODUCTS') return null;
@@ -441,7 +471,19 @@ async function rewardedProduct(tx: LoyaltyTx, reward: LoyaltyReward, store_id: n
     where: { version_id: reward.program_version_id, store_id, role: 'reward', product_id },
     select: { variant_id: true },
   });
-  return { product_id, variant_id: equivalent ? equivalent.variant_id : reward.variant_id };
+  const variant_id = equivalent ? equivalent.variant_id : reward.variant_id;
+  const product = await tx.products.findUnique({ where: { id: product_id }, include: PRICED_PRODUCT });
+  const variant =
+    variant_id == null
+      ? null
+      : await tx.product_variants.findFirst({ where: { id: variant_id, product_id } });
+  return {
+    product_id,
+    variant_id,
+    final_price: product ? finalPrice(product, variant) : 0,
+    max_units: coupon.max_units ?? 1,
+    discount_gross,
+  };
 }
 
 /** Lo que le costó a la tienda la unidad regalada; `null` si no se sabe. */
@@ -450,8 +492,9 @@ async function rewardCost(
   reward: LoyaltyReward,
   order_id: number,
   store_id: number,
+  discount_gross: number | null,
 ): Promise<Prisma.Decimal | null> {
-  const product = await rewardedProduct(tx, reward, store_id);
+  const product = await rewardedProduct(tx, reward, store_id, discount_gross);
   if (!product) return null;
   const { lines } = await readSoldLines(tx, order_id);
   return rewardedLine(lines, product)?.cost_price ?? null;

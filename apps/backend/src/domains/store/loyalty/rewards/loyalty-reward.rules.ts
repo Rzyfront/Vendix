@@ -8,6 +8,9 @@ const round = (value: number): number => Math.round((value + Number.EPSILON) * 1
 /** Lo que falta al cambiar de precio con impuesto a base y volver. */
 const ROUNDING = 0.05;
 
+/** Menos de un peso entre dos descuentos es solo redondeo del impuesto. */
+const SAME_DISCOUNT = 1;
+
 /** Días que le quedan como mínimo a un premio que se libera. */
 export const RELEASED_REWARD_DAYS = 7;
 
@@ -71,44 +74,84 @@ export function rewardDiscountByLine(
   return lines.map((_, index) => (index === best?.index ? best.discount : 0));
 }
 
+/** Una línea ya guardada, con sus valores CON impuesto. */
 export interface SoldLine {
   id: number;
   product_id: number | null;
   product_variant_id: number | null;
   quantity: number;
-  final_unit_price?: unknown;
-  unit_price?: unknown;
-  total_price?: unknown;
-  discount_amount?: unknown;
+  weight?: number | null;
+  /** Antes de descuentos. */
+  line_total: number;
+  /** Todo lo que se le descontó: la promoción y el premio juntos. */
+  discount: number;
+  /** Precio de catálogo guardado al vender. */
+  catalog_price?: number | null;
   cancelled_at?: Date | null;
   /** Unidades en devoluciones terminadas. */
   returned: number;
+}
+
+/** El producto que se descontó en una venta y cuánto. */
+export interface RewardedProduct extends RewardProduct {
+  max_units: number;
+  /** Lo que descontó el premio; `null` si no quedó anotado. */
+  discount_gross: number | null;
 }
 
 /** Una línea quitada antes de cobrar no fue parte de la venta. */
 const wasSold = (line: SoldLine): boolean => line.cancelled_at == null || line.returned > 0;
 const isBack = (line: SoldLine): boolean => line.returned >= Number(line.quantity);
 
-/** La línea que llevó el premio: la que quedó en $0 o, si no hay, la de mayor precio. */
+/**
+ * La línea que llevó el premio, con la MISMA regla que lo descontó (`rewardDiscountByLine`).
+ * Solo pudo ser una con al menos ese descuento. Si hay varias, porque también tenían
+ * promoción, es aquella en la que la regla vuelve a dar lo que quedó anotado.
+ */
 export function rewardedLine<T extends SoldLine>(
   lines: ReadonlyArray<T>,
-  reward: { product_id: number; variant_id: number | null },
+  reward: RewardedProduct,
 ): T | null {
-  const value = (line: SoldLine) => Number(line.final_unit_price ?? line.unit_price ?? 0);
-  const net = (line: SoldLine) =>
-    Number(line.total_price ?? 0) - Number(line.discount_amount ?? 0);
   const matches = lines.filter(
     (line) =>
       wasSold(line) &&
       isRewardProduct({ product_id: line.product_id, variant_id: line.product_variant_id }, reward),
   );
-  const free = matches.find((line) => Number(line.total_price ?? 0) > 0 && net(line) <= 0.01);
-  if (free) return free;
-  return (
-    [...matches].sort(
-      (a, b) => value(b) - value(a) || a.quantity - b.quantity || a.id - b.id,
-    )[0] ?? null
-  );
+  const given = reward.discount_gross;
+  const discounted = matches.filter((line) => line.discount > 0);
+  const enough =
+    given == null ? [] : discounted.filter((line) => line.discount >= given - SAME_DISCOUNT);
+  const options = [enough, discounted, matches].find((group) => group.length > 0) ?? [];
+  if (options.length < 2) return options[0] ?? null;
+
+  const quote = (sale: ReadonlyArray<T>, final_price: number, promotion: (line: T) => number) =>
+    rewardDiscountByLine(
+      sale.map((line) => ({
+        product_id: line.product_id,
+        variant_id: line.product_variant_id,
+        quantity: line.quantity,
+        weight: line.weight,
+        line_total: line.line_total,
+        promotion_discount: promotion(line),
+      })),
+      { ...reward, final_price },
+      reward.max_units,
+    );
+  // Sin valor anotado, o sin descuento por línea, solo queda repetir la regla.
+  if (given == null || enough.length === 0) {
+    const index = quote(options, reward.final_price, () => 0).findIndex((value) => value > 0);
+    return options[Math.max(0, index)];
+  }
+  // El precio de catálogo pudo cambiar después de la venta.
+  const prices = [reward.final_price, ...matches.flatMap(({ catalog_price }) => catalog_price || [])];
+  const gap = (option: T): number => {
+    const index = matches.indexOf(option);
+    const promotion = (line: T) => Math.max(0, line.discount - (line === option ? given : 0));
+    return Math.min(
+      ...prices.map((price) => Math.abs(quote(matches, price, promotion)[index] - given)),
+    );
+  };
+  return options.reduce((best, option) => (gap(option) < gap(best) ? option : best));
 }
 
 /**
@@ -118,7 +161,7 @@ export function rewardedLine<T extends SoldLine>(
  */
 export function isRewardReturned(
   lines: ReadonlyArray<SoldLine>,
-  reward: { product_id: number; variant_id: number | null } | null,
+  reward: RewardedProduct | null,
 ): boolean {
   const line = reward && rewardedLine(lines, reward);
   if (line) return isBack(line);

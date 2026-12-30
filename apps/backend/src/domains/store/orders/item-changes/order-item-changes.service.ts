@@ -245,6 +245,8 @@ interface ItemChangesPlan {
   promotionSync: Array<{ promotion_id: number; discount_amount: number }> | null;
   /** `coupon_uses.discount_applied` de ESTA orden cuando el descuento del cupón cambió. */
   couponUseSync: { id: number; discount_applied: number } | null;
+  /** QUI-1492 — lo que descuenta ahora el premio de fidelidad de ESTA orden. */
+  rewardSync: { id: number; discount_gross: number } | null;
   /** Bloqueo a nivel plan (p.ej. falló la re-cotización de promociones). */
   planBlock: VendixHttpException | null;
   blockedCodes: Map<string, string>; // line key -> error code
@@ -526,6 +528,16 @@ export class OrderItemChangesService {
           await tx.coupon_uses.update({
             where: { id: plan.couponUseSync.id },
             data: { discount_applied: new Prisma.Decimal(plan.couponUseSync.discount_applied) },
+          });
+        }
+        if (plan.rewardSync) {
+          await tx.loyalty_rewards.updateMany({
+            where: {
+              id: plan.rewardSync.id,
+              order_id: orderId,
+              status: { in: ['reserved', 'used'] },
+            },
+            data: { discount_gross: plan.rewardSync.discount_gross },
           });
         }
         // order_promotions: se reconcilia con la re-cotización EN SITIO por
@@ -2033,6 +2045,7 @@ export class OrderItemChangesService {
         ticketsByLine,
         promotionSync: null,
         couponUseSync: null,
+        rewardSync: null,
         planBlock: orderBlock
           ? new VendixHttpException(orderBlock.code, orderBlock.message)
           : null,
@@ -2103,6 +2116,7 @@ export class OrderItemChangesService {
     let redistributedDiscount: number | null = null;
     let promotionSync: Array<{ promotion_id: number; discount_amount: number }> | null = null;
     let couponUseSync: { id: number; discount_applied: number } | null = null;
+    let rewardSync: { id: number; discount_gross: number } | null = null;
     let couponUseRow: { id: number; discount_applied: unknown } | null = null;
     let requotedCouponDiscount: number | null = null;
     // Convención de la orden. line-driven: Σ descuentos de línea ≈ cabecera.
@@ -2330,6 +2344,9 @@ export class OrderItemChangesService {
           );
           couponByLine = couponLinesOf(validation?.discount_by_line);
           requotedCouponDiscount = couponDiscount;
+          if (validation?.loyalty_reward_id != null) {
+            rewardSync = { id: validation.loyalty_reward_id, discount_gross: couponDiscount };
+          }
         } catch (err) {
           // `validate` solo encuentra cupones activos (eliminar = desactivar).
           // Si ESTA orden ya tiene el cupón (`orders.coupon_id`, p. ej. la
@@ -2704,6 +2721,7 @@ export class OrderItemChangesService {
       discountOverride,
       promotionSync,
       couponUseSync,
+      rewardSync,
       planBlock,
       blockedCodes,
       allowOversell,
