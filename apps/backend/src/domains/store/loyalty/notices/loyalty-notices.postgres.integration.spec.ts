@@ -390,7 +390,7 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
 
   it('una campaña grande de otra tienda no demora el «Premio listo» ni deja a las demás para el final', async () => {
     const [big, other, small] = [await world(), await world(), await world()];
-    const crowd = [];
+    const crowd: { id: number }[] = [];
     for (let i = 0; i < 8; i++) crowd.push(await schedule('one_left', big, await card(big)));
     const waiting = await schedule('one_left', small, await card(small));
     const ready = await rewardNotice('reward_ready', other, await card(other));
