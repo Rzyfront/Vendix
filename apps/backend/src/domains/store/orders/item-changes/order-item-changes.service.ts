@@ -39,6 +39,8 @@ import {
   retaxedTaxAmountItem,
 } from '../utils/line-quantity-reprice.util';
 import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
+import { correctPaperLineInTx, requestKitchenPrint } from '../../kitchen-fire/kitchen-auto-fire.util';
+import { loadKitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import {
   PARTIAL_DISPOSITION_ACTION,
@@ -79,7 +81,10 @@ import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.u
 import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
+import { couponDiscountByLine } from '../../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
+import { isAwaitedTablePayment } from '../../payment-validation/awaited-transfer.util';
+import { resolveGrossPromotionByLine } from '../../taxes/utils/order-discount-tax.util';
 
 type Client = Prisma.TransactionClient | StorePrismaService;
 
@@ -134,6 +139,8 @@ export interface ItemChangesPreviewLine {
  */
 export interface ItemChangesKitchenResult {
   kitchen_ticket_ids: number[];
+  /** QUI-1507 — hojas de corrección que imprime la pantalla que guardó. */
+  correction_document_ids?: string[];
   stock_warnings: InsufficientStockItem[];
 }
 
@@ -358,6 +365,14 @@ export class OrderItemChangesService {
           );
         }
 
+        // QUI-1507 — bajar algo que ya salió en la comanda física: lo que dice el
+        // papel se lee antes de cambiar la cantidad.
+        const lowered = plan.updates.filter((u) => u.new_quantity < u.line.quantity);
+        const paper =
+          lowered.length > 0 && storeIsRestaurant(plan.order.stores?.industries)
+            ? await loadKitchenPaper(tx, storeId, orderId)
+            : null;
+
         // --- Cambiar cantidad: update in place (mismo id) -------------------
         for (const u of plan.updates) {
           // QUI-1365 — un combo aparta los productos que incluye: bajar su
@@ -416,6 +431,19 @@ export class OrderItemChangesService {
               tx,
             );
           }
+        }
+
+        const paperCorrections: Array<{ document_id: string; central: boolean }> = [];
+        for (const u of lowered) {
+          const correction = await correctPaperLineInTx(tx, {
+            store_id: storeId,
+            order_id: orderId,
+            paper,
+            order_item_id: u.line.id,
+            keep: u.new_quantity,
+            requested_by: userId,
+          });
+          if (correction) paperCorrections.push(correction);
         }
 
         // --- Re-cotización: líneas NO tocadas cuyo descuento cambia ----------
@@ -615,10 +643,15 @@ export class OrderItemChangesService {
         // como «Por entregar», igual que un plato agregado va a cocina. Con
         // fire, ya viajó en él; sin fire se envía aquí. Sin inventario.
         let kdsDeliveryTicketIds: number[] = [];
-        if (!fireResult && newItemIds.length > 0) {
+        // QUI-1507 — en papel también cuentan las unidades de más de una línea.
+        const raisedIds = plan.updates
+          .filter((u) => u.new_quantity > u.line.quantity)
+          .map((u) => u.line.id as number);
+        if (!fireResult && newItemIds.length + raisedIds.length > 0) {
           kdsDeliveryTicketIds = (
             await this.kitchenFireService.sendDeliveryLinesInTx(tx, storeId, orderId, {
               orderItemIds: newItemIds,
+              paper: { orderItemIds: [...newItemIds, ...raisedIds] },
             })
           ).createdTicketIds;
         }
@@ -633,6 +666,14 @@ export class OrderItemChangesService {
             ? { discountOverride: plan.discountOverride }
             : undefined,
         );
+        // QUI-1488 — si la cuenta baja, lo que la mesa espera del banco debe seguir cabiendo.
+        const { before, after } = plan.preview.totals;
+        if (
+          after.grand_total < before.grand_total &&
+          (freshOrder?.payments ?? []).some(isAwaitedTablePayment)
+        ) {
+          await this.orderFlowService.assertAwaitedTransfersStillFitInTx(tx, orderId);
+        }
 
         await this.orderHistoryService?.recordChanges(tx, {
           orderId,
@@ -669,6 +710,7 @@ export class OrderItemChangesService {
           newItemIds,
           reserveWarnings,
           kdsDeliveryTicketIds,
+          paperCorrections,
         };
       },
       { timeout: 20_000, maxWait: 5_000 },
@@ -691,6 +733,7 @@ export class OrderItemChangesService {
       newItemIds,
       reserveWarnings,
       kdsDeliveryTicketIds,
+      paperCorrections,
     } = txResult;
 
     // --- Post-commit: nada de esto revierte el cambio ya persistido ---------
@@ -716,6 +759,9 @@ export class OrderItemChangesService {
           `Post-commit cancel effects failed order=${orderId} item=${effects.orderItemId}: ${(err as Error).message}`,
         );
       }
+    }
+    if (paperCorrections.some((c) => c.central)) {
+      requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
     await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
       storeId,
@@ -812,8 +858,10 @@ export class OrderItemChangesService {
     // `stock_warnings` usa el MISMO shape que POST /store/kitchen-fire
     // (`InsufficientStockItem[]`): insumos del fire con sobre-uso permitido
     // MÁS la sobreventa absorbida al reservar unidades (kind:'product').
+    const correctionIds = paperCorrections.filter((c) => !c.central).map((c) => c.document_id);
     const kitchen: ItemChangesKitchenResult = {
       kitchen_ticket_ids: kitchenTicketIds,
+      ...(correctionIds.length > 0 && { correction_document_ids: correctionIds }),
       stock_warnings: stockWarnings,
     };
     return {
@@ -2106,7 +2154,23 @@ export class OrderItemChangesService {
       }
 
       let couponDiscount = 0;
+      // Cupón por línea de `plannedLines`; null = entre toda la venta.
+      let couponByLine: number[] | null = null;
       if (quoted && couponCode) {
+        // Lo que vale la línea: en peso, medida o caja no es precio × cantidad.
+        const lineGross = plannedLines.map((line) =>
+          this.ordersService.grossOfPlannedLines([line]),
+        );
+        const linePromotion = resolveGrossPromotionByLine(lineGross, {
+          promotionTotal: promotionDiscount,
+          promotionByLine,
+        });
+        const couponLinesOf = (byItem?: number[]) =>
+          couponDiscountByLine(
+            byItem,
+            plannedLines.length,
+            (itemIndex) => quoteItems[itemIndex]?.index,
+          );
         const remaining = Math.max(
           0,
           this.ordersService.grossOfPlannedLines(plannedLines) - promotionDiscount,
@@ -2119,8 +2183,8 @@ export class OrderItemChangesService {
             product_id: it.product_id as number,
             category_id: null,
             category_ids: categoriesOf(it.product_id),
-            // Lo que vale la línea: en peso, medida o caja no es precio × cantidad.
-            line_total: this.ordersService.grossOfPlannedLines([plannedLines[it.index]]),
+            line_total: lineGross[it.index],
+            promotion_discount: linePromotion[it.index],
           })),
           store_id: storeId,
         } as any;
@@ -2140,6 +2204,7 @@ export class OrderItemChangesService {
           couponDiscount = roundMoney2(
             Math.min(validation?.discount_amount || 0, remaining),
           );
+          couponByLine = couponLinesOf(validation?.discount_by_line);
           requotedCouponDiscount = couponDiscount;
         } catch (err) {
           // `validate` solo encuentra cupones activos (eliminar = desactivar).
@@ -2153,6 +2218,7 @@ export class OrderItemChangesService {
                   .validate(couponDto, { ...couponOpts, keepInactiveUsedByOrder: true })
                   .catch(() => null)
               : null;
+          couponByLine = couponLinesOf(keptCoupon?.discount_by_line);
           if (keptCoupon?.kept_inactive && keptCoupon.discount_type === 'PERCENTAGE') {
             // Porcentual: el porcentaje es la fuente de verdad y el monto se
             // recalcula sobre el nuevo subtotal; nunca se congela en pesos.
@@ -2288,6 +2354,7 @@ export class OrderItemChangesService {
             promotionTotal: promotionDiscount,
             promotionByLine,
             couponTotal: couponDiscount,
+            couponByLine,
           },
         );
         const lineSum = resulting.reduce((sum, r) => sum + (r.discount ?? 0), 0);

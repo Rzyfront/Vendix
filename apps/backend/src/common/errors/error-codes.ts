@@ -6619,6 +6619,26 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Elige cómo se le devuelve el dinero al cliente.',
   },
+  // QUI-1498 — la cuota inicial y cada abono dicen por dónde entró el dinero.
+  LAY_PAYMENT_METHOD_REQUIRED_001: {
+    code: 'LAY_PAYMENT_METHOD_REQUIRED_001',
+    httpStatus: 400,
+    devMessage: 'Falta el medio de pago: elige cómo entró el dinero.',
+  },
+  // Medio apagado, o que se confirma o descuenta en otro flujo (billetera, Wompi).
+  LAY_PAYMENT_METHOD_NOT_ALLOWED_001: {
+    code: 'LAY_PAYMENT_METHOD_NOT_ALLOWED_001',
+    httpStatus: 400,
+    devMessage:
+      'Ese medio no sirve para recibir dinero de un separado: elige otro, como efectivo o transferencia.',
+  },
+  // Mismo Idempotency-Key con otro cuerpo: no se guarda ni se responde lo viejo.
+  LAY_REQUEST_CHANGED_001: {
+    code: 'LAY_REQUEST_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'El intento anterior sí se guardó. Revisa el separado antes de guardar otra vez con datos distintos.',
+  },
   LAY_PAYMENT_001: {
     code: 'LAY_PAYMENT_001',
     httpStatus: 400,
@@ -7803,6 +7823,19 @@ export const ErrorCodes = {
     code: 'DISPATCH_RECEIPT_SCAN_NO_ITEMS',
     httpStatus: 400,
     devMessage: 'No line items detected in the receipt document',
+  },
+
+  // Tarjeta de fidelidad (QUI-1492)
+  LOYALTY_NOT_AVAILABLE: {
+    code: 'LOYALTY_NOT_AVAILABLE',
+    httpStatus: 403,
+    devMessage: 'La tarjeta de fidelidad no está disponible para esta tienda.',
+  },
+  LOYALTY_ENCRYPTION_KEY_MISSING: {
+    code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
+    httpStatus: 500,
+    devMessage:
+      'LOYALTY_ENCRYPTION_KEY is not set (at least 32 characters): refusing to protect or read loyalty data',
   },
 
   // MCP (Model Context Protocol)
@@ -11298,7 +11331,8 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El plato cambió de estado. Actualiza cocina',
   },
-  // La entrega desde cocina solo acepta tickets enteramente para llevar.
+  // Ya no se lanza (QUI-1505): qué entrega la cocina lo decide su pantalla. Se
+  // conserva para las pantallas abiertas con una versión anterior.
   KITCHEN_TICKET_NOT_TAKEAWAY: {
     code: 'KITCHEN_TICKET_NOT_TAKEAWAY',
     httpStatus: 422,
@@ -11460,6 +11494,18 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Cannot disable the cash register module while the store has open cash register sessions',
+  },
+
+  // Caja registradora — desactivar y volver a activar una caja (QUI-1509).
+  CASH_REGISTER_OPEN_SESSION_001: {
+    code: 'CASH_REGISTER_OPEN_SESSION_001',
+    httpStatus: 409,
+    devMessage: 'Cannot deactivate a cash register with an open session',
+  },
+  CASH_REGISTER_CODE_INACTIVE_001: {
+    code: 'CASH_REGISTER_CODE_INACTIVE_001',
+    httpStatus: 409,
+    devMessage: 'The code belongs to a deactivated cash register of the store',
   },
 
   // Caja registradora — cierre contra un esperado rancio (QUI-572).

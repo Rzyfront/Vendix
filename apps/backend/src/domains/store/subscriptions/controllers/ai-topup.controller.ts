@@ -20,7 +20,7 @@ import { UserRole } from '../../../auth/enums/user-role.enum';
 import { AiTopupInvoiceQueueService } from '../services/ai-topup-invoice-queue.service';
 import { AiTopupService } from '../services/ai-topup.service';
 import { AiTopupPurchaseDto } from '../dto/ai-topup-purchase.dto';
-import { AiTopupAbandonDto, AiTopupConfirmDto, AiTopupHistoryQueryDto } from '../dto/ai-topup-query.dto';
+import { AiTopupConfirmDto, AiTopupHistoryQueryDto } from '../dto/ai-topup-query.dto';
 
 /**
  * Cuotas de IA T7 — paid AI token top-ups of the CURRENT store.
@@ -90,14 +90,12 @@ export class AiTopupController {
     return this.responseService.success(result, 'AI top-up status');
   }
 
-  /** Leaves an unfinished PSE/Nequi payment to start another one. */
+  /** Leaves a PSE/Nequi window nobody paid yet; one the bank is working on stays. */
   @Permissions('subscriptions:write')
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post(':id/abandon')
-  async abandon(@Param('id', ParseIntPipe) id: number, @Body() dto: AiTopupAbandonDto) {
-    const result = await this.topups.abandon(this.storeId(), id, {
-      acceptDoubleCharge: dto.accept_double_charge,
-    });
+  async abandon(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.topups.abandon(this.storeId(), id);
     return this.responseService.success(result, 'AI top-up left');
   }
 

@@ -198,6 +198,7 @@ import {
 import type { ChargeLineTaxes } from './interfaces/charge-line-taxes.interface';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
+import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import {
   loadCategoryIdsByProduct,
@@ -214,7 +215,9 @@ import {
 import {
   applyGrossDiscountRetax,
   distributeAmount,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
+  resolveGrossPromotionByLine,
   type GrossDiscountableLine,
   type GrossDiscountSplit,
 } from '../taxes/utils/order-discount-tax.util';
@@ -2349,7 +2352,8 @@ export class PaymentsService {
         // required because the auto-fire runs later in the same
         // closure.
         const orderKitchenTickets = await tx.kitchen_tickets.findMany({
-          where: { order_id: order.id, status: { not: 'cancelled' } },
+          // QUI-1507 — una hoja sin platos no deja la venta esperando cocina.
+          where: { order_id: order.id, status: { not: 'cancelled' }, items: { some: {} } },
           select: { id: true },
         });
         let hasKitchenItems = (orderKitchenTickets?.length ?? 0) > 0;
@@ -2902,6 +2906,8 @@ export class PaymentsService {
         // fire de arriba ya los envió en su mismo ticket; sin platos se envían
         // aquí. No toca inventario. Un pedido programado espera la agenda.
         let kdsDeliveryTicketIds: number[] = [];
+        // QUI-1507 — cocina física: cuántos productos salieron solo en papel.
+        let paperItemCount = 0;
         if (
           !createPosPaymentDto.is_draft &&
           kitchenFireResult === null &&
@@ -2911,8 +2917,10 @@ export class PaymentsService {
             tx,
             order.store_id,
             order.id,
+            { paper: true },
           );
           kdsDeliveryTicketIds = delivery.createdTicketIds;
+          paperItemCount = delivery.paperItemIds?.length ?? 0;
           if (delivery.orderItemIds.length > 0) {
             hasKitchenItems = true;
           }
@@ -3891,6 +3899,7 @@ export class PaymentsService {
           closed_session_id: orderCreation.closedSessionId ?? null,
           // QUI-1278 — tickets «Por entregar» creados sin fire; SSE tras el commit.
           kds_delivery_ticket_ids: kdsDeliveryTicketIds,
+          paper_item_count: paperItemCount,
           // La proyección canónica devuelve la sesión pagada; la emisión
           // correspondiente ocurre exclusivamente después del commit.
           paid_session_id: paidSessionId,
@@ -4062,6 +4071,16 @@ export class PaymentsService {
           ctxStoreId,
           result.kds_delivery_ticket_ids,
         );
+        // QUI-1507 — la caja imprime esta hoja igual que la de un plato. Va
+        // después del aviso `kitchen.fired`: aquí no hubo consumo ni costo.
+        if (result.paper_item_count > 0) {
+          result.kitchen_fire = {
+            fired_count: result.paper_item_count,
+            kitchen_ticket_id: result.kds_delivery_ticket_ids[0],
+            kitchen_ticket_ids: result.kds_delivery_ticket_ids,
+            cogs_total: 0,
+          };
+        }
       }
 
       // QUI-1458 — en segundo plano: lo que no se prepara queda entregado con la
@@ -4163,6 +4182,11 @@ export class PaymentsService {
             } as any,
             createPosPaymentDto,
           );
+          // QUI-1499 — la billetera se cobra aquí y nadie más la anuncia: sin esto la
+          // venta no llega al libro ni baja el anticipo. Wompi tiene su propio aviso.
+          if (payment?.store_payment_method?.system_payment_method?.type === 'wallet') {
+            await this.announceCounterPayment(payment.id, user?.id);
+          }
           if (payment) {
             result.payment = {
               id: payment.id,
@@ -5210,11 +5234,15 @@ export class PaymentsService {
      * ubicar: cae al precio declarado.
      */
     lineGross: ReadonlyArray<number | null> = [],
+    /** Promoción que le tocó a cada línea de `dto.items`; `null` = sin ubicar. */
+    linePromotion: ReadonlyArray<number | null> = [],
   ): Promise<{
     coupon_id: number | null;
     coupon_code: string | null;
     discount_amount: number;
     kept_inactive?: true;
+    /** Cupón por índice de `dto.items`; ausente = entre toda la venta. */
+    discount_by_item?: number[];
   }> {
     // Un código que resultó ser una PROMOCIÓN ya se cotizó en el motor de
     // promociones (`calculatePosPromotionQuote`): aquí no es cupón.
@@ -5271,10 +5299,12 @@ export class PaymentsService {
         0,
         this.roundMoney(productsSubtotalGross - promotionsDiscount),
       );
-      const cartItems = (dto.items || [])
-        .map((item, index) => ({ item, resolved: lineGross[index] ?? null }))
-        .filter(({ item }) => item.product_id)
-        .map(({ item, resolved }) => {
+      const couponLines = (dto.items || [])
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => item.product_id);
+      const cartItems = couponLines
+        .map(({ item, index }) => {
+          const resolved = lineGross[index] ?? null;
           // F-017 — el cupón se evalúa contra el BRUTO, la cifra que el
           // cliente ve en pantalla y sobre la que se le prometió el
           // descuento. `final_unit_price` YA es bruto; el fallback tenía que
@@ -5305,6 +5335,7 @@ export class PaymentsService {
                         (item as any).price_unit_quantity,
                       )),
               ),
+            promotion_discount: linePromotion[index] ?? 0,
           };
         });
 
@@ -5339,11 +5370,17 @@ export class PaymentsService {
       const discount = this.roundMoney(
         Math.min(validation.discount_amount || 0, remainingSubtotal),
       );
+      const byItem = couponDiscountByLine(
+        validation.discount_by_line,
+        dto.items?.length ?? 0,
+        (itemIndex) => couponLines[itemIndex]?.index,
+      );
 
       return {
         coupon_id: validation.coupon_id,
         coupon_code: validation.code,
         discount_amount: discount,
+        ...(byItem ? { discount_by_item: byItem } : {}),
         ...(validation.kept_inactive ? { kept_inactive: true as const } : {}),
       };
     } catch (error) {
@@ -5445,7 +5482,9 @@ export class PaymentsService {
           totalGrossDiscount,
           lines.map((l) => l.grossOriginal),
         );
-    const retax = applyGrossDiscountRetax(lines, grossDiscountByLine);
+    const retax = applyGrossDiscountRetax(lines, grossDiscountByLine, {
+      keepUntouchedTax: hasCouponByLine(split, lines.length),
+    });
 
     orderItems.forEach((item, i) => {
       const lineResult = retax.lines[i];
@@ -5478,17 +5517,20 @@ export class PaymentsService {
    * línea: promoción por línea desde la cotización del motor (`line_id` =
    * índice original de `dto.items`) y cupón agregado. `lineIndexOfDtoItem`
    * traduce ese índice al de la línea que se retaxa (`null` = sin ubicar, y
-   * entonces se conserva el reparto por bruto).
+   * entonces se conserva el reparto por bruto). `couponByLine` ya viene por
+   * línea que se retaxa; `null` = el cupón se reparte entre toda la venta.
    */
   private buildPosDiscountSplit(
     promotionQuote: Partial<PromotionQuoteResult> | null | undefined,
     couponDiscount: number,
     lineCount: number,
     lineIndexOfDtoItem: (dtoIndex: number) => number | null,
+    couponByLine: number[] | null = null,
   ): GrossDiscountSplit {
     return {
       promotionTotal: this.roundMoney(Number(promotionQuote?.total_discount) || 0),
       couponTotal: this.roundMoney(Number(couponDiscount) || 0),
+      couponByLine,
       promotionByLine: promotionDiscountByLine(
         promotionQuote,
         lineCount,
@@ -5890,7 +5932,7 @@ export class PaymentsService {
     storeId: number,
   ): Promise<void> {
     const withOptions = await tx.order_item_options.count({
-      where: { store_id: storeId, order_item: { order_id: orderId } },
+      where: { store_id: storeId, order_item: { order_id: orderId, cancelled_at: null } },
     });
     // QUI-999: restaurants consume add-ons where the line is consumed, so an
     // unscheduled draft with add-ons is a valid sale for them.
@@ -7482,12 +7524,22 @@ export class PaymentsService {
       { items: persistedQuoteItems, lineOffset: existingItems.length },
       newItems,
     );
+    // F1: el motor cotizó el arreglo combinado `[...existingItems,
+    // ...newItems]` y su `line_id` ya es el índice de la línea que se retaxa.
+    const tableLineCount = existingItems.length + newItems.length;
+    const tableLineOf = (lineIndex: number) =>
+      lineIndex < tableLineCount ? lineIndex : null;
+    const tablePromotion = resolveGrossPromotionByLine(
+      [...existingItems, ...newItems].map((item) => this.posLineGross(item)),
+      this.buildPosDiscountSplit(promotionQuote, 0, tableLineCount, tableLineOf),
+    );
     const couponInfo = await this.calculatePosCouponDiscount(
       dto,
       newSubtotalGross,
       promotionQuote.total_discount,
       session.order_id ?? null,
       newItems.map((item) => this.posLineGross(item)),
+      tablePromotion.slice(existingItems.length),
     );
     const totalGrossDiscount = this.roundMoney(
       promotionQuote.total_discount + couponInfo.discount_amount,
@@ -7500,14 +7552,16 @@ export class PaymentsService {
     // YA persistidas (`existingItems`) reciben `tx.order_items.update()` /
     // `tx.order_item_taxes.update()`; las nuevas se mutan en memoria antes
     // del `tx.orders.update` de abajo.
-    // F1: el motor cotizó el arreglo combinado `[...existingItems,
-    // ...newItems]` y su `line_id` ya es el índice de la línea que se retaxa.
     const tableDiscountSplit = this.buildPosDiscountSplit(
       promotionQuote,
       couponInfo.discount_amount,
-      existingItems.length + newItems.length,
-      (lineIndex) =>
-        lineIndex < existingItems.length + newItems.length ? lineIndex : null,
+      tableLineCount,
+      tableLineOf,
+      couponDiscountByLine(
+        couponInfo.discount_by_item,
+        tableLineCount,
+        (dtoIndex) => existingItems.length + dtoIndex,
+      ),
     );
     const retaxResult = await this.retaxMergedPosOrderItemsForTableClose(
       tx,
@@ -8780,7 +8834,7 @@ export class PaymentsService {
       existingOrder
         ? () =>
             tx.order_items.findMany({
-              where: { order_id: existingOrder.id },
+              where: { order_id: existingOrder.id, cancelled_at: null },
               select: {
                 product_id: true,
                 product_variant_id: true,
@@ -8842,10 +8896,11 @@ export class PaymentsService {
         // Orden adoptada: las líneas PERSISTIDAS son la verdad. El impuesto
         // pre-descuento se reconstruye de `tax_rate × total_price` (las filas
         // guardadas pueden venir ya descontadas: `existingOrder.tax_amount`
-        // NO es pre-descuento), así el cobro es idempotente.
+        // NO es pre-descuento), así el cobro es idempotente. Lo cancelado se
+        // conserva en la orden, pero no se cobra (QUI-1501).
         const adoptedItems: any[] = existingOrder
           ? await tx.order_items.findMany({
-              where: { order_id: existingOrder.id },
+              where: { order_id: existingOrder.id, cancelled_at: null },
               include: { order_item_taxes: true },
             })
           : [];
@@ -8928,12 +8983,27 @@ export class PaymentsService {
           undefined,
           chargedRows,
         );
+        // Venta nueva: `orderItems[i]` es `dto.items[i]`. Orden adoptada: el
+        // motor cotizó `dto.items` y el retax corre sobre las persistidas.
+        const discountLines = existingOrder ? adoptedItems : orderItems;
+        const discountLineOf = (dtoIndex: number) =>
+          adoptedLineOf ? (adoptedLineOf[dtoIndex] ?? null) : dtoIndex;
+        const linePromotion = resolveGrossPromotionByLine(
+          discountLines.map((row) => this.posLineGross(row)),
+          this.buildPosDiscountSplit(
+            promotionQuote,
+            0,
+            discountLines.length,
+            discountLineOf,
+          ),
+        );
         const couponInfo = await this.calculatePosCouponDiscount(
           dto,
           calculatedSubtotalGross,
           promotionQuote.total_discount,
           existingOrder?.id ?? null,
           chargedRows.map((row) => (row ? this.posLineGross(row) : null)),
+          items.map((_, index) => linePromotion[discountLineOf(index) ?? -1] ?? null),
         );
 
         const totalGrossDiscount = this.roundMoney(
@@ -8949,14 +9019,16 @@ export class PaymentsService {
         // arriba). `orders.discount_amount` cambia de semántica: antes era
         // el descuento en BRUTO, ahora es SOLO la parte de BASE.
         // F1: la promoción de producto/categoría/escala va sólo a sus líneas.
-        // Venta nueva: `orderItems[i]` es `dto.items[i]`. Orden adoptada: el
-        // motor cotizó `dto.items` y el retax corre sobre las persistidas.
         const discountSplit = this.buildPosDiscountSplit(
           promotionQuote,
           couponInfo.discount_amount,
-          existingOrder ? adoptedItems.length : orderItems.length,
-          (dtoIndex) =>
-            adoptedLineOf ? (adoptedLineOf[dtoIndex] ?? null) : dtoIndex,
+          discountLines.length,
+          discountLineOf,
+          couponDiscountByLine(
+            couponInfo.discount_by_item,
+            discountLines.length,
+            discountLineOf,
+          ),
         );
         const retaxResult = existingOrder
           ? await this.retaxMergedPosOrderItemsForTableClose(
@@ -9204,7 +9276,7 @@ export class PaymentsService {
           ? await tx.orders.update({
               where: { id: existingOrder.id, store_id: dtoStoreId },
               data: adoptedOrderData,
-              include: { order_items: true, stores: true },
+              include: { order_items: { where: { cancelled_at: null } }, stores: true },
             })
           : await createPosOrderWithLines(tx, orderData);
 
@@ -9280,7 +9352,7 @@ export class PaymentsService {
             order = await tx.orders.update({
               where: { id: order.id, store_id: dtoStoreId },
               data: { shipping_address_id: addressId },
-              include: { order_items: true, stores: true },
+              include: { order_items: { where: { cancelled_at: null } }, stores: true },
             });
           }
         }
@@ -9341,7 +9413,7 @@ export class PaymentsService {
             order = await tx.orders.update({
               where: { id: order.id, store_id: dtoStoreId },
               data: { shipping_address_id: linkedAddressId },
-              include: { order_items: true, stores: true },
+              include: { order_items: { where: { cancelled_at: null } }, stores: true },
             });
           }
         }

@@ -243,6 +243,35 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(text()).toContain('Esperando que caja confirme tu pago');
     expect(text()).toContain('Elegir otro método');
 
+    // QUI-1488 — caja ya la confirmó y falta el banco: no se ofrece pagar otra vez.
+    const waiting = { payment_id: 8, amount: 15000, method_type: 'bank_transfer', has_receipt: false };
+    table.bill.update((bill) => ({ ...bill!, pending_payments: [{ ...waiting, awaiting_bank: true }] }));
+    await settle();
+    expect(text()).toContain('Estamos verificando tu transferencia en el banco');
+    expect(text()).not.toContain('Elegir otro método');
+    expect(text()).not.toContain('Pagar lo que falta');
+    // Pidieron algo más mientras tanto: solo eso se puede pagar.
+    table.bill.update((bill) => ({ ...bill!, balance_due: 23000, payable_amount: 8000 }));
+    await settle();
+    expect(text()).toContain('Faltan $8000 de la cuenta.');
+    expect(text()).toContain('Pagar lo que falta');
+    layout.choosing_other_method.set(true);
+    await settle();
+    expect(text()).toContain('lo que falta de la cuenta:');
+    expect(layout.table_payable_amount()).toBe(8000);
+    layout.choosing_other_method.set(false);
+    table.bill.update((bill) => ({ ...bill!, balance_due: 15000, payable_amount: undefined }));
+    // Si en Pagos marcan que no llegó, lo dice y deja pagar de otra forma aunque ya haya comprobante.
+    table.receiptSentFor.set(new Set([8]));
+    table.bill.update((bill) => ({ ...bill!, pending_payments: [{ ...waiting, has_receipt: true, bank_rejected: true }] }));
+    await settle();
+    expect(text()).toContain('No encontramos tu transferencia en el banco');
+    expect(text()).toContain('Elegir otro método');
+    expect(text()).not.toContain('Comprobante enviado');
+    table.receiptSentFor.set(new Set());
+    table.bill.update((bill) => ({ ...bill!, pending_payments: [waiting] }));
+    await settle();
+
     layout.choosing_other_method.set(true);
     await settle();
     expect(text()).toContain('lo que falta de la cuenta:');

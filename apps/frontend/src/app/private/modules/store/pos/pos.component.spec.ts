@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
-import { Subject, of, throwError } from 'rxjs';
+import { NEVER, Subject, of, throwError } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
 import { PosComponent, resolvePosPaymentCustomerName } from './pos.component';
 
 describe('POS paid-order customer name', () => {
@@ -356,6 +357,24 @@ describe('POS Guardar al modificar un borrador', () => {
     expect(payload.shipping_cost).toBeUndefined();
     expect(payload.delivery_type).toBeUndefined();
     expect('weight' in payload.items[0]).toBeFalse();
+  });
+
+  it('«Actualizar» manda la cita guardada solo con su id; la reagendada va completa (QUI-1501)', () => {
+    const component = editor();
+    const moved = { booking_id: 32, provider_id: 5, date: '2030-01-09', start_time: '09:00', end_time: '10:00' };
+    Object.assign(component, {
+      editingOrder: signal({ customer_id: 1 }),
+      cartBookingsFromChild: signal(new Map([['b', moved]])),
+    });
+    const line = (id: string, booking?: any) => ({ id, product: { id: '7', name: 'Corte' }, quantity: 1,
+      unitPrice: 20000, finalPrice: 20000, taxAmount: 0, booking });
+    const payload = (component as any).buildEditorRequest({
+      items: [line('a', { booking_id: 31, date: '2030-01-07', start_time: '09:00', end_time: '10:00' }), line('b', moved), line('c')],
+      customer: null, appliedDiscounts: [],
+    });
+    expect(payload.items[0].booking).toEqual({ booking_id: 31 });
+    expect(payload.items[1].booking).toEqual(jasmine.objectContaining(moved));
+    expect('booking' in payload.items[2]).toBeFalse();
   });
 
   it('guarda el peso de un producto de balanza (QUI-1435)', () => {
@@ -817,5 +836,66 @@ describe('POS escáner con código repetido (QUI-1118)', () => {
       expect(visible.showScannedProduct).not.toHaveBeenCalled();
       expect(search.codeSettled).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+/** QUI-1498: un doble toque no crea dos planes ni recibe dos veces el abono inicial. */
+describe('POS — crear el plan separé', () => {
+  const CONFIG = {
+    down_payment_amount: 50000,
+    down_payment_method_id: 4,
+    installments: [{ amount: 150000, due_date: '2027-01-15' }],
+  };
+  const build = (create: jasmine.Spy) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    return Object.assign(component, {
+      loading: signal(false),
+      showLayawayConfigModal: signal(true),
+      cartState: signal({ items: [{ product: { id: '7', name: 'Bicicleta' }, quantity: 1, unitPrice: 200000 }] }),
+      selectedCustomer: signal({ id: 3 }),
+      destroyRef: { destroyed: false, onDestroy: () => () => undefined },
+      toastService: { error: () => undefined, success: () => undefined },
+      layawayService: { create },
+      router: { navigate: jasmine.createSpy('navigate') },
+    });
+  };
+
+  it('reintentar tras una falla de red lleva la misma clave; si ya se guardó distinto, cierra y muestra los separados', () => {
+    const answers = [
+      new HttpErrorResponse({ status: 0 }),
+      new HttpErrorResponse({ status: 409, error: { error_code: 'LAY_REQUEST_CHANGED_001' } }),
+      new HttpErrorResponse({ status: 0 }),
+    ];
+    const create = jasmine
+      .createSpy('create')
+      .and.callFake(() => throwError(() => answers.shift()));
+    const component = build(create);
+    const navigate = component.router.navigate;
+
+    component.onLayawayConfigSave(CONFIG);
+    expect(component.showLayawayConfigModal()).toBeTrue();
+    expect(navigate).not.toHaveBeenCalled();
+    component.onLayawayConfigSave(CONFIG);
+    expect(component.showLayawayConfigModal()).toBeFalse();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/orders/layaway']);
+    component.onLayawayConfigSave(CONFIG);
+
+    const [first, second, third] = create.calls.allArgs().map(([, key]) => key);
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+    expect(third).not.toBe(first);
+  });
+
+  it('envía el medio del abono inicial y crea un solo plan aunque se toque dos veces', () => {
+    const create = jasmine.createSpy('create').and.returnValue(NEVER);
+    const component = build(create);
+
+    component.onLayawayConfigSave(CONFIG);
+    component.onLayawayConfigSave(CONFIG);
+
+    expect(create).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ down_payment_amount: 50000, down_payment_method_id: 4 }),
+      jasmine.any(String),
+    );
   });
 });

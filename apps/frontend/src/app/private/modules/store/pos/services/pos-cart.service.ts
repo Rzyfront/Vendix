@@ -24,6 +24,7 @@ import {
   CartItem,
   CartItemBooking,
   CartSummary,
+  CancelledCartLine,
   CartState,
   CartDiscount,
   AddToCartRequest,
@@ -82,6 +83,7 @@ import {
   ServerPromotion,
   ServerSaleTotals,
 } from './pos-api.service';
+import { formatOrderLineQuantity } from '../../orders/utils/order-line-quantity.util';
 import {
   isLegacyWeightLine,
   isPresentationLine,
@@ -95,6 +97,7 @@ import {
 } from '../utils/line-units.util';
 import {
   cartDiscountDisplay,
+  cartPromotionByLine,
   CartDiscountDisplay,
   CartDiscountRows,
   cartGrossTotal,
@@ -840,7 +843,14 @@ export class PosCartService {
   }
 
   /** Líneas de la venta como las necesita el servidor para calcular descuentos igual que al cobrar. */
-  private quoteLines(state: CartState): DiscountCodeRequest['items'] {
+  private quoteLines(
+    state: CartState,
+    promotions: CartDiscount[] = [],
+  ): DiscountCodeRequest['items'] {
+    const discounts = promotions.length
+      ? cartPromotionByLine(state.items, promotions, this.promotionRules())
+      : [];
+    const promotionOf = new Map(state.items.map((item, i) => [item, discounts[i] ?? 0]));
     return state.items
       .filter((item) => item.itemType !== 'custom' && Number.isFinite(Number(item.product.id)))
       .map((item) => {
@@ -849,6 +859,7 @@ export class PosCartService {
           product_id: Number(item.product.id),
           category_ids: this.getItemCategoryIds(item),
           line_total: cartLineGross(item),
+          ...(promotionOf.get(item)! > 0 ? { promotion_discount: promotionOf.get(item) } : {}),
           quantity: Number(item.quantity || 0),
           unit_price: promotionUnitPrice(item),
           ...(item.applied_price_tier_id != null
@@ -861,7 +872,7 @@ export class PosCartService {
   }
 
   private discountCodeRequest(code: string, state: CartState): DiscountCodeRequest {
-    const items = this.quoteLines(state);
+    const items = this.quoteLines(state, this.placedPromotions(state));
     const customerId = Number(state.customer?.id) || undefined;
     return {
       code,
@@ -1727,9 +1738,40 @@ export class PosCartService {
   }
 
   private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
-    return this.restorablePresentations(order).pipe(
-      switchMap((tiers) => this.hydrateOrderLines(order, commit, tiers)),
+    const sale = this.withoutCancelledLines(order);
+    return this.restorablePresentations(sale).pipe(
+      switchMap((tiers) => this.hydrateOrderLines(sale, commit, tiers)),
     );
+  }
+
+  /**
+   * QUI-1501 — una línea cancelada no vuelve a la venta: sale de `order_items`
+   * antes de armar el carrito, las promociones y las reservas, y queda aparte
+   * solo para mostrarla.
+   */
+  private withoutCancelledLines(order: any): any {
+    const rows: any[] = order?.order_items ?? [];
+    const cancelled = rows.filter((row) => row.cancelled_at);
+    if (cancelled.length === 0) return order;
+    // Su cita tampoco pasa a otra línea del mismo servicio.
+    const cancelledRefs = new Set(cancelled.flatMap((row) => [`cart-${row.id}`, `oi-${row.id}`]));
+    return {
+      ...order,
+      ...(Array.isArray(order.bookings)
+        ? { bookings: order.bookings.filter((b: any) => !cancelledRefs.has(b?.cart_item_id)) }
+        : {}),
+      order_items: rows.filter((row) => !row.cancelled_at),
+      cancelled_items: cancelled.map((row): CancelledCartLine => {
+        const line = this.mapOrderItemToCartItem(row, null, new Map());
+        return {
+          id: Number(row.id),
+          name: [line.product.name, line.variant_display_name].filter(Boolean).join(' · '),
+          quantity: formatOrderLineQuantity(row),
+          total: this.roundMoney(line.totalPrice),
+          reason: row.cancellation_reason || null,
+        };
+      }),
+    };
   }
 
   /**
@@ -1779,6 +1821,7 @@ export class PosCartService {
       const linkedState = this.getInitialState();
       const built = {
         ...linkedState,
+        cancelledItems: order?.cancelled_items,
         linkedOrderId: order?.id ?? null,
         linkedOrderNumber: order?.order_number ?? null,
         notes: order?.notes ?? '',
@@ -2052,6 +2095,7 @@ export class PosCartService {
 
     return {
       items: cartItems,
+      cancelledItems: order?.cancelled_items,
       customer: this.mapOrderUsersToCustomer(order),
       notes: order?.notes ?? '',
       internalNotes: order?.internal_notes ?? '',
@@ -3780,11 +3824,14 @@ export class PosCartService {
    * Compra sobre la que el servidor calcula el cupón: el bruto antes del
    * descuento menos las promociones que ya están puestas.
    */
-  couponBase({ appliedDiscounts, summary }: CartState = this.cartState()): number {
-    const promotions = appliedDiscounts
-      .filter((d) => d.promotion_id != null && !this.isCodeDiscount(d))
-      .reduce((sum, d) => sum + d.amount, 0);
-    return Math.max(0, this.roundMoney(grossBeforeDiscount(summary) - promotions));
+  couponBase(state: CartState = this.cartState()): number {
+    const promotions = this.placedPromotions(state).reduce((sum, d) => sum + d.amount, 0);
+    return Math.max(0, this.roundMoney(grossBeforeDiscount(state.summary) - promotions));
+  }
+
+  /** Promociones puestas en la venta, sin la que entró por la casilla de código. */
+  private placedPromotions({ appliedDiscounts }: CartState): CartDiscount[] {
+    return appliedDiscounts.filter((d) => d.promotion_id != null && !this.isCodeDiscount(d));
   }
 
   /**
@@ -5777,7 +5824,8 @@ export function assignOrderBookingsToLines(
     if (at >= 0) assigned[index] = unused.splice(at, 1)[0];
   };
   orderItems.forEach((item, i) =>
-    take(i, (b) => !!b?.cart_item_id && b.cart_item_id === `cart-${item?.id}`),
+    // `oi-`: cita creada al editar la orden (`PUT /editor`).
+    take(i, (b) => [`cart-${item?.id}`, `oi-${item?.id}`].includes(b?.cart_item_id)),
   );
   orderItems.forEach((item, i) => {
     const productId = Number(item?.product_id ?? 0);

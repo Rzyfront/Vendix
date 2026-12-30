@@ -1,4 +1,6 @@
 import type { KitchenTicket, KitchenTicketItem, KitchenTicketStatus } from '../interfaces';
+import { KDS_DELIVERABLE_DEFAULTS, type KdsDeliverableTypes } from './kds-deliverable-types';
+import { deliveryTurnedOff, ticketDeliverer } from './kds-item-progress.util';
 
 /** Qué se puede anunciar. El orden es el de la lista de la configuración. */
 export const KDS_VOICE_KINDS = [
@@ -93,7 +95,19 @@ interface StructuredOwner {
 export function ticketPhrase(
   kind: Exclude<KdsVoiceKind, 'expired'>,
   ticket: KitchenTicket,
+  types: KdsDeliverableTypes = KDS_DELIVERABLE_DEFAULTS,
 ): string {
+  const phrase = momentPhrase(kind, ticket);
+  // QUI-1505 — dice quién entrega solo si la tienda apagó este pedido: con los
+  // valores de siempre la voz no cambia.
+  const saysWho = kind === 'ready' || (kind === 'new' && hasDeliveryLines(ticket));
+  if (!saysWho || !deliveryTurnedOff(ticket, types)) return phrase;
+  const who =
+    ticketDeliverer(ticket) === 'mesero' ? '. Lo entrega el mesero' : '. Lo entrega la caja';
+  return truncatePhrase(phrase, KDS_PHRASE_MAX_LENGTH - who.length) + who;
+}
+
+function momentPhrase(kind: Exclude<KdsVoiceKind, 'expired'>, ticket: KitchenTicket): string {
   const owner = resolveOwner(ticket);
 
   // QUI-1278 — un ticket nuevo con líneas «Por entregar» (bebidas/físicos).
@@ -453,12 +467,12 @@ function cleanName(raw: string | null | undefined, maxLen = MAX_NAME_LENGTH): st
 }
 
 /** Recorta sin partir una palabra ni dejar puntuación colgando. */
-function truncatePhrase(text: string): string {
+function truncatePhrase(text: string, max = KDS_PHRASE_MAX_LENGTH): string {
   const normalized = text.replace(/\s+/g, ' ').trim();
-  if (normalized.length <= KDS_PHRASE_MAX_LENGTH) return normalized;
-  const cut = normalized.slice(0, KDS_PHRASE_MAX_LENGTH + 1);
+  if (normalized.length <= max) return normalized;
+  const cut = normalized.slice(0, max + 1);
   const space = cut.lastIndexOf(' ');
-  const trimmed = cut.slice(0, space > 0 ? space : KDS_PHRASE_MAX_LENGTH);
+  const trimmed = cut.slice(0, space > 0 ? space : max);
   return trimmed.replace(/[,:;.\s]+$/, '');
 }
 

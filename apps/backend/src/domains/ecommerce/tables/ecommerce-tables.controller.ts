@@ -639,6 +639,8 @@ export class EcommerceTablesController {
    *     `guest_count_changed`, `payment.pending`, `payment.confirmed`,
    *     `session_paid`, `session_closed`) whose `data.table_session_id` (or `data.session_id`)
    *     equals the bound session.
+   *   - `order.list_updated` events with reason `payment` whose `data.order_id`
+   *     equals the bound order; the diner gets a bare `bill_updated`.
    *   - `session_opened` events whose `data.table_id` equals the bound
    *     table — accepted even when `binding.session_id` is `null`
    *     (pre-session window), so a comensal in `menu_only` / `mark_occupied`
@@ -665,6 +667,11 @@ export class EcommerceTablesController {
     if (type === 'bill.requested') {
       const data = ev.data as { table_session_id?: number } | undefined;
       return data?.table_session_id === binding.session_id;
+    }
+    if (type === 'order.list_updated') {
+      // QUI-1488 — cambió un pago de su cuenta (confirmado en la mesa, rechazado en Pagos…).
+      const data = ev.data as { order_id?: number; reason?: string } | undefined;
+      return data?.reason === 'payment' && data.order_id != null && data.order_id === binding.order_id;
     }
     if (type === 'session_opened') {
       // Table-scoped event: the comensal's table is the one transitioning.
@@ -741,6 +748,11 @@ export class EcommerceTablesController {
         body: (ev.body as string) ?? '',
         ts: Date.now(),
       };
+    }
+
+    if (type === 'order.list_updated') {
+      // Solo avisa que la vuelva a leer: sin ids ni valores.
+      return { type: 'bill_updated', ts: Date.now() };
     }
 
     if (type === 'session_opened') {

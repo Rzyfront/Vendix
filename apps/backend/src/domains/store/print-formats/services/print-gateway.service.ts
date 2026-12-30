@@ -1273,6 +1273,9 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     if ('custom_template' in overrides) {
       merged.custom_template = overrides.custom_template as string | undefined;
     }
+    if ('show_item_values' in overrides) {
+      merged.show_item_values = overrides.show_item_values as boolean | undefined;
+    }
 
     return merged;
   }

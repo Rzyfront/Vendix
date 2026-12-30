@@ -666,6 +666,12 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   LAY_FIND_001: 'El plan separe no fue encontrado.',
   LAY_STATE_001:
     'No se puede realizar esta acción en el estado actual del plan.',
+  LAY_PAYMENT_METHOD_REQUIRED_001:
+    'Falta el medio de pago: elige cómo entró el dinero.',
+  LAY_PAYMENT_METHOD_NOT_ALLOWED_001:
+    'Ese medio no sirve para recibir dinero de un separado: elige otro, como efectivo o transferencia.',
+  LAY_REQUEST_CHANGED_001:
+    'El intento anterior sí se guardó. Revisa el separado antes de guardar otra vez con datos distintos.',
   LAY_PAYMENT_001: 'El monto del pago excede el saldo pendiente.',
   LAY_INSTALLMENT_001:
     'La suma de las cuotas no coincide con el saldo pendiente.',
@@ -755,6 +761,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'El recaudo no cuadra con el saldo pendiente de la orden.',
   DISPATCH_NOTE_VOID_INVOICED_REQUIRES_CREDIT_NOTE:
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
+  LOYALTY_NOT_AVAILABLE:
+    'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_ENCRYPTION_KEY_MISSING:
+    'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -1010,6 +1020,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   KITCHEN_TICKET_NOT_FOUND: 'Ticket de cocina no encontrado.',
   CASH_REGISTER_DISABLE_001:
     'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas en Finanzas › Cajas antes de continuar.',
+  CASH_REGISTER_OPEN_SESSION_001:
+    'La caja tiene un turno abierto. Ciérralo antes de desactivarla.',
+  CASH_REGISTER_CODE_INACTIVE_001:
+    'Ese código es de una caja desactivada. Actívala de nuevo o usa otro código.',
   CASH_SESSION_EXPECTED_STALE_001:
     'El efectivo esperado cambió mientras contabas el arqueo. Revisa el resumen actualizado antes de cerrar la caja.',
   PLATFORM_FISCAL_SCOPE_MISSING:

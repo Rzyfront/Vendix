@@ -802,6 +802,8 @@ export class OrderItemsEditModalComponent {
         );
       }, result.new_order?.id ?? result.order?.id ?? this.currentOrder().id);
     }
+    const corrections = result.kitchen?.correction_document_ids;
+    if (corrections?.length) this.kitchenTicketPrint.printCorrection(corrections);
     const warnings = result.kitchen?.stock_warnings?.length
       ? result.kitchen.stock_warnings
       : (result.stock_warnings ?? []);

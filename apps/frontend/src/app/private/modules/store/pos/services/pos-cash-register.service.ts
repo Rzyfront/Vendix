@@ -576,9 +576,15 @@ export class PosCashRegisterService {
 
   // --- API calls ---
 
-  /** Fetch all cash registers */
-  getCashRegisters(): Observable<CashRegister[]> {
-    return this.http.get<any>(this.baseUrl).pipe(map((res) => res.data || []));
+  /** Cajas activas; con `include_inactive`, también las desactivadas (pantalla de Cajas). */
+  getCashRegisters(
+    options: { include_inactive?: boolean } = {},
+  ): Observable<CashRegister[]> {
+    return this.http
+      .get<any>(this.baseUrl, {
+        params: options.include_inactive ? { include_inactive: true } : {},
+      })
+      .pipe(map((res) => res.data || []));
   }
 
   /** Fetch the user's active session from backend */

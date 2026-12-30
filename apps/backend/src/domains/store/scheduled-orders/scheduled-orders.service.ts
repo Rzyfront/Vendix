@@ -913,21 +913,23 @@ export class ScheduledOrdersService {
     ]);
     // QUI-1278 — un pedido programado solo con productos de entrega por KDS
     // también ofrece «Enviar a cocina». Con el modo en «No» no cuenta nada.
-    const pending_delivery_count =
+    const pending_delivery =
       row && pending_kitchen_item_count === 0 && this.kitchenFire
-        ? (
-            await this.kitchenFire.sendDeliveryLinesInTx(
-              this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
-              store_id,
-              schedule.order_id,
-              { allowScheduled: true, dryRun: true },
-            )
-          ).orderItemIds.length
-        : 0;
+        ? await this.kitchenFire.sendDeliveryLinesInTx(
+            this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
+            store_id,
+            schedule.order_id,
+            { allowScheduled: true, dryRun: true, paper: true },
+          )
+        : null;
+    const pending_delivery_count = pending_delivery?.orderItemIds.length ?? 0;
+    // QUI-1507 — lo que solo va en papel ofrece el envío, pero no cambia el estado.
+    const pending_paper_count = pending_delivery?.paperItemIds?.length ?? 0;
     return row
       ? {
           ...shapeScheduledOrderLines(row),
-          pending_kitchen_item_count: pending_kitchen_item_count + pending_delivery_count,
+          pending_kitchen_item_count:
+            pending_kitchen_item_count + pending_delivery_count + pending_paper_count,
           display_status: this.displayStatusOf(
             row,
             pending_kitchen_item_count + pending_delivery_count,

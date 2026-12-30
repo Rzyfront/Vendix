@@ -175,6 +175,9 @@ export class OrderFlowController {
       if (payDecision.reason === ErrorCodes.ORD_PAY_ALREADY_PAID_001.code) {
         throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
       }
+      if (payDecision.reason === ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001.code) {
+        throw new VendixHttpException(ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001);
+      }
       // Mirror the canonical error shape so the cashier sees the same code
       // the editor / order-detail pages already handle, AND the timeline is
       // left clean of `payment.attempt` rows for terminal states.
@@ -350,6 +353,7 @@ export class OrderFlowController {
     const order = await this.orderFlowService.deliverOrderItem(
       orderId,
       orderItemId,
+      { from: 'order' },
     );
     return this.responseService.success(
       order,

@@ -14,7 +14,7 @@
  *  8. Nota informal de la mesa (QUI-898): viaja como `document.table_note`
  *     y la comanda la imprime en el bloque de notas.
  */
-import { KitchenTicketDataProvider, kitchenItemLines } from '../kitchen-ticket.provider';
+import { KitchenTicketDataProvider, kitchenItemLines, kitchenItemValue } from '../kitchen-ticket.provider';
 import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
 
 describe('KitchenTicketDataProvider', () => {
@@ -462,6 +462,59 @@ describe('KitchenTicketDataProvider', () => {
     });
   });
 
+  describe('QUI-1506: valor de cada producto', () => {
+    const line = (over: any = {}) => ({
+      is_takeaway: false,
+      quantity: 2,
+      unit_price: '21000',
+      total_price: '42000',
+      discount_amount: null,
+      tax_amount_item: null,
+      cancelled_at: null,
+      order_item_taxes: [],
+      ...over,
+    });
+    const value = (quantity: number, over: any = {}, status = 'pending') =>
+      kitchenItemValue(item(1, status, { quantity, order_item: line(over) }));
+
+    it('2 hamburguesas de 18.000 con una adición de 3.000 cada una valen 42.000', () => {
+      expect(value(2)).toBe(42000);
+    });
+
+    it('repartida en varias comandas, solo la parte de esta', () => {
+      expect(value(1)).toBe(21000);
+    });
+
+    it('impuesto y descuento guardados en la línea; por peso, el total de la línea', () => {
+      expect(
+        value(2, { total_price: '40000', tax_amount_item: '1600', order_item_taxes: [{ tax_amount: '3200' }] }),
+      ).toBe(43200);
+      expect(value(2, { discount_amount: '5000' })).toBe(37000);
+      expect(value(300, { quantity: 300, weight: '0.3', unit_price: '50000', total_price: '15000' })).toBe(15000);
+    });
+
+    it('una cortesía vale 0, por precio o por descuento completo', () => {
+      expect(value(2, { unit_price: '0', total_price: '0' })).toBe(0);
+      expect(value(2, { discount_amount: '42000' })).toBe(0);
+    });
+
+    it('lo cancelado no lleva valor y nunca pasa de lo que quedó en la orden', () => {
+      expect(value(2, {}, 'cancelled')).toBeUndefined();
+      expect(value(2, { cancelled_at: new Date() })).toBeUndefined();
+      expect(value(3)).toBe(42000);
+    });
+
+    it('viaja en la comanda, no en la hoja de corrección', async () => {
+      const items = [item(1, 'pending', { quantity: 2, order_item: line() })];
+      const { provider } = build({ mode: 'virtual', ticket: ticketRow({ items }) });
+      const normal = await provider.fetchDocumentData(3, 1);
+      expect(normal.items[0]).toMatchObject({ total_price: 0, kitchen: { value: 42000 } });
+      const correction = await provider.fetchDocumentData(3, '1:correction:1:1');
+      expect(correction.items[0].kitchen?.cancelled).toBeDefined();
+      expect(correction.items[0].kitchen?.value).toBeUndefined();
+    });
+  });
+
   it('QUI-1443: una opción con recargo lleva su grupo; solo un adicional dice «Agregado»', () => {
     const option = (group_name: string, option_name: string, price_delta: number) => ({ group_name, option_name, price_delta });
     const lines = kitchenItemLines(
@@ -567,6 +620,93 @@ describe('KitchenTicketDataProvider', () => {
       expect(html).toContain('Gracias');
       expect(html).not.toContain('Nota de la mesa');
       expect(html).not.toContain('interna');
+    });
+  });
+
+  describe('QUI-1507: lo que no se prepara, en cocina física', () => {
+    const soda = (over: any = {}) => ({
+      id: 50, product_id: 500, product_variant_id: null, quantity: 2, notes: 'Bien fría',
+      cancelled_at: null, delivered_at: null, product_variants: { name: 'Manzana' },
+      products: { id: 500, name: 'Gaseosa', sku: null, product_type: 'physical', kds_delivery: true, kds_id: 12 },
+      unit_price: 3000, total_price: 6000, tax_amount_item: 0, discount_amount: 0, order_item_taxes: [],
+      ...over,
+    });
+    const fire = (ticket: number, quantity: number, id = 50) => ({
+      event_type: 'kitchen_fired', order_item_id: null, created_at: new Date(),
+      payload: {
+        ticket_ids: [ticket],
+        paper_items: [{ order_item_id: id, product_id: 500, product_variant_id: null, quantity }],
+      },
+    });
+    const paper = (opts: { lines?: any[]; events?: any[]; mode?: string; ticket?: any } = {}) => {
+      const built = build({ mode: 'physical', ticket: opts.ticket });
+      const settings = { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: opts.mode ?? 'selected' } };
+      Object.assign(built.prisma, {
+        store_settings: { findFirst: jest.fn().mockResolvedValue({ settings }) },
+        stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
+        orders: { findFirst: jest.fn().mockResolvedValue({ state: 'processing', table_sessions: [] }) },
+        order_items: { findMany: jest.fn().mockResolvedValue(opts.lines ?? [soda()]) },
+        order_events: { findMany: jest.fn().mockResolvedValue(opts.events ?? [fire(1, 2)]) },
+      });
+      return built;
+    };
+    const names = (data: any) => data.items.map((i: any) => [i.quantity, i.product_name]);
+
+    it('sale al final, con cantidad, variante, nota y valor', async () => {
+      const data = await paper().provider.fetchDocumentData(3, '1:round');
+      expect(names(data)).toEqual([[1, 'Plato 1'], [2, 'Gaseosa']]);
+      expect(data.items[1]).toMatchObject({
+        variant_attributes: 'Manzana', notes: 'Bien fría', modifiers: ['Para entregar'],
+        kitchen: { to_deliver: true, lines: ['Manzana'], value: 6000 },
+      });
+    });
+
+    it('con «No» la hoja es la de siempre', async () => {
+      const { provider, prisma } = paper({ mode: 'off' });
+      expect(names(await provider.fetchDocumentData(3, '1:round'))).toEqual([[1, 'Plato 1']]);
+      expect(prisma.order_items.findMany).not.toHaveBeenCalled();
+    });
+
+    it('la hoja de un envío solo lleva lo suyo; la completa junta lo que falta por entregar', async () => {
+      const events = [fire(1, 2), fire(2, 1, 51), fire(2, 1, 52)];
+      const lines = [soda(), soda({ id: 51, quantity: 1 }), soda({ id: 52, quantity: 1, delivered_at: new Date() })];
+      const round = await paper({ events, lines }).provider.fetchDocumentData(3, '1:round');
+      expect(names(round)).toEqual([[1, 'Plato 1'], [2, 'Gaseosa']]);
+      const full = await paper({ events, lines }).provider.fetchDocumentData(3, 1);
+      expect(names(full)).toEqual([[1, 'Plato 1'], [1, 'Plato 3'], [2, 'Gaseosa'], [1, 'Gaseosa']]);
+    });
+
+    it('un pedido de solo bebidas también tiene hoja', async () => {
+      const data = await paper({ ticket: ticketRow({ status: 'delivered', items: [] }) })
+        .provider.fetchDocumentData(3, '1:round');
+      expect(names(data)).toEqual([[2, 'Gaseosa']]);
+    });
+
+    it('cancelado antes de imprimir no sale; si ya salió, va en la hoja «Cancelado»', async () => {
+      const lines = [soda({ cancelled_at: new Date() })];
+      const { provider, prisma } = paper({ lines });
+      expect(names(await provider.fetchDocumentData(3, '1:round'))).toEqual([[1, 'Plato 1']]);
+      prisma.kitchen_print_tasks = { findFirst: jest.fn().mockResolvedValue({ item_ids: [-50] }) };
+      const sheet = await provider.fetchDocumentData(3, '1:cancelled:-50');
+      expect(names(sheet)).toEqual([[2, 'Gaseosa']]);
+      expect(sheet.kitchen).toMatchObject({ mark: 'CANCELADO' });
+    });
+
+    it('la corrección cuenta la bebida aunque su último envío se haya quitado entero', async () => {
+      const lines = [soda({ quantity: 1 })];
+      const data = await paper({ lines, events: [fire(2, 1), fire(1, 2)] })
+        .provider.fetchDocumentData(3, '1:correction:-50:2:3');
+      expect(data.items).toMatchObject([
+        { product_name: 'Gaseosa', quantity: 1, kitchen: { cancelled: { units: 2, before: 3, left: 1 } } },
+      ]);
+    });
+
+    it('cancelar una parte dice cuántas quedan', async () => {
+      const data = await paper({ lines: [soda({ quantity: 1 })] })
+        .provider.fetchDocumentData(3, '1:correction:-50:1:2');
+      expect(data.items).toMatchObject([
+        { product_name: 'Gaseosa', quantity: 1, kitchen: { cancelled: { units: 1, before: 2, left: 1 } } },
+      ]);
     });
   });
 });

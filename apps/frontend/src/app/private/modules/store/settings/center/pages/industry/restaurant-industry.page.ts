@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -21,6 +22,7 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     KitchenSettingsForm,
+    NgTemplateOutlet,
     OperationsSettingsForm,
     RestaurantSettingsForm,
     SettingChoiceComponent,
@@ -33,6 +35,22 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
   providers: [StoreSettingsDraft],
   host: { class: 'flex flex-col gap-4' },
   template: `
+    <ng-template #delivery>
+      <app-setting-row
+        settingId="entrega-kds"
+        [entry]="deliveryText().entry"
+        [name]="deliveryText().name"
+        [hint]="deliveryText().hint"
+        layout="stacked"
+      >
+        <app-setting-choice
+          [options]="deliveryModes"
+          [value]="draft.restaurant().kds_delivery_mode ?? 'off'"
+          [ariaLabel]="deliveryText().name"
+          (changed)="draft.update('restaurant', { kds_delivery_mode: $event })"
+        />
+      </app-setting-row>
+    </ng-template>
     @if (draft.loading() || draft.error()) {
       <app-settings-page-state [error]="draft.error()" (retry)="draft.load()" />
     } @else {
@@ -51,6 +69,9 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
               [settings]="draft.restaurant()"
               (settingsChange)="draft.update('restaurant', $event)"
             />
+            @if (isPhysical() && canChangeSettings()) {
+              <ng-container [ngTemplateOutlet]="delivery" />
+            }
           </app-settings-group>
         }
         @if (open().has('tiempos-cocina')) {
@@ -77,20 +98,9 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
                   (changed)="draft.update('restaurant', { kds_voice_enabled: $event })"
                 />
               </app-setting-row>
-              <app-setting-row
-                settingId="entrega-kds"
-                entry="voz-cocina"
-                name="Enviar al KDS productos que no se preparan"
-                hint="Como agua o gaseosa, para marcarlos «Entregar»"
-                layout="stacked"
-              >
-                <app-setting-choice
-                  [options]="deliveryModes"
-                  [value]="draft.restaurant().kds_delivery_mode ?? 'off'"
-                  ariaLabel="Enviar al KDS productos que no se preparan"
-                  (changed)="draft.update('restaurant', { kds_delivery_mode: $event })"
-                />
-              </app-setting-row>
+            }
+            @if (!isPhysical() && canChangeSettings()) {
+              <ng-container [ngTemplateOutlet]="delivery" />
             }
             <app-setting-row
               settingId="esta-pantalla"
@@ -116,10 +126,31 @@ export class RestaurantIndustryPage {
     { value: 'selected', label: 'Los que yo elija' },
     { value: 'all', label: 'Todos los físicos' },
   ];
+  protected readonly canChangeSettings = computed(() =>
+    this.auth.hasPermission('store:settings:update'),
+  );
+  protected readonly isPhysical = computed(
+    () => this.draft.restaurant().kitchen_mode === 'physical',
+  );
   /** Same rule as Comandas: only with screens, and who may change the store settings. */
   protected readonly canChangeScreens = computed(
-    () =>
-      this.draft.restaurant().kitchen_mode !== 'physical' &&
-      this.auth.hasPermission('store:settings:update'),
+    () => !this.isPhysical() && this.canChangeSettings(),
+  );
+  /**
+   * QUI-1507 — una sola elección: con pantalla van al KDS; en papel, a la comanda.
+   * QUI-1514 — en papel va en «Cocina»: «Pantallas de cocina» no abre sin pantalla.
+   */
+  protected readonly deliveryText = computed(() =>
+    this.isPhysical()
+      ? {
+          entry: 'comanda-sin-preparar',
+          name: 'Incluir en la comanda productos que no se preparan',
+          hint: 'Como agua o gaseosa: salen al final, en «Para entregar»',
+        }
+      : {
+          entry: 'voz-cocina',
+          name: 'Enviar al KDS productos que no se preparan',
+          hint: 'Como agua o gaseosa, para marcarlos «Entregar»',
+        },
   );
 }

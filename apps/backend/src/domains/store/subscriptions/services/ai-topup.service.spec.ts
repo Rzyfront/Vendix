@@ -1420,11 +1420,11 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     const { service, client } = setup();
     const { id } = await service.purchase(1, window(), T0);
     client.getTransactionsByReference.mockRejectedValueOnce(new Error('down'));
-    await expect(service.abandon(1, id, {}, later)).rejects.toMatchObject({
+    await expect(service.abandon(1, id, later)).rejects.toMatchObject({
       errorCode: 'AI_TOPUP_008',
     });
     client.getTransactionsByReference.mockResolvedValueOnce(txn('APPROVED'));
-    expect((await service.abandon(1, id, {}, later)).state).toBe('paid');
+    expect((await service.abandon(1, id, later)).state).toBe('paid');
   });
 
   it('the bank takes the payment right before it is closed: it stays open and nothing else is charged', async () => {
@@ -1442,7 +1442,7 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     const other = await service.purchase(1, buy('key-00000002'), later);
     expect(other).toMatchObject({ id, state: 'pending', awaiting_payment: false });
     rows[0].gateway_transaction_id = null;
-    const left = await service.abandon(1, id, {}, later);
+    const left = await service.abandon(1, id, later);
     expect(left).toMatchObject({ id, state: 'pending', awaiting_payment: false });
 
     expect(rows).toHaveLength(1);
@@ -1452,11 +1452,7 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
   it('money that arrives after leaving is still credited, by webhook or by the cron', async () => {
     const { service, client, rows } = setup();
     const { id } = await service.purchase(1, window(), T0);
-    client.getTransactionsByReference.mockResolvedValueOnce(txn('PENDING'));
-    expect((await service.abandon(1, id, {}, later)).state).toBe('pending');
-    client.getTransactionsByReference.mockResolvedValueOnce(txn('PENDING'));
-    const left = await service.abandon(1, id, { acceptDoubleCharge: true }, later);
-    expect(left.state).toBe('failed');
+    expect((await service.abandon(1, id, later)).state).toBe('failed');
 
     client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
     const run = await service.reconcilePending(new Date(T0.getTime() + DAY_MS));
@@ -1465,6 +1461,127 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     expect(rows[0]).toMatchObject({ state: 'paid', failure_reason: null });
     await service.handleWebhookEvent(rows[0].reference, later);
     expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+  });
+
+  describe('one top-up at a time', () => {
+    const days = (n: number, min = 0) => new Date(T0.getTime() + n * DAY_MS + min * 60_000);
+
+    it('a payment the bank is working on cannot be left, nor another one paid, until it ends', async () => {
+      const { service, client, rows, wompiProcessor } = setup();
+      wompiProcessor.processPayment.mockResolvedValue(approved());
+      const { id } = await service.purchase(1, window(), T0);
+      client.getTransactionsByReference.mockResolvedValue(txn('PENDING'));
+
+      expect(await service.abandon(1, id, later)).toMatchObject({ id, state: 'pending', awaiting_payment: false });
+      for (const other of [
+        buy('key-00000002'),
+        window({ idempotencyKey: 'key-00000003' }),
+        window({ idempotencyKey: 'key-00000004', offerCode: 'large' }),
+      ]) {
+        const answer = await service.purchase(1, other, days(2));
+        expect(answer).toMatchObject({ id, state: 'pending' });
+        expect(answer.checkout).toBeUndefined();
+      }
+      expect(rows).toHaveLength(1);
+      expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+
+      client.getTransactionsByReference.mockResolvedValue(txn('DECLINED'));
+      expect((await service.purchase(1, buy('key-00000005'), days(2, 5))).state).toBe('paid');
+    });
+
+    it('a payment the bank never settles frees the store after 3 days, and is credited if it arrives', async () => {
+      const { service, client, rows, wompiProcessor } = setup();
+      wompiProcessor.processPayment.mockResolvedValue(approved('txn-2'));
+      await service.purchase(1, window(), T0);
+      client.getTransactionsByReference.mockResolvedValue(txn('PENDING'));
+      await service.reconcilePending(days(3, -1));
+      expect(rows[0].state).toBe('pending');
+
+      await service.reconcilePending(days(3));
+      expect(rows[0]).toMatchObject({ state: 'failed', failure_reason: 'bank_timeout' });
+      // Asking again does not block the store again.
+      await service.reconcilePending(days(3, 5));
+      expect(rows[0].state).toBe('failed');
+      expect((await service.purchase(1, buy('key-00000002'), days(3, 6))).state).toBe('paid');
+
+      client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+      await service.reconcilePending(days(3, 10));
+      expect(rows[0]).toMatchObject({ state: 'paid', failure_reason: null });
+    });
+
+    it('the same for a card payment', async () => {
+      const { service, client, rows, wompiProcessor } = setup();
+      wompiProcessor.processPayment.mockResolvedValue({ success: true, status: 'pending', transactionId: 'txn-w' });
+      await service.purchase(1, buy('key-00000001'), T0);
+      client.getTransactionsByReference.mockResolvedValue(txn('PENDING'));
+      await service.reconcilePending(days(3));
+      expect(rows[0]).toMatchObject({ state: 'failed', failure_reason: 'bank_timeout' });
+      client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+      await service.reconcilePending(days(4));
+      expect(rows[0].state).toBe('paid');
+    });
+
+    it('a window that was left and then paid in its old tab blocks another payment', async () => {
+      const { service, client, rows, wompiProcessor } = setup();
+      const { id } = await service.purchase(1, window(), T0);
+      await service.abandon(1, id, later);
+      client.getTransactionsByReference.mockResolvedValue(txn('PENDING'));
+
+      expect(await service.purchase(1, buy('key-00000002'), later)).toMatchObject({ id, state: 'pending' });
+      expect(rows).toHaveLength(1);
+      expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+    });
+
+    it('if Wompi does not answer about a window left a moment ago, nothing else is charged', async () => {
+      const { service, client, rows, wompiProcessor } = setup();
+      wompiProcessor.processPayment.mockResolvedValue(approved());
+      const { id } = await service.purchase(1, window(), T0);
+      await service.abandon(1, id, later);
+
+      client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+      await expect(service.purchase(1, buy('key-00000002'), later)).rejects.toMatchObject({
+        errorCode: 'AI_TOPUP_008',
+      });
+      expect(rows).toHaveLength(1);
+      expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+
+      // It answers that nobody paid it: the sale goes on.
+      client.getTransactionsByReference.mockResolvedValue({ data: [] } as any);
+      expect((await service.purchase(1, buy('key-00000003'), later)).state).toBe('paid');
+    });
+
+    it('an old window Wompi does not answer about never blocks the store', async () => {
+      const { service, client, wompiProcessor } = setup();
+      wompiProcessor.processPayment.mockResolvedValue(approved());
+      const { id } = await service.purchase(1, window(), T0);
+      await service.abandon(1, id, later);
+      client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+      expect((await service.purchase(1, buy('key-00000002'), days(1))).state).toBe('paid');
+    });
+
+    it('that payment takes the place of a newer window nobody paid', async () => {
+      const { service, client, rows } = setup();
+      const { id } = await service.purchase(1, window(), T0);
+      const large = window({ idempotencyKey: 'key-00000002', offerCode: 'large' });
+      const second = await service.purchase(1, large, later);
+      const inBank = rows[0].reference;
+      client.getTransactionsByReference.mockImplementation((async (reference: string) =>
+        reference === inBank ? txn('PENDING') : { data: [] }) as any);
+
+      const third = await service.purchase(1, { ...large, idempotencyKey: 'key-00000003' }, later);
+      expect(third).toMatchObject({ id, state: 'pending', awaiting_payment: false });
+      expect(rows.find((r) => r.id === second.id)).toMatchObject({ state: 'failed', failure_reason: 'abandoned' });
+      expect(rows).toHaveLength(2);
+    });
+
+    it('a payment of one store never blocks another store', async () => {
+      const { service, client } = setup();
+      const first = await service.purchase(1, window(), T0);
+      client.getTransactionsByReference.mockResolvedValue(txn('PENDING'));
+      const other = await service.purchase(2, window(), later);
+      expect(other.id).not.toBe(first.id);
+      expect(other.checkout).toBeDefined();
+    });
   });
 
   it('a late approval for another amount is never credited', async () => {
@@ -1504,8 +1621,8 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
       state: 'pending',
       awaiting_payment: false,
     });
-    // Leaving it still needs the person to accept that both could be charged.
-    expect((await service.abandon(1, id, {}, later)).state).toBe('pending');
+    // It cannot be left while the bank works on it.
+    expect((await service.abandon(1, id, later)).state).toBe('pending');
     // Another purchase shows the one in process instead of charging.
     expect((await service.purchase(1, window({ idempotencyKey: 'key-otra-compra' }), later)).id).toBe(id);
     expect(rows).toHaveLength(1);

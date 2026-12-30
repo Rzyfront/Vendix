@@ -2,7 +2,7 @@
   [isOpen]="true"
   title="Crear orden desde el chat"
   subtitle="Nada se crea hasta tocar «Crear orden»."
-  size="lg"
+  size="xl"
   [closeOnEscape]="false"
   [canClose]="canClose"
   [fullScreenOnMobile]="true"
@@ -10,7 +10,15 @@
   (cancel)="closed.emit()"
 >
   <!-- Lo que se cambie mientras se crea no entraría en la orden. -->
-  <div class="flex flex-col gap-5" data-testid="chat-order-modal" [attr.inert]="creating() ? '' : null">
+  <div class="checkout-shell" data-testid="chat-order-modal" [attr.inert]="creating() ? '' : null">
+    <!-- Celular: el total queda fijo arriba, como en el cobro del POS. -->
+    <div class="checkout-progress" [class.is-hidden]="loading()">
+      <span class="progress-total-label">Total</span>
+      <span class="progress-total-value" data-testid="order-total-mobile">{{ total() | currency }}</span>
+    </div>
+
+    <div class="checkout-grid" [class.checkout-grid--loading]="loading()">
+    <div class="checkout-main">
     <!-- Mensajes -->
     <section id="chat-order-messages" class="vx-ai-surface rounded-xl p-3" aria-label="Mensajes usados">
       <div class="flex flex-wrap items-center gap-2">
@@ -116,10 +124,17 @@
     }
 
     <!-- Se conserva montado al volver a armar: no se pierde lo digitado. -->
-    <div class="flex flex-col gap-5" [class.hidden]="loading()">
+    <div class="checkout-sections" [class.is-hidden]="loading()">
       <!-- Productos -->
-      <section id="chat-order-products" aria-label="Productos">
-        <h3 class="mb-2 text-sm font-bold text-[var(--color-text-primary)]">Productos</h3>
+      <section id="chat-order-products" class="cs" [class.cs--pending]="issue()?.section === 'products'" aria-label="Pedido">
+        <div class="cs-head">
+          @if (ready().products) {
+            <span class="cs-check"><app-icon name="check" [size]="14"></app-icon></span>
+          } @else {
+            <span class="cs-num">1</span>
+          }
+          <h3 class="cs-title">Pedido</h3>
+        </div>
         <div class="flex flex-col gap-2">
           @for (line of lines(); track line.key) {
             <app-crm-chat-order-line
@@ -149,23 +164,21 @@
           <app-icon name="plus" [size]="14"></app-icon>
           Agregar producto
         </button>
-        <app-input
-          class="mt-1 block"
-          label="Nota de la orden (opcional)"
-          [maxlength]="500"
-          [ngModel]="orderNote()"
-          (ngModelChange)="setOrderNote($event)"
-        ></app-input>
-        @if (unusedNote(); as note) {
-          <p class="mt-1 break-words text-xs text-warning" role="status" data-testid="unused-note">
-            Revisa la nota: el mensaje dice «{{ note }}».
-          </p>
-        }
       </section>
 
       <!-- Cliente -->
-      <section id="chat-order-customer" aria-label="Cliente">
-        <h3 class="mb-2 text-sm font-bold text-[var(--color-text-primary)]">Cliente</h3>
+      <section id="chat-order-customer" class="cs" [class.cs--pending]="issue()?.section === 'customer'" aria-label="Cliente">
+        <div class="cs-head">
+          @if (ready().customer) {
+            <span class="cs-check"><app-icon name="check" [size]="14"></app-icon></span>
+          } @else {
+            <span class="cs-num">2</span>
+          }
+          <h3 class="cs-title">Cliente</h3>
+          @if (!customerRequired()) {
+            <span class="cs-optional">Opcional</span>
+          }
+        </div>
         @if (customerLoading()) {
           <p class="text-sm text-[var(--color-text-secondary)]" role="status">Cargando cliente…</p>
         } @else if (searchingCustomer()) {
@@ -183,7 +196,7 @@
             Cancelar búsqueda
           </button>
         } @else if (customer(); as c) {
-          <div class="flex items-center gap-2 rounded-xl border border-[var(--color-border)] bg-surface p-3">
+          <div class="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border)] bg-surface p-3">
             <app-icon name="user" [size]="18" class="shrink-0"></app-icon>
             <div class="min-w-0 flex-1">
               <p class="break-words text-sm font-semibold text-[var(--color-text-primary)]" data-testid="order-customer">
@@ -202,6 +215,26 @@
             ></app-pos-customer-tier-button>
             <app-button variant="outline" size="sm" (clicked)="searchingCustomer.set(true)">Cambiar</app-button>
           </div>
+          @if (canUseAlias()) {
+            <button type="button" class="cs-link" data-testid="use-alias" (click)="startAlias()">Usar un alias</button>
+          }
+        } @else if (aliasMode()) {
+          <label class="alias-label" for="chat-order-alias">Nombre o referencia de quien recibe</label>
+          <input
+            id="chat-order-alias"
+            type="text"
+            class="alias-input"
+            data-testid="alias-input"
+            maxlength="100"
+            autocomplete="off"
+            placeholder="Ej.: Portería torre B"
+            [value]="alias()"
+            (input)="alias.set($any($event.target).value)"
+          />
+          <div class="flex flex-wrap gap-x-4">
+            <button type="button" class="cs-link" (click)="searchingCustomer.set(true)">Buscar cliente registrado</button>
+            <button type="button" class="cs-link" data-testid="remove-alias" (click)="stopAlias()">Quitar alias</button>
+          </div>
         } @else {
           <div
             class="flex flex-col gap-2 rounded-xl border p-3"
@@ -210,7 +243,9 @@
             <p class="text-sm text-[var(--color-text-primary)]" data-testid="customer-missing">
               {{
                 customerRequired()
-                  ? 'Falta el cliente: créalo con los datos del chat o búscalo.'
+                  ? (canUseAlias()
+                      ? 'Falta el cliente: créalo con los datos del chat, búscalo o usa un alias.'
+                      : 'Falta el cliente: créalo con los datos del chat o búscalo.')
                   : 'Sin cliente. Puedes crearlo con los datos del chat o buscarlo.'
               }}
             </p>
@@ -223,7 +258,17 @@
               <app-button variant="outline" size="sm" (clicked)="searchingCustomer.set(true)">
                 Buscar cliente
               </app-button>
+              @if (canUseAlias()) {
+                <app-button variant="outline" size="sm" data-testid="use-alias" (clicked)="startAlias()">
+                  Usar un alias
+                </app-button>
+              }
             </div>
+            @if (!canUseAlias()) {
+              <p class="text-xs text-[var(--color-text-secondary)]" data-testid="alias-off">
+                Para usar solo un alias, activa «Venta con nombre o referencia» en la configuración del POS.
+              </p>
+            }
           </div>
         }
         @if (draft()?.customer?.phrase; as phrase) {
@@ -232,25 +277,36 @@
       </section>
 
       <!-- Entrega -->
-      <section id="chat-order-delivery" aria-label="Entrega">
-        <h3 class="mb-2 text-sm font-bold text-[var(--color-text-primary)]">Entrega</h3>
-        <div class="flex gap-2" role="radiogroup" aria-label="Cómo se entrega">
+      <section id="chat-order-delivery" class="cs" [class.cs--pending]="issue()?.section === 'delivery'" aria-label="Entrega">
+        <div class="cs-head">
+          @if (ready().delivery) {
+            <span class="cs-check"><app-icon name="check" [size]="14"></app-icon></span>
+          } @else {
+            <span class="cs-num">3</span>
+          }
+          <h3 class="cs-title">Entrega</h3>
+        </div>
+        <div class="option-list" role="radiogroup" aria-label="Cómo se entrega">
           @for (option of deliveryOptions; track option.mode) {
             <button
               type="button"
               role="radio"
-              class="inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded-xl border px-2 text-sm font-semibold"
-              [class]="
-                delivery() === option.mode
-                  ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
-                  : 'border-[var(--color-border)] text-[var(--color-text-secondary)]'
-              "
+              class="option-row"
+              [class.option-row--selected]="delivery() === option.mode"
               [attr.aria-checked]="delivery() === option.mode"
               [attr.data-testid]="'delivery-' + option.mode"
               (click)="chooseDelivery(option.mode)"
             >
-              <app-icon [name]="option.icon" [size]="14"></app-icon>
-              {{ option.label }}
+              <span class="option-row__icon"><app-icon [name]="option.icon" [size]="22"></app-icon></span>
+              <span class="option-row__body">
+                <span class="option-row__title">{{ option.label }}</span>
+                <span class="option-row__desc">{{ option.hint }}</span>
+              </span>
+              <span
+                class="option-row__radio"
+                [class.option-row__radio--checked]="delivery() === option.mode"
+                aria-hidden="true"
+              ></span>
             </button>
           }
         </div>
@@ -258,7 +314,7 @@
           <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="delivery-phrase">«{{ phrase }}»</p>
         }
         @if (deliveryUsed()) {
-          <div class="mt-3 flex flex-col gap-3" [class.hidden]="delivery() !== 'delivery'">
+          <div class="delivery-details" [class.is-hidden]="delivery() !== 'delivery'">
             @if (homeMethods().length) {
               @if (homeMethods().length > 1) {
                 <app-selector
@@ -287,12 +343,25 @@
               }
               <app-pos-shipping-step
                 [cartState]="shippingCart()"
+                [customerAlias]="orderAlias()"
                 [detailsInCliente]="true"
                 [embedded]="true"
                 [initialMethodId]="methodId()"
                 [canOverridePrice]="canOverridePrice()"
                 [addressForOrderOnly]="true"
               ></app-pos-shipping-step>
+            } @else if (shippingFailed()) {
+              <div class="flex flex-wrap items-center gap-2 text-sm text-warning" role="alert" data-testid="shipping-methods-failed">
+                <span class="min-w-0 flex-1 font-semibold">No se pudieron cargar los métodos de domicilio.</span>
+                <button
+                  type="button"
+                  class="min-h-10 font-semibold text-primary hover:underline sm:min-h-8"
+                  [disabled]="loadingShipping()"
+                  (click)="loadShipping()"
+                >
+                  Reintentar
+                </button>
+              </div>
             } @else if (methodsLoaded()) {
               <p class="text-sm font-semibold text-warning" role="alert" data-testid="no-home-methods">
                 La tienda no tiene métodos de domicilio activos. Configúralos en Envíos o entrega en tienda.
@@ -303,8 +372,15 @@
       </section>
 
       <!-- Pago -->
-      <section id="chat-order-payment" aria-label="Pago">
-        <h3 class="mb-1 text-sm font-bold text-[var(--color-text-primary)]">Pago acordado</h3>
+      <section id="chat-order-payment" class="cs" [class.cs--pending]="issue()?.section === 'payment'" aria-label="Pago">
+        <div class="cs-head">
+          @if (ready().payment) {
+            <span class="cs-check"><app-icon name="check" [size]="14"></app-icon></span>
+          } @else {
+            <span class="cs-num">4</span>
+          }
+          <h3 class="cs-title">Pago acordado</h3>
+        </div>
         <p class="mb-2 text-xs text-[var(--color-text-secondary)]">La orden queda pendiente de pago: esto no la cobra.</p>
         <app-crm-chat-order-payments
           [rows]="paymentRows()"
@@ -340,51 +416,19 @@
         }
       </section>
 
-      <!-- Total -->
-      <section class="rounded-xl border border-[var(--color-border)] bg-background p-3 text-sm" aria-label="Total">
-        <dl class="flex flex-col gap-1 text-[var(--color-text-secondary)]">
-          <div class="flex justify-between gap-2">
-            <dt>Subtotal</dt>
-            <dd>{{ summary().subtotal | currency }}</dd>
-          </div>
-          @if (summary().taxAmount > 0) {
-            <div class="flex justify-between gap-2">
-              <dt>Impuestos</dt>
-              <dd>{{ summary().taxAmount | currency }}</dd>
-            </div>
-          }
-          @if (summary().discountAmount > 0) {
-            <div class="flex justify-between gap-2 text-success">
-              <dt>Promociones</dt>
-              <dd>-{{ summary().discountAmount | currency }}</dd>
-            </div>
-          }
-          @if (delivery() === 'delivery') {
-            <div class="flex justify-between gap-2">
-              <dt>Envío</dt>
-              <dd data-testid="shipping-total">
-                @if (step()?.quoteResolving()) {
-                  Calculando…
-                } @else if (shippingPending() && !shippingCost()) {
-                  Por calcular
-                } @else {
-                  {{ shippingCost() | currency }}
-                }
-              </dd>
-            </div>
-          }
-          <div class="flex justify-between gap-2 text-base font-bold text-[var(--color-text-primary)]">
-            <dt>Total</dt>
-            <dd data-testid="order-total">{{ total() | currency }}</dd>
-          </div>
-        </dl>
-        @if (cart.promotionsFailed()) {
-          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="promotions-failed">
-            <span class="min-w-0 flex-1">No se cargaron las promociones: el total puede ser menor.</span>
-            <button type="button" class="min-h-10 font-semibold text-primary hover:underline sm:min-h-8" (click)="retryPromotions()">
-              Reintentar
-            </button>
-          </div>
+      <!-- Nota -->
+      <section id="chat-order-note" class="cs" aria-label="Nota de la orden">
+        <app-input
+          class="block"
+          label="Nota de la orden (opcional)"
+          [maxlength]="500"
+          [ngModel]="orderNote()"
+          (ngModelChange)="setOrderNote($event)"
+        ></app-input>
+        @if (unusedNote(); as note) {
+          <p class="mt-1 break-words text-xs text-warning" role="status" data-testid="unused-note">
+            Revisa la nota: el mensaje dice «{{ note }}».
+          </p>
         }
       </section>
 
@@ -419,20 +463,134 @@
         </div>
       }
     </div>
+    </div>
+
+    <!-- Resumen: a la izquierda en computador; plegable debajo en celular. -->
+    <aside class="summary-rail" [class.is-hidden]="loading()" aria-label="Resumen del pedido">
+      <section class="payment-section">
+        <div class="section-header">
+          <div class="section-indicator"></div>
+          <h3 class="section-title">Resumen</h3>
+        </div>
+        <button
+          type="button"
+          class="summary-toggle"
+          data-testid="summary-toggle"
+          [attr.aria-expanded]="summaryOpen()"
+          (click)="summaryOpen.set(!summaryOpen())"
+        >
+          <app-icon name="file-text" [size]="18" class="summary-toggle-lead"></app-icon>
+          <span class="summary-toggle-label">
+            {{ summaryOpen() ? 'Ocultar resumen' : 'Ver resumen' }} · {{ summary().itemCount }}
+            {{ summary().itemCount === 1 ? 'producto' : 'productos' }}
+          </span>
+          <span class="summary-toggle-total">{{ total() | currency }}</span>
+          <app-icon
+            name="chevron-down"
+            [size]="16"
+            class="summary-toggle-icon"
+            [class.expanded]="summaryOpen()"
+          ></app-icon>
+        </button>
+        <div class="product-list" [class.expanded]="summaryOpen()">
+          @for (item of cart.state().items; track item.id) {
+            <div class="product-item" data-testid="summary-item">
+              <span class="product-name">
+                {{ item.product.name }}
+                @if (item.variant_display_name) {
+                  <span class="product-variant">- {{ item.variant_display_name }}</span>
+                }
+              </span>
+              <span class="product-qty">{{ quantityOf(item) }}</span>
+            </div>
+          } @empty {
+            <p class="empty-cart">Todavía no hay productos</p>
+          }
+        </div>
+        <div class="summary-details" [class.expanded]="summaryOpen()" aria-live="polite" aria-atomic="true">
+          <div class="summary-row">
+            <span>Subtotal</span>
+            <span class="summary-value">{{ summary().subtotal | currency }}</span>
+          </div>
+          @if (summary().taxAmount > 0) {
+            <div class="summary-row">
+              <span>Impuestos</span>
+              <span class="summary-value">{{ summary().taxAmount | currency }}</span>
+            </div>
+          }
+          @if (summary().discountAmount > 0) {
+            <div class="summary-row">
+              <span>Promociones</span>
+              <span class="summary-value discount">-{{ summary().discountAmount | currency }}</span>
+            </div>
+          }
+          @if (delivery() === 'delivery') {
+            <div class="summary-row">
+              <span>Envío</span>
+              <span class="summary-value" data-testid="shipping-total">
+                @if (step()?.quoteResolving()) {
+                  Calculando…
+                } @else if (shippingPending() && !shippingCost()) {
+                  Por calcular
+                } @else {
+                  {{ shippingCost() | currency }}
+                }
+              </span>
+            </div>
+          }
+        </div>
+        <div class="total-section" aria-live="polite" aria-atomic="true">
+          <p class="total-label">Total</p>
+          <p class="total-amount" data-testid="order-total">{{ total() | currency }}</p>
+        </div>
+        @if (cart.promotionsFailed()) {
+          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="promotions-failed">
+            <span class="min-w-0 flex-1">No se cargaron las promociones: el total puede ser menor.</span>
+            <button type="button" class="min-h-10 font-semibold text-primary hover:underline sm:min-h-8" (click)="retryPromotions()">
+              Reintentar
+            </button>
+          </div>
+        }
+      </section>
+    </aside>
+    </div>
   </div>
 
-  <div slot="footer" class="flex w-full flex-wrap items-center justify-end gap-3">
-    <app-button variant="outline" size="md" [disabled]="creating()" (clicked)="closed.emit()">Cancelar</app-button>
-    <app-button
-      variant="primary"
-      size="md"
-      data-testid="create-order"
-      [disabled]="loading() || customerLoading() || tierLoading()"
-      [loading]="creating()"
-      (clicked)="create()"
-    >
-      Crear orden
-    </app-button>
+  <div slot="footer" class="checkout-footer">
+    <div class="footer-left">
+      <span class="total-label">Total</span>
+      <span class="footer-total-amount">{{ total() | currency }}</span>
+    </div>
+    <button type="button" class="btn-cancel" [disabled]="creating()" (click)="closed.emit()">Cancelar</button>
+    <div class="footer-confirm">
+      @if (!waiting() && issue(); as missing) {
+        <button
+          type="button"
+          class="footer-hint"
+          id="chat-order-hint"
+          data-testid="create-hint"
+          aria-live="polite"
+          (click)="showIssue()"
+        >
+          {{ missing.text }}
+        </button>
+      }
+      <button
+        type="button"
+        class="btn-confirm"
+        data-testid="create-order"
+        [disabled]="waiting() || creating() || !!issue()"
+        [attr.aria-describedby]="!waiting() && issue() ? 'chat-order-hint' : null"
+        (click)="create()"
+      >
+        @if (creating()) {
+          <span class="spinner" aria-hidden="true"></span>
+          Creando…
+        } @else {
+          Crear orden
+        }
+      </button>
+    </div>
   </div>
 </app-modal>
 

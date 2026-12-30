@@ -353,7 +353,11 @@ describe('KDS — plato por plato', () => {
 
   it('QUI-1368: los botones del pie de una comanda con platos se tocan con el dedo', () => {
     for (const status of ['pending', 'in_preparation', 'ready'] as const) {
-      const { fixture } = render(KdsTicketCardComponent, ticket([dish(1, { status })], status));
+      // De mostrador: la cocina lo entrega y «Listos» también tiene sus dos botones.
+      const { fixture } = render(KdsTicketCardComponent, {
+        ...ticket([dish(1, { status })], status),
+        order: { delivery_type: 'direct_delivery' } as KitchenTicket['order'],
+      });
       const el = fixture.nativeElement as HTMLElement;
       el.style.width = '264px';
       const buttons = Array.from(el.querySelectorAll<HTMLElement>('.kds-card__actions button'));

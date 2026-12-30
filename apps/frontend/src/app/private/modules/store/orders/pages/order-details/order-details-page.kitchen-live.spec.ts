@@ -162,6 +162,16 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
     expect(t.page.order()!.grand_total).toBe(5000);
   });
 
+  it('QUI-1507: «Imprimir comanda» pone primero la hoja de los platos', () => {
+    const t = open();
+    const [item] = order(false).order_items;
+    t.page.order.set(order(false, {
+      order_items: [{ ...item, kitchen_ticket_items: [{ kitchen_ticket_id: 90, status: 'delivered' }] }],
+      kitchen_paper_ticket_ids: [91, 90],
+    }) as never);
+    expect(t.page.printableTicketIds()).toEqual([90, 91]);
+  });
+
   it('una lectura vieja no pisa la orden que cambió mientras tanto: vuelve a leer', () => {
     const t = open();
     t.notify();

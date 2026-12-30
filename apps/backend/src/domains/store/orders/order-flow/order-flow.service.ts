@@ -108,6 +108,7 @@ import {
 import {
   ORDER_BALANCE_CHANGED_EVENT,
   ORDER_ITEMS_CHANGED_EVENT,
+  ORDER_PAYMENTS_CHANGED_EVENT,
   OrderSseService,
 } from '../services/order-sse.service';
 import {
@@ -224,6 +225,7 @@ import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
   autoFireSourceOf,
   autoFiresSource,
+  correctPaperLineInTx,
   queueCorrectionInTx,
   requestKitchenAutoFire,
   requestKitchenPrint,
@@ -231,6 +233,7 @@ import {
 } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
+import { loadKitchenPaper, type KitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
 import {
   PARTIAL_DISPOSITION_ACTION,
   proportionalPartialLeaves,
@@ -335,7 +338,7 @@ import type { KeptCouponResult, OpenOrderCoupon } from '../../promotions/open-or
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../payments/services/payment-gateway.service';
 import { OrderHistoryService } from '../order-history/order-history.service';
-import type { OrderEventSource } from '../order-history/order-history.types';
+import type { ItemDeliveryOrigin, OrderEventSource } from '../order-history/order-history.types';
 import {
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
@@ -381,7 +384,9 @@ import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
 import {
+  awaitingBankAmount,
   cancelRejectedAwaitedTransfers,
+  isAwaitedTablePayment,
   isAwaitingBank,
   isRejectedAwaitedTransfer,
   withBankRejection,
@@ -635,6 +640,8 @@ export interface OrderItemCancelEffects {
   correctionDocumentIds?: string[];
   /** QUI-1484 — la corrección quedó en la cola de comandas del servidor. */
   printsCentrally?: boolean;
+  /** QUI-1507 — línea sin fila de cocina en un restaurante: pudo salir en una hoja. */
+  maybeOnPaper?: boolean;
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
   /**
@@ -3112,6 +3119,7 @@ export class OrderFlowService {
     // NOTE: checkout's extra
     // `requires_shipping === false` carve-out is skipped here — it is not a Prisma
     // column (hydrated cart object only), and `product_type !== 'service'` covers it.
+    let requestedAtTable = false;
     {
       const probe = await this.prisma.orders.findFirst({
         where: { id: orderId },
@@ -3146,9 +3154,8 @@ export class OrderFlowService {
         assertNotLodgingFolioOrder(probe);
         // QUI-1351 — «Registrar pago» confirma en sitio el pago manual pendiente:
         // si lo pidió el comensal desde la mesa, vale la misma regla que confirmar.
-        if ((probe.payments ?? []).some(isPendingTablePayment)) {
-          assertCanConfirmTablePayments();
-        }
+        requestedAtTable = (probe.payments ?? []).some(isPendingTablePayment);
+        if (requestedAtTable) assertCanConfirmTablePayments();
       }
       const needsDispatch =
         (!probe?.delivery_type ||
@@ -3161,6 +3168,17 @@ export class OrderFlowService {
       if (needsDispatch && probe?.shipping_method_id == null) {
         throw new VendixHttpException(ErrorCodes.ORD_SHIP_CHARGE_001);
       }
+    }
+
+    // QUI-1488 — la transferencia que pidió el comensal espera al banco también desde
+    // aquí: es la misma confirmación de la mesa. «Procesar orden completa» cobra y
+    // verifica después, como en las demás ventas.
+    const chargesNow = !!options?.strictKitchenPending || !!options?.deferFinish;
+    if (requestedAtTable && !chargesNow) {
+      const requested = await this.dinerTransferToAwait(
+        dto, await this.getOrderForPayment(orderId), chargeSettings,
+      );
+      if (requested) return this.awaitDinerTransfer(orderId, requested, dto);
     }
 
     // QUI-POS-E2E-R8-LIVE: FB-10 double-click race (v2 — atomic state claim).
@@ -3319,6 +3337,20 @@ export class OrderFlowService {
         });
       }
       throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
+    }
+
+    // QUI-1488 — los pagos de la mesa que esperan al banco, leídos con la orden ya
+    // tomada: otro cobro, con cualquier medio, se los cobraría dos veces al cliente.
+    if ((order.payments ?? []).some(isAwaitedTablePayment)) {
+      throw new VendixHttpException(ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001);
+    }
+
+    // El comensal la pidió mientras se tomaba la orden: se confirma como arriba.
+    if (!chargesNow && (await this.dinerTransferToAwait(dto, order, chargeSettings))) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
+        'Un comensal acaba de pedir pagar por transferencia. Actualiza la orden y vuelve a registrar el pago.',
+      );
     }
 
     // A reserved wallet/Wompi payment must be resumed through its payment id,
@@ -5092,7 +5124,14 @@ export class OrderFlowService {
         await this.commitCouponUseForOrder(orderId);
       }
       const order = await this.getOrder(orderId);
-      const marker = { ...claim.marker, void_marker_ids: settlementPendingIds(order.payments) };
+      // QUI-1488: la transferencia de la mesa que espera al banco no se anula: el dinero puede
+      // llegar, y en Pagos se verifica o se rechaza.
+      const marker = {
+        ...claim.marker,
+        void_marker_ids: settlementPendingIds(
+          order.payments.filter((payment) => !isAwaitedTablePayment(payment)),
+        ),
+      };
       let target: 'finished' | 'processing' | null = null;
       if (!claim.closed && order.state === 'processing') {
         target =
@@ -5487,6 +5526,20 @@ export class OrderFlowService {
   ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
+    // QUI-1488: el pago por QR que esperaba al banco se confirma en su mesa, como
+    // cuando lo confirma el mesero: puede ser parcial y la cuenta sigue abierta.
+    const atTable = opts?.manualValidation
+      ? initial.payments.find((payment) => payment.id === opts.paymentId && isAwaitedTablePayment(payment))
+      : undefined;
+    if (atTable) {
+      const tableSessions = this.resolveTableSessions();
+      if (!tableSessions) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
+        automatic: opts?.automatic,
+        onConfirmed: opts?.onConfirmed,
+      });
+      return { ...(await this.getOrder(orderId)), payment_confirmation_applied: true };
+    }
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
     // valida debe tener SU sesión abierta), antes de cualquier claim.
@@ -5962,10 +6015,13 @@ export class OrderFlowService {
     const result = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, initial.store_id);
       const order = await this.getOrder(orderId, tx);
-      if (order.state !== 'pending_payment') {
+      const payment = order.payments.find((p) => p.id === paymentId);
+      // QUI-1488: el pago del comensal que espera al banco se rechaza con la mesa abierta.
+      const atTable =
+        !!payment && isAwaitedTablePayment(payment) && !['cancelled', 'refunded'].includes(order.state);
+      if (order.state !== 'pending_payment' && !atTable) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_ORDER_NOT_PENDING_PAYMENT);
       }
-      const payment = order.payments.find((p) => p.id === paymentId);
       if (!payment || !isManualConfirmationPending(payment)) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
@@ -6003,6 +6059,12 @@ export class OrderFlowService {
           reason,
         }),
       );
+      // La mesa abierta en otro equipo deja de mostrarlo «por verificar».
+      if (atTable) {
+        afterCommit.push(() =>
+          this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: order.store_id, order_id: orderId }),
+        );
+      }
       return { order_id: orderId, payment_id: payment.id, order_state: order.state };
     });
     for (const emit of afterCommit) emit();
@@ -7683,7 +7745,16 @@ export class OrderFlowService {
       returnOrder = true,
       automatic = false,
       trigger,
-    }: { returnOrder?: boolean; automatic?: boolean; trigger?: AutoDeliveryTrigger } = {},
+      from,
+      stationName,
+    }: {
+      returnOrder?: boolean;
+      automatic?: boolean;
+      trigger?: AutoDeliveryTrigger;
+      /** QUI-1505: desde qué pantalla se entregó; queda en el historial. */
+      from?: ItemDeliveryOrigin;
+      stationName?: string | null;
+    } = {},
   ) {
     // 1. Orden debe existir en la tienda del contexto: 404 si no se encuentra
     //    o no pertenece al scope. Solo lo que usan las compuertas de abajo.
@@ -7903,10 +7974,12 @@ export class OrderFlowService {
           type: 'item_delivered',
           orderItemId,
           actorUserId: userId,
-          ...(automatic || stockCost > 0
+          ...(automatic || from || stockCost > 0
             ? {
                 payload: {
                   ...(automatic ? { automatic: true } : {}),
+                  ...(from ? { from } : {}),
+                  ...(stationName ? { station_name: stationName } : {}),
                   ...(stockCost > 0 ? { [DELIVERED_STOCK_COST_KEY]: stockCost } : {}),
                 },
               }
@@ -8602,6 +8675,10 @@ export class OrderFlowService {
       if (allowPartialPayment && !result.alreadyCancelled) {
         await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId, result.partial != null);
       }
+      // Sin un pago de la mesa pendiente no hay nada que esperar: no se vuelve a leer.
+      if (!result.alreadyCancelled && (order.payments ?? []).some(isPendingTablePayment)) {
+        await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
+      }
       return result;
     }), { timeout: 20_000, maxWait: 5_000 });
 
@@ -8772,6 +8849,31 @@ export class OrderFlowService {
         { reason: 'overpaid_after_cancel' },
       );
     }
+  }
+
+  /**
+   * QUI-1488 — lo que la mesa ya espera del banco debe seguir cabiendo en la cuenta:
+   * si baja de ahí, una transferencia que sí llegó no se podría verificar.
+   */
+  async assertAwaitedTransfersStillFitInTx(tx: Prisma.TransactionClient, orderId: number): Promise<void> {
+    const fresh = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        grand_total: true,
+        payments: {
+          select: {
+            state: true, amount: true, withheld_amount: true, gateway_response: true, receipt_uploaded_at: true,
+          },
+        },
+        refunds: { select: { state: true, amount: true } },
+      },
+    });
+    const awaited = awaitingBankAmount((fresh?.payments ?? []).filter(isAwaitedTablePayment));
+    if (!fresh || !(awaited > 0) || !orderOverpaidAfterRemoving(fresh as any, awaited)) return;
+    throw new VendixHttpException(
+      ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
+      'Esta cuenta espera una transferencia que no cabría en el nuevo total. Verifícala o recházala en Pagos antes de quitar el producto.',
+    );
   }
 
   /**
@@ -9071,6 +9173,7 @@ export class OrderFlowService {
       });
       if (reduced) effects.creditReduced = order;
     }
+    if (!activeKti && storeIsRestaurant(order.stores?.industries)) effects.maybeOnPaper = true;
     return effects;
   }
 
@@ -9426,6 +9529,8 @@ export class OrderFlowService {
       });
     }
 
+    // QUI-1507 — lo que ya salió en papel, antes de bajar la cantidad.
+    const paper = kti ? null : await loadKitchenPaper(tx, order.store_id, orderId);
     await this.writeReducedLineInTx(tx, orderItemId, split);
 
     const event = await this.orderHistoryService?.record(tx, {
@@ -9500,8 +9605,35 @@ export class OrderFlowService {
         if (central) effects.printsCentrally = true;
         else effects.correctionDocumentIds = [documentId];
       }
+    } else if (!kti) {
+      await this.correctPaperLine(tx, order, paper, orderItemId, split.keepUnits, effects);
     }
     return effects;
+  }
+
+  /**
+   * QUI-1507 — cocina física: la línea no pasa por cocina pero ya salió en una
+   * hoja. La corrección usa su id en negativo (`kitchen-paper.util.ts`).
+   */
+  private async correctPaperLine(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+    paper: KitchenPaper | null,
+    orderItemId: number,
+    keep: number,
+    effects: Pick<OrderItemCancelEffects, 'correctionDocumentIds' | 'printsCentrally'>,
+  ): Promise<void> {
+    const correction = await correctPaperLineInTx(tx, {
+      store_id: order.store_id,
+      order_id: order.id,
+      paper,
+      order_item_id: orderItemId,
+      keep,
+      requested_by: RequestContextService.getUserId(),
+    });
+    if (!correction) return;
+    if (correction.central) effects.printsCentrally = true;
+    else effects.correctionDocumentIds = [correction.document_id];
   }
 
   /**
@@ -9852,6 +9984,13 @@ export class OrderFlowService {
     }
     if (effects.printsCentrally) {
       requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
+    }
+    if (effects.maybeOnPaper) {
+      requestKitchenPrint(this.eventEmitter, {
+        store_id: storeId,
+        order_id: orderId,
+        cancelled_on_paper: true,
+      });
     }
     for (const ticketId of effects.supersededUpdatedTicketIds ?? []) {
       if (ticketId !== effects.updatedTicketId) await kds?.emitTicketUpdatedEvent(ticketId);
@@ -10425,6 +10564,9 @@ export class OrderFlowService {
     const reduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
       orderItemIds: active.map((item) => item.id),
     });
+    if ((order.payments ?? []).some(isPendingTablePayment)) {
+      await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
+    }
     if (reduced || stockAfterCommit.length > 0) {
       return () => {
         for (const publish of stockAfterCommit) publish();
@@ -10620,6 +10762,8 @@ export class OrderFlowService {
     let restockEventId: number | null = null;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
     let kdsReducedTickets: number[] = [];
+    /** QUI-1507 — hoja de corrección de una bebida que «Entregas automáticas» ya entregó. */
+    let paperEffects: Pick<OrderItemCancelEffects, 'correctionDocumentIds' | 'printsCentrally'> = {};
 
     const cancelLine = () => this.prisma.$transaction(async (tx) => {
       // Con sobrante corre dos veces: la primera se deshace completa.
@@ -10627,6 +10771,7 @@ export class OrderFlowService {
       restockedExits.length = 0;
       restockEventId = null;
       closesSale = false;
+      paperEffects = {};
       const lockedOrder = await this.assertUnsplitOrderAfterLock(tx, orderId, order.store_id);
       if (['cancelled', 'refunded', 'finished'].includes(lockedOrder.state)) {
         throw new VendixHttpException(
@@ -10860,10 +11005,20 @@ export class OrderFlowService {
           : null;
       // El cupón que la mesa tiene descontado, antes de que la línea salga.
       const coupon = await this.readOpenAccountCouponInTx(tx, order);
-      const settle = () =>
-        this.settleAccountAfterDeliveredCancelInTx(
+      const settle = async () => {
+        await this.settleAccountAfterDeliveredCancelInTx(
           tx, order, settledPayment != null, coupon, opts.acceptCouponLoss,
-        );
+        ).catch(async (error: unknown) => {
+          // QUI-1488 — si una transferencia en espera no cabe, se dice antes de devolver el sobrante.
+          if (error instanceof CancelLeavesSurplusError) {
+            await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
+          }
+          throw error;
+        });
+        if ((order.payments ?? []).some(isPendingTablePayment)) {
+          await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
+        }
+      };
       // Pagada completa y sin mesa ni atención abierta: la venta se cierra al confirmar.
       const markSaleToClose = async () => {
         if (!charge) return;
@@ -10875,7 +11030,18 @@ export class OrderFlowService {
       if (partial) {
         // La línea sigue entregada con lo que el cliente conserva; el historial y
         // los reportes toman las unidades de este evento, como toda parcial.
+        const paper =
+          ticketId == null && storeIsRestaurant((order as any).stores?.industries)
+            ? await loadKitchenPaper(tx, order.store_id, orderId)
+            : null;
         await this.writeReducedLineInTx(tx, orderItemId, partial.split);
+        // Entregada a mano ya la tiene el cliente: no hay papel que corregir.
+        if (paper?.autoDelivery) {
+          await this.correctPaperLine(
+            tx, { id: orderId, store_id: order.store_id }, paper, orderItemId,
+            partial.split.keepUnits, paperEffects,
+          );
+        }
         // QUI-1458 — lo que la venta aún no asentó deja de ser suyo; lo asentado va en `exits`.
         const pendingCost = roundMoney2(returnedCost - returnedTotal(restockedExits));
         const event = await this.orderHistoryService?.record(tx, {
@@ -11065,6 +11231,16 @@ export class OrderFlowService {
     } catch (error) {
       this.logger.warn(`Table notice failed for order #${orderId}: ${(error as Error).message}`);
     }
+    if (partialUnits == null && !kdsSync && storeIsRestaurant((order as any).stores?.industries)) {
+      requestKitchenPrint(this.eventEmitter, {
+        store_id: order.store_id,
+        order_id: orderId,
+        cancelled_on_paper: true,
+      });
+    }
+    if (paperEffects.printsCentrally) {
+      requestKitchenPrint(this.eventEmitter, { store_id: order.store_id, order_id: orderId });
+    }
     if (closesSale) await this.closeMarkedSale(orderId);
 
     return {
@@ -11073,6 +11249,9 @@ export class OrderFlowService {
       // Lo ya asentado no se pudo comparar: quien cancela se entera, no solo el registro.
       ...(correction === 'unknown' && Number(order.tax_amount ?? 0) > 0
         ? { tax_review_needed: true as const }
+        : {}),
+      ...(paperEffects.correctionDocumentIds?.length
+        ? { kitchen_correction_document_ids: paperEffects.correctionDocumentIds }
         : {}),
     };
   }
@@ -15457,7 +15636,8 @@ export class OrderFlowService {
       where: {
         state: 'delivered',
         updated_at: { lte: cutoff24h },
-        NOT: { channel: 'pos', kitchen_tickets: { some: {} } },
+        // QUI-1507 — una hoja sin platos no convierte la venta en una de cocina.
+        NOT: { channel: 'pos', kitchen_tickets: { some: { items: { some: {} } } } },
       },
       select: { id: true },
     });
@@ -15475,7 +15655,7 @@ export class OrderFlowService {
     const restaurantOrders = await this.prisma.orders.findMany({
       where: {
         channel: 'pos',
-        kitchen_tickets: { some: {} },
+        kitchen_tickets: { some: { items: { some: {} } } },
         state: { in: ['processing', 'delivered'] },
         updated_at: { lte: cutoff4h },
         NOT: [
@@ -17863,6 +18043,84 @@ export class OrderFlowService {
     // La transferencia que pidió el cliente la confirma quien la registra, como siempre.
     // La que Pagos rechazó no cuenta: se anula al dejar esperando la nueva.
     return input.manualPendingPayments.every(isRejectedAwaitedTransfer) ? transfers[0] : null;
+  }
+
+  /**
+   * QUI-1488 — con «Esperar la confirmación», registrar una transferencia en una cuenta
+   * con pagos por QR sin confirmar: devuelve la del comensal, que debe esperar al banco,
+   * o `null` si este cobro sigue como siempre. Si no es exactamente esa, se resuelve en
+   * la mesa: aquí se anularía o cambiaría lo que el comensal pidió.
+   */
+  private async dinerTransferToAwait(
+    dto: PayOrderDto,
+    order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+    settings: unknown,
+  ): Promise<{ id: number; transaction_id?: string | null } | null> {
+    const saved = (settings as { transfer_verification?: unknown } | null | undefined)?.transfer_verification;
+    if (
+      dto.payment_type !== PaymentType.DIRECT ||
+      dto.installment_id != null ||
+      order.payment_form === '2' ||
+      resolveTransferVerification(saved).on_charge !== 'wait'
+    ) {
+      return null;
+    }
+    const requested = (order.payments ?? []).filter(
+      (payment) => isPendingTablePayment(payment) && !isRejectedAwaitedTransfer(payment),
+    );
+    // La que ya espera al banco se rechaza aparte, con cualquier medio.
+    if (!requested.length || requested.some(isAwaitingBank)) return null;
+    const methodIds = dto.payments?.length
+      ? dto.payments.map((leg) => leg.store_payment_method_id)
+      : [dto.store_payment_method_id];
+    const transfer = await this.prisma.store_payment_methods.findFirst({
+      where: { id: { in: methodIds }, system_payment_method: { type: 'bank_transfer' } },
+      select: { id: true },
+    });
+    if (!transfer) return null;
+    const [only] = requested;
+    const amount = Number(only.amount);
+    const same = (value: number) => Math.abs(value - amount) <= 0.01;
+    if (
+      requested.length === 1 &&
+      methodIds.length === 1 &&
+      only.store_payment_method?.system_payment_method?.type === 'bank_transfer' &&
+      !dto.tip_amount &&
+      !dto.tip_value &&
+      (dto.amount == null || same(Number(dto.amount))) &&
+      same(getUnpaidBalanceForFinish(order))
+    ) {
+      return only;
+    }
+    throw new VendixHttpException(
+      ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
+      'Esta mesa tiene pagos que pidió un comensal y no coinciden con este cobro. Confírmalos en la mesa, o cobra ahí con «Cobrar»: la transferencia debe esperar al banco.',
+    );
+  }
+
+  /** QUI-1488 — «Registrar Pago» sobre la transferencia del comensal: queda por verificar en Pagos. */
+  private async awaitDinerTransfer(
+    orderId: number,
+    requested: { id: number; transaction_id?: string | null },
+    dto: PayOrderDto,
+  ) {
+    const tableSessions = this.resolveTableSessions();
+    if (!tableSessions) throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
+    const leg = dto.payments?.[0] ?? dto;
+    const storeId = RequestContextService.getStoreId();
+    const account =
+      leg.bank_account_id != null && storeId != null
+        ? await this.paymentGatewayService?.resolveAndValidateBankAccount(leg.bank_account_id, storeId, this.prisma)
+        : null;
+    const confirmed = await tableSessions.confirmDinerTransfer(orderId, requested.id, {
+      bank_account_id: account?.id,
+      payment_reference: leg.payment_reference,
+    });
+    return {
+      order: await this.getOrder(orderId),
+      payment: { id: requested.id, transaction_id: requested.transaction_id ?? null, change: 0 },
+      ...(confirmed.state === 'pending' ? { awaiting_transfer: true } : {}),
+    };
   }
 
   /** Cuenta de destino de cada tramo, comprobada para esta tienda. */

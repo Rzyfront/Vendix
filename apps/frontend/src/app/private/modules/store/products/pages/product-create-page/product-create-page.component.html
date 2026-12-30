@@ -2930,10 +2930,10 @@
 
               @if (showKdsDeliveryField()) {
                 <app-selector
-                  label="Entrega por KDS"
+                  [label]="kdsDeliveryText().label"
                   formControlName="kds_delivery"
                   [options]="kdsDeliveryOptions"
-                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+                  [tooltipText]="kdsDeliveryText().tooltip"
                 ></app-selector>
               }
               @if (showKdsStationField()) {
@@ -2959,10 +2959,10 @@
 
               @if (showKdsDeliveryField()) {
                 <app-selector
-                  label="Entrega por KDS"
+                  [label]="kdsDeliveryText().label"
                   formControlName="kds_delivery"
                   [options]="kdsDeliveryOptions"
-                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+                  [tooltipText]="kdsDeliveryText().tooltip"
                 ></app-selector>
               }
               @if (showKdsStationField()) {
@@ -3356,10 +3356,10 @@
           -->
           @if (showKdsDeliveryField()) {
             <app-selector
-              label="Entrega por KDS"
+              [label]="kdsDeliveryText().label"
               formControlName="kds_delivery"
               [options]="kdsDeliveryOptions"
-              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+              [tooltipText]="kdsDeliveryText().tooltip"
             ></app-selector>
           }
           @if (showKdsStationField()) {
@@ -3385,10 +3385,10 @@
 
           @if (showKdsDeliveryField()) {
             <app-selector
-              label="Entrega por KDS"
+              [label]="kdsDeliveryText().label"
               formControlName="kds_delivery"
               [options]="kdsDeliveryOptions"
-              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+              [tooltipText]="kdsDeliveryText().tooltip"
             ></app-selector>
           }
           @if (showKdsStationField()) {

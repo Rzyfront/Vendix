@@ -152,6 +152,7 @@ src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
 src/domains/organization/invoicing/dian-config/dian-config.service.certificate-once.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
 src/domains/organization/payroll/org-payroll.service.spec.ts
+src/domains/organization/reports/inventory/org-inventory-reports.service.spec.ts
 src/domains/organization/settings/fiscal-scope-events.listener.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
@@ -214,10 +215,12 @@ src/domains/store/ai-chat/ai-chat.conversation-title.spec.ts
 src/domains/store/ai-chat/ai-chat.voice-quota.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
+src/domains/store/analytics/analytics-metrics.contract.spec.ts
 src/domains/store/analytics/analytics.controller.expenses-summary-export.spec.ts
 src/domains/store/analytics/analytics.controller.report-exports.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
+src/domains/store/analytics/services/inventory-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
 src/domains/store/analytics/services/purchases-analytics.service.spec.ts
 src/domains/store/analytics/services/sale-reversals/cash-session-attribution.spec.ts
@@ -230,12 +233,14 @@ src/domains/store/brands/brands.service.spec.ts
 src/domains/store/bulk-import/bulk-import.module.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
+src/domains/store/cash-registers/cash-registers.service.spec.ts
 src/domains/store/cash-registers/sessions/cash-session-reversals.util.spec.ts
 src/domains/store/cash-registers/sessions/session-reversals.service.spec.ts
 src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.ts
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/coupons/coupon-by-line.sites.spec.ts
 src/domains/store/coupons/coupon-usage.util.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
@@ -365,6 +370,7 @@ src/domains/store/kds/voice/kds-voice.controller.spec.ts
 src/domains/store/kds/voice/kds-voice.service.spec.ts
 src/domains/store/kitchen-fire/addon-return.spec.ts
 src/domains/store/kitchen-fire/auto-delivery.util.spec.ts
+src/domains/store/kitchen-fire/kds-deliverable-types.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
@@ -372,11 +378,18 @@ src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-table-note.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
 src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
+src/domains/store/kitchen-fire/kitchen-paper.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
+src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
+src/domains/store/layaway/layaway.create-reservation.spec.ts
+src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/loyalty-secrets.service.spec.ts
+src/domains/store/loyalty/rules/loyalty-rules.spec.ts
+src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
 src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
 src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
@@ -407,6 +420,7 @@ src/domains/store/orders/order-flow/order-flow.service.financial-split-settle.sp
 src/domains/store/orders/order-flow/order-flow.service.spec.ts
 src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
 src/domains/store/orders/order-flow/order-flow.undelivered-write-off.spec.ts
+src/domains/store/orders/order-flow/scheduled-order-retention/scheduled-order-retention.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-dish.spec.ts
@@ -451,6 +465,7 @@ src/domains/store/orders/shared/credit-interest-return.util.spec.ts
 src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/shared/returned-parts.util.spec.ts
+src/domains/store/orders/stock-transfers/transfer-cost.spec.ts
 src/domains/store/orders/utils/customer-order-progress.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
@@ -499,6 +514,7 @@ src/domains/store/payments/payment-gateway.service.spec.ts
 src/domains/store/payments/payment-validator.service.spec.ts
 src/domains/store/payments/payments.module.processors.spec.ts
 src/domains/store/payments/payments.service.credit-replacement.spec.ts
+src/domains/store/payments/payments.service.draft-options.spec.ts
 src/domains/store/payments/payments.service.find-all.spec.ts
 src/domains/store/payments/payments.service.promo-gross-price.spec.ts
 src/domains/store/payments/payments.service.promo-line-discount.spec.ts
@@ -591,6 +607,7 @@ src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
+src/domains/store/service-reminders/service-reminders.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/served-line.util.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

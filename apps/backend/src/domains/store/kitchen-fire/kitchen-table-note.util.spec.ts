@@ -51,6 +51,16 @@ describe('kitchen-table-note.util (QUI-898: la nota informal de la mesa llega a 
     expect(closed.order.served_in_place).toBe(false);
   });
 
+  it('QUI-1505: dice si el pedido es programado; una agenda cancelada ya no cuenta', () => {
+    const at = (fulfillment_schedule: unknown): any => ({
+      order: { table_sessions: [], fulfillment_schedule },
+    });
+    const list = [at({ status: 'scheduled' }), at({ status: 'cancelled' }), at(null)];
+    projectTicketTableNotes(list);
+    expect(list.map((t) => t.order.is_scheduled)).toEqual([true, false, false]);
+    expect(list[0].order).not.toHaveProperty('fulfillment_schedule');
+  });
+
   it('no toca tickets sin orden ni órdenes leídas sin la relación', () => {
     const noOrder: any = { id: 4, order: null };
     const noRelation: any = { id: 5, order: { notes: 'x' } };

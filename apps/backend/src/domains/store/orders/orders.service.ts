@@ -14,6 +14,7 @@ import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { activeSellerOrNull, findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
+import { loadKitchenPaperView } from '../kitchen-fire/kitchen-paper.util';
 import { DELIVERED_STOCK_COST_KEY } from '../inventory/shared/helpers/delivered-stock-cost.helper';
 import { loadScheduledLinesDeliveredOnSend } from '../kitchen-fire/auto-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
@@ -211,10 +212,13 @@ import {
   applyGrossDiscountRetax,
   preDiscountTaxAmounts,
   distributeAmount,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
+  resolveGrossPromotionByLine,
   type GrossDiscountableLine,
   type GrossDiscountSplit,
 } from '../taxes/utils/order-discount-tax.util';
+import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import { AuditService, AuditAction, AuditResource } from '@common/audit/audit.service';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
@@ -252,6 +256,7 @@ import {
   matchLineBookingsToOrderItems,
   pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
+import { isOrderLineCartItemId, orderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import {
   ORDER_PROMOTION_CODE_SELECT,
   keptOrderPromotionIds,
@@ -489,6 +494,14 @@ type EmptiedCancelFacts = Pick<
   OrderActionSnapshot,
   'refunds' | 'undeliveredDispatchNote' | 'lodging_folio' | 'payments'
 >;
+
+/**
+ * QUI-1501 — cita del editor con solo `booking_id`: no cambia de horario, solo
+ * sigue a su línea recreada.
+ */
+const keepsBooking = (
+  booking: { booking_id?: number; date?: string; start_time?: string; end_time?: string } | null | undefined,
+): boolean => !!booking?.booking_id && !booking.date && !booking.start_time && !booking.end_time;
 
 @Injectable()
 export class OrdersService {
@@ -2979,7 +2992,7 @@ export class OrdersService {
     );
     // Modo cocina: UNA lectura por orden (no por item). Solo gobierna la
     // elegibilidad de `deliver` (fisico: sin KDS, entregable desde pending).
-    const { kitchenMode, kds_delivery_pending_item_ids } = kitchenReads;
+    const { kitchenMode, kds_delivery_pending_item_ids, kitchenPaper } = kitchenReads;
     const orderItemsWithActions = (order.order_items ?? []).map((item: any) => ({
       ...item,
       available_actions: computeItemActions({
@@ -3013,6 +3026,7 @@ export class OrdersService {
       service_session,
       forced_transition,
       kds_delivery_pending_item_ids,
+      ...kitchenPaper,
       payments: (order.payments ?? []).map((p: any) => ({
         ...p,
         financial_account_id: p.financial_account_id ?? null,
@@ -3211,7 +3225,14 @@ export class OrdersService {
         return [];
       });
     const restaurant = (settings as { restaurant?: { kitchen_mode?: unknown } } | null)?.restaurant;
+    const kitchenPaper = await loadKitchenPaperView(
+      this.prisma,
+      order.store_id,
+      order.id,
+      settings,
+    );
     return {
+      kitchenPaper,
       kitchenMode: normalizeKitchenMode(restaurant?.kitchen_mode),
       kds_delivery_pending_item_ids,
     };
@@ -3408,6 +3429,8 @@ export class OrdersService {
    * cascada). Las adiciones de ESTA orden se borran primero, en la misma tx;
    * las líneas que vuelven sin cambios las recrean anidadas
    * (`toKeptOrderItemOptionsCreate`).
+   *
+   * QUI-1501: las líneas canceladas no se tocan; conservan motivo y fecha.
    */
   private async deleteOrderItemsMappingLockInTx(
     tx: Prisma.TransactionClient,
@@ -3415,9 +3438,11 @@ export class OrdersService {
   ): Promise<void> {
     try {
       await tx.order_item_options.deleteMany({
-        where: { order_item: { order_id: orderId } },
+        where: { order_item: { order_id: orderId, cancelled_at: null } },
       });
-      await tx.order_items.deleteMany({ where: { order_id: orderId } });
+      await tx.order_items.deleteMany({
+        where: { order_id: orderId, cancelled_at: null },
+      });
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -4869,6 +4894,7 @@ export class OrdersService {
     const persistedPool = await this.prisma.order_items.findMany({
       where: {
         order_id: orderId,
+        cancelled_at: null,
         product_id: { in: Array.from(new Set(bookings.map((booking) => booking.product_id))) },
       },
       select: {
@@ -5026,7 +5052,10 @@ export class OrdersService {
             where: { id: order_id },
             select: {
               shipping_cost: true,
-              order_items: { include: { order_item_taxes: true } },
+              order_items: {
+                where: { cancelled_at: null },
+                include: { order_item_taxes: true },
+              },
             },
           });
     if (order_id !== undefined && !order) return null;
@@ -5304,6 +5333,7 @@ export class OrdersService {
         where: { id },
         include: {
           order_items: {
+            where: { cancelled_at: null },
             include: {
               products: { select: { id: true, track_inventory: true } },
               order_item_taxes: true,
@@ -5510,6 +5540,7 @@ export class OrdersService {
         { fulfillment_destination?: string | null }
       >();
       for (const prev of order.order_items ?? []) {
+        if (prev.cancelled_at) continue;
         previousSaleByKey.set(
           `${prev.product_id ?? 'null'}:${prev.product_variant_id ?? 'null'}`,
           prev as { fulfillment_destination?: string | null },
@@ -5693,7 +5724,7 @@ export class OrdersService {
       // (`cart_item_id`, read by the POS) before the new ones are created.
       if (this.orderLineBookings && (newLineBookingItems.length > 0 || retainedBookingIds.length > 0)) {
         const recreatedItems = await tx.order_items.findMany({
-          where: { order_id: id },
+          where: { order_id: id, cancelled_at: null },
           select: { id: true, product_id: true, product_variant_id: true },
         });
         const orderItemIdByLine = pairLinesToOrderItems(dto.items, recreatedItems);
@@ -5734,6 +5765,7 @@ export class OrdersService {
         where: { id },
         include: {
           order_items: {
+            where: { cancelled_at: null },
             include: {
               products: { select: { id: true, track_inventory: true } },
               product_variants: { select: { track_inventory_override: true } },
@@ -6030,7 +6062,7 @@ export class OrdersService {
       const requiredStationProducts = new Set(productRows.filter((p) => p.requires_station).map((p) => p.id));
       for (const item of dto.items) {
         if (item.product_id && requiredStationProducts.has(item.product_id)) {
-          if (item.quantity !== 1 || !item.booking?.date || !item.booking.start_time || !item.booking.end_time || (!item.booking.booking_id && !item.booking.station_id)) {
+          if (item.quantity !== 1 || (!keepsBooking(item.booking) && (!item.booking?.date || !item.booking.start_time || !item.booking.end_time || (!item.booking.booking_id && !item.booking.station_id)))) {
             throw new VendixHttpException(ErrorCodes.STATION_012, 'El servicio requiere una reserva y estación para cada unidad.');
           }
           if (!this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
@@ -6697,6 +6729,8 @@ export class OrdersService {
     //     ajusta una vez si el código cambió.
     let couponId: number | null = existingOrder.coupon_id ?? null;
     let couponDiscount = 0;
+    // Cupón por línea (índice de `dto.items`); null = entre toda la venta.
+    let couponByLine: number[] | null = null;
     const requestedCode =
       codePromotionId != null ? '' : (dto.coupon_code || '').trim();
     const currentCode = (existingOrder.coupon_code || '').trim();
@@ -6711,17 +6745,24 @@ export class OrdersService {
           0,
           this.grossOfPlannedLines(plannedEditorLines) - promotionDiscount,
         );
-        const cartItems = dto.items
-          .map((item, index) => ({ item, line: plannedEditorLines[index] }))
-          .filter(({ item }) => item.product_id)
-          .map(({ item, line }) => ({
-            product_id: item.product_id as number,
-            category_id: null,
-            category_ids:
-              editorCategoryMap.get(Number(item.product_id)) ?? null,
-            // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
-            line_total: this.grossOfPlannedLines([line]),
-          }));
+        // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
+        const lineGross = plannedEditorLines.map((line) =>
+          this.grossOfPlannedLines([line]),
+        );
+        const linePromotion = resolveGrossPromotionByLine(lineGross, {
+          promotionTotal: promotionDiscount,
+          promotionByLine,
+        });
+        const couponLines = dto.items
+          .map((item, index) => ({ item, index }))
+          .filter(({ item }) => item.product_id);
+        const cartItems = couponLines.map(({ item, index }) => ({
+          product_id: item.product_id as number,
+          category_id: null,
+          category_ids: editorCategoryMap.get(Number(item.product_id)) ?? null,
+          line_total: lineGross[index],
+          promotion_discount: linePromotion[index],
+        }));
         const validation = await this.couponsService.validate(
           {
             code: requestedCode,
@@ -6740,6 +6781,11 @@ export class OrdersService {
         couponId = validation.coupon_id;
         couponDiscount = roundMoney(
           Math.min(validation.discount_amount || 0, remainingSubtotal),
+        );
+        couponByLine = couponDiscountByLine(
+          validation.discount_by_line,
+          plannedEditorLines.length,
+          (itemIndex) => couponLines[itemIndex]?.index,
         );
       } catch (err) {
         this.logger.warn(
@@ -6791,6 +6837,7 @@ export class OrdersService {
           promotionTotal: promotionDiscount,
           promotionByLine,
           couponTotal: couponDiscount,
+          couponByLine,
         },
       );
       plannedEditorLines = retaxed.lines;
@@ -7050,7 +7097,7 @@ export class OrdersService {
       //
       //      Round 1 BLOCKER #5.
       const previousItems = await tx.order_items.findMany({
-        where: { order_id: orderId },
+        where: { order_id: orderId, cancelled_at: null },
         include: { order_item_taxes: true, order_item_options: true },
       });
 
@@ -7340,7 +7387,7 @@ export class OrdersService {
       const itemsWithBooking = dto.items
         .map((item, idx) => ({ item, idx }))
         .filter(({ item }) => item.booking);
-      if (itemsWithBooking.length > 0 && !dto.customer_id) {
+      if (itemsWithBooking.some(({ item }) => !keepsBooking(item.booking)) && !dto.customer_id) {
         throw new VendixHttpException(
           ErrorCodes.POS_BOOKING_REQUIRES_CUSTOMER,
           'Para agendar un servicio la orden requiere un cliente asignado.',
@@ -7350,21 +7397,17 @@ export class OrdersService {
       if (itemsWithBooking.length > 0) {
         // Re-read order_items to obtain the freshly minted IDs.
         const newItemsForBooking = await tx.order_items.findMany({
-          where: { order_id: orderId },
+          where: { order_id: orderId, cancelled_at: null },
           select: { id: true, product_id: true, product_variant_id: true },
         });
-        const orderItemIdByKey = new Map<string, number>();
-        for (const it of newItemsForBooking) {
-          const k = `${it.product_id ?? 'null'}:${it.product_variant_id ?? 'null'}`;
-          orderItemIdByKey.set(k, it.id);
-        }
-        for (const { item } of itemsWithBooking) {
+        // QUI-1501: dos citas del mismo servicio quedan cada una con su línea.
+        const orderItemIdByLine = pairLinesToOrderItems(dto.items, newItemsForBooking);
+        for (const { item, idx } of itemsWithBooking) {
           if (!item.booking) continue;
-          const k = `${item.product_id ?? 'null'}:${item.product_variant_id ?? 'null'}`;
-          const orderItemId = orderItemIdByKey.get(k);
+          const orderItemId = orderItemIdByLine[idx];
           if (!orderItemId) {
             this.logger.warn(
-              `[editor] booking block present but order_item not found for key=${k}`,
+              `[editor] booking block present but order_item not found for product=${item.product_id ?? 'null'}:${item.product_variant_id ?? 'null'}`,
             );
             continue;
           }
@@ -7378,7 +7421,7 @@ export class OrdersService {
                 order_id: orderId,
                 store_id: storeId,
               },
-              select: { id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, end_date: true, start_time: true, end_time: true },
+              select: { id: true, cart_item_id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, end_date: true, start_time: true, end_time: true },
             });
             if (!existing) {
               throw new VendixHttpException(
@@ -7386,6 +7429,17 @@ export class OrdersService {
                 `La reserva #${b.booking_id} no pertenece a esta orden.`,
                 { stage: 'booking_update' },
               );
+            }
+            // La línea se recreó con otro id: la cita la sigue. Conserva su
+            // prefijo, porque `cart-` decide a qué cuenta va un depósito.
+            const cart_item_id = isOrderLineCartItemId(existing.cart_item_id)
+              ? orderLineCartItemId(orderItemId)
+              : `oi-${orderItemId}`;
+            if (keepsBooking(b)) {
+              // Sin tocar horario, profesional ni estación: una cita que ya
+              // empezó no se puede volver a apartar y frenaría el guardado.
+              await tx.bookings.update({ where: { id: existing.id }, data: { cart_item_id } });
+              continue;
             }
             const product = await tx.products.findFirst({ where: { id: existing.product_id, store_id: storeId }, select: { requires_station: true } });
             const previousAllocation = product?.requires_station ? await tx.service_allocations.findFirst({ where: { store_id: storeId, booking_id: existing.id, state: { in: ['held', 'payment_pending', 'confirmed', 'in_service'] } }, select: { station_id: true } }) : null;
@@ -7427,6 +7481,7 @@ export class OrdersService {
             await tx.bookings.update({
               where: { id: b.booking_id },
               data: {
+                cart_item_id,
                 provider_id: nextProviderId,
                 date: b.date ? new Date(b.date) : undefined,
                 start_time: b.start_time ?? undefined,
@@ -7543,7 +7598,7 @@ export class OrdersService {
       //      500 opaco).
       if (!isDraft) {
         const newItems = await tx.order_items.findMany({
-          where: { order_id: orderId },
+          where: { order_id: orderId, cancelled_at: null },
           include: {
             products: { select: { id: true, track_inventory: true } },
           },
@@ -9961,7 +10016,7 @@ export class OrdersService {
 
   private savedOrderLines(orderId: number) {
     return this.prisma.order_items.findMany({
-      where: { order_id: orderId },
+      where: { order_id: orderId, cancelled_at: null },
       select: {
         product_id: true,
         product_variant_id: true,
@@ -10215,7 +10270,9 @@ export class OrdersService {
             );
     const retax =
       grossDiscount > 0
-        ? applyGrossDiscountRetax(discountable, grossByLine)
+        ? applyGrossDiscountRetax(discountable, grossByLine, {
+            keepUntouchedTax: hasCouponByLine(split, lines.length),
+          })
         : this.undiscountedPlannedLines(lines);
     const out = lines.map((line, i) => {
       const result = retax.lines[i];
@@ -10300,7 +10357,7 @@ export class OrdersService {
     orderId: number,
   ): Promise<void> {
     await tx.order_item_taxes.deleteMany({
-      where: { order_items: { order_id: orderId } },
+      where: { order_items: { order_id: orderId, cancelled_at: null } },
     });
   }
 

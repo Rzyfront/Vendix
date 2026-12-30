@@ -18,7 +18,8 @@ export type PaymentSourceType =
   | 'lodging_deposit'
   | 'service_deposit'
   | 'ar_payment'
-  | 'route_stop';
+  | 'route_stop'
+  | 'wallet_topup';
 
 /** Orígenes del listado unificado: desde QUI-1488 todos pueden verificarse. */
 export type PaymentListSource = PaymentSourceType;
@@ -32,6 +33,7 @@ export const VALIDATABLE_SOURCES: readonly PaymentSourceType[] = [
   'service_deposit',
   'ar_payment',
   'route_stop',
+  'wallet_topup',
 ];
 
 export const REF_PATTERN = new RegExp(`^(${VALIDATABLE_SOURCES.join('|')}):([1-9]\\d{0,9})$`);

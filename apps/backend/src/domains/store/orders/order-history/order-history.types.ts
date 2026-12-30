@@ -59,8 +59,15 @@ export type OrderEventType =
    * `ticket_id`, `kds_id`, `station_name`, `product_name`. */
   | 'item_ready'
   /** Payload opcional `automatic: true` (QUI-1458): se entregó solo, por la
-   * opción «Entregas automáticas»; el actor es quien lo agregó o le dio «Listo». */
+   * opción «Entregas automáticas»; el actor es quien lo agregó o le dio «Listo».
+   * `from` (QUI-1505): desde dónde (`order` | `table` | `station` | `kitchen`);
+   * con `kitchen`, `station_name` es la pantalla. */
   | 'item_delivered'
+  /** QUI-1505: cocina entregó platos sin mesa abierta. Va aparte de
+   * `item_delivered` porque el aviso al cliente distingue «salió de cocina» de
+   * «lo entregó una persona». Payload: `ticket_id`, `order_item_ids`,
+   * `station_name`. */
+  | 'kitchen_delivered'
   /** QUI-1458: la entrega automática no se pudo hacer (p. ej. sin existencias) y
    * la línea quedó pendiente. Payload: `product_name`, `reason`. */
   | 'item_auto_delivery_failed'
@@ -158,6 +165,9 @@ export type OrderAuditOrigin =
  * listeners de cocina/despacho, o el propio sistema).
  */
 export type OrderEventSource = 'http' | 'webhook' | 'job' | 'listener' | 'system';
+
+/** QUI-1505 — pantalla desde la que se entregó un ítem (`item_delivered.payload.from`). */
+export type ItemDeliveryOrigin = 'order' | 'table' | 'station' | 'kitchen';
 
 /**
  * Entrada de `OrderHistoryService.record`. `storeId` es SIEMPRE explícito —

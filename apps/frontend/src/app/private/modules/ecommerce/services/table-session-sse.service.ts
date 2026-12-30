@@ -346,6 +346,13 @@ export class TableSessionSseService {
         return;
       }
 
+      case 'bill_updated': {
+        // QUI-1488 — cambió un pago de la cuenta (confirmado en la mesa,
+        // rechazado en Pagos…): se vuelve a leer para mostrar su estado.
+        this.billLastUpdated.set(Date.now());
+        return;
+      }
+
       case 'session_opened': {
         // Staff just opened a session for this table (POS cash/card,
         // QR `open_tab` resolved, or `require_waiter` confirmed by

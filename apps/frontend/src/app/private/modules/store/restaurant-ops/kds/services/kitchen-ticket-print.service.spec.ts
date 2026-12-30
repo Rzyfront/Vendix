@@ -105,6 +105,33 @@ describe('KitchenTicketPrintService', () => {
     });
   });
 
+  describe('QUI-1507 — productos que no se preparan en la comanda física', () => {
+    it('cada envío imprime solo lo nuevo', async () => {
+      restaurant({ kitchen_mode: 'physical', kds_delivery_mode: 'selected' });
+      claimFirePrint.and.returnValue(of([10]));
+      service().printAfterFire([10]);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ documentId: '10:round', trigger: 'automatic' }),
+      );
+    });
+
+    it('«Imprimir comanda» sigue sacando la hoja completa', async () => {
+      restaurant({ kitchen_mode: 'physical', kds_delivery_mode: 'all' });
+      await service().printTickets([10, 11]);
+      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: 10 }));
+    });
+
+    it('imprime la corrección de una bebida que solo va en papel', async () => {
+      restaurant({ kitchen_mode: 'physical', kds_delivery_mode: 'selected' });
+      service().printCorrection(['10:correction:-50:1:2']);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ documentId: '10:correction:-50:1:2' }),
+      );
+    });
+  });
+
   describe('físico sin cambios', () => {
     it('imprime una hoja por orden tras enviar', async () => {
       restaurant({ kitchen_mode: 'physical' });

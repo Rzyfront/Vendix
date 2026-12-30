@@ -1,4 +1,5 @@
-import { Component, input, output, signal, computed } from '@angular/core';
+import { Component, DestroyRef, computed, inject, input, output, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { FormsModule } from '@angular/forms';
 import {
@@ -7,9 +8,17 @@ import {
   IconComponent,
 } from '../../../../../../shared/components';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
+import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
+import type { DepositMethodChoice } from '../../../reservations/components/service-stations/open-session-deposit/deposit-payment-methods.util';
+import {
+  LAYAWAY_METHODS_QUERY,
+  toLayawayMethodChoices,
+} from '../../../layaway/utils/layaway-payment.util';
 
 export interface LayawayConfigResult {
   down_payment_amount: number;
+  /** Siempre presente cuando hay abono inicial. */
+  down_payment_method_id?: number;
   frequency: 'weekly' | 'biweekly' | 'monthly';
   num_installments: number;
   notes?: string;
@@ -32,6 +41,7 @@ export interface LayawayConfigResult {
       (isOpenChange)="onIsOpenChange($event)"
       (cancel)="close.emit()"
       [dialog]="true"
+      [canClose]="canClose"
       title="Configurar Plan Separé"
       subtitle="Define el abono inicial y las cuotas del plan"
       size="md"
@@ -81,6 +91,30 @@ export interface LayawayConfigResult {
           </div>
           <p class="lw-hint" id="lw-down-payment-hint">Opcional. Se descuenta del total antes de generar cuotas.</p>
         </div>
+
+        <!-- QUI-1498: por dónde entró el abono inicial -->
+        @if (has_down_payment()) {
+          <div>
+            <span class="lw-label" id="lw-method-label">Medio de pago del abono</span>
+            <div class="lw-frequencies" role="radiogroup" aria-labelledby="lw-method-label">
+              @for (method of payment_methods(); track method.id) {
+                <button
+                  type="button"
+                  role="radio"
+                  [attr.aria-checked]="down_payment_method_id() === method.id"
+                  class="lw-frequency lw-method"
+                  [class.lw-frequency-selected]="down_payment_method_id() === method.id"
+                  (click)="down_payment_method_id.set(method.id)"
+                >
+                  <span class="lw-frequency-label">{{ method.label }}</span>
+                </button>
+              }
+            </div>
+            @if (method_hint(); as hint) {
+              <p class="lw-hint" role="status" data-testid="down-payment-method-hint">{{ hint }}</p>
+            }
+          </div>
+        }
 
         <!-- Frequency Selector -->
         <div>
@@ -172,7 +206,7 @@ export interface LayawayConfigResult {
 
       <!-- Footer -->
       <div slot="footer" class="lw-footer">
-        <app-button variant="secondary" size="md" (clicked)="close.emit()">
+        <app-button variant="secondary" size="md" [disabled]="isSaving()" (clicked)="close.emit()">
           Cancelar
         </app-button>
         <app-button
@@ -380,6 +414,11 @@ export interface LayawayConfigResult {
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
     }
 
+    .lw-method {
+      justify-content: center;
+      overflow-wrap: anywhere;
+    }
+
     .lw-frequency-icon {
       display: block;
       margin-bottom: 4px;
@@ -491,6 +530,8 @@ export interface LayawayConfigResult {
   `],
 })
 export class LayawayConfigModalComponent {
+  private readonly paymentMethodsApi = inject(PaymentMethodsService);
+
   // Inputs
   readonly cartItems = input.required<any[]>();
   readonly cartTotal = input.required<number>();
@@ -503,6 +544,9 @@ export class LayawayConfigModalComponent {
 
   // Form state
   readonly down_payment_amount = signal<number>(0);
+  readonly down_payment_method_id = signal<number | null>(null);
+  readonly payment_methods = signal<DepositMethodChoice[]>([]);
+  readonly methods_status = signal<'loading' | 'ready' | 'error'>('loading');
   readonly frequency = signal<'weekly' | 'biweekly' | 'monthly'>('monthly');
   readonly num_installments = signal<number>(3);
   readonly notes = signal<string>('');
@@ -513,6 +557,22 @@ export class LayawayConfigModalComponent {
     { value: 'biweekly' as const, label: 'Quincenal', sublabel: 'Cada 14 días', icon: 'calendar' },
     { value: 'monthly' as const, label: 'Mensual', sublabel: 'Cada 30 días', icon: 'calendar' },
   ];
+
+  readonly has_down_payment = computed(() => (this.down_payment_amount() || 0) > 0);
+
+  /** Lo que falta para saber por dónde entró el abono; `null` cuando ya se sabe. */
+  readonly method_hint = computed(() => {
+    if (this.methods_status() === 'loading') return 'Cargando medios de pago…';
+    if (this.methods_status() === 'error') {
+      return 'No pudimos cargar los medios de pago. Cierra esta ventana y vuelve a abrirla. Si sigue igual, pide a quien administra la tienda que revise tus permisos.';
+    }
+    if (!this.payment_methods().length) {
+      return 'No hay medios de pago disponibles. Revísalos en Configuración › Métodos de pago.';
+    }
+    return this.down_payment_method_id() === null
+      ? 'Falta el medio de pago: elige cómo entró el dinero.'
+      : null;
+  });
 
   readonly remaining_balance = computed(() => {
     return Math.max(0, this.cartTotal() - (this.down_payment_amount() || 0));
@@ -541,8 +601,25 @@ export class LayawayConfigModalComponent {
     return this.num_installments() > 0
       && this.remaining_balance() > 0
       && (this.down_payment_amount() || 0) >= 0
-      && (this.down_payment_amount() || 0) < this.cartTotal();
+      && (this.down_payment_amount() || 0) < this.cartTotal()
+      && (!this.has_down_payment() || this.down_payment_method_id() !== null);
   });
+
+  constructor() {
+    this.paymentMethodsApi
+      .getStorePaymentMethods(LAYAWAY_METHODS_QUERY)
+      .pipe(takeUntilDestroyed(inject(DestroyRef)))
+      .subscribe({
+        next: (res) => {
+          this.payment_methods.set(toLayawayMethodChoices(res));
+          this.methods_status.set('ready');
+        },
+        error: () => this.methods_status.set('error'),
+      });
+  }
+
+  /** Mientras se crea no se cierra: cerrar parecería cancelar algo que sí se guarda. */
+  readonly canClose = (): boolean => !this.isSaving();
 
   onIsOpenChange(isOpen: boolean): void {
     if (!isOpen) {
@@ -551,10 +628,13 @@ export class LayawayConfigModalComponent {
   }
 
   onSave(): void {
-    if (!this.isValid()) return;
+    if (!this.isValid() || this.isSaving()) return;
 
     this.save.emit({
       down_payment_amount: this.down_payment_amount() || 0,
+      down_payment_method_id: this.has_down_payment()
+        ? (this.down_payment_method_id() ?? undefined)
+        : undefined,
       frequency: this.frequency(),
       num_installments: this.num_installments(),
       notes: this.notes() || undefined,

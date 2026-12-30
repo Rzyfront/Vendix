@@ -445,6 +445,31 @@ describe('OrgInventoryReportsService — el archivado sale del agregado (D.3)', 
       expect(res.total_value).toBe(1000);
     });
 
+    // QUI-1497 — $0 en una compra es una bonificación; fuera de una compra, no
+    // se sabe cuánto costó.
+    it.each([
+      ['sin compra', null, 100, false],
+      ['de una compra', 77, 0, true],
+    ])(
+      'capa a $0 %s: las unidades sin costo conocido hacen parcial el informe',
+      async (_name, purchase_order_id, without_cost, authoritative) => {
+        const layer = { inventory_locations: { store_id: 10 } };
+        orgPrisma.inventory_cost_layers.findMany.mockResolvedValue([
+          { ...layer, quantity_remaining: 100, unit_cost: new Prisma.Decimal(0), purchase_order_id },
+          { ...layer, quantity_remaining: 1, unit_cost: new Prisma.Decimal(2000), purchase_order_id: 78 },
+        ]);
+        prisma.stock_levels.aggregate.mockResolvedValue({
+          _sum: { quantity_on_hand: 101 },
+        });
+
+        const res: any = await service.getValuationSnapshot({});
+
+        expect(res.total_value).toBe(2000);
+        expect(res.cost_coverage.units_without_cost).toBe(without_cost);
+        expect(res.is_authoritative).toBe(authoritative);
+      },
+    );
+
     it('la huella archivada se mide también en capas, no en stock_levels', async () => {
       orgPrisma.inventory_cost_layers.findMany
         .mockResolvedValueOnce([

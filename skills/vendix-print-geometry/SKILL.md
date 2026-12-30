@@ -43,7 +43,7 @@ Devuelve `{ is_roll, format, page_size, margins{top,right,bottom,left}, paper_wi
 
 Reglas:
 - Rollo: `printable` se acota a `[w−16, w−4]` (80 mm: 64..76; 58 mm: 42..54).
-- Rollo: margen lateral = `max(guardado, (w − printable)/2)`; margen por defecto 1,5 mm.
+- Rollo: margen lateral = `max(guardado, (w − printable)/2 + ROLL_TEXT_MARGIN_MM)` (QUI-1508: 1,5 mm entre el borde imprimible y el texto, para impresoras que imprimen un poco menos o corridas). Contenido: 69 mm en rollo de 80 y 45 mm en 58. Va en el ancho del contenido, no en `padding`: Vendix Print anula el `padding` de `.print-container`. Solo la regla de calibración usa `edge_to_edge`. Margen vertical por defecto 1,5 mm.
 - Hoja: margen por defecto 10 mm, mínimo 5 mm por lado.
 - Tolera margen 0/ausente, `landscape`, `is_roll` incoherente con `format`, formato desconocido.
 - Los builders pdfkit usan un helper local `rollMarginPt` (en `invoice-pdf.builder.ts` y `dispatch-routes/route-flow/pdf-export.service.ts`) derivado de esa geometría.
@@ -67,7 +67,7 @@ Detalle: `references/consumidores.md` (schema `printable_width_mm` 42–76, `che
 
 1. Obtener ancho de contenido y márgenes de `resolvePrintGeometry`; nunca de `width_mm`.
 2. HTML: pasar por el composer / `DocumentPrintService`, sin `@page` propio ni anchos fijos.
-3. pdfkit: tamaño de página = papel, márgenes laterales >= `(paper − printable)/2` (patrón `rollMarginPt`); contenido, QR y logo acotados a `content_width_mm`.
+3. pdfkit: tamaño de página = papel, márgenes laterales >= los del kernel (patrón `rollMarginPt`); contenido, QR y logo acotados a `content_width_mm`.
 4. Texto inquebrantable (emails, nombres largos): ajustar (`overflow-wrap: anywhere`), no `overflow: hidden` (corta en silencio).
 5. Probar con contenido hostil y en 58 mm.
 6. Tablas con montos: en rollo ningún número ni título se parte. Los anchos configurados pasan por `fitRollTableColumns` (`PF/lib/roll-table-columns.ts`): cede la descripción y, si no alcanza, baja la letra (mínimo 6 pt).

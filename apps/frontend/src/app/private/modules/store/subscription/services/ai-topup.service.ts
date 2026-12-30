@@ -116,6 +116,8 @@ export const AI_TOPUP_CARD_REVOKED_REASON = 'payment_source_revoked';
 export const AI_TOPUP_NOT_REJECTED_REASONS: readonly string[] = ['abandoned', 'amount_mismatch'];
 /** Closed because nobody ever paid it: the bank did not reject anything. */
 export const AI_TOPUP_NEVER_PAID_REASON = 'no_gateway_transaction';
+/** Closed because the bank never answered; a late approval still adds the tokens. */
+export const AI_TOPUP_BANK_TIMEOUT_REASON = 'bank_timeout';
 
 /** Approximate tokens per message shown to the customer (R26: 50 M ≈ 250). */
 export const AI_TOKENS_PER_MESSAGE = 200_000;
@@ -175,12 +177,10 @@ export class AiTopupService {
 
   /**
    * Leaves an unfinished PSE/Nequi payment to start another one. If the bank is
-   * already working on it, it stays pending unless the person accepts the risk.
+   * already working on it, it stays pending: only one top-up is paid at a time.
    */
-  abandon(id: number, acceptDoubleCharge: boolean): Observable<ApiResponse<AiTopup>> {
-    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {
-      accept_double_charge: acceptDoubleCharge,
-    });
+  abandon(id: number): Observable<ApiResponse<AiTopup>> {
+    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {});
   }
 
   /**

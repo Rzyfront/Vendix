@@ -375,6 +375,9 @@ model users {
   booking_series_customer booking_series[] @relation("booking_series_customer")
   booking_series_created_by booking_series[] @relation("booking_series_created_by")
 
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_accounts loyalty_accounts[] @relation("loyalty_accounts_customer")
+
   @@index([email_verified])
   @@index([state])
   @@index([document_number])
@@ -935,6 +938,14 @@ model organizations {
   // Print Formats Hub
   print_templates            print_templates[]
   store_print_format_configs store_print_format_configs[]
+
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_programs       loyalty_programs[]
+  loyalty_accounts       loyalty_accounts[]
+  loyalty_ledger         loyalty_ledger[]
+  loyalty_rewards        loyalty_rewards[]
+  loyalty_wallet_issuers loyalty_wallet_issuers[]
+  loyalty_notices        loyalty_notices[]
 
   @@index([onboarding])
   @@index([account_type])
@@ -1591,6 +1602,19 @@ model stores {
   crm_consent_events                     crm_consent_events[]
   crm_conversation_agent_states          crm_conversation_agent_state[]
 
+  // Tarjeta de fidelidad (QUI-1492)
+  store_loyalty_settings      store_loyalty_settings?
+  loyalty_programs_owned      loyalty_programs[]            @relation("loyalty_programs_owner_store")
+  loyalty_program_stores      loyalty_program_stores[]
+  loyalty_program_store_items loyalty_program_store_items[]
+  loyalty_accounts_enrolled   loyalty_accounts[]            @relation("loyalty_accounts_enrolled_store")
+  loyalty_ledger              loyalty_ledger[]
+  loyalty_evaluations         loyalty_evaluations[]
+  loyalty_rewards_earned      loyalty_rewards[]             @relation("loyalty_rewards_earned_store")
+  loyalty_rewards_used        loyalty_rewards[]             @relation("loyalty_rewards_used_store")
+  loyalty_benefits            loyalty_benefits[]
+  loyalty_notices             loyalty_notices[]
+
   @@unique([organization_id, slug])
   @@index([onboarding])
   // Pedidos programados + adiciones
@@ -1890,6 +1914,9 @@ model categories {
   product_categories   product_categories[]
   promotion_categories promotion_categories[]
   coupon_categories    coupon_categories[]
+
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_program_items loyalty_program_items[]
 
   @@unique([store_id, slug])
   @@index([store_id, is_featured])
@@ -2368,6 +2395,10 @@ model orders {
 
   crm_opportunities crm_opportunities[]
 
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_card_orders loyalty_card_orders[]
+  loyalty_rewards     loyalty_rewards[]
+
   @@index([tip_waiter_id])
   // QUI-551: Usuario interno / vendedor que registró la orden (atribución de ventas)
   created_by_user_id                              Int?
@@ -2687,6 +2718,11 @@ model product_variants {
   // Multi-tarifa overrides (Phase 1: price tiers)
   price_tier_overrides product_price_tier_overrides[]
 
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_program_versions    loyalty_program_versions[]
+  loyalty_program_store_items loyalty_program_store_items[]
+  loyalty_rewards             loyalty_rewards[]
+
   @@unique([product_id, sku])
   @@index([barcode])
   // Adiciones
@@ -2977,6 +3013,12 @@ model products {
   service_plan_departures_product_fkey service_plan_departures[] @relation("service_plan_departures_product_fkey")
   service_plan_pax_prices_product_fkey service_plan_pax_prices[] @relation("service_plan_pax_prices_product_fkey")
   service_plan_activities_product_fkey service_plan_activities[] @relation("service_plan_activities_product_fkey")
+
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_program_versions    loyalty_program_versions[]
+  loyalty_program_items       loyalty_program_items[]
+  loyalty_program_store_items loyalty_program_store_items[]
+  loyalty_rewards             loyalty_rewards[]
 
   @@index([store_id, slug])
   @@index([store_id, sku])
@@ -4626,6 +4668,7 @@ model refunds {
 
   @@index([order_id])
   @@index([cash_session_id])
+  @@index([created_at])
 }
 
 /// QUI-1402 — qué decidió la persona con cada producto devuelto. El dinero y las
@@ -12139,6 +12182,15 @@ model coupons {
   orders            orders[]
   crm_campaigns     crm_campaigns[]
 
+  // Tarjeta de fidelidad (QUI-1492)
+  /// Premio de fidelidad que este cupón entrega; el cupón es personal y de un uso.
+  /// Los listados de cupones filtran `loyalty_reward_id: null`.
+  loyalty_reward_id Int?
+  /// Unidades del producto que cubre. Vacío: todas, como siempre.
+  max_units         Int?
+  loyalty_reward    loyalty_rewards?   @relation(fields: [loyalty_reward_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  loyalty_benefits  loyalty_benefits[]
+
   @@unique([store_id, code])
   @@index([store_id, is_active])
 }
@@ -14406,6 +14458,9 @@ model wallet_transactions {
   // Hospitality Suite (H3.5) — the deposit movement behind this wallet row.
   lodging_deposit lodging_deposits?
   service_deposit service_deposits?
+
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_reward loyalty_rewards?
 
   @@index([wallet_id, created_at])
   @@index([reference_type, reference_id])
@@ -19223,6 +19278,9 @@ model crm_messages {
   /// QUI-1254: nota del perfil creada desde esta nota interna.
   profile_note  crm_notes?                @relation("crm_notes_source_message")
 
+  // Tarjeta de fidelidad (QUI-1492)
+  loyalty_notices loyalty_notices[]
+
   @@unique([provider, provider_message_id])
   @@index([conversation_id, created_at])
   @@index([store_id, created_at])
@@ -19735,9 +19793,17 @@ model crm_campaigns {
   coupon         coupons?        @relation(fields: [coupon_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages       crm_messages[]
 
+  // Tarjeta de fidelidad (QUI-1492)
+  /// Programa de fidelidad de la campaña (canal «Tarjeta de fidelidad»).
+  loyalty_program_id Int?
+  loyalty_program    loyalty_programs?  @relation(fields: [loyalty_program_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  loyalty_benefit    loyalty_benefits?
+  loyalty_notices    loyalty_notices[]
+
   @@index([store_id, status])
   @@index([launched_from_id])
   @@index([coupon_id])
+  @@index([loyalty_program_id])
 }
 
 /// Caché local de plantillas aprobadas en Meta.
@@ -22790,4 +22856,532 @@ model attendance_consents {
 
   @@unique([store_id, user_id, version])
   @@index([user_id])
+}
+
+// ===== Tarjeta de fidelidad (QUI-1492, odd/tasks/fidelidad.md) =====
+// Estados en VARCHAR con CHECK en la migración; los índices únicos parciales
+// tampoco los modela Prisma y se nombran en cada modelo. Las columnas de quién
+// hizo algo (`*_by`, `actor_user_id`) guardan el usuario sin llave foránea.
+
+/// Interruptores de la tienda. Sin fila, apagada.
+model store_loyalty_settings {
+  store_id             Int       @id
+  enabled              Boolean   @default(false)
+  /// Lo apaga el súper administrador para esta tienda.
+  blocked              Boolean   @default(false)
+  offer_on_store_qr    Boolean   @default(true)
+  offer_after_checkout Boolean   @default(true)
+  offer_own_qr         Boolean   @default(true)
+  redeem_requires_card Boolean   @default(false)
+  qr_url               String?   @db.VarChar(500)
+  qr_generated_at      DateTime? @db.Timestamptz(6)
+  updated_by           Int?
+  created_at           DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+}
+
+/// Es de la organización: varias sedes pueden compartirlo.
+model loyalty_programs {
+  id                 Int       @id @default(autoincrement())
+  public_id          String    @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organization_id    Int
+  owner_store_id     Int
+  name               String    @db.VarChar(80)
+  /// draft | active | paused | ended
+  status             String    @default("draft") @db.VarChar(20)
+  current_version_id Int?
+  card_title         String?   @db.VarChar(40)
+  bg_color           String?   @db.VarChar(9)
+  fg_color           String?   @db.VarChar(9)
+  accent_color       String?   @db.VarChar(9)
+  logo_s3_key        String?   @db.VarChar(500)
+  icon               String?   @db.VarChar(60)
+  starts_at          DateTime? @db.Timestamptz(6)
+  ends_at            DateTime? @db.Timestamptz(6)
+  created_by         Int?
+  updated_by         Int?
+  created_at         DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization    organizations              @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  owner_store     stores                     @relation("loyalty_programs_owner_store", fields: [owner_store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  current_version loyalty_program_versions?  @relation("loyalty_programs_current_version", fields: [current_version_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  versions        loyalty_program_versions[] @relation("loyalty_program_versions_program")
+  stores          loyalty_program_stores[]
+  accounts        loyalty_accounts[]
+  benefits        loyalty_benefits[]
+  crm_campaigns   crm_campaigns[]
+
+  @@index([organization_id, status])
+  @@index([owner_store_id])
+  @@index([current_version_id])
+}
+
+/// Reglas de un programa. No se edita: cambiarlas crea otra versión.
+model loyalty_program_versions {
+  id                  Int      @id @default(autoincrement())
+  program_id          Int
+  version             Int
+  /// purchase | amount | product
+  earn_mode           String   @db.VarChar(20)
+  min_purchase        Decimal  @default(0) @db.Decimal(12, 2)
+  amount_per_stamp    Decimal? @db.Decimal(12, 2)
+  max_stamps_per_sale Int      @default(1)
+  /// 3 a 20
+  stamps_required     Int
+  /// 0 a 3, y al menos dos menos que `stamps_required`.
+  welcome_stamps      Int      @default(0)
+  cooldown_minutes    Int      @default(0)
+  /// Meses sin comprar para que venza la tarjeta. Vacío: nunca.
+  inactivity_months   Int?
+  /// product | percent | fixed | store_credit
+  reward_type         String   @db.VarChar(20)
+  reward_product_id   Int?
+  reward_variant_id   Int?
+  reward_value        Decimal? @db.Decimal(12, 2)
+  reward_max_discount Decimal? @db.Decimal(12, 2)
+  /// 1 a 365
+  claim_days          Int
+  /// restart | stop
+  on_complete         String   @default("restart") @db.VarChar(20)
+  terms_text          String?  @db.Text
+  created_by          Int?
+  created_at          DateTime @default(now()) @db.Timestamptz(6)
+
+  program        loyalty_programs              @relation("loyalty_program_versions_program", fields: [program_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reward_product products?                     @relation(fields: [reward_product_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reward_variant product_variants?             @relation(fields: [reward_variant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  current_of     loyalty_programs[]            @relation("loyalty_programs_current_version")
+  items          loyalty_program_items[]
+  store_items    loyalty_program_store_items[]
+  accounts       loyalty_accounts[]
+  rewards        loyalty_rewards[]
+
+  @@unique([program_id, version])
+  @@index([reward_product_id])
+  @@index([reward_variant_id])
+}
+
+/// Productos o categorías que dan sello: exactamente uno de los dos (CHECK).
+/// Únicos parciales: `loyalty_program_items_version_product_uq` y `…_category_uq`.
+model loyalty_program_items {
+  id          Int  @id @default(autoincrement())
+  version_id  Int
+  product_id  Int?
+  category_id Int?
+
+  program_version loyalty_program_versions @relation(fields: [version_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  product         products?                @relation(fields: [product_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  category        categories?              @relation(fields: [category_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([version_id])
+  @@index([product_id])
+  @@index([category_id])
+}
+
+/// Sedes de un programa. Único parcial `loyalty_program_stores_active_store_uq`:
+/// una sede tiene un solo programa activo.
+model loyalty_program_stores {
+  program_id Int
+  store_id   Int
+  active     Boolean   @default(true)
+  joined_by  Int?
+  joined_at  DateTime  @default(now()) @db.Timestamptz(6)
+  left_at    DateTime? @db.Timestamptz(6)
+
+  program loyalty_programs @relation(fields: [program_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store   stores           @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([program_id, store_id])
+  @@index([store_id])
+}
+
+/// El producto equivalente en cada sede: los productos son de una tienda.
+/// Únicos en la migración: `loyalty_program_store_items_scope_uq` y
+/// `loyalty_program_store_items_reward_uq` (un solo premio por sede y versión).
+model loyalty_program_store_items {
+  id         Int    @id @default(autoincrement())
+  version_id Int
+  store_id   Int
+  /// earn | reward
+  role       String @db.VarChar(10)
+  product_id Int
+  variant_id Int?
+
+  program_version loyalty_program_versions @relation(fields: [version_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store           stores                   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  product         products                 @relation(fields: [product_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant         product_variants?        @relation(fields: [variant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([version_id, store_id])
+  @@index([store_id])
+  @@index([product_id])
+  @@index([variant_id])
+}
+
+/// La tarjeta de un cliente en un programa. Único parcial
+/// `loyalty_accounts_program_phone_uq`: un celular, una tarjeta sin cerrar.
+model loyalty_accounts {
+  id                Int       @id @default(autoincrement())
+  public_id         String    @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organization_id   Int
+  program_id        Int
+  customer_id       Int
+  /// HMAC del celular en E.164, nunca el número.
+  phone_key         String?   @db.Char(64)
+  /// active | blocked | closed
+  status            String    @default("active") @db.VarChar(20)
+  cycle_no          Int       @default(1)
+  cycle_version_id  Int
+  /// Copia de la suma de `loyalty_ledger`; puede quedar en negativo.
+  stamps_balance    Int       @default(0)
+  last_earned_at    DateTime? @db.Timestamptz(6)
+  terms_accepted_at DateTime? @db.Timestamptz(6)
+  terms_version     String?   @db.VarChar(20)
+  terms_source      String?   @db.VarChar(20)
+  notices_enabled   Boolean   @default(true)
+  enrolled_store_id Int
+  closed_at         DateTime? @db.Timestamptz(6)
+  created_at        DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization   organizations              @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  program        loyalty_programs           @relation(fields: [program_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  customer       users                      @relation("loyalty_accounts_customer", fields: [customer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cycle_version  loyalty_program_versions   @relation(fields: [cycle_version_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  enrolled_store stores                     @relation("loyalty_accounts_enrolled_store", fields: [enrolled_store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cards          loyalty_cards[]
+  ledger         loyalty_ledger[]
+  evaluations    loyalty_evaluations[]
+  rewards        loyalty_rewards[]
+  benefits       loyalty_benefit_accounts[]
+  notices        loyalty_notices[]
+
+  @@unique([program_id, customer_id])
+  @@index([program_id, status, stamps_balance])
+  @@index([program_id, last_earned_at])
+  @@index([customer_id])
+  @@index([organization_id])
+  @@index([cycle_version_id])
+  @@index([enrolled_store_id])
+}
+
+/// Cada enlace entregado de una tarjeta.
+model loyalty_cards {
+  id            Int       @id @default(autoincrement())
+  public_id     String    @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  account_id    Int
+  token_hash    String    @unique @db.Char(64)
+  /// Cifrado con `LOYALTY_ENCRYPTION_KEY`, para volver a mostrar el enlace.
+  token_enc     String    @db.Text
+  scan_code     String    @unique @db.VarChar(24)
+  /// new | unconfirmed | confirmed | revoked
+  link_status   String    @default("new") @db.VarChar(20)
+  confirmed_by  Int?
+  confirmed_at  DateTime? @db.Timestamptz(6)
+  confirmed_how String?   @db.VarChar(20)
+  /// store_qr | table_qr | own_qr | checkout | pos
+  created_via   String    @db.VarChar(20)
+  created_at    DateTime  @default(now()) @db.Timestamptz(6)
+  revoked_at    DateTime? @db.Timestamptz(6)
+
+  account loyalty_accounts      @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  orders  loyalty_card_orders[]
+  passes  loyalty_passes[]
+
+  @@index([account_id])
+}
+
+/// Qué compras puede ver un enlace sin confirmar.
+model loyalty_card_orders {
+  card_id  Int
+  order_id Int
+
+  card  loyalty_cards @relation(fields: [card_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  order orders        @relation(fields: [order_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([card_id, order_id])
+  @@index([order_id])
+}
+
+/// Libro de sellos. La base rechaza editar y borrar (disparador): corregir es
+/// agregar. Único parcial `loyalty_ledger_source_uq` por venta y secuencia.
+model loyalty_ledger {
+  id              BigInt   @id @default(autoincrement())
+  account_id      Int
+  organization_id Int
+  store_id        Int
+  cycle_no        Int
+  /// welcome | purchase | reversal | complete | reward_void | manual | expire | campaign_close
+  kind            String   @db.VarChar(20)
+  /// Nunca 0.
+  stamps          Int
+  /// order | layaway | reward | manual | system
+  source_type     String   @db.VarChar(20)
+  source_id       Int?
+  source_seq      Int      @default(0)
+  reward_id       Int?
+  benefit_id      Int?
+  reason          String?  @db.VarChar(200)
+  actor_user_id   Int?
+  idempotency_key String   @unique @db.VarChar(120)
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  account      loyalty_accounts  @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  organization organizations     @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store        stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reward       loyalty_rewards?  @relation(fields: [reward_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  benefit      loyalty_benefits? @relation(fields: [benefit_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([account_id, id])
+  @@index([organization_id])
+  @@index([store_id])
+  @@index([reward_id])
+  @@index([benefit_id])
+}
+
+/// Una fila por venta: cuántos sellos le tocaron y por qué.
+model loyalty_evaluations {
+  id                     Int       @id @default(autoincrement())
+  /// order | layaway
+  source_type            String    @db.VarChar(20)
+  source_id              Int
+  store_id               Int
+  account_id             Int?
+  /// done | skipped
+  status                 String    @db.VarChar(20)
+  reason_code            String?   @db.VarChar(40)
+  qualifying_amount      Decimal   @default(0) @db.Decimal(12, 2)
+  desired_stamps         Int       @default(0)
+  net_stamps             Int       @default(0)
+  paid_at                DateTime? @db.Timestamptz(6)
+  customer_id_at_payment Int?
+  evaluated_at           DateTime  @default(now()) @db.Timestamptz(6)
+  /// Versión del programa con que se midió: la conserva al volver a evaluarla. 0 = sin medir.
+  version                Int       @default(1)
+
+  store   stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  account loyalty_accounts? @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([source_type, source_id])
+  @@index([account_id, paid_at])
+  @@index([store_id, evaluated_at])
+}
+
+/// Un premio ganado, con copia de lo que se prometió. Único parcial
+/// `loyalty_rewards_account_cycle_uq`: uno vigente por ciclo.
+model loyalty_rewards {
+  id                    Int       @id @default(autoincrement())
+  public_id             String    @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organization_id       Int
+  account_id            Int
+  program_version_id    Int
+  cycle_no              Int
+  /// cycle | campaign | manual
+  source                String    @db.VarChar(20)
+  benefit_id            Int?
+  earned_store_id       Int
+  earned_source_type    String?   @db.VarChar(20)
+  earned_source_id      Int?
+  /// product | percent | fixed | store_credit
+  reward_type           String    @db.VarChar(20)
+  product_id            Int?
+  variant_id            Int?
+  product_name          String?   @db.VarChar(255)
+  reward_value          Decimal?  @db.Decimal(12, 2)
+  max_discount          Decimal?  @db.Decimal(12, 2)
+  /// Lo que vale si el producto se archiva.
+  fallback_value        Decimal?  @db.Decimal(12, 2)
+  /// available | reserved | used | expired | voided | credited
+  status                String    @default("available") @db.VarChar(20)
+  expires_at            DateTime? @db.Timestamptz(6)
+  reserved_at           DateTime? @db.Timestamptz(6)
+  order_id              Int?
+  used_store_id         Int?
+  used_at               DateTime? @db.Timestamptz(6)
+  used_by               Int?
+  discount_gross        Decimal?  @db.Decimal(12, 2)
+  cost_amount           Decimal?  @db.Decimal(12, 2)
+  wallet_transaction_id Int?      @unique
+  created_at            DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization       organizations            @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  account            loyalty_accounts         @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  program_version    loyalty_program_versions @relation(fields: [program_version_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  benefit            loyalty_benefits?        @relation(fields: [benefit_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  earned_store       stores                   @relation("loyalty_rewards_earned_store", fields: [earned_store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  used_store         stores?                  @relation("loyalty_rewards_used_store", fields: [used_store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  product            products?                @relation(fields: [product_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  variant            product_variants?        @relation(fields: [variant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  order              orders?                  @relation(fields: [order_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  wallet_transaction wallet_transactions?     @relation(fields: [wallet_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  ledger             loyalty_ledger[]
+  coupons            coupons[]
+
+  @@index([account_id, status])
+  @@index([status, expires_at])
+  @@index([order_id])
+  @@index([organization_id])
+  @@index([program_version_id])
+  @@index([benefit_id])
+  @@index([earned_store_id])
+  @@index([used_store_id])
+  @@index([product_id])
+  @@index([variant_id])
+}
+
+/// Quién firma los pases: Vendix o una organización. Lo `*_enc` va cifrado con
+/// `LOYALTY_ENCRYPTION_KEY` y nunca vuelve a una pantalla. Los datos de Apple
+/// quedan listos, sin nada que los use (T268). Únicos parciales: un emisor
+/// activo de plataforma y uno por organización, por billetera.
+model loyalty_wallet_issuers {
+  id                    Int       @id @default(autoincrement())
+  /// apple | google
+  platform              String    @db.VarChar(10)
+  /// platform | organization
+  owner                 String    @db.VarChar(20)
+  organization_id       Int?
+  label                 String    @db.VarChar(80)
+  // Apple
+  team_id               String?   @db.VarChar(20)
+  pass_type_id          String?   @db.VarChar(120)
+  cert_enc              String?   @db.Text
+  key_pass_enc          String?   @db.Text
+  cert_serial           String?   @db.VarChar(80)
+  cert_expires_at       DateTime? @db.Timestamptz(6)
+  // Google
+  issuer_id             String?   @db.VarChar(40)
+  service_account_email String?   @db.VarChar(255)
+  key_id                String?   @db.VarChar(80)
+  // Los dos
+  key_enc               String?   @db.Text
+  multi_brand_approved  Boolean   @default(false)
+  approval_note         String?   @db.VarChar(500)
+  approved_by           Int?
+  approved_at           DateTime? @db.Timestamptz(6)
+  /// draft | testing | active | disabled | revoked
+  status                String    @default("draft") @db.VarChar(20)
+  last_check_at         DateTime? @db.Timestamptz(6)
+  last_error            String?   @db.VarChar(500)
+  created_at            DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization organizations?   @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  passes       loyalty_passes[]
+
+  @@index([organization_id])
+}
+
+/// La copia de una tarjeta en una billetera. Índice parcial de la cola:
+/// `loyalty_passes_pending_idx` (`synced_version < content_version`).
+model loyalty_passes {
+  id              Int       @id @default(autoincrement())
+  serial          String    @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  card_id         Int
+  /// apple | google
+  platform        String    @db.VarChar(10)
+  issuer_id       Int
+  object_ref      String?   @db.VarChar(255)
+  /// created | installed | removed | voided
+  status          String    @default("created") @db.VarChar(20)
+  content_hash    String?   @db.Char(64)
+  content_version BigInt    @default(0)
+  synced_version  BigInt    @default(0)
+  next_attempt_at DateTime? @db.Timestamptz(6)
+  attempts        Int       @default(0)
+  last_error      String?   @db.VarChar(500)
+  installed_at    DateTime? @db.Timestamptz(6)
+  removed_at      DateTime? @db.Timestamptz(6)
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  card   loyalty_cards          @relation(fields: [card_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  issuer loyalty_wallet_issuers @relation(fields: [issuer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([card_id, platform])
+  @@index([issuer_id])
+}
+
+/// Beneficio de una campaña: doble sello, premio adelantado o cupón.
+model loyalty_benefits {
+  id          Int       @id @default(autoincrement())
+  program_id  Int
+  store_id    Int
+  campaign_id Int?      @unique
+  /// double_stamp | early_reward | coupon
+  kind        String    @db.VarChar(20)
+  multiplier  Int       @default(1)
+  coupon_id   Int?
+  message     String?   @db.VarChar(160)
+  starts_at   DateTime  @db.Timestamptz(6)
+  ends_at     DateTime? @db.Timestamptz(6)
+  created_by  Int?
+  created_at  DateTime  @default(now()) @db.Timestamptz(6)
+
+  program  loyalty_programs           @relation(fields: [program_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store    stores                     @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  campaign crm_campaigns?             @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  coupon   coupons?                   @relation(fields: [coupon_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  accounts loyalty_benefit_accounts[]
+  ledger   loyalty_ledger[]
+  rewards  loyalty_rewards[]
+
+  @@index([program_id])
+  @@index([store_id])
+  @@index([coupon_id])
+}
+
+/// A quién le llegó un beneficio y si ya lo usó.
+model loyalty_benefit_accounts {
+  benefit_id Int
+  account_id Int
+  /// active | used | ended
+  status     String   @default("active") @db.VarChar(20)
+  source_id  Int?
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  benefit loyalty_benefits @relation(fields: [benefit_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  account loyalty_accounts @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([benefit_id, account_id])
+  @@index([account_id])
+}
+
+/// Cada aviso a un cliente, por un solo medio y sin repetirse (`dedupe_key`).
+model loyalty_notices {
+  id              Int       @id @default(autoincrement())
+  organization_id Int
+  store_id        Int
+  account_id      Int
+  kind            String    @db.VarChar(30)
+  /// service | commercial
+  class           String    @db.VarChar(20)
+  /// card | google | apple | whatsapp | email
+  channel         String    @db.VarChar(20)
+  campaign_id     Int?
+  dedupe_key      String    @unique @db.VarChar(160)
+  /// scheduled | sending | sent | skipped | failed
+  status          String    @default("scheduled") @db.VarChar(20)
+  skip_reason     String?   @db.VarChar(60)
+  not_before      DateTime? @db.Timestamptz(6)
+  sent_at         DateTime? @db.Timestamptz(6)
+  crm_message_id  Int?
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization organizations    @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store        stores           @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  account      loyalty_accounts @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  campaign     crm_campaigns?   @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  crm_message  crm_messages?    @relation(fields: [crm_message_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([account_id, sent_at])
+  @@index([status, not_before])
+  @@index([organization_id])
+  @@index([store_id])
+  @@index([campaign_id])
+  @@index([crm_message_id])
 }

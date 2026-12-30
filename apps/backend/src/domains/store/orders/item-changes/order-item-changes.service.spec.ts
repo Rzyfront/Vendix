@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { OrderItemChangesService } from './order-item-changes.service';
 import { OrdersService } from '../orders.service';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
+import { PRODUCT_COUPON_CASES, burger, productCouponValidation } from '../../../../testing/product-coupon.fixture';
 import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
 
 const ORDER_ID = 100;
@@ -68,6 +69,7 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
   const db: any = {
     orders: { findFirst: jest.fn().mockResolvedValue(order), update: jest.fn() },
     order_events: { findMany: jest.fn().mockResolvedValue([]) },
+    store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
     order_items: {
       findMany: jest.fn().mockResolvedValue(lines),
@@ -562,6 +564,64 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(ctx.db.stock_levels.findMany).not.toHaveBeenCalled();
   });
 
+  describe('QUI-1507 — bajar una bebida que ya salió en la comanda física', () => {
+    const soda = (over: Record<string, any> = {}) =>
+      mkLine(1, {
+        quantity: 3, total_price: 30, skip_kds: false,
+        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, kds_delivery: true },
+        ...over,
+      });
+    const lower = async (o: { mode?: string; task?: any; printed?: boolean } = {}) => {
+      const emitter = { emit: jest.fn() };
+      const ctx = build([soda()], {}, emitter);
+      ctx.db.store_settings.findFirst.mockResolvedValue({
+        settings: { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: o.mode ?? 'selected' } },
+      });
+      ctx.db.stores.findFirst = jest.fn().mockResolvedValue({ industries: ['restaurant'] });
+      ctx.db.order_events.findMany.mockImplementation(async ({ where }: any) =>
+        o.printed !== false && where?.event_type?.in?.includes('kitchen_fired')
+          ? [{
+              event_type: 'kitchen_fired', order_item_id: null,
+              payload: {
+                ticket_ids: [90],
+                paper_items: [{ order_item_id: 1, product_id: 11, product_variant_id: null, quantity: 3 }],
+              },
+            }]
+          : [],
+      );
+      ctx.db.kitchen_print_tasks = {
+        findMany: jest.fn().mockResolvedValue(o.task ? [{ kitchen_ticket_id: 90, ...o.task }] : []),
+        findFirst: jest.fn().mockResolvedValue(o.task ?? null),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      const result: any = await applyV(ctx, { update: [{ order_item_id: 1, quantity: 1 }] });
+      const asked = emitter.emit.mock.calls.filter(([name]) => name === 'kitchen.print_requested').length;
+      return { ctx, result, asked };
+    };
+
+    it('de 3 a 1: la pantalla que guardó imprime la corrección', async () => {
+      const { result, asked } = await lower();
+      expect(result.kitchen.correction_document_ids).toEqual(['90:correction:-1:2:3']);
+      expect(asked).toBe(0);
+    });
+
+    it('si la comanda la sacó el servidor, la corrección sale por la misma impresora', async () => {
+      const { ctx, result, asked } = await lower({
+        task: { status: 'printed', error_code: null, claim_id: null },
+      });
+      expect(result.kitchen.correction_document_ids).toBeUndefined();
+      expect(ctx.db.kitchen_print_tasks.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        kind: 'correction', kitchen_ticket_id: 90, document_id: '90:correction:-1:2:3',
+      });
+      expect(asked).toBe(1);
+    });
+
+    it('con «No», o si aún no había salido, no imprime nada', async () => {
+      expect((await lower({ mode: 'off' })).result.kitchen.correction_document_ids).toBeUndefined();
+      expect((await lower({ printed: false })).result.kitchen.correction_document_ids).toBeUndefined();
+    });
+  });
+
   it('g) descuento line-driven: quitar una línea con descuento lo baja en ese monto', async () => {
     const lines = [mkLine(1, { discount_amount: 10 }), mkLine(2, { discount_amount: 20 })];
     const ctx = build(lines, { discount_amount: 30 });
@@ -573,6 +633,25 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(ctx.orderFlow.recalcOrderTotalsFromActiveLinesInTx).toHaveBeenCalledWith(
       ctx.db, expect.anything(), ORDER_ID, { discountOverride: 20 },
     );
+  });
+
+  it('QUI-1488: quitar una línea revisa lo que la mesa espera del banco; agregar, no', async () => {
+    const payments = [{
+      state: 'pending', amount: 100, gateway_response: { table_session_id: 7, metadata: { awaiting_bank: true } },
+    }];
+    const removing = build([mkLine(1), mkLine(2)], { payments });
+    const error = new VendixHttpException(ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001);
+    const refuses = jest.fn().mockRejectedValue(error);
+    (removing.orderFlow as any).assertAwaitedTransfersStillFitInTx = refuses;
+    await expect(applyV(removing, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' })).rejects.toBe(error);
+    expect(refuses).toHaveBeenCalledWith(removing.db, ORDER_ID);
+
+    // Dos líneas de 20 con impuesto de 2 cada una, más propina de 5.
+    const adding = build([mkLine(1), mkLine(2)], { payments, grand_total: 49 });
+    const untouched = jest.fn();
+    (adding.orderFlow as any).assertAwaitedTransfersStillFitInTx = untouched;
+    await applyV(adding, { update: [{ order_item_id: 1, quantity: 3 }] });
+    expect(untouched).not.toHaveBeenCalled();
   });
 
   it('h) si cancelOrderItemInTx lanza, el error se propaga sin éxito falso', async () => {
@@ -1199,6 +1278,21 @@ describe('OrderItemChangesService (QUI-650)', () => {
     const cp = ctx.coupons.validate.mock.calls[0][0];
     expect(cp.items).toEqual([expect.objectContaining({ product_id: 11, line_total: 10000 })]);
     expect(cp.cart_subtotal).toBe(10000);
+  });
+
+  it.each(PRODUCT_COUPON_CASES)('QUI-1492) al quitar otro producto, el cupón sigue en el suyo: $name', async (test) => {
+    const rows = test.lines.map((l, i) => mkLine(i + 1, {
+      product_id: l.product_id, quantity: 1, unit_price: l.base, final_unit_price: l.gross, total_price: l.base,
+      tax_rate: l.tax.tax_rate, tax_amount_item: l.tax.tax_amount, discount_amount: 1,
+      order_item_taxes: [{ id: i + 1, ...l.tax }],
+    }));
+    const ctx = build([...rows, mkLine(3, { discount_amount: 1 })], { discount_amount: 3, coupon_code: 'PREMIO', coupon_id: 9 });
+    ctx.promotionEngine.quoteDiscounts.mockResolvedValue(test.quote);
+    ctx.coupons.validate.mockImplementation(productCouponValidation(burger.product_id, burger.gross) as any);
+    const { totals } = await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 3 }] });
+    expect((await ctx.coupons.validate.mock.results[0].value).discount_amount).toBe(test.coupon);
+    expect(totals.after.tax).toBeCloseTo(test.tax, 2);
+    expect(test.lines.reduce((s, l) => s + l.base, 0) + totals.after.tax - totals.after.discount).toBeCloseTo(test.paid, 2);
   });
 
   it('QUI-1435) la promoción recibe las unidades de una caja, y ninguna de una lista de cliente', async () => {

@@ -69,6 +69,15 @@ function toIdList(value: unknown): number[] | null {
   return ids;
 }
 
+/**
+ * QUI-1505 — Vexi habla por la cocina: respeta «Qué se entrega desde cocina»
+ * igual que la pantalla.
+ */
+const deliversElsewhere = (who: 'mesero' | 'caja') =>
+  who === 'mesero'
+    ? 'En esta tienda la cocina no entrega este pedido: lo entrega el mesero, desde la cuenta de la mesa o de la estación.'
+    : 'En esta tienda la cocina no entrega este pedido: lo entrega la caja, desde el detalle de la orden.';
+
 /** La salida real de un plato sin receta: cocina no lo entrega desde pendiente. */
 const NO_RECIPE_WAY_OUT =
   'Adjunta la receta con manage_recipe y repite start; si el plato ya está hecho, márcalo ready y después delivered.';
@@ -947,6 +956,10 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               `No se puede aplicar ${action} sobre un ticket en ${ticket.status}. Mira su estado con list_kitchen_tickets.`,
             );
           }
+          if (action === 'delivered') {
+            const who = await kitchenFireService.whoDeliversInstead(ticket);
+            if (who) return previewError(`Ticket #${ticketId}`, deliversElsewhere(who));
+          }
           if (action === 'start' && withoutRecipe.length) {
             return previewError(
               `Ticket #${ticketId}`,
@@ -1020,6 +1033,13 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           } else if (action === 'ready') {
             await kitchenFireService.markReady(ticketId);
           } else if (action === 'delivered') {
+            const who = await kitchenFireService.whoDeliversInstead(ticket);
+            if (who) {
+              return guidedError(
+                deliversElsewhere(who),
+                'Dile a la persona dónde se entrega; no lo intentes de nuevo desde cocina.',
+              );
+            }
             await kitchenFireService.markDelivered(ticketId);
           } else if (action === 'revert') {
             await kitchenFireService.revertTicket(ticketId);

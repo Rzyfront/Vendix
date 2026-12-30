@@ -3035,6 +3035,12 @@ export class PosCheckoutShellComponent {
     // the cashier is never stuck.
     const stateAny = state as any;
     const pendingBookings = (stateAny?.pendingBookings ?? []) as Array<any>;
+    const savedBookingId = (b: any): number => Number(b?.booking_id ?? b?.id) || 0;
+    // QUI-1501 — una cita guardada va en una sola línea: la que ya es de otra
+    // no se le presta a la línea del mismo servicio que no tiene cita.
+    const takenBookingIds = new Set<number>(
+      state.items.map((it: any) => savedBookingId(it.booking)).filter((id) => id > 0),
+    );
     const findBooking = (item: any) => {
       if (item.booking) return item.booking;
       const productId =
@@ -3042,11 +3048,14 @@ export class PosCheckoutShellComponent {
           ? item.product.id
           : Number(item.product?.id);
       const variantId = item.variant_id ?? null;
-      return pendingBookings.find(
+      const found = pendingBookings.find(
         (b: any) =>
           b.product_id === productId &&
-          (variantId == null || b.product_variant_id == null || b.product_variant_id === variantId),
+          (variantId == null || b.product_variant_id == null || b.product_variant_id === variantId) &&
+          !takenBookingIds.has(savedBookingId(b)),
       );
+      if (savedBookingId(found) > 0) takenBookingIds.add(savedBookingId(found));
+      return found;
     };
     /** CP-POS-SVC-BOOKING-001 — build the atomic booking
      *  block for a cart line. Returns undefined when the line has no
@@ -4363,8 +4372,8 @@ export class PosCheckoutShellComponent {
             updated?.order?.order_items ?? [],
             items,
           );
-          // …y de esos, solo los `prepared` que el cajero no marcó "usar
-          // stock". Mandar un retail al KDS le pondría
+          // …y de esos, los de la comanda en papel y los `prepared` que el
+          // cajero no marcó "usar stock". Mandar un retail al KDS le pondría
           // `inventory_consumed_at_fire=true` y el pago dejaría de descontar
           // su stock (ver skill vendix-restaurant-ops).
           const orderItemIds = this.preparedItemIdsFromOrder(
@@ -4598,7 +4607,9 @@ export class PosCheckoutShellComponent {
     return ids;
   }
 
+  /** Lo que se envía a cocina: platos y, en física, lo que solo va en la comanda (QUI-1507). */
   private preparedItemIdsFromOrder(order: any): number[] {
+    const onPaper = new Set<number>(order?.kitchen_paper_pending_item_ids ?? []);
     const items: any[] = order?.order_items ?? [];
     const cart = this.cartState()?.items ?? [];
     const skipKdsKeys = new Set<string>();
@@ -4615,7 +4626,8 @@ export class PosCheckoutShellComponent {
           it?.product?.product_type === 'prepared' ||
           it?.product_type === 'prepared' ||
           // La cuenta de mesa solo trae `item_type` (tipo al crear la línea).
-          it?.item_type === 'prepared',
+          it?.item_type === 'prepared' ||
+          onPaper.has(Number(it?.id)),
       )
       .map((it) => {
         const pid = Number(it?.product_id);

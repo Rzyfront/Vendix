@@ -2547,7 +2547,7 @@ describe('PaymentsService', () => {
 
       // 4.º argumento = id de la orden existente: habilita conservar su cupón
       // aunque se haya desactivado después de aplicarse.
-      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41, expect.any(Array));
+      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41, expect.any(Array), expect.any(Array));
     });
 
     it('assigns a fresh POS order to the locked active session of its cashier', async () => {
@@ -4392,6 +4392,31 @@ describe('PaymentsService', () => {
       expect(orderArg.grand_total).toBe(PERSISTED_GRAND_TOTAL);
       expect(orderArg.grand_total).not.toBe(DTO_TOTAL_ESTIMATE);
       expect(result.payment).toMatchObject({ id: 7 });
+    });
+
+    it.each([
+      ['wallet', [[7, 1]]],
+      // Wompi se anuncia cuando la pasarela confirma: aquí saldría dos veces.
+      ['wompi', []],
+    ])('QUI-1499: el cobro con %s se anuncia a contabilidad %j', async (type, calls) => {
+      arrange();
+      (prisma as any).$transaction = jest.fn(async () => ({
+        success: true,
+        order: { id: 55, order_number: 'ORD Test 002', grand_total: PERSISTED_GRAND_TOTAL, currency: 'COP' },
+        _digitalPaymentPending: true,
+      }));
+      jest.spyOn(service as any, 'processPosPaymentTransaction').mockResolvedValue({
+        id: 7, amount: PERSISTED_GRAND_TOTAL, state: 'succeeded', transaction_id: 't',
+        store_payment_method: { system_payment_method: { type } },
+      });
+      const announce = jest.spyOn(service, 'announceCounterPayment').mockResolvedValue(undefined);
+
+      await service.processPosPayment(
+        { store_id: CONTEXT_STORE_ID, currency: 'COP', customer_id: 77, items: [], payments: [], requires_payment: true } as any,
+        posUser,
+      );
+
+      expect(announce.mock.calls).toEqual(calls);
     });
 
     // La app móvil guarda por aquí y no pide el envío a cocina aparte.

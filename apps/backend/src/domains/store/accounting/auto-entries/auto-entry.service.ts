@@ -1178,6 +1178,12 @@ interface PaidAdvance {
   user_id?: number;
 }
 
+/** Parte de un saldo a favor que venía de un medio de pago. */
+export interface WalletCreditPart {
+  payment_method?: string;
+  amount: number;
+}
+
 /** Ajuste que bajó el saldo de una billetera. */
 interface DebitedWallet {
   wallet_id: number;
@@ -19223,15 +19229,26 @@ export class AutoEntryService {
    * Cuenta que recibe el dinero de una recarga. La que la tienda eligió para las
    * recargas manda siempre. Con la de fábrica (Caja), lo que no entró en
    * efectivo va a la cuenta de su medio. Sin medio: la de recargas.
+   *
+   * `returned`: el saldo que deja una cancelación no es una recarga. Vuelve a la
+   * cuenta de su pago, aunque la tienda haya elegido otra para las recargas.
    */
   private async walletTopUpCashKey(data: {
-    wallet_id: number;
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     payment_method?: string;
+    returned?: boolean;
   }): Promise<string> {
     const topup_key = 'wallet.topup.cash_bank';
     const method = data.payment_method?.trim();
+    const notice = {
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      source_type: 'wallet_transaction.credited',
+      source_id: data.wallet_transaction_id,
+    };
+    if (data.returned) return this.resolveCashBankKey(method, notice);
     const canonical = this.normalizePaymentMethodCode(method);
     if (!method || canonical === 'cash' || canonical === 'wallet') {
       return topup_key;
@@ -19242,32 +19259,41 @@ export class AutoEntryService {
       data.store_id,
     );
     if (configured?.origin === 'user') return topup_key;
-    return this.resolveCashBankKey(method, {
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      source_type: 'wallet.credited',
-      source_id: data.wallet_id,
-    });
+    return this.resolveCashBankKey(method, notice);
   }
 
+  /**
+   * QUI-1499 — un asiento por movimiento: `source_id` es `wallet_transactions.id`.
+   * Hasta entonces era `wallets.id` con origen `wallet.credited` / `wallet.debited`,
+   * y solo entraba el primero de cada cliente. El origen es otro para que el número
+   * de un movimiento nunca se confunda con el de una billetera ya contabilizada.
+   */
   async onWalletCredited(data: {
     wallet_id: number;
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
     reference_type: string;
     payment_method?: string;
+    /** Saldo que dejó una cancelación: un débito por cada medio. Suma `amount`. */
+    payment_parts?: WalletCreditPart[];
     user_id?: number;
   }) {
-    const cash_bank_key = await this.walletTopUpCashKey(data);
+    const returned = !!data.payment_parts?.length;
+    const parts: WalletCreditPart[] = returned
+      ? data.payment_parts!
+      : [{ payment_method: data.payment_method, amount: data.amount }];
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        'Caja/Banco (recarga wallet)',
-        data.amount,
-        0,
-        data.store_id,
+      ...parts.map(async ({ payment_method, amount }) =>
+        this.resolveAccountLine(
+          data.organization_id,
+          await this.walletTopUpCashKey({ ...data, payment_method, returned }),
+          returned ? 'Caja/Banco (saldo a favor por cancelación)' : 'Caja/Banco (recarga wallet)',
+          amount,
+          0,
+          data.store_id,
+        ),
       ),
       this.resolveAccountLine(
         data.organization_id,
@@ -19280,11 +19306,13 @@ export class AutoEntryService {
     ]);
 
     return this.createAutoEntry({
-      source_type: 'wallet.credited',
-      source_id: data.wallet_id,
+      source_type: 'wallet_transaction.credited',
+      source_id: data.wallet_transaction_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      description: `Recarga wallet #${data.wallet_id} - ${data.reference_type}`,
+      description: returned
+        ? `Saldo a favor por cancelación - billetera #${data.wallet_id}`
+        : `Recarga wallet #${data.wallet_id} - ${data.reference_type}`,
       lines,
       user_id: data.user_id,
     });
@@ -19292,8 +19320,8 @@ export class AutoEntryService {
 
   async onWalletDebited(data: {
     wallet_id: number;
-    /** El movimiento de este ajuste en `wallet_transactions`. */
-    wallet_transaction_id?: number;
+    /** El movimiento de este ajuste en `wallet_transactions`: identifica el asiento. */
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
@@ -19321,8 +19349,8 @@ export class AutoEntryService {
     ]);
 
     const entry = await this.createAutoEntry({
-      source_type: 'wallet.debited',
-      source_id: data.wallet_id,
+      source_type: 'wallet_transaction.debited',
+      source_id: data.wallet_transaction_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Pago con wallet #${data.wallet_id}${data.order_id ? ` - Orden #${data.order_id}` : ''}`,
@@ -19356,8 +19384,8 @@ export class AutoEntryService {
       store_id,
       usage: { wallet_id, amount, wallet_transaction_id: data.wallet_transaction_id },
     });
-    // El asiento de un ajuste lleva el id de la billetera: si es el de un ajuste
-    // anterior, este no se registró y no hay nada que trasladar.
+    // El asiento de un ajuste lleva el id de su movimiento, así que nace después
+    // de él. Uno anterior no es de este ajuste: no hay nada que trasladar.
     if (!spend || entry.created_at < spend.spent_at) return;
     for (const part of spend.parts) {
       await this.carryAdvance({

@@ -208,7 +208,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
       const bill = await service.getBill(TOKEN);
       expect(bill.pending_payments).toEqual([
-        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true },
+        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true, awaiting_bank: false, bank_rejected: false },
       ]);
     });
 
@@ -752,6 +752,59 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(10000);
     });
 
+    describe('QUI-1488: el mesero confirmó una transferencia y falta el banco', () => {
+      const awaited = (amount: number, metadata: Record<string, unknown> = {}) => ({
+        id: 5, state: 'pending', amount,
+        gateway_response: { table_session_id: SESSION_ID, metadata: { awaiting_bank: true, ...metadata } },
+      });
+
+      it.each(['wompi', 'cash', 'bank_transfer'])('por el total: no puede pagar otra vez con %s', async (type) => {
+        arrange({ payments: [awaited(TOTAL)] });
+        (service as any).storePaymentMethodsService.findOne.mockResolvedValue({
+          id: 1, state: 'enabled', system_payment_method: { type },
+        });
+        for (const amount of [undefined, TOTAL]) {
+          await expect(
+            service.payTable(TOKEN, { store_payment_method_id: 1, amount } as any),
+          ).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+        }
+        expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('por una parte: solo puede pagar el resto', async () => {
+        arrange({ payments: [awaited(40000)] });
+        await expect(
+          service.payTable(TOKEN, { store_payment_method_id: 1, amount: TOTAL } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL, payable_amount: 20000 });
+        await pay();
+        expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(20000);
+      });
+
+      it('si Pagos la rechazó, puede volver a pagar', async () => {
+        arrange({ payments: [awaited(TOTAL, { bank_rejected_at: '2026-12-29T10:00:00.000Z' })] });
+        await pay();
+        expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(TOTAL);
+      });
+
+      it('la cuenta le dice al celular cuál espera al banco', async () => {
+        arrange({ payments: [awaited(TOTAL)] });
+        const method = { store_payment_method: { system_payment_method: { type: 'bank_transfer' } } };
+        prismaMock.payments.findMany.mockResolvedValue([
+          { ...awaited(40000), ...method },
+          { id: 6, state: 'pending', amount: 20000, gateway_response: { table_session_id: SESSION_ID }, ...method },
+          { ...awaited(9000, { bank_rejected_at: '2026-12-29T10:00:00.000Z' }), id: 7, ...method },
+        ]);
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({
+          pending_payments: [
+            { payment_id: 5, awaiting_bank: true, bank_rejected: false },
+            { payment_id: 6, awaiting_bank: false, bank_rejected: false },
+            { payment_id: 7, awaiting_bank: false, bank_rejected: true },
+          ],
+        });
+      });
+    });
+
     it('orden a crédito: conserva los abonos que no están en los pagos', async () => {
       arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 40000 });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 20000, balance_due: 40000 });
@@ -901,6 +954,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
           firedItemIds: ids,
         }));
         kitchenFireService.emitKitchenFiredAfterCommit = jest.fn();
+        kitchenFireService.sendPendingDeliveryLines = jest.fn().mockResolvedValue(null);
         return (service as any).tryAutoFire(STORE_ID, ORDER_ID);
       };
 
@@ -1109,6 +1163,21 @@ describe('EcommerceTablesController — session_moved en el stream del comensal'
       const projected = (controller as any).projectForDiner(paid);
       expect(projected).toMatchObject({ type: 'session_paid', table_session_id: SOURCE_SESSION_ID });
       expect(projected).not.toHaveProperty('order_id');
+    });
+  });
+
+  describe('QUI-1488: cambió un pago de la cuenta', () => {
+    const changed = (order_id: number, reason = 'payment') => ({ type: 'order.list_updated', data: { order_id, reason } });
+    const binding = { table_id: SOURCE_TABLE_ID, session_id: SOURCE_SESSION_ID, order_id: 888901 };
+
+    it('le avisa solo al comensal de esa cuenta que la vuelva a leer, sin datos', () => {
+      expect(match(changed(888901), binding)).toBe(true);
+      expect(match(changed(888902), binding)).toBe(false);
+      expect(match(changed(888901, 'dispatch'), binding)).toBe(false);
+      expect(match(changed(888901), { ...binding, order_id: null })).toBe(false);
+      const projected = (controller as any).projectForDiner(changed(888901));
+      expect(Object.keys(projected).sort()).toEqual(['ts', 'type']);
+      expect(projected.type).toBe('bill_updated');
     });
   });
 

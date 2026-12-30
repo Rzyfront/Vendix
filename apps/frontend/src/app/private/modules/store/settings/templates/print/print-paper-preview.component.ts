@@ -415,7 +415,7 @@ export class PrintPaperPreviewComponent {
   protected readonly paperLabel = computed(() => {
     const geometry = this.geometry();
     const kind = geometry.is_roll ? 'Rollo' : 'Hoja';
-    return `${kind} de ${geometry.paper_width_mm} mm · imprimible ${geometry.content_width_mm} mm`;
+    return `${kind} de ${geometry.paper_width_mm} mm · imprimible ${geometry.printable_width_mm} mm`;
   });
 
   protected setMode(mode: PrintPreviewMode): void {

@@ -31,7 +31,8 @@ export function kitchenCorrectionDocumentId(
 
 // El cuarto número es opcional: ids emitidos antes de fijar «antes».
 const CORRECTION_RE = new RegExp(
-  `^(\\d+):${KITCHEN_CORRECTION_MARK}:(\\d+):(\\d+)(?::(\\d+))?$`,
+  // QUI-1507 — negativo: una línea que solo va en papel (`kitchen-paper.util.ts`).
+  `^(\\d+):${KITCHEN_CORRECTION_MARK}:(-?\\d+):(\\d+)(?::(\\d+))?$`,
 );
 
 /** `null` = no es un id de corrección válido (comanda normal o basura). */
@@ -41,7 +42,7 @@ export function parseKitchenCorrectionDocumentId(
   const match = CORRECTION_RE.exec(String(documentId));
   if (!match) return null;
   const [ticketId, kitchenTicketItemId, unitsCancelled] = match.slice(1, 4).map(Number);
-  if (ticketId <= 0 || kitchenTicketItemId <= 0 || unitsCancelled <= 0) return null;
+  if (ticketId <= 0 || kitchenTicketItemId === 0 || unitsCancelled <= 0) return null;
   const before = match[4] != null ? Number(match[4]) : null;
   // «antes» tiene que dejar al menos una unidad viva tras la cancelación.
   const unitsBefore = before != null && before > unitsCancelled ? before : null;

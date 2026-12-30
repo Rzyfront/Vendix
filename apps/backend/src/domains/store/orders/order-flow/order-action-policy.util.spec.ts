@@ -93,6 +93,22 @@ function bankTransferPayment(amount: number): NonNullable<OrderActionSnapshot['p
 }
 
 describe('order-action-policy — canPay (B1b)', () => {
+  it('QUI-1488: no cobra una mesa que ya espera una transferencia; si Pagos la rechazó, sí', () => {
+    const awaited = (metadata: Record<string, unknown>, table_session_id: number | null = 7) => ({
+      ...bankTransferPayment(60),
+      state: 'pending',
+      gateway_response: { table_session_id, metadata: { awaiting_bank: true, ...metadata } },
+    });
+    expect(canPay(order({ state: 'draft', payments: [awaited({})] }))).toEqual({
+      enabled: false,
+      reason: 'POS_TABLE_AWAITING_TRANSFER_001',
+    });
+    const rejected = awaited({ bank_rejected_at: '2026-12-29T10:00:00.000Z' });
+    expect(canPay(order({ state: 'draft', payments: [rejected] }))).toEqual({ enabled: true });
+    // Una venta de caja en espera se puede completar con otro medio, como antes.
+    expect(canPay(order({ state: 'pending_payment', payments: [awaited({}, null)] }))).toEqual({ enabled: true });
+  });
+
   it.each(['delivered', 'finished'])(
     'entrega parcial en ruta («%s»): cobrado lo entregado y condonado el resto, no ofrece cobrar $0',
     (state) => {

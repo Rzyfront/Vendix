@@ -133,6 +133,7 @@ function build(o: Opts = {}) {
     invoices: [],
     order_events: [],
     inventory_transactions: [],
+    store_settings: [],
   };
   const table = (name: string) => ({
     findFirst: jest.fn(async ({ where, orderBy }: any = {}) => {
@@ -463,5 +464,52 @@ describe('Venta a crédito: cancelar un producto baja la deuda en todas partes',
     expect(h.reduced()).toHaveLength(0);
     expect(h.announced()).toHaveLength(0);
     expect(h.events[0].payload.debt_lowered).toBeUndefined();
+  });
+});
+
+/** QUI-1488 — como cajero, la transferencia que ya confirmé en la mesa se debe poder verificar cuando llegue. */
+describe('Mesa que espera una transferencia: quitar un producto', () => {
+  const waiting = (amount: number, metadata: Record<string, unknown> = {}, delivered = false) =>
+    build({
+      delivered,
+      installments: [],
+      receivable: false,
+      order: {
+        payment_form: null,
+        refunds: [],
+        payments: [{
+          id: 40, state: 'pending', amount, withheld_amount: 0, receipt_uploaded_at: null,
+          store_payment_method: { system_payment_method: { type: 'bank_transfer', processing_mode: 'ONLINE' } },
+          gateway_response: { table_session_id: 7, metadata: { awaiting_bank: true, ...metadata } },
+        }],
+      },
+    });
+
+  it('no deja la cuenta por debajo de lo que espera', async () => {
+    await expect(waiting(60000).cancel(A)).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+  });
+
+  it('tampoco al cancelar uno ya entregado ni desde cocina', async () => {
+    const error = { errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' };
+    const delivered = (amount: number) => {
+      const h = waiting(amount, {}, true);
+      // El sobrante y la promoción de la mesa tienen sus propias pruebas.
+      jest.spyOn(h.service as any, 'settleAccountAfterDeliveredCancelInTx').mockResolvedValue(undefined);
+      return h;
+    };
+    await expect(delivered(60000).reverse(A)).rejects.toMatchObject(error);
+    await expect(waiting(60000).kitchen([A])).rejects.toMatchObject(error);
+    const reversed = delivered(54000);
+    await reversed.reverse(A);
+    const fromKitchen = waiting(54000);
+    await fromKitchen.kitchen([A]);
+    for (const h of [reversed, fromKitchen]) expect(h.db.orders[0].grand_total).toBe(54000);
+  });
+
+  it('si la transferencia todavía cabe, o Pagos la rechazó, se quita como siempre', async () => {
+    for (const h of [waiting(54000), waiting(60000, { bank_rejected_at: '2026-12-29T10:00:00.000Z' })]) {
+      await h.cancel(A);
+      expect(h.db.orders[0].grand_total).toBe(54000);
+    }
   });
 });

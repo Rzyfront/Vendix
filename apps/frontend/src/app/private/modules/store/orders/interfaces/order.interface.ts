@@ -216,6 +216,13 @@ export interface Order {
    * aún no llegan a su estación. «Enviar a cocina» también las envía.
    */
   kds_delivery_pending_item_ids?: number[];
+  /**
+   * QUI-1507 — cocina física: productos que no se preparan y van en la comanda.
+   * Se envían con «Enviar a cocina», pero la orden no espera por ellos.
+   */
+  kitchen_paper_pending_item_ids?: number[];
+  /** QUI-1507 — comandas ya enviadas con esos productos, para reimprimirlas. */
+  kitchen_paper_ticket_ids?: number[];
   /** Financial accounts share this physical order; they are not child orders. */
   active_financial_split_id?: number | null;
   channel?: OrderChannel;
@@ -1585,6 +1592,8 @@ export type OrderEventType =
   | 'item_ready'
   // QUI-1458 — payload {automatic: true} si la hizo «Entregas automáticas».
   | 'item_delivered'
+  // QUI-1505 — entregado desde la pantalla de cocina sin mesa abierta: payload {station_name, order_item_ids}.
+  | 'kitchen_delivered'
   // QUI-1458 — no se pudo entregar solo: payload {product_name, reason}.
   | 'item_auto_delivery_failed'
   // QUI-1458 — aún no se entrega solo: payload {product_name, waits_for: confirmation|sent|payment}.
@@ -2275,6 +2284,8 @@ export interface ItemChangesApplyResult {
   /** Efectos de cocina del apply (misma forma que `POST /store/kitchen-fire`). */
   kitchen?: {
     kitchen_ticket_ids?: number[];
+    /** QUI-1507 — hojas de corrección de lo que bajó de cantidad y ya salió en papel. */
+    correction_document_ids?: string[];
     stock_warnings?: InsufficientStockItem[];
   };
   /** Algunas respuestas lo traen a nivel raíz; se toleran ambos. */

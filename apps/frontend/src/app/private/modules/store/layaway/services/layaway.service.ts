@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -44,16 +44,18 @@ export class LayawayApiService {
     return this.http.get<ApiResponse<LayawayPlan>>(`${this.api_url}/${id}`);
   }
 
-  create(data: CreateLayawayRequest): Observable<ApiResponse<LayawayPlan>> {
-    return this.http.post<ApiResponse<LayawayPlan>>(this.api_url, data);
+  /** `requestId`: el mismo en cada reintento, para que el servidor guarde una sola vez. */
+  create(data: CreateLayawayRequest, requestId?: string): Observable<ApiResponse<LayawayPlan>> {
+    return this.http.post<ApiResponse<LayawayPlan>>(this.api_url, data, this.once(requestId));
   }
 
   getStats(): Observable<ApiResponse<LayawayStats>> {
     return this.http.get<ApiResponse<LayawayStats>>(`${this.api_url}/stats`);
   }
 
-  makePayment(id: number, data: MakePaymentRequest): Observable<ApiResponse<any>> {
-    return this.http.post<ApiResponse<any>>(`${this.api_url}/${id}/payment`, data);
+  /** `requestId`: ver `create`. */
+  makePayment(id: number, data: MakePaymentRequest, requestId?: string): Observable<ApiResponse<any>> {
+    return this.http.post<ApiResponse<any>>(`${this.api_url}/${id}/payment`, data, this.once(requestId));
   }
 
   modifyInstallments(id: number, data: ModifyInstallmentsRequest): Observable<ApiResponse<LayawayPlan>> {
@@ -66,5 +68,9 @@ export class LayawayApiService {
 
   complete(id: number): Observable<ApiResponse<LayawayPlan>> {
     return this.http.post<ApiResponse<LayawayPlan>>(`${this.api_url}/${id}/complete`, {});
+  }
+
+  private once(requestId?: string): { headers?: HttpHeaders } {
+    return requestId ? { headers: new HttpHeaders({ 'Idempotency-Key': requestId }) } : {};
   }
 }

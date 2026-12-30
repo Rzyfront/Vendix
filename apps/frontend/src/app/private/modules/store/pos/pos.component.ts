@@ -162,7 +162,10 @@ import type { BusinessHours } from '../../../../core/models/store-settings.inter
 import { QuotationsService } from '../quotations/services/quotations.service';
 import { LayawayApiService } from '../layaway/services/layaway.service';
 import { LayawayConfigModalComponent } from './components/layaway-config-modal/layaway-config-modal.component';
+import type { LayawayConfigResult } from './components/layaway-config-modal/layaway-config-modal.component';
 import { CreateLayawayRequest } from '../layaway/interfaces/layaway.interface';
+import { isLayawayAlreadySaved } from '../layaway/utils/layaway-payment.util';
+import { randomUuid } from '../../../../shared/utils/random-uuid.util';
 import {
   PosCashRegisterService,
   CashRegisterSession,
@@ -824,14 +827,17 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
       }
 
       @defer (when showLayawayConfigModal()) {
-        <app-layaway-config-modal
-          [cartItems]="cartState()?.items || []"
-          [cartTotal]="cartSummary().total"
-          [customer]="selectedCustomer()"
-          [isSaving]="loading()"
-          (save)="onLayawayConfigSave($event)"
-          (close)="onLayawayConfigClosed()"
-        ></app-layaway-config-modal>
+        <!-- El @defer no se deshace: sin el @if no cierra ni vuelve a abrir en limpio. -->
+        @if (showLayawayConfigModal()) {
+          <app-layaway-config-modal
+            [cartItems]="cartState()?.items || []"
+            [cartTotal]="cartSummary().total"
+            [customer]="selectedCustomer()"
+            [isSaving]="loading()"
+            (save)="onLayawayConfigSave($event)"
+            (close)="onLayawayConfigClosed()"
+          ></app-layaway-config-modal>
+        }
       }
     </div>
     <!--
@@ -2865,12 +2871,17 @@ export class PosComponent {
     this.showLayawayConfigModal.set(true);
   }
 
-  onLayawayConfigSave(config: any): void {
-    if (!this.cartState() || !this.selectedCustomer()) return;
+  /**
+   * Clave del separado en curso: se conserva, aunque se cierre la ventana, hasta
+   * saber que se guardó. Así reintentar tras una falla de red no crea otro.
+   */
+  private layawayRequestId: string | null = null;
+
+  onLayawayConfigSave(config: LayawayConfigResult): void {
+    // Un segundo toque no crea otro plan ni recibe dos veces el abono inicial.
+    if (this.loading() || !this.cartState() || !this.selectedCustomer()) return;
 
     this.loading.set(true);
-    this.showLayawayConfigModal.set(false);
-    this.focusSearchSoon();
 
     const items = this.cartState()!.items.map((item) => ({
       product_id:
@@ -2887,6 +2898,7 @@ export class PosComponent {
     const dto: CreateLayawayRequest = {
       customer_id: this.selectedCustomer()!.id,
       down_payment_amount: config.down_payment_amount || 0,
+      down_payment_method_id: config.down_payment_method_id,
       notes: config.notes || undefined,
       internal_notes: config.internal_notes || undefined,
       items,
@@ -2897,22 +2909,31 @@ export class PosComponent {
     // layaway.controller.ts @Controller('store/layaway')). El POS solo usa:
     // - create → POST /store/layaway → 'store:layaway:create'
     // (payment/cancel/complete los opera el módulo layaway, no el POS)
+    this.layawayRequestId ??= randomUuid();
     this.layawayService
-      .create(dto)
+      .create(dto, this.layawayRequestId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res: any) => {
           this.loading.set(false);
+          this.layawayRequestId = null;
           const planNumber = res?.data?.plan_number || res?.plan_number || '';
           this.toastService.success(
             `Plan Separé ${planNumber} creado correctamente`,
           );
+          this.onLayawayConfigClosed();
           this.onClearCart();
           this.router.navigate(['/admin/orders/layaway']);
         },
         error: (err: any) => {
           this.loading.set(false);
           this.toastService.error(extractApiErrorMessage(err));
+          if (isLayawayAlreadySaved(err)) {
+            // Se muestra el que ya quedó: otro toque aquí crearía un segundo separado.
+            this.layawayRequestId = null;
+            this.onLayawayConfigClosed();
+            this.router.navigate(['/admin/orders/layaway']);
+          }
         },
       });
   }
@@ -3697,7 +3718,7 @@ export class PosComponent {
         (paymentData as any)?.kitchen_fire;
       if (fireInfo && Number(fireInfo.fired_count) > 0) {
         this.toastService.success(
-          `${fireInfo.fired_count} plato(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
+          `${fireInfo.fired_count} producto(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
         );
         this.kitchenTicketPrint.printAfterFire(
           fireInfo.kitchen_ticket_ids ??
@@ -4789,7 +4810,7 @@ export class PosComponent {
         (shippingData as any)?.kitchen_fire;
       if (fireInfo && Number(fireInfo.fired_count) > 0) {
         this.toastService.success(
-          `${fireInfo.fired_count} plato(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
+          `${fireInfo.fired_count} producto(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
         );
         this.kitchenTicketPrint.printAfterFire(
           fireInfo.kitchen_ticket_ids ??
@@ -5598,8 +5619,13 @@ export class PosComponent {
       // the backend editor creates/updates the `bookings` row in the
       // same $transaction that persists the order_items. Re-agendar
       // sends `booking_id` so the existing row is updated in place.
-      const bookingBlock =
+      const scheduled =
         this.cartBookingsFromChild?.()?.get?.(item?.id) ?? null;
+      // QUI-1501 — una cita ya guardada que no se movió en esta sesión viaja
+      // solo con su id: el servidor la enlaza a la línea recreada y no la cambia.
+      const savedBookingId = Number(item?.booking?.booking_id ?? 0);
+      const keepsBooking = savedBookingId > 0 && !scheduled?.booking_id;
+      const bookingBlock = keepsBooking ? null : scheduled;
 
       return {
         item_type: isCustomItem ? 'custom' : (item?.itemType ?? 'product'),
@@ -5660,6 +5686,7 @@ export class PosComponent {
         // pipeline; the editor DTO only accepts the canonical booking
         // shape (booking_id?, provider_id?, date, start_time, end_time,
         // notes?, service_location_type?).
+        ...(keepsBooking ? { booking: { booking_id: savedBookingId } } : {}),
         ...(bookingBlock
           ? {
               booking: {
@@ -6218,7 +6245,7 @@ export class PosComponent {
     // El cobro no devuelve las líneas: se toman de la venta recién cerrada.
     const lines =
       order.items || order.order_items || this.completedOrder()?.items || [];
-    const items = lines.map(
+    const items = lines.filter((item: any) => !item.cancelled_at).map(
       (item: any) => ({
         sku:
           item.sku ||

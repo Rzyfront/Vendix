@@ -15,6 +15,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
   type Payment = {
     id: number; state: string; amount: number; transaction_id?: string;
     store_payment_method?: { system_payment_method: { processing_mode: string } };
+    gateway_response?: Record<string, unknown>;
   };
   interface Opts {
     /** Producto que se cancela: 3 unidades. El otro producto completa el total. */
@@ -34,6 +35,8 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     kitchen?: Array<{ id: number; status: string; quantity: number; kitchen_ticket_id: number }>;
     /** Plato preparado: con o sin insumos gastados. */
     prepared?: { consumed: boolean };
+    /** QUI-1507 — restaurante de cocina física cuya comanda ya listó las 3 unidades. */
+    paper?: { autoDelivery: boolean };
   }
 
   const build = (o: Opts = {}) => {
@@ -65,7 +68,8 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       refunds: [...refunds], tip_amount: 0, shipping_cost: 0, discount_amount: header.discount_amount,
       remaining_balance: header.remaining ?? null,
       order_items: [line, other].filter((row) => !row.cancelled_at),
-      grand_total: header.grand_total, order_promotions: [], stores: { organization_id: 1 },
+      grand_total: header.grand_total, order_promotions: [],
+      stores: { organization_id: 1, ...(o.paper && { industries: ['restaurant'] }) },
       active_financial_split_id: null, _count: { order_events: o.writtenOff ? 1 : 0 },
     });
     const tx: any = {
@@ -126,6 +130,34 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         create: jest.fn().mockResolvedValue({ id: 5501 }),
       },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      ...(o.paper && {
+        store_settings: {
+          findFirst: jest.fn().mockResolvedValue({
+            settings: {
+              restaurant: {
+                kitchen_mode: 'physical', kds_delivery_mode: 'all', auto_delivery: o.paper.autoDelivery,
+              },
+            },
+          }),
+        },
+        stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
+        order_events: {
+          findMany: jest.fn(async ({ where }: any = {}) =>
+            where?.event_type?.in?.includes('kitchen_fired')
+              ? [{
+                  event_type: 'kitchen_fired', order_item_id: null,
+                  payload: {
+                    ticket_ids: [90],
+                    paper_items: [{ order_item_id: ITEM, product_id: 11, product_variant_id: null, quantity: 3 }],
+                  },
+                }]
+              : []),
+        },
+        kitchen_print_tasks: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      }),
     };
     const prisma: any = {
       ...tx,
@@ -151,9 +183,9 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     const history = { record: jest.fn().mockResolvedValue({ id: 1 }) };
     const money = {
       getOptions: jest.fn(async () => ({
-        now: { paid: payments.reduce((sum, p) => sum + p.amount, 0) },
+        now: { paid: payments.filter((p) => p.state === 'succeeded').reduce((sum, p) => sum + p.amount, 0) },
         blocked_reason: null,
-        payments: payments.map((p) => ({
+        payments: payments.filter((p) => p.state === 'succeeded').map((p) => ({
           id: p.id,
           available: p.amount,
           methods: [
@@ -307,6 +339,32 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       expect(announced()[0]).not.toHaveProperty('cancel_event_id');
     });
 
+    it('QUI-1488: con una transferencia de la mesa en espera no devuelve dinero ni cancela', async () => {
+      const waiting = (metadata: Record<string, unknown> = {}) => build({
+        payments: [
+          { id: 1, state: 'succeeded', amount: 70000 },
+          {
+            id: 2, state: 'pending', amount: 10000,
+            gateway_response: { table_session_id: 5, metadata: { awaiting_bank: true, ...metadata } },
+          },
+        ],
+      });
+      const surplus = { method: 'cash' as const, amount: 10000 };
+      const ctx = waiting();
+      for (const decision of [{}, { surplus }]) {
+        await expect(ctx.cancel(decision)).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+      }
+      expect(ctx.money.refund).not.toHaveBeenCalled();
+      expect(ctx.line.cancelled_at).toBeNull();
+      expect(ctx.header.grand_total).toBe(80000);
+
+      // Rechazada en Pagos ya no se espera: devuelve el sobrante y cancela.
+      const rejected = waiting({ bank_rejected_at: '2026-12-29T10:00:00.000Z' });
+      await rejected.cancel({ surplus });
+      expect(rejected.money.refund).toHaveBeenCalledTimes(1);
+      expect(rejected.line.cancelled_at).toBeInstanceOf(Date);
+    });
+
     it('si el sobrante cambió, no mueve dinero y vuelve a preguntar', async () => {
       const ctx = over();
       await expect(ctx.cancel({ surplus: { method: 'cash', amount: 5000 } })).rejects.toMatchObject({
@@ -359,6 +417,21 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       expect(ctx.money.refund).not.toHaveBeenCalled();
       expect(ctx.line.cancelled_at).toBeNull();
       expect(ctx.header.grand_total).toBe(72000);
+    });
+  });
+
+  describe('QUI-1507 — bebida que ya salió en la comanda física', () => {
+    const cancelOne = async (autoDelivery: boolean) => {
+      const ctx = build({ line: 30000, quantity: 3, paper: { autoDelivery } });
+      return (await ctx.cancel({ quantity: 1, expectedQuantity: 3 })) as any;
+    };
+
+    it('con «Entregas automáticas», cancelar 1 de 3 pide la hoja de corrección', async () => {
+      expect((await cancelOne(true)).kitchen_correction_document_ids).toEqual([`90:correction:-${ITEM}:1:3`]);
+    });
+
+    it('entregada a mano ya la tiene el cliente: no sale otra hoja', async () => {
+      expect((await cancelOne(false)).kitchen_correction_document_ids).toBeUndefined();
     });
   });
 

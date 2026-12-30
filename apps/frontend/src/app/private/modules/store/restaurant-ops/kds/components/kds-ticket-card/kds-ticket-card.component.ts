@@ -27,10 +27,18 @@ import {
   DELIVERY_BUTTON_CLASSES,
   deliveryTurn,
   dishProgress,
+  deliveredElsewhereLabel,
   isDeliveryOnlyTicket,
   isDishDone,
+  isTableTicket,
+  kitchenDeliversTicket,
+  ticketDeliverer,
   ticketDeliveryRank,
 } from '../../utils/kds-item-progress.util';
+import {
+  KDS_DELIVERABLE_DEFAULTS,
+  type KdsDeliverableTypes,
+} from '../../utils/kds-deliverable-types';
 import {
   itemHasActiveRecipe,
   itemInactiveRecipeId,
@@ -87,16 +95,7 @@ export class KdsTicketCardComponent {
   /**
    * Determina si el ticket pertenece a una mesa de salón (table_id != null, table != null o dine_in).
    */
-  readonly isTableTicket = computed<boolean>(() => {
-    const t = this.ticket();
-    return (
-      t.table_id != null ||
-      t.table != null ||
-      t.order?.delivery_type === 'dine_in' ||
-      // QUI-1192: a station attention is served in place, like a table.
-      t.order?.service_session != null
-    );
-  });
+  readonly isTableTicket = computed<boolean>(() => isTableTicket(this.ticket()));
 
   /** QUI-1192 — "Estación <nombre>" when the order belongs to a station attention. */
   readonly stationLabel = computed<string | null>(() => {
@@ -127,34 +126,18 @@ export class KdsTicketCardComponent {
     return null;
   }
 
-  /**
-   * Takeaway-only KDS: "Entregar" se habilita cuando TODOS los items
-   * visibles del ticket son para llevar o la orden completa es de mostrador (direct_delivery sin mesa).
-   */
-  readonly allTakeaway = computed(() => {
-    const ticket = this.ticket();
-    // Cocina entrega mostrador (direct_delivery) y domicilio (home_delivery).
-    // Los de mesa (dine_in) los sirve el mesero: siguen bloqueados.
-    const dt = ticket?.order?.delivery_type;
-    if (!this.isTableTicket() && (dt === 'direct_delivery' || dt === 'home_delivery')) {
-      return true;
-    }
-    const items = ticket?.items ?? [];
-    return (
-      items.length > 0 &&
-      items.every((it) => it.order_item?.is_takeaway === true)
-    );
-  });
-  /** Only explain a disabled delivery; an enabled takeaway ticket has no block. */
-  readonly deliverDisabledReason = computed(() =>
-    this.allTakeaway()
-      ? null
-      : 'Este ticket incluye platos de mesa: entrégalos por ítem desde la mesa. Cocina solo entrega tickets 100% para llevar.',
+  /** QUI-1505 — «Qué se entrega desde cocina» de la tienda. */
+  readonly deliverableTypes = input<KdsDeliverableTypes>(KDS_DELIVERABLE_DEFAULTS);
+  /** ¿La cocina entrega esta comanda completa? Si no, se dice quién la entrega. */
+  readonly canDeliverTicket = computed(() =>
+    kitchenDeliversTicket(this.ticket(), this.deliverableTypes()),
   );
+  readonly deliverer = computed(() => ticketDeliverer(this.ticket()));
+  readonly deliveredElsewhere = computed(() => deliveredElsewhereLabel(this.ticket()));
   /**
    * Gestión avanzada de tickets = admin/encargado: sin
    * `store:kitchen_fire:cancel` el botón Cancelar queda visible pero
-   * deshabilitado con motivo (patrón `deliverDisabledReason`), nunca un 403
+   * deshabilitado con motivo, nunca un 403
    * por sorpresa. Roles con permiso ven cero cambios.
    */
   private readonly authFacade = inject(AuthFacade);
@@ -380,19 +363,22 @@ export class KdsTicketCardComponent {
 
   /** Una línea de entrega se puede entregar mientras espera («ready») en un ticket abierto. */
   canDeliverItem(item: KitchenTicketItem): boolean {
-    return canStationDeliver(this.ticket(), item);
+    return canStationDeliver(this.ticket(), item, this.deliverableTypes());
   }
 
   /** R48 — lo que la estación puede entregar va primero y resaltado. */
-  readonly items = computed(() => byDeliveryTurn(this.ticket()));
-  readonly canDispatch = computed(() => ticketDeliveryRank(this.ticket()) === 0);
-  /** Ya listo y con mesa abierta: falta que el mesero lo lleve. Va atenuado. */
-  readonly waitsForWaiter = computed(() => ticketDeliveryRank(this.ticket()) === 2);
+  readonly items = computed(() => byDeliveryTurn(this.ticket(), this.deliverableTypes()));
+  private readonly deliveryRank = computed(() =>
+    ticketDeliveryRank(this.ticket(), this.deliverableTypes()),
+  );
+  readonly canDispatch = computed(() => this.deliveryRank() === 0);
+  /** Ya listo y lo entrega otra persona (mesero o caja). Va atenuado. */
+  readonly waitsForOther = computed(() => this.deliveryRank() === 2);
   readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
   readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
 
   deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
-    return deliveryTurn(this.ticket(), item);
+    return deliveryTurn(this.ticket(), item, this.deliverableTypes());
   }
 
   /** QUI-1327 — «N de M listos». */
@@ -460,7 +446,7 @@ export class KdsTicketCardComponent {
   }
 
   onDeliver(): void {
-    if (this.isMutating()) return;
+    if (this.isMutating() || !this.canDeliverTicket()) return;
     this.deliverClicked.emit(this.ticket());
   }
 

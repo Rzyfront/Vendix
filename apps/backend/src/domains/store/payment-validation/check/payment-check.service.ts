@@ -1020,6 +1020,7 @@ const SOURCE_LABELS: Record<Exclude<PaymentSourceType, 'order_payment'>, string>
   service_deposit: 'Anticipo de reserva',
   ar_payment: 'Abono de cartera',
   route_stop: 'Cobro en ruta',
+  wallet_topup: 'Recarga de saldo',
 };
 
 /** El pago que la persona ya eligió en esta consulta. */

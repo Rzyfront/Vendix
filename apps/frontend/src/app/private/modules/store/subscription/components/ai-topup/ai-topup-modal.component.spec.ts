@@ -411,20 +411,56 @@ describe('AiTopupModalComponent', () => {
     expect(fixture.debugElement.query(By.directive(ModalComponent)).componentInstance.showCloseButton()).toBeFalse();
   });
 
-  it('warns that both could be charged before leaving a payment the bank is working on', () => {
+  it('QUI-1475: while the bank works on a payment there is no way to pay another, only to ask again', () => {
+    for (const payment_method of ['checkout', 'card'] as const) {
+      summary.topups = [topup('pending', { payment_method })];
+      const modal = create();
+      expect(modal.step()).toBe('pending');
+      expect(text()).toContain('Podrás hacer otra recarga cuando el banco apruebe o rechace este pago');
+      expect(text()).toContain('3 días como máximo');
+      expect(text()).not.toContain('ntentar de nuevo');
+      expect(payButton()).toBeUndefined();
+
+      service.confirm.and.returnValue(answer(topup('pending', { payment_method })));
+      modal.checkAgain();
+      fixture.detectChanges();
+      expect(modal.step()).toBe('pending');
+      expect(text()).toContain('Tu banco sigue procesando el pago');
+      expect(service.abandon).not.toHaveBeenCalled();
+
+      service.confirm.and.returnValue(answer(topup('failed', { payment_method })));
+      modal.checkAgain();
+      fixture.detectChanges();
+      expect(modal.step()).toBe('failed');
+      expect(text()).not.toContain('sigue procesando');
+      fixture.destroy();
+    }
+  });
+
+  it('QUI-1475: choosing another size when the bank already has the payment shows its status', () => {
+    const modal = create();
+    const window = buyInWindow();
+    service.confirm.and.returnValue(answer(unfinished()));
+    window.onPending!({ status: '' });
+    service.abandon.and.returnValue(answer(topup('pending', { payment_method: 'checkout' })));
+    modal.leavePayment();
+
+    expect(service.abandon).toHaveBeenCalledOnceWith(7);
+    expect(modal.step()).toBe('pending');
+  });
+
+  it('QUI-1475: a payment the bank never answered frees the store and says what happens if it is approved', () => {
+    const expired = topup('failed', { payment_method: 'checkout', failure_reason: 'bank_timeout' });
     summary.topups = [topup('pending', { payment_method: 'checkout' })];
     const modal = create();
-    expect(modal.step()).toBe('pending');
-
-    modal.confirmingLeave.set(true);
+    service.confirm.and.returnValue(answer(expired));
+    modal.checkAgain();
     fixture.detectChanges();
-    expect(text()).toContain('te cobraría los dos');
-    expect(service.abandon).not.toHaveBeenCalled();
 
-    service.abandon.and.returnValue(answer(topup('failed', { payment_method: 'checkout' })));
+    expect(text()).toContain('Tu banco no respondió a tiempo');
+    expect(text()).toContain('sus tokens se suman solos');
     summary.topups = [];
-    modal.leavePayment();
-    expect(service.abandon).toHaveBeenCalledOnceWith(7, true);
+    modal.chooseAgain();
     expect(modal.step()).toBe('offer');
   });
 

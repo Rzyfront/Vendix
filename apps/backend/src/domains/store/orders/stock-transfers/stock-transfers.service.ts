@@ -572,6 +572,13 @@ export class StockTransfersService {
           tx,
         );
 
+        const arrival = await transferArrivalCosts(
+          tx,
+          item,
+          stockTransfer.to_location_id,
+          item.quantity,
+          Number(sourceStockUpdate.cost_snapshot?.unit_cost || 0),
+        );
         await this.stockLevelManager.updateStock(
           {
             product_id: item.product_id,
@@ -584,7 +591,7 @@ export class StockTransfersService {
             create_movement: true,
             from_location_id: stockTransfer.from_location_id,
             to_location_id: stockTransfer.to_location_id,
-            unit_cost: Number(sourceStockUpdate.cost_snapshot?.unit_cost || 0),
+            ...arrival,
           },
           tx,
         );
@@ -1187,6 +1194,13 @@ export class StockTransfersService {
         for (const entry of plan) {
           if (entry.quantity_dispatched <= 0) continue;
           const unitCost = sourceCosts.get(entry.line.id) ?? 0;
+          const arrival = await transferArrivalCosts(
+            tx,
+            entry.line,
+            stockTransfer.to_location_id as number,
+            entry.quantity_dispatched,
+            unitCost,
+          );
           await this.stockLevelManager.updateStock(
             {
               product_id: entry.line.product_id,
@@ -1199,7 +1213,7 @@ export class StockTransfersService {
               create_movement: true,
               from_location_id: stockTransfer.from_location_id,
               to_location_id: stockTransfer.to_location_id ?? undefined,
-              unit_cost: unitCost,
+              ...arrival,
             },
             tx,
           );
@@ -1446,17 +1460,13 @@ export class StockTransfersService {
             Number(source.cost_snapshot?.unit_cost || 0) || unitCost;
         }
 
-        // Lo repuesto pudo salir a otro costo: no pisa el de lo ya recibido.
-        const arrival =
-          Number(line.quantity_replaced ?? 0) > 0
-            ? await transferArrivalCosts(
-                tx,
-                line,
-                stockTransfer.to_location_id as number,
-                entry.quantity,
-                unitCost,
-              )
-            : { unit_cost: unitCost };
+        const arrival = await transferArrivalCosts(
+          tx,
+          line,
+          stockTransfer.to_location_id as number,
+          entry.quantity,
+          unitCost,
+        );
         await this.stockLevelManager.updateStock(
           {
             product_id: line.product_id,
@@ -1798,9 +1808,22 @@ export class StockTransfersService {
       if (wasDispatched) {
         // Lo despachado y no recibido vuelve al origen; lo recibido ya está en
         // destino y no se toca. Una salida externa es terminal y no llega acá.
+        // Vuelve al costo con el que salió, aunque el origen haya comprado a otro.
+        const exitCosts = await transferExitCosts(
+          tx,
+          stockTransfer,
+          stockTransfer.stock_transfer_items,
+        );
         for (const item of stockTransfer.stock_transfer_items) {
           const pending = pendingQuantity(item);
           if (pending <= 0) continue;
+          const arrival = await transferArrivalCosts(
+            tx,
+            item,
+            stockTransfer.from_location_id,
+            pending,
+            await transferUnitCost(tx, stockTransfer, item, exitCosts),
+          );
           await this.stockLevelManager.updateStock(
             {
               product_id: item.product_id,
@@ -1813,6 +1836,7 @@ export class StockTransfersService {
               create_movement: true,
               from_location_id: stockTransfer.from_location_id,
               to_location_id: stockTransfer.to_location_id ?? undefined,
+              ...arrival,
             },
             tx,
           );

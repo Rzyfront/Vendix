@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { AuditResource, type AuditService } from '@common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { couponDiscountByLine } from '../../coupons/coupon-line-discount.util';
 import type { CouponsService } from '../../coupons/coupons.service';
 import type { PromotionEngineService } from '../../promotions/promotion-engine/promotion-engine.service';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
@@ -11,6 +12,7 @@ import { syncOrderPromotionUsage } from '../../promotions/promotion-usage.util';
 import { linePackStockUnits } from '../../products/services/packaging.util';
 import { roundMoney } from '../../products/services/price-unit.util';
 import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
+import { resolveGrossPromotionByLine } from '../../taxes/utils/order-discount-tax.util';
 import type { ApplyOrderCouponDto } from '../dto/apply-order-coupon.dto';
 import { SETTLED_PAYMENT_STATES } from '../order-flow/order-cancellation-policy.util';
 import type { OrderSseService } from '../services/order-sse.service';
@@ -40,6 +42,7 @@ export interface ApplyOrderCouponDeps {
       promotionTotal: number;
       promotionByLine: number[] | null;
       couponTotal: number;
+      couponByLine?: number[] | null;
     } | null,
   ) => {
     lines: ApplyOrderCouponPlannedLine[];
@@ -372,6 +375,7 @@ export async function executeApplyOrderCoupon(
   let couponId: number | null =
     codePromotionId != null ? primaryExistingCouponId : null;
   let couponDiscount = 0;
+  let couponByLine: number[] | null = null;
   let validatedCouponCode: string | null = null;
 
   if (nextCouponCode) {
@@ -379,18 +383,25 @@ export async function executeApplyOrderCoupon(
       0,
       deps.grossOfPlannedLines(plannedLines) - promotionDiscount,
     );
-    const cartItems = activeItems
+    const lineGross = plannedLines.map((line) =>
+      roundMoney(
+        Number(line.total_price) + deps.plannedLinePreDiscountTax(line),
+      ),
+    );
+    const linePromotion = resolveGrossPromotionByLine(lineGross, {
+      promotionTotal: promotionDiscount,
+      promotionByLine,
+    });
+    const couponLines = activeItems
       .map((item, idx) => ({ item, idx }))
-      .filter(({ item }) => item.product_id)
-      .map(({ item, idx }) => ({
-        product_id: item.product_id as number,
-        category_id: null,
-        category_ids: categoryMap.get(Number(item.product_id)) ?? null,
-        line_total: roundMoney(
-          Number(plannedLines[idx].total_price) +
-            deps.plannedLinePreDiscountTax(plannedLines[idx]),
-        ),
-      }));
+      .filter(({ item }) => item.product_id);
+    const cartItems = couponLines.map(({ item, idx }) => ({
+      product_id: item.product_id as number,
+      category_id: null,
+      category_ids: categoryMap.get(Number(item.product_id)) ?? null,
+      line_total: lineGross[idx],
+      promotion_discount: linePromotion[idx],
+    }));
 
     const validation = await deps.couponsService.validate(
       {
@@ -412,6 +423,11 @@ export async function executeApplyOrderCoupon(
     couponDiscount = roundMoney(
       Math.min(validation.discount_amount || 0, remainingSubtotal),
     );
+    couponByLine = couponDiscountByLine(
+      validation.discount_by_line,
+      plannedLines.length,
+      (itemIndex) => couponLines[itemIndex]?.idx,
+    );
   } else {
     couponId = null;
     validatedCouponCode = null;
@@ -428,6 +444,7 @@ export async function executeApplyOrderCoupon(
       promotionTotal: promotionDiscount,
       promotionByLine,
       couponTotal: couponDiscount,
+      couponByLine,
     },
   );
   const recalculatedTax = retaxed.tax;

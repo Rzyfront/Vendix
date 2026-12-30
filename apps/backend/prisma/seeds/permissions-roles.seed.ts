@@ -15,6 +15,18 @@ const VENDIX_PRINT_PRINT = 'store:vendix_print:print';
 const ATTENDANCE_SELF = 'store:attendance:self';
 
 /**
+ * QUI-1492 · Tarjeta de fidelidad: quien cobra la entrega, la lee y usa premios;
+ * corregir sellos es del supervisor; configurarla, de dueño, administrador y
+ * gerente. Misma lista en la migración 20270626090800_loyalty_permissions.
+ */
+export const LOYALTY_COUNTER_PERMISSIONS: readonly string[] = [
+  'store:loyalty:read',
+  'store:loyalty:enroll',
+  'store:loyalty:redeem',
+];
+const LOYALTY_ADJUST = 'store:loyalty:adjust';
+
+/**
  * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
  * rol base ya debía tener por su propósito y por los módulos que su panel por
  * defecto le muestra (sin ellos la pantalla respondía 403 o quedaba vacía).
@@ -1859,6 +1871,37 @@ export async function seedPermissionsAndRoles(
       name: 'store:crm_segments:manage',
       description: 'Crear, renombrar y borrar etiquetas y segmentos del CRM',
       path: '/api/store/customers/crm/tags',
+      method: 'POST',
+    },
+    // Tarjeta de fidelidad (QUI-1492)
+    {
+      name: 'store:loyalty:read',
+      description: 'Ver la tarjeta de fidelidad, sus clientes y sus sellos',
+      path: '/api/store/loyalty/program',
+      method: 'GET',
+    },
+    {
+      name: 'store:loyalty:enroll',
+      description: 'Entregar la tarjeta de fidelidad a un cliente',
+      path: '/api/store/loyalty/cards',
+      method: 'POST',
+    },
+    {
+      name: 'store:loyalty:redeem',
+      description: 'Usar premios de fidelidad y confirmar tarjetas',
+      path: '/api/store/loyalty/rewards/:id/prepare',
+      method: 'POST',
+    },
+    {
+      name: 'store:loyalty:adjust',
+      description: 'Corregir sellos y bloquear tarjetas de fidelidad',
+      path: '/api/store/loyalty/cards/:id/adjust',
+      method: 'POST',
+    },
+    {
+      name: 'store:loyalty:manage',
+      description: 'Configurar la tarjeta de fidelidad y sus premios',
+      path: '/api/store/loyalty/programs',
       method: 'POST',
     },
     // Campañas (PLAN-CRM §4.7): gastan dinero y escriben a clientes; aparte
@@ -4664,6 +4707,12 @@ export async function seedPermissionsAndRoles(
       method: 'PATCH',
     },
     {
+      name: 'superadmin:loyalty:manage',
+      description: 'Encender, apagar y bloquear la tarjeta de fidelidad en las tiendas',
+      path: '/api/superadmin/loyalty/config',
+      method: 'PATCH',
+    },
+    {
       name: 'superadmin:notification_sounds:read',
       description: 'Ver catálogo global de sonidos de notificación',
       path: '/api/superadmin/notification-sounds',
@@ -6183,6 +6232,8 @@ export async function seedPermissionsAndRoles(
       SUPERVISOR_READ_GAPS_F2.includes(p.name) ||
       // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
       p.name === VENDIX_PRINT_PRINT ||
+      LOYALTY_COUNTER_PERMISSIONS.includes(p.name) ||
+      p.name === LOYALTY_ADJUST ||
       p.name === ATTENDANCE_SELF,
 
   );
@@ -6442,6 +6493,7 @@ export async function seedPermissionsAndRoles(
       CASHIER_READ_GAPS_F2.includes(p.name) ||
       // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
       p.name === VENDIX_PRINT_PRINT ||
+      LOYALTY_COUNTER_PERMISSIONS.includes(p.name) ||
       p.name === ATTENDANCE_SELF ||
       // NO store:layaway:create (r1 H2): LayawayService.create acepta
       // unit_price/discount_amount del cliente sin exigir
@@ -6629,6 +6681,7 @@ export async function seedPermissionsAndRoles(
     ...WAITER_READ_GAPS_F2,
     // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
     VENDIX_PRINT_PRINT,
+    ...LOYALTY_COUNTER_PERMISSIONS,
     ATTENDANCE_SELF,
   ];
 

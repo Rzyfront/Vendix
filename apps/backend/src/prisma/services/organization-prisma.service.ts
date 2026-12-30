@@ -78,6 +78,24 @@ export class OrganizationPrismaService extends BasePrismaService {
     'print_templates',
     'store_print_format_configs',
     'ai_agent_trace_spans',
+    // Tarjeta de fidelidad (QUI-1492)
+    'store_loyalty_settings',
+    'loyalty_programs',
+    'loyalty_program_versions',
+    'loyalty_program_items',
+    'loyalty_program_stores',
+    'loyalty_program_store_items',
+    'loyalty_accounts',
+    'loyalty_cards',
+    'loyalty_card_orders',
+    'loyalty_ledger',
+    'loyalty_evaluations',
+    'loyalty_rewards',
+    'loyalty_wallet_issuers',
+    'loyalty_passes',
+    'loyalty_benefits',
+    'loyalty_benefit_accounts',
+    'loyalty_notices',
   ];
 
   /**
@@ -122,6 +140,40 @@ export class OrganizationPrismaService extends BasePrismaService {
         { organization_id: orgId },
         { store: { is: { organization_id: orgId } } },
       ],
+    }),
+    // Tarjeta de fidelidad (QUI-1492): las tablas sin `organization_id` propio.
+    store_loyalty_settings: (orgId) => ({
+      store: { is: { organization_id: orgId } },
+    }),
+    loyalty_program_versions: (orgId) => ({
+      program: { is: { organization_id: orgId } },
+    }),
+    loyalty_program_items: (orgId) => ({
+      program_version: { is: { program: { is: { organization_id: orgId } } } },
+    }),
+    loyalty_program_stores: (orgId) => ({
+      program: { is: { organization_id: orgId } },
+    }),
+    loyalty_program_store_items: (orgId) => ({
+      program_version: { is: { program: { is: { organization_id: orgId } } } },
+    }),
+    loyalty_cards: (orgId) => ({
+      account: { is: { organization_id: orgId } },
+    }),
+    loyalty_card_orders: (orgId) => ({
+      card: { is: { account: { is: { organization_id: orgId } } } },
+    }),
+    loyalty_evaluations: (orgId) => ({
+      store: { is: { organization_id: orgId } },
+    }),
+    loyalty_passes: (orgId) => ({
+      card: { is: { account: { is: { organization_id: orgId } } } },
+    }),
+    loyalty_benefits: (orgId) => ({
+      program: { is: { organization_id: orgId } },
+    }),
+    loyalty_benefit_accounts: (orgId) => ({
+      account: { is: { organization_id: orgId } },
     }),
   };
 
@@ -266,6 +318,75 @@ export class OrganizationPrismaService extends BasePrismaService {
 
   get ai_agent_trace_spans() {
     return this.scoped_client.ai_agent_trace_spans;
+  }
+
+  // Tarjeta de fidelidad (QUI-1492)
+  get store_loyalty_settings() {
+    return this.scoped_client.store_loyalty_settings;
+  }
+
+  get loyalty_programs() {
+    return this.scoped_client.loyalty_programs;
+  }
+
+  get loyalty_program_versions() {
+    return this.scoped_client.loyalty_program_versions;
+  }
+
+  get loyalty_program_items() {
+    return this.scoped_client.loyalty_program_items;
+  }
+
+  get loyalty_program_stores() {
+    return this.scoped_client.loyalty_program_stores;
+  }
+
+  get loyalty_program_store_items() {
+    return this.scoped_client.loyalty_program_store_items;
+  }
+
+  get loyalty_accounts() {
+    return this.scoped_client.loyalty_accounts;
+  }
+
+  get loyalty_cards() {
+    return this.scoped_client.loyalty_cards;
+  }
+
+  get loyalty_card_orders() {
+    return this.scoped_client.loyalty_card_orders;
+  }
+
+  get loyalty_ledger() {
+    return this.scoped_client.loyalty_ledger;
+  }
+
+  get loyalty_evaluations() {
+    return this.scoped_client.loyalty_evaluations;
+  }
+
+  get loyalty_rewards() {
+    return this.scoped_client.loyalty_rewards;
+  }
+
+  get loyalty_wallet_issuers() {
+    return this.scoped_client.loyalty_wallet_issuers;
+  }
+
+  get loyalty_passes() {
+    return this.scoped_client.loyalty_passes;
+  }
+
+  get loyalty_benefits() {
+    return this.scoped_client.loyalty_benefits;
+  }
+
+  get loyalty_benefit_accounts() {
+    return this.scoped_client.loyalty_benefit_accounts;
+  }
+
+  get loyalty_notices() {
+    return this.scoped_client.loyalty_notices;
   }
 
   // Organization-scoped models with automatic filtering

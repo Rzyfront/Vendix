@@ -13,7 +13,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep, WalletCreditPart } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -1913,7 +1913,7 @@ export class AccountingEventsListener {
   }
 
   // Station consumable deposit received (customer advance, 2805). Never `wallet.credited`:
-  // its handler dedupes by wallet_id and would skip later credits.
+  // this money is tied to its booking or session, it is not a wallet movement.
   @OnEvent('service_deposit.received')
   async handleServiceDepositReceived(event: {
     store_id: number;
@@ -2061,6 +2061,7 @@ export class AccountingEventsListener {
 
   // ===== LAYAWAY (PLAN SEPARÉ) =====
 
+  @OnEvent('layaway.down_payment_received')
   @OnEvent('layaway.payment_received')
   async handleLayawayPaymentReceived(event: {
     store_id: number;
@@ -3367,12 +3368,16 @@ export class AccountingEventsListener {
   @OnEvent('wallet.credited')
   async handleWalletCredited(event: {
     wallet_id: number;
+    /** El movimiento de `wallet_transactions`: identifica el asiento. */
+    wallet_transaction_id: number;
     store_id: number;
     organization_id: number;
     amount: number;
     reference_type: string;
     /** Solo en una recarga: por dónde entró el dinero. */
     payment_method?: string;
+    /** Saldo que dejó una cancelación: lo que venía de cada medio. Suma `amount`. */
+    payment_parts?: WalletCreditPart[];
     user_id?: number;
   }) {
     try {
@@ -3386,19 +3391,21 @@ export class AccountingEventsListener {
         return;
       await this.auto_entry_service.onWalletCredited({
         wallet_id: event.wallet_id,
+        wallet_transaction_id: event.wallet_transaction_id,
         organization_id: event.organization_id,
         store_id: event.store_id,
         amount: Number(event.amount),
         reference_type: event.reference_type,
         payment_method: event.payment_method,
+        payment_parts: event.payment_parts,
         user_id: event.user_id,
       });
       this.logger.log(
-        `Auto-entry created for wallet.credited wallet #${event.wallet_id}`,
+        `Auto-entry created for wallet.credited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}`,
       );
     } catch (error) {
       this.logger.error(
-        `Failed to create auto-entry for wallet.credited wallet #${event.wallet_id}: ${error.message}`,
+        `Failed to create auto-entry for wallet.credited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}: ${error.message}`,
         error.stack,
       );
     }
@@ -3407,7 +3414,7 @@ export class AccountingEventsListener {
   @OnEvent('wallet.debited')
   async handleWalletDebited(event: {
     wallet_id: number;
-    wallet_transaction_id?: number;
+    wallet_transaction_id: number;
     store_id: number;
     organization_id: number;
     amount: number;
@@ -3435,11 +3442,11 @@ export class AccountingEventsListener {
         user_id: event.user_id,
       });
       this.logger.log(
-        `Auto-entry created for wallet.debited wallet #${event.wallet_id}`,
+        `Auto-entry created for wallet.debited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}`,
       );
     } catch (error) {
       this.logger.error(
-        `Failed to create auto-entry for wallet.debited wallet #${event.wallet_id}: ${error.message}`,
+        `Failed to create auto-entry for wallet.debited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}: ${error.message}`,
         error.stack,
       );
     }

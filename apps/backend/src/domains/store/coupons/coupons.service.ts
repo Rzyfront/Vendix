@@ -12,6 +12,26 @@ import {
   CouponAppliesTo,
 } from './dto';
 
+/** Respuesta de `CouponsService.validate`. */
+export interface CouponValidation {
+  valid: true;
+  coupon_id: number;
+  code: string;
+  name: string;
+  discount_type: string;
+  discount_value: number;
+  discount_amount: number;
+  min_purchase_amount: number | null;
+  max_discount_amount: number | null;
+  kept_inactive?: true;
+  /**
+   * Lo que descuenta en cada ítem recibido (mismo orden de `items`), ya limitado
+   * a lo que le deja la promoción; suma `discount_amount`. Ausente = el cupón se
+   * reparte entre toda la venta. Ningún cupón actual lo llena (QUI-1492).
+   */
+  discount_by_line?: number[];
+}
+
 @Injectable()
 export class CouponsService {
   constructor(private prisma: StorePrismaService) {}
@@ -360,7 +380,7 @@ export class CouponsService {
        */
       keepInactiveUsedByOrder?: boolean;
     } = {},
-  ) {
+  ): Promise<CouponValidation> {
     let coupon = await this.prisma.coupons.findFirst({
       where: { code: dto.code, is_active: true },
       include: {

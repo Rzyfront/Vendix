@@ -3,6 +3,7 @@ import { resolvePriceUnits } from '../products/services/price-unit.util';
 import {
   applyGrossDiscountRetax,
   distributeAmount,
+  hasCouponByLine,
   preDiscountTaxAmounts,
   resolveGrossDiscountByLine,
   type GrossDiscountableLine,
@@ -244,7 +245,9 @@ export async function retaxOpenOrderLines(
         totalGrossDiscount,
         lines.map((l) => l.grossOriginal),
       );
-  const retax = applyGrossDiscountRetax(lines, grossDiscountByLine);
+  const retax = applyGrossDiscountRetax(lines, grossDiscountByLine, {
+    keepUntouchedTax: hasCouponByLine(split, lines.length),
+  });
 
   for (let i = 0; i < allItems.length; i++) {
     const item = allItems[i];

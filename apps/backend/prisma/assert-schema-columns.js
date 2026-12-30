@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1492 tarjeta de fidelidad (20270626090400 y 20270626091100) ---
+  'coupons.loyalty_reward_id',
+  'coupons.max_units',
+  'crm_campaigns.loyalty_program_id',
   // --- QUI-1474 proveedor que atendió cada llamada de IA (20270622090500) ---
   // Se escribe en cada llamada de IA: sin la migración se pierde el registro.
   'ai_engine_logs.provider',
@@ -728,6 +732,24 @@ const REQUIRED_TABLES = [
   // QUI-1385 — conectar una IA iniciando sesión (20270604130000).
   'mcp_oauth_clients',
   'mcp_oauth_records',
+  // QUI-1492 — tarjeta de fidelidad (20270626090000 a 20270626091000).
+  'store_loyalty_settings',
+  'loyalty_programs',
+  'loyalty_program_versions',
+  'loyalty_program_items',
+  'loyalty_program_stores',
+  'loyalty_program_store_items',
+  'loyalty_accounts',
+  'loyalty_cards',
+  'loyalty_card_orders',
+  'loyalty_ledger',
+  'loyalty_evaluations',
+  'loyalty_rewards',
+  'loyalty_wallet_issuers',
+  'loyalty_passes',
+  'loyalty_benefits',
+  'loyalty_benefit_accounts',
+  'loyalty_notices',
   // QUI-1380 — cambios aprobados por WhatsApp (20270602110000).
   'platform_whatsapp_approvals',
 ];

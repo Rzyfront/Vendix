@@ -39,7 +39,8 @@ const BUDGET = {
   'Suscripción actual': 11,
   'Abrir una orden (× 20)': 59,
   'Historial de una orden': 8,
-  'Cargar pantalla de cocina': 18,
+  // QUI-1505: +1 en las cuatro de cocina: si el pedido es programado (por índice único).
+  'Cargar pantalla de cocina': 19,
   'Tablero súper admin': 17,
   'Carta completa': 15,
   'Caja abierta actual': 6,
@@ -80,15 +81,16 @@ const BUDGET = {
   'Recibir una remisión (× 20)': 154,
   'Abrir una mesa': 26,
   'Agregar productos a una mesa': 84,
-  'Abrir la cuenta de una mesa': 21,
-  'Cocina: empezar ticket': 27,
+  // QUI-1507: +1 en las tres de mesa: los ajustes, para saber si la comanda lista lo que no se prepara.
+  'Abrir la cuenta de una mesa': 22,
+  'Cocina: empezar ticket': 28,
   // QUI-1458: «Listo» no leía los ajustes de la tienda; con uno sabe si entrega solo.
-  'Cocina: plato listo': 28,
-  'Cocina: ticket listo': 30,
+  'Cocina: plato listo': 29,
+  'Cocina: ticket listo': 31,
   // QUI-1458: +1, la misma relectura.
-  'Entregar un producto de la mesa': 88,
+  'Entregar un producto de la mesa': 89,
   'Pagos de la mesa': 7,
-  'Cerrar una mesa': 32,
+  'Cerrar una mesa': 33,
   'Carrito tienda en línea': 33,
   'Resumen con IA del cierre de caja': 19,
   'Avisos de la campana': 5,

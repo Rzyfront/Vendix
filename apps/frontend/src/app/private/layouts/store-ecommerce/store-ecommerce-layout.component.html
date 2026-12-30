@@ -946,12 +946,28 @@
   <div class="pay-status pay-status--pending">
     <app-icon name="hourglass" size="22"></app-icon>
     <div>
+      @if (table_context.pendingAwaitsBank()) {
+      <strong>Estamos verificando tu transferencia en el banco</strong>
+      <p>No tienes que pagarla otra vez. Te avisaremos cuando llegue.</p>
+      @if (can_pay_rest()) {
+      <p>Faltan {{ table_payable_amount() | currency }} de la cuenta.</p>
+      }
+      } @else if (table_context.pendingBankRejected()) {
+      <strong>No encontramos tu transferencia en el banco</strong>
+      <p>Envía otro comprobante, elige otro método o habla con el equipo.</p>
+      } @else {
       <strong>Esperando que caja confirme tu pago</strong>
       <p>Le avisamos al equipo. Te avisaremos cuando validen el pago.</p>
+      }
     </div>
   </div>
   @if (table_context.manualPaymentPending()) {
   <app-table-receipt-upload [paymentId]="pending.payment_id" />
+  }
+  @if (can_pay_rest()) {
+  <app-button variant="primary" size="sm" [fullWidth]="true" (clicked)="choosing_other_method.set(true)">
+    Pagar lo que falta
+  </app-button>
   }
   @if (can_choose_other_method()) {
   <app-button variant="ghost" size="sm" [fullWidth]="true" (clicked)="choosing_other_method.set(true)">
@@ -961,8 +977,8 @@
   } @else {
   <p class="bill-empty">
     Selecciona cómo quieres pagar
-    {{ (table_context.bill()?.total_paid ?? 0) > 0 ? 'lo que falta de la cuenta:' : 'la cuenta de' }}
-    {{ table_bill_amount() | currency }}.
+    {{ (table_payable_amount() ?? 0) < (table_context.bill()?.grand_total ?? 0) ? 'lo que falta de la cuenta:' : 'la cuenta de' }}
+    {{ table_payable_amount() | currency }}.
   </p>
   <div class="pay-method-list">
     @for (m of table_context.paymentMethods(); track m.id) {

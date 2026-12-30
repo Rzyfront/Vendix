@@ -66,7 +66,7 @@ describe('OrdersService', () => {
    */
   const expectOptionsDeletedBeforeLines = (orderId: number) => {
     expect(mockPrismaService.order_item_options.deleteMany).toHaveBeenCalledWith({
-      where: { order_item: { order_id: orderId } },
+      where: { order_item: { order_id: orderId, cancelled_at: null } },
     });
     expect(
       mockPrismaService.order_item_options.deleteMany.mock.invocationCallOrder[0],
@@ -4923,7 +4923,7 @@ describe('OrdersService', () => {
       const saved = { promotion_id: 7, promotions: { code: 'MARTES10', is_auto_apply: false } };
       let contextSpy: jest.SpyInstance;
       /** Guarda con ese código y devuelve lo que quedó escrito en la orden. */
-      const save = async (code: { coupon_code?: string | null }) => {
+      const save = async (code: { coupon_code?: string | null }, items = fullDto.items, fixed?: number) => {
         setupContext();
         contextSpy = spyContext();
         arrangeEditableDraft();
@@ -4943,13 +4943,13 @@ describe('OrdersService', () => {
         }));
         // Motor: el 10 % de $119 solo si la promoción sigue pedida.
         mockPromotionEngine.quoteDiscounts.mockImplementation((async (input: any) => {
-          const amount = input.manual_promotion_ids.includes(7) ? 11.9 : 0;
+          const amount = fixed ?? (input.manual_promotion_ids.includes(7) ? 11.9 : 0);
           return {
             total_discount: amount, applied_promotions: [], items: [],
             order_promotions_snapshot: amount ? [{ promotion_id: 7, discount_amount: amount }] : [],
           };
         }) as any);
-        await service.updateOrderFromEditor(500, { ...fullDto, ...code });
+        await service.updateOrderFromEditor(500, { ...fullDto, ...code, items });
         return written;
       };
       afterEach(() => {
@@ -4980,6 +4980,21 @@ describe('OrdersService', () => {
         const written = await save({ coupon_code: 'DIEZ' });
         expect((mockCouponsService.validate.mock.calls.at(-1) as any)[0].cart_subtotal).toBe(119);
         expect(written).toMatchObject({ discount_amount: 10, grand_total: 117.1, coupon_id: 9, coupon_code: 'DIEZ' });
+      });
+
+      it('QUI-1492: un cupón que va a su producto no baja lo demás y recibe la promoción de la línea', async () => {
+        const bag = { product_name: 'Bolsa', quantity: 1, unit_price: 50, final_unit_price: 50, total_price: 50, tax_amount_item: 0, tax_rate: 0 };
+        mockCouponsService.validate.mockImplementationOnce((async (dto: any) => {
+          const left = dto.items[0].line_total - dto.items[0].promotion_discount;
+          return { valid: true, coupon_id: 9, code: 'PREMIO', discount_amount: left, discount_by_line: [left] };
+        }) as any);
+        // Promoción de $16,90 de toda la orden: $11,90 del producto y $5 de la bolsa.
+        const written = await save({ coupon_code: 'PREMIO' }, [bag, fullDto.items[0]], 16.9);
+        expect((mockCouponsService.validate.mock.calls.at(-1) as any)[0].items).toEqual([
+          expect.objectContaining({ product_id: 1, line_total: 119, promotion_discount: 11.9 }),
+        ]);
+        // La bolsa queda en $45 y el producto en $0; más $10 de envío.
+        expect(written).toMatchObject({ discount_amount: 105, tax_amount: 0, grand_total: 55 });
       });
 
       it('si quien guarda no menciona el código (app móvil), la orden lo conserva', async () => {
@@ -5092,6 +5107,47 @@ describe('OrdersService', () => {
       }
     });
 
+    it('QUI-1501 — el editor conserva las líneas canceladas y no vuelve a apartarles inventario', async () => {
+      setupContext();
+      const contextSpy = spyContext();
+      try {
+        arrangeEditableDraft();
+        mockPrismaService.orders.findFirst
+          .mockReset()
+          .mockResolvedValueOnce(editableOrder as any)
+          .mockResolvedValue(persistedOrder as any);
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        const active = { id: 1, product_id: 1, product_variant_id: null, quantity: 1, products: { id: 1, track_inventory: true }, cancelled_at: null };
+        const cancelled = { ...active, id: 2, quantity: 5, cancelled_at: new Date('2026-12-01T10:00:00Z') };
+        mockPrismaService.order_items.findMany.mockImplementation(async ({ where }: any) =>
+          where.cancelled_at === null ? [active] : [active, cancelled],
+        );
+        mockStockLevelManager.reserveStock.mockClear();
+        mockPrismaService.order_items.deleteMany.mockClear();
+
+        await service.updateOrderFromEditor(500, fullDto);
+
+        expect(mockPrismaService.order_items.deleteMany).toHaveBeenCalledWith({
+          where: { order_id: 500, cancelled_at: null },
+        });
+        expect(mockStockLevelManager.reserveStock).toHaveBeenCalledTimes(1);
+        expect(mockStockLevelManager.reserveStock.mock.calls[0][3]).toBe(1);
+        // La cancelada (5 × $100) no entra al total: 100 + IVA 19 + envío 10.
+        const totals = mockPrismaService.orders.updateMany.mock.calls
+          .concat(mockPrismaService.orders.update.mock.calls)
+          .map(([arg]: any[]) => arg.data.grand_total)
+          .filter((total: unknown) => total != null)
+          .map(Number);
+        expect(totals.length).toBeGreaterThan(0);
+        for (const total of totals) expect(total).toBe(129);
+      } finally {
+        contextSpy.mockRestore();
+        mockPrismaService.order_items.findMany.mockReset();
+      }
+    });
+
     it('QUI-650 — línea con comanda/movimientos -> 409 ORD_EDIT_LINES_LOCKED_001 sin deleteMany', async () => {
       setupContext();
       const contextSpy = spyContext();
@@ -5180,6 +5236,65 @@ describe('OrdersService', () => {
             }),
           );
         } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1501: dos citas del mismo servicio siguen cada una a su línea recreada, sin cambiar de prefijo', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings(null);
+          mockPrismaService.order_items.findMany.mockImplementation((async (args: any) =>
+            args?.select?.id
+              ? [61, 62].map((id) => ({ id, product_id: 1, product_variant_id: null }))
+              : []) as any);
+          // Dos líneas de $100 + IVA 19 y envío 10.
+          mockPrismaService.orders.findFirst.mockReset();
+          mockPrismaService.orders.findFirst
+            .mockResolvedValueOnce(draftOrder as any)
+            .mockResolvedValue({ ...persistedOrder, subtotal_amount: 200, tax_amount: 38, grand_total: 248 } as any);
+          const saved = { product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2030-01-10T00:00:00Z'), start_time: '09:00', end_time: '10:00' };
+          (mockPrismaService.bookings as any).findFirst.mockImplementation(async ({ where }: any) => ({
+            ...saved, id: where.id, cart_item_id: where.id === 31 ? 'cart-21' : null,
+          }));
+          const block = (booking_id: number) => tourLine({
+            booking_id, provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '10:00',
+          }).items[0];
+          await service.updateOrderFromEditor(500, { ...fullDto, items: [block(31), block(32)] } as any);
+          expect(bookingsUpdate.mock.calls.map(([arg]) => [arg.where.id, arg.data.cart_item_id])).toEqual([
+            [31, 'cart-61'],
+            [32, 'oi-62'],
+          ]);
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1501: con solo booking_id la cita sigue a su línea sin reagendarse, aunque ya haya empezado', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        const releaseBooking = jest.fn();
+        const allocateBooking = jest.fn();
+        const previous = (service as any).allocationCoordinator;
+        try {
+          arrangeBookings({ id: 31, cart_item_id: 'cart-21', product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2020-01-10T00:00:00Z'), start_time: '09:00', end_time: '10:00' });
+          mockPrismaService.products.findFirst.mockResolvedValue({
+            service_pricing_type: 'per_session', requires_booking: true, requires_station: true, rental_pricing_mode: null,
+          } as any);
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { ...productTaxRow(1, { id: 10, name: 'IVA 19%', rate: 0.19, is_inclusive: false }), requires_station: true },
+          ] as any);
+          (service as any).allocationCoordinator = { releaseBooking, allocateBooking };
+          await service.updateOrderFromEditor(500, tourLine({ booking_id: 31 }));
+          expect(bookingsUpdate.mock.calls).toEqual([
+            [{ where: { id: 31 }, data: { cart_item_id: 'cart-61' } }],
+          ]);
+          expect(releaseBooking).not.toHaveBeenCalled();
+          expect(allocateBooking).not.toHaveBeenCalled();
+          expect(resolveEditorSlot).not.toHaveBeenCalled();
+        } finally {
+          (service as any).allocationCoordinator = previous;
           contextSpy.mockRestore();
         }
       });
@@ -6720,7 +6835,7 @@ describe('OrdersService', () => {
 
         // Desglose borrado ANTES que las líneas, en la misma tx.
         expect(mockPrismaService.order_item_taxes.deleteMany).toHaveBeenCalledWith(
-          { where: { order_items: { order_id: 500 } } },
+          { where: { order_items: { order_id: 500, cancelled_at: null } } },
         );
         const deleteTaxesOrder =
           mockPrismaService.order_item_taxes.deleteMany.mock
@@ -7933,6 +8048,12 @@ describe('OrdersService', () => {
               productVariantId: null,
               block: { date: '2030-01-10', departure_id: null, pax_adults: 4, pax_children: 0 },
             });
+            // QUI-1501: una línea cancelada no le presta su nombre a la vigente.
+            expect(mockPrismaService.order_items.findMany).toHaveBeenCalledWith(
+              expect.objectContaining({
+                where: { order_id: 700, cancelled_at: null, product_id: { in: [1] } },
+              }),
+            );
             const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
             expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
             expect(Number(created.final_unit_price)).toBe(2800000);
@@ -8501,7 +8622,7 @@ describe('OrdersService', () => {
         );
 
         expect(mockPrismaService.order_item_taxes.deleteMany).toHaveBeenCalledWith(
-          { where: { order_items: { order_id: 700 } } },
+          { where: { order_items: { order_id: 700, cancelled_at: null } } },
         );
         expect(
           mockPrismaService.order_item_taxes.deleteMany.mock
@@ -8518,6 +8639,33 @@ describe('OrdersService', () => {
         expect(header.subtotal_amount).toBe(20000);
         expect(header.tax_amount).toBe(3800);
         expect(header.grand_total).toBe(23800);
+      } finally {
+        contextSpy.mockRestore();
+      }
+    });
+
+    it('QUI-1501: PUT items reemplaza solo las líneas activas y no lee las canceladas como previas', async () => {
+      const contextSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, user_id: 99,
+      } as any);
+      try {
+        arrange();
+        mockPrismaService.orders.findUnique.mockClear();
+        mockPrismaService.order_items.deleteMany.mockClear();
+        await service.updateOrderItems(700, {
+          items: [{ product_id: 1, product_name: 'Test product', quantity: 2, unit_price: 11900, total_price: 23800 }],
+        } as any);
+
+        expect(mockPrismaService.order_items.deleteMany).toHaveBeenCalledWith({
+          where: { order_id: 700, cancelled_at: null },
+        });
+        const reads = (mockPrismaService.orders.findUnique.mock.calls as any[][])
+          .map(([arg]) => arg?.include?.order_items)
+          .filter(Boolean);
+        expect(reads).toHaveLength(2);
+        for (const read of reads) expect(read.where).toEqual({ cancelled_at: null });
+        // El total guardado sale solo de las líneas enviadas.
+        expect(mockPrismaService.orders.update.mock.calls[0][0].data.grand_total).toBe(23800);
       } finally {
         contextSpy.mockRestore();
       }
