@@ -202,7 +202,7 @@ import { SellableStockAllocator } from '../../inventory/shared/services/sellable
 import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
 import type { StoreSettings } from '../../settings/interfaces/store-settings.interface';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
-import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
+import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
 import {
   ITEM_DELIVERY_NOTE,
@@ -231,6 +231,12 @@ import {
   requestKitchenPrint,
   unsentDishesWhere,
 } from '../../kitchen-fire/kitchen-auto-fire.util';
+import {
+  KitchenDetailChanges,
+  queueDetailCorrectionsInTx,
+  visibleNote,
+  writeItemNoteInTx,
+} from '../../kitchen-fire/kitchen-detail-correction.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import { loadKitchenPaper, type KitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
@@ -8302,12 +8308,15 @@ export class OrderFlowService {
    * copia la nota a sus `kitchen_ticket_items` en `pending` (lo que ya se
    * disparó a cocina y empezó a prepararse no se reescribe). Tras el commit
    * avisa por SSE a cada ticket afectado.
+   *
+   * QUI-1512 — si ya salió en la comanda física, sale su hoja de corrección.
+   * `correction_document_ids` = las que imprime la pantalla que guardó.
    */
   async updateItemNotes(
     orderId: number,
     orderItemId: number,
     notes: string | null,
-  ): Promise<{ id: number; notes: string | null }> {
+  ): Promise<{ id: number; notes: string | null; correction_document_ids?: string[] }> {
     const item = await this.prisma.order_items.findFirst({
       where: { id: orderItemId, order_id: orderId },
       select: { id: true, cancelled_at: true, notes: true },
@@ -8327,32 +8336,110 @@ export class OrderFlowService {
     // QUI-1152: the schedule the POS saved in the note (`[BOOKING:{...}]`) is
     // internal data. The person edits only their text; the schedule stays.
     const cleanNotes = stripBookingMarker(notes) ?? null;
-    const storedNotes =
-      [cleanNotes, ...bookingMarkersOf(item.notes)].filter(Boolean).join(' ') || null;
-
-    const ticketIds = await this.prisma.$transaction(async (tx) => {
-      await tx.order_items.updateMany({
-        where: { id: orderItemId, order_id: orderId },
-        data: { notes: storedNotes, updated_at: new Date() },
-      });
-      const pending = await tx.kitchen_ticket_items.findMany({
-        where: { order_item_id: orderItemId, status: 'pending' },
-        select: { kitchen_ticket_id: true },
-      });
-      if (pending.length > 0) {
-        await tx.kitchen_ticket_items.updateMany({
-          where: { order_item_id: orderItemId, status: 'pending' },
-          data: { notes: cleanNotes },
-        });
-      }
-      return [...new Set(pending.map((row) => row.kitchen_ticket_id))];
-    });
+    const before = visibleNote(item.notes);
+    const { ticketIds, corrections } = await this.prisma.$transaction(async (tx) => ({
+      ticketIds: await writeItemNoteInTx(tx, {
+        order_id: orderId,
+        order_item_id: orderItemId,
+        current: item.notes,
+        note: cleanNotes,
+      }),
+      corrections: await this.queueNoteCorrectionsInTx(tx, orderId, {
+        lines:
+          before === cleanNotes
+            ? []
+            : [{ order_item_id: orderItemId, note: { before, after: cleanNotes } }],
+      }),
+    }));
 
     for (const ticketId of ticketIds) {
       await this.kitchenFireService?.emitTicketUpdatedEvent(ticketId);
     }
 
-    return { id: orderItemId, notes: cleanNotes };
+    return {
+      id: orderItemId,
+      notes: cleanNotes,
+      ...this.printNoteCorrections(orderId, corrections),
+    };
+  }
+
+  /**
+   * QUI-1512 — nota general de la orden, desde el detalle. No toca nada más. Se
+   * puede cambiar salvo en una orden cancelada o reembolsada, igual que en
+   * pantalla; `undefined` = no se pidió ningún cambio.
+   */
+  async updateOrderNotes(
+    orderId: number,
+    notes: string | null | undefined,
+  ): Promise<{ id: number; notes: string | null; correction_document_ids?: string[] }> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: { id: true, store_id: true, notes: true, state: true },
+    });
+    if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+    const before = order.notes?.trim() || null;
+    const after = notes === undefined ? before : notes?.trim() || null;
+    if (order.state === 'cancelled' || order.state === 'refunded') {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_EDIT_INVALID_STATE_001,
+        'No se puede cambiar la nota de una orden cancelada o reembolsada',
+      );
+    }
+    if (before === after) return { id: orderId, notes: after };
+
+    const corrections = await this.prisma.$transaction(async (tx) => {
+      const snapshot = await this.orderHistoryService?.snapshot(tx, orderId);
+      await tx.orders.update({
+        where: { id: orderId },
+        data: { notes: after, updated_at: new Date() },
+      });
+      await this.orderHistoryService?.recordChanges(tx, {
+        orderId,
+        storeId: order.store_id,
+        organizationId: RequestContextService.getOrganizationId() ?? null,
+        before: snapshot ?? null,
+        origin: 'order_notes',
+      });
+      return this.queueNoteCorrectionsInTx(tx, orderId, {
+        lines: [],
+        order_note: { before, after },
+      });
+    });
+    // Las pantallas de cocina abiertas muestran esta nota en cada ticket.
+    for (const ticketId of (await this.kitchenFireService?.activeTicketIdsOfOrder(orderId)) ?? []) {
+      await this.kitchenFireService?.emitTicketUpdatedEvent(ticketId);
+    }
+    return { id: orderId, notes: after, ...this.printNoteCorrections(orderId, corrections) };
+  }
+
+  private async queueNoteCorrectionsInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    changes: KitchenDetailChanges,
+  ): Promise<Array<{ document_id: string; central: boolean }>> {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) return [];
+    return queueDetailCorrectionsInTx(tx, {
+      store_id,
+      order_id: orderId,
+      organization_id: RequestContextService.getOrganizationId(),
+      changes,
+      history: this.orderHistoryService,
+      requested_by: RequestContextService.getUserId(),
+    });
+  }
+
+  /** Después de guardar: avisa a la cola y deja las que imprime la pantalla. */
+  private printNoteCorrections(
+    orderId: number,
+    corrections: Array<{ document_id: string; central: boolean }>,
+  ): { correction_document_ids?: string[] } {
+    const store_id = RequestContextService.getStoreId();
+    if (store_id && corrections.some((c) => c.central)) {
+      requestKitchenPrint(this.eventEmitter, { store_id, order_id: orderId });
+    }
+    const ids = corrections.filter((c) => !c.central).map((c) => c.document_id);
+    return ids.length > 0 ? { correction_document_ids: ids } : {};
   }
 
   /**

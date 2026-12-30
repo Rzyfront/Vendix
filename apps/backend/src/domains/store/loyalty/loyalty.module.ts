@@ -2,6 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
+import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
 import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
@@ -13,6 +14,14 @@ import { LoyaltyLedgerService } from './ledger/loyalty-ledger.service';
 import { LoyaltySecretsService } from './loyalty-secrets.service';
 import { LoyaltySalesController } from './sales/loyalty-sales.controller';
 import { LoyaltySalesService } from './sales/loyalty-sales.service';
+import { IssuerHealthService } from './passes/issuer-health.service';
+import { IssuerResolver } from './passes/issuer-resolver.service';
+import { IssuerWatchJob } from './passes/issuer-watch.job';
+import { LoyaltyIssuersController } from './passes/issuers.controller';
+import { IssuersService } from './passes/issuers.service';
+import { PassImagesService } from './passes/pass-images.service';
+import { PASS_PLATFORMS } from './passes/pass-platform';
+import { PassSyncJob } from './passes/pass-sync.job';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
 import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 
@@ -21,9 +30,10 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
   imports: [
     PrismaModule,
     ResponseModule,
+    S3Module,
     BullModule.registerQueue({ name: LOYALTY_EVALUATE_QUEUE }),
   ],
-  controllers: [LoyaltyAdminController, LoyaltySalesController],
+  controllers: [LoyaltyAdminController, LoyaltySalesController, LoyaltyIssuersController],
   providers: [
     LoyaltySettingsService,
     LoyaltySecretsService,
@@ -36,7 +46,15 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltyEvaluatorService,
     LoyaltyEvaluatorJob,
     LoyaltySalesService,
+    IssuerHealthService,
+    IssuerResolver,
+    IssuersService,
+    IssuerWatchJob,
+    PassImagesService,
+    PassSyncJob,
+    // Sin billeteras conectadas la cola no toca la base; `fidelidad-google` agrega la suya.
+    { provide: PASS_PLATFORMS, useValue: [] },
   ],
-  exports: [LoyaltySettingsService, LoyaltySecretsService, LoyaltyLedgerService],
+  exports: [LoyaltySettingsService, LoyaltySecretsService, LoyaltyLedgerService, IssuerResolver, PassImagesService],
 })
 export class LoyaltyModule {}

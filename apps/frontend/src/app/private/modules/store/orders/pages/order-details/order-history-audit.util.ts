@@ -43,6 +43,7 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   replacement_delivered: 'items',
   replacement_cancelled: 'items',
   kitchen_fired: 'items',
+  kitchen_corrected: 'items',
   payment_registered: 'payments',
   payment_cancelled: 'payments',
   refund_created: 'payments',
@@ -122,6 +123,7 @@ const FIELD_LABELS: Record<string, string> = {
 /** Campos que solo existen en el ítem o que cambian de nombre en él. */
 const ITEM_FIELD_LABELS: Record<string, string> = {
   notes: 'Nota del ítem',
+  is_takeaway: 'Para llevar',
   discount_amount: 'Descuento del ítem',
 };
 

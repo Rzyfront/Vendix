@@ -28,7 +28,7 @@ describe('PlatformIncidentService', () => {
   let sendEmail: jest.Mock;
   let env: Record<string, string | undefined>;
 
-  const build = () =>
+  const build = (events?: { emit: jest.Mock }) =>
     new PlatformIncidentService(
       {
         support_tickets: { create: createTicket },
@@ -37,6 +37,7 @@ describe('PlatformIncidentService', () => {
       { sendEmail } as never,
       { get: (k: string) => env[k] } as never,
       redis as never,
+      events as never,
     );
 
   beforeEach(() => {
@@ -81,6 +82,27 @@ describe('PlatformIncidentService', () => {
       7 * 24 * 60 * 60,
       'NX',
     );
+  });
+
+  it('a recovered failure is announced and reported again if it comes back', async () => {
+    const events = { emit: jest.fn() };
+    const service = build(events);
+    const incident = { source: 'loyalty_wallet', dedupeKey: 'check:1' };
+    await service.report(input(incident));
+    await service.recover(incident);
+    expect(events.emit).toHaveBeenLastCalledWith('platform.incident.recovered', incident);
+    await service.report(input(incident));
+    expect(createTicket).toHaveBeenCalledTimes(2);
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+  });
+
+  it('if Redis fails while recovering, it neither throws nor announces it', async () => {
+    const events = { emit: jest.fn() };
+    redis.del.mockRejectedValue(new Error('redis down'));
+    await expect(
+      build(events).recover({ source: 'loyalty_wallet', dedupeKey: 'check:1' }),
+    ).resolves.toBeUndefined();
+    expect(events.emit).not.toHaveBeenCalled();
   });
 
   it('creates the ticket as INCIDENT with priority, tags and no stack, and mails the stack only', async () => {
