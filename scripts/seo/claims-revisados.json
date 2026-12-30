@@ -435,9 +435,9 @@
     {
       "archivo": "apps/frontend/src/app/public/comparisons/comparison-page.content.ts",
       "revisor": "Adel Toro",
-      "fecha": "2026-12-03",
-      "vence": "2027-01-03",
-      "prueba": "Revisión legal y de marca firmada el 3-dic-2026 (OPS-30); precios revalidados con fuente oficial por fila. Vence con la revalidación mensual de precios."
+      "fecha": "2026-12-30",
+      "vence": "2027-01-30",
+      "prueba": "Revalidación mensual de precios del 30-dic-2026 (OPS-30): cambian Vendty (solo anual, $576.000/año), Bold (sin descuento temporal) y la nota de Siigo; fuente oficial por fila (evidencias/OPS-30-revalidacion-precios-2026-12-30.md)."
     },
     {
       "archivo": "apps/frontend/src/app/public/comparisons/comparison-page.component.html",

@@ -1,6 +1,6 @@
 /**
  * SEO-OPS-30: datos de la comparativa. Cada fila sale de la página oficial de precios del proveedor
- * (revalidación del 3-dic-2026). Regla: si la página no publica un dato, se escribe «no publicado».
+ * (revalidación del 30-dic-2026). Regla: si la página no publica un dato, se escribe «no publicado».
  */
 export interface ComparisonRow {
   provider: string;
@@ -39,7 +39,7 @@ export const COMPARISON_ROWS: readonly ComparisonRow[] = [
   {
     provider: 'Siigo POS',
     plan: 'Sistema POS Esencial',
-    price: '$345.000/año (solo anual; descuento para cliente nuevo)',
+    price: '$345.000/año (solo anual)',
     invoices: '240 al año desde POS',
     locations: 'no publicado',
     restaurant: 'Plan aparte (GastroBar)',
@@ -69,7 +69,7 @@ export const COMPARISON_ROWS: readonly ComparisonRow[] = [
   {
     provider: 'Bold POS',
     plan: 'Esencial',
-    price: '$963.000/año (solo anual). El 3-dic-2026 su web mostraba un descuento temporal a $770.400/año',
+    price: '$963.000/año (solo anual)',
     invoices: '200 al mes (su ficha también dice «ilimitadas»)',
     locations: '1 sucursal',
     restaurant: 'no publicado',
@@ -79,10 +79,10 @@ export const COMPARISON_ROWS: readonly ComparisonRow[] = [
   {
     provider: 'Vendty',
     plan: 'Emprendedor',
-    price: '$155.000/mes (mensual)',
+    price: '$576.000/año (solo anual; equivale a $48.000/mes)',
     invoices: 'Ilimitadas',
     locations: '1 punto de venta',
-    restaurant: 'Comandas y recetas en Profesional y Empresarial; la ficha de Emprendedor menciona la app de comanda',
+    restaurant: 'Comandas y recetas en Profesional y Empresarial',
     trial: '7 días',
     sourceUrl: 'https://vendty.com/precios',
   },
@@ -98,6 +98,6 @@ export const COMPARISON_METHOD: readonly string[] = [
 export const COMPARISON_CAVEATS: readonly string[] = [
   'Los topes cambian la comparación: Alegra limita por ingresos mensuales; Siigo, Loggro y Bold, por número de facturas.',
   'Usuarios, cajas y sucursales varían por plan. Revísalos en el enlace de cada proveedor.',
-  'El precio de renovación de Siigo no aparece publicado: el descuento aplica solo a clientes nuevos.',
+  'Siigo, Bold y Vendty solo publican pago anual. El precio de renovación de Siigo no aparece publicado.',
   'Las promociones temporales (por ejemplo, descuentos de temporada) no se incluyen en la tabla.',
 ];
