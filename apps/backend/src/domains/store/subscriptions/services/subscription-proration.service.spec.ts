@@ -26,6 +26,9 @@ describe('SubscriptionProrationService', () => {
       subscription_invoices: {
         findFirst: jest.fn(),
       },
+      store_subscription_rewards: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       subscription_events: {
         create: jest.fn(),
       },
@@ -494,6 +497,66 @@ describe('SubscriptionProrationService', () => {
       expect(Number(preview.proration_amount)).toBeGreaterThan(0);
       expect(preview.old_effective_price).toBe('100.00');
     });
+
+    // QUI-1531: given days are time, not money.
+    it.each([
+      ['1 paid day + 30 given', 1, [30], 'upgrade', 6, '196666.67', 1],
+      ['1 paid day + 15 + 30 given', 1, [15, 30], 'upgrade', 6, '196666.67', 1],
+      ['20 paid days + 15 given', 20, [15], 'upgrade', 6, '133333.33', 20],
+      ['only given days left', -5, [30], 'upgrade', 6, '200000.00', 0],
+      ['20 paid days, nothing given', 20, [], 'upgrade', 6, '133333.33', 20],
+      ['a cheaper plan', 1, [30], 'downgrade', 4, '50000.00', 30],
+    ])(
+      '%s: the credit only counts the paid days',
+      async (_label, paidDays, gifts, kind, target, charge, daysRemaining) => {
+        const DAY = 86_400_000;
+        const now = new Date('2026-12-30T15:00:00Z');
+        jest.useFakeTimers({ now });
+        try {
+          let end = new Date(now.getTime() + paidDays * DAY);
+          const rewards = gifts.map((days) => {
+            end = new Date(end.getTime() + days * DAY);
+            return { days, valid_until: end, created_at: now };
+          });
+          prismaMock.store_subscription_rewards.findMany.mockResolvedValue(rewards);
+          prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+            subFixture({
+              paid_plan_id: 5,
+              current_period_start: new Date(now.getTime() - 40 * DAY),
+              current_period_end: end,
+            }),
+          );
+          const prices: Record<number, number> = { 4: 50_000, 5: 100_000, 6: 200_000 };
+          prismaMock.subscription_plans.findUnique.mockImplementation(
+            async ({ where }: any) => ({
+              id: where.id,
+              code: `plan-${where.id}`,
+              name: `Plan ${where.id}`,
+              base_price: new Prisma.Decimal(prices[where.id]),
+              max_partner_margin_pct: null,
+              billing_cycle: 'monthly',
+            }),
+          );
+          billingMock.computePricing.mockImplementation((input: any) => ({
+            base_price: input.plan.base_price,
+            margin_pct: new Prisma.Decimal(0),
+            margin_amount: new Prisma.Decimal(0),
+            fixed_surcharge: new Prisma.Decimal(0),
+            effective_price: input.plan.base_price,
+            partner_org_id: null,
+          }));
+
+          const preview = await service.preview(1, target);
+
+          expect(preview.kind).toBe(kind);
+          expect(preview.proration_amount).toBe(charge);
+          expect(preview.invoice_to_issue?.total).toBe(charge);
+          expect(preview.days_remaining).toBe(daysRemaining);
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
 
     it('preview with no paid plan treats origin as free (proration_amount = full new price)', async () => {
       prismaMock.store_subscriptions.findUnique.mockResolvedValue(subFixture());

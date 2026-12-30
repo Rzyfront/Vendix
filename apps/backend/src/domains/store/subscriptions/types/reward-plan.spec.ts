@@ -1,4 +1,4 @@
-import { monthlyPlanPrice, rewardPlanInForce } from './reward-plan';
+import { monthlyPlanPrice, paidPeriodEnd, rewardPlanInForce } from './reward-plan';
 
 const now = new Date('2026-12-30T15:00:00Z');
 const later = new Date('2027-01-14T15:00:00Z');
@@ -33,5 +33,39 @@ describe('plan de regalo (QUI-1531)', () => {
     expect(rewardPlanInForce({ ...sub, state: 'trial' }, now)).toBeNull();
     expect(rewardPlanInForce({ ...sub, paid_plan: null }, now)).toBeNull();
     expect(rewardPlanInForce({ state: 'active', paid_plan: pro }, now)).toBeNull();
+  });
+});
+
+describe('días regalados (QUI-1531)', () => {
+  const DAY = 86_400_000;
+  const start = new Date('2026-12-01T15:00:00Z');
+  const paid = new Date('2026-12-31T15:00:00Z');
+  const plus = (days: number) => new Date(paid.getTime() + days * DAY);
+  const gift = (days: number, until: Date, created_at = now) => ({
+    days,
+    valid_until: until,
+    created_at,
+  });
+  const period = (end: Date | null) => ({
+    current_period_start: start,
+    current_period_end: end,
+  });
+
+  it('lo pagado termina antes de los días regalados, sean uno o varios', () => {
+    expect(paidPeriodEnd(period(paid), [])).toEqual(paid);
+    expect(paidPeriodEnd(period(plus(30)), [gift(30, plus(30))])).toEqual(paid);
+    expect(
+      paidPeriodEnd(period(plus(45)), [gift(30, plus(30)), gift(15, plus(45))]),
+    ).toEqual(paid);
+  });
+
+  it('un periodo cobrado después ya no lleva los días de antes', () => {
+    expect(paidPeriodEnd(period(plus(60)), [gift(30, plus(30))])).toEqual(plus(60));
+    const before = new Date(start.getTime() - DAY);
+    expect(paidPeriodEnd(period(plus(30)), [gift(30, plus(30), before)])).toEqual(plus(30));
+  });
+
+  it('sin fin de periodo no hay nada que restar', () => {
+    expect(paidPeriodEnd(period(null), [])).toBeNull();
   });
 });

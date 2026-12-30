@@ -3,6 +3,11 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionBillingService } from '../../../store/subscriptions/services/subscription-billing.service';
+import {
+  GIVEN_DAYS_SELECT,
+  givenDaysWhere,
+  paidPeriodEnd,
+} from '../../../store/subscriptions/types/reward-plan';
 import { ActivateStorePlanPreviewDto } from '../dto/activate-store-plan-preview.dto';
 import {
   DAY_MS,
@@ -273,10 +278,19 @@ export class StorePlanActivationCatalogService {
         const remaining = end.getTime() - now.getTime();
         const start: Date | null = sub.current_period_start ?? null;
         let estimated = D0;
-        if (start && end.getTime() > start.getTime()) {
+        // QUI-1531: the days Vendix gave are lost too, but they are worth $0.
+        const paidEnd =
+          paidPeriodEnd(
+            sub,
+            await this.prisma.store_subscription_rewards.findMany({
+              where: givenDaysWhere(sub.id),
+              select: GIVEN_DAYS_SELECT,
+            }),
+          ) ?? end;
+        if (start && paidEnd.getTime() > start.getTime()) {
           estimated = new Prisma.Decimal(sub.effective_price ?? 0)
-            .times(remaining)
-            .dividedBy(end.getTime() - start.getTime());
+            .times(Math.max(0, paidEnd.getTime() - now.getTime()))
+            .dividedBy(paidEnd.getTime() - start.getTime());
         }
         const days = Math.ceil(remaining / DAY_MS);
         warnings.push({

@@ -21,6 +21,11 @@ import {
   buildSubscriptionLineDescription,
   dianUnitCodeForBillingCycle,
 } from '../types/subscription-invoice-fiscal.contract';
+import {
+  GIVEN_DAYS_SELECT,
+  givenDaysWhere,
+  paidPeriodEnd,
+} from '../types/reward-plan';
 
 const DECIMAL_ZERO = new Prisma.Decimal(0);
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -421,9 +426,20 @@ export class SubscriptionProrationService {
     const cycleDays = isFreeOrigin
       ? 1
       : this.billingCycleDays(sub.plan.billing_cycle ?? 'monthly');
+    // QUI-1531: an upgrade credits what was paid, never the days Vendix gave.
+    const creditableEnd =
+      kind === 'upgrade' && !isFreeOrigin
+        ? (paidPeriodEnd(
+            sub,
+            await this.prisma.store_subscription_rewards.findMany({
+              where: givenDaysWhere(sub.id),
+              select: GIVEN_DAYS_SELECT,
+            }),
+          ) ?? periodEnd)
+        : periodEnd;
     const rawDaysRemaining = Math.max(
       0,
-      Math.ceil((periodEnd.getTime() - now.getTime()) / DAY_MS),
+      Math.ceil((creditableEnd.getTime() - now.getTime()) / DAY_MS),
     );
     const daysRemaining = isFreeOrigin
       ? 0

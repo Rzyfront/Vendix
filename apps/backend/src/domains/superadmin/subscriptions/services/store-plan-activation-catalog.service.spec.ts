@@ -58,6 +58,7 @@ function build(opts: {
   planById?: any;
   sub?: any;
   invoices?: any[];
+  givenDays?: any[];
   store?: any;
 }) {
   const prisma: any = {
@@ -81,6 +82,9 @@ function build(opts: {
     },
     subscription_invoices: {
       findMany: jest.fn().mockResolvedValue(opts.invoices ?? []),
+    },
+    store_subscription_rewards: {
+      findMany: jest.fn().mockResolvedValue(opts.givenDays ?? []),
     },
   };
   const billing: any = { computePricing: jest.fn(computePricing) };
@@ -192,6 +196,29 @@ describe('StorePlanActivationCatalogService', () => {
       expect(res.pending_credit_applied).toBe('50000.00');
       expect(res.invoice_total).toBe('0.00');
       expect(res.change_kind).toBe('resubscribe');
+    });
+
+    it('the days given as a reward are lost but worth nothing (QUI-1531)', async () => {
+      const end = new Date(now.getTime() + 45 * DAY);
+      const h = build({
+        planById: plan(),
+        sub: {
+          id: 5,
+          state: 'active',
+          plan_id: 3,
+          effective_price: D(30000),
+          current_period_start: new Date(now.getTime() - 15 * DAY),
+          current_period_end: end,
+          metadata: null,
+          partner_override: null,
+        },
+        givenDays: [{ days: 30, valid_until: end, created_at: now }],
+      });
+      const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
+      expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
+        days_remaining: 45,
+        estimated_value: '15000.00',
+      });
     });
 
     it('emits void-invoices, unused-period and underpayment warnings', async () => {
