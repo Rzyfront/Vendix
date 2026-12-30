@@ -687,6 +687,8 @@ export const issue = (
 ): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
 
 /** The quantity of the row is already in the batches of the product. */
+/** Reference of a stock whose product has no batch in the import: no batch has this id. */
+const NO_BATCH = 0;
 const STOCK_IN_BATCHES_ISSUE = issue(
   'quantity',
   STOCK_IN_BATCHES,
@@ -2753,7 +2755,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // What `plan` writes as a count is not the opening balance either.
       const emit = emits || plan.movement !== 'initial_stock';
 
-      // Own name per row, prefixed with the handler key: never shadows a
+      // Own name per row, prefixed with this writer (the batches use it too): never shadows a
       // savepoint the runner opened around the page.
       savepoints += 1;
       const savepoint = `import_inventory_adjustments_row_${savepoints}`;
@@ -3349,7 +3351,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const at = (row: { product_id: number; variant_id: number | null }): string => `${row.product_id}:${row.variant_id ?? 0}`;
     for (const batch of batches) batchesOf.set(at(batch), [...(batchesOf.get(at(batch)) ?? []), toId(batch.batch_id)]);
     return own.flatMap((row) =>
-      (batchesOf.get(at(row)) ?? [0]).map((entity_id) => ({ item_id: toId(row.item_id), entity: BATCHES_KEY, entity_id })),
+      (batchesOf.get(at(row)) ?? [NO_BATCH]).map((entity_id) => ({ item_id: toId(row.item_id), entity: BATCHES_KEY, entity_id })),
     );
   }
 

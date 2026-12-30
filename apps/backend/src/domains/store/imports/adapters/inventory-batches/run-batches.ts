@@ -21,6 +21,12 @@ export const BATCH_NOT_CHOSEN = IMPORT_OUTCOME_CODES.batchNotChosen;
 
 const NONE: ReadonlySet<string> = new Set();
 
+/**
+ * Marks the batches with an error of a product none of whose batches can load,
+ * when the person chose the batches: its stock does not load without batch.
+ */
+export const BATCHES_ONLY = 'batches_only';
+
 /** Tables `t` of batches of a run that are going to be loaded. */
 export const liveBatchTables = (): Prisma.Sql =>
   Prisma.sql`t."target_key" = ${BATCHES_KEY} AND t."movement" = 'initial_stock'
@@ -31,6 +37,8 @@ export const liveBatchTables = (): Prisma.Sql =>
  * `textKey` of the products and variants whose stock is the one of their
  * batches. A batch that failed while it loaded still counts: its reason is on
  * its row, and the quantity without batch never takes its place in silence.
+ * The same of the ones the review rejected, once the person chose the batches
+ * ({@link BATCHES_ONLY}).
  */
 export async function readBatchedSkus(db: Parameters<typeof importScopedQueryRaw>[0], storeId: number, runId: number | null | undefined): Promise<ReadonlySet<string>> {
   if (!runId || !importTargetEnabled(BATCHES_KEY)) return NONE;
@@ -40,7 +48,8 @@ export async function readBatchedSkus(db: Parameters<typeof importScopedQueryRaw
       SELECT DISTINCT r."data" ->> 'sku' AS sku
       FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
       WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND ${liveBatchTables()}
-        AND r."excluded" = false AND r."action" = 'create'`,
+        AND r."excluded" = false
+        AND (r."action" = 'create' OR (r."action" = 'error' AND r."errors" @> ${JSON.stringify([{ code: BATCHES_ONLY }])}::jsonb))`,
   );
   return new Set(found.flatMap(({ sku }) => textKey(sku) ?? []));
 }

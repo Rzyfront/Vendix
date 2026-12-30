@@ -40,7 +40,10 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
   async function booked(): Promise<{ store: WorldStore; main: any }> {
     const store = await w.createStore('u608', ['retail']);
     const own = <T>(token: any): T => w.app.get(token, { strict: false });
-    await own<FiscalScopeService>(FiscalScopeService).resolveAccountingEntityForFiscal(store);
+    const entity = await own<FiscalScopeService>(FiscalScopeService).resolveAccountingEntityForFiscal(store);
+    await w.db().fiscal_periods.create({
+      data: { organization_id: store.organization_id, accounting_entity_id: entity.id, name: 'Diciembre 2026', start_date: new Date('2026-12-01'), end_date: new Date('2026-12-31'), status: 'open' },
+    });
     await w.inStore(store, () => own<DefaultChartOfAccountsSeederService>(DefaultChartOfAccountsSeederService).seed(store));
     return { store, main: await w.db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } }) };
   }
@@ -200,6 +203,134 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
       expect([await units(store, sku), await units(store, other)]).toEqual([60, 8]);
       expect(await batchesOf(store, sku)).toEqual([]);
       expect((await outcomes(run)).slice(-2)).toEqual([['excluded', 'batch_not_chosen'], ['excluded', 'batch_not_chosen']]);
+    });
+  });
+
+  describe('todos los lotes de un producto con error', () => {
+    const rejected = async () => {
+      const { store, main } = await booked();
+      const [sku, other] = [`P-${w.uid()}`, `Q-${w.uid()}`];
+      const bad = { location: main.code, manufacturing_date: '2026-05-01', expiration_date: '2026-04-01' };
+      const run = await w.preview(store, [
+        products(sku, other), stock({ sku, location: main.code, quantity: 50 }, { sku: other, location: main.code, quantity: 8 }),
+        batches({ sku, batch: 'L1', quantity: 30, ...bad }, { sku, batch: 'L2', quantity: 20, ...bad }),
+      ]);
+      const card = await cardOf(run);
+      expect(card).toMatchObject({ status: 'open', impact: 'high' });
+      expect(card.suggested.details.differences).toEqual([{ sku, stock: 50, batches: 0, moved: false }]);
+      expect(card.options[0].description).toContain('queda sin existencia');
+      return { store, sku, other, run };
+    };
+
+    it('su existencia no entra callada: con «Cargar los lotes» queda en 0 y cada fila dice por qué', async () => {
+      const { store, sku, other, run } = await rejected();
+      await w.answer(store, run, 'document_total', 'batches');
+      const codes = await w.codes(run);
+      expect(codes[2]).toEqual(['stock_in_batches']);
+      expect(codes.slice(-2)).toEqual(Array(2).fill([expect.anything(), 'batches_only']));
+      await w.load(store, run);
+      expect([await units(store, sku), await units(store, other)]).toEqual([0, 8]);
+      expect((await outcomes(run)).map(([outcome]) => outcome)).toEqual(['created', 'created', 'excluded', 'created', 'error', 'error']);
+    });
+
+    it('con «Cargar la existencia sin lote» entran las 50, y los lotes conservan su error', async () => {
+      const { store, sku, other, run } = await rejected();
+      await w.answer(store, run, 'document_total', 'stock');
+      await w.load(store, run);
+      expect([await units(store, sku), await units(store, other)]).toEqual([50, 8]);
+      expect(await batchesOf(store, sku)).toEqual([]);
+      expect((await outcomes(run)).slice(-2).map(([outcome]) => outcome)).toEqual(['error', 'error']);
+    });
+  });
+
+  describe('la «Cantidad» de Productos y los lotes', () => {
+    const column = async (quantity: number) => {
+      const { store, main } = await booked();
+      const sku = `P-${w.uid()}`;
+      const run = await w.preview(store, [{ ...products(sku), rows: [{ ...products(sku).rows[0], stock_quantity: quantity }] }, batches(...two(sku, main.code))]);
+      const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' } });
+      const column_map = table.column_map.map((entry: any) => (entry.field === 'stock_quantity' ? { ...entry, movement: 'initial_stock' } : entry));
+      await w.db().import_tables.update({ where: { id: table.id }, data: { column_map } });
+      // «¿Qué es la columna Cantidad?» → stock inicial, and everything is validated again.
+      await w.answer(store, run, 'movement', 'initial_stock');
+      return { store, sku, run };
+    };
+
+    it('si suman lo mismo, no pregunta y las 50 entran una sola vez, por sus lotes', async () => {
+      const { store, sku, run } = await column(50);
+      expect(await cardOf(run)).toBeNull();
+      expect(await w.load(store, run)).toMatchObject({ counters: { errors: 0 } });
+      expect(await units(store, sku)).toBe(50);
+      expect((await adjustmentsOf(store, sku)).map((a) => a.inventory_batches?.batch_number)).toEqual(['L1', 'L2']);
+    });
+
+    it.each<[string, number, (string | undefined)[]]>([['batches', 50, ['L1', 'L2']], ['stock', 60, [undefined]]])('si no, pregunta; con «%s» quedan %i unidades', async (answer, left, loaded) => {
+      const { store, sku, run } = await column(60);
+      expect((await cardOf(run)).suggested.details.differences).toEqual([{ sku, stock: 60, batches: 50, moved: false }]);
+      await w.answer(store, run, 'document_total', answer);
+      await w.load(store, run);
+      expect(await units(store, sku)).toBe(left);
+      expect((await adjustmentsOf(store, sku)).map((a) => a.inventory_batches?.batch_number)).toEqual(loaded);
+    });
+  });
+
+  it('una variante nueva de un producto que ya está en la tienda: el lote que ese producto ya tiene se dice en la revisión', async () => {
+    const { store, main } = await booked();
+    const parent = await w.product(store, { track_inventory: true });
+    await w.db().product_variants.create({ data: { product_id: parent.id, sku: `V-${w.uid()}`, name: 'Talla S' } });
+    await w.db().inventory_batches.create({ data: { product_id: parent.id, batch_number: 'L1', quantity: 5, quantity_used: 0, location_id: main.id } });
+    const sku = `V-${w.uid()}`;
+    const run = await w.preview(store, [
+      { target: 'products', rows: [{ name: 'Talla M', sku, parent_sku: parent.sku, base_price: 10_000, cost_price: 4_000, variant_size: 'M' }] },
+      batches(...two(sku, main.code)),
+    ]);
+    // «Ya existe» until the person says «Actualizar»: then its product gets the variant.
+    const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' } });
+    const { revision } = await w.db().import_runs.findUniqueOrThrow({ where: { id: run.id } });
+    await w.inStore(store, () => w.app.get(ImportStagingService, { strict: false }).setExistingChoices(run.public_id, table.id, { revision, choice: 'update' }));
+    const reviewed = (await w.rows(run)).slice(1).map((row) => [row.action, row.errors.map((issue: any) => `${issue.code}: ${issue.message}`)]);
+    expect(reviewed).toEqual([
+      ['error', ['batch_exists: El lote «L1» de este producto ya está en tu tienda: escribe otro número de lote']],
+      ['create', []],
+    ]);
+    await w.load(store, run);
+    expect((await batchesOf(store, parent.sku)).map((b) => [b.batch, b.quantity])).toEqual([['L1', 5], ['L2', 20]]);
+  });
+
+  describe('con un balance que ya incluía el inventario (D17 = «Sí»)', () => {
+    const included = async () => {
+      const { store, main } = await booked();
+      const sku = `P-${w.uid()}`;
+      const run = await w.preview(store, [
+        { target: 'opening_balances', movement: 'opening_balance', date: '31/12/2026', rows: [{ account_code: '143505', debit: 200_000 }, { account_code: '370505', credit: 200_000 }] },
+        products(sku), batches(...two(sku, main.code)),
+      ]);
+      const asked = await w.db().import_decisions.findFirstOrThrow({ where: { run_id: run.id, kind: 'opening_includes_subledgers', status: 'open' } });
+      expect(asked.suggested.column).toBe('stock');
+      const yes = asked.options.find((option: any) => String(option.value).startsWith('yes:'));
+      await w.answer(store, run, 'opening_includes_subledgers', yes.value);
+      expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+      expect(await units(store, sku)).toBe(50);
+      expect((await w.effects(run)).filter((e) => e.kind === 'accounting_entry' && e.ref_status === 'skipped_by_decision')).toHaveLength(2);
+      return { store, sku, run };
+    };
+
+    it('deshacer solo el balance avisa de los lotes sin asiento, y «Deshacer también» se los lleva', async () => {
+      const { store, sku, run } = await included();
+      const { preview } = await w.undoPreview(store, run, ONLY('opening_balances'));
+      expect(preview.soft_dependencies).toEqual([expect.objectContaining({ target: 'inventory_batches', count: 2, direction: 'opening_only' })]);
+      expect(preview.notices.join(' ')).toContain('sin asiento porque el balance los incluía');
+      expect(await w.undo(store, run, { ...ONLY('opening_balances'), include_soft: true } as ImportRevertRequest)).toBe('partially_reverted');
+      expect(await units(store, sku)).toBe(0);
+    });
+
+    it('deshacer solo los lotes avisa que el balance los sigue mostrando', async () => {
+      const { store, sku, run } = await included();
+      const { preview } = await w.undoPreview(store, run, ONLY('inventory_batches'));
+      expect(preview.soft_dependencies).toEqual([expect.objectContaining({ target: 'opening_balances', direction: 'subledger_only', included: ['inventory_batches'] })]);
+      expect(preview.notices.join(' ')).toContain('El balance seguirá mostrando este inventario por $200.000');
+      await w.undo(store, run, ONLY('inventory_batches'));
+      expect(await units(store, sku)).toBe(0);
     });
   });
 

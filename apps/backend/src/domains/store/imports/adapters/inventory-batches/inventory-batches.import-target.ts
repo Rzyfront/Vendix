@@ -42,7 +42,7 @@ import {
   type WritePlan,
 } from '../inventory-adjustments.import-target';
 import { NEW_LOCATION_ANSWER, NEW_LOCATION_DECISION } from '../locations/run-locations';
-import { BATCHES_KEY, BATCH_NOT_CHOSEN, liveBatchTables } from './run-batches';
+import { BATCHES_KEY, BATCHES_ONLY, BATCH_NOT_CHOSEN, liveBatchTables } from './run-batches';
 
 /**
  * Batches and expirations of the initial stock (odd/tasks/importador-universal.md
@@ -97,6 +97,12 @@ const NOT_CHOSEN_ISSUE = issue(
   'Elegiste cargar la existencia de este producto sin lote: este lote no se carga y queda en el archivo histórico',
   'warning',
 );
+const BATCHES_ONLY_ISSUE = issue(
+  'batch',
+  BATCHES_ONLY,
+  'Elegiste cargar los lotes: mientras todos los lotes de este producto tengan error, el producto entra sin existencia',
+  'warning',
+);
 const BATCH_EXISTS = 'batch_exists';
 /** The model keeps each batch of a product once, in one warehouse. */
 const BATCH_REPEATED = 'batch_repeated';
@@ -108,7 +114,6 @@ export const BATCHES_ANSWER = { batches: 'batches', stock: 'stock' } as const;
 
 /** A batch of the file that can load, and its place when it is already known. */
 interface FileBatch {
-  sku: string;
   quantity: number;
   location_id: number | null;
 }
@@ -132,6 +137,10 @@ interface BatchFacts {
   subject: string;
   /** `textKey` of the products the person loads without batches. */
   without: ReadonlySet<string>;
+  /** `textKey` of the ones whose batches all have an error, when the person chose the batches. */
+  only: ReadonlySet<string>;
+  /** Rows whose batch the store already has, with its number. */
+  in_store: Map<number, string>;
 }
 
 /** What an undo reads of a batch. */
@@ -154,6 +163,13 @@ const byPlace = (rows: readonly { location_id: number | null; quantity: number }
   for (const { location_id, quantity } of rows) out.set(location_id, (out.get(location_id) ?? 0) + quantity);
   return out;
 };
+/** Batch `b` an import made, its undo left empty and nothing ever used: the next load takes it back. */
+const reusableBatch = (store: ImportTenantScope): Prisma.Sql =>
+  Prisma.sql`(b."quantity" = 0 AND b."quantity_used" = 0
+          AND NOT EXISTS (SELECT 1 FROM "inventory_serial_numbers" s WHERE s."batch_id" = b."id")
+          AND NOT EXISTS (SELECT 1 FROM "stock_transfer_items" x WHERE x."batch_id" = b."id")
+          AND EXISTS (SELECT 1 FROM "import_run_items" i WHERE ${tenantSql(store, 'i')}
+            AND i."entity" = ${BATCHES_KEY} AND i."entity_id" = b."id" AND i."revert_status" = 'reverted'))`;
 const total = (rows: readonly { quantity: number }[]): number => rows.reduce((sum, { quantity }) => sum + quantity, 0);
 
 export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarget {
@@ -225,15 +241,21 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
   override async validateRows(stagingRows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
     // The positions taken are kept in the pass: its pages are one table.
     const pass = scope.pass ?? new Map<string, unknown>();
-    const { without } = await this.batchFacts({ ...scope, pass });
+    const { without, only, in_store } = await this.batchFacts({ ...scope, pass });
     const out = await super.validateRows(stagingRows, { ...scope, pass });
-    if (without.size === 0) return out;
+    if (without.size + only.size + in_store.size === 0) return out;
     const skuOf = new Map(stagingRows.map((row) => [row.id, textKey(row.data.sku) ?? '']));
-    return out.map((result) =>
-      result.action === 'create' && result.status !== 'error' && without.has(skuOf.get(result.row_id) ?? '')
-        ? { ...result, action: 'skip', status: 'warning', issues: [NOT_CHOSEN_ISSUE] }
-        : result,
-    );
+    return out.map((found): ImportRowValidation => {
+      const sku = skuOf.get(found.row_id) ?? '';
+      const number = in_store.get(found.row_id);
+      const result: ImportRowValidation =
+        found.action === 'create' && number !== undefined
+          ? { ...found, action: 'error', status: 'error', issues: [issue('batch', BATCH_EXISTS, batchExistsMessage(number))] }
+          : found;
+      if (result.action === 'create' && without.has(sku)) return { ...result, action: 'skip', status: 'warning', issues: [NOT_CHOSEN_ISSUE] };
+      if (result.action === 'error' && only.has(sku)) return { ...result, issues: [...result.issues, BATCHES_ONLY_ISSUE] };
+      return result;
+    });
   }
 
   /**
@@ -245,6 +267,7 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     const { first_sheet, differences, subject } = await this.batchFacts(scope);
     if (differences.length === 0 || first_sheet !== String(scope.table_id)) return [];
     const one = differences.length === 1;
+    const none = differences.some(({ batches }) => batches === 0);
     const named = differences.slice(0, 3).map(({ sku, stock, batches, moved }) =>
       moved ? `«${sku}»: las mismas ${stock}, en otras bodegas` : `«${sku}»: lotes ${batches}, existencia ${stock}`);
     return [
@@ -254,7 +277,7 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
         impact: 'high',
         message: `${one ? 'En un producto' : `En ${differences.length} productos`} los lotes no suman la existencia que trae tu archivo (${named.join('; ')}${differences.length > 3 ? '…' : ''}). Los lotes con error no cuentan. ¿Qué cargamos?`,
         options: [
-          { value: BATCHES_ANSWER.batches, label: 'Cargar los lotes', description: 'La existencia queda en la suma de sus lotes' },
+          { value: BATCHES_ANSWER.batches, label: 'Cargar los lotes', description: `La existencia queda en la suma de sus lotes${none ? '; un producto con todos sus lotes con error queda sin existencia' : ''}` },
           { value: BATCHES_ANSWER.stock, label: 'Cargar la existencia sin lote', description: `${one ? 'Los lotes de ese producto' : 'Los lotes de esos productos'} no se cargan y quedan en el archivo histórico` },
         ],
         details: { reason: 'batches_differ', count: differences.length, differences: differences.slice(0, 20) },
@@ -267,22 +290,24 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
    * Read of the rows themselves and not of how they were validated: the card
    * goes before the rows, and an answer changes what these say. The rules are
    * the ones of `validateRows`: the first of a repeated batch, of a product
-   * the run creates and with a warehouse that exists.
+   * the run creates and with a warehouse that exists. A product none of whose
+   * batches passes them adds up to 0: its stock does not load without batch
+   * unless the person says so.
    */
   private async batchFacts(scope: ImportValidateScope): Promise<BatchFacts> {
     const known = scope.pass?.get('batch_facts') as BatchFacts | undefined;
     if (known) return known;
-    const facts: BatchFacts = { seen: new Map(), first_sheet: null, differences: [], subject: '', without: new Set() };
+    const facts: BatchFacts = { seen: new Map(), first_sheet: null, differences: [], subject: '', without: new Set(), only: new Set(), in_store: new Map() };
     scope.pass?.set('batch_facts', facts);
     const runId = scope.run_id;
     if (runId === undefined || scope.movement !== 'initial_stock') return facts;
     const storeId = Number(RequestContextService.getStoreId());
     const store: ImportTenantScope = { store_id: storeId };
     const db = this.prisma.withoutScope() as unknown as Db;
-    const staged = await importScopedQueryRaw<{ table_id: string; data: Record<string, unknown> | null }[]>(
+    const staged = await importScopedQueryRaw<{ id: bigint | number; table_id: string; data: Record<string, unknown> | null }[]>(
       db,
       importScopedSql`
-        SELECT r."table_id"::text AS table_id, r."data"
+        SELECT r."id", r."table_id"::text AS table_id, r."data"
         FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
         WHERE ${tenantSql(store, 'r')} AND r."run_id" = ${runId} AND ${liveBatchTables()} AND r."excluded" = false
         ORDER BY r."table_id", r."row_number", r."id"`,
@@ -301,12 +326,27 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     const created = (await this.runStockFacts(storeId, scope))?.created;
     const read = await this.loadCatalog(db, storeId, staged.flatMap(({ data }) => text(data?.sku) ?? []), runId);
     const catalog = await this.withFileLocations(read, db, storeId, runId);
-    const batches = new Map<string, FileBatch[]>();
+    const ownerOf = (sku: string | null) => (sku ? this.stockOwner(sku, catalog, created?.owners) : null);
+    const kept = await this.batchesKept(db, storeId, staged.flatMap(({ data }) => {
+      const owner = ownerOf(text(data?.sku));
+      return owner && !('product_id' in owner) ? (textKey(owner.product_sku ?? owner.sku) ?? []) : [];
+    }));
+    const batches = new Map<string, { sku: string; own: FileBatch[] }>();
     const taken = new Set<string>();
-    for (const { table_id, data } of staged) {
+    for (const { id, table_id, data } of staged) {
+      const sku = text(data?.sku);
+      const owner = ownerOf(sku);
+      const key = textKey(sku);
+      if (!sku || !key || !owner) continue;
+      const product = batches.get(key) ?? { sku, own: [] };
+      batches.set(key, product);
       const { parsed } = this.parse(data ?? {}, 'initial_stock');
-      const claim = parsed && this.claimOf(parsed, catalog, created?.owners);
-      if (!parsed || !claim) continue;
+      if (!parsed) continue;
+      const claim = 'product_id' in owner ? this.repeatKey(owner, 0, parsed) : this.newRepeatKey(owner, 0, parsed);
+      if (kept.has(claim)) {
+        facts.in_store.set(Number(id), parsed.batch?.number ?? '');
+        continue;
+      }
       const creates = decided(NEW_LOCATION_DECISION, table_id) === NEW_LOCATION_ANSWER.create;
       const place = this.resolveLocation({ ...catalog, creates }, parsed.location, decided('location', table_id));
       const anywhere = catalog.locations.length > 0 || !!catalog.file?.coming.length;
@@ -314,10 +354,7 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
       if (taken.has(claim)) continue;
       taken.add(claim);
       if (BigInt(table_id) < BigInt(scope.table_id)) facts.seen.set(claim, 0);
-      const key = textKey(parsed.sku) as string;
-      const list = batches.get(key) ?? [];
-      list.push({ sku: parsed.sku, quantity: parsed.quantity, location_id: place.location?.id ?? null });
-      batches.set(key, list);
+      product.own.push({ quantity: parsed.quantity, location_id: place.location?.id ?? null });
     }
     if (!created || batches.size === 0) return facts;
     const stock = new Map<string, InitialStockLine[]>();
@@ -327,14 +364,13 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     }
     const places = new Map<string, string>();
     for (const [key, lines] of stock) {
-      const own = batches.get(key) as FileBatch[];
+      const { sku, own } = batches.get(key) as { sku: string; own: FileBatch[] };
       const [units, sum] = [total(lines), total(own)];
       // Only a stock sheet that names its warehouses says where the units are.
       const located = lines.every((line) => line.named && line.location_id !== null) && own.every((batch) => batch.location_id !== null);
       const [there, here] = [byPlace(lines), byPlace(own)];
-      const moved = units === sum && located && (there.size !== here.size || [...there].some(([at, quantity]) => here.get(at) !== quantity));
+      const moved = units === sum && sum > 0 && located && (there.size !== here.size || [...there].some(([at, quantity]) => here.get(at) !== quantity));
       if (units === sum && !moved) continue;
-      const sku = own[0].sku;
       facts.differences.push({ sku, stock: units, batches: sum, moved });
       places.set(sku, JSON.stringify([[...there].sort(), [...here].sort()]));
     }
@@ -342,18 +378,37 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     const answer = decisions.find(
       (d) => d.kind === 'document_total' && (d.suggested as { column?: unknown } | null)?.column === BATCHES_CARD && d.subject === facts.subject,
     );
-    if (answer && chosenValue(answer.chosen) === BATCHES_ANSWER.stock) {
-      facts.without = new Set(facts.differences.flatMap(({ sku }) => textKey(sku) ?? []));
-    }
+    const chosen = answer ? chosenValue(answer.chosen) : null;
+    const keysOf = (differences: readonly BatchDifference[]) => new Set(differences.flatMap(({ sku }) => textKey(sku) ?? []));
+    if (chosen === BATCHES_ANSWER.stock) facts.without = keysOf(facts.differences);
+    if (chosen === BATCHES_ANSWER.batches) facts.only = keysOf(facts.differences.filter(({ batches }) => batches === 0));
     return facts;
   }
 
-  /** The (product, batch) a row takes; `null` when its product takes no stock. */
-  private claimOf(parsed: ParsedRow, catalog: Catalog, owners: ReadonlyMap<string, RunStockOwner> | undefined): string | null {
-    const product = catalog.products.get(parsed.sku);
-    if (product) return 'error' in product || !product.by_run ? null : this.repeatKey(product, 0, parsed);
-    const owner = owners?.get(textKey(parsed.sku) ?? '');
-    return !owner || owner.variant_skus || !owner.tracks ? null : this.newRepeatKey(owner, 0, parsed);
+  /** Who takes the stock of a SKU: a product the run left in the store, or one it will create. `null`: nobody. */
+  private stockOwner(sku: string, catalog: Catalog, owners: ReadonlyMap<string, RunStockOwner> | undefined): ProductRef | RunStockOwner | null {
+    const product = catalog.products.get(sku);
+    if (product) return 'error' in product || !product.by_run ? null : product;
+    const owner = owners?.get(textKey(sku) ?? '');
+    return !owner || owner.variant_skus || !owner.tracks ? null : owner;
+  }
+
+  /**
+   * Positions ({@link newRepeatKey}) of the batches the store already has of
+   * those products: a new variant goes in a product that is already there, and
+   * its batches are the ones of the product.
+   */
+  private async batchesKept(db: Db, storeId: number, products: string[]): Promise<ReadonlySet<string>> {
+    if (products.length === 0) return new Set();
+    const store: ImportTenantScope = { store_id: storeId };
+    const found = await importScopedQueryRaw<{ sku: string; batch: string }[]>(
+      db,
+      importScopedSql`
+        SELECT p."sku", b."batch_number" AS batch
+        FROM "inventory_batches" b JOIN "products" p ON p."id" = b."product_id"
+        WHERE ${tenantSql(store, 'p')} AND lower(btrim(p."sku")) = ANY(${[...new Set(products)]}::text[]) AND NOT ${reusableBatch(store)}`,
+    );
+    return new Set(found.map(({ sku, batch }) => `s${textKey(sku)}:${batch}`));
   }
 
   // ── Load ───────────────────────────────────────────────────────────────────
@@ -385,17 +440,13 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     return super.planRow(db, catalog, { ...input, current: 0 });
   }
 
-  /** The batch of that number. Reusable: an import made it, its undo left it empty and nothing ever used it. */
+  /** The batch of that number. */
   private async batchNumbered(db: Db, storeId: number, productId: number, number: string): Promise<{ id: number; reusable: boolean }[]> {
     const store: ImportTenantScope = { store_id: storeId };
     const found = await importScopedQueryRaw<{ id: number; reusable: boolean }[]>(
       db,
       importScopedSql`
-        SELECT b."id", (b."quantity" = 0 AND b."quantity_used" = 0
-          AND NOT EXISTS (SELECT 1 FROM "inventory_serial_numbers" s WHERE s."batch_id" = b."id")
-          AND NOT EXISTS (SELECT 1 FROM "stock_transfer_items" x WHERE x."batch_id" = b."id")
-          AND EXISTS (SELECT 1 FROM "import_run_items" i WHERE ${tenantSql(store, 'i')}
-            AND i."entity" = ${BATCHES_KEY} AND i."entity_id" = b."id" AND i."revert_status" = 'reverted')) AS reusable
+        SELECT b."id", ${reusableBatch(store)} AS reusable
         FROM "inventory_batches" b JOIN "products" p ON p."id" = b."product_id"
         WHERE ${tenantSql(store, 'p')} AND b."product_id" = ${productId} AND b."batch_number" = ${number}`,
     );
