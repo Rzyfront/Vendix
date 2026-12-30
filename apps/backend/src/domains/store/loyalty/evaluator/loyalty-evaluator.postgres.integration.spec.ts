@@ -176,6 +176,36 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
       });
     });
 
+    it('cuenta dividida: un solo sello, cuando pagan todas las cuentas', async () => {
+      const w = await world();
+      const sale = await sell(w, 30_000, { pays: [], order: { channel: 'pos', remaining_balance: 30_000 } });
+      const split = await raw.order_financial_splits.create({
+        data: {
+          store_id: w.store_id, source_order_id: sale.id, version: 1, mode: 'equal', source_version: 'v1', request_hash: 'h1',
+          idempotency_key: `split-${run}-${++next}`, original_total: 30_000, paid_total_snapshot: 0, remaining_total: 30_000,
+          created_by: w.customer_id,
+          accounts: {
+            create: [1, 2, 3].map((ordinal) => ({
+              store_id: w.store_id, ordinal, role: 'payable', label: `Cuenta ${ordinal}`, subtotal_amount: 10_000,
+              discount_amount: 0, tax_amount: 0, shipping_cost: 0, tip_amount: 0, grand_total: 10_000,
+            })),
+          },
+        },
+        include: { accounts: { orderBy: { ordinal: 'asc' } } },
+      });
+      await raw.orders.update({ where: { id: sale.id }, data: { active_financial_split_id: split.id } });
+      const seen: number[] = [];
+      for (const { id: financial_account_id, ordinal } of split.accounts) {
+        await raw.payments.create({
+          data: { order_id: sale.id, financial_account_id, amount: 10_000, state: 'succeeded', paid_at: ago(1_000) },
+        });
+        await raw.orders.update({ where: { id: sale.id }, data: { remaining_balance: 30_000 - ordinal * 10_000 } });
+        await wake(w, sale);
+        seen.push(await stamps(sale));
+      }
+      expect(seen).toEqual([0, 0, 1]);
+    });
+
     it('cancelar y anular el pago quitan el sello; reactivar lo devuelve', async () => {
       const w = await world();
       const [cancelled, voided] = [await sell(w), await sell(w)];
