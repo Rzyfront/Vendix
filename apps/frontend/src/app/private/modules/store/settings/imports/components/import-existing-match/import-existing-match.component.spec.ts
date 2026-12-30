@@ -10,6 +10,7 @@ import {
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportExistingMatchComponent } from './import-existing-match.component';
+import { importMatchLink, importRecordLink } from './import-record-link';
 
 describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
   let fixture: ComponentFixture<ImportExistingMatchComponent>;
@@ -77,6 +78,13 @@ describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
   it('existencias de un producto que ya estaba: enlaza al producto', () => {
     const el = show({ match: { by: 'sku', existing_id: 21 } }, 'inventory_adjustments');
     expect(el.querySelector('a')!.getAttribute('href')).toBe('/admin/products/edit/21');
+  });
+
+  it('un solo mapa: lo que una fila escribió es el ajuste, y lo que repite es el producto (u6-16)', () => {
+    expect(importRecordLink('inventory_adjustments', 21)).toEqual({ route: '/admin/inventory/adjustments', query: { adjustmentId: 21 } });
+    expect(importMatchLink('inventory_adjustments', 21)).toEqual({ route: '/admin/products/edit/21' });
+    expect(importMatchLink('customers', 3)).toEqual(importRecordLink('customers', 3));
+    expect(importRecordLink('employees', 3)).toBeNull();
   });
 
   it('una fila que no repite nada no pinta nada', () => {

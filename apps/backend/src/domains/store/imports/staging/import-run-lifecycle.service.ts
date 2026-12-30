@@ -32,7 +32,13 @@ import {
 } from '../contracts/imports-contract';
 import { sha256Hex } from '../../bulk-uploads/bulk-file-fingerprint.util';
 import { ImportDuplicateFileCheck } from '../ingest/duplicate-file.check';
-import { ImportIngestService, type ImportIngestTarget, type ImportStoredObject } from '../ingest/import-ingest.service';
+import {
+  ImportIngestService,
+  type ImportArchivedOriginal,
+  type ImportCopiedAttachment,
+  type ImportIngestTarget,
+  type ImportStoredObject,
+} from '../ingest/import-ingest.service';
 import { AgentImportCounterService } from '../vex/agent-import-counter.service';
 import { parseImportVexRowReservation, type ImportVexRowReservation } from '../runs/import-run-events';
 import { ImportApplyLauncher } from './import-apply-launcher';
@@ -430,9 +436,28 @@ export class ImportRunLifecycleService {
   /** `POST …/sources/vex-attachment`: copies a chat attachment into the run (§3.1). */
   async attachVex(publicId: string, body: { attachment_id: string }): Promise<{ source_id: number }> {
     const run = await this.addFilesRun(publicId);
-    const copied = await this.ingest.copyVexAttachment(this.target(run), body.attachment_id, (sha256) =>
-      this.duplicates?.assertNotOpenElsewhere(run, sha256),
+    return this.addCopied(
+      run,
+      await this.ingest.copyVexAttachment(this.target(run), body.attachment_id, (sha256) =>
+        this.duplicates?.assertNotOpenElsewhere(run, sha256),
+      ),
     );
+  }
+
+  /** «Importar ahora» (u6-16): the original a previous import kept, without uploading it again. */
+  async attachArchived(publicId: string, original: ImportArchivedOriginal): Promise<{ source_id: number }> {
+    const run = await this.addFilesRun(publicId);
+    return this.addCopied(
+      run,
+      await this.ingest.copyArchivedOriginal(this.target(run), original, (sha256) =>
+        this.duplicates?.assertNotOpenElsewhere(run, sha256),
+      ),
+    );
+  }
+
+  // ─── Internals ──────────────────────────────────────────────────────────
+
+  private async addCopied(run: StagingRunRecord, copied: ImportCopiedAttachment): Promise<{ source_id: number }> {
     const source = await this.addSource(run, {
       ...this.storedFields(copied),
       ...(await this.duplicates?.stored({
@@ -448,8 +473,6 @@ export class ImportRunLifecycleService {
     });
     return { source_id: source };
   }
-
-  // ─── Internals ──────────────────────────────────────────────────────────
 
   /** Takes the reservation out of a run that is back in `ready`; `false` when it is not there to take. */
   private async clearReservation(run: StagingRunRecord): Promise<boolean> {
