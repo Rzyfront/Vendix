@@ -436,9 +436,8 @@
           variant="primary"
           [customClasses]="actionButtonClasses"
           (clicked)="onStart()"
-          [disabled]="isMutating() || !canStart()"
+          [disabled]="isMutating()"
           [loading]="isMutating()"
-          [attr.title]="canStart() ? null : 'Falta una receta activa en uno o más platos'"
         >
           <app-icon slot="icon" name="play" [size]="14" /> Iniciar
         </app-button>
