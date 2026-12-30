@@ -222,4 +222,10 @@ export interface PrintFormatDefinition {
   styles?: PrintStylesDefinition;
   tokens?: PrintTokenDefinition[];
   custom_template?: string;
+  /**
+   * QUI-1506 · Solo la comanda: muestra el valor de cada producto. Ausente =
+   * apagado. Va en la raíz para que valga igual en la comanda nueva, la
+   * anterior y la plantilla personalizada.
+   */
+  show_item_values?: boolean;
 }

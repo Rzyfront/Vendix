@@ -39,6 +39,8 @@ export function projectTicketTableNotes(root: unknown): void {
       service_session?: { status?: string | null } | null;
       table_note?: string | null;
       served_in_place?: boolean;
+      fulfillment_schedule?: { status?: string | null } | null;
+      is_scheduled?: boolean;
     } | null;
   }>;
   for (const ticket of tickets) {
@@ -52,5 +54,12 @@ export function projectTicketTableNotes(root: unknown): void {
         order.service_session?.status ?? '',
       );
     delete order.table_sessions;
+    // QUI-1505 — «Programados» decide si cocina lo entrega. Una agenda cancelada
+    // deja un pedido corriente.
+    if ('fulfillment_schedule' in order) {
+      order.is_scheduled =
+        order.fulfillment_schedule != null && order.fulfillment_schedule.status !== 'cancelled';
+      delete order.fulfillment_schedule;
+    }
   }
 }

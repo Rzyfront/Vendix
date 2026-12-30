@@ -9,6 +9,8 @@ export interface LearningPathSummary {
   thumbnail_url: string | null;
   video_count: number;
   completed_count: number;
+  /** Hay algún video visto, aunque sea a medias. */
+  started?: boolean;
 }
 
 export interface LearningPathVideo {

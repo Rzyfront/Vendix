@@ -317,6 +317,11 @@ export class PrintTemplateDesignService {
       return { ok: false, error: `${PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE} No se aplicó ningún cambio.` };
     }
     const candidate = keepStoreLogo(clone(definition), session.current_document.definition, session.format_type);
+    // QUI-1506 — una propuesta que no lo menciona no apaga el valor de los productos.
+    const { show_item_values } = session.current_document.definition;
+    if (show_item_values !== undefined && candidate.show_item_values === undefined) {
+      candidate.show_item_values = show_item_values;
+    }
     const imageIssues = await this.reviewImages(session, candidate);
     if (imageIssues.length > 0) {
       return {

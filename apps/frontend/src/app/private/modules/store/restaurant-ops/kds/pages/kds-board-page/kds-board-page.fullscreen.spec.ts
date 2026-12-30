@@ -73,6 +73,7 @@ describe('KdsBoardPageComponent · pantalla completa y scroll', () => {
             tickets,
             closed: signal(new Map()),
             confirmStatusChange: signal(null),
+            deliverableTypes: signal(null),
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),

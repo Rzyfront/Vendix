@@ -23,6 +23,8 @@ app-modal { --soft: color-mix(in srgb, var(--color-text-primary) 75%, var(--colo
   color: #fff;
 
   &--ready { background: #15803d; }
+  &--deliver { background: #1d4ed8; }
+  &--revert { background: #475569; }
 
   &__main { min-width: 0; }
 
@@ -93,11 +95,6 @@ app-modal { --soft: color-mix(in srgb, var(--color-text-primary) 75%, var(--colo
   font-weight: 600;
 
   app-icon { flex-shrink: 0; }
-
-  &--error {
-    border-left-color: var(--color-error);
-    background: var(--color-error-light);
-  }
 }
 
 .body {
@@ -353,6 +350,8 @@ app-modal { --soft: color-mix(in srgb, var(--color-text-primary) 75%, var(--colo
   }
 
   &--ready { background: #15803d; }
+  &--deliver { background: #1d4ed8; }
+  &--revert { background: #475569; }
 
   &:disabled {
     opacity: 0.55;

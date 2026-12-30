@@ -139,8 +139,8 @@
     @if (isVirtualKitchen()) {
       <app-card title="Confirmar cambios de estado" [responsive]="true">
         <p class="display-hint">
-          Al tocar «Iniciar» o «Listo» se abre una ventana para revisar el ticket
-          antes de cambiarlo. Apagado, el ticket cambia con un solo toque. Aplica en
+          Al tocar «Iniciar», «Listo», «Entregar» o devolver un ticket se abre una
+          ventana para revisarlo antes de cambiarlo. Apagado, el ticket cambia con un solo toque. Aplica en
           todas las pantallas de cocina de la tienda.
         </p>
         <ul class="display-list">
@@ -160,6 +160,43 @@
         </p>
         @if (!canConfigureVoice()) {
           <p class="display-hint">Solo un encargado puede cambiar este ajuste.</p>
+        }
+      </app-card>
+    }
+
+    <!-- ── Qué se entrega desde cocina (QUI-1505) ──────────────────────
+         Es de la TIENDA y solo de la pantalla: no da ni quita permisos. -->
+    @if (isVirtualKitchen()) {
+      <app-card title="Qué se entrega desde cocina" [responsive]="true">
+        <p class="display-hint">
+          Elige qué pedidos se pueden marcar «Entregar» en la pantalla de cocina. Con
+          un tipo apagado, cocina llega hasta «Listo» y lo entrega el mesero o la caja.
+          Una comanda con varios tipos se entrega completa solo si todos están encendidos.
+        </p>
+        <ul class="display-list">
+          @for (option of deliverableOptions; track option.key) {
+            <li class="display-row">
+              <span class="display-name">
+                {{ option.label }}
+                <small class="display-detail">{{ option.hint }}</small>
+              </span>
+              <app-toggle
+                [checked]="deliverableTypes()[option.key]"
+                [disabled]="!canConfigureVoice() || savingDeliverable()"
+                [ariaLabel]="'Entregar desde cocina: ' + option.label"
+                (changed)="setDeliverableType(option.key, $event)"
+              ></app-toggle>
+            </li>
+          }
+        </ul>
+        @if (autoDelivery()) {
+          <p class="display-hint mt-2">
+            Tienes encendidas las «Entregas automáticas»: esas entregas se siguen
+            haciendo solas, sin mirar estos interruptores.
+          </p>
+        }
+        @if (!canConfigureVoice()) {
+          <p class="display-hint mt-2">Solo un encargado puede cambiar estos interruptores.</p>
         }
       </app-card>
     }

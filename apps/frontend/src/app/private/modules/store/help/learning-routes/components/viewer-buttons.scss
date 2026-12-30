@@ -1,0 +1,53 @@
+/* Botones sobre el fondo oscuro del visor. */
+.lv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.25rem;
+  border: 1px solid color-mix(in srgb, white 35%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, white 8%, transparent);
+  color: white;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.lv-btn:hover {
+  background: color-mix(in srgb, white 16%, transparent);
+}
+
+.lv-btn:active {
+  transform: scale(0.97);
+}
+
+.lv-btn:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+
+.lv-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Claro con tinta oscura: se lee con cualquier color de marca. */
+.lv-btn-main {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--color-primary) 65%, white);
+  color: color-mix(in srgb, var(--color-secondary) 60%, black);
+}
+
+.lv-btn-main:hover {
+  background: color-mix(in srgb, var(--color-primary) 50%, white);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv-btn {
+    transition: none;
+  }
+}

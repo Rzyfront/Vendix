@@ -14,12 +14,10 @@ import {
 import type { LearningVideo } from '../../../../../../shared/learning-routes/learning-routes.contract';
 import { VideoPlayerComponent } from '../../video-library/components/video-player/video-player.component';
 import type { VideoSourceType } from '../../video-library/models/video.model';
+import type { PlayerCue } from '../state/learning-player.store';
 
-/** Orden de colocar el video en un segundo; `nonce` distingue dos órdenes iguales. */
-export interface PlayerCue {
-  at: number;
-  nonce: number;
-}
+/** También lo usa la vista previa del editor. */
+export type { PlayerCue };
 
 const YOUTUBE = 'https://www.youtube-nocookie.com';
 const VIMEO = 'https://player.vimeo.com';

@@ -1396,6 +1396,29 @@ function autoFinishedEventLabel(payload: OrderEvent['payload']): string | null {
   return `Finalizada automáticamente al validar el pago${who}`;
 }
 
+/** QUI-1505 — desde qué pantalla se entregó; los eventos viejos no lo traen. */
+function deliveredFromLabel(evt: Pick<OrderEvent, 'event_type' | 'payload'>): string | null {
+  if (evt.event_type !== 'item_delivered' && evt.event_type !== 'kitchen_delivered') return null;
+  const station = evt.payload?.['station_name'];
+  const kitchen =
+    typeof station === 'string' && station
+      ? `Entregado desde cocina · ${station}`
+      : 'Entregado desde cocina';
+  if (evt.event_type === 'kitchen_delivered') return kitchen;
+  switch (evt.payload?.['from']) {
+    case 'kitchen':
+      return kitchen;
+    case 'table':
+      return 'Entregado desde la mesa';
+    case 'station':
+      return 'Entregado desde la estación';
+    case 'order':
+      return 'Entregado desde la orden';
+    default:
+      return null;
+  }
+}
+
 /**
  * order-truth-and-invoice-tz plan, Step 7 — deterministic label map by
  * `event_type` for the order_events-backed timeline (`legacy:false`). Pure:
@@ -1489,6 +1512,8 @@ export function orderEventLabel(
   if (evt.event_type === 'item_delivered' && evt.payload?.['automatic'] === true) {
     return 'Entregado automáticamente';
   }
+  const deliveredFrom = deliveredFromLabel(evt);
+  if (deliveredFrom) return deliveredFrom;
   if (
     evt.event_type === 'item_auto_delivery_failed' ||
     evt.event_type === 'item_awaiting_confirmation'

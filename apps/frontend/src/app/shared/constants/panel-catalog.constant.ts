@@ -72,6 +72,7 @@ const SUBMODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   reports_payroll: 'Reportes de nómina',
   reports_attendance: 'Entradas, salidas y ausencias del equipo',
   reports_hospitality: 'Reportes del hotel',
+  help_learning_routes: 'Presentaciones cortas para aprender Vendix',
   fiscal_wizard: 'Configura tus obligaciones paso a paso',
   settings_printers: 'Impresión directa en cada impresora',
   settings_bulk_uploads: 'Archivos cargados y su resultado',

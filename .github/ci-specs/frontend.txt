@@ -440,6 +440,7 @@
 **/pop/utils/receipt-uom-block.util.spec.ts
 **/pos/cart/pos-cart.component.spec.ts
 **/pos/components/cash-session-reversals.component.spec.ts
+**/pos/components/layaway-config-modal/layaway-config-modal.component.spec.ts
 **/pos/components/pos-ai-summary-modal.component.spec.ts
 **/pos/components/pos-cart-modal.component.spec.ts
 **/pos/components/pos-cash-movement-modal.component.spec.ts
@@ -593,6 +594,8 @@
 **/reservations/utils/plan-receipt.util.spec.ts
 **/reservations/utils/plan-tasks.util.spec.ts
 **/reservations/utils/scheduler-booking.util.spec.ts
+**/restaurant-ops/kds/components/kds-deliverable-types.spec.ts
+**/restaurant-ops/kds/components/kds-delivery-hint.spec.ts
 **/restaurant-ops/kds/components/kds-elapsed/kds-elapsed.component.spec.ts
 **/restaurant-ops/kds/components/kds-item-ready.spec.ts
 **/restaurant-ops/kds/components/kds-status-confirm-modal/kds-status-confirm-modal.component.spec.ts
@@ -605,7 +608,9 @@
 **/restaurant-ops/kds/pages/kds-board-page/kds-board-page.fullscreen.spec.ts
 **/restaurant-ops/kds/pages/kds-board-page/kds-board-page.hybrid-print.spec.ts
 **/restaurant-ops/kds/pages/kds-board-page/kds-board-page.item-ready.spec.ts
+**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.repeated-taps.spec.ts
 **/restaurant-ops/kds/pages/kds-board-page/kds-board-page.voice.spec.ts
+**/restaurant-ops/kds/pages/kds-manage-page/kds-manage-page.deliverable-types.spec.ts
 **/restaurant-ops/kds/services/kds-sse.service.spec.ts
 **/restaurant-ops/kds/services/kds-voice.service.spec.ts
 **/restaurant-ops/kds/services/kitchen-ticket-print.service.spec.ts
@@ -842,6 +847,10 @@
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
 **/store/help/learning-routes/components/learning-video.component.spec.ts
+**/store/help/learning-routes/pages/learning-viewer.page.spec.ts
+**/store/help/learning-routes/state/learning-player.store.spec.ts
+**/store/help/learning-routes/state/player-route.spec.ts
+**/store/help/learning-routes/state/route-cards.spec.ts
 **/store/integrations/connectors/*.spec.ts
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts

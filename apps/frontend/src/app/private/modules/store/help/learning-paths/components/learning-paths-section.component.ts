@@ -1,58 +1,50 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterLink } from '@angular/router';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { LearningPathsService } from '../services/learning-paths.service';
 import { LearningPathSummary } from '../models/learning-path.model';
-import { LearningPathDetailComponent } from './learning-path-detail.component';
 
 @Component({
   selector: 'app-learning-paths-section',
   standalone: true,
-  imports: [IconComponent, LearningPathDetailComponent],
+  imports: [RouterLink, IconComponent],
   template: `
     @if (paths().length > 0) {
       <section class="lps" aria-labelledby="lps-title">
-        @if (selectedId(); as id) {
-          <app-learning-path-detail
-            [pathId]="id"
-            (closed)="selectedId.set(null)"
-            (progressChanged)="load()"
-          ></app-learning-path-detail>
-        } @else {
-          <h3 id="lps-title" class="lps-title">Rutas de aprendizaje</h3>
-          <ul class="lps-grid">
-            @for (p of paths(); track p.id) {
-              <li>
-                <button type="button" class="lps-card" (click)="selectedId.set(p.id)">
-                  <span class="lps-icon"><app-icon name="list-ordered" [size]="20"></app-icon></span>
-                  <span class="lps-body">
-                    <span class="lps-name">{{ p.title }}</span>
-                    @if (p.summary) {
-                      <span class="lps-summary">{{ p.summary }}</span>
-                    }
-                    <span class="lps-meta">
-                      {{ p.completed_count }} de {{ p.video_count }} videos completados
-                    </span>
-                    <span
-                      class="lps-bar"
-                      role="progressbar"
-                      aria-label="Progreso de la ruta"
-                      aria-valuemin="0"
-                      [attr.aria-valuemax]="p.video_count"
-                      [attr.aria-valuenow]="p.completed_count"
-                    >
-                      <span
-                        class="lps-bar-fill"
-                        [style.width.%]="p.video_count ? (p.completed_count / p.video_count) * 100 : 0"
-                      ></span>
-                    </span>
+        <h3 id="lps-title" class="lps-title">Rutas de aprendizaje</h3>
+        <ul class="lps-grid">
+          @for (p of paths(); track p.id) {
+            <li>
+              <a class="lps-card" [routerLink]="['/admin/help/learning-routes/videos', p.id]">
+                <span class="lps-icon"><app-icon name="list-ordered" [size]="20"></app-icon></span>
+                <span class="lps-body">
+                  <span class="lps-name">{{ p.title }}</span>
+                  @if (p.summary) {
+                    <span class="lps-summary">{{ p.summary }}</span>
+                  }
+                  <span class="lps-meta">
+                    {{ p.completed_count }} de {{ p.video_count }} videos completados
                   </span>
-                </button>
-              </li>
-            }
-          </ul>
-        }
+                  <span
+                    class="lps-bar"
+                    role="progressbar"
+                    aria-label="Progreso de la ruta"
+                    aria-valuemin="0"
+                    [attr.aria-valuemax]="p.video_count"
+                    [attr.aria-valuenow]="p.completed_count"
+                  >
+                    <span
+                      class="lps-bar-fill"
+                      [style.width.%]="p.video_count ? (p.completed_count / p.video_count) * 100 : 0"
+                    ></span>
+                  </span>
+                </span>
+              </a>
+            </li>
+          }
+        </ul>
       </section>
     }
   `,
@@ -61,7 +53,7 @@ import { LearningPathDetailComponent } from './learning-path-detail.component';
     .lps-title { margin: 0 0 .75rem; font-size: 1.125rem; font-weight: 700; color: var(--color-text-primary); }
     .lps-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; grid-template-columns: 1fr; }
     @media (min-width: 640px) { .lps-grid { grid-template-columns: repeat(2, 1fr); } }
-    .lps-card { display: flex; gap: .75rem; width: 100%; text-align: left; cursor: pointer;
+    .lps-card { display: flex; gap: .75rem; width: 100%; text-align: left; text-decoration: none;
       padding: .875rem; border-radius: var(--radius-lg); border: 1px solid var(--color-border);
       background: var(--color-surface); transition: border-color .15s; min-height: 3rem; }
     .lps-card:hover, .lps-card:focus-visible { border-color: var(--color-primary); }
@@ -80,7 +72,6 @@ export class LearningPathsSectionComponent {
   private destroyRef = inject(DestroyRef);
 
   readonly paths = signal<LearningPathSummary[]>([]);
-  readonly selectedId = signal<number | null>(null);
 
   constructor() {
     this.load();

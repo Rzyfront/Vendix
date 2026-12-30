@@ -2,6 +2,7 @@ import type { HomePanelSettings } from '../../../../common/access/home-panels';
 import type { StoredPanelOrder } from '@common/utils/panel-order.util';
 import type { FiscalStatusBlock } from '@common/interfaces/fiscal-status.interface';
 import type { StoreIndustry } from '../../stores/dto/index';
+import type { KdsDeliverableTypes } from '../../kitchen-fire/kds-deliverable-types';
 
 // ============================================================================
 // FISCAL DATA - Legal/tax identity of the store (NIT, regime, address, etc.)
@@ -1491,6 +1492,14 @@ export interface RestaurantSettings {
    * (absent/null => ON). Read via `kitchen-fire/kitchen-mode.util.ts`.
    */
   kds_confirm_status_change?: boolean;
+  /**
+   * QUI-1505 — «Qué se entrega desde cocina»: which orders the KDS screen may
+   * mark as delivered (absent/null key => its default: everything but tables).
+   * Interface only: it never changes permissions nor rejects a delivery. Read
+   * via `kitchen-fire/kds-deliverable-types.ts`. Not to be confused with
+   * `kds_delivery_mode` (products that are not prepared) nor `auto_delivery`.
+   */
+  kds_deliverable_types?: Partial<KdsDeliverableTypes>;
   /**
    * QUI-1278 — «Enviar al KDS productos que no se preparan» (absent/null =>
    * 'off'). `selected`: only products marked «Sí»; `all`: every physical

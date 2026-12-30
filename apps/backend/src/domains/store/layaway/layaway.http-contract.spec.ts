@@ -112,6 +112,22 @@ describe('layaway — HTTP contract (real global pipe + filter)', () => {
     });
   });
 
+  it('Idempotency-Key reaches the service on create and payment', async () => {
+    service.create.mockResolvedValue({ id: 5 });
+    service.makePayment.mockResolvedValue({ id: 7 });
+    const body = { customer_id: 3, items: [], installments: [] };
+
+    await http().post(BASE).set('Idempotency-Key', 'k-1').send(body).expect(201);
+    await http()
+      .post(`${BASE}/5/payment`)
+      .set('Idempotency-Key', 'k-2')
+      .send({ amount: 1000 })
+      .expect(201);
+
+    expect(service.create).toHaveBeenCalledWith(expect.anything(), 'k-1');
+    expect(service.makePayment).toHaveBeenCalledWith(5, expect.anything(), 'k-2');
+  });
+
   it(`POST ${BASE}/:id/payment — CASH_SESSION_REQUIRED_001 → 409`, async () => {
     service.makePayment.mockRejectedValue(
       new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),

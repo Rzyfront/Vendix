@@ -82,6 +82,7 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
         startPreparation: jest.fn(),
         markReady: jest.fn(),
         markDelivered: jest.fn(),
+        whoDeliversInstead: jest.fn().mockResolvedValue(null),
         revertTicket: jest.fn(),
         ...overrides.kitchenFireService,
       } as any,
@@ -656,6 +657,18 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
         },
       });
     }
+
+    it('QUI-1505: si la tienda no entrega ese pedido desde cocina, dice quién y no lo marca', async () => {
+      const { deps, tools } = ticketTools('ready');
+      deps.kitchenFireService.whoDeliversInstead.mockResolvedValue('caja');
+      const args = { ticket_id: 77, action: 'delivered', ticket_status_seen: 'ready' };
+
+      const preview = await getTool(tools, 'transition_kitchen_ticket').preview!(args, CONTEXT as any);
+      expect(preview.status).toBe('error');
+      const answer = await run(tools, 'transition_kitchen_ticket', args);
+      expect(answer.error).toContain('lo entrega la caja');
+      expect(deps.kitchenFireService.markDelivered).not.toHaveBeenCalled();
+    });
 
     it('(e) preview start: sujeto humano y cambio from→to', async () => {
       const { tools } = ticketTools();
