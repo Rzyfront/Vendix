@@ -1,6 +1,11 @@
 import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { InventoryAdjustmentsImportTarget } from '../../adapters/inventory-adjustments.import-target';
+import { EmployeesImportTarget } from '../../adapters/employees.import-target';
 import { LocationsImportTarget } from '../../adapters/locations/locations.import-target';
+import { CustomersImportTargetAdapter } from '../../adapters/party/customers-import-target.adapter';
+import { CustomersImportTarget, SuppliersImportTarget } from '../../adapters/party/party-import-target.handler';
+import { SuppliersImportTargetAdapter } from '../../adapters/party/suppliers-import-target.adapter';
+import { ProductsImportTargetAdapter } from '../../adapters/products-import-target.adapter';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import type { CascadeTableInput } from './cascade.types';
@@ -386,6 +391,47 @@ describe('hojas de bodegas (u6-07)', () => {
     ['Hoja1', 'Nombre, Dirección, Ciudad', 'Ana Gómez|Calle 1|Cali'],
   ])('dónde está cada producto o persona no es una lista de bodegas: «%s» (%s)', (sheet, headers, row) => {
     expect(ruleLevel(input(sheet, headers, row), ON)).not.toMatchObject({ target: 'locations' });
+  });
+
+  /** The modules a real store has on: here another one may explain the table (D11). */
+  const REAL = (() => {
+    const registry = new ImportTargetRegistry();
+    const none = {} as never;
+    const inner = (entity: string) => ({ entity, requiredPermission: `store:${entity}:create`, templateColumns: () => [] }) as never;
+    for (const target of [
+      new ProductsImportTargetAdapter(inner('products'), none, none, none),
+      new CustomersImportTarget(new CustomersImportTargetAdapter(inner('customers'), none)),
+      new SuppliersImportTarget(new SuppliersImportTargetAdapter(inner('suppliers'), none)),
+      new EmployeesImportTarget(none, none),
+      new InventoryAdjustmentsImportTarget(none, none, none, none),
+      new LocationsImportTarget(none, none),
+    ]) registry.register(target as never);
+    return { catalog: new RegistryCascadeTargetCatalog(registry).list(), deferredKinds: others };
+  })();
+
+  it.each([
+    ['Hoja1', 'Nombre, Apellido, Teléfono, Correo, Dirección, Ciudad, Bodega', 'Ana|Ruiz|3001234567|ana@correo.co|Calle 1|Cali|Norte', 'customers'],
+    ['Hoja1', 'Nombre, Correo, Teléfono, Dirección, Ciudad, Almacén', 'Ana|ana@correo.co|3001234567|Calle 1|Cali|Norte', 'customers'],
+    ['Hoja1', 'Nombres, Apellidos, Correo, Ciudad, Bodega', 'Ana|Ruiz|ana@correo.co|Cali|Norte', 'customers'],
+    ['Hoja1', 'Nombre, Teléfono, Dirección, Ciudad, Bodega', 'Ana|3001234567|Calle 1|Cali|Norte', 'customers'],
+    ['Hoja1', 'Proveedor, Teléfono, Dirección, Ciudad, Bodega', 'Granos SAS|3001234567|Calle 1|Cali|Norte', null],
+    ['Empleados', 'Empleado, Cargo, Teléfono, Ciudad, Bodega', 'Ana Ruiz|Cajera|3001234567|Cali|Norte', null],
+    ['Sedes', 'Nombre, Apellido, Correo, Teléfono, Ciudad', 'Ana|Ruiz|ana@correo.co|3001234567|Cali', null],
+    ['Bodegas', 'Nombre, Apellido, Correo, Teléfono, Dirección, Ciudad', 'Ana|Ruiz|ana@correo.co|3001234567|Calle 1|Cali', null],
+  ])('una lista de personas con su bodega no es la de bodegas: «%s» (%s) → %s', (sheet, headers, row, target) => {
+    expect(ruleLevel(input(sheet, headers, row), REAL)).toMatchObject({ kind: 'target', target });
+  });
+
+  it.each([
+    ...LISTS.filter(([sheet, headers]) => !(sheet === 'Hoja1' && headers.includes('Teléfono'))),
+    ['Bodegas', 'Nombre, Dirección', 'Norte|Calle 1'],
+    ['Bodegas', 'Bodega, Dirección, Ciudad, Teléfono', 'Norte|Calle 1|Cali|3001234567'],
+  ])('con los demás módulos encendidos, «%s» (%s) sigue yendo a Bodegas', (sheet, headers, row) => {
+    expect(ruleLevel(input(sheet, headers, row), REAL)).toMatchObject({ kind: 'target', target: 'locations' });
+  });
+
+  it('«Bodega, Dirección, Teléfono» en una hoja sin nombre también puede ser de clientes: se pregunta', () => {
+    expect(ruleLevel(input('Hoja1', 'Bodega, Dirección, Teléfono', 'Norte|Calle 1|3001234567'), REAL)).toMatchObject({ kind: 'target', target: null });
   });
 
   it('la firma deja de mandarlas al archivo solo con el módulo encendido', () => {

@@ -50,6 +50,8 @@ import {
   SETTLED_PAYROLL,
   offModuleSignature,
   tableNameOf,
+  isAboutSomebody,
+  isWarehouseSheet,
   warehouseList,
   type HistoryEvidence,
   type HistoryReading,
@@ -781,10 +783,15 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
   } else if (offModule || invoices) {
     history = recorded;
   }
-  // The list of warehouses, with its module on: what the signature kept in the archive goes to it, also
-  // when another module explains the columns («Código, Nombre, Dirección» on a sheet called «Bodegas»).
+  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
+  // The list of warehouses, with its module on: what the signature kept in the archive goes to it. Another
+  // module that explains the columns competes with it below, unless the sheet is called «Bodegas»: «Código,
+  // Nombre, Dirección» there are warehouses, and people («Apellido», «Correo») are asked about.
   const places = warehouses && !recorded && !offModule ? candidates.find((c) => c.key === 'locations' && c.required_ok) : undefined;
-  if (places && warehouseList(headers, tableName(input)) === 'says') {
+  const rival = candidates.some((c) => c.key !== 'locations' && isStrongCandidate(c));
+  const sheetOfPlaces = isWarehouseSheet(tableName(input));
+  if (places && rival && sheetOfPlaces && isAboutSomebody(headers)) return undecided;
+  if (places && (!rival || sheetOfPlaces) && warehouseList(headers, tableName(input)) === 'says') {
     return {
       ...empty,
       target: places.key,
@@ -824,7 +831,6 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
   if (history?.level === 'strong' && !doubtful) {
     return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}), ...(history.locked ? { locked: true } : {}) };
   }
-  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
   if (doubtful) return undecided;
   const plan = offModule || invoices || stays ? null : currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
   const planIs = plan && options.deferredKinds[plan.kind] ? verdict(plan.resembles) : null;

@@ -1462,14 +1462,25 @@ export function headerSignature(headers: readonly string[], { warehouses }: Pick
 /** A header that names a warehouse. */
 const WAREHOUSE_HEADER = ['bodega', 'bodegas', 'almacen', 'almacenes', 'sede', 'sucursal', 'warehouse'];
 
+/** What a list of customers, suppliers or employees says and one of warehouses does not: a phone or a person in charge is of both. */
+const SOMEBODY = [...EMAIL, ...SUPPLIER, 'apellido', 'apellidos', 'cliente', 'clientes', ...STAFF, ...STAFF_DATA];
+
+/** Some header is of a person or a company, not of a warehouse. */
+export const isAboutSomebody = (headers: readonly string[]): boolean => new HeaderSet(headers).has(...SOMEBODY, ...ID_DOCUMENT);
+
+/** The sheet is called «Bodegas», «Sedes»… */
+export const isWarehouseSheet = (sheetName: string): boolean =>
+  ARCHIVE_SIGNATURES.find((sig) => sig.kind === WAREHOUSES)!.sheet!.test(headerKey(sheetName));
+
 /**
  * How sure a table is about being the list of warehouses (u6-07), by the same
  * signatures that keep it in the archive while that module is off: `says`, it
  * is the list; `may`, some column names one, and only a module that explains
  * every column is that list (where each product is kept is not); `null`,
- * nothing names one.
+ * nothing names one, or it is a list of people with the warehouse of each one.
  */
 export function warehouseList(headers: readonly string[], sheetName?: string): 'says' | 'may' | null {
+  if (isAboutSomebody(headers)) return null;
   const h = new HeaderSet(headers);
   const sheet = headerKey(sheetName ?? '');
   const own = ARCHIVE_SIGNATURES.find((sig) => sig.kind === WAREHOUSES)!;
@@ -1477,8 +1488,8 @@ export function warehouseList(headers: readonly string[], sheetName?: string): '
     own.headers!(h) ||
     (own.sheet!.test(sheet) && own.named!(h)) ||
     HEADER_SIGNATURES.some((sig) => sig.kind === WAREHOUSES && sig.test(h));
-  // «Bodega, Dirección, Teléfono»: a warehouse has a phone; not the code of a product nor the document of a person.
-  if (says && !LIST_SHEET_NAME.test(sheet) && !identifiesProduct(h) && !isPriced(h) && !h.has(...ID_DOCUMENT, ...PRODUCT_ONLY)) return 'says';
+  // «Bodega, Dirección, Teléfono»: a warehouse has a phone, not the code of a product.
+  if (says && !LIST_SHEET_NAME.test(sheet) && !identifiesProduct(h) && !isPriced(h) && !h.has(...PRODUCT_ONLY)) return 'says';
   return h.has(...WAREHOUSE_HEADER) || own.sheet!.test(sheet) ? 'may' : null;
 }
 
