@@ -99,6 +99,13 @@ describe('CrmInboxService · orden desde el chat (QUI-1312)', () => {
     draft.flush({ success: true, data: { ai_status: 'ok', lines: [] } });
     expect((await read).ai_status).toBe('ok');
 
+    // QUI-1529: the notes travel apart, and only when there are some.
+    const withNotes = firstValueFrom(service.orderDraft(2, [10], [12]));
+    const noted = http.expectOne(`${service.baseUrl}/2/order-draft`);
+    expect(noted.request.body).toEqual({ message_ids: [10], note_ids: [12] });
+    noted.flush({ success: true, data: { ai_status: 'ok', lines: [] } });
+    await withNotes;
+
     const body = { message_ids: [10], client_request_id: 'req-0001', sale: { items: [] } };
     const made = firstValueFrom(service.createOrder(2, body as never));
     const create = http.expectOne(`${service.baseUrl}/2/orders`);

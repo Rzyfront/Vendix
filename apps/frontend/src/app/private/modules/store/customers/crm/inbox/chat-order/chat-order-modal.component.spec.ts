@@ -442,7 +442,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
 
   it('three messages open the whole order and one click creates it', async () => {
     await open();
-    expect(inbox.orderDraft).toHaveBeenCalledOnceWith(3, [1, 2, 3]);
+    expect(inbox.orderDraft).toHaveBeenCalledOnceWith(3, [1, 2, 3], []);
     expect(all('chat-order-line').length).toBe(2);
     expect(text('line-phrase')).toBe('«Dos hamburguesas sin cebolla»');
     expect(text('delivery-phrase')).toContain('calle 10 #5-20');
@@ -499,6 +499,30 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(text('order-total')).toContain('55000');
   });
 
+  it('an internal note chosen helps the reading and never goes in the order (QUI-1529)', async () => {
+    const note = { ...message(5, 'es una Coca-Cola'), direction: 'outbound', channel: 'internal_note' } as CrmMessage;
+    const automatic = { ...note, id: 6, is_automatic: true, body: 'Pago recibido' } as CrmMessage;
+    const [burger, coke] = draftOf().lines;
+    await open();
+    fixture.componentRef.setInput('messages', [...messages.slice(0, 3), note, automatic]);
+    await settle();
+    await press('edit-messages');
+    const boxes = document.querySelectorAll<HTMLInputElement>('#chat-order-messages input[type="checkbox"]');
+    expect(boxes.length).toBe(1);
+    expect(text('note-mark')).toBe('Nota interna');
+    boxes[0].click();
+    await settle();
+    inbox.orderDraft.and.returnValue(of(draftOf({ lines: [burger, { ...coke, internal_note: 'es una Coca-Cola' }] })));
+    await press('read-again');
+    expect(inbox.orderDraft.calls.mostRecent().args).toEqual([3, [1, 2, 3], [5]]);
+    expect(all('line-internal-note').length).toBe(1);
+    expect(text('line-internal-note')).toBe('Nota interna: «es una Coca-Cola»');
+
+    await press('create-order');
+    expect(sent().message_ids).toEqual([1, 2, 3]);
+    expect(JSON.stringify(sent())).not.toContain('es una Coca-Cola');
+  });
+
   it('reading again with one more message keeps what was changed by hand', async () => {
     await open();
     await press('line-candidate', 1);
@@ -509,7 +533,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
     await settle();
     await press('read-again');
-    expect(inbox.orderDraft.calls.mostRecent().args).toEqual([3, [1, 2, 3, 4]]);
+    expect(inbox.orderDraft.calls.mostRecent().args).toEqual([3, [1, 2, 3, 4], []]);
     // 3 × 20000 + 9000 (chosen by hand) + 6000.
     expect(text('order-total')).toContain('75000');
   });
