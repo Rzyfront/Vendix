@@ -690,6 +690,14 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.uploadReceipt':
     PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.correctPayment':
+    PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.pay':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.correct':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.report':
+    PAYMENT_PROOF,
   'domains/store/payment-validation/controllers/payment-notice-sources.controller.ts#PaymentNoticeSourcesController.update':
     SINGLE_RECORD,
   'domains/store/payment-validation/controllers/payment-receipt-upload.controller.ts#PaymentReceiptUploadController.uploadFromOrder':
