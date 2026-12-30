@@ -103,7 +103,8 @@ export class PaymentAutoValidationService {
   async validateOne(ref: string): Promise<boolean> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return false;
-    // El saldo se mira por pago y fuera de la transacción: puede acabarse durante el barrido.
+    // El plan y el saldo se miran por pago y fuera de la transacción: pueden perderse durante el barrido.
+    if (!(await this.planAllows())) return false;
     const aiAvailable = await this.aiAvailable();
     const first = await this.evaluate(this.prisma, this.matching, ref, aiAvailable);
     if (first.decision.status !== 'ready' || !first.candidate) return false;

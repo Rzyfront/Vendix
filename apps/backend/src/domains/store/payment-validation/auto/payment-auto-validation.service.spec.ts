@@ -609,6 +609,16 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
       ['la IA no pudo leer el comprobante', 'receipt_unread', (s) => {
         s.analyses = [{ ...reviewed()[1], status: 'failed', attempts: 3, result: null }];
       }],
+      ['la IA no avaló el comprobante', 'receipt_unconfirmed', (s) => {
+        s.analyses = [{ ...reviewed()[0], verdict: 'INSUFFICIENT_DATA' }, reviewed()[1]];
+      }],
+      ['el archivo no es un comprobante', 'receipt_unconfirmed', (s) => {
+        s.analyses = [reviewed()[0], { ...reviewed()[1], result: { amount: 150_000, not_receipt: true } }];
+      }],
+      ['la lectura quedó sin saldo', 'ai_unavailable', (s) => {
+        s.aiAllowed = false;
+        s.analyses = [{ ...reviewed()[1], status: 'no_balance', result: null }];
+      }],
       ['no hay comprobante', 'receipt_missing', (s) => { s.payment.receipt_s3_key = null; }],
     ])('no valida nada si %s; al volver, retoma sola', async (_name, code, change) => {
       const t = build();
@@ -623,6 +633,13 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
 
       Object.assign(t.state, before);
       expect(await t.sweep()).toBe(1);
+    });
+
+    it('el plan se pierde entre el barrido y el pago: ese pago ya no se valida', async () => {
+      const t = build();
+      t.state.planIncludes = false;
+      expect(await t.run(() => t.service.validateOne(REF))).toBe(false);
+      expectUntouched(t);
     });
 
     it('el saldo se acaba entre el barrido y el pago: ese pago ya no se valida', async () => {

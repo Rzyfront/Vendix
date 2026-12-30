@@ -6,7 +6,6 @@ import { readSessionTransfers } from '../../cash-registers/sessions/session-tran
 import { PaymentTimeoutCleanupJob } from '../../../../jobs/payment-timeout-cleanup.job';
 import { UnseenTransfersJob } from '../alerts/unseen-transfers.job';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
-import { PAYMENT_AI_LIMITS } from '../payment-validation.types';
 import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentValidationActionsService } from './payment-validation-actions.service';
 import { PaymentValidationRevertService } from './payment-validation-revert.service';
@@ -84,13 +83,15 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     return { orderId: order.id, paymentId, ref: `order_payment:${paymentId}` };
   }
 
-  /** Comprobante ya leído y analizado por la IA (QUI-1522), con el tope de análisis gastado: vale para cualquier aviso. */
+  /** Comprobante ya leído y avalado por la IA (QUI-1522) con cada aviso de ese valor que ya llegó. */
   async function reviewedReceipt(paymentId: number, amount: number) {
     const done = { store_id: storeId, source_type: 'order_payment', source_id: paymentId, status: 'done', attempts: 1, receipt_sha256: `sha-${paymentId}` };
     await db.payments.update({ where: { id: paymentId }, data: { receipt_s3_key: `prueba/${paymentId}.jpg` } });
     await db.payment_ai_analyses.create({ data: { ...done, kind: 'receipt_read', dedup_key: `read:${paymentId}`, result: { amount } } });
-    for (let i = 0; i < PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt; i++) {
-      await db.payment_ai_analyses.create({ data: { ...done, kind: 'classification', dedup_key: `cls:${paymentId}:${i}`, verdict: 'CONSISTENT' } });
+    for (const { id } of await db.bank_payment_notices.findMany({ where: { store_id: storeId, amount }, select: { id: true } })) {
+      await db.payment_ai_analyses.create({
+        data: { ...done, kind: 'classification', dedup_key: `cls:${paymentId}:${id}`, notice_id: id, verdict: 'CONSISTENT' },
+      });
     }
   }
 

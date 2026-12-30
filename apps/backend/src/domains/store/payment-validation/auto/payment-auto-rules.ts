@@ -31,6 +31,7 @@ export type AutoReasonCode =
   | 'receipt_amount_differs'
   | 'receipt_alert'
   | 'receipt_unread'
+  | 'receipt_unconfirmed'
   | 'receipt_waiting'
   | 'below_threshold'
   | 'disclaimer_pending'
@@ -108,9 +109,13 @@ export interface AutoFacts {
   receipt: ReceiptCheck;
 }
 
-/** `clear`: revisado sin alertas, o con la IA apagada. `missing`: no hay comprobante que revisar. */
+/**
+ * `clear`: la IA avaló el comprobante con ESTE aviso (sin aviso todavía, solo que
+ * ya lo revisó), o está apagada. `unconfirmed`: lo revisó y no lo avaló.
+ * `missing`: no hay comprobante que revisar.
+ */
 export interface ReceiptCheck {
-  state: 'clear' | 'waiting' | 'unread' | 'missing';
+  state: 'clear' | 'waiting' | 'unread' | 'unconfirmed' | 'missing';
   alert: boolean;
   /** Valor leído en el comprobante, solo si no es el del pago. */
   other_amount?: number;
@@ -208,7 +213,11 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
     add('receipt_amount_differs', `El comprobante dice ${pesos(facts.receipt.other_amount)} y el pago es de ${pesos(payment.amount)}.`);
   }
   if (facts.receipt.alert || fraud) add('receipt_alert', 'El comprobante tiene una alerta.');
-  if (facts.receipt.state === 'waiting') add('receipt_waiting', 'Estamos terminando de leer el comprobante.');
+  else if (facts.receipt.state === 'unconfirmed') {
+    add('receipt_unconfirmed', 'La IA no pudo confirmar el comprobante: valídalo a mano.');
+  }
+  // Sin saldo ya se dijo por qué se espera.
+  if (facts.receipt.state === 'waiting' && facts.ai_available) add('receipt_waiting', 'Estamos terminando de leer el comprobante.');
   if (facts.receipt.state === 'missing') {
     add('receipt_missing', 'Falta el comprobante: la IA lo revisa antes de validar solo. Súbelo o valida el pago a mano.');
   }
@@ -242,6 +251,8 @@ const ALERT_VERDICTS: readonly AiVerdict[] = ['INCONSISTENT', 'FRAUD_SUSPECTED']
 type StoredRead = {
   amount?: number | null;
   scheduled?: boolean;
+  rejected?: boolean;
+  not_receipt?: boolean;
   edit_signals?: unknown[];
   reuse?: { reused?: boolean };
   no_retry?: boolean;
@@ -271,8 +282,9 @@ export function rowsOfReceipt<T extends Pick<AnalysisFact, 'kind' | 'result' | '
 
 /**
  * Qué sabe la IA del comprobante ACTUAL (`rows` ya viene filtrado con
- * `rowsOfReceipt`). Con la IA apagada no se espera nada, pero una alerta que ya exista
- * sigue contando.
+ * `rowsOfReceipt`). Solo lo avala un `CONSISTENT` en el último análisis de ESTE
+ * aviso; que la IA haya corrido no basta (QUI-1522). Con la IA apagada no se
+ * espera nada, pero una alerta que ya exista sigue contando.
  */
 export function checkReceipt(input: {
   has_receipt: boolean;
@@ -305,6 +317,8 @@ export function checkReceipt(input: {
     if (!row) return now - since.getTime() > RECEIPT_WAIT_MAX_MS ? 'unread' : 'waiting';
     if (row.status === 'done') return 'clear';
     if (row.status === 'pending' || row.status === 'running') return 'waiting';
+    // Sin saldo: el barrido repite el último automático cuando vuelve; uno pedido a mano, no.
+    if (row.status === 'no_balance' && row === rows.find((other) => other.kind === row.kind && !other.manual)) return 'waiting';
     const retries =
       row.status === 'failed' &&
       row.attempts < PAYMENT_AI_LIMITS.job_attempts &&
@@ -314,9 +328,18 @@ export function checkReceipt(input: {
   };
   const read = step(reads[0], input.uploaded_at);
   if (read !== 'clear') return { state: read, ...found };
+  // Lo que la propia foto niega, o sin valor que comparar: no hay nada que avalar.
+  if (lastRead.not_receipt === true || lastRead.rejected === true || lastRead.amount == null) {
+    return { state: 'unconfirmed', ...found };
+  }
+  // Tope gastado sin analizar este aviso: ya no se analizará solo.
+  const capped = analyses.filter((row) => !row.manual).length >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt;
+  if (!ofNotice.length && capped) return { state: 'unconfirmed', ...found };
   const analysis = step(ofNotice[0] ?? analyses[0], reads[0].updated_at);
   if (analysis !== 'clear') return { state: analysis, ...found };
-  // Sin análisis de este aviso se espera, salvo que ya no se vaya a repetir (tope).
-  const capped = analyses.filter((row) => !row.manual).length >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt;
-  return { state: ofNotice.length > 0 || capped ? 'clear' : 'waiting', ...found };
+  // Sin análisis de este aviso se espera: el barrido lo pide.
+  if (!ofNotice.length) return { state: 'waiting', ...found };
+  // Sin aviso el veredicto aún no decide: al llegar uno se analiza de nuevo.
+  const endorsed = input.notice_id == null || ofNotice[0].verdict === 'CONSISTENT';
+  return { state: endorsed ? 'clear' : 'unconfirmed', ...found };
 }

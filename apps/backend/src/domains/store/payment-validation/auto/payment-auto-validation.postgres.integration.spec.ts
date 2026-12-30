@@ -6,7 +6,6 @@ import { PaymentAssistantSettingsService } from '../services/payment-assistant-s
 import { PaymentMatchingService } from '../services/payment-matching.service';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { PaymentValidationRevertService } from '../services/payment-validation-revert.service';
-import { PAYMENT_AI_LIMITS } from '../payment-validation.types';
 import { PAYMENT_DISCLAIMER, PAYMENT_DISCLAIMER_TEXT } from '../disclaimer/payment-disclaimer';
 import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentAutoValidationService } from './payment-auto-validation.service';
@@ -72,13 +71,15 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
   /** Un valor distinto por caso: ningún caso le sirve de «cobro igual» a otro. */
   const nextAmount = () => 100_000 + ++sequence * 1_000;
 
-  /** Comprobante ya leído y analizado por la IA (QUI-1522), con el tope de análisis gastado: vale para cualquier aviso. */
+  /** Comprobante ya leído y avalado por la IA (QUI-1522) con cada aviso de ese valor que ya llegó. */
   async function reviewedReceipt(paymentId: number, amount: number) {
     const done = { store_id: storeId, source_type: 'order_payment', source_id: paymentId, status: 'done', attempts: 1, receipt_sha256: `sha-${paymentId}` };
     await db.payments.update({ where: { id: paymentId }, data: { receipt_s3_key: `prueba/${paymentId}.jpg` } });
     await db.payment_ai_analyses.create({ data: { ...done, kind: 'receipt_read', dedup_key: `read:${paymentId}`, result: { amount } } });
-    for (let i = 0; i < PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt; i++) {
-      await db.payment_ai_analyses.create({ data: { ...done, kind: 'classification', dedup_key: `cls:${paymentId}:${i}`, verdict: 'CONSISTENT' } });
+    for (const { id } of await db.bank_payment_notices.findMany({ where: { store_id: storeId, amount }, select: { id: true } })) {
+      await db.payment_ai_analyses.create({
+        data: { ...done, kind: 'classification', dedup_key: `cls:${paymentId}:${id}`, notice_id: id, verdict: 'CONSISTENT' },
+      });
     }
   }
 
@@ -156,8 +157,8 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
   it('dos servidores a la vez: un solo cobro, un aviso usado y un registro', async () => {
     for (let round = 0; round < 5; round++) {
       const amount = nextAmount();
-      const { orderId, paymentId, ref } = await pendingTransfer(amount);
       const notice = await bankNotice(amount);
+      const { orderId, paymentId, ref } = await pendingTransfer(amount);
       const results = await Promise.all([
         asOwner(() => server().validateOne(ref)),
         asOwner(() => server().validateOne(ref)),
@@ -181,8 +182,8 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
 
   it('revertir anula el cobro, reabre la orden y libera el aviso, que ya no valida solo', async () => {
     const amount = nextAmount();
-    const { orderId, paymentId, ref } = await pendingTransfer(amount);
     const notice = await bankNotice(amount);
+    const { orderId, paymentId, ref } = await pendingTransfer(amount);
     expect(await asOwner(() => server().validateOne(ref))).toBe(true);
     const out = await asOwner(() => revert.revert(ref, { reason: 'El dinero no llegó' }, 'dueño'));
     expect(out).toEqual({ ref, order_id: orderId, released_notice_id: notice.id });

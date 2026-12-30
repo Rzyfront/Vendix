@@ -79,6 +79,8 @@ describe('decideAutoValidation (QUI-1449)', () => {
     ['el comprobante dice otro valor', 'receipt_amount_differs', { receipt: { state: 'clear', alert: false, other_amount: 15_000 } }],
     ['alerta en el comprobante', 'receipt_alert', { receipt: { state: 'clear', alert: true } }],
     ['candidato en alerta', 'receipt_alert', { candidates: [candidate({ band: 'alert' })] }],
+    ['la IA no avaló el comprobante (QUI-1522)', 'receipt_unconfirmed', { receipt: { state: 'unconfirmed', alert: false } }],
+    ['alerta y sin aval: un solo motivo', 'receipt_alert', { receipt: { state: 'unconfirmed', alert: true } }],
     ['comprobante sin leer', 'receipt_unread', { receipt: { state: 'unread', alert: false } }],
     ['con la IA apagada (QUI-1522)', 'ai_off', settings({ ai_enabled: false })],
   ])('queda por validar: %s', (_name, code, over) => {
@@ -92,10 +94,12 @@ describe('decideAutoValidation (QUI-1449)', () => {
     ['el aviso no ha llegado', 'no_notice', { candidates: [], notice: null }],
     ['el comprobante se está leyendo', 'receipt_waiting', { receipt: { state: 'waiting', alert: false } }],
     ['sin saldo de IA (QUI-1522)', 'ai_unavailable', { ai_available: false }],
+    ['sin saldo de IA con el comprobante a medias', 'ai_unavailable', { ai_available: false, receipt: { state: 'waiting', alert: false } }],
     ['sin comprobante que la IA revise (QUI-1522)', 'receipt_missing', { receipt: { state: 'missing', alert: false } }],
   ])('espera: %s', (_name, code, over) => {
     const decision = decideAutoValidation(facts(over));
-    expect(decision).toMatchObject({ status: 'waiting', reasons: [{ code }] });
+    expect(decision.status).toBe('waiting');
+    expect(decision.reasons.map((reason) => reason.code)).toEqual([code]);
   });
 
   it('en el límite exacto (umbral, tope y momento de activación) sí se valida', () => {
@@ -138,6 +142,8 @@ describe('checkReceipt', () => {
     ['reintentando', [row({ status: 'failed', attempts: 1, result: null, updated_at: new Date(NOW) })]],
     ['sin análisis todavía', [row()]],
     ['analizando', [analysis({ status: 'pending' }), row()]],
+    ['sin saldo: se lee cuando vuelva', [row({ status: 'no_balance', result: null })]],
+    ['análisis sin saldo', [analysis({ status: 'no_balance' }), row()]],
     ['analizado con otro aviso', [analysis({ notice_id: 9 }), row()]],
     ['releyendo a pedido de una persona', [row({ status: 'pending', manual: true }), analysis(), row()]],
   ])('espera: %s', (_name, rows) => {
@@ -145,11 +151,11 @@ describe('checkReceipt', () => {
   });
 
   it.each<[string, AnalysisFact[]]>([
-    ['sin saldo', [row({ status: 'no_balance', result: null })]],
+    ['relectura a mano sin saldo', [row({ status: 'no_balance', manual: true, result: null }), analysis(), row()]],
+    ['análisis sin saldo que ya no se repite', [analysis({ notice_id: 9 }), analysis({ status: 'no_balance' }), row()]],
     ['muy pesado', [row({ status: 'skipped', result: null })]],
     ['agotó los intentos', [row({ status: 'failed', attempts: 3, result: null, updated_at: new Date(NOW) })]],
     ['último intento del trabajo', [row({ status: 'failed', result: { no_retry: true }, updated_at: new Date(NOW) })]],
-    ['análisis sin saldo', [analysis({ status: 'no_balance' }), row()]],
   ])('no se pudo leer: %s', (_name, rows) => {
     expect(check(rows).state).toBe('unread');
   });
@@ -188,8 +194,36 @@ describe('checkReceipt', () => {
     expect(decision.reasons[0].text).toBe('El comprobante dice $15.000 y el pago es de $150.000.');
   });
 
-  it('con el tope de análisis gastado acepta el último', () => {
-    expect(check([analysis({ notice_id: 9 }), analysis({ notice_id: 8 }), analysis({ notice_id: null }), row()]).state).toBe('clear');
+  // QUI-1522: que la IA haya corrido no basta; tiene que avalar el pago con este aviso.
+  it.each<[string, AnalysisFact[]]>([
+    ['datos insuficientes', [analysis({ verdict: 'INSUFFICIENT_DATA' }), row()]],
+    ['análisis sin veredicto', [analysis({ verdict: null }), row()]],
+    ['el último análisis de este aviso ya no lo avala', [analysis({ verdict: 'INSUFFICIENT_DATA' }), analysis(), row()]],
+    ['no es un comprobante', [analysis(), row({ result: { amount: 150_000, not_receipt: true } })]],
+    ['transacción rechazada', [analysis(), row({ result: { amount: 150_000, rejected: true } })]],
+    ['sin valor legible', [analysis(), row({ result: { amount: null } })]],
+    ['tope gastado con otros avisos', [analysis({ notice_id: 9 }), analysis({ notice_id: 8 }), analysis({ notice_id: null }), row()]],
+  ])('no lo avala: %s', (_name, rows) => {
+    const receipt = check(rows);
+    expect(receipt).toEqual({ state: 'unconfirmed', alert: false });
+    const decision = decideAutoValidation(facts({ receipt }));
+    expect(decision.status).toBe('blocked');
+    expect(decision.reasons).toEqual([
+      { code: 'receipt_unconfirmed', text: 'La IA no pudo confirmar el comprobante: valídalo a mano.' },
+    ]);
+  });
+
+  it('con el tope gastado vale el análisis de este aviso, también el pedido a mano', () => {
+    const others = [analysis({ notice_id: 9 }), analysis({ notice_id: 8 }), analysis({ notice_id: null })];
+    expect(check([...others.slice(1), analysis(), row()]).state).toBe('clear');
+    expect(check([analysis({ manual: true }), ...others, row()]).state).toBe('clear');
+  });
+
+  it('sin aviso todavía, unos datos insuficientes no bloquean: al llegar se analiza de nuevo', () => {
+    const receipt = check([analysis({ notice_id: null, verdict: 'INSUFFICIENT_DATA' }), row()], { notice_id: null });
+    expect(decideAutoValidation(facts({ candidates: [], notice: null, receipt }))).toMatchObject({
+      status: 'waiting', reasons: [{ code: 'no_notice' }],
+    });
   });
 
   it.each<[string, AnalysisFact[]]>([

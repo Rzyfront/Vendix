@@ -386,8 +386,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 <div class="flex flex-col">
                   <span class="text-sm text-text-primary">Validación automática de pagos con IA</span>
                   <span class="text-xs text-text-secondary">
-                    Vendix valida solo las transferencias, con la IA siempre encendida. Apagado: las
-                    tiendas del plan solo ven el puntaje y una persona valida; si ya la usaban, queda en
+                    Vendix valida automáticamente las transferencias, con la IA siempre encendida. Apagado:
+                    las tiendas del plan solo ven el puntaje y una persona valida; si ya la usaban, queda en
                     pausa y conserva sus ajustes.
                   </span>
                 </div>
