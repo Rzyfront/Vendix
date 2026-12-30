@@ -777,7 +777,12 @@ describe('MetaWhatsappInboundService', () => {
       mockMediaDownload();
       const { service, prisma } = setup('message-image');
       prisma.crm_messages.findUnique.mockResolvedValue(
-        editedFirst({ body: 'Mensaje editado: no se pudo leer' }),
+        editedFirst({
+          body: 'Mensaje editado: no se pudo leer',
+          // The photo of the fixture was sent at EDIT_AT.
+          edited_at: new Date((EDIT_AT + 60) * 1000),
+          created_at: new Date((EDIT_AT + 60) * 1000),
+        }),
       );
 
       await service.processEvent(99, defaults);
