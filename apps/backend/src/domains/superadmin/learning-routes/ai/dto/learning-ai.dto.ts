@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsDefined,
   IsIn,
   IsNotEmpty,
   IsOptional,
@@ -34,6 +35,7 @@ export class LearningAiRequestDto {
   slide_key: string | null;
 
   /** Lo que se ve en pantalla. No se guarda: solo es el punto de partida. */
+  @IsDefined()
   @ValidateNested()
   @Type(() => SaveLearningRouteDto)
   draft: SaveLearningRouteDto;

@@ -195,6 +195,71 @@ describe('Sesión de IA de una ruta (QUI-1503)', () => {
     expect(session.offered('b')).not.toBeNull();
   });
 
+  it('reintentar una imagen no la suelta de su propuesta: «Deshacer» sigue frenándola', async () => {
+    const before = await applyImage();
+    api.finish('b', 'image', { status: 'failed', error: 'No se pudo.' });
+    await tick();
+    await session.retryFailed();
+    editor.draft.set(before);
+    session.watchUndo();
+    expect(api.releaseImage).toHaveBeenCalledOnceWith(7, 'b');
+    api.finish('b', 'image', { image: { key: 'k', url: 'u', replaces: null } });
+    await tick();
+    expect(editor.images).toEqual([]);
+    expect(session.offered('b')).not.toBeNull();
+  });
+
+  it('lo mismo si la ruta no se había podido guardar', async () => {
+    editor.saves = false;
+    const before = await applyImage();
+    editor.saves = true;
+    await session.retryUnsent();
+    editor.draft.set(before);
+    session.watchUndo();
+    api.finish('b', 'image', { image: { key: 'k', url: 'u', replaces: null } });
+    await tick();
+    expect(editor.images).toEqual([]);
+  });
+
+  it('si ya se había deshecho, reintentar es un pedido de la persona y la imagen llega', async () => {
+    const before = await applyImage();
+    api.finish('b', 'image', { status: 'failed', error: 'No se pudo.' });
+    await tick();
+    editor.draft.set(before);
+    session.watchUndo();
+    await session.retryFailed();
+    api.finish('b', 'image', { image: { key: 'k', url: 'u', replaces: null } });
+    await tick();
+    expect(editor.images).toEqual([{ slide: 'b', key: 'k' }]);
+  });
+
+  it('si el cambio deja la diapositiva sin imagen, la que estaba por crear ya no se pide', async () => {
+    const image_prompts = ['c', 'd', 'e'].map((slide_key) => ({ slide_key, prompt: 'Una mesa' }));
+    offer(proposalOf(draftOf([slideOf('c'), slideOf('d'), slideOf('e')]), ['c', 'd', 'e'], { image_prompts }));
+    const next = [slideOf('c', { layout: 'text_only' }), slideOf('d', { kind: 'video', video_id: 10 }), slideOf('e')];
+    offer(proposalOf(draftOf(next), ['c', 'd']));
+    expect(session.open()!.offer!.proposal.image_prompts).toEqual([{ slide_key: 'e', prompt: 'Una mesa' }]);
+    await session.apply();
+    expect(api.requested.flat().filter((item) => item.kind === 'image').map((item) => item.slide_key)).toEqual(['e']);
+  });
+
+  it('si solo cambia la imagen no vuelve a pedir una voz que ya existe', async () => {
+    await session.create([{ kind: 'audio', slide_key: 'a' }]);
+    api.finish('a', 'audio');
+    await tick();
+    const image_prompts = [{ slide_key: 'a', prompt: 'Una mesa' }];
+    offer(proposalOf(draftOf([slideOf('a'), slideOf('b')]), ['a', 'b'], { image_prompts }));
+    await session.apply();
+    // «b» no tiene voz: esa sí se crea.
+    expect(api.requested.at(-1)).toEqual([
+      { kind: 'audio', slide_key: 'b' },
+      { kind: 'image', slide_key: 'a', prompt: 'Una mesa' },
+    ]);
+    offer(proposalOf(draftOf([slideOf('a', { script: 'Otro' }), slideOf('b')]), ['a']));
+    await session.apply();
+    expect(api.requested.at(-1)).toEqual([{ kind: 'audio', slide_key: 'a' }]);
+  });
+
   it('sin «Deshacer», llega aunque se edite el texto de esa diapositiva', async () => {
     await applyImage();
     editor.setSlide('b', { script: 'Mío' });

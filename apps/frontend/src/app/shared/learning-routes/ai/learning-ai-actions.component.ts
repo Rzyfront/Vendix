@@ -53,6 +53,9 @@ function useSlidePiece(kind: MediaKind) {
         @if (!hasScript()) {
           <span class="text-xs text-text-primary">Escribe primero lo que dice la voz.</span>
         }
+        @if (upToDate()) {
+          <span class="text-xs text-text-primary" role="status" data-testid="voice-ready">La voz ya está al día con este guion.</span>
+        }
         @if (piece.problem(); as problem) {
           <span class="text-xs text-text-primary" role="alert" data-testid="voice-problem">{{ problem }}</span>
         }
@@ -64,9 +67,23 @@ export class LearningVoiceActionsComponent {
   protected readonly piece = useSlidePiece('audio');
   protected readonly hasScript = computed(() => !!learningScriptText(this.piece.slide()?.script ?? ''));
 
-  protected generate(): void {
+  /** Guion que ya tenía su voz al pedirla: sin decirlo, tocar el botón parece no hacer nada. */
+  private readonly ready = signal<{ key: string; script: string } | null>(null);
+  protected readonly upToDate = computed(() => {
     const slide = this.piece.slide();
-    if (slide && !this.piece.working()) void this.piece.session.create([{ kind: 'audio', slide_key: slide.key }]);
+    const ready = this.ready();
+    return !!slide && !this.piece.working() && slide.key === ready?.key && slide.script === ready.script;
+  });
+
+  protected async generate(): Promise<void> {
+    const slide = this.piece.slide();
+    if (!slide || this.piece.working()) return;
+    const { key, script } = slide;
+    const { session } = this.piece;
+    this.ready.set(null);
+    await session.create([{ kind: 'audio', slide_key: key }]);
+    const unsent = session.unsent().some((item) => item.slide_key === key && item.kind === 'audio');
+    if (!unsent && session.job(key, 'audio')?.status === 'ready') this.ready.set({ key, script });
   }
 }
 

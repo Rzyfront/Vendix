@@ -1,5 +1,7 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { DelayedError } from 'bullmq';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { LEARNING_ROUTES_AI_APPLICATIONS } from '../../../../../prisma/seeds/learning-routes-ai.application';
@@ -7,6 +9,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ROLES_KEY } from '../../../auth/decorators/roles.decorator';
 import { UserRole } from '../../../auth/enums/user-role.enum';
 import { RolesGuard } from '../../../auth/guards/roles.guard';
+import { LearningAiRequestDto } from './dto/learning-ai.dto';
 import { LearningRoutesAiController } from './learning-routes-ai.controller';
 import { LearningRoutesAiProcessor } from './learning-routes-ai.processor';
 
@@ -37,6 +40,11 @@ describe('IA de rutas: quién entra y quién paga (QUI-1503)', () => {
       expect(context.store_id).toBeUndefined();
       expect(context.organization_id).toBeUndefined();
     }
+  });
+
+  it.each([{}, { draft: null }])('pedir una propuesta sin borrador se rechaza al validar: %j', (extra) => {
+    const dto = plainToInstance(LearningAiRequestDto, { instruction: 'Hazla corta', history: [], ...extra });
+    expect(validateSync(dto).map((error) => error.property)).toEqual(['draft']);
   });
 
   it('una pieza que otro proceso dejó a medias se retoma cuando vence su bloqueo', async () => {

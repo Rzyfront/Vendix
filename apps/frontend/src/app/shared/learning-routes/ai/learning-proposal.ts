@@ -24,7 +24,12 @@ export function refineProposal(
 ): OpenProposal {
   if (!open) return { proposal: next, base, slideKey };
   const { proposal: old } = open;
-  const alive = new Set(next.draft.slides.map((slide) => slide.key));
+  // La misma regla del servidor: sin sitio para la imagen no se crea ni se paga.
+  const drawable = new Set(
+    next.draft.slides
+      .filter((slide) => slide.kind === 'text' && slide.layout !== 'text_only')
+      .map((slide) => slide.key),
+  );
   const redrawn = new Set(next.image_prompts.map((image) => image.slide_key));
   const changed = new Set([...old.changed_slides, ...next.changed_slides]);
   const video_ids = [
@@ -40,7 +45,7 @@ export function refineProposal(
       video_ids,
       videos: video_ids.flatMap((id) => videos.get(id) ?? []),
       image_prompts: [
-        ...old.image_prompts.filter(({ slide_key }) => alive.has(slide_key) && !redrawn.has(slide_key)),
+        ...old.image_prompts.filter(({ slide_key }) => drawable.has(slide_key) && !redrawn.has(slide_key)),
         ...next.image_prompts,
       ],
     },

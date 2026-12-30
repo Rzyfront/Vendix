@@ -235,7 +235,7 @@ export class LearningAiSession {
     await this.create(
       [
         ...draft.slides
-          .filter((slide) => changed.has(slide.key) && learningScriptText(slide.script))
+          .filter((slide) => changed.has(slide.key) && this.needsVoice(slide, before.get(slide.key)))
           .map((slide) => ({ kind: 'audio' as const, slide_key: slide.key })),
         ...proposal.image_prompts
           .filter(({ slide_key }) => draft.slides.some((slide) => slide.key === slide_key))
@@ -253,10 +253,10 @@ export class LearningAiSession {
 
   // ── Voces e imágenes ──
 
-  /** Guarda primero: la voz lee el guion guardado. `origin`, si lo pide una propuesta. */
+  /** Guarda primero: la voz lee el guion guardado. `origin`: la propuesta que lo pide, si la hay. */
   async create(
     items: readonly LearningMediaRequest[],
-    origin?: (slideKey: string) => ImageOrigin,
+    origin?: (slideKey: string) => ImageOrigin | undefined,
   ): Promise<void> {
     const fresh = items.filter((item) => !this.sending().has(pieceOf(item)));
     const routeId = this.routeId;
@@ -264,7 +264,8 @@ export class LearningAiSession {
     const pieces = fresh.map(pieceOf);
     for (const { kind, slide_key } of fresh)
       if (kind === 'image') {
-        if (origin) this.origins.set(slide_key, origin(slide_key));
+        const from = origin?.(slide_key);
+        if (from) this.origins.set(slide_key, from);
         else this.origins.delete(slide_key);
       }
     this.notice.set('');
@@ -277,14 +278,15 @@ export class LearningAiSession {
       }
       this.watchUndo();
       const wanted = fresh.filter((item) => item.kind !== 'image' || !this.undone(item.slide_key));
-      if (!wanted.length || this.routeId !== routeId) return;
+      if (this.routeId !== routeId) return;
+      this.dropUnsent(pieces);
+      if (!wanted.length) return;
       const jobs = await firstValueFrom(this.api.requestMedia(routeId, wanted));
       if (this.routeId !== routeId) return;
       // Lo que se deshizo mientras se pedía: el servidor todavía no lo sabía.
       this.watchUndo();
       for (const { kind, slide_key } of wanted)
         if (kind === 'image' && this.undone(slide_key)) this.release(slide_key);
-      this.unsent.update((list) => list.filter((item) => !pieces.includes(pieceOf(item))));
       this.seen.update((set) => new Set([...set, ...pieces]));
       this.hidden.update((set) => new Set([...set].filter((piece) => !pieces.includes(piece))));
       const asked = new Set(jobs.map(pieceOf));
@@ -302,14 +304,31 @@ export class LearningAiSession {
   }
 
   retryUnsent(): Promise<void> {
-    return this.create(this.unsent());
+    return this.create(this.unsent(), this.sameOrigin);
   }
 
   retryFailed(only?: LearningMediaJob): Promise<void> {
     const failed = only ? [only] : this.pieces().filter((job) => job.status === 'failed');
     return this.create(
       failed.map(({ kind, slide_key, prompt }) => ({ kind, slide_key, ...(prompt && { prompt }) })),
+      this.sameOrigin,
     );
+  }
+
+  /**
+   * Reintentar sigue siendo el pedido de la propuesta: «Deshacer» también lo suelta.
+   * Si ya se había deshecho, ahora la pide la persona.
+   */
+  private readonly sameOrigin = (slideKey: string): ImageOrigin | undefined =>
+    this.undone(slideKey) ? undefined : this.origins.get(slideKey);
+
+  /** Si solo cambió la imagen, la voz que ya tiene o viene en camino sirve. */
+  private needsVoice(slide: LearningSlideInput, before: LearningSlideInput | undefined): boolean {
+    const text = learningScriptText(slide.script);
+    if (!text) return false;
+    const status = this.job(slide.key, 'audio')?.status;
+    const hasVoice = status === 'ready' || status === 'pending';
+    return !hasVoice || !before || learningScriptText(before.script) !== text;
   }
 
   hidePieces(): void {
@@ -418,6 +437,10 @@ export class LearningAiSession {
   private keepUnsent(items: readonly LearningMediaRequest[]): void {
     const again = new Set(items.map(pieceOf));
     this.unsent.update((list) => [...list.filter((item) => !again.has(pieceOf(item))), ...items]);
+  }
+
+  private dropUnsent(pieces: readonly string[]): void {
+    this.unsent.update((list) => list.filter((item) => !pieces.includes(pieceOf(item))));
   }
 
   private schedule(ms: number): void {

@@ -139,6 +139,7 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · IA, corrección 2: «Deshacer» también frena la imagen que se reintentó; si el cambio deja la diapositiva sin imagen, no se crea ni se paga; cambiar solo la imagen no vuelve a pedir la voz.
 - 2026-12-29 · IA, corrección 1: la imagen de Vex no reemplaza la que puso la persona ni llega después de «Deshacer»; un corte de red o de almacenamiento no vuelve a pagar; la propuesta dice qué quita y muestra el examen.
 - 2026-12-29 · IA: propuesta de ruta o diapositiva con examen, voces e imágenes en segundo plano, panel «Con IA» y botones listos para el editor. Migración `20270628110000_learning_routes_ai`.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.

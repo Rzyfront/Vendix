@@ -103,6 +103,18 @@ describe('Piezas de IA del editor de rutas (QUI-1503)', () => {
     fixture.destroy();
   });
 
+  it('pedir una voz que ya está al día lo dice, y deja de decirlo al cambiar el guion', async () => {
+    api.requestMedia.and.returnValue(of([{ slide_key: 'a', kind: 'audio', status: 'ready', error: null }]));
+    const fixture = await open(LEARNING_AI_PARTS.voiceActions);
+    expect(find(fixture, 'voice-ready')).toBeNull();
+    await click(fixture, 'voice-generate');
+    expect(find(fixture, 'voice-ready')).not.toBeNull();
+    editor.setSlide('a', { script: 'Otro guion' });
+    await stable(fixture);
+    expect(find(fixture, 'voice-ready')).toBeNull();
+    fixture.destroy();
+  });
+
   it('la imagen que no se puso sola se ofrece y se puede usar', async () => {
     editor.setSlide('a', { image_key: 'mi-foto' });
     api.server = [
