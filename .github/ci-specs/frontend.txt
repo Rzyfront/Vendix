@@ -220,6 +220,7 @@
 **/ecommerce/pages/checkout/checkout.fixed-rate-shipping.spec.ts
 **/ecommerce/pages/checkout/checkout.fixed-rate-typing.spec.ts
 **/ecommerce/pages/checkout/checkout.guest-inline.spec.ts
+**/ecommerce/pages/checkout/checkout.loyalty-reward.spec.ts
 **/ecommerce/pages/guest-order-summary/guest-order-summary.component.spec.ts
 **/ecommerce/pages/home/home.component.spec.ts
 **/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts

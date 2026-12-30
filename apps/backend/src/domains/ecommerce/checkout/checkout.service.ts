@@ -106,6 +106,14 @@ import { CouponAppliesTo } from '../../store/coupons/dto';
 import { PromotionQuoteResult } from '../../store/promotions/dto/promotion-quote.interface';
 import { couponDiscountByLine } from '../../store/coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../../store/promotions/promotion-line-discount.util';
+import { LoyaltyCardsService } from '../../store/loyalty/cards/loyalty-cards.service';
+import {
+  claimLoyaltyRewardInTx,
+  type LoyaltyTx,
+  releaseLoyaltyRewardInTx,
+} from '../../store/loyalty/rewards/loyalty-reward-claim.util';
+import { isRewardCode } from '../../store/loyalty/rewards/loyalty-reward.rules';
+import { resolveGrossPromotionByLine } from '../../store/taxes/utils/order-discount-tax.util';
 import { applyCheckoutLineDiscounts } from './utils/checkout-line-discount.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { resolveLineDestinations } from '../../store/orders/utils/line-destination.loader';
@@ -177,6 +185,22 @@ interface CheckoutLineTaxSnapshot {
 type CheckoutOrderTx = TriggerOutboxClient & {
   orders: EcommercePrismaService['orders'];
 };
+
+/** El cupón de un pedido, ya validado. */
+interface CheckoutCoupon {
+  coupon_id: number;
+  discount_amount: number;
+  /** QUI-1492 — es un premio de fidelidad: se aparta al crear el pedido. */
+  reward_code?: string;
+}
+
+/** QUI-1492 — lo que solo hace falta si el código es de un premio. */
+interface CheckoutRewardSale {
+  /** Quién compra, comprobado; `null` = no se sabe. */
+  buyer: () => Promise<number | null>;
+  /** Total de cada línea de `items` CON impuesto y sin descuentos, como en la caja. */
+  gross: () => number[] | Promise<number[]>;
+}
 
 /** QUI-432 — one product a combo line reserves, in stock units. */
 interface ComboReservationTarget {
@@ -290,6 +314,9 @@ export class CheckoutService {
     // QUI-1406: cierra el pedido que quedó esperando a Addi. `@Optional()` por el mismo motivo.
     @Optional()
     private readonly addiPayments?: AddiPaymentsService,
+    // QUI-1492: la tarjeta de fidelidad de un invitado. `@Optional()` por el mismo motivo.
+    @Optional()
+    private readonly loyaltyCards?: LoyaltyCardsService,
   ) {}
 
   /**
@@ -499,17 +526,14 @@ export class CheckoutService {
    * error the customer sees is the one rethrown by the caller.
    */
   private async compensateStockFailure(
-    order: { id: number; store_id: number },
+    order: { id: number; store_id: number; coupon_id?: number | null },
     bookingIds: number[],
     paymentId: number | null,
     scheduled: boolean,
   ): Promise<void> {
     const reason = 'Inventario no disponible';
     const steps: Array<[string, () => Promise<unknown>]> = [
-      ['order', () => this.prisma.orders.updateMany({
-        where: { id: order.id, store_id: order.store_id },
-        data: { state: 'cancelled', updated_at: new Date() },
-      })],
+      ['order', () => this.cancelUnfinishedOrder(order)],
       ['payment', async () => paymentId != null && this.prisma.payments.updateMany({
         where: { id: paymentId, order_id: order.id, state: 'pending' },
         data: { state: 'cancelled', updated_at: new Date() },
@@ -532,6 +556,87 @@ export class CheckoutService {
       { order_id: order.id, store_id: order.store_id, disposition: 'release', reason },
       PRODUCTION_SALE_CANCELLED_EVENT,
     );
+  }
+
+  /** Un pedido que el propio checkout no pudo terminar. Si tenía un premio, vuelve a su dueño. */
+  private async cancelUnfinishedOrder(order: {
+    id: number;
+    store_id: number;
+    /** El checkout solo lo guarda cuando es un premio (`takeRewardInTx`). */
+    coupon_id?: number | null;
+  }): Promise<void> {
+    const cancel = (db: Pick<EcommercePrismaService, 'orders'>) =>
+      db.orders.updateMany({
+        where: { id: order.id, store_id: order.store_id },
+        data: { state: 'cancelled', updated_at: new Date() },
+      });
+    if (order.coupon_id == null) {
+      await cancel(this.prisma);
+      return;
+    }
+    await this.prisma.$transaction(async (tx: CheckoutOrderTx) => {
+      await cancel(tx);
+      await releaseLoyaltyRewardInTx(tx as unknown as LoyaltyTx, { order_id: order.id });
+    });
+  }
+
+  /**
+   * QUI-1492 — el premio se aparta en la MISMA transacción que crea el pedido: de dos
+   * compras con el mismo premio, la segunda no deja pedido ni pago. En $0 no hay dinero
+   * que esperar y queda usado.
+   */
+  private async takeRewardInTx(
+    tx: CheckoutOrderTx,
+    order: { id: number },
+    coupon: CheckoutCoupon | null,
+    customerId: number | null,
+    grandTotal: number,
+  ): Promise<void> {
+    if (!coupon?.reward_code) return;
+    const db = tx as unknown as LoyaltyTx;
+    // Antes de apartarlo: al hacerlo, `claimLoyaltyRewardInTx` cuenta este uso.
+    await db.coupon_uses.create({
+      data: {
+        coupon_id: coupon.coupon_id,
+        order_id: order.id,
+        customer_id: customerId,
+        discount_applied: coupon.discount_amount,
+      },
+    });
+    await claimLoyaltyRewardInTx(db, {
+      coupon_id: coupon.coupon_id,
+      order_id: order.id,
+      discount_gross: coupon.discount_amount,
+      settled: grandTotal <= 0,
+    });
+  }
+
+  /**
+   * QUI-1492 — quién compra, para usar SU premio: quien entró con su cuenta, o el dueño
+   * de una tarjeta ya confirmada en la caja.
+   */
+  private async rewardBuyer(loyaltyCard?: string): Promise<number | null> {
+    const userId = RequestContextService.getUserId();
+    if (userId) return userId;
+    const storeId = RequestContextService.getStoreId();
+    if (!loyaltyCard || !storeId) return null;
+    return (await this.loyaltyCards?.onlineBuyer(loyaltyCard, storeId)) ?? null;
+  }
+
+  /** Lo que un premio necesita saber de una compra cuyas líneas ya tienen impuesto. */
+  private rewardSaleOf(
+    lines: ReadonlyArray<{ total_net: number; total_tax: number }>,
+    customerId: number | null,
+    loyaltyCard?: string,
+  ): CheckoutRewardSale {
+    return {
+      // El pedido queda a nombre de `customerId`: tiene que ser la misma persona.
+      buyer: async () => {
+        const buyer = await this.rewardBuyer(loyaltyCard);
+        return buyer === customerId ? buyer : null;
+      },
+      gross: () => lines.map((line) => this.roundMoney(line.total_net + line.total_tax)),
+    };
   }
 
   private async cancelCheckoutBookings(bookingIds: number[]): Promise<void> {
@@ -1907,12 +2012,10 @@ export class CheckoutService {
     }>;
     customerId: number | null;
     couponCode?: string | null;
+    reward: CheckoutRewardSale;
   }): Promise<{
     quote: PromotionQuoteResult;
-    coupon: {
-      coupon_id: number;
-      discount_amount: number;
-    } | null;
+    coupon: CheckoutCoupon | null;
     promotion_discount: number;
     coupon_discount: number;
     /** Cupón por línea de `items`; `null` = se reparte entre toda la compra. */
@@ -1989,7 +2092,7 @@ export class CheckoutService {
       quote = await this.promotionEngine.quoteDiscounts(quoteInput);
     }
 
-    let coupon: { coupon_id: number; discount_amount: number } | null = null;
+    let coupon: CheckoutCoupon | null = null;
     let coupon_by_line: number[] | null = null;
 
     if (couponCode && codeTarget.kind !== 'promotion') {
@@ -2005,8 +2108,9 @@ export class CheckoutService {
         promotion_discount: 0,
       }));
 
-      const validation = await this.couponsService.validate({
-        code: couponCode,
+      const validation = await this.validateCheckoutCoupon({
+        // Los de un premio se guardan en mayúsculas y la persona puede escribirlo.
+        code: isRewardCode(couponCode) ? couponCode.toUpperCase() : couponCode,
         customer_id: params.customerId ?? undefined,
         cart_subtotal: this.roundMoney(quote.promotional_subtotal),
         product_ids: productIds,
@@ -2016,16 +2120,21 @@ export class CheckoutService {
           ),
         ),
         items: couponItems,
-      });
+      }, items, quote, params.reward);
 
       coupon = {
         coupon_id: validation.coupon_id,
         discount_amount: this.roundMoney(validation.discount_amount),
+        ...(validation.loyalty_reward_id != null ? { reward_code: validation.code } : {}),
       };
       coupon_by_line = couponDiscountByLine(
         validation.discount_by_line,
         items.length,
-        (itemIndex) => Number(quote.items[itemIndex]?.line_id ?? itemIndex),
+        // Un premio se cotizó sobre `items`; lo demás, sobre las líneas del motor.
+        (itemIndex) =>
+          validation.loyalty_reward_id != null
+            ? itemIndex
+            : Number(quote.items[itemIndex]?.line_id ?? itemIndex),
       );
     }
 
@@ -2045,6 +2154,60 @@ export class CheckoutService {
   }
 
   /**
+   * El mismo `validate` de siempre. Solo si el código es de un premio (QUI-1492) se mira
+   * quién compra y el total CON impuesto de cada línea: con eso el premio descuenta lo
+   * mismo que en la caja, también con impuesto aparte, adiciones y promoción.
+   */
+  private async validateCheckoutCoupon(
+    dto: Parameters<CouponsService['validate']>[0],
+    items: ReadonlyArray<{
+      product_id: number;
+      product_variant_id: number | null;
+      quantity: number;
+    }>,
+    quote: PromotionQuoteResult,
+    reward: CheckoutRewardSale,
+  ) {
+    let unknownBuyer = false;
+    const loyalty = async () => {
+      const [customer_id, gross] = await Promise.all([reward.buyer(), reward.gross()]);
+      unknownBuyer = customer_id == null;
+      const promotion = resolveGrossPromotionByLine(gross, {
+        promotionTotal: quote.total_discount,
+        promotionByLine: promotionDiscountByLine(quote, items.length, (lineId) => Number(lineId)),
+      });
+      return {
+        customer_id,
+        subtotal: Math.max(
+          0,
+          this.roundMoney(gross.reduce((sum, value) => sum + value, 0) - quote.total_discount),
+        ),
+        items: items.map((item, index) => ({
+          product_id: item.product_id,
+          variant_id: item.product_variant_id,
+          quantity: item.quantity,
+          line_total: gross[index],
+          promotion_discount: promotion[index],
+        })),
+      };
+    };
+    try {
+      return await this.couponsService.validate(dto, { loyalty });
+    } catch (error) {
+      if (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.LOYALTY_REWARD_OTHER_CUSTOMER.code
+      ) {
+        // El mensaje original le habla al cajero; aquí lo lee quien compra.
+        throw new VendixHttpException(
+          unknownBuyer ? ErrorCodes.LOYALTY_REWARD_SIGN_IN : ErrorCodes.LOYALTY_REWARD_NOT_YOURS,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Vista previa del descuento de un cupón para el storefront (QUI-883).
    * El checkout mostraba `-$0.00` hasta confirmar y el comprador creía que
    * el cupón no funcionaba. Este preview corre EXACTAMENTE la misma
@@ -2054,7 +2217,7 @@ export class CheckoutService {
    * recalcula de todos modos, así que la cifra final siempre manda.
    * Un cupón inválido devuelve `valid: false` con el motivo en vez de 500.
    */
-  async previewCouponDiscount(dto: CouponPreviewDto): Promise<{
+  async previewCouponDiscount(dto: CouponPreviewDto, loyaltyCard?: string): Promise<{
     valid: boolean;
     coupon_id: number | null;
     code: string;
@@ -2127,6 +2290,10 @@ export class CheckoutService {
         items: lines,
         customerId,
         couponCode: code,
+        reward: {
+          buyer: () => this.rewardBuyer(loyaltyCard),
+          gross: () => Promise.all(lines.map((line) => this.previewGross(line))),
+        },
       });
       return {
         valid: true,
@@ -2154,17 +2321,36 @@ export class CheckoutService {
     }
   }
 
+  /** Total CON impuesto de una línea de la vista previa, como lo cobra el checkout. */
+  private async previewGross(line: {
+    product_id: number;
+    quantity: number;
+    net_price: number;
+  }): Promise<number> {
+    const { taxes } = await this.taxes_service.calculateProductTaxes(line.product_id, line.net_price);
+    const unit = resolveLineTotals(
+      line.net_price,
+      taxes.map((tax: CatalogTaxRow & { rate_basis?: InclusiveRateBasis }) => ({
+        rate: tax.rate,
+        is_inclusive: tax.is_inclusive,
+        rate_basis: tax.rate_basis,
+      })),
+    );
+    return this.roundMoney((unit.base + unit.total_tax_amount) * line.quantity);
+  }
+
   /**
    * Persist `order_promotions` + `coupon_uses` after the ecommerce order
    * has been created. Each promotion is wrapped in its own try/catch so a
    * race on usage limits doesn't break the checkout (the order is already
    * committed; we'd rather emit a warning than 500 the customer).
+   * A loyalty reward is not registered here: `takeRewardInTx` already did.
    */
   private async persistPromotionsAndCoupon(params: {
     orderId: number;
     customerId: number | null;
     quote: PromotionQuoteResult;
-    coupon: { coupon_id: number; discount_amount: number } | null;
+    coupon: CheckoutCoupon | null;
   }): Promise<void> {
     for (const snapshot of params.quote.order_promotions_snapshot) {
       try {
@@ -2181,7 +2367,7 @@ export class CheckoutService {
       }
     }
 
-    if (params.coupon && params.coupon.discount_amount > 0) {
+    if (params.coupon && !params.coupon.reward_code && params.coupon.discount_amount > 0) {
       try {
         await this.couponsService.registerUse(
           params.coupon.coupon_id,
@@ -2326,12 +2512,13 @@ export class CheckoutService {
     dto: CheckoutDto,
     file?: Express.Multer.File,
     idempotencyKey?: string,
+    loyaltyCard?: string,
   ) {
-    if (!idempotencyKey) return this.runCheckout(dto, file);
+    if (!idempotencyKey) return this.runCheckout(dto, file, loyaltyCard);
     const claimed = await this.checkoutIdempotency.begin(idempotencyKey);
     if (claimed.replay) return claimed.response;
     try {
-      const result = await this.runCheckout(dto, file);
+      const result = await this.runCheckout(dto, file, loyaltyCard);
       await this.checkoutIdempotency.complete(idempotencyKey, result);
       return result;
     } catch (error) {
@@ -2355,7 +2542,7 @@ export class CheckoutService {
     return isServiceReservationSale(this.prisma, lines, true);
   }
 
-  private async runCheckout(dto: CheckoutDto, file?: Express.Multer.File) {
+  private async runCheckout(dto: CheckoutDto, file?: Express.Multer.File, loyaltyCard?: string) {
     await this.assertGuestCheckoutAllowed();
     await this.assertPendingShippingAssignmentAllowed(dto);
 
@@ -3255,6 +3442,7 @@ export class CheckoutService {
       })),
       customerId: resolved_customer_id,
       couponCode: dto.coupon_code,
+      reward: this.rewardSaleOf(itemsWithTaxes, resolved_customer_id, loyaltyCard),
     });
 
     // F1 — contrato NUEVO (mismo kernel que el POS): el descuento se reparte
@@ -3395,6 +3583,13 @@ export class CheckoutService {
             subtotal_amount: subtotal,
             tax_amount: order_tax_amount,
             discount_amount: order_discount_amount,
+            // QUI-1492 — solo un premio: con él, cancelar, reactivar y cobrar saben moverlo.
+            ...(discountResult.coupon?.reward_code
+              ? {
+                  coupon_id: discountResult.coupon.coupon_id,
+                  coupon_code: discountResult.coupon.reward_code,
+                }
+              : {}),
             shipping_cost: shipping_cost,
             shipping_method_id: shipping_method_id,
             shipping_rate_id: shipping_rate_id,
@@ -3513,6 +3708,9 @@ export class CheckoutService {
             order_items: true,
           },
       });
+      await this.takeRewardInTx(
+        tx, created, discountResult.coupon, resolved_customer_id, grand_total,
+      );
       await recordTriggerEvent(tx, 'order.created', {
         store_id: created.store_id,
         order_id: created.id,
@@ -3543,10 +3741,7 @@ export class CheckoutService {
           }
         });
       } catch (error) {
-        await this.prisma.orders.updateMany({
-          where: { id: order.id, store_id: order.store_id },
-          data: { state: 'cancelled', updated_at: new Date() },
-        });
+        await this.cancelUnfinishedOrder(order);
         await this.cancelCheckoutBookings(createdBookingIds);
         throw error;
       }
@@ -3567,10 +3762,7 @@ export class CheckoutService {
           }),
         );
       } catch (error) {
-        await this.prisma.orders.updateMany({
-          where: { id: order.id, store_id: order.store_id },
-          data: { state: 'cancelled', updated_at: new Date() },
-        });
+        await this.cancelUnfinishedOrder(order);
         await this.cancelCheckoutBookings(createdBookingIds);
         throw error;
       }
@@ -3621,13 +3813,42 @@ export class CheckoutService {
     // cleanup here — orphaned receipts are cheap to bulk-purge offline and
     // adding rollback would complicate the happy path. Tracked as a
     // follow-up (see plan webpage-annotations-jiggly-pond.md §1.3).
+    const cancelWithoutPayment = async () => {
+      await this.cancelUnfinishedOrder(order);
+      await this.cancelCheckoutBookings(createdBookingIds);
+      // Pedido programado: la orden cancelada libera su franja.
+      if (dto.schedule) {
+        await this.scheduledOrdersService
+          ?.cancelForOrder(order.id, 'Pago no registrado')
+          .catch(() => undefined);
+      }
+      // QUI-995: the production orders created by the sync above follow the
+      // cancelled sale (nothing was produced yet: release).
+      await requestProductionSaleSync(
+        this.eventEmitter as any,
+        this.logger,
+        {
+          order_id: order.id,
+          store_id: order.store_id,
+          disposition: 'release',
+          reason: 'Pago no registrado',
+        },
+        PRODUCTION_SALE_CANCELLED_EVENT,
+      );
+    };
+    // QUI-1492 — sin comprobante o sin cuenta de destino no hay pago: con un premio, el
+    // pedido se cierra ya, o la persona no podría intentarlo otra vez con él.
+    const giveRewardBack = async (error: unknown): Promise<never> => {
+      if (discountResult.coupon?.reward_code) await cancelWithoutPayment();
+      throw error;
+    };
     let receipt_s3_key: string | null = null;
     let receipt_uploaded_at: Date | null = null;
     const receiptEligibleMethodType =
       payment_method?.system_payment_method.type === 'bank_transfer';
 
     if (file && receiptEligibleMethodType) {
-      receipt_s3_key = await this.uploadCheckoutReceipt(file);
+      receipt_s3_key = await this.uploadCheckoutReceipt(file).catch(giveRewardBack);
       receipt_uploaded_at = new Date();
     }
 
@@ -3648,7 +3869,7 @@ export class CheckoutService {
         dto.bank_account_id,
         store_id ?? 0,
         this.prisma,
-      );
+      ).catch(giveRewardBack);
       resolved_bank_account_id = resolved.id;
     }
 
@@ -3658,8 +3879,14 @@ export class CheckoutService {
     // (solo si subió archivo — sin `receipt_s3_key` no hay qué re-leer).
     // pending_shipping_assignment: sin payment_method_id no hay pago que
     // registrar — la tienda cobra por fuera del sistema tras acordar envío.
+    // QUI-1492 — un premio dejó el pedido en $0: Wompi y Addi no cobran $0, así que no
+    // nace un pago que nadie podría terminar (el de Addi, al vencer, cancelaría el pedido).
+    const nothing_to_pay = discountResult.coupon?.reward_code != null && grand_total <= 0;
+    const skips_gateway =
+      nothing_to_pay &&
+      ['wompi', 'addi'].includes(payment_method?.system_payment_method?.type ?? '');
     let created_payment: { id: number } | null = null;
-    if (!dto.pending_shipping_assignment) {
+    if (!dto.pending_shipping_assignment && !skips_gateway) {
       created_payment = await this.prisma.payments.create({
         data: {
           order_id: order.id,
@@ -3673,30 +3900,7 @@ export class CheckoutService {
         },
         select: { id: true },
       }).catch(async (error) => {
-        await this.prisma.orders.updateMany({
-          where: { id: order.id, store_id: order.store_id },
-          data: { state: 'cancelled', updated_at: new Date() },
-        });
-        await this.cancelCheckoutBookings(createdBookingIds);
-        // Pedido programado: la orden cancelada libera su franja.
-        if (dto.schedule) {
-          await this.scheduledOrdersService
-            ?.cancelForOrder(order.id, 'Pago no registrado')
-            .catch(() => undefined);
-        }
-        // QUI-995: the production orders created by the sync above follow the
-        // cancelled sale (nothing was produced yet: release).
-        await requestProductionSaleSync(
-          this.eventEmitter as any,
-          this.logger,
-          {
-            order_id: order.id,
-            store_id: order.store_id,
-            disposition: 'release',
-            reason: 'Pago no registrado',
-          },
-          PRODUCTION_SALE_CANCELLED_EVENT,
-        );
+        await cancelWithoutPayment();
         throw error;
       });
     }
@@ -3804,7 +4008,10 @@ export class CheckoutService {
 
     // QUI-1406: with Addi the cart waits for the approval, so a customer who is not
     // approved can pay another way (`AddiPaymentsService` empties it).
-    if (!is_guest && payment_method?.system_payment_method?.type !== 'addi') {
+    if (
+      !is_guest &&
+      (skips_gateway || payment_method?.system_payment_method?.type !== 'addi')
+    ) {
       // QUI-628: stamp the cart as converted BEFORE clearCart so the cart row
       // preserves the conversion link. clearCart wipes the items + subtotal
       // but leaves the cart row, so converted_order_id survives.
@@ -3843,6 +4050,8 @@ export class CheckoutService {
       coupon_discount: discountResult.coupon_discount,
       shipping_cost,
       state: order.state,
+      // QUI-1492 — la tienda en línea confirma el pedido sin abrir la pasarela.
+      nothing_to_pay,
       // QUI-728 — ancla para que el comprador pueda releer su comprobante
       // mediante `GET /ecommerce/payments/:paymentId/receipt-url`. Solo se
       // devuelve cuando el comprador efectivamente subió un archivo; sin
@@ -3966,7 +4175,7 @@ export class CheckoutService {
     return false;
   }
 
-  async whatsappCheckout(dto: WhatsappCheckoutDto) {
+  async whatsappCheckout(dto: WhatsappCheckoutDto, loyaltyCard?: string) {
     await this.assertGuestCheckoutAllowed();
 
     const user_id = RequestContextService.getUserId();
@@ -4459,6 +4668,7 @@ export class CheckoutService {
       })),
       customerId: resolved_customer_id,
       couponCode: dto.coupon_code,
+      reward: this.rewardSaleOf(itemsWithTaxes, resolved_customer_id, loyaltyCard),
     });
 
     // Resolve optional shipping method/rate from DTO (scoped by store)
@@ -4600,6 +4810,13 @@ export class CheckoutService {
             subtotal_amount: subtotal,
             tax_amount: order_tax_amount,
             discount_amount: order_discount_amount,
+            // QUI-1492 — solo un premio: con él, cancelar, reactivar y cobrar saben moverlo.
+            ...(discountResult.coupon?.reward_code
+              ? {
+                  coupon_id: discountResult.coupon.coupon_id,
+                  coupon_code: discountResult.coupon.reward_code,
+                }
+              : {}),
             shipping_cost: wa_shipping_cost,
             shipping_method_id: wa_shipping_method_id,
             shipping_rate_id: wa_shipping_rate_id,
@@ -4696,6 +4913,9 @@ export class CheckoutService {
             order_items: true,
           },
       });
+      await this.takeRewardInTx(
+        tx, created, discountResult.coupon, resolved_customer_id, grand_total,
+      );
       await recordTriggerEvent(tx, 'order.created', {
         store_id: created.store_id,
         order_id: created.id,
@@ -4795,6 +5015,11 @@ export class CheckoutService {
       } catch (error) {
         // Mismo criterio que el checkout principal: el error de stock sube.
         if (error instanceof VendixHttpException) {
+          // QUI-1492: este pedido queda creado, como siempre; con un premio se cancela,
+          // o el premio quedaría apartado en una compra que la persona vio fallar.
+          if (discountResult.coupon?.reward_code) {
+            await this.compensateStockFailure(order, [], null, false);
+          }
           throw this.publicReserveError(error, item.product?.name, allowOversell);
         }
 

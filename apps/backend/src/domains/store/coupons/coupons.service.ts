@@ -391,8 +391,11 @@ export class CouponsService {
        * quedó aplicado. Un porcentual se recalcula sobre el subtotal recibido.
        */
       keepInactiveUsedByOrder?: boolean;
-      /** Sin esto, un premio de fidelidad responde como un código que no existe. */
-      loyalty?: LoyaltyCouponSale;
+      /**
+       * Sin esto, un premio de fidelidad responde como un código que no existe. Como
+       * función, solo se llama si el código es de un premio.
+       */
+      loyalty?: LoyaltyCouponSale | (() => Promise<LoyaltyCouponSale>);
     } = {},
   ): Promise<CouponValidation> {
     let coupon = await this.prisma.coupons.findFirst({
@@ -500,13 +503,17 @@ export class CouponsService {
       loyalty_reward_id: number;
     },
     dto: ValidateCouponDto,
-    opts: { excludeOrderId?: number; loyalty?: LoyaltyCouponSale },
+    opts: {
+      excludeOrderId?: number;
+      loyalty?: LoyaltyCouponSale | (() => Promise<LoyaltyCouponSale>);
+    },
   ): Promise<CouponValidation> {
     if (!opts.loyalty) throw new VendixHttpException(ErrorCodes.CPN_FIND_001);
+    const sale = typeof opts.loyalty === 'function' ? await opts.loyalty() : opts.loyalty;
     const quote = await quoteLoyaltyCoupon(this.prisma.withoutScope(), coupon, {
-      customer_id: opts.loyalty.customer_id,
-      items: opts.loyalty.items ?? dto.items ?? [],
-      subtotal: dto.cart_subtotal,
+      customer_id: sale.customer_id,
+      items: sale.items ?? dto.items ?? [],
+      subtotal: sale.subtotal ?? dto.cart_subtotal,
       order_id: opts.excludeOrderId ?? null,
     });
     return {
