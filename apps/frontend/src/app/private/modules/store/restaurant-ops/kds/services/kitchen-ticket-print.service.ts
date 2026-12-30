@@ -132,17 +132,20 @@ export class KitchenTicketPrintService {
     () => this.isPhysicalKitchen() || this.isHybridKitchen(),
   );
 
-  /**
-   * QUI-1507 — con productos que no se preparan en la comanda, cada envío imprime
-   * solo lo nuevo. Con «No», la hoja de la orden completa de siempre.
-   */
-  readonly printsOnlyNew = computed(
+  /** QUI-1518 — la comanda (física o híbrida) también lista productos que no se preparan. */
+  readonly listsUnprepared = computed(
     () =>
-      this.isPhysicalKitchen() &&
+      this.canPrintTickets() &&
       ['selected', 'all'].includes(
         this.settingsFacade.settings()?.restaurant?.paper_delivery_mode ?? 'off',
       ),
   );
+
+  /**
+   * QUI-1507 — cocina física con esos productos en la comanda: cada envío imprime
+   * solo lo nuevo. Con «No», la hoja de la orden completa de siempre.
+   */
+  readonly printsOnlyNew = computed(() => this.isPhysicalKitchen() && this.listsUnprepared());
 
   /** QUI-1301 — disparador de la impresión automática en híbrida. */
   readonly hybridPrintTrigger = computed(() =>

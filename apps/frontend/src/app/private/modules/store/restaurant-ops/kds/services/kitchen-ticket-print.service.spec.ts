@@ -105,6 +105,19 @@ describe('KitchenTicketPrintService', () => {
     });
   });
 
+  it('QUI-1518 — la comanda lista lo que no se prepara en física e híbrida; solo física imprime «lo nuevo»', () => {
+    const s = service();
+    const at = (kitchen_mode: string, paper_delivery_mode: string) => {
+      restaurant({ kitchen_mode, paper_delivery_mode });
+      return [s.listsUnprepared(), s.printsOnlyNew()];
+    };
+    expect(at('physical', 'all')).toEqual([true, true]);
+    expect(at('hybrid', 'all')).toEqual([true, false]);
+    expect(at('hybrid', 'selected')).toEqual([true, false]);
+    expect(at('hybrid', 'off')).toEqual([false, false]);
+    expect(at('virtual', 'all')).toEqual([false, false]);
+  });
+
   describe('QUI-1507 — productos que no se preparan en la comanda física', () => {
     it('cada envío imprime solo lo nuevo', async () => {
       restaurant({ kitchen_mode: 'physical', paper_delivery_mode: 'selected' });
