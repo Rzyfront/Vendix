@@ -7,6 +7,8 @@ src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.sp
 src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
 src/domains/store/imports/adapters/accounting/journal-entries.runner.postgres.spec.ts
 src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts
+src/domains/store/imports/adapters/bookings/bookings-advances.runner.postgres.spec.ts
+src/domains/store/imports/adapters/bookings/bookings-opening.runner.postgres.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.import-target.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.review.postgres.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.runner.postgres.spec.ts

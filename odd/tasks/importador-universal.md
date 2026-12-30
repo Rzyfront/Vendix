@@ -4094,6 +4094,13 @@ Por `JournalEntriesService.importEntries`, con `source_type` propio y cuentas de
 - Sin número de plan, dos planes son el mismo solo si coinciden cliente, total, abonado y productos.
 - Un estado escrito solo en algunas cuotas es de esas filas, no del plan entero.
 
+**Decisiones de u6-38 (anticipos de las reservas).** Reglas de asientos y tarjetas: las de u6-09, sin cambios.
+- La revisión arma con cada hoja de reservas una tabla de Saldos a favor (`table_key` `adv-…`). Sigue a sus citas: solo trae el anticipo de las que entran, y al cargar mira otra vez que la cita haya entrado. No admite filas nuevas ni otro módulo.
+- `wallets_opening` carga después de `bookings_opening`.
+- La persona puede dejar la tabla por fuera; vuelve el aviso de cargar los anticipos aparte. Sin permiso de saldos entran las citas y la tabla no carga, con su motivo.
+- Mismo cliente en la hoja de Saldos a favor del archivo → pregunta con `opening_double_count`; sin respuesta no se suma.
+- Sus filas no cuentan como filas del archivo ni van dos veces al archivo histórico: ya están en las de sus citas.
+
 **Una sola cuenta de apertura (Perla, 2026-12-23, vinculante; u3-10).** No frena B1: u6-22 usa una llave que ya existe.
 
 - **Canónica:** `opening_balance.equity` (370505). **Deriva:** `inventory.initial_load.equity`.
