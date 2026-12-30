@@ -14,6 +14,7 @@ import {
   readLoyaltyReward,
   resolveRewardProduct,
 } from './loyalty-reward-claim.util';
+import { REWARD_CODE_PREFIX } from './loyalty-reward.rules';
 
 export interface PreparedLoyaltyReward {
   coupon_code: string;
@@ -25,7 +26,8 @@ export interface PreparedLoyaltyReward {
 /** Sin letras ni números que se confundan al leerlos. */
 const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const newCode = (): string =>
-  `PREMIO-${Array.from({ length: 8 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('')}`;
+  REWARD_CODE_PREFIX +
+  Array.from({ length: 8 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
 
 /** La vigencia la manda el premio; la del cupón solo tiene que no estorbar. */
 const NO_END = new Date('2099-12-31T00:00:00.000Z');

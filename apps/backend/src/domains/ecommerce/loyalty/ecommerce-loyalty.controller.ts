@@ -5,6 +5,8 @@ import {
   Header,
   Headers,
   HttpCode,
+  Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Req,
@@ -72,6 +74,18 @@ export class EcommerceLoyaltyController {
   ) {
     const site = await this.sites.resolve(req);
     return { success: true, data: await this.loyalty.updatePreferences(site, token, dto) };
+  }
+
+  @Post('card/reward/:id/prepare')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async prepareReward(
+    @Req() req: SiteRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Headers(CARD) token?: string,
+  ) {
+    const site = await this.sites.resolve(req);
+    return { success: true, data: await this.loyalty.prepareReward(site, token, id) };
   }
 
   @Post('card/google')

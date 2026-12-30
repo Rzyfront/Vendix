@@ -28,6 +28,7 @@ import { LoyaltySecretsService } from '../loyalty-secrets.service';
 import { isLoyaltyAvailable, isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { isCardToken, newCardToken, newScanCode } from './card-codes';
 import {
+  canRedeemOnline,
   type CardSource,
   consentAtConfirmation,
   consentAtSignup,
@@ -606,6 +607,17 @@ export class LoyaltyCardsService {
   /** El enlace vigente, si su programa funciona en esta tienda. */
   async findByToken(token: unknown, store_id: number): Promise<LoyaltyCard> {
     return this.usableIn(await this.lookup(token), store_id);
+  }
+
+  /**
+   * El dueño de la tarjeta, si con ese enlace puede usar premios en línea sin entrar con
+   * su cuenta; si no, `null`. Un celular escrito en el pedido no prueba quién compra.
+   */
+  async onlineBuyer(token: unknown, store_id: number): Promise<number | null> {
+    const card = await this.lookup(token);
+    return card && this.worksIn(card, store_id) && canRedeemOnline(card.link_status)
+      ? card.account.customer_id
+      : null;
   }
 
   private async lookup(token: unknown): Promise<LoyaltyCard | null> {

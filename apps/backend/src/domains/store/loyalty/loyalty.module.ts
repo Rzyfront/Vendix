@@ -112,6 +112,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyLedgerService,
     LoyaltyCreditService,
     LoyaltyCardsService,
+    LoyaltyRewardsService,
     IssuerResolver,
     PassImagesService,
     GooglePassService,

@@ -19,6 +19,8 @@ export interface LoyaltyCouponSale {
   customer_id: number | null;
   /** Todas las líneas de la venta, si no son las mismas `items` de la validación. */
   items?: RewardSaleLine[];
+  /** Lo que vale la venta con impuesto y sin la promoción, si no es `cart_subtotal`. */
+  subtotal?: number;
 }
 
 const round = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;

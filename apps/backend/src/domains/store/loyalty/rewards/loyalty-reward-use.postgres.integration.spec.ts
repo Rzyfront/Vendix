@@ -5,17 +5,23 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { PaymentTimeoutCleanupJob } from '../../../../jobs/payment-timeout-cleanup.job';
+import { EcommercePrismaService } from '../../../../prisma/services/ecommerce-prisma.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
+import { CheckoutService } from '../../../ecommerce/checkout/checkout.service';
+import { StorefrontPriceService } from '../../../ecommerce/shared/services/storefront-price.service';
 import { AccountMappingService } from '../../accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../accounting/auto-entries/accounting-entry-failure.service';
 import { AccountingEventsListener } from '../../accounting/auto-entries/accounting-events.listener';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { CouponsService } from '../../coupons/coupons.service';
+import { CustomersService } from '../../customers/customers.service';
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
@@ -42,10 +48,13 @@ import { PromotionEngineService } from '../../promotions/promotion-engine/promot
 import { RecipesService } from '../../recipes/recipes.service';
 import { TableSessionsService } from '../../tables/table-sessions.service';
 import { TaxesService } from '../../taxes/taxes.service';
+import { newCardToken, newScanCode } from '../cards/card-codes';
+import { LoyaltyCardsService } from '../cards/loyalty-cards.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { readLoyaltySale } from '../ledger/sale-facts.reader';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
 import { releaseRewardVariants } from '../programs/reward-variant.guard';
+import { LoyaltySecretsService } from '../loyalty-secrets.service';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { claimLoyaltyRewardInTx } from './loyalty-reward-claim.util';
 import { LoyaltyRewardSweepJob } from './loyalty-reward-sweep.job';
@@ -143,6 +152,23 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     allocator, quiet({ pushOrderEvent: () => undefined }), quiet(), engine, coupons, new PriceResolverService(), events,
     history,
   );
+  const shopper = new EcommercePrismaService();
+  const secrets = new LoyaltySecretsService();
+  const customers = new CustomersService(prisma, events);
+  const cards = new LoyaltyCardsService(
+    globalPrisma, loyalty, secrets, quiet(), customers, history, quiet(), quiet(),
+  );
+  const prices = new PriceResolverService();
+  const checkout = new CheckoutService(
+    shopper, prisma, quiet(), new TaxesService(prisma, fiscal), events, settings, stock, validator, prices,
+    new StorefrontPriceService(prices), quiet(), quiet(), quiet(), quiet(), quiet(), quiet(),
+    quiet({ createRequest: async () => ({ id: 1, token: 'pedido' }) }), quiet(), operating, quiet(), quiet(), quiet(), customers, engine,
+    coupons, quiet({ getBlockedProductIds: async () => new Set() }), quiet(), undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, cards,
+  );
+  const timeout = new PaymentTimeoutCleanupJob(
+    globalPrisma, events, history, quiet({ cancelOrderBookings: async () => ({ cancelled: [] }) }),
+  );
   const mapping = new AccountMappingService(prisma, quiet(), quiet({ keys: async () => [] }), fiscal);
   const listener = Object.assign(Object.create(AccountingEventsListener.prototype), {
     auto_entry_service: new AutoEntryService(
@@ -205,6 +231,7 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
       data: {
         store_id: shop.store_id, name, slug: tag.toLowerCase(), base_price: price,
         cost_price: cost, track_inventory: true, stock_quantity: 100, state: 'active',
+        available_for_ecommerce: true,
         product_tax_assignments: { create: { tax_category_id: shop.tax_id, is_inclusive: true } },
         stock_levels: {
           create: {
@@ -329,6 +356,9 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
        ON "accounting_entries" ("organization_id", "source_type", "source_id", "accounting_entity_id")
        WHERE "source_type" IS NOT NULL AND "source_id" IS NOT NULL AND "accounting_entity_id" IS NOT NULL`,
     );
+    process.env.LOYALTY_ENCRYPTION_KEY ??= 'clave-de-prueba-solo-para-este-spec-0001';
+    const role = { name: 'customer', organization_id: null, is_system_role: true };
+    if (!(await db.roles.findFirst({ where: role }))) await db.roles.create({ data: role });
     organization_id = (
       await db.organizations.create({
         data: { name: 'Premios', slug: `premios-${run}`, email: `premios-${run}@example.com`, fiscal_scope: 'STORE' },
@@ -345,7 +375,7 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
   beforeEach(() => {
     sent.length = 0;
   });
-  afterAll(() => Promise.all([prisma.$disconnect(), globalPrisma.$disconnect()]));
+  afterAll(() => Promise.all([prisma.$disconnect(), globalPrisma.$disconnect(), shopper.$disconnect()]));
 
   // ── Mirar y devolver ───────────────────────────────────────────────────────
   type Saved = Awaited<ReturnType<typeof saved>>;
@@ -1221,5 +1251,343 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     const order = await saved(response.order.id);
     expect([pesos(order.total), order.coupon_uses.length]).toEqual([27_000, 1]);
     expect((await db.coupons.findUniqueOrThrow({ where: { id: coupon.id } })).current_uses).toBe(1);
+  });
+
+  /** Como cliente, quiero usar mi premio en un pedido en línea o por WhatsApp, una sola vez. */
+  describe('pedidos en línea y por WhatsApp', () => {
+    type Channel = 'online' | 'whatsapp';
+    const CHANNELS: Channel[] = ['online', 'whatsapp'];
+    afterEach(() => jest.restoreAllMocks());
+
+    /** La tienda en línea: `null` = un invitado, sin entrar con su cuenta. */
+    const visit = <T>(shop: Shop, customer_id: number | null, fn: () => Promise<T>): Promise<T> =>
+      RequestContextService.runIsolated(
+        {
+          store_id: shop.store_id, organization_id: shop.organization_id, user_id: customer_id ?? undefined,
+          is_super_admin: false, is_owner: false, roles: [], permissions: [],
+        } as never,
+        fn,
+      );
+    const pickup = async (shop: Shop) =>
+      (
+        (await db.shipping_methods.findFirst({ where: { store_id: shop.store_id } })) ??
+        (await db.shipping_methods.create({ data: { store_id: shop.store_id, name: 'Recoger', type: 'pickup' } }))
+      ).id;
+
+    interface Buy { channel?: Channel; buyer?: number | null; card?: string; extra?: object }
+    const buy = async (w: World, lines: Line[], coupon_code?: string, how: Buy = {}): Promise<any> => {
+      const { channel = 'online', buyer = w.customer_id, card, extra } = how;
+      const dto = {
+        items: lines.map(({ item, quantity = 1 }) => ({
+          product_id: item.id, product_variant_id: item.variant_id, quantity,
+        })),
+        shipping_method_id: await pickup(w.shop), coupon_code,
+        ...(channel === 'online' ? { payment_method_id: w.shop.cash_id } : {}), ...extra,
+      } as any;
+      return visit(w.shop, buyer, () =>
+        channel === 'online' ? checkout.checkout(dto, undefined, undefined, card) : checkout.whatsappCheckout(dto, card),
+      );
+    };
+    const quote = (w: World, lines: Line[], coupon_code: string, { buyer = w.customer_id, card }: Buy = {}) =>
+      visit(w.shop, buyer, () =>
+        checkout.previewCouponDiscount(
+          {
+            coupon_code,
+            items: lines.map(({ item, quantity = 1 }) => ({
+              product_id: item.id, product_variant_id: item.variant_id, quantity,
+            })),
+          } as any,
+          card,
+        ),
+      );
+    const newCode = async (w: World, extra?: object) => {
+      const id = await newReward(w, extra);
+      return { id, code: (await prepare(w.shop, id)).coupon_code };
+    };
+    const newCard = async (account_id: number, link_status: string) => {
+      const token = newCardToken();
+      await db.loyalty_cards.create({
+        data: {
+          account_id, link_status, token_hash: secrets.hmac('token', token), token_enc: 'x',
+          scan_code: newScanCode(), created_via: 'pos',
+        },
+      });
+      return token;
+    };
+    const leftIn = async (w: World) => {
+      const order = { store_id: w.shop.store_id };
+      return [
+        await db.orders.count({ where: order }), await db.payments.count({ where: { orders: order } }),
+        await db.coupon_uses.count({ where: { order } }),
+      ];
+    };
+    /** Pasan más de dos horas sin que llegue el pago. */
+    const letItExpire = async (order_id: number) => {
+      await db.$executeRaw`
+        UPDATE orders SET created_at = now() at time zone 'utc' - interval '3 hours' WHERE id = ${order_id}`;
+      await timeout.handlePendingPaymentTimeout();
+      return (await saved(order_id)).state;
+    };
+
+    it('20 pedidos a la vez con el mismo premio: queda uno y los demás no dejan pedido ni pago', async () => {
+      const w = await newWorld();
+      const { id, code } = await newCode(w);
+      await pickup(w.shop);
+      // Dos pedidos a la vez pueden pedir el mismo número y chocar por eso: aquí se mide el premio.
+      jest.spyOn(checkout as any, 'generateOrderNumber').mockImplementation(async () => `L-${run}-${++next}`);
+      const results = await Promise.allSettled(
+        Array.from({ length: 20 }, (_, i) =>
+          buy(w, [{ item: w.burger }, { item: w.lemonade }], code, { channel: CHANNELS[i % 2] }),
+        ),
+      );
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(new Set(results.flatMap((r) => (r.status === 'rejected' ? [r.reason.errorCode] : [])))).toEqual(
+        new Set(['LOYALTY_REWARD_TAKEN']),
+      );
+      const [orders_left, payments_left, uses_left] = await leftIn(w);
+      expect([orders_left, uses_left]).toEqual([1, 1]);
+      expect(payments_left).toBeLessThanOrEqual(1);
+      const won = await db.orders.findFirstOrThrow({ where: { store_id: w.shop.store_id } });
+      expect(won).toMatchObject({ coupon_code: code, customer_id: w.customer_id });
+      expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id: won.id });
+      expect((await db.coupons.findFirstOrThrow({ where: { loyalty_reward_id: id } })).current_uses).toBe(1);
+    });
+
+    /** El impuesto va aparte del precio publicado: la caja cobra 22.000 + 8 %. */
+    const taxApart = async (w: World) => {
+      await db.tax_categories.update({ where: { id: w.shop.tax_id }, data: { is_inclusive: false } });
+      await db.tax_rates.updateMany({ where: { tax_category_id: w.shop.tax_id }, data: { is_inclusive: false } });
+      await db.product_tax_assignments.updateMany({
+        where: { tax_category_id: w.shop.tax_id }, data: { is_inclusive: false },
+      });
+    };
+    it.each<[string, (w: World) => Promise<unknown>, Line['quantity'], object]>([
+      ['sin promoción', async () => undefined, 1, {}],
+      ['tres hamburguesas', async () => undefined, 3, {}],
+      ['con promoción en la hamburguesa', (w) => newPromotion(w, 10, w.burger), 1, {}],
+      ['con impuesto aparte', taxApart, 1, {}],
+      ['premio de porcentaje', async () => undefined, 1, { reward_type: 'percent', reward_value: 15, product_id: null }],
+    ])('%s: cobra lo mismo que la caja, y la vista previa lo dice', async (_name, change, quantity, extra) => {
+      const w = await newWorld();
+      await change(w);
+      const lines = [{ item: w.burger, quantity }, { item: w.lemonade }];
+      const counter = await saved(
+        (await charge(w, lines, { coupon_code: (await newCode(w, extra)).code })).order.id,
+      );
+      for (const channel of CHANNELS) {
+        const { id, code } = await newCode(w, extra);
+        const seen = await quote(w, lines, code);
+        const order = await saved((await buy(w, lines, code, { channel })).order_id);
+        const reward = await rewardOf(id);
+        expect([channel, order.total]).toEqual([channel, counter.total]);
+        expect(reward).toMatchObject({ status: 'reserved', order_id: order.id });
+        expect(seen).toMatchObject({ valid: true, discount_amount: Number(reward.discount_gross) });
+      }
+    });
+
+    it('sin pagar en 2 horas: se cancela y el premio vuelve; si el pago llega tarde, se toma otra vez', async () => {
+      const w = await newWorld();
+      const { id, code } = await newCode(w);
+      const { order_id } = await buy(w, [{ item: w.burger }, { item: w.lemonade }], code);
+      expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+      expect(await letItExpire(order_id)).toBe('cancelled');
+      expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+
+      const reactivate = () => as(w.shop, () => orderFlow.reactivateOrder(order_id, {}));
+      await reactivate();
+      expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+
+      // Ya lo usó en otra compra: el pedido viejo no vuelve con un premio que no tiene.
+      await as(w.shop, () => orderFlow.cancelOrder(order_id, { reason: 'Prueba' } as any));
+      expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+      const other = await buy(w, [{ item: w.burger }], code, { channel: 'whatsapp' });
+      expect(await codeOf(reactivate())).toBe('LOYALTY_REWARD_TAKEN');
+      expect((await saved(order_id)).state).toBe('cancelled');
+      expect((await rewardOf(id)).order_id).toBe(other.order_id);
+    });
+
+    it('en $0 con premio sigue vivo a las 2 horas; en $0 con un cupón normal se cancela como hoy', async () => {
+      const w = await newWorld();
+      const { id, code } = await newCode(w);
+      const free = await buy(w, [{ item: w.burger }], code);
+      expect((await saved(free.order_id)).total).toBe(0);
+      expect(await rewardOf(id)).toMatchObject({ status: 'used', order_id: free.order_id });
+      expect(await letItExpire(free.order_id)).toBe('pending_payment');
+      expect((await rewardOf(id)).status).toBe('used');
+
+      const coupon = await newCoupon(w, 100);
+      const normal = await buy(w, [{ item: w.burger }], coupon.code);
+      expect((await saved(normal.order_id)).total).toBe(0);
+      expect(await letItExpire(normal.order_id)).toBe('cancelled');
+    });
+
+    /** Otro medio de pago de la tienda; el de siempre es efectivo. */
+    const newMethod = async (shop: Shop, type: 'wompi' | 'addi') => {
+      const system = await db.system_payment_methods.create({
+        data: {
+          name: `${type}-${run}-${++next}`, display_name: type, type, provider: type, processing_mode: 'ONLINE',
+        },
+      });
+      const method = await db.store_payment_methods.create({
+        data: { store_id: shop.store_id, system_payment_method_id: system.id, state: 'enabled' },
+      });
+      return { payment_method_id: method.id };
+    };
+
+    it.each(['wompi', 'addi'] as const)(
+      '%s: si el premio deja el pedido en $0 no queda un cobro por hacer, y la tienda lo cierra sin cobrar',
+      async (type) => {
+        const w = await newWorld();
+        const extra = await newMethod(w.shop, type);
+        const { id, code } = await newCode(w);
+        const free = await buy(w, [{ item: w.burger }], code, { extra });
+        expect(free).toMatchObject({ total: 0, nothing_to_pay: true });
+        expect(await db.payments.count({ where: { order_id: free.order_id } })).toBe(0);
+        expect(await letItExpire(free.order_id)).toBe('pending_payment');
+
+        await as(w.shop, () => orderFlow.fastTrackOrder(free.order_id, {} as any));
+        const order = await saved(free.order_id);
+        expect([order.state, order.total, order.coupon_uses.length]).toEqual(['finished', 0, 1]);
+        expect(await rewardOf(id)).toMatchObject({ status: 'used', order_id: free.order_id });
+        expect((await db.coupons.findFirstOrThrow({ where: { loyalty_reward_id: id } })).current_uses).toBe(1);
+      },
+    );
+
+    it.each(['wompi', 'addi'] as const)(
+      '%s: con saldo, o en $0 por un cupón normal, el cobro nace como siempre',
+      async (type) => {
+        const w = await newWorld();
+        const extra = await newMethod(w.shop, type);
+        const { code } = await newCode(w);
+        const owed = await buy(w, [{ item: w.burger }, { item: w.lemonade }], code, { extra });
+        const normal = await buy(w, [{ item: w.burger }], (await newCoupon(w, 100)).code, { extra });
+        for (const [order, amount] of [[owed, 8_000], [normal, 0]] as const) {
+          expect(order).toMatchObject({ total: amount, nothing_to_pay: false });
+          const [payment, ...others] = await db.payments.findMany({ where: { order_id: order.order_id } });
+          expect([Number(payment.amount), payment.state, others.length]).toEqual([amount, 'pending', 0]);
+        }
+      },
+    );
+
+    describe('si el pedido no se pudo terminar, el premio vuelve', () => {
+      const givenBack = async (w: World, id: number) => {
+        const order = await db.orders.findFirstOrThrow({ where: { store_id: w.shop.store_id } });
+        expect(order.state).toBe('cancelled');
+        expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+      };
+
+      it.each(CHANNELS)('sin inventario al apartarlo (%s)', async (channel) => {
+        const w = await newWorld();
+        const { id, code } = await newCode(w);
+        jest.spyOn(stock, 'reserveStock').mockRejectedValueOnce(new VendixHttpException(ErrorCodes.INV_STOCK_001));
+        await expect(buy(w, [{ item: w.burger }, { item: w.lemonade }], code, { channel })).rejects.toBeInstanceOf(
+          VendixHttpException,
+        );
+        await givenBack(w, id);
+      });
+
+      it('no se pudo guardar el comprobante de la transferencia', async () => {
+        const w = await newWorld();
+        const { id, code } = await newCode(w);
+        const system = await db.system_payment_methods.create({
+          data: {
+            name: `bank-${run}`, display_name: 'Transferencia', type: 'bank_transfer', provider: 'internal',
+            processing_mode: 'DIRECT',
+          },
+        });
+        const method = await db.store_payment_methods.create({
+          data: { store_id: w.shop.store_id, system_payment_method_id: system.id, state: 'enabled' },
+        });
+        jest.spyOn(checkout as any, 'uploadCheckoutReceipt').mockRejectedValueOnce(new Error('sin archivo'));
+        const dto = {
+          items: [{ product_id: w.burger.id, quantity: 1 }, { product_id: w.lemonade.id, quantity: 1 }],
+          shipping_method_id: await pickup(w.shop), payment_method_id: method.id, coupon_code: code,
+        } as any;
+        expect(
+          await codeOf(visit(w.shop, w.customer_id, () => checkout.checkout(dto, { buffer: Buffer.from('x') } as any))),
+        ).toBe('sin archivo');
+        await givenBack(w, id);
+      });
+    });
+
+    it('el premio de otra persona se rechaza al cotizar y al comprar', async () => {
+      const w = await newWorld();
+      const { id, code } = await newCode(w);
+      const buyer = await newCustomer('Luis');
+      expect(await quote(w, [{ item: w.burger }], code, { buyer })).toMatchObject({ valid: false, discount_amount: 0 });
+      for (const channel of CHANNELS) {
+        expect(await codeOf(buy(w, [{ item: w.burger }], code, { channel, buyer }))).toBe('LOYALTY_REWARD_NOT_YOURS');
+      }
+      expect(await leftIn(w)).toEqual([0, 0, 0]);
+      expect((await rewardOf(id)).status).toBe('available');
+    });
+
+    it('sin entrar con la cuenta: solo con la tarjeta confirmada en la caja y a nombre de su dueño', async () => {
+      const w = await newWorld();
+      const phone = `301${String(run).slice(-7)}`;
+      await db.users.update({ where: { id: w.customer_id }, data: { phone } });
+      await db.store_users.create({ data: { store_id: w.shop.store_id, user_id: w.customer_id } });
+      const role = await db.roles.findFirstOrThrow({ where: { name: 'customer', organization_id: null } });
+      await db.user_roles.create({ data: { user_id: w.customer_id, role_id: role.id } });
+      const { id, code } = await newCode(w);
+      const lines = [{ item: w.burger }, { item: w.lemonade }];
+      const guest = (typed: string) => ({ guest_customer: { first_name: 'Ana', last_name: 'Prueba', phone: typed } });
+      const confirmed = await newCard(w.account_id, 'confirmed');
+      const fresh = await newCard(w.account_id, 'unconfirmed');
+      for (const channel of CHANNELS) {
+        // Escribir el celular del dueño no basta, tampoco con un enlace sin confirmar.
+        for (const card of [undefined, 'enlace-falso', fresh]) {
+          expect(await codeOf(buy(w, lines, code, { channel, buyer: null, card, extra: guest(phone) }))).toBe(
+            'LOYALTY_REWARD_SIGN_IN',
+          );
+        }
+        // Con la tarjeta, pero el pedido quedaría a nombre de otra persona.
+        expect(
+          await codeOf(buy(w, lines, code, { channel, buyer: null, card: confirmed, extra: guest('3029990000') })),
+        ).toBe('LOYALTY_REWARD_SIGN_IN');
+      }
+      expect(await quote(w, lines, code, { buyer: null })).toMatchObject({ valid: false });
+      expect(await quote(w, lines, code, { buyer: null, card: confirmed })).toMatchObject({ valid: true });
+      expect(await leftIn(w)).toEqual([0, 0, 0]);
+      const { order_id } = await buy(w, lines, code, { buyer: null, card: confirmed, extra: guest(phone) });
+      expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+    });
+
+    it('el código en minúsculas también sirve', async () => {
+      const w = await newWorld();
+      const { id, code } = await newCode(w);
+      const { order_id } = await buy(w, [{ item: w.burger }, { item: w.lemonade }], code.toLowerCase());
+      expect(await saved(order_id)).toMatchObject({ coupon_code: code });
+      expect((await rewardOf(id)).order_id).toBe(order_id);
+    });
+
+    const newCoupon = (w: World, value: number) =>
+      db.coupons.create({
+        data: {
+          store_id: w.shop.store_id, code: `LINEA${run}${++next}`, name: 'Normal', discount_type: 'PERCENTAGE',
+          discount_value: value, valid_from: new Date(Date.now() - 86_400_000), valid_until: new Date(Date.now() + 86_400_000),
+        } as any,
+      });
+    it.each(CHANNELS)('un cupón normal sigue igual (%s), también con la función apagada', async (channel) => {
+      const w = await newWorld();
+      const lines = [{ item: w.burger }, { item: w.lemonade }];
+      const buyWithCoupon = async () => {
+        const coupon = await newCoupon(w, 10);
+        const order = await saved((await buy(w, lines, coupon.code, { channel })).order_id);
+        const { current_uses } = await db.coupons.findUniqueOrThrow({ where: { id: coupon.id } });
+        return [pesos(order.total), order.coupon_id, order.coupon_code, order.coupon_uses.length, current_uses];
+      };
+      expect(await buyWithCoupon()).toEqual([27_000, null, null, 1, 1]);
+      const { id, code } = await newCode(w);
+      await loyalty.updatePlatform({ enabled: false }, null);
+      try {
+        expect(await buyWithCoupon()).toEqual([27_000, null, null, 1, 1]);
+        expect(await codeOf(buy(w, lines, code, { channel }))).toBe('CPN_FIND_001');
+        expect(await quote(w, lines, code)).toMatchObject({ valid: false });
+      } finally {
+        await loyalty.updatePlatform({ enabled: true, all_stores: true }, null);
+      }
+      expect((await rewardOf(id)).status).toBe('available');
+    });
   });
 });
