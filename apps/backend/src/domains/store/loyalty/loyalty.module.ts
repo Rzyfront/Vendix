@@ -7,6 +7,7 @@ import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { CustomersModule } from '../customers/customers.module';
 import { OrderHistoryModule } from '../orders/order-history/order-history.module';
+import { WalletModule } from '../wallet/wallet.module';
 import { LoyaltyCardsController } from './cards/loyalty-cards.controller';
 import { LoyaltyCardsService } from './cards/loyalty-cards.service';
 import { LoyaltyTurnService } from './cards/loyalty-turn.service';
@@ -35,6 +36,7 @@ import { PassImagesService } from './passes/pass-images.service';
 import { PassLogoController } from './passes/pass-logo.controller';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
+import { LoyaltyCreditService } from './rewards/loyalty-credit.service';
 import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
 import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
 import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
@@ -49,6 +51,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     S3Module,
     CustomersModule,
     OrderHistoryModule,
+    WalletModule,
     BullModule.registerQueue({ name: LOYALTY_EVALUATE_QUEUE }),
   ],
   controllers: [
@@ -70,6 +73,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     QrService,
     LoyaltyBalanceAlert,
     LoyaltyRewardsService,
+    LoyaltyCreditService,
     LoyaltyRewardSweepJob,
     PlatformOrgService,
     LoyaltyEvaluateQueue,
@@ -100,6 +104,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltySettingsService,
     LoyaltySecretsService,
     LoyaltyLedgerService,
+    LoyaltyCreditService,
     LoyaltyCardsService,
     IssuerResolver,
     PassImagesService,

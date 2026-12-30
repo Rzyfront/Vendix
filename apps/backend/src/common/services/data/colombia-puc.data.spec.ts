@@ -332,7 +332,9 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
       key.startsWith('withholding.self.') ||
       key === 'opening_balance.equity' ||
       key === 'expense.paid.other' ||
-      key === 'credit_sale.created.interest_income';
+      key === 'credit_sale.created.interest_income' ||
+      // QUI-1492: nace con la migración de 523560.
+      key === 'loyalty.credit_granted.expense';
     expect(key_default).toEqual(
       Object.fromEntries(
         Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
@@ -440,5 +442,31 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
       ([, def]) => def.code === '237010',
     );
     expect(pointingTo237010).toEqual([]);
+  });
+});
+
+/** QUI-1492 — la cuenta de fábrica del premio en saldo a favor, en las tiendas que ya existen. */
+describe('Migración de 523560 «Propaganda y Publicidad»', () => {
+  const sql = readFileSync(
+    join(
+      __dirname,
+      '../../../../prisma/migrations/20270704090000_seed_puc_523560_propaganda_y_publicidad/migration.sql',
+    ),
+    'utf8',
+  );
+  const statements = sql.replace(/--.*$/gm, '');
+
+  it('crea la misma cuenta del catálogo, bajo el mismo padre', () => {
+    const account = getColombiaPucAccounts().find((a) => a.code === '523560')!;
+    expect(account).toMatchObject({ account_type: 'expense', nature: 'debit', level: 4, accepts_entries: true });
+    expect(DEFAULT_ACCOUNT_MAPPINGS['loyalty.credit_granted.expense'].code).toBe(account.code);
+    expect(statements).toContain(`'${account.code}',\n  '${account.name}',\n  'expense',\n  4,`);
+    expect(statements).toContain(`p.code = '${account.parent_code}'`);
+  });
+
+  it('solo inserta y se puede repetir', () => {
+    expect(statements).not.toMatch(/\b(UPDATE|DELETE|DROP|TRUNCATE|ALTER|CASCADE)\b/i);
+    expect(statements).toContain('NOT EXISTS');
+    expect(statements).toContain('ON CONFLICT DO NOTHING');
   });
 });

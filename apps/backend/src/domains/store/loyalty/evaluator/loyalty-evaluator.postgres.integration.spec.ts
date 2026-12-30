@@ -31,7 +31,7 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
   const raw = prisma.withoutScope();
   const settings = new LoyaltySettingsService(prisma, { log: jest.fn().mockResolvedValue(undefined) } as never);
   const alert = { report: jest.fn().mockResolvedValue(undefined) };
-  const ledger = new LoyaltyLedgerService(prisma, settings, alert as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings, alert as never, { announce: jest.fn() } as never);
   /** En vez de Redis: anota lo que se pidió medir y lo mide enseguida. */
   let asked: string[] = [];
   const queue = {

@@ -138,7 +138,7 @@ export const MAPPING_GROUP_DEFINITIONS: MappingGroupDefinition[] = [
     key: 'wallet',
     label: 'Wallet / Monedero',
     icon: 'wallet',
-    prefixes: ['wallet.topup.', 'wallet.debit.'],
+    prefixes: ['wallet.topup.', 'wallet.debit.', 'loyalty.credit_granted.'],
   },
   {
     key: 'accounts_payable',

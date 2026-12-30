@@ -113,8 +113,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
-- [x] T5b-1 Botón «Usar premio» en la caja y la mesa (`fidelidad-caja`)
-- [ ] T5b Saldo a favor (`fidelidad-saldo`) y pedidos en línea (`premio-linea`)
+- [x] T5b Saldo a favor con su asiento (`fidelidad-saldo`)
+- [ ] T5b-1 Botón «Usar premio» en la caja y la mesa (`fidelidad-caja`) y pedidos en línea (`premio-linea`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [ ] T6c Avisos y campañas (`fidelidad-avisos`)
@@ -171,3 +171,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
   - En la mesa poner o quitar el premio pide `store:orders:update`, el permiso que ya tenía cambiar el código de una orden. El cajero base no lo tiene.
   - En el cobro de una orden guardada solo se informa: el premio se pone al editarla.
   - Cuando el producto del premio está en la venta, esa unidad no cuenta como compra en la vista previa.
+- 2026-12-30 · T5b. El premio en saldo a favor entra solo al completar la tarjeta, en la billetera de la sede donde se ganó. Migración `20270704090000_seed_puc_523560_propaganda_y_publicidad` (solo inserta). Para `campanas`: acreditar con `LoyaltyCreditService.grantInTx` y avisar con `announce` después de guardar.
+- 2026-12-30 · T5b. Los asientos `loyalty.credit_granted` y `loyalty.credit_reverted` usan el número del premio. El retiro espera al del premio si sigue pendiente, y va al mismo libro con las mismas cuentas. Siguen el interruptor contable «billetera».
+- 2026-12-30 · T5b. Si el cliente ya gastó el saldo, el premio pasa a `used` y queda un sello en contra: una recarga posterior no se le descuenta.
+- 2026-12-30 · Por confirmar con el contador antes de encender: 523560 «Propaganda y Publicidad» como cuenta del premio. Es la de fábrica y se cambia en Mapeos; el catálogo ya tenía 529515 «Publicidad y Propaganda».

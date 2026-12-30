@@ -111,7 +111,7 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
   const engine = new PromotionEngineService(prisma);
   const loyalty = new LoyaltySettingsService(globalPrisma, quiet());
   const rewards = new LoyaltyRewardsService(globalPrisma, loyalty);
-  const sweep = new LoyaltyRewardSweepJob(globalPrisma, new LoyaltyLedgerService(globalPrisma, loyalty, quiet()));
+  const sweep = new LoyaltyRewardSweepJob(globalPrisma, new LoyaltyLedgerService(globalPrisma, loyalty, quiet(), { announce: jest.fn() } as never));
   const refundFlow = new RefundFlowService(
     prisma, events, new RefundCalculationService(prisma), stock, settings, quiet(), quiet(), serialRules, serials,
     quiet(), quiet(), quiet(), quiet(), undefined, undefined, undefined, history,
