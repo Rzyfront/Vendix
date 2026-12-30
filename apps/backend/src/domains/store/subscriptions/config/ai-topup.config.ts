@@ -67,3 +67,18 @@ export type AiTopupReversalReason = (typeof AI_TOPUP_REVERSAL_REASONS)[number];
 
 /** A lookup at Wompi slower than this counts as «could not be asked» (QUI-1475). */
 export const AI_TOPUP_LOOKUP_TIMEOUT_MS = 10_000;
+
+// ── QUI-1502: electronic invoice of each top-up ───────────────────────
+
+/** `platform_settings` row with the switch. Without it, nothing is invoiced. */
+export const AI_TOPUP_INVOICING_SETTINGS_KEY = 'ai_topup_invoicing';
+
+/**
+ * How VAT is declared inside the published price: not taxed (like the plans),
+ * or 19 % already included. The super admin picks it; nothing is assumed.
+ */
+export const AI_TOPUP_VAT_TREATMENTS = ['excluded', 'included_19'] as const;
+export type AiTopupVatTreatment = (typeof AI_TOPUP_VAT_TREATMENTS)[number];
+
+/** A top-up was credited or returned and its invoice row has work to do. */
+export const AI_TOPUP_INVOICE_DUE_EVENT = 'ai_topup.invoice_due';

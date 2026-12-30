@@ -13,7 +13,7 @@ import type { StandardPrintDataModel, StandardPrintItem } from '../interfaces/st
  * comanda personalizada no pasa por aquí (`kitchen-sheet-definition.ts`).
  */
 
-export type KitchenSheetMark = 'AGREGADO' | 'REENVÍO' | 'CANCELADO';
+export type KitchenSheetMark = 'AGREGADO' | 'REENVÍO' | 'CANCELADO' | 'CORRECCIÓN';
 
 /** Lo que la comanda sabe además del modelo común. Lo que falta no se imprime. */
 export interface KitchenSheetInfo {
@@ -34,6 +34,8 @@ export interface KitchenSheetInfo {
   rest?: string;
   /** La hoja junta varias áreas: el total cuenta productos, no platos. */
   several_areas?: boolean;
+  /** QUI-1512 — hoja de corrección: la nota de la orden, solo si cambió. */
+  order_note?: { before: string | null; after: string | null };
 }
 
 export interface KitchenSheetItemInfo {
@@ -44,6 +46,8 @@ export interface KitchenSheetItemInfo {
   lines?: string[];
   /** QUI-1506 — valor de la línea en esta comanda. Solo sale con `show_item_values`. */
   value?: number;
+  /** QUI-1512 — hoja de corrección: qué cambió en la nota o en el empaque. */
+  changes?: string[];
   /** QUI-1507 — no se prepara: va al final, bajo «Para entregar». */
   to_deliver?: boolean;
 }
@@ -185,7 +189,7 @@ export class KitchenSheet {
     return `<div class="ks ks-bar ks-ink" data-section-id="${this.esc(sectionId)}"${style}><span>${this.esc(area)}</span><span class="ks-time">${this.esc(this.info.time)}</span></div>`;
   }
 
-  /** AGREGADO, REENVÍO o CANCELADO; vacío en un pedido nuevo. */
+  /** AGREGADO, REENVÍO, CANCELADO o CORRECCIÓN; vacío en un pedido nuevo. */
   mark(): string {
     const { mark } = this.info;
     // Descuenta relleno, bordes y el espacio entre letras.
@@ -217,13 +221,19 @@ export class KitchenSheet {
   notes(sectionId: string): string {
     if (this.info.mark === 'CANCELADO') return '';
     const id = this.esc(sectionId);
-    const order = text(this.data.document?.notes);
-    const table = text(this.data.document?.table_note);
+    // La corrección solo dice lo que cambió.
+    const correction = this.info.mark === 'CORRECCIÓN';
+    const change = correction ? this.info.order_note : undefined;
+    if (correction && !change) return '';
+    const order = change ? change.after || 'Sin nota' : text(this.data.document?.notes);
+    const table = change?.before
+      ? `Nota antes: ${change.before}`
+      : correction ? '' : text(this.data.document?.table_note);
     return [
       order
-        ? `<div class="ks ks-note ks-ink" data-section-id="${id}"><div class="ks-note-label">NOTA DE LA ORDEN</div><div class="ks-note-body"${this.fitStyle(order, this.size.note, this.room - this.size.notePad[1] * 2)}>${this.esc(order)}</div></div>`
+        ? `<div class="ks ks-note ks-ink" data-section-id="${id}"><div class="ks-note-label">NOTA DE LA ORDEN${change ? ' · AHORA' : ''}</div><div class="ks-note-body"${this.fitStyle(order, this.size.note, this.room - this.size.notePad[1] * 2)}>${this.esc(order)}</div></div>`
         : '',
-      table ? `<div class="ks ks-box" data-section-id="${id}"${this.fitStyle(table, this.size.box, this.room - 34)}>Nota de la mesa: ${this.esc(table)}</div>` : '',
+      table ? `<div class="ks ks-box" data-section-id="${id}"${this.fitStyle(table, this.size.box, this.room - 34)}>${change ? '' : 'Nota de la mesa: '}${this.esc(table)}</div>` : '',
     ].join('');
   }
 
@@ -241,7 +251,7 @@ export class KitchenSheet {
   }
 
   private item(item: StandardPrintItem): string {
-    const { mark, cancelled } = item.kitchen ?? {};
+    const { mark, cancelled, changes = [] } = item.kitchen ?? {};
     const gone = !!cancelled || mark === 'CANCELADO' || this.info.mark === 'CANCELADO';
     const qty = quantity(cancelled?.units ?? item.quantity);
     const qtyFont = this.size.qty * (qty.length < 3 ? 1 : Math.max(0.4, 2.3 / qty.length));
@@ -254,6 +264,7 @@ export class KitchenSheet {
       cancelled
         ? `${cancelled.before === 1 ? 'Era' : 'Eran'} ${quantity(cancelled.before)}, ${cancelled.left === 1 ? 'queda' : 'quedan'} ${quantity(cancelled.left)}`
         : '',
+      ...changes.map(text),
       text(item.notes),
       packagingSaid ? '' : packaging,
     ].filter(Boolean);
@@ -281,7 +292,7 @@ export class KitchenSheet {
   }
 
   private footer(items: StandardPrintItem[]): string {
-    if (this.info.mark === 'CANCELADO') return '';
+    if (this.info.mark === 'CANCELADO' || this.info.mark === 'CORRECCIÓN') return '';
     // Lo «Para entregar» no se cuenta como plato; si no hay platos, se cuenta aparte.
     const dishes = items.filter((item) => !item.kitchen?.to_deliver);
     const total = (dishes.length ? dishes : items)

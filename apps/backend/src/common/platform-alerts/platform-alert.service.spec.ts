@@ -525,6 +525,57 @@ describe('PlatformAlertService', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('tarjeta de fidelidad: un aviso por incidente, no por día, y no se cierra por silencio (QUI-1492)', async () => {
+    const service = build();
+    const day = async (dedupeKey: string, title: string, created: boolean, ticketNumber: string | null) => {
+      service.onIncidentReported({
+        input: {
+          dedupeKey, title, source: 'loyalty_wallet', severity: 'critical',
+          summary: 'Fecha de vencimiento: 30 de junio de 2027.', organizationId: 1,
+        },
+        result: { ticketNumber, created, emailed: 0 },
+      });
+      await service.sweepOpenAlerts(new Date(Date.now() + 60 * 60_000));
+    };
+    await day('expiry:7', 'vence en 7 días', true, 'INC-7');
+    await day('expiry:7', 'vence en 6 días', false, 'INC-7');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(prisma.rows).toEqual([expect.objectContaining({ status: 'open', occurrences: 1 })]);
+    expect(prisma.rows[0].message).toContain('30 de junio de 2027');
+    // Mismo título, otro emisor u otra clave: es otro aviso.
+    await day('expiry:8', 'vence en 7 días', true, 'INC-8');
+    expect(send).toHaveBeenCalledTimes(2);
+    // Sin ticket ni correo, Telegram avisa igual, una sola vez.
+    await day('check:9', 'falló', false, null);
+    await day('check:9', 'falló', false, null);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('revisión diaria superada: cierra solo su aviso, y si vuelve a fallar sale otro (QUI-1492)', async () => {
+    const service = build();
+    const fails = (dedupeKey: string, ticketNumber: string) =>
+      service.onIncidentReported({
+        input: {
+          dedupeKey, title: 'Falló la prueba', source: 'loyalty_wallet', severity: 'warning',
+          summary: 'Revisa el emisor.', organizationId: 1,
+        },
+        result: { ticketNumber, created: true, emailed: 1 },
+      });
+    fails('check:1', 'INC-1');
+    fails('check:2', 'INC-2');
+    // Sin vaciar antes: el aviso todavía está en el búfer.
+    await service.onIncidentRecovered({ source: 'loyalty_wallet', dedupeKey: 'check:1' });
+    expect(prisma.rows.map(({ ticket_number, status, resolution }) => [ticket_number, status, resolution ?? null])).toEqual([
+      ['INC-1', 'resolved', 'recovered'],
+      ['INC-2', 'open', null],
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
+    fails('check:1', 'INC-3');
+    await service.flush();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(prisma.rows[2]).toMatchObject({ status: 'open', ticket_number: 'INC-3' });
+  });
+
   it('ignora el evento de los incidentes que abrió el propio bot', async () => {
     const service = build();
     service.onIncidentReported({

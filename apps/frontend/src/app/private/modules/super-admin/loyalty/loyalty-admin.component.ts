@@ -23,6 +23,7 @@ import {
   type LoyaltyPlatform,
   type LoyaltyStore,
 } from './loyalty-admin.service';
+import { LoyaltyIssuersComponent } from './loyalty-issuers.component';
 
 const PAGE_SIZE = 20;
 
@@ -63,7 +64,13 @@ const SWITCHES: readonly PlatformSwitch[] = [
   selector: 'app-loyalty-admin',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ButtonComponent, InputsearchComponent, PaginationComponent, ToggleComponent],
+  imports: [
+    ButtonComponent,
+    InputsearchComponent,
+    LoyaltyIssuersComponent,
+    PaginationComponent,
+    ToggleComponent,
+  ],
   template: `
     <div class="max-w-4xl space-y-4 p-4 md:space-y-6 md:p-6">
       <h1 class="text-lg font-bold text-text-primary">Tarjeta de fidelidad</h1>
@@ -144,6 +151,8 @@ const SWITCHES: readonly PlatformSwitch[] = [
           <p class="p-4 text-sm text-text-secondary" role="status">Cargando…</p>
         }
       </section>
+
+      <app-loyalty-issuers />
     </div>
   `,
 })

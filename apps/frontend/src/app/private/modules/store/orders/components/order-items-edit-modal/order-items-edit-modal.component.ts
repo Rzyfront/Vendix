@@ -29,6 +29,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
+import { bookingNoteText } from '../../../../../../shared/utils/booking-note.util';
 import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ReasonChipsComponent } from '../../../../../../shared/components/reason-chips/reason-chips.component';
@@ -94,6 +95,12 @@ export interface OrderItemDraftLine {
   kitchen_status_label: string;
   /** Línea nueva creada con "+" sobre una línea que ya estaba en cocina/entregada. */
   from_locked: boolean;
+  /** Nota de la línea, tal como la escribe la persona. */
+  note: string;
+  original_note: string;
+  /** Se empaca para llevar. */
+  takeaway: boolean;
+  original_takeaway: boolean;
 }
 
 export interface ChipView {
@@ -192,6 +199,8 @@ export class OrderItemsEditModalComponent {
 
   readonly isOpen = model<boolean>(false);
   readonly order = input.required<Order>();
+  /** QUI-1512 — «Para llevar» solo tiene sentido en un restaurante. */
+  readonly restaurant = input(false);
   readonly saved = output<Order>();
   /** La orden se recargó (o no se pudo recargar: `null`) y la página debería refrescarse. */
   readonly orderReloaded = output<Order | null>();
@@ -203,6 +212,10 @@ export class OrderItemsEditModalComponent {
   readonly searchResults = signal<Product[]>([]);
   readonly expandedProductId = signal<number | null>(null);
   readonly reason = signal('');
+  readonly itemNoteMaxLength = 200;
+  readonly orderNoteMaxLength = 500;
+  /** Nota general de la orden en edición. */
+  readonly orderNote = signal('');
   readonly cancellationTypes = signal<Record<number, ItemCancellationType>>({});
   readonly conflictMessage = signal<string | null>(null);
   /** Tras un resultado desconocido y una recarga fallida no se permite reintentar (evita duplicar líneas). */
@@ -227,6 +240,11 @@ export class OrderItemsEditModalComponent {
   private readonly search$ = new Subject<string>();
   private readonly refreshPreview$ = new Subject<void>();
   private newKeySeq = 0;
+
+  /** La que había al abrir: si la orden se refresca detrás, no cuenta como cambio. */
+  private readonly originalOrderNote = signal('');
+  /** Una orden sin ítems activos sigue en otra: su nota no se cambia desde aquí. */
+  readonly canEditOrderNote = computed(() => !isEmptiedOrder(this.currentOrder()));
 
   /** Líneas anuladas: solo lectura, no bloquean el guardado. */
   readonly cancelledLines = computed(() =>
@@ -273,17 +291,38 @@ export class OrderItemsEditModalComponent {
         product_id: l.product_id as number,
         ...(l.product_variant_id != null ? { product_variant_id: l.product_variant_id } : {}),
         quantity: l.quantity,
+        ...(l.note.trim() ? { notes: l.note.trim() } : {}),
+        ...(l.takeaway ? { is_takeaway: true } : {}),
       }));
+    const details = lines
+      .filter((l) => l.existing && !l.removed)
+      .map((l) => ({
+        order_item_id: l.existing!.id,
+        ...(l.note.trim() !== l.original_note ? { notes: l.note.trim() || null } : {}),
+        ...(l.takeaway !== l.original_takeaway ? { is_takeaway: l.takeaway } : {}),
+      }))
+      .filter((d) => 'notes' in d || 'is_takeaway' in d);
+    const orderNote = this.orderNote().trim();
     const dto: ItemChangesDto = {};
     if (add.length) dto.add = add;
     if (update.length) dto.update = update;
     if (remove.length) dto.remove = remove;
+    if (details.length) dto.details = details;
+    if (this.canEditOrderNote() && orderNote !== this.originalOrderNote()) {
+      dto.order_notes = orderNote || null;
+    }
     return dto;
   });
   private readonly changeKey = computed(() => JSON.stringify(this.changeSet()));
   readonly hasChanges = computed(() => {
     const c = this.changeSet();
-    return !!(c.add?.length || c.update?.length || c.remove?.length);
+    return !!(
+      c.add?.length ||
+      c.update?.length ||
+      c.remove?.length ||
+      c.details?.length ||
+      c.order_notes !== undefined
+    );
   });
   readonly hasRemovals = computed(() => !!this.changeSet().remove?.length);
 
@@ -450,6 +489,9 @@ export class OrderItemsEditModalComponent {
       : (order.order_items ?? []).filter((i) => !i.cancelled_at);
     this.draft.set(items.map((item) => this.fromExisting(item)));
     this.reason.set('');
+    const orderNote = (order.notes ?? '').trim();
+    this.originalOrderNote.set(orderNote);
+    this.orderNote.set(orderNote);
     this.cancellationTypes.set({});
     this.conflictMessage.set(null);
     this.reloadFailed.set(false);
@@ -470,6 +512,9 @@ export class OrderItemsEditModalComponent {
       !!last && last.status !== 'delivered' && last.status !== 'cancelled' && last.status !== 'expired';
     const inKitchen = item.inventory_consumed_at_fire === true || liveKds;
     const quantity = Number(item.quantity) || 1;
+    // La reserva guardada en la nota la conserva el servidor (QUI-1152).
+    const note = (bookingNoteText(item.notes) ?? '').trim();
+    const takeaway = item.is_takeaway === true;
     return {
       key: `e-${item.id}`,
       existing: item,
@@ -490,6 +535,10 @@ export class OrderItemsEditModalComponent {
       kitchen_ticket_number: last?.kitchen_ticket?.daily_number ?? null,
       kitchen_status_label: last ? (KDS_STATUS_ES[last.status] ?? last.status) : 'enviado',
       from_locked: false,
+      note,
+      original_note: note,
+      takeaway,
+      original_takeaway: takeaway,
     };
   }
 
@@ -532,13 +581,26 @@ export class OrderItemsEditModalComponent {
     }
   }
 
-  private addToNewLine(source: OrderItemDraftLine): void {
-    const same = this.draft().find(
+  /**
+   * Línea nueva a la que se suma otra unidad del mismo producto. Una que ya tiene
+   * nota o «Para llevar» no sirve: la unidad agregada heredaría lo que nadie pidió.
+   */
+  private plainNewLine(
+    productId: number | null,
+    variantId: number | null,
+  ): OrderItemDraftLine | undefined {
+    return this.draft().find(
       (l) =>
         !l.existing &&
-        l.product_id === source.product_id &&
-        l.product_variant_id === source.product_variant_id,
+        l.product_id === productId &&
+        l.product_variant_id === variantId &&
+        !l.note.trim() &&
+        !l.takeaway,
     );
+  }
+
+  private addToNewLine(source: OrderItemDraftLine): void {
+    const same = this.plainNewLine(source.product_id, source.product_variant_id);
     if (same) {
       this.patchLine(same.key, same.quantity + 1);
       return;
@@ -556,12 +618,26 @@ export class OrderItemsEditModalComponent {
       kitchen_ticket_number: null,
       kitchen_status_label: '',
       from_locked: true,
+      note: '',
+      original_note: '',
+      takeaway: false,
+      original_takeaway: false,
     };
     this.draft.update((lines) => [...lines, line]);
   }
 
   private patchLine(key: string, quantity: number): void {
     this.draft.update((lines) => lines.map((l) => (l.key === key ? { ...l, quantity } : l)));
+  }
+
+  setNote(line: OrderItemDraftLine, note: string): void {
+    this.draft.update((lines) => lines.map((l) => (l.key === line.key ? { ...l, note } : l)));
+  }
+
+  toggleTakeaway(line: OrderItemDraftLine): void {
+    this.draft.update((lines) =>
+      lines.map((l) => (l.key === line.key ? { ...l, takeaway: !l.takeaway } : l)),
+    );
   }
 
   setCancellationType(line: OrderItemDraftLine, type: ItemCancellationType): void {
@@ -625,9 +701,7 @@ export class OrderItemsEditModalComponent {
     if (this.hasVariants(product) && !variant) return;
 
     const variantId = variant?.id ?? null;
-    const same = this.draft().find(
-      (l) => !l.existing && l.product_id === product.id && l.product_variant_id === variantId,
-    );
+    const same = this.plainNewLine(product.id, variantId);
     if (same) {
       this.patchLine(same.key, same.quantity + 1);
       return;
@@ -653,6 +727,10 @@ export class OrderItemsEditModalComponent {
       kitchen_ticket_number: null,
       kitchen_status_label: '',
       from_locked: false,
+      note: '',
+      original_note: '',
+      takeaway: false,
+      original_takeaway: false,
     };
     this.draft.update((lines) => [...lines, line]);
   }

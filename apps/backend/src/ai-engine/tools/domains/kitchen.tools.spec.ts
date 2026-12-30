@@ -714,49 +714,23 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
       );
     });
 
-    it('(c) start sin receta → KITCHEN_TICKET_NO_RECIPE guiado', async () => {
+    it('(c) QUI-1521: start de un plato sin receta avanza sin bloqueo', async () => {
       const { deps, tools } = ticketTools('pending', {
         order_id: 501,
         items: [
-          {
-            product_name: 'Ajiaco',
-            has_active_recipe: false,
-            components: [],
-          },
+          { order_item_id: 9001, product_name: 'Ajiaco', has_active_recipe: false, components: [] },
         ],
         skipped_item_ids: [],
       });
-      const tool = getTool(tools, 'transition_kitchen_ticket');
+      const args = { ticket_id: 77, action: 'start', ticket_status_seen: 'pending' };
 
-      const preview = await tool.preview!(
-        { ticket_id: 77, action: 'start', ticket_status_seen: 'pending' },
-        CONTEXT as any,
-      );
-      expect(preview.status).toBe('error');
-      expect(preview.message).toContain('KITCHEN_TICKET_NO_RECIPE');
-      expect(preview.message).toContain('Ajiaco');
+      const preview = await getTool(tools, 'transition_kitchen_ticket').preview!(args, CONTEXT as any);
+      expect(preview.status).toBe('ok');
 
-      deps.kitchenFireService.startPreparation.mockRejectedValue(
-        new VendixHttpException(
-          ErrorCodes.KITCHEN_TICKET_NO_RECIPE,
-          'sin receta',
-        ),
-      );
-      const { tools: tools2 } = buildTools({
-        kitchenFireService: {
-          findTicketById: jest.fn().mockResolvedValue({ ...TICKET }),
-          startPreparation:
-            deps.kitchenFireService.startPreparation,
-        },
-      });
-      const answer = await run(tools2, 'transition_kitchen_ticket', {
-        ticket_id: 77,
-        action: 'start',
-        ticket_status_seen: 'pending',
-      });
-      expect(answer.error).toContain('KITCHEN_TICKET_NO_RECIPE');
-      expect(answer.next_step).toContain('ready y después delivered');
-      expect(answer.next_step).toContain('manage_recipe');
+      const answer = await run(tools, 'transition_kitchen_ticket', args);
+      expect(answer.error).toBeUndefined();
+      expect(answer.action).toBe('start');
+      expect(deps.kitchenFireService.startPreparation).toHaveBeenCalledWith(77);
     });
 
     describe('D8 · plato sin receta', () => {
@@ -779,7 +753,7 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
             CONTEXT as any,
           );
 
-      it('el camino que se aconseja existe: de pendiente a listo', async () => {
+      it('puede ir directo de pendiente a listo', async () => {
         expect((await previewReady(verificationOf(false))).status).toBe('ok');
       });
 

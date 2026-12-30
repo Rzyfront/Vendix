@@ -1154,6 +1154,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.ai_topup_offers;
   }
 
+  // QUI-1502 — electronic invoice of each AI top-up.
+  get ai_topup_invoices() {
+    return this.baseClient.ai_topup_invoices;
+  }
+
   get partner_commissions() {
     return this.baseClient.partner_commissions;
   }
