@@ -289,7 +289,12 @@ export function buildProposal(
     const prompt = patch.image_prompt?.trim();
     if (prompt && prompt.length > LEARNING_LIMITS.image_prompt)
       return fail(`"image_prompt" pasa de ${LEARNING_LIMITS.image_prompt} caracteres.`);
-    const wantsImage = !!prompt && kind === 'text' && slide.layout !== 'text_only';
+    // Descartarla callado haría que Vex diga que puso una imagen que no se va a crear.
+    if (prompt && (kind !== 'text' || slide.layout === 'text_only'))
+      return fail(
+        '"image_prompt" necesita "kind":"text" y un "layout" con imagen: image_right, image_left, image_top o image_full.',
+      );
+    const wantsImage = !!prompt;
     // Un diseño con imagen y sin imagen dejaría un hueco.
     const hasImage = !!slide.image_key || slide.content.blocks.some((b) => b.type === 'image');
     if (!base && kind === 'text' && !wantsImage && !hasImage) slide.layout = 'text_only';
@@ -318,7 +323,10 @@ export function buildProposal(
       errors.push(`"${field}" pasa de ${LEARNING_LIMITS[field]} caracteres.`);
 
   const examChanged = !slideKey && !!answer.exam;
-  if (examChanged) {
+  if (examChanged && !answer.exam!.questions.length) {
+    // Lista vacía: pidieron quitarlo.
+    next.exam = { enabled: false, questions: [] };
+  } else if (examChanged) {
     const exam = readLearningExam({
       enabled: true,
       questions: answer.exam!.questions.map((question, index) => ({

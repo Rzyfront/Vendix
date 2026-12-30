@@ -206,7 +206,8 @@ export class LearningRoutesAdminService {
         advance: slide.advance,
         image_key: this.imageKey(slide.image_key),
         image_alt: slide.image_alt,
-        video_id: slide.video_id ?? null,
+        // Un video escondido en una diapositiva de texto no dejaría borrarlo de la biblioteca.
+        video_id: slide.kind === 'video' ? (slide.video_id ?? null) : null,
         script: slide.script,
       };
     });

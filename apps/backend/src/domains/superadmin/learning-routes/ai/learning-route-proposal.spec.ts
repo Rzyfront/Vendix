@@ -211,6 +211,39 @@ describe('Propuesta de Vex para una ruta (QUI-1503)', () => {
     expect(found.join(' ')).toMatch(message);
   });
 
+  it.each([
+    ['de solo texto', { layout: 'text_only' as const }],
+    ['de video', { kind: 'video' as const, video_id: 10 }],
+  ])('no calla una imagen pedida para una diapositiva %s', (_name, over) => {
+    const before = draft([slide(KEYS[0], 'Hola', over)]);
+    const ask = (extra: object) =>
+      buildProposal(
+        before,
+        KEYS[0],
+        { message: '', slides: [{ image_prompt: 'Una mesa', image_alt: 'Mesa', ...extra }] },
+        PUBLISHED,
+      );
+    expect(errors(ask({}))).toEqual([expect.stringContaining('"image_prompt" necesita')]);
+    if (!('kind' in over)) expect(ok(ask({ layout: 'image_left' })).image_prompts).toHaveLength(1);
+  });
+
+  it('quita el examen solo si se lo piden', () => {
+    const before = {
+      ...route(),
+      exam: {
+        enabled: true,
+        questions: [0, 1, 2].map((n) => ({ id: `q${n}`, ...question(n) })),
+      },
+    };
+    const same = [{ ref: 's1' }, { ref: 's2' }, { ref: 's3' }];
+    const kept = ok(buildProposal(before, null, { message: '', slides: same }, PUBLISHED));
+    expect(kept.draft.exam).toEqual(before.exam);
+    const gone = ok(
+      buildProposal(before, null, { message: '', slides: same, exam: { questions: [] } }, PUBLISHED),
+    );
+    expect(gone.draft.exam).toEqual({ enabled: false, questions: [] });
+  });
+
   it('le muestra al modelo la ruta sin llaves de archivos', () => {
     const context = designerContext(route(), KEYS[1], 'Acórtala', [
       { id: 10, title: 'Mesas', summary: '', duration_seconds: 60 },
