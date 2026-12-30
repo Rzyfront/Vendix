@@ -1153,7 +1153,7 @@ export class TableSessionsService {
     let kdsDeliveryTicketIds: number[] = [];
     // QUI-1458 — ajustes que leyó ese envío: la entrega automática los reutiliza.
     let storeSettings: unknown;
-    let rewardReleased = false;
+    let rewardReleased = false as boolean; // cambia dentro de la transacción
     const createdItemIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
