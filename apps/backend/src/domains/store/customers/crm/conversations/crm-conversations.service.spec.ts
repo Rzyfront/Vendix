@@ -302,7 +302,10 @@ function setup(agentState?: Record<string, jest.Mock>) {
   };
   const s3 = {
     signUrl: jest.fn(async (key: string) => `https://signed.example/${key}`),
-    getPresignedUrl: jest.fn(async (key: string) => `https://signed.example/${key}`),
+    getPresignedUrl: jest.fn(
+      async (key: string, _ttl?: number, _options?: { downloadName?: string }) =>
+        `https://signed.example/${key}`,
+    ),
     headObjectMeta: jest.fn<Promise<Row | null>, [string]>(async () => ({
       contentType: 'image/jpeg',
       contentLength: 2048,
@@ -602,6 +605,31 @@ describe('CrmConversationsService', () => {
       });
       const { data } = await service.messages(1, {});
       expect(data.find((m) => m.id === 101)!.media[0]).toMatchObject({ thumb_url: null, size_bytes: 900 });
+    });
+
+    it('QUI-1524: cada archivo lleva un enlace que lo descarga con su nombre', async () => {
+      const { service, prisma, s3 } = setup();
+      s3.getPresignedUrl.mockImplementation(async (key: string, _ttl?: number, options?: { downloadName?: string }) =>
+        `https://signed.example/${key}?download=${options?.downloadName}`);
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((r: Row) => r.id === 101)!, {
+        media: [
+          { type: 'document', filename: 'pedido.xlsx', s3_key: 'org/store/crm/1.bin' },
+          { type: 'image', s3_key: 'org/store/crm/2.jpg' },
+          { type: 'document', s3_key: 'org/store/crm/3.bin' },
+          { type: 'audio', error: 'download_failed' },
+        ],
+      });
+      const { data } = await service.messages(1, {});
+      const { media } = data.find((m) => m.id === 101)!;
+      expect(media.map((m) => m.download_url)).toEqual([
+        'https://signed.example/org/store/crm/1.bin?download=pedido.xlsx',
+        'https://signed.example/org/store/crm/2.jpg?download=Foto.jpg',
+        'https://signed.example/org/store/crm/3.bin?download=Documento',
+        null,
+      ]);
+      // The one to look at stays without «attachment».
+      expect(media[0].url).toBe('https://signed.example/org/store/crm/1.bin');
     });
 
     it('QUI-1517: un mensaje editado lleva cuándo se editó y lo que decía antes', async () => {
