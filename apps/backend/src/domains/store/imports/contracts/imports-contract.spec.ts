@@ -978,7 +978,7 @@ describe('contrato de O6 (§18.6, u6-01b)', () => {
     expect(parentsOf('layaway_opening')).toEqual(['chart_of_accounts', 'customers', 'products']);
     expect(parentsOf('bookings_opening')).toEqual(['customers', 'services']);
     expect(IMPORT_REVERT_SOFT_DEPENDENCIES.opening_balances).toEqual([
-      'inventory_adjustments', 'org_inventory_adjustments', 'receivables_opening', 'payables_opening', 'wallets_opening', 'layaway_opening',
+      'inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches', 'receivables_opening', 'payables_opening', 'wallets_opening', 'layaway_opening',
     ]);
   });
 
