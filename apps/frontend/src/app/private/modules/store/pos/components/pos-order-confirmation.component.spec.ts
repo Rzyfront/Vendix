@@ -550,7 +550,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
 
     mockLoyalty.open.and.returnValue(true);
     let ready = (): void => undefined;
-    mockLoyalty.saleReady.and.returnValue(new Promise<void>((resolve) => (ready = resolve)));
+    mockLoyalty.saleReady.and.returnValue(new Promise<void>((resolve) => (ready = () => resolve())));
     component.printing.set(false);
     await sell(1002);
     expect(mockLoyalty.saleReady).toHaveBeenCalledOnceWith(1002);
