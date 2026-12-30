@@ -14,9 +14,10 @@ describe('Súper administrador · tarjeta de fidelidad (QUI-1492)', () => {
   let dialog: jasmine.SpyObj<DialogService>;
 
   async function mount() {
-    api = jasmine.createSpyObj<LoyaltyAdminService>('LoyaltyAdminService', ['platform', 'update', 'stores', 'setAllowed']);
+    api = jasmine.createSpyObj<LoyaltyAdminService>('LoyaltyAdminService', ['platform', 'update', 'stores', 'setAllowed', 'issuers']);
     api.platform.and.returnValue(of(OFF));
     api.update.and.returnValue(of({}));
+    api.issuers.and.returnValue(of([]));
     api.setAllowed.and.returnValue(of({}));
     api.stores.and.returnValue(of({ stores: [STORE], total: 1 }));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);

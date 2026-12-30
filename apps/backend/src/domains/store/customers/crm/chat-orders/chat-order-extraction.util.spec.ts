@@ -155,7 +155,7 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(prompt).toContain('te abono 50 mil');
     expect(seed).toContain(prompt);
     const reservations = readFileSync(
-      join(__dirname, '../../../../../../prisma/migrations/20270629090000_crm_chat_order_reservation_prompt/migration.sql'),
+      join(__dirname, '../../../../../../prisma/migrations/20270630100000_crm_chat_order_reservation_prompt/migration.sql'),
       'utf8',
     );
     const added = /\$prompt\$([\s\S]+)\$prompt\$/.exec(reservations)![1];

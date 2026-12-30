@@ -99,6 +99,45 @@ describe('ConversationThreadComponent email card', () => {
     expect(host.textContent).toContain('Hola por WhatsApp');
   });
 
+  it('QUI-1517: an edited message shows its last text, «editado» and, on tap, what it said before', async () => {
+    await render([
+      message({
+        channel: 'whatsapp',
+        direction: 'inbound',
+        body: 'quiero 3 gaseosas',
+        edited_at: '2026-12-08T15:02:00.000Z',
+        body_before_edit: 'quiero 2 gaseosas',
+      }),
+    ]);
+    expect(host.textContent).toContain('quiero 3 gaseosas');
+    expect(host.textContent).not.toContain('quiero 2 gaseosas');
+
+    const mark = host.querySelector('[data-testid="edited"]') as HTMLButtonElement;
+    expect(mark.textContent?.trim()).toBe('editado');
+    expect(mark.getAttribute('aria-expanded')).toBe('false');
+    mark.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(host.querySelector('[data-testid="before-edit"]')?.textContent).toBe(
+      'Antes decía: quiero 2 gaseosas',
+    );
+    expect(mark.getAttribute('aria-expanded')).toBe('true');
+    mark.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(host.querySelector('[data-testid="before-edit"]')).toBeNull();
+  });
+
+  it('QUI-1517: without a previous text «editado» is only a mark; an unedited message has none', async () => {
+    await render([
+      message({ id: 1, channel: 'whatsapp', edited_at: '2026-12-08T15:02:00.000Z', body_before_edit: null }),
+      message({ id: 2, channel: 'whatsapp' }),
+    ]);
+    const marks = host.querySelectorAll('[data-testid="edited"]');
+    expect(marks.length).toBe(1);
+    expect(marks[0].tagName).toBe('SPAN');
+  });
+
   it('QUI-1337: a failed WhatsApp shows the Spanish reason, not the text of Meta', async () => {
     await render([
       message({

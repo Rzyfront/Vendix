@@ -51,6 +51,14 @@ export interface PlatformIncidentReportedEvent {
   result: PlatformIncidentResult;
 }
 
+/** Emitted by `PlatformIncidentService.recover`: the bot closes its alert. */
+export const PLATFORM_INCIDENT_RECOVERED_EVENT = 'platform.incident.recovered';
+
+export type PlatformIncidentRecoveredEvent = Pick<
+  PlatformIncidentInput,
+  'source' | 'dedupeKey'
+>;
+
 export interface PlatformIncidentResult {
   ticketNumber: string | null;
   /** `true` only for the call that opened the ticket / sent the e-mail. */

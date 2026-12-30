@@ -982,6 +982,7 @@
 **/super-admin/learning-routes/state/learning-route-doc.spec.ts
 **/super-admin/learning-routes/state/learning-route-editor.store.spec.ts
 **/super-admin/loyalty/loyalty-admin.component.spec.ts
+**/super-admin/loyalty/loyalty-issuers.component.spec.ts
 **/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts
 **/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts
 **/super-admin/monitoring/services/monitoring-alerts.service.spec.ts

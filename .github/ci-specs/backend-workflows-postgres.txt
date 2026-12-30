@@ -32,6 +32,7 @@ src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration
 src/domains/store/layaway/layaway-accounting.postgres.integration.spec.ts
 src/domains/store/loyalty/ledger/loyalty-ledger.postgres.integration.spec.ts
 src/domains/store/loyalty/loyalty.postgres.integration.spec.ts
+src/domains/store/loyalty/passes/passes.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
 src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
 src/domains/store/orders/order-flow/services/credit-interest-return.postgres.integration.spec.ts

@@ -5,6 +5,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { localDateString, resolveStoreTimezoneOrDefault } from '../../../../../common/utils/store-timezone.util';
 import { geoNamesMatch } from '../../../../../common/utils/geo-name.util';
+import { UNREADABLE_EDIT_BODY } from '../../../../public/meta-whatsapp/inbound/whatsapp-message-edit';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
 import { parseAiJson } from '../../../../../ai-engine/utils/ai-json.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -146,8 +147,14 @@ export class ChatOrdersService {
     const sources: ChatOrderSource[] = [];
     const skipped: Array<{ message_id: number; types: string[] }> = [];
     for (const message of messages) {
-      const text = message.body?.trim();
-      const media = mediaTypes(message.media);
+      const written = message.body?.trim();
+      // QUI-1517: the notice of an edit Meta did not let read is not an order.
+      const unreadableEdit = written === UNREADABLE_EDIT_BODY;
+      const text = unreadableEdit ? '' : written;
+      const media = [
+        ...mediaTypes(message.media),
+        ...(unreadableEdit ? ['unreadable_edit'] : []),
+      ];
       if (text) {
         sources.push({
           message_id: message.id,

@@ -4,7 +4,7 @@ import { ai_model_type_enum } from '@prisma/client';
  * QUI-1312 — lee los mensajes seleccionados de la Bandeja para proponer la
  * orden. Mismo contenido que la migración
  * `20270428093000_crm_chat_order_ai_app` más el bloque de reservas de
- * `20270627090000_crm_chat_order_reservation_prompt` (QUI-1516). La primera la crea en los entornos
+ * `20270630100000_crm_chat_order_reservation_prompt` (QUI-1516). La primera la crea en los entornos
  * existentes copiando la config de `customer_history_summary`. Sin config usa
  * la configuración por defecto; si falla, el formulario abre vacío.
  * No importa nada de `src/` (#1438).

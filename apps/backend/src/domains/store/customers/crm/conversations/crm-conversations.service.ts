@@ -1058,6 +1058,9 @@ export class CrmConversationsService {
       channel: row.channel,
       status: row.status,
       body: row.body,
+      // QUI-1517: edited in WhatsApp; `body` is the last text.
+      edited_at: row.edited_at ?? null,
+      body_before_edit: row.body_before_edit ?? null,
       template_name: row.template_name,
       template_language: row.template_language,
       media: signed,
