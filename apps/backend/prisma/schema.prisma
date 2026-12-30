@@ -20142,6 +20142,7 @@ model crm_message_templates {
 
   store          stores          @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   social_channel social_channels @relation(fields: [social_channel_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  loyalty_settings store_loyalty_settings[]
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
@@ -23178,11 +23179,22 @@ model store_loyalty_settings {
   redeem_requires_card Boolean   @default(false)
   qr_url               String?   @db.VarChar(500)
   qr_generated_at      DateTime? @db.Timestamptz(6)
+  /// Avisos de la tarjeta cuando no está en una billetera: whatsapp | email. Vacío: ninguno.
+  notice_channel       String?   @db.VarChar(20)
+  /// Plantilla de WhatsApp: {{1}} el nombre, {{2}} el aviso.
+  notice_template_id   Int?
+  /// 0 a 2, el tope de ley por cliente.
+  notices_per_week     Int       @default(2)
+  /// Días sin comprar para recordarle la tarjeta. Vacío: nunca.
+  away_days            Int?      @default(30)
   updated_by           Int?
   created_at           DateTime  @default(now()) @db.Timestamptz(6)
   updated_at           DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  notice_template crm_message_templates? @relation(fields: [notice_template_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([notice_template_id])
 }
 
 /// Es de la organización: varias sedes pueden compartirlo.
@@ -23536,6 +23548,7 @@ model loyalty_rewards {
   wallet_transaction wallet_transactions?     @relation(fields: [wallet_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ledger             loyalty_ledger[]
   coupons            coupons[]
+  notices            loyalty_notices[]
 
   @@index([account_id, status])
   @@index([status, expires_at])
@@ -23644,6 +23657,7 @@ model loyalty_benefits {
   accounts loyalty_benefit_accounts[]
   ledger   loyalty_ledger[]
   rewards  loyalty_rewards[]
+  notices  loyalty_notices[]
 
   @@index([program_id])
   @@index([store_id])
@@ -23685,6 +23699,11 @@ model loyalty_notices {
   not_before      DateTime? @db.Timestamptz(6)
   sent_at         DateTime? @db.Timestamptz(6)
   crm_message_id  Int?
+  /// De qué premio o beneficio habla.
+  reward_id       Int?
+  benefit_id      Int?
+  attempts        Int       @default(0)
+  last_error      String?   @db.VarChar(500)
   created_at      DateTime  @default(now()) @db.Timestamptz(6)
   updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
@@ -23693,6 +23712,8 @@ model loyalty_notices {
   account      loyalty_accounts @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   campaign     crm_campaigns?   @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   crm_message  crm_messages?    @relation(fields: [crm_message_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  reward       loyalty_rewards?  @relation(fields: [reward_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  benefit      loyalty_benefits? @relation(fields: [benefit_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([account_id, sent_at])
   @@index([status, not_before])
@@ -23700,4 +23721,6 @@ model loyalty_notices {
   @@index([store_id])
   @@index([campaign_id])
   @@index([crm_message_id])
+  @@index([reward_id])
+  @@index([benefit_id])
 }
