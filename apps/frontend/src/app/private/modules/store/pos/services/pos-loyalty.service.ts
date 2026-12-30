@@ -12,7 +12,9 @@ import type {
 import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
 import { hasRewardProduct, isLoyaltyRewardCode } from '../../loyalty-counter/loyalty-counter.util';
 import { cartGrossTotal, cartLineGross } from '../utils/pos-discount-tax.util';
+import { isFinalConsumerDocument } from '../utils/customer-document-requirement.util';
 import { PosCartService } from './pos-cart.service';
+import { PosRewardHoldService } from './pos-reward-hold.service';
 
 type AddProduct = (product_id: number, variant_id: number | null) => Promise<void>;
 
@@ -31,9 +33,10 @@ export class PosLoyaltyService {
   /** La pantalla de la caja sabe agregar: abre variantes, opciones o báscula si hace falta. */
   addProduct: AddProduct | null = null;
 
+  /** «Consumidor final» es la ficha de todas las ventas sin nombre: aquí es no tener cliente. */
   readonly customer = computed<LoyaltySaleCustomer | null>(() => {
     const customer = this.cart.cartState()?.customer;
-    return customer?.id
+    return customer?.id && !isFinalConsumerDocument(customer.document_number)
       ? {
           id: Number(customer.id),
           name:
@@ -64,6 +67,16 @@ export class PosLoyaltyService {
   /** El premio elegido mientras su producto entra a la venta. */
   private readonly waiting = signal<WaitingReward | null>(null);
   private readonly working = signal(false);
+  /** Desde el toque hasta que el total baja. Si falta elegir el producto, la venta se puede cobrar. */
+  readonly pending = computed(() => {
+    if (this.working()) return true;
+    const waiting = this.waiting();
+    return (
+      waiting !== null &&
+      this.customer()?.id === waiting.customer_id &&
+      hasRewardProduct(this.lines(), waiting)
+    );
+  });
   readonly busy = computed(() => this.working() || this.cart.couponChecking());
   readonly note = computed(() => {
     const waiting = this.waiting();
@@ -71,6 +84,15 @@ export class PosLoyaltyService {
   });
 
   constructor() {
+    inject(PosRewardHoldService).watch(this.pending);
+    // La tarjeta que mostró el cliente vale para esta venta, no para las siguientes.
+    let sale: { customer: number | null; order: unknown } = { customer: null, order: null };
+    effect(() => {
+      const now = { customer: this.customer()?.id ?? null, order: this.orderId() };
+      const ended = sale.customer !== now.customer || (sale.order !== null && sale.order !== now.order);
+      if (sale.customer !== null && ended) this.counter.forget(sale.customer);
+      sale = now;
+    });
     effect(() => {
       const waiting = this.waiting();
       if (!waiting || this.working()) return;

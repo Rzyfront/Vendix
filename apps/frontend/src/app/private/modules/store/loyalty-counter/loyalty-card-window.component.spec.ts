@@ -103,6 +103,16 @@ describe('LoyaltyCardWindowComponent (QUI-1492)', () => {
     expect([view().isOpen(), view().step()]).toEqual([true, 'link']);
   });
 
+  it('un teléfono guardado que no es celular no bloquea el campo', () => {
+    fixture.componentInstance.open();
+    for (const [phone, locked] of [['6012345678', false], ['300123', false], ['', false], ['3000000000', true]] as const) {
+      fixture.componentRef.setInput('customer', { ...ANA, phone });
+      view().startEnroll();
+      expect(view().phoneLocked()).withContext(phone).toBe(locked);
+      expect(view().phoneHelp().includes('no es un celular')).withContext(phone).toBe(!!phone && !locked);
+    }
+  });
+
   it('si las condiciones cambiaron, trae las nuevas y no da la tarjeta', async () => {
     fixture.componentRef.setInput('customer', { ...ANA, phone: '3000000000' });
     service['enroll'].and.returnValue(

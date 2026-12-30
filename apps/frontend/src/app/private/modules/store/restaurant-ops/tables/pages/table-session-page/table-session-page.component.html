@@ -257,6 +257,7 @@
             [split]="hasFinancialSplit()"
             [busy]="loyaltyBusy() || isAddingItems()"
             [allowUse]="canUseLoyaltyReward()"
+            [note]="loyaltyNote()"
             (use)="onUseLoyaltyReward($event)"
             (remove)="onRemoveLoyaltyReward()"
           />

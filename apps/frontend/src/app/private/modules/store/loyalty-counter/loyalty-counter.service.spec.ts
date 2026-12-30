@@ -77,6 +77,19 @@ describe('LoyaltyCounterService (QUI-1492)', () => {
     http.expectOne((call) => call.url.endsWith('/preview')).flush({ data: { stamps: 0 } });
   });
 
+  it('la tarjeta mostrada acompaña al premio hasta que termina la venta', () => {
+    const sent = () => {
+      service.prepare(7, 5).subscribe();
+      const call = http.expectOne((request) => request.url.endsWith('/rewards/7/prepare'));
+      call.flush({ data: {} });
+      return call.request.body.card_code;
+    };
+    service.remember(5, 'VXF0123456789ABCDEF');
+    expect(sent()).toBe('VXF0123456789ABCDEF');
+    service.forget(5);
+    expect(sent()).toBeUndefined();
+  });
+
   it('el tiquete no espera una venta sin tarjeta', async () => {
     const ready = service.saleReady(9);
     await new Promise((resolve) => setTimeout(resolve, 10));

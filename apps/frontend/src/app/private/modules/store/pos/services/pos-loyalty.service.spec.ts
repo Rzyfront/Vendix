@@ -1,11 +1,12 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
 import { PosCartService } from './pos-cart.service';
 import { PosLoyaltyService } from './pos-loyalty.service';
+import { PosRewardHoldService } from './pos-reward-hold.service';
 
 const REWARD: any = { id: 7, reward_type: 'product', product_id: 1, variant_id: null, product_name: 'Hamburguesa' };
 const burger = { itemType: 'product', product: { id: '1' }, quantity: 1, unitPrice: 22000, finalPrice: 22000, totalPrice: 22000 };
@@ -15,6 +16,7 @@ describe('PosLoyaltyService: usar el premio en la caja (QUI-1492)', () => {
   let applyCode: jasmine.Spy;
   let removeCoupon: jasmine.Spy;
   let prepare: jasmine.Spy;
+  let forget: jasmine.Spy;
   let toast: jasmine.SpyObj<ToastService>;
   let service: PosLoyaltyService;
 
@@ -27,11 +29,12 @@ describe('PosLoyaltyService: usar el premio en la caja (QUI-1492)', () => {
     prepare = jasmine
       .createSpy('prepare')
       .and.returnValue(of({ coupon_code: 'PREMIO-ABCD2345', product_id: 1, variant_id: null }));
+    forget = jasmine.createSpy('forget');
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
     TestBed.configureTestingModule({
       providers: [
         { provide: PosCartService, useValue: { cartState, applyCode, removeCoupon, couponChecking: () => false } },
-        { provide: LoyaltyCounterService, useValue: { prepare } },
+        { provide: LoyaltyCounterService, useValue: { prepare, forget } },
         { provide: ToastService, useValue: toast },
       ],
     });
@@ -93,6 +96,75 @@ describe('PosLoyaltyService: usar el premio en la caja (QUI-1492)', () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(service.addProduct).not.toHaveBeenCalled();
     expect(applyCode).not.toHaveBeenCalled();
+  });
+
+  describe('cobrar durante «Usar premio»', () => {
+    const held = () => TestBed.inject(PosRewardHoldService).pending();
+
+    it('el cobro espera desde el toque hasta que el código responde', async () => {
+      const prepared = new Subject<object>();
+      const applied = new Subject<object>();
+      prepare.and.returnValue(prepared);
+      applyCode.and.returnValue(applied);
+      service.addProduct = async () => add(burger);
+      expect(held()).toBeFalse();
+
+      const using = service.use(REWARD);
+      expect(held()).toBeTrue();
+      prepared.next({ coupon_code: 'PREMIO-ABCD2345', product_id: 1, variant_id: null });
+      prepared.complete();
+      await using;
+      // El producto ya entró a precio completo y el código todavía no se pide.
+      expect(cartState().items.length).toBe(1);
+      expect(held()).toBeTrue();
+      await settle();
+      expect(applyCode).toHaveBeenCalledTimes(1);
+      expect(held()).toBeTrue();
+
+      applied.next(cartState());
+      applied.complete();
+      await settle();
+      expect(held()).toBeFalse();
+    });
+
+    it('si el premio falla, el cobro se libera', async () => {
+      add(burger);
+      applyCode.and.returnValue(throwError(() => new Error('Ya no sirve')));
+      await service.use(REWARD);
+      await settle();
+      expect(toast.error).toHaveBeenCalledOnceWith('Ya no sirve');
+      expect(held()).toBeFalse();
+    });
+
+    it('si falta elegir el producto, la venta se puede cobrar sin el premio', async () => {
+      service.addProduct = async () => undefined;
+      await service.use(REWARD);
+      await settle();
+      expect(service.note()).toContain('Hamburguesa');
+      expect(held()).toBeFalse();
+    });
+  });
+
+  it('«Consumidor final» es no tener cliente', () => {
+    for (const document_number of ['222222222222', '222.222.222.222']) {
+      cartState.update((state) => ({ ...state, customer: { id: 9, first_name: 'Consumidor', document_number } }));
+      expect(service.customer()).withContext(document_number).toBeNull();
+    }
+    cartState.update((state) => ({ ...state, customer: { id: 9, first_name: 'Ana', document_number: '1020' } }));
+    expect(service.customer()?.id).toBe(9);
+  });
+
+  it('la tarjeta que mostró vale para una venta: se olvida al vaciarla o al cambiar de cliente', async () => {
+    await settle();
+    add(burger);
+    await settle();
+    expect(forget).not.toHaveBeenCalled();
+    cartState.update((state) => ({ ...state, customer: { id: 6, first_name: 'Beto' } }));
+    await settle();
+    expect(forget.calls.allArgs()).toEqual([[5]]);
+    cartState.update((state) => ({ ...state, items: [], customer: null }));
+    await settle();
+    expect(forget.calls.allArgs()).toEqual([[5], [6]]);
   });
 
   it('quitar solo quita un premio, no un cupón', () => {

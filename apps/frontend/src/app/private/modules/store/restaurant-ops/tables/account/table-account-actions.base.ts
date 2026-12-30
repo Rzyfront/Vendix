@@ -2,12 +2,13 @@ import { printFailureMessage } from '../../../../../../shared/services/vendix-pr
 import { computed, DestroyRef, Directive, effect, inject, signal, untracked } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { auditTime, finalize, forkJoin, Observable, Subject, switchMap, tap, throttleTime } from 'rxjs';
+import { auditTime, filter, finalize, forkJoin, Observable, Subject, switchMap, tap, throttleTime } from 'rxjs';
 import { DialogService, ToastService } from '../../../../../../shared/components/index';
 import {
   TimelineStep,
   TimelineVariant,
 } from '../../../../../../shared/components/timeline/timeline.interfaces';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { parseApiError, readInsufficientStockItems } from '../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../core/utils/stock-shortage.util';
@@ -53,7 +54,7 @@ import type {
   PreparedLoyaltyReward,
 } from '../../../loyalty-counter/loyalty-counter.model';
 import { LoyaltyCounterService } from '../../../loyalty-counter/loyalty-counter.service';
-import { hasRewardProduct } from '../../../loyalty-counter/loyalty-counter.util';
+import { hasRewardProduct, saleSummary } from '../../../loyalty-counter/loyalty-counter.util';
 import type { AddItemsAccountLine } from '../components/add-items-modal/add-items-modal.component';
 import type { TablePaymentSubmit } from '../components/table-payment-modal/table-payment-modal.component';
 import {
@@ -71,6 +72,13 @@ export const LIVE_RELOAD_WINDOW_MS = 700;
 export const ACCOUNT_CHANGED_WHILE_CHARGING =
   'La cuenta cambió en otro equipo. Revisa el total antes de cobrar.';
 
+/** QUI-1492 — un premio que espera a que su producto entre a esta cuenta. */
+interface WaitingTableReward extends PreparedLoyaltyReward {
+  session_id: number;
+  customer_id: number;
+  name: string;
+}
+
 /**
  * QUI-1389 — la cuenta abierta de una mesa y todo lo que se hace con ella:
  * cobrar, dividir, agregar, enviar a cocina, cambiar de mesa, cliente, estado,
@@ -84,6 +92,7 @@ export const ACCOUNT_CHANGED_WHILE_CHARGING =
 export abstract class TableAccountActions {
   protected readonly tablesService = inject(TablesService);
   protected readonly loyalty = inject(LoyaltyCounterService);
+  protected readonly currencyFormat = inject(CurrencyFormatService);
   protected readonly kitchenService = inject(KitchenTicketsService);
   protected readonly posTicket = inject(PosTicketService);
   protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
@@ -316,7 +325,9 @@ export abstract class TableAccountActions {
       ? this.accountPaidReason
       : this.awaitsTransfer()
         ? AWAITING_TRANSFER_REASON
-        : null,
+        : this.loyaltyPending()
+          ? 'Se está poniendo el premio del cliente. Espera un momento.'
+          : null,
   );
 
   /** Lo que falta cuando la cuenta ya tiene pagos; 0 si no aplica. */
@@ -819,6 +830,10 @@ export abstract class TableAccountActions {
     if (!orderId || this.ticketPrinting()) return;
     this.ticketPrinting.set(true);
     try {
+      // QUI-1492 — recién cobrada, los sellos alcanzan a salir en el tiquete.
+      if (this.loyalty.open() && this.loyaltyCustomer() && this.isAccountSettled()) {
+        await this.loyalty.saleReady(orderId);
+      }
       await this.posTicket.printOrderTicket(orderId);
     } catch (error) {
       console.error('Error al imprimir el ticket de la mesa:', error);
@@ -845,8 +860,7 @@ export abstract class TableAccountActions {
     this.isAddItemsOpen.set(true);
   }
 
-  /** `added`: qué sigue cuando los productos ya están en la cuenta. */
-  onAddItems(items: TableSessionAddItem[], added?: () => void): void {
+  onAddItems(items: TableSessionAddItem[]): void {
     if (this.hasFinancialSplit()) return;
     const id = this.session()?.id;
     // Un segundo toque mientras se guarda agregaría (y enviaría) todo dos veces.
@@ -864,7 +878,7 @@ export abstract class TableAccountActions {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.announceAdded(items.length, beforeIds);
-          added?.();
+          this.applyWaitingReward();
           if (s.loyalty_reward_released) {
             this.toastService.info('El premio ya no aplica en esta cuenta y volvió a la tarjeta del cliente.');
           }
@@ -1270,7 +1284,8 @@ export abstract class TableAccountActions {
 
   readonly loyaltyCustomer = computed<LoyaltySaleCustomer | null>(() => {
     const customer = this.customer();
-    return customer
+    // «Consumidor final» es la ficha de todas las cuentas sin nombre: aquí es no tener cliente.
+    return customer && !customer.is_final_consumer
       ? { id: customer.id, name: `${customer.first_name} ${customer.last_name ?? ''}`.trim() }
       : null;
   });
@@ -1302,19 +1317,38 @@ export abstract class TableAccountActions {
   );
 
   readonly loyaltyBusy = signal(false);
+  /** El premio elegido mientras su producto entra a la cuenta. */
+  private readonly loyaltyWaiting = signal<WaitingTableReward | null>(null);
+  /** El total todavía no descuenta el premio. Si falta elegir el producto, la cuenta se puede cobrar. */
+  private readonly loyaltyPending = computed(
+    () => this.loyaltyBusy() || (this.loyaltyWaiting() !== null && this.isAddingItems()),
+  );
+  readonly loyaltyNote = computed(() => {
+    const waiting = this.loyaltyWaiting();
+    return waiting && this.isWaitingHere(waiting) && !this.loyaltyPending()
+      ? `Agrega «${waiting.name}» a la cuenta para aplicar el premio.`
+      : '';
+  });
 
   /** Deja el premio puesto antes de cobrar; si falta su producto, lo agrega. */
   onUseLoyaltyReward(reward: LoyaltyReward): void {
-    const customer = this.customer();
-    if (!customer || this.loyaltyBusy() || this.hasFinancialSplit() || this.isAddingItems()) return;
+    const customer = this.loyaltyCustomer();
+    const session_id = this.session()?.id;
+    if (!customer || !session_id || this.loyaltyBusy() || this.hasFinancialSplit() || this.isAddingItems()) return;
     this.loyaltyBusy.set(true);
+    this.loyaltyWaiting.set(null);
     this.loyalty
       .prepare(reward.id, customer.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (prepared) => {
           this.loyaltyBusy.set(false);
-          this.putLoyaltyReward(prepared);
+          this.putLoyaltyReward({
+            ...prepared,
+            session_id,
+            customer_id: customer.id,
+            name: reward.product_name ?? 'el producto',
+          });
         },
         error: (error: unknown) => {
           this.loyaltyBusy.set(false);
@@ -1328,22 +1362,46 @@ export abstract class TableAccountActions {
     this.setAccountCode(null, 'El premio volvió a la tarjeta del cliente.');
   }
 
-  private putLoyaltyReward(prepared: PreparedLoyaltyReward): void {
-    const apply = () => this.setAccountCode(prepared.coupon_code, 'Premio aplicado');
-    if (prepared.product_id == null || hasRewardProduct(this.loyaltyLines(), prepared)) {
-      apply();
+  private putLoyaltyReward(reward: WaitingTableReward): void {
+    if (!this.isWaitingHere(reward)) return;
+    this.loyaltyWaiting.set(reward);
+    if (reward.product_id == null || hasRewardProduct(this.loyaltyLines(), reward)) {
+      this.applyWaitingReward();
       return;
     }
-    this.onAddItems(
-      [
-        {
-          product_id: prepared.product_id,
-          product_variant_id: prepared.variant_id ?? undefined,
-          quantity: 1,
-        },
-      ],
-      apply,
-    );
+    // Si pide variante u opciones, el servidor lo dice y el premio espera a que lo agreguen a mano.
+    this.onAddItems([
+      { product_id: reward.product_id, product_variant_id: reward.variant_id ?? undefined, quantity: 1 },
+    ]);
+  }
+
+  /** Pone el premio que esperaba, si su producto ya está en la cuenta. */
+  private applyWaitingReward(): void {
+    const reward = this.loyaltyWaiting();
+    if (!reward) return;
+    const here = this.isWaitingHere(reward);
+    if (here && !hasRewardProduct(this.loyaltyLines(), reward)) return;
+    this.loyaltyWaiting.set(null);
+    if (here) this.setAccountCode(reward.coupon_code, 'Premio aplicado');
+  }
+
+  private isWaitingHere({ session_id, customer_id }: WaitingTableReward): boolean {
+    return this.session()?.id === session_id && this.loyaltyCustomer()?.id === customer_id;
+  }
+
+  /** Lo que la cuenta cobrada dejó en la tarjeta. La caja lo dice en su confirmación. */
+  private announceLoyalty(session: TableSession): void {
+    const customer_id = session.order?.customer?.id;
+    if (!this.loyalty.open() || !customer_id || !(session.paid_at || session.closed_at)) return;
+    this.loyalty.forget(customer_id);
+    // Sin `takeUntilDestroyed`: al cobrar se vuelve al plano y el aviso llega después. Termina solo.
+    this.loyalty
+      .saleResult(session.order_id)
+      .pipe(filter((sale) => sale.status === 'done'))
+      .subscribe((sale) => {
+        const text = saleSummary(sale, (value) => this.currencyFormat.format(value));
+        if (text) this.toastService.info(text);
+      });
   }
 
   private setAccountCode(code: string | null, done: string): void {
@@ -1380,6 +1438,7 @@ export abstract class TableAccountActions {
   onAssignCustomer(customerId: number | null): void {
     const id = this.session()?.id;
     if (!id) return;
+    const previous = this.customer()?.id;
     this.isAssigningCustomer.set(true);
     this.tablesService
       .assignCustomer(id, customerId)
@@ -1388,6 +1447,7 @@ export abstract class TableAccountActions {
         next: (s) => {
           this.isAssigningCustomer.set(false);
           this.isAssignCustomerOpen.set(false);
+          if (previous && previous !== customerId) this.loyalty.forget(previous);
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.toastService.success(
@@ -1597,6 +1657,7 @@ export abstract class TableAccountActions {
         next: (s) => {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
+          this.announceLoyalty(s);
           if (s.closed_at) {
             this.finishScreen();
             this.toastService.success('Cobro realizado');

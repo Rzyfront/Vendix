@@ -51,6 +51,7 @@ export type {
 } from '../models/cart.model';
 import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { PosCustomer } from '../models/customer.model';
+import { PosRewardHoldService } from './pos-reward-hold.service';
 import {
   PosProductService,
   PosProductVariant,
@@ -262,6 +263,7 @@ export class PosCartService {
   private storeSettingsFacade = inject(StoreSettingsFacade);
   private stationBookings = inject(PosStationBookingService);
   private toast = inject(ToastService);
+  private readonly rewardHold = inject(PosRewardHoldService);
 
   /** Only an explicit store opt-in permits negative sellable stock. */
   readonly allowNegativeStock = computed(
@@ -311,7 +313,13 @@ export class PosCartService {
     );
   });
   /** La venta cambió y sus descuentos todavía son los de antes: no se cobra. */
-  readonly couponChecking = computed(() => this.promotionsPending() || this.couponPending());
+  readonly couponChecking = computed(
+    () =>
+      this.promotionsPending() ||
+      this.couponPending() ||
+      // QUI-1492 — «Usar premio» en curso. Una orden armada desde un chat no lo espera.
+      (!this.isolated && this.rewardHold.pending()),
+  );
   /** No se pudo recalcular: el descuento que se ve no es el de esta venta. */
   readonly couponOutdated = computed(() => {
     const sale = this.couponSale();

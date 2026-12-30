@@ -3,6 +3,7 @@ import type {
   LoyaltyPrize,
   LoyaltyReason,
   LoyaltyReasonFacts,
+  LoyaltySaleResult,
   LoyaltySaleLine,
   PreparedLoyaltyReward,
 } from './loyalty-counter.model';
@@ -18,6 +19,13 @@ export const isLoyaltyCardCode = (code: string): boolean => CARD_CODE.test(code.
 /** El código es de un premio, no de un cupón cualquiera. */
 export const isLoyaltyRewardCode = (code: string | null | undefined): boolean =>
   REWARD_CODE.test(code ?? '');
+
+/** ¿El teléfono guardado sirve para la tarjeta? En Colombia, un celular; de otro país, con su `+`. */
+export function isCardPhone(phone: string | null | undefined): boolean {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  if (/^(57)?3\d{9}$/.test(digits)) return true;
+  return /^\s*\+(?!57)/.test(phone ?? '') && digits.length >= 10 && digits.length <= 15;
+}
 
 /** ¿Ya está en la venta el producto del premio? */
 export const hasRewardProduct = (
@@ -97,3 +105,21 @@ export const completesCard = ({ stamps, card }: Pick<LoyaltyPreview, 'stamps' | 
   card != null && stamps > 0 && card.stamps_balance + stamps >= card.stamps_required;
 
 export const stampsText = (stamps: number): string => `${stamps} ${stamps === 1 ? 'sello' : 'sellos'}`;
+
+/** Lo que dejó una venta cobrada: «Sumó 1 sello» o por qué no sumó. */
+export function saleHeadline(sale: LoyaltySaleResult, money: Money): string {
+  if (sale.stamps > 0) return `Sumó ${stampsText(sale.stamps)}`;
+  return (
+    reasonText(sale.reason, sale.reason_facts, money)?.replace('No suma:', 'No sumó:') ??
+    'Esta venta no sumó sellos'
+  );
+}
+
+/** Lo mismo en una línea, para el aviso de la mesa. `null` si la venta no tiene tarjeta. */
+export function saleSummary(sale: LoyaltySaleResult, money: Money): string | null {
+  if (sale.status !== 'done' || !sale.card) return null;
+  const balance = Math.max(0, sale.card.stamps_balance);
+  const progress = `Tarjeta de fidelidad: ${balance} de ${sale.card.stamps_required}`;
+  const won = sale.rewards.map((reward) => `Ganó: ${prizeText(reward, money)}`);
+  return [saleHeadline(sale, money), progress, ...won].join('. ');
+}

@@ -15,6 +15,7 @@ import {
   recordConsentChanges,
 } from '../../customers/consent/customer-consent';
 import { CustomersService } from '../../customers/customers.service';
+import { isFinalConsumerDocument } from '../../invoicing/validators/customer-fiscal-identity.validator';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { LIVE_TITULAR_INVOICE_WHERE } from '../../orders/utils/invoice-lock.util';
 import { LoyaltyEvaluatorService } from '../evaluator/loyalty-evaluator.service';
@@ -224,11 +225,27 @@ export class LoyaltyCardsService {
   private async enrollInTurn(input: EnrollInput, phone_key: string) {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.openCard(input, await this.findHolder(input, phone_key));
+        const holder = await this.findHolder(input, phone_key);
+        await this.assertOwnRecord(holder.customer_id);
+        return await this.openCard(input, holder);
       } catch (error) {
         if (!isRaced(error) || attempt === 3) throw error;
       }
     }
+  }
+
+  /** «Consumidor final» es la ficha de todas las ventas sin nombre: nunca tiene tarjeta. */
+  private async assertOwnRecord(customer_id: number): Promise<void> {
+    const customer = await this.prisma.users.findUnique({
+      where: { id: customer_id },
+      select: { document_number: true },
+    });
+    if (!isFinalConsumerDocument(customer?.document_number)) return;
+    throw new VendixHttpException(
+      ErrorCodes.SYS_VALIDATION_001,
+      'No se pudo activar la tarjeta con ese celular. Pide ayuda en la tienda.',
+      { field: 'phone' },
+    );
   }
 
   /** De quién es la tarjeta. Solo crea un cliente si el celular no es de nadie. */
@@ -354,16 +371,18 @@ export class LoyaltyCardsService {
     return account?.customer_id ?? owners[0];
   }
 
-  private sessionCustomer(id: number, store_id: number) {
-    return this.prisma.users.findFirst({
+  /** `null` también para «Consumidor final»: es no tener cliente. */
+  private async sessionCustomer(id: number, store_id: number) {
+    const customer = await this.prisma.users.findFirst({
       where: {
         id,
         state: { not: user_state_enum.archived },
         store_users: { some: { store_id } },
         user_roles: { some: { roles: { name: 'customer' } } },
       },
-      select: { id: true, phone: true, first_name: true, last_name: true },
+      select: { id: true, phone: true, first_name: true, last_name: true, document_number: true },
     });
+    return isFinalConsumerDocument(customer?.document_number) ? null : customer;
   }
 
   private newLink() {
@@ -856,9 +875,10 @@ export class LoyaltyCardsService {
     const rows = await this.prisma.users.findMany({
       where: { id: { in: [...new Set([customer.id, ...ids])] } },
       orderBy: { id: 'asc' },
-      select: { id: true, first_name: true, last_name: true },
+      select: { id: true, first_name: true, last_name: true, document_number: true },
     });
-    return rows.map((row) => ({
+    const people = rows.filter((row) => !isFinalConsumerDocument(row.document_number));
+    return people.map((row) => ({
       id: row.id,
       name: [row.first_name, row.last_name].filter(Boolean).join(' '),
     }));

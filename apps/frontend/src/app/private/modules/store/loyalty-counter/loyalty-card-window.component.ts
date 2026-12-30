@@ -14,7 +14,7 @@ import {
 import { AforoQrScannerComponent } from '../memberships/access/components/aforo-qr-scanner/aforo-qr-scanner.component';
 import type { LoyaltyCounterCard, LoyaltyNewCard, LoyaltySaleCustomer } from './loyalty-counter.model';
 import { LoyaltyCounterService } from './loyalty-counter.service';
-import { isLoyaltyCardCode } from './loyalty-counter.util';
+import { isCardPhone, isLoyaltyCardCode } from './loyalty-counter.util';
 
 type Step = 'scan' | 'enroll' | 'confirm' | 'link';
 
@@ -85,7 +85,7 @@ const TITLES: Record<Step, string> = {
                 formControlName="phone"
                 [required]="true"
                 [readonly]="phoneLocked()"
-                [helperText]="phoneLocked() ? 'Es el celular guardado del cliente.' : ''"
+                [helperText]="phoneHelp()"
               />
               <div class="space-y-1 rounded-xl border border-border p-3 text-xs text-text-secondary">
                 <p class="font-semibold text-text-primary">Léele esto al cliente</p>
@@ -184,6 +184,7 @@ export class LoyaltyCardWindowComponent {
   protected readonly link = signal<LoyaltyNewCard['link']>(null);
   protected readonly chosen = signal<number | null>(null);
   protected readonly phoneLocked = signal(false);
+  protected readonly phoneHelp = signal('');
   protected readonly title = computed(() => TITLES[this.step()]);
   protected readonly options = computed(() => {
     const card = this.card();
@@ -251,7 +252,17 @@ export class LoyaltyCardWindowComponent {
     const customer = this.customer();
     const [first_name = '', ...rest] = (customer?.name ?? '').split(' ');
     this.person.reset({ first_name, last_name: rest.join(' '), phone: customer?.phone ?? '' });
-    this.phoneLocked.set(!!customer?.phone);
+    const saved = !!customer?.phone?.trim();
+    // Un fijo o un número incompleto no sirve para la tarjeta: se puede escribir otro.
+    const locked = saved && isCardPhone(customer?.phone);
+    this.phoneLocked.set(locked);
+    this.phoneHelp.set(
+      locked
+        ? 'Es el celular guardado del cliente.'
+        : saved
+          ? 'El teléfono guardado no es un celular. Escribe el celular; la ficha del cliente no cambia.'
+          : '',
+    );
     this.go('enroll');
   }
 

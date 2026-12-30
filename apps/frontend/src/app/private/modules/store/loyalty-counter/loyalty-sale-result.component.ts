@@ -7,7 +7,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
 import type { LoyaltySaleResult } from './loyalty-counter.model';
 import { LoyaltyCounterService } from './loyalty-counter.service';
-import { prizeText, reasonText, stampsText } from './loyalty-counter.util';
+import { prizeText, saleHeadline } from './loyalty-counter.util';
 
 /** QUI-1492 — lo que la venta cobrada dejó en la tarjeta del cliente. Sin tarjeta no pinta nada. */
 @Component({
@@ -69,10 +69,7 @@ export class LoyaltySaleResultComponent {
   protected readonly balance = computed(() => Math.max(0, this.done()?.card?.stamps_balance ?? 0));
   protected readonly headline = computed(() => {
     const sale = this.done();
-    if (!sale) return '';
-    if (sale.stamps > 0) return `Sumó ${stampsText(sale.stamps)}`;
-    const reason = reasonText(sale.reason, sale.reason_facts, (value) => this.currency.format(value));
-    return reason?.replace('No suma:', 'No sumó:') ?? 'Esta venta no sumó sellos';
+    return sale ? saleHeadline(sale, (value) => this.currency.format(value)) : '';
   });
   protected readonly prize = (prize: Parameters<typeof prizeText>[0]): string =>
     prizeText(prize, (value) => this.currency.format(value));

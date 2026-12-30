@@ -230,6 +230,8 @@ export interface TableSessionCustomerRef {
   id: number;
   first_name: string;
   last_name: string;
+  /** QUI-1492: es la ficha compartida «Consumidor final». Ausente si no lo es. */
+  is_final_consumer?: boolean;
 }
 
 export interface TableSessionOrderItem {

@@ -106,6 +106,11 @@ export class LoyaltyCounterService {
     this.shown.set(customer_id, code);
   }
 
+  /** Terminó su venta: para usar otro premio vuelve a mostrar la tarjeta. */
+  forget(customer_id: number): void {
+    this.shown.delete(customer_id);
+  }
+
   prepare(reward_id: number, customer_id: number): Observable<PreparedLoyaltyReward> {
     return this.post<PreparedLoyaltyReward>(`rewards/${reward_id}/prepare`, {
       store_id: this.auth.userStore()?.id,

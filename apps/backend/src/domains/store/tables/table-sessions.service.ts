@@ -21,6 +21,7 @@ import {
   GATEWAY_TABLE_PAYMENT_EVENT,
   type GatewayTablePaymentEvent,
 } from './gateway-table-payment.event';
+import { isFinalConsumerDocument } from '../invoicing/validators/customer-fiscal-identity.validator';
 import { SettingsService } from '../settings/settings.service';
 import {
   assertTableSessionSettled,
@@ -253,6 +254,8 @@ export interface TableSessionView {
       id: number;
       first_name: string;
       last_name: string;
+      /** QUI-1492 — la ficha compartida «Consumidor final». Ausente si no lo es. */
+      is_final_consumer?: true;
     } | null;
     /**
      * QUI-737 (B.4 / FB-21) — alias de la venta cuando la mesa se abrio sin
@@ -3874,6 +3877,7 @@ export class TableSessionsService {
                 id: true,
                 first_name: true,
                 last_name: true,
+                document_number: true,
               },
             },
             order_items: {
@@ -4130,6 +4134,9 @@ export class TableSessionsService {
                   id: order.users.id,
                   first_name: order.users.first_name,
                   last_name: order.users.last_name,
+                  ...(isFinalConsumerDocument(order.users.document_number) && {
+                    is_final_consumer: true as const,
+                  }),
                 }
               : null,
             customer_alias: order.customer_alias ?? null,

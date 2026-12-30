@@ -579,6 +579,25 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       expect(await prisma.users.findUniqueOrThrow({ where: { id: other } })).toMatchObject({ phone: '' });
     });
 
+    it('«Consumidor final» no recibe tarjeta: es una venta sin cliente', async () => {
+      const w = await world();
+      const shared = await newCustomer(w.store_id, '');
+      await prisma.users.update({ where: { id: shared }, data: { document_number: '222222222222' } });
+      const record = () => prisma.users.findUniqueOrThrow({ where: { id: shared } });
+      const before = [await record(), await consentOf(w.store_id, shared)];
+
+      const given = await give(w, newPhone(), { customer_id: shared, marketing_opt_in: true });
+      expect(given.link_status).toBe('confirmed');
+      expect(given.customer!.id).not.toBe(shared);
+      expect([await record(), await consentOf(w.store_id, shared)]).toEqual(before);
+
+      // Aunque alguien ya le haya guardado su celular a esa ficha.
+      const phone = newPhone();
+      await prisma.users.update({ where: { id: shared }, data: { phone } });
+      await expect(give(w, phone)).rejects.toMatchObject({ errorCode: 'SYS_VALIDATION_001' });
+      expect(await prisma.loyalty_accounts.count({ where: { customer_id: shared } })).toBe(0);
+    });
+
     it('celular que ya es de un cliente: espera a que la caja confirme quién es', async () => {
       const w = await world();
       const phone = newPhone();
