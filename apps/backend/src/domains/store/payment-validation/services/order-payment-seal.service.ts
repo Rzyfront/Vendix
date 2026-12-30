@@ -153,7 +153,7 @@ export class OrderPaymentSealService {
   ): boolean {
     const ids = new Set(validated.map((row) => Number(row.source_id)));
     const collected = order.payments.filter((payment) => COLLECTED_STATES.includes(String(payment.state)));
-    if (!collected.length || !collected.every((payment) => ids.has(payment.id))) return false;
+    if (!collected.length || !collected.every((payment) => ids.has(Number(payment.id)))) return false;
     const covered = collected.reduce(
       (sum, payment) => sum + Number(payment.amount) + Number(payment.withheld_amount ?? 0),
       0,
