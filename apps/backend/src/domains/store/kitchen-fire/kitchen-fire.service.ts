@@ -6441,6 +6441,8 @@ export class KitchenFireService {
   ): Promise<void> {
     try {
       const { ticket, store_id } = await this.getTicketForStore(ticketId);
+      // QUI-1518 — una hoja que solo va en papel no es un ticket para ningún tablero.
+      if (ticket.items?.length === 0) return;
       this.requestCancelledPrint(store_id, ticket);
       const lines = ticket.items ?? [];
       const dishes = lines.filter((it) => it.is_delivery_only !== true);

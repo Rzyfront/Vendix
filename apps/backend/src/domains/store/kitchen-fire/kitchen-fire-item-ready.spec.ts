@@ -295,6 +295,12 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     }
   });
 
+  it('QUI-1518: una hoja que solo va en papel (sin productos) no llega al tablero', async () => {
+    const t = build('delivered', []);
+    await t.service.emitTicketUpdatedEvent(40);
+    expect(t.events()).toEqual([]);
+  });
+
   // QUI-1396 — dos pantallas tocan el mismo ticket: la segunda no repite nada.
   describe('dos toques a la vez', () => {
     /** La otra pantalla commitea entre la lectura y el cambio de esta. */
