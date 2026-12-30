@@ -214,7 +214,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       await flush();
       dialog.confirm.and.resolveTo(true);
       api.update.and.returnValue(
-        of(settings({ enabled: true, mode: 'auto', auto: { enabled_at: '2026-12-08T15:04:00.000Z', enabled_by: 'Ana' } })),
+        of(settings({ enabled: true, mode: 'auto', ai: { available: true, enabled: true }, auto: { enabled_at: '2026-12-08T15:04:00.000Z', enabled_by: 'Ana' } })),
       );
       await fixture.componentInstance.selectMode('auto');
       expect(api.update).toHaveBeenCalledOnceWith({
