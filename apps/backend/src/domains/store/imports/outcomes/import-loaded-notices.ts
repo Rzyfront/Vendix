@@ -4,11 +4,12 @@ import type { ImportRowChoice, ImportRowOutcome } from '../contracts/imports-con
 /**
  * Notices of rows that did load and still leave something to do: a NIT another
  * supplier took during the load (the one «Revisar» showed is already known),
- * and a tax only its approver may change. The count and the download read this
+ * a tax only its approver may change, and a booking its station left pending.
+ * The count and the download read this
  * one list, so the screen never offers a file without them, nor hides one.
  */
 export const TAX_NOTICE = { code: TAX_NOT_APPROVED.code } as const;
-export const LOADED_NOTICES = [{ code: 'tax_id_other_supplier', stage: 'apply' }, TAX_NOTICE] as const;
+export const LOADED_NOTICES = [{ code: 'tax_id_other_supplier', stage: 'apply' }, { code: 'booking_pending', stage: 'apply' }, TAX_NOTICE] as const;
 
 /** Results of a row that is in the store because of this load. */
 export const LOADED_OUTCOMES: readonly ImportRowOutcome[] = ['created', 'updated'];

@@ -136,6 +136,13 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(format('strip')).toBe('¿Quitamos la unidad de «Fecha»?');
   });
 
+  it('servicio de las reservas futuras: la tarjeta lo nombra, no dice «Columna 1» (u6-11)', () => {
+    const named = (details: Record<string, unknown>) =>
+      importDecisionText(importDecisionFixture({ kind: 'relation', details }), { sheet: 'Reservas', column: 'Columna 1' }).name;
+    expect(named({ service: 'Corte de cabello' })).toBe('Relación de «Corte de cabello»');
+    expect(named({})).toBe('Relación de «Columna 1»');
+  });
+
   it('aprobación de ajustes: dice cuántas filas, qué hace cada respuesta y nada viene marcado (u6-18)', () => {
     const decision = importDecisionFixture({
       kind: 'approval',
@@ -331,7 +338,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
 
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
     const kinds: ImportDecisionView['kind'][] = [
-      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses',
+      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses', 'layaway_stock',
       'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'journal_repeated', 'stock_difference', 'portfolio_overlap', 'puc_seed', 'puc_intermediate',
       'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
     ];
@@ -513,11 +520,14 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     });
   });
 
-  it('cartera con documentos repetidos: lo que se acepta con CARGAR habla de documentos, no de inventario', () => {
+  it('documentos o planes separe repetidos: lo que se acepta con CARGAR habla de ellos, no de inventario', () => {
     const card = (details: Record<string, unknown>) => importDecisionFixture({ kind: 'opening_double_count', details });
     const where = { sheet: '', column: '' };
     expect(importDecisionText(card({ documents: 2 }), where).name).toBe('Documentos repetidos');
     expect(importTypedConsequence(card({ documents: 2 }))).toBe('Esos documentos quedarán dos veces en Cartera');
+    expect(importDecisionText(card({ plans: 1 }), where).name).toBe('Planes separe repetidos');
+    expect(importTypedConsequence(card({ plans: 1 }))).toContain('Esos planes separe quedarán dos veces');
+    expect(importTypedConsequence(card({ sources: ['layaway'] }))).toBe('Lo que ya registraste quedará dos veces en tu contabilidad');
     expect(importDecisionText(card({ count: 3 }), where).name).toBe('Saldos ya registrados');
     expect(importTypedConsequence(card({ count: 3 }))).toBe('Inventario y cartera quedarán dos veces');
   });

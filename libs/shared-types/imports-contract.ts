@@ -1600,6 +1600,8 @@ export const IMPORT_DECISION_KINDS = [
   'portfolio_overlap',
   /** Historical entries without a voucher number: how their rows are grouped (§6.5, u3-11). */
   'journal_grouping',
+  /** Current layaway plans without enough stock to set aside what they have (§18.3, u6-10). */
+  'layaway_stock',
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',

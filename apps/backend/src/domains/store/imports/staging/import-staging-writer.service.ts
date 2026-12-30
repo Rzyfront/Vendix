@@ -21,8 +21,8 @@ import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   importLoadRowLimit,
   importSplitAsked,
-  importRowLimitOptions,
 } from '../extract/tabular/tabular-limits';
+import { refreshNotice, releaseNotice, rowLimitCard, rowsToLoad, waitsForUnsolvedPages } from '../split/import-split-notice';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
@@ -292,8 +292,31 @@ export class ImportStagingWriterService {
   }
 
   /**
+   * Before the run stops waiting for the AI («Seguir sin IA», the last page left
+   * out or written by hand): what was read, checked with the rows that stay
+   * (u5-43). A process that died between deleting a page half read and checking
+   * the rest (`AiPauseService`) left the totals of before, and nobody else
+   * would look at them again.
+   */
+  async recheckRead(run: StagingRunRecord): Promise<void> {
+    const tables = (await this.tablesOf(run.id)).filter((t) => isAiTable(t) && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+    const waiting = await this.waitingForAi(run.id, tables);
+    const stale: bigint[] = [];
+    for (const table of tables) {
+      if (!waiting.has(table.id) && (await this.rowsOf(run.id, table.id)) !== table.row_count) stale.push(table.id);
+    }
+    await this.prepareTables(run, stale);
+    await this.checkDocuments(run);
+  }
+
+  private rowsOf(runId: number, tableId: bigint): Promise<number> {
+    return this.prisma.import_staging_rows.count({ where: { run_id: runId, table_id: tableId } });
+  }
+
+  /**
    * «Nunca queda una página sin módulo y sin explicación» (u4-09): the groups
-   * the AI read with neither a module nor a live question get ONE card. No AI
+   * the AI read with neither a module nor a live question get ONE card. A table
+   * without rows has nothing to take anywhere: it never asks (u5-43). No AI
    * and no classification: it is what holds when nobody could decide. `skip`:
    * tables still being read; by default, the ones of the pages waiting for the
    * AI, whose rows leave if nobody reads the rest.
@@ -303,8 +326,11 @@ export class ImportStagingWriterService {
     if (!groups.length) return;
     const reading = skip ?? (await this.waitingForAi(run.id, groups.flat()));
     for (const group of groups) {
-      const first = group.find((t) => !reading.has(t.id));
-      if (first) await this.askTarget(run, first.id);
+      for (const table of group) {
+        if (reading.has(table.id) || (await this.rowsOf(run.id, table.id)) === 0) continue;
+        await this.askTarget(run, table.id);
+        break;
+      }
     }
   }
 
@@ -346,28 +372,34 @@ export class ImportStagingWriterService {
    * After an AI read closes (§12.1): what it read is checked and the run's
    * rows are recounted; above `max_rows` a `row_limit` card reopens the run in
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
+   *
+   * Pages read again under the notice «Quedaron páginas sin leer»: it closes
+   * if everything fits now; over the cap, «Dividir» stays there and nothing is
+   * cut until the person asks for it (u5-43).
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
     await this.askUndecided(run, new Set());
     await this.checkDocuments(run);
-    const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
-    const limit = importLoadRowLimit(rows);
+    const limit = importLoadRowLimit(await rowsToLoad(this.prisma, run.id));
+    const noticed = await this.noticed(run.id);
+    if (noticed && !limit) await releaseNotice(this.prisma, this.decisions, noticed);
     // «Dividir» already asked: the cut at the end of the analysis takes these rows (u2-10).
-    const cutPending = limit?.can_split === null && (await this.splitPending(run.id));
+    const cutPending = !noticed && limit?.can_split === null && (await this.splitPending(run.id));
     if (!limit || cutPending) {
       // Back under the cap (reduced file): an old card no longer holds.
       await this.decisions.obsolete(run.id, null, 'row_limit');
       return false;
     }
-    await this.decisions.ensure(run, {
-      kind: 'row_limit',
-      table_id: null,
-      impact: 'high',
-      options: importRowLimitOptions(limit),
-      details: { ...limit },
-    });
+    if (noticed) await refreshNotice(this.prisma, this.decisions, noticed, limit);
+    else await this.decisions.ensure(run, rowLimitCard(limit));
     await this.moveToDecisions(run);
     return true;
+  }
+
+  /** The run as it is now, if it waits under the notice of the unsolved pages. */
+  private async noticed(runId: number): Promise<StagingRunRecord | null> {
+    const run = (await this.prisma.import_runs.findFirst({ where: { id: runId } })) as StagingRunRecord | null;
+    return run && waitsForUnsolvedPages(run.error_detail) ? run : null;
   }
 
   /** The run was asked to be divided and has no part 2 yet. */

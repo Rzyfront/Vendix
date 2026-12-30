@@ -51,7 +51,7 @@ import { saveLoadedRows, saveStagedRows } from '../outcomes/import-row-outcomes.
 import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
 import { recheckLateCounts, type LateCounts } from './import-chosen-rows';
 import { ImportApplyLockService, type ImportStoreLockPlan } from './import-apply-lock.service';
-import { ImportStockTimeOverError, isDeadlock, isLockTimeout } from './import-apply-db-failure';
+import { ImportStockTimeOverError, ImportStockWriteLostError, isDeadlock, isLockTimeout } from './import-apply-db-failure';
 import { countInCursor, importLoadModules } from './import-apply-pages';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportProgressCadence } from '../progress/import-progress.cadence';
@@ -216,14 +216,15 @@ class ImportApplyOwnershipLostError extends Error {
 
 const approvalStop = (
   table_id: bigint,
-  error: { required: number; approved: number; pending?: number },
+  error: { required: number; approved: number; rejected?: number; pending?: number },
   rows: readonly ImportStagingRow[],
 ): ApprovalStop => ({
   kind: 'approval',
   table_id,
   required: error.required,
   approved: error.approved,
-  pending: error.pending ?? Math.max(0, error.required - error.approved),
+  // Nobody waits for a rejected one.
+  pending: error.pending ?? Math.max(0, error.required - error.approved - (error.rejected ?? 0)),
   row_ids: rows.slice(0, APPROVAL_ROW_IDS_CAP).map((r) => String(r.id)),
 });
 
@@ -2384,7 +2385,8 @@ export class ImportApplyRunner {
         return 'written';
       } catch (error) {
         const deadlock = isDeadlock(error);
-        const busy = deadlock || isLockTimeout(error);
+        // Its transaction ended under the write: of the moment, like a lock, so the next round writes it.
+        const busy = deadlock || isLockTimeout(error) || error instanceof ImportStockWriteLostError;
         if (!time.over && !busy && !(error instanceof ImportHandlerPageError) && !isImportApprovalRequiredError(error)) throw error;
         await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${STOCK_SAVEPOINT}`);
         this.logger.warn(`[ImportApply] run=${ctx.run_public_id} stock of ${batch.length} row(s): ${(error as Error)?.message}`);

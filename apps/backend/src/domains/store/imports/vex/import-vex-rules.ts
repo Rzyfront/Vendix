@@ -62,7 +62,7 @@ export interface ImportVexRuleInput {
 const CHAT_DECISION_KINDS: readonly ImportDecisionKind[] = ['target', 'column', 'duplicate', 'price_change'];
 const DUPLICATE_CHAT_CHOICES: readonly string[] = ['keep_last', 'keep_first', 'skip'];
 const STOCK_MOVEMENTS: readonly MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
-const STOCK_CARDS: readonly ImportDecisionKind[] = ['column_movement', 'location', 'approval'];
+const STOCK_CARDS: readonly ImportDecisionKind[] = ['column_movement', 'location', 'approval', 'layaway_stock'];
 /** Any other card, also one added later, is neither stock nor accounting. */
 export const ACCOUNTING_CARDS: readonly ImportDecisionKind[] = [
   'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses', 'opening_double_count',

@@ -289,6 +289,9 @@ export const IMPORT_APPLY_COPY = {
       ? '1 asiento quedó en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»'
       : `${importThousands(n)} asientos quedaron en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»`,
 
+  entriesUnread: (stores: string): string =>
+    `No pudimos comprobar si quedaron asientos en «Partidas por clasificar» en ${stores}. Recarga la página para volver a intentarlo`,
+
   // Rows
   rowsTitle: 'Filas que no se cargaron',
   rowsFilterLabel: 'Resultado de las filas',

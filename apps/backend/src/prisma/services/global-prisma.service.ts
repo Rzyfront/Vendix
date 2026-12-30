@@ -664,6 +664,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.layaway_plans;
   }
 
+  // Qué planes separe cargó hoy el importador: lo leen los trabajos de
+  // separados, que recorren todas las tiendas.
+  get import_run_items() {
+    return this.baseClient.import_run_items;
+  }
+
   get layaway_installments() {
     return this.baseClient.layaway_installments;
   }

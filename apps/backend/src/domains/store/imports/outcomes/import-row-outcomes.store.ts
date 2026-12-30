@@ -302,9 +302,13 @@ async function insertReceivedRows(db: Db, run: Run, only?: { table_id: bigint; f
  * The end of a load: every row the file brought gets its one result, and the
  * count goes to `import_runs.tally`. Runs in the transaction of the move.
  *
- * Rows of the file are the ones between the first and the last of the ledger;
- * a row written by hand in the preview comes after them, or takes the number
- * of a discarded one, and is never counted.
+ * Rows of the file are the ones between the first and the last of the ledger.
+ * What the person writes counts when nobody else could say it later: the rows
+ * of a table written by hand, and the ones added to a table the AI read
+ * (`ai-p…`), which confirming puts in the ledger (`ImportRowsArchive.handWritten`)
+ * next to the ones that were read; those keep their own result, also when their
+ * page was left out. A row added to a sheet comes after the ones of the file,
+ * or takes the number of a discarded one, and is never counted.
  */
 export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTally> {
   const store = { store_id: run.store_id };
@@ -320,7 +324,7 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
   );
   await saveStagedRows(tx, run);
   // Rows that count in the other part of «Dividir» (u2-10): here their numbers
-  // can only be of rows written by hand.
+  // can only be of rows added to a sheet.
   await importScopedExecuteRaw(
     tx,
     importScopedSql`DELETE FROM "import_row_outcomes" o

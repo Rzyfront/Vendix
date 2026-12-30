@@ -293,6 +293,7 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       const tx: any = {
         bookings: { update: jest.fn().mockResolvedValue({ id: 7, store_id: 3 }) },
         booking_reschedule_requests: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        booking_reminder_logs: { deleteMany: jest.fn() },
       };
       const { service, prisma } = build({
         booking_reschedule_requests: {

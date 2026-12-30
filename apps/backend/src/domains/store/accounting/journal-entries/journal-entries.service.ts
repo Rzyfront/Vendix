@@ -245,17 +245,38 @@ type NewEntryLine = Omit<
   'debit_amount' | 'credit_amount'
 > & { debit_amount: Prisma.Decimal; credit_amount: Prisma.Decimal };
 
+/** Every column {@link insertLinesAtOnce} writes from a line; the entry is the same one of all of them. */
+const LINE_FIELDS: ReadonlySet<string> = new Set<keyof NewEntryLine | 'entry_id'>([
+  'entry_id',
+  'account_id',
+  'description',
+  'debit_amount',
+  'credit_amount',
+  'third_party_id',
+  'third_party_type',
+  'third_party_name',
+  'third_party_tax_id',
+  'third_party_dv',
+  'third_party_document_type',
+  'store_id',
+]);
+
 /**
  * Lines of a big entry of an import, in one statement and in their order. They
  * are the ones `createMany` writes, column by column (a spec compares both):
  * the whole table is one transaction that holds the lock of the openings, and
  * building 50.000 lines block by block kept another load waiting for 9 s.
  */
-async function insertLinesAtOnce(
+export async function insertLinesAtOnce(
   tx: Prisma.TransactionClient,
   entry_id: number,
   lines: readonly NewEntryLine[],
 ): Promise<void> {
+  // A field nobody added to the statement would be lost without a word.
+  for (const line of lines) {
+    const lost = Object.entries(line).find(([field, value]) => value !== null && value !== undefined && !LINE_FIELDS.has(field));
+    if (lost) throw new Error(`importEntries: a line of entry #${entry_id} brings «${lost[0]}», which this insert does not write`);
+  }
   const text = (field: keyof NewEntryLine) =>
     Prisma.sql`${lines.map((line) => line[field] ?? null)}::text[]`;
   const ints = (field: keyof NewEntryLine) =>

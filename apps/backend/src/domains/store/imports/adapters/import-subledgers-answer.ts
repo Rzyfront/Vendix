@@ -78,6 +78,10 @@ export function subledgersStoresOf(suggested: unknown): SubledgersStores | null 
   return stores && new Set(stores);
 }
 
+/** Whether an answer is about the balance of that store: one that names none ({@link subledgersStoresOf}), only of the store of the import. */
+export const subledgersSpeakFor = (stores: SubledgersStores | null, store_id: number | null, run_store_id: number): boolean =>
+  stores ? stores.has(store_id) : store_id === run_store_id;
+
 /** Whether the card already said that the balance of that store brings nothing of this: its stock posts. */
 export const subledgersPostsIn = (suggested: unknown, store_id: number | null): boolean =>
   !!storeIds(detailsOf(suggested).without)?.includes(store_id);

@@ -207,9 +207,10 @@ export interface ImportApplyHandlerHooks {
   /**
    * Closes what {@link requestApprovals} asked for a table that will not load
    * it and nobody answered (idempotent), from the request after `after`;
-   * `next` continues, `null` = the end.
+   * `next` continues, `null` = the end. `limited`: whoever insists later (the
+   * reconciler) counts each try and stops at `IMPORT_WITHDRAW_RETRIES`.
    */
-  withdrawApprovals?(tableId: string, after: number): Promise<{ closed: number; failed: number; next: number | null }>;
+  withdrawApprovals?(tableId: string, after: number, options?: { limited?: boolean }): Promise<{ closed: number; failed: number; next: number | null }>;
   /**
    * The records `rows` change, as they are before the writer runs, by entity
    * and id. Only for a writer that commits on its own; by default,

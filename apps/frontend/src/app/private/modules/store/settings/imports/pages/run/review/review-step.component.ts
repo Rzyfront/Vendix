@@ -1764,7 +1764,12 @@ export class ReviewStepComponent {
         case 'imports.notice.journal_entries':
         case 'imports.notice.organization_accounting':
         case 'imports.notice.wallet_flow_off':
+        case 'imports.notice.layaway_flow_off':
           if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
+          break;
+        // Who hears of the future bookings, and what they bring paid in advance.
+        case 'imports.notice.bookings':
+          if (params?.['message']) lines.push({ icon: 'info', text: params['message'] });
           break;
         case 'imports.notice.initial_stock_waiting':
         case 'imports.notice.initial_stock_missing':

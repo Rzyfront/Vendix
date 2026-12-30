@@ -38,6 +38,9 @@ export interface ImportReadRow {
   cells: string[];
 }
 
+/** In the kept copy: a row the person added to a table the AI read. It never leaves this file. */
+type KeptRow = ImportReadRow & { by_hand?: true };
+
 interface Owner {
   organization_id: number;
   store_id: number;
@@ -60,7 +63,7 @@ export interface ImportRowsSource {
   archive_rows_key: string | null;
 }
 
-/** What the person wrote by hand for a file. */
+/** What the person wrote by hand for a file: its own tables, and the rows added to the ones the AI read. */
 export interface HandWrittenRows {
   rows: ImportReadRow[];
   /** Without the rows a retry brought from its parent, whose copy already has them. */
@@ -78,6 +81,13 @@ export const NOTHING_BY_HAND: HandWrittenRows = { rows: [], added: [], own: [] }
  * ledger, never in the contract.
  */
 type RetryLedger = ImportRowLedger & { retry?: boolean; retried?: Pick<ImportRowLedger, 'received' | 'last_row'> };
+
+/**
+ * Ledger of a table the AI read, once confirming counted the rows the person
+ * added to it. `read`: what was read, alone; the count starts from it again if
+ * the person confirms twice. Internal, like `retried`.
+ */
+type CountedLedger = ImportRowLedger & { read?: ImportRowLedger };
 
 /** A batch was read and its rows are not in S3 any more: only a new upload helps. */
 export class ImportReadRowsGoneError extends Error {}
@@ -147,9 +157,59 @@ export function ledgerOfRows(numbers: readonly number[]): ImportRowLedger {
   };
 }
 
+/** What was read of a table, without the rows the person added to it. */
+export function readLedgerOf<T extends ImportRowLedger | null>(ledger: T): T {
+  return ((ledger as CountedLedger | null)?.read ?? ledger) as T;
+}
+
+/**
+ * The ledger of a table the AI read with the rows the person added to it: each
+ * number once, wherever it falls. The numbers in between are of nobody.
+ */
+export function addWrittenRows(ledger: ImportRowLedger, numbers: readonly number[]): ImportRowLedger {
+  const read = readLedgerOf(ledger);
+  if (!numbers.length) return read;
+  const counted = (n: number): boolean =>
+    read.first_row !== null && read.last_row !== null && n >= read.first_row && n <= read.last_row &&
+    !(read.other_part ?? []).some((r) => n >= r.from && n <= r.to);
+  const added = [...new Set(numbers)].filter((n) => !counted(n)).sort((a, b) => a - b);
+  if (!added.length) return read;
+  const first = Math.min(read.first_row ?? added[0], added[0]);
+  const last = Math.max(read.last_row ?? 0, added[added.length - 1]);
+  // What is between the first and the last one and nobody has.
+  const gaps = [...(read.other_part ?? [])];
+  if (read.first_row !== null && read.last_row !== null) {
+    if (first < read.first_row) gaps.push({ from: first, to: read.first_row - 1 });
+    if (last > read.last_row) gaps.push({ from: read.last_row + 1, to: last });
+  } else gaps.push({ from: first, to: last });
+  const other_part = gaps
+    .sort((a, b) => a.from - b.from)
+    .flatMap((gap) => {
+      const out: { from: number; to: number }[] = [];
+      let from = gap.from;
+      for (const n of added) {
+        if (n < from || n > gap.to) continue;
+        if (n > from) out.push({ from, to: n - 1 });
+        from = n + 1;
+      }
+      if (from <= gap.to) out.push({ from, to: gap.to });
+      return out;
+    });
+  const { other_part: _gaps, ...rest } = read;
+  const next: CountedLedger = {
+    ...rest,
+    received: read.received + added.length,
+    first_row: first,
+    last_row: last,
+    ...(other_part.length ? { other_part } : {}),
+    read,
+  };
+  return next;
+}
+
 /** `count` rows more, read from number `from` on. A row the person added in between is not of the file. */
 export function appendReadRows(ledger: ImportRowLedger | null, from: number, count: number): ImportRowLedger {
-  const now = ledger ?? emptyLedger();
+  const now = readLedgerOf(ledger) ?? emptyLedger();
   if (count <= 0) return now;
   const last = now.last_row;
   const gap = last !== null && from > last + 1 ? [{ from: last + 1, to: from - 1 }] : [];
@@ -164,7 +224,8 @@ export function appendReadRows(ledger: ImportRowLedger | null, from: number, cou
 }
 
 /** The ledger without the rows after `after`: the ones of a batch that was not finished. */
-export function dropReadRows(ledger: ImportRowLedger | null, after: number): ImportRowLedger | null {
+export function dropReadRows(stored: ImportRowLedger | null, after: number): ImportRowLedger | null {
+  const ledger = readLedgerOf(stored);
   if (!ledger || ledger.first_row === null || ledger.last_row === null || ledger.last_row <= after) return ledger;
   if (after < ledger.first_row) return emptyLedger();
   const { other_part, ...rest } = ledger;
@@ -188,7 +249,8 @@ export function dropReadRows(ledger: ImportRowLedger | null, after: number): Imp
  * The ledger of a table that loses some of its rows to another one (a page
  * read again): they are counted there, not here.
  */
-export function moveReadRows(ledger: ImportRowLedger | null, numbers: readonly number[]): ImportRowLedger | null {
+export function moveReadRows(stored: ImportRowLedger | null, numbers: readonly number[]): ImportRowLedger | null {
+  const ledger = readLedgerOf(stored);
   if (!ledger || ledger.first_row === null || ledger.last_row === null) return ledger;
   const { first_row, last_row } = ledger;
   const apart = [...(ledger.other_part ?? []), ...ledger.discarded];
@@ -213,8 +275,8 @@ const batchesOf = (value: unknown): ImportAiBatch[] =>
     (batch): batch is ImportAiBatch => !!batch && Array.isArray(batch.pages),
   );
 
-/** Written by hand: `m<n>` (`createManualTable`). */
-const isHandWritten = (row: ImportReadRow): boolean => /^m\d+$/.test(row.table_key);
+/** Written by hand: in a table of its own, `m<n>` (`createManualTable`), or added to one the AI read. */
+const isHandWritten = (row: KeptRow): boolean => row.by_hand === true || /^m\d+$/.test(row.table_key);
 
 /**
  * The copy of the rows of a run being confirmed, inside the step that keeps
@@ -227,24 +289,27 @@ export class ImportRowsArchive {
   ) {}
 
   /**
-   * The rows of the tables written by hand, by file, as they are when the
-   * person confirms: nobody read them before. It also leaves their count
-   * (`row_ledger`), so each one has its result like any other row.
+   * What the person wrote, by file, as it is when they confirm: the tables
+   * written by hand, and the rows added to a table the AI read (`ai-p…`), whose
+   * page may be left out since. Nobody read them before. It also leaves their
+   * count (`row_ledger`), so each one has its result like any other row; what
+   * the AI read keeps its own.
    */
   async handWritten(run: ImportRowsRun): Promise<Map<number, HandWrittenRows>> {
     const where = { run_id: run.id, store_id: run.store_id };
     const tables = (await this.prisma.import_tables.findMany({
-      where: { ...where, is_manual: true },
-      select: { id: true, source_id: true, table_key: true, locator: true, column_map: true, decided_by: true, row_ledger: true },
+      where: { ...where, OR: [{ is_manual: true }, { is_manual: false, table_key: { startsWith: 'ai-p' } }] },
+      select: { id: true, source_id: true, table_key: true, is_manual: true, locator: true, column_map: true, decided_by: true, row_ledger: true },
       orderBy: { id: 'asc' },
     })) as {
       id: bigint;
       source_id: number;
       table_key: string;
+      is_manual: boolean;
       locator: string | null;
       column_map: unknown;
       decided_by: unknown;
-      row_ledger: RetryLedger | null;
+      row_ledger: (RetryLedger & CountedLedger) | null;
     }[];
     const bySource = new Map<number, HandWrittenRows>();
     for (const table of tables) {
@@ -253,11 +318,13 @@ export class ImportRowsArchive {
         (c): c is typeof c & { column_index: number } => typeof c.column_index === 'number',
       );
       const headers = columns.map((c) => c.header ?? c.field ?? '');
-      const page = documentTablePage({ table_key: table.table_key, is_manual: true, locator: table.locator });
-      const rows: ImportReadRow[] = [];
+      const page = documentTablePage(table);
+      // A row read from a page says it in its `row_ref`; an added one, its table.
+      const mine = table.is_manual ? {} : { row_ref: { contains: `:${table.table_key}:` } };
+      const rows: KeptRow[] = [];
       for (let after: bigint | null = null; ; ) {
         const staged = (await this.prisma.import_staging_rows.findMany({
-          where: { ...where, table_id: table.id, ...(after === null ? {} : { id: { gt: after } }) },
+          where: { ...where, ...mine, table_id: table.id, ...(after === null ? {} : { id: { gt: after } }) },
           select: { id: true, row_number: true, raw: true },
           orderBy: { id: 'asc' },
           take: STAGED_PAGE,
@@ -265,17 +332,24 @@ export class ImportRowsArchive {
         for (const { row_number, raw: stored } of staged) {
           const raw = readRaw(stored);
           const cells = columns.map(({ column_index: i }) => String(raw.edits?.[columnRef(i)] ?? raw.cells[i] ?? ''));
-          rows.push({ table_key: table.table_key, row_number, page, headers, cells });
+          rows.push({ table_key: table.table_key, row_number, page, headers, cells, ...(table.is_manual ? {} : { by_hand: true as const }) });
         }
         if (staged.length < STAGED_PAGE) break;
         after = staged[staged.length - 1].id;
       }
+      // The usual table read by the AI: nobody added a row to it, now or before.
+      if (!table.is_manual && !rows.length && !table.row_ledger?.read && !table.row_ledger?.retried) continue;
       rows.sort((a, b) => a.row_number - b.row_number);
       const written = bySource.get(table.source_id) ?? { rows: [], added: [], own: [] };
       bySource.set(table.source_id, written);
       written.rows.push(...rows);
       let ledger: RetryLedger;
-      if (table.row_ledger?.retry) {
+      if (!table.is_manual && !table.row_ledger?.retry) {
+        written.added.push(...rows);
+        // Read before the count existed (u6-21): its rows have no result.
+        if (!table.row_ledger) continue;
+        ledger = addWrittenRows(table.row_ledger, rows.map((r) => r.row_number));
+      } else if (table.row_ledger?.retry) {
         // The count of the rows it retries is already there; the ones the
         // person added in the retry come after them, and nobody else has them.
         const { retried, ...now } = table.row_ledger;
@@ -291,7 +365,8 @@ export class ImportRowsArchive {
           retried: came,
         };
       } else {
-        written.own.push(table.table_key);
+        // Empty, its key still names the rows of the parent.
+        if (rows.length) written.own.push(table.table_key);
         written.added.push(...rows);
         ledger = ledgerOfRows(rows.map((r) => r.row_number));
       }
@@ -329,7 +404,7 @@ export class ImportRowsArchive {
   ): Promise<void> {
     if (added.length) {
       // A key the parent also used for another table: here it is the one of this import.
-      const parents = (await this.read(parentKey)).filter((row) => !own.includes(row.table_key));
+      const parents = (await this.copyOf(parentKey)).filter((row) => !own.includes(row.table_key));
       await this.keep(run, source, [...parents, ...added]);
     } else if (source.archive_rows_key && source.archive_rows_key !== parentKey) {
       // An earlier attempt kept a table that was emptied since then.
@@ -420,7 +495,7 @@ export class ImportRowsArchive {
       if (page === null) continue;
       const ai = table_key.startsWith('ai-');
       // Emptied, or only with rows the person added: nothing of it was read.
-      if (ai && (row_ledger?.received ?? row_count ?? 0) === 0) continue;
+      if (ai && (readLedgerOf(row_ledger)?.received ?? row_count ?? 0) === 0) continue;
       const source = sources.find((s) => s.id === source_id);
       let batches = read.get(source_id);
       if (!batches) {
@@ -441,10 +516,14 @@ export class ImportRowsArchive {
 
   /** The kept rows of a file. No AI, no staging: only the copy. */
   async read(key: string): Promise<ImportReadRow[]> {
-    return fromNdjson(gunzipSync(await this.s3.downloadFile(key)));
+    return (await this.copyOf(key)).map(({ by_hand: _byHand, ...row }) => row);
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────
+
+  private async copyOf(key: string): Promise<KeptRow[]> {
+    return fromNdjson(gunzipSync(await this.s3.downloadFile(key)));
+  }
 
   private async holds(key: string, body: Buffer): Promise<boolean> {
     const head = await this.s3.headObjectMeta(key);
@@ -467,7 +546,7 @@ export class ImportRowsArchive {
       if (!isS3NotFoundError(error)) throw error;
       // The other part already loaded and its working copies went away.
       if (!kept) throw this.gone(source);
-      rows = (await this.read(kept)).filter((row) => !isHandWritten(row));
+      rows = (await this.copyOf(kept)).filter((row) => !isHandWritten(row));
       if (!inherited.length) return rows;
     }
     try {

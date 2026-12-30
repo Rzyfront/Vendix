@@ -6,6 +6,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { IMPORT_LIMITS, type ImportExistingChoice } from '../contracts/import-decisions';
 import {
   isImportTargetKey,
+  type ImportTargetKey,
   type FieldSpec,
   type ImportDecisionKind,
   type ImportRowIssue,
@@ -224,21 +225,24 @@ const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 /** What the historical entries look at in the other tables of the run (§6.5). */
 const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, 'products'];
 
-/** Opening receivables, payables (u3-12) and customer balances (u6-09), and what each one looks at in the other tables of the run. */
+/** Opening receivables, payables (u3-12), customer balances (u6-09) and layaway plans (u6-10), and what each one looks at in the other tables of the run. */
 const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
   // Another sheet of the same portfolio: the two share what the historical entries leave.
   receivables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers', 'receivables_opening'],
   payables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'suppliers', 'payables_opening'],
   wallets_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
+  // And what it sets aside: the products and the stock of the same import.
+  layaway_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers', 'products', STOCK_TARGET],
 };
 const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 
 /** The opening balance target says whether the run has to ask D17 (§6.4). */
 type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCards'>;
 
-const WALLETS_TARGET = 'wallets_opening';
-/** The target of the customer balances says what to ask about the advances (§18.6.1). */
-type AsksAdvances = Pick<WalletsOpeningImportTarget, 'advancesCards'>;
+/** Customer balances and layaway plans: the advances of customers. Their sheets also add up to the ones before them. */
+const ADVANCES_TARGETS: readonly ImportTargetKey[] = ['wallets_opening', 'layaway_opening'];
+/** Either of them says what to ask about the advances (§18.6.1), with what the others bring. */
+type AsksAdvances = Pick<WalletsOpeningImportTarget, 'advancesCards' | 'advancesPart'>;
 
 const EXPENSES_TARGET = 'expenses';
 /** The expenses target says what to ask about the ones the opening balances may include (§5.3.3, u5-41). */
@@ -697,10 +701,10 @@ export class ImportStagingValidationService {
       if (from && sheet.id === from.id) return false;
       return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
     }, PORTFOLIO_TARGETS);
-    // After them: it compares what every sheet of customer balances loads with the books.
+    // After them: it compares what every sheet of advances loads with the books.
     if (await this.syncAdvancesCards(run)) await this.revalidateAdvances(run, checkpoint);
-    // «Antes y después» of a customer adds what the sheets before it bring.
-    else if (from?.target_key === WALLETS_TARGET) await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id, [WALLETS_TARGET]);
+    // «Antes y después» of a customer, and the stock left for a plan, count what the sheets before it bring.
+    else if (from && ADVANCES_TARGETS.some((key) => key === from.target_key)) await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id, [from.target_key as string]);
     // After the balances: their cut-off and whether they load decide the question.
     await this.revalidateOpeningExpenses(run, checkpoint);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
@@ -754,11 +758,13 @@ export class ImportStagingValidationService {
    * some answer in force is another one.
    */
   private async syncAdvancesCards(run: StagingRunRecord): Promise<boolean> {
-    const target = this.registry.get(WALLETS_TARGET) as unknown as Partial<AsksAdvances> | undefined;
-    if (!target?.advancesCards) return false;
+    const [target, ...others] = ADVANCES_TARGETS.map((key) => this.registry.get(key) as unknown as Partial<AsksAdvances> | undefined).filter(
+      (found): found is AsksAdvances => !!found?.advancesCards,
+    );
+    if (!target) return false;
     const before = await this.decisions.ofRun(run.id, [ADVANCES_KIND]);
     const answers = new Map(before.map((d) => [decisionColumn(d.suggested), this.decisions.toView(d).chosen]));
-    const cards = await target.advancesCards({ store_id: run.store_id, organization_id: run.organization_id }, run.id);
+    const cards = await target.advancesCards({ store_id: run.store_id, organization_id: run.organization_id }, run.id, others);
     let changed = false;
     for (const card of cards) {
       const saved = await this.decisions.ensure(run, { ...card, kind: ADVANCES_KIND, table_id: null, impact: 'high', suggested_by: 'rule', details: { ...card.details } });
@@ -774,7 +780,7 @@ export class ImportStagingValidationService {
 
   /** The sheets whose entries depend on what the person said of the advances. */
   revalidateAdvances(run: StagingRunRecord, checkpoint?: () => Promise<void>): Promise<void> {
-    return this.revalidateSheets(run, checkpoint, () => true, [WALLETS_TARGET]);
+    return this.revalidateSheets(run, checkpoint, () => true, [...ADVANCES_TARGETS]);
   }
 
   /**

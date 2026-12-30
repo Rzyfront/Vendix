@@ -80,14 +80,28 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
   const notice = (p: JournalPlan, key: string) => p.notices.filter((n) => n.key === `imports.notice.${key}`).map((n) => n.params?.message);
 
   it('Q2: lo que falta por cargar pregunta con su valor; la hoja completa no pregunta', () => {
-    const gap = { missing: D(300), run_number: 12, siblings: D(0) };
-    const short = plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gap });
+    const gaps = [{ prefix: '1435', missing: D(300), run_number: 12, siblings: D(0) }];
+    const short = plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps });
     expect(short.pending).toMatchObject({ kind: 'stock_difference', details: { missing: '100.00', run_number: 12 }, message: expect.stringContaining('$100 menos') });
     expect(short.pending!.options.map((o) => o.value)).toEqual(['accept:100.00']);
-    const accepted = (value: string) => plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gap, decisions: { stock_difference: value } }).pending;
+    const accepted = (value: string) => plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps, decisions: { stock_difference: value } }).pending;
     expect([accepted('accept:100.00'), accepted('accept:300.00')?.kind]).toEqual([null, 'stock_difference']);
-    expect(plan(pair('FC-1', 300, '15/10/2026', PURCHASE), { gap }).cards).toEqual([]);
+    expect(plan(pair('FC-1', 300, '15/10/2026', PURCHASE), { gaps }).cards).toEqual([]);
     expect([acceptedStockDifference('accept:-5.00')?.toNumber(), acceptedStockDifference('load')]).toEqual([-5, null]);
+  });
+
+  it('dos cuentas pendientes por un cambio de mapeo (u5-51): cada una con su diferencia, y la respuesta vale por cuenta', () => {
+    const gaps = [
+      { prefix: '1435', missing: D(300), run_number: 12, siblings: D(0) },
+      { prefix: '1105', missing: D(100), run_number: 12, siblings: D(0) },
+    ];
+    const short = plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps });
+    expect(short.pending).toMatchObject({ kind: 'stock_difference', message: expect.stringMatching(/\$100 menos en la cuenta 1435 y \$100 menos en la cuenta 1105/) });
+    const [{ value }] = short.pending!.options;
+    expect(value).toBe('accept:1435=100.00;1105=100.00');
+    expect(['1435', '1105', '14'].map((prefix) => acceptedStockDifference(value, prefix)?.toNumber() ?? null)).toEqual([100, 100, null]);
+    expect(plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps, decisions: { stock_difference: value } }).pending).toBeNull();
+    expect(plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps, decisions: { stock_difference: 'accept:100.00' } }).pending?.kind).toBe('stock_difference');
   });
 
   it('Q3 y N3: los avisos salen sin tarjeta, con cuentas y valor', () => {
@@ -95,6 +109,10 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
     const p = plan(pair('CE-1', 10), { elsewhere });
     expect(p.cards).toEqual([]);
     expect(notice(p, 'initial_stock_elsewhere')).toEqual([expect.stringMatching(/2 cargas iniciales.*\$400.*199505 Partidas por clasificar.*Contabilidad/)]);
+    // For who may not read entries: what happens and what to do, without accounts nor values.
+    const { general } = p.notices.find((n) => n.key === 'imports.notice.initial_stock_elsewhere')!.params!;
+    expect(general).toMatch(/^2 cargas iniciales.*Contabilidad → Asientos/);
+    expect(general).not.toMatch(/\$|400|199505|clasificar/);
     const other = pair('FC-1', 90, '15/10/2026', ['140505', '220505']);
     const accounts = new Map([...PLAN, account('140505', { name: 'Materias primas' })].map((a) => [a.code, a]));
     expect(notice(plan(other, { accounts, counted_prefix: '1435' }), 'inventory_other_accounts')).toEqual([expect.stringContaining('140505 Materias primas ($90)')]);
@@ -121,7 +139,7 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
   });
 
   it('saldos a favor ya cargados (u6-09): la misma pregunta por su cuenta exacta, con su nombre', () => {
-    const portfolio = [{ prefix: '280505', accounts: ['280505'], label: 'Saldos a favor de clientes', until: '2026-10-15', amount: D(100), side: 'credit' as const, advances: true }];
+    const portfolio = [{ prefix: '280505', accounts: ['280505'], label: 'Saldos a favor de clientes', until: '2026-10-15', amount: D(100), side: 'credit' as const, advances: 'wallets' as const }];
     const p = plan(pair('RC', 100, '15/10/2026', ['110505', '280505']), { portfolio });
     expect(p.pending).toMatchObject({ kind: 'portfolio_overlap', details: { count: 1, accounts: [{ account: '280505', portfolio: '100.00' }] } });
     expect(p.pending!.message).toContain('Ya cargaste saldos a favor de clientes con su asiento');
@@ -129,8 +147,15 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
     expect(plan(pair('RC', 100, '15/10/2026', ['110505', '280510']), { portfolio }).pending).toBeNull();
   });
 
+  it('saldos a favor en otra cuenta del mismo grupo: el aviso habla de tus saldos a favor, no de tu cartera', () => {
+    const portfolio = [{ prefix: '2805', accounts: ['280510'], label: 'Saldos a favor de clientes', until: '2026-10-15', amount: D(100), side: 'credit' as const, advances: 'wallets' as const }];
+    const { message } = plan(pair('RC', 100, '15/10/2026', ['110505', '280505']), { portfolio }).pending!;
+    expect(message).toContain('Tus asientos usan la cuenta 280505 y tus saldos a favor la 280510');
+    expect(message).not.toContain('tu cartera');
+  });
+
   it('cartera ya cargada: pregunta por los asientos hasta su corte que mueven esa cuenta; otro valor vuelve a preguntar', () => {
-    const portfolio = [{ prefix: '1305', accounts: ['130505'], label: 'Cuentas por cobrar', until: '2026-10-15', amount: D(100), side: 'debit' as const, advances: false }];
+    const portfolio = [{ prefix: '1305', accounts: ['130505'], label: 'Cuentas por cobrar', until: '2026-10-15', amount: D(100), side: 'debit' as const, advances: null }];
     const file = [...pair('SI', 100, '15/10/2026', ['130505', '310505']), ...pair('VTA', 40, '16/10/2026', ['130505', '110505']), ...pair('CE', 5)];
     const p = plan(file, { portfolio });
     expect(p.pending).toMatchObject({ kind: 'portfolio_overlap', details: { count: 1, accounts: [{ account: '1305', portfolio: '100.00', entries: '100.00' }] } });

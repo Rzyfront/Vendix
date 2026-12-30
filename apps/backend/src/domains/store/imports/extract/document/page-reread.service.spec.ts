@@ -106,6 +106,7 @@ function build(opts: { cap?: number; used?: number; queueFails?: boolean } = {})
     dispatcher,
     estimator,
     pool as any,
+    { recheckRead: async () => undefined, askUndecided: async () => undefined } as any,
   );
   // The real payroll rule of the kept originals.
   const archive = new ImportSourceArchiveService(prisma, s3 as any, {} as any, {} as any, access, {} as any);
