@@ -1,0 +1,704 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Client } from 'pg';
+import { RequestContextService } from '@common/context/request-context.service';
+import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  assertDisposableDatabase,
+  describeDestructiveE2E,
+} from '../../../../testing/destructive-e2e.guard';
+import { AccountMappingService } from '../../accounting/account-mappings/account-mapping.service';
+import { AccountingEntryFailureService } from '../../accounting/auto-entries/accounting-entry-failure.service';
+import { AccountingEventsListener } from '../../accounting/auto-entries/accounting-events.listener';
+import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
+import { CouponsService } from '../../coupons/coupons.service';
+import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
+import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
+import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
+import { CostingService } from '../../inventory/shared/services/costing.service';
+import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
+import { SellableStockAllocator } from '../../inventory/shared/services/sellable-stock-allocator.service';
+import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
+import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
+import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
+import {
+  projectOrderInvoiceLines,
+  selectBillableOrderInvoiceLines,
+} from '../../invoicing/utils/order-invoice-lines.util';
+import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
+import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
+import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import { OrdersService } from '../../orders/orders.service';
+import { PaymentsService } from '../../payments/payments.service';
+import { PriceResolverService } from '../../products/services/price-resolver.service';
+import { OpenOrderPromotionService } from '../../promotions/open-order-promotion.service';
+import { PromotionEngineService } from '../../promotions/promotion-engine/promotion-engine.service';
+import { RecipesService } from '../../recipes/recipes.service';
+import { TableSessionsService } from '../../tables/table-sessions.service';
+import { TaxesService } from '../../taxes/taxes.service';
+import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
+import { claimLoyaltyRewardInTx } from './loyalty-reward-claim.util';
+import { LoyaltyRewardSweepJob } from './loyalty-reward-sweep.job';
+import { LoyaltyRewardsService } from './loyalty-rewards.service';
+
+jest.mock('../../../../email/email.service', () => ({ EmailService: class EmailService {} }));
+
+const migration = (name: string) =>
+  readFileSync(join(__dirname, `../../../../../prisma/migrations/${name}/migration.sql`), 'utf8');
+
+/** Lo que no participa en el premio: cualquier llamada responde vacío. */
+const quiet = (known: object = {}): any =>
+  new Proxy(known, {
+    get: (target: any, key) =>
+      key in target ? target[key] : key === 'then' ? undefined : async () => undefined,
+  });
+
+interface Shop { store_id: number; organization_id: number; location_id: number; cash_id: number; tax_id: number }
+interface Item { id: number; price: number; variant_id?: number }
+
+/**
+ * QUI-1492 — como cajero, quiero que el premio de la tarjeta se descuente una sola vez y
+ * quede bien en la orden, el inventario y la contabilidad. El cobro, la mesa, las
+ * devoluciones, los candados y los asientos son los de verdad.
+ */
+describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
+  jest.setTimeout(120_000);
+  // 20 cobros a la vez en un proceso ocupan las 20 conexiones de siempre: aquí se mide el
+  // premio, no el tamaño del grupo de conexiones.
+  process.env.DATABASE_POOL_MAX = '40';
+  const prisma = new StorePrismaService();
+  const globalPrisma = new GlobalPrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  const user = { id: 0, roles: ['super_admin'] };
+  let next = 0;
+  let organization_id: number;
+  let cash_system_id: number;
+
+  // ── Los servicios ──────────────────────────────────────────────────────────
+  const sent: Array<[string, any]> = [];
+  const events: any = {
+    emit: (name: string, event: unknown) => sent.push([name, event]),
+    emitAsync: async () => [],
+  };
+  const settings = quiet({
+    getSettings: async () => ({ checkout: { require_customer_data: false }, pos: { allow_anonymous_sales: true } }),
+    getStoreCurrency: async () => 'COP',
+  });
+  const operating = new OperatingScopeService(prisma);
+  const stock = new StockLevelManager(
+    prisma, new InventoryTransactionsService(prisma), quiet({ emit: () => true }), operating,
+    new CostingService(prisma, globalPrisma, operating), new CostingMethodResolverService(globalPrisma),
+  );
+  const allocator = new SellableStockAllocator(prisma);
+  const serials = new InventorySerialNumbersService(prisma);
+  const serialRules = new SerialNumberEnforcementService(prisma, serials);
+  const validator = new StockValidatorService(prisma, stock, allocator);
+  const commit = new OrderStockCommitService(
+    prisma, stock, allocator, serialRules, serials, new RecipesService(prisma, quiet()), validator,
+  );
+  const history = new OrderHistoryService(prisma);
+  const fiscal = new FiscalScopeService(prisma);
+  const coupons = new CouponsService(prisma);
+  const engine = new PromotionEngineService(prisma);
+  const loyalty = new LoyaltySettingsService(globalPrisma, quiet());
+  const rewards = new LoyaltyRewardsService(globalPrisma, loyalty);
+  const sweep = new LoyaltyRewardSweepJob(globalPrisma, new LoyaltyLedgerService(globalPrisma, loyalty));
+  const refundFlow = new RefundFlowService(
+    prisma, events, new RefundCalculationService(prisma), stock, settings, quiet(), quiet(), serialRules, serials,
+    quiet(), quiet(), quiet(), quiet(), undefined, undefined, undefined, history,
+  );
+  const lazy: any = { get: () => tables };
+  const orderFlow = new OrderFlowService(
+    prisma, events, settings, quiet(), quiet(), stock, quiet({ computeEta: () => ({ readyAt: null, deliveredAt: null }) }),
+    commit, quiet(), quiet(), undefined, lazy, refundFlow, undefined, undefined, history, validator, allocator,
+  );
+  const tables: TableSessionsService = new TableSessionsService(
+    prisma, quiet(), settings, quiet(), quiet({ push: () => undefined }), events, quiet(), quiet(),
+    quiet({ sendDeliveryLinesInTx: async () => ({ createdTicketIds: [], settings: {} }) }), stock, orderFlow, history,
+    validator, allocator, new OpenOrderPromotionService(engine, coupons), engine,
+  );
+  const payments = new PaymentsService(
+    prisma, quiet(), stock, validator, commit, allocator, new TaxesService(prisma, fiscal), events, settings, engine,
+    coupons, quiet(), quiet(), quiet(), quiet(), quiet(), quiet(), quiet(), new PriceResolverService(),
+    quiet({ resolveSufferedByOperation: async () => ({ lines: [], uvt_value_used: 0, counterparty_type: null }) }),
+    quiet(), tables, serialRules, serials, quiet(), undefined, undefined, history,
+  );
+  const orders = new OrdersService(
+    prisma, quiet(), events, settings, quiet(), stock, allocator, quiet(), orderFlow, engine, coupons, quiet(),
+    quiet({ pushOrderEvent: () => undefined }), undefined, undefined, history, validator,
+  );
+  const mapping = new AccountMappingService(prisma, quiet(), quiet({ keys: async () => [] }), fiscal);
+  const listener = Object.assign(Object.create(AccountingEventsListener.prototype), {
+    auto_entry_service: new AutoEntryService(
+      prisma, mapping, fiscal, quiet({ isAreaEnabled: async () => true, isSubflowEnabled: async () => true }),
+      new AccountingEntryFailureService(prisma, quiet()),
+    ),
+    logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    isFlowEnabled: async () => true,
+    requireFlow: async () => true,
+  }) as AccountingEventsListener;
+
+  // ── El mundo ───────────────────────────────────────────────────────────────
+  const as = <T>(shop: Shop, fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      {
+        store_id: shop.store_id, organization_id: shop.organization_id, user_id: user.id,
+        is_super_admin: false, is_owner: true, roles: ['owner'], permissions: [],
+      } as never,
+      fn,
+    );
+
+  const newCustomer = async (first_name = 'Ana') => {
+    const tag = `${first_name}-${run}-${++next}`;
+    return (
+      await db.users.create({
+        data: { organization_id, email: `${tag}@example.com`, username: tag, password: 'x', first_name, last_name: 'Prueba' },
+      })
+    ).id;
+  };
+
+  const newShop = async (): Promise<Shop> => {
+    const tag = `pr-${run}-${++next}`;
+    const store = await db.stores.create({
+      data: {
+        name: tag, slug: tag, organization_id, tax_id: '900111222', timezone: 'America/Bogota', industries: ['retail'],
+        store_settings: { create: { settings: {} } },
+        store_loyalty_settings: { create: { enabled: true } },
+      },
+    });
+    const location = await db.inventory_locations.create({
+      data: { organization_id, store_id: store.id, name: 'Principal', code: tag, is_default: true },
+    });
+    await db.stores.update({ where: { id: store.id }, data: { default_location_id: location.id } });
+    const method = await db.store_payment_methods.create({
+      data: { store_id: store.id, system_payment_method_id: cash_system_id, state: 'enabled' },
+    });
+    const tax = await db.tax_categories.create({
+      data: {
+        store_id: store.id, name: `INC 8% ${tag}`, tax_type: 'inc', is_inclusive: true,
+        tax_rates: { create: { store_id: store.id, name: 'INC 8%', rate: 0.08, is_inclusive: true } },
+      },
+    });
+    return { store_id: store.id, organization_id, location_id: location.id, cash_id: method.id, tax_id: tax.id };
+  };
+
+  /** Un producto con su precio final (INC 8 % incluido) y su costo. */
+  const newProduct = async (shop: Shop, name: string, price: number, cost: number): Promise<Item> => {
+    const tag = `${name}-${run}-${++next}`;
+    const product = await db.products.create({
+      data: {
+        store_id: shop.store_id, name, slug: tag.toLowerCase(), base_price: price,
+        cost_price: cost, track_inventory: true, stock_quantity: 100, state: 'active',
+        product_tax_assignments: { create: { tax_category_id: shop.tax_id, is_inclusive: true } },
+        stock_levels: {
+          create: {
+            location_id: shop.location_id, quantity_on_hand: 100, quantity_available: 100, cost_per_unit: cost,
+          },
+        },
+      } as any,
+    });
+    return { id: product.id, price };
+  };
+
+  interface World {
+    shop: Shop; burger: Item; lemonade: Item; customer_id: number;
+    program_id: number; version_id: number; account_id: number;
+  }
+  const newWorld = async (): Promise<World> => {
+    const shop = await newShop();
+    const [burger, lemonade] = [
+      await newProduct(shop, 'Hamburguesa', 22_000, 8_000), await newProduct(shop, 'Limonada', 8_000, 3_000),
+    ];
+    const customer_id = await newCustomer();
+    const program = await db.loyalty_programs.create({
+      data: {
+        organization_id, owner_store_id: shop.store_id, name: 'Prueba', status: 'active',
+        stores: { create: { store_id: shop.store_id } },
+      },
+    });
+    const version = await db.loyalty_program_versions.create({
+      data: {
+        program_id: program.id, version: 1, earn_mode: 'purchase', min_purchase: 0, stamps_required: 8,
+        welcome_stamps: 0, cooldown_minutes: 0, reward_type: 'product', reward_product_id: burger.id, claim_days: 30,
+      } as any,
+    });
+    await db.loyalty_programs.update({ where: { id: program.id }, data: { current_version_id: version.id } });
+    const account = await db.loyalty_accounts.create({
+      data: {
+        organization_id, program_id: program.id, customer_id, cycle_version_id: version.id,
+        enrolled_store_id: shop.store_id,
+      },
+    });
+    return {
+      shop, burger, lemonade, customer_id, program_id: program.id, version_id: version.id, account_id: account.id,
+    };
+  };
+
+  const newReward = async (w: World, extra: object = {}) =>
+    (
+      await db.loyalty_rewards.create({
+        data: {
+          organization_id, account_id: w.account_id, program_version_id: w.version_id, cycle_no: ++next,
+          source: 'manual', earned_store_id: w.shop.store_id, reward_type: 'product', product_id: w.burger.id,
+          product_name: 'Hamburguesa', fallback_value: 22_000, status: 'available',
+          expires_at: new Date(Date.now() + 20 * 86_400_000), ...extra,
+        } as any,
+      })
+    ).id;
+  const rewardOf = (id: number) => db.loyalty_rewards.findUniqueOrThrow({ where: { id } });
+  const prepare = (shop: Shop, id: number) => as(shop, () => rewards.prepare(id, shop.store_id));
+
+  // ── Vender ─────────────────────────────────────────────────────────────────
+  interface Line { item: Item; quantity?: number; extra?: object }
+  const itemsOf = (lines: Line[]) =>
+    lines.map(({ item, quantity = 1, extra }) => ({
+      product_id: item.id, product_name: `P${item.id}`, quantity,
+      unit_price: item.price, total_price: item.price * quantity, ...extra,
+    }));
+  const charge = (w: World, lines: Line[], extra: object = {}): Promise<any> =>
+    as(w.shop, () =>
+      payments.processPosPayment(
+        {
+          items: itemsOf(lines), customer_id: w.customer_id, subtotal: 0, total_amount: 0, currency: 'COP',
+          requires_payment: true, store_payment_method_id: w.shop.cash_id, delivery_type: 'direct_delivery',
+          amount_received: 200_000, ...extra,
+        } as any,
+        user,
+      ),
+    );
+  const saved = async (order_id: number) => {
+    const order = await db.orders.findUniqueOrThrow({
+      where: { id: order_id },
+      include: { order_items: { orderBy: { id: 'asc' } }, payments: true, coupon_uses: true },
+    });
+    return { ...order, total: Number(order.grand_total) };
+  };
+  /** Asienta lo que las ventas avisaron, como lo haría Contabilidad. */
+  const book = async (shop: Shop) => {
+    for (const [name, event] of sent) {
+      if (name === 'payment.received') await as(shop, () => listener.handlePaymentReceived(event));
+      if (name === 'order.completed') await as(shop, () => listener.handleOrderCompleted(event));
+    }
+  };
+  /** Débito − crédito de cada cuenta del libro. */
+  const ledgerOf = async (shop: Shop) => {
+    const lines = await db.accounting_entry_lines.findMany({
+      where: { entry: { store_id: shop.store_id } }, include: { account: { select: { code: true } } },
+    });
+    const totals: Record<string, number> = {};
+    for (const { account, debit_amount, credit_amount } of lines) {
+      totals[account.code] =
+        Math.round(((totals[account.code] ?? 0) + Number(debit_amount) - Number(credit_amount)) * 100) / 100;
+    }
+    return totals;
+  };
+  /** $22.000 con INC incluido se guarda como $21.999,99, con premio o sin él. */
+  const pesos = (value: unknown) => Math.round(Number(value));
+  const codeOf = (promise: Promise<unknown>) =>
+    promise.then(
+      () => 'sin error',
+      (error: any) => error.errorCode ?? error.message,
+    );
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const sql = new Client({ connectionString: process.env.DATABASE_URL!.split('?')[0] });
+    await sql.connect();
+    // El esquema no trae los únicos parciales: los ponen las migraciones de verdad.
+    await sql.query(migration('20270626090000_loyalty_core'));
+    await sql.query(migration('20270626090600_loyalty_coupon_reward_index').replace(/CONCURRENTLY /g, ''));
+    await sql.end();
+    await db.$executeRawUnsafe(
+      `CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_source_entity_uq"
+       ON "accounting_entries" ("organization_id", "source_type", "source_id", "accounting_entity_id")
+       WHERE "source_type" IS NOT NULL AND "source_id" IS NOT NULL AND "accounting_entity_id" IS NOT NULL`,
+    );
+    organization_id = (
+      await db.organizations.create({
+        data: { name: 'Premios', slug: `premios-${run}`, email: `premios-${run}@example.com`, fiscal_scope: 'STORE' },
+      })
+    ).id;
+    user.id = await newCustomer('Cajero');
+    cash_system_id = (
+      await db.system_payment_methods.create({
+        data: { name: `cash-${run}`, display_name: 'Efectivo', type: 'cash', provider: 'internal', processing_mode: 'DIRECT' },
+      })
+    ).id;
+    await loyalty.updatePlatform({ enabled: true, all_stores: true }, null);
+  });
+  beforeEach(() => {
+    sent.length = 0;
+  });
+  afterAll(() => Promise.all([prisma.$disconnect(), globalPrisma.$disconnect()]));
+
+  // ── Mirar y devolver ───────────────────────────────────────────────────────
+  type Saved = Awaited<ReturnType<typeof saved>>;
+  const lineOf = (order: Saved, item: Item) => order.order_items.find((line) => line.product_id === item.id)!;
+  const discountOf = (order: Saved, item: Item) => Number(lineOf(order, item).discount_amount);
+  const paid = (order: Saved) => order.payments.map((p) => [Number(p.amount), p.state]);
+  const stockOf = async (item: Item) =>
+    Number(
+      (await db.stock_levels.aggregate({ where: { product_id: item.id }, _sum: { quantity_on_hand: true } }))
+        ._sum.quantity_on_hand,
+    );
+  const giveBack = (w: World, order: Saved, items: Item[]): Promise<any> =>
+    as(w.shop, () =>
+      refundFlow.createRefund(order.id, {
+        items: items.map((item) => ({
+          order_item_id: lineOf(order, item).id, quantity: Number(lineOf(order, item).quantity),
+          inventory_action: 'restock', location_id: w.shop.location_id,
+        })),
+        include_shipping: false, refund_method: 'cash', reason: 'Prueba',
+      } as any),
+    );
+  const sellPrize = async (w: World, extra: Line[] = [{ item: w.lemonade }]) => {
+    const reward_id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, reward_id);
+    const response = await charge(w, [{ item: w.burger }, ...extra], { coupon_code });
+    return { reward_id, coupon_code, order: await saved(response.order.id) };
+  };
+  const newPromotion = (w: World, value: number, item?: Item) =>
+    db.promotions.create({
+      data: {
+        store_id: w.shop.store_id, name: `Promo ${value}`, type: 'percentage', value,
+        scope: item ? 'product' : 'order', start_date: new Date(Date.now() - 86_400_000), state: 'active',
+        is_auto_apply: true,
+        ...(item ? { promotion_products: { create: { product_id: item.id } } } : {}),
+      },
+    });
+
+  /** Mesa abierta con esos productos y, si llega, el premio ya puesto. */
+  const openCheck = async (w: World, items: Item[], coupon_code?: string) => {
+    const tag = `mesa-${run}-${++next}`;
+    const table = await db.tables.create({
+      data: { store_id: w.shop.store_id, name: tag, public_token: tag, status: 'occupied' },
+    });
+    const order = await db.orders.create({
+      data: {
+        store_id: w.shop.store_id, order_number: tag, state: 'draft', customer_id: w.customer_id,
+        subtotal_amount: 0, grand_total: 0,
+      },
+    });
+    const session = await db.table_sessions.create({
+      data: { store_id: w.shop.store_id, table_id: table.id, order_id: order.id, opened_by: user.id },
+    });
+    await as(w.shop, () =>
+      tables.addItems(session.id, { items: items.map((item) => ({ product_id: item.id, quantity: 1 })) } as any),
+    );
+    if (coupon_code) await as(w.shop, () => orders.applyOrderCoupon(order.id, { coupon_code }));
+    return { order_id: order.id, session_id: session.id };
+  };
+
+  it('hamburguesa de premio y limonada: paga $8.000 y cuadran asiento, inventario y factura', async () => {
+    const w = await newWorld();
+    await new DefaultChartOfAccountsSeederService(globalPrisma, fiscal).seed({
+      organization_id, store_id: w.shop.store_id,
+    });
+    const { reward_id, order } = await sellPrize(w);
+    expect(order.total).toBe(8_000);
+    expect(paid(order)).toEqual([[8_000, 'succeeded']]);
+    expect([discountOf(order, w.burger), discountOf(order, w.lemonade)]).toEqual([20_370.37, 0]);
+    expect(await rewardOf(reward_id)).toMatchObject({
+      status: 'used', order_id: order.id, used_store_id: w.shop.store_id, used_by: user.id,
+    });
+    expect([
+      Number((await rewardOf(reward_id)).cost_amount), pesos((await rewardOf(reward_id)).discount_gross),
+    ]).toEqual([8_000, 22_000]);
+    expect([await stockOf(w.burger), await stockOf(w.lemonade)]).toEqual([99, 99]);
+
+    await book(w.shop);
+    const ledger = await ledgerOf(w.shop);
+    expect(ledger).toMatchObject({ 417510: 20_370.37 });
+    expect(Math.abs(Object.values(ledger).reduce((sum, value) => sum + value, 0))).toBeLessThan(0.005);
+    expect(Object.values(ledger).sort((a, b) => a - b)).toEqual(
+      [-27_777.78, -11_000, -592.59, 8_000, 11_000, 20_370.37],
+    );
+
+    const items = await db.order_items.findMany({ where: { order_id: order.id }, include: { order_item_taxes: true } });
+    const invoice = projectOrderInvoiceLines(items as any, order.discount_amount as any);
+    expect(invoice.error).toBeFalsy();
+    const { lines } = selectBillableOrderInvoiceLines(items as any, invoice.lines);
+    const billed = lines.reduce(
+      (sum, line) => sum + Number(line.base) + line.tax_amounts.reduce<number>((tax, value) => tax + Number(value), 0), 0,
+    );
+    expect(billed).toBeCloseTo(8_000, 2);
+  });
+
+  it('preparar el premio dos veces da el mismo código, y no sale en Cupones', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const [one, two] = await Promise.all([prepare(w.shop, id), prepare(w.shop, id)]);
+    expect(two.coupon_code).toBe(one.coupon_code);
+    expect(await db.coupons.count({ where: { loyalty_reward_id: id } })).toBe(1);
+    expect((await as(w.shop, () => coupons.findAll({} as any))).data).toEqual([]);
+    expect(await codeOf(as(w.shop, () => coupons.validate({ code: one.coupon_code, cart_subtotal: 22_000 } as any)))).toBe(
+      'CPN_FIND_001',
+    );
+  });
+
+  it('20 cobros a la vez en dos sedes: uno gana y los demás no dejan venta ni pago', async () => {
+    const w = await newWorld();
+    const other = await newShop();
+    const twin = await newProduct(other, 'Hamburguesa', 22_000, 8_000);
+    await db.loyalty_program_stores.create({ data: { program_id: w.program_id, store_id: other.store_id } });
+    await db.loyalty_program_store_items.create({
+      data: { version_id: w.version_id, store_id: other.store_id, role: 'reward', product_id: twin.id } as any,
+    });
+    const id = await newReward(w);
+    const here = await prepare(w.shop, id);
+    const there = await prepare(other, id);
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, (_, i) =>
+        i % 2
+          ? charge({ ...w, shop: other }, [{ item: twin }], { coupon_code: there.coupon_code })
+          : charge(w, [{ item: w.burger }, { item: w.lemonade }], { coupon_code: here.coupon_code }),
+      ),
+    );
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const shops = { store_id: { in: [w.shop.store_id, other.store_id] } };
+    const left = await db.orders.findMany({ where: shops, include: { payments: true } });
+    expect(left.map((order) => order.id)).toEqual([(await rewardOf(id)).order_id]);
+    expect(left[0].payments.length).toBeLessThanOrEqual(1);
+    expect((await rewardOf(id)).status).toBe('used');
+    expect(
+      (await db.coupons.findMany({ where: { loyalty_reward_id: id } })).reduce((sum, c) => sum + c.current_uses, 0),
+    ).toBeLessThanOrEqual(1);
+    const reasons = results.flatMap((r) => (r.status === 'rejected' ? [r.reason.errorCode] : []));
+    expect(new Set(reasons)).toEqual(new Set(['LOYALTY_REWARD_TAKEN']));
+  });
+
+  it('solo la hamburguesa de premio: queda en $0 y el premio usado', async () => {
+    const w = await newWorld();
+    const { reward_id, order } = await sellPrize(w, []);
+    expect(order.total).toBe(0);
+    expect((await rewardOf(reward_id)).status).toBe('used');
+    expect(await stockOf(w.burger)).toBe(99);
+  });
+
+  it('a crédito: el premio queda usado al confirmar la venta', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const response = await charge(w, [{ item: w.burger }, { item: w.lemonade }], {
+      coupon_code, requires_payment: false, payment_form: '2', credit_type: 'free',
+      store_payment_method_id: undefined, amount_received: undefined,
+    });
+    const order = await saved(response.order.id);
+    expect([order.total, order.payments.length]).toEqual([8_000, 0]);
+    expect((await rewardOf(id)).status).toBe('used');
+  });
+
+  it('repetir el reclamo nunca pasa de usado a apartado', async () => {
+    const w = await newWorld();
+    const { reward_id, order } = await sellPrize(w);
+    const before = await rewardOf(reward_id);
+    for (const settled of [false, true, false]) {
+      await db.$transaction((tx) => claimLoyaltyRewardInTx(tx, { coupon_id: order.coupon_id!, order_id: order.id, settled }));
+    }
+    expect(await rewardOf(reward_id)).toEqual(before);
+  });
+
+  it('devolver solo la limonada, cerrada a mano: la orden queda devuelta y el premio sigue usado', async () => {
+    const w = await newWorld();
+    const { reward_id, order } = await sellPrize(w);
+    const lemonade = lineOf(order, w.lemonade);
+    const refund = await db.refunds.create({
+      data: {
+        order_id: order.id, payment_id: order.payments[0].id, amount: 8_000, state: 'processing', refund_method: 'cash',
+        subtotal_refund: 7_407.41, tax_refund: 592.59, reason: 'Prueba',
+        refund_items: {
+          create: {
+            order_item_id: lemonade.id, quantity: 1, refund_amount: 7_407.41, tax_amount: 592.59,
+            inventory_action: 'no_return',
+          },
+        },
+      } as any,
+    });
+    await as(w.shop, () =>
+      refundFlow.manuallyResolveRefund(
+        order.id, refund.id, 'completed', 'Devuelto en efectivo', user.id, `manual-${run}`, 'cash' as any,
+      ),
+    );
+    expect((await saved(order.id)).state).toBe('refunded');
+    expect((await rewardOf(reward_id)).status).toBe('used');
+    await sweep.run();
+    expect((await rewardOf(reward_id)).status).toBe('used');
+  });
+
+  it('devolver solo la hamburguesa de $0: el premio vuelve, sin dinero ni nota crédito', async () => {
+    const w = await newWorld();
+    const { reward_id, coupon_code, order } = await sellPrize(w);
+    sent.length = 0;
+    await giveBack(w, order, [w.burger]);
+    const [refund] = await db.refunds.findMany({ where: { order_id: order.id } });
+    expect([refund.state, Number(refund.amount)]).toEqual(['completed', 0]);
+    expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', order_id: null, used_at: null });
+    expect(await stockOf(w.burger)).toBe(100);
+    expect(await db.invoices.count({ where: { store_id: w.shop.store_id } })).toBe(0);
+    const again = await charge(w, [{ item: w.burger }], { coupon_code });
+    expect(await rewardOf(reward_id)).toMatchObject({ status: 'used', order_id: again.order.id });
+  });
+
+  it('un premio apartado antes de vencer se cobra después, también con la función apagada', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const check = await openCheck(w, [w.burger, w.lemonade], coupon_code);
+    expect((await rewardOf(id)).status).toBe('reserved');
+    await db.loyalty_rewards.update({ where: { id }, data: { expires_at: new Date(Date.now() - 1_000) } });
+    const late = await newReward(w);
+    const { coupon_code: unused } = await prepare(w.shop, late);
+    await loyalty.updatePlatform({ enabled: false }, null);
+    try {
+      expect(await codeOf(prepare(w.shop, late))).not.toBe('sin error');
+      expect(await codeOf(charge(w, [{ item: w.burger }], { coupon_code: unused }))).toBe('CPN_FIND_001');
+      await charge(w, [], { table_session_id: check.session_id, order_id: undefined });
+      const order = await saved(check.order_id);
+      expect([order.total, paid(order)]).toEqual([8_000, [[8_000, 'succeeded']]]);
+      expect((await rewardOf(id)).status).toBe('used');
+    } finally {
+      await loyalty.updatePlatform({ enabled: true }, null);
+    }
+  });
+
+  it('mesa: al quitar el producto del premio, el premio vuelve y lo dice', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const check = await openCheck(w, [w.burger, w.lemonade], coupon_code);
+    const cancel = (item: Item) =>
+      as(w.shop, async () => {
+        const line = lineOf(await saved(check.order_id), item);
+        return tables.cancelOrderItem(check.session_id, line.id, 'Ya no lo quiere');
+      });
+    const view = await cancel(w.burger);
+    expect(view.loyalty_reward_released).toBe(true);
+    expect((await rewardOf(id)).status).toBe('available');
+    expect(await saved(check.order_id)).toMatchObject({ coupon_id: null, coupon_code: null, total: 8_000 });
+  });
+
+  it('mesa: al quitar la limonada, el premio se queda con su hamburguesa', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const check = await openCheck(w, [w.burger, w.lemonade], coupon_code);
+    const view = await as(w.shop, async () =>
+      tables.cancelOrderItem(check.session_id, lineOf(await saved(check.order_id), w.lemonade).id, 'Ya no la quiere'),
+    );
+    expect(view.loyalty_reward_released).toBeUndefined();
+    expect([(await rewardOf(id)).status, (await saved(check.order_id)).total]).toEqual(['reserved', 0]);
+  });
+
+  it.each([
+    ['20 % en la hamburguesa', 20, true, 17_600, 8_000],
+    ['10 % en toda la orden', 10, false, 19_800, 7_200],
+  ])('con promoción de %s paga lo mismo en caja y en mesa', async (_name, value, on_burger, prize, total) => {
+    const w = await newWorld();
+    await newPromotion(w, value, on_burger ? w.burger : undefined);
+    const { reward_id, order } = await sellPrize(w);
+    expect([order.total, pesos((await rewardOf(reward_id)).discount_gross)]).toEqual([total, prize]);
+
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const check = await openCheck(w, [w.burger], coupon_code);
+    await as(w.shop, () => tables.addItems(check.session_id, { items: [{ product_id: w.lemonade.id, quantity: 1 }] } as any));
+    await charge(w, [], { table_session_id: check.session_id });
+    const table = await saved(check.order_id);
+    expect([table.total, paid(table)]).toEqual([total, [[total, 'succeeded']]]);
+    expect((await rewardOf(id)).status).toBe('used');
+  });
+
+  it('tres hamburguesas: descuenta una', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const response = await charge(w, [{ item: w.burger, quantity: 3 }], { coupon_code });
+    expect(pesos((await saved(response.order.id)).total)).toBe(44_000);
+  });
+
+  it('solo lo usa su dueño, y no sin cliente', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const stranger = await newCustomer('Luis');
+    expect(await codeOf(charge({ ...w, customer_id: stranger }, [{ item: w.burger }], { coupon_code }))).toBe(
+      'LOYALTY_REWARD_OTHER_CUSTOMER',
+    );
+    expect(await db.orders.count({ where: { store_id: w.shop.store_id } })).toBe(0);
+    expect((await rewardOf(id)).status).toBe('available');
+  });
+
+  it('cancelar lo suelta; reactivar lo toma o dice en qué orden está', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const order = await db.orders.create({
+      data: {
+        store_id: w.shop.store_id, order_number: `R-${run}-${++next}`, state: 'created', customer_id: w.customer_id,
+        subtotal_amount: 20_370.37, tax_amount: 1_629.63, grand_total: 22_000,
+        order_items: {
+          create: {
+            product_id: w.burger.id, product_name: 'Hamburguesa', quantity: 1, unit_price: 20_370.37,
+            final_unit_price: 22_000, total_price: 20_370.37, tax_amount_item: 1_629.63, tax_rate: 0.08,
+          },
+        },
+      } as any,
+    });
+    await as(w.shop, () => orders.applyOrderCoupon(order.id, { coupon_code }));
+    expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id: order.id });
+    const cancel = () => as(w.shop, () => orderFlow.cancelOrder(order.id, { reason: 'Prueba' } as any));
+    const reactivate = () => as(w.shop, () => orderFlow.reactivateOrder(order.id, {}));
+    await cancel();
+    expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+    await reactivate();
+    expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id: order.id });
+    await cancel();
+    const other = await charge(w, [{ item: w.burger }], { coupon_code });
+    expect(await codeOf(reactivate())).toBe('LOYALTY_REWARD_TAKEN');
+    expect((await saved(order.id)).state).toBe('cancelled');
+    expect((await rewardOf(id)).order_id).toBe(other.order.id);
+  });
+
+  it('cambiar o quitar el cupón de la orden suelta el premio', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const check = await openCheck(w, [w.burger, w.lemonade], coupon_code);
+    expect((await saved(check.order_id)).total).toBe(8_000);
+    await as(w.shop, () => orders.applyOrderCoupon(check.order_id, { coupon_code: null }));
+    expect([(await rewardOf(id)).status, pesos((await saved(check.order_id)).total)]).toEqual(['available', 30_000]);
+  });
+
+  it('el respaldo suelta el de una orden cancelada y cierra el de una vendida', async () => {
+    const w = await newWorld();
+    const { reward_id, order } = await sellPrize(w);
+    await db.loyalty_rewards.update({ where: { id: reward_id }, data: { status: 'reserved', used_at: null } });
+    await db.$executeRaw`UPDATE orders SET updated_at = now() at time zone 'utc' - interval '1 hour' WHERE id = ${order.id}`;
+    await sweep.run();
+    expect((await rewardOf(reward_id)).status).toBe('used');
+    await db.$executeRaw`UPDATE orders SET state = 'cancelled' WHERE id = ${order.id}`;
+    await sweep.run();
+    expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', order_id: null });
+  });
+
+  it('un cupón normal sigue igual', async () => {
+    const w = await newWorld();
+    const coupon = await db.coupons.create({
+      data: {
+        store_id: w.shop.store_id, code: `DIEZ${run}`, name: 'Diez', discount_type: 'PERCENTAGE', discount_value: 10,
+        valid_from: new Date(Date.now() - 86_400_000), valid_until: new Date(Date.now() + 86_400_000),
+      } as any,
+    });
+    const response = await charge(w, [{ item: w.burger }, { item: w.lemonade }], { coupon_code: coupon.code });
+    const order = await saved(response.order.id);
+    expect([pesos(order.total), order.coupon_uses.length]).toEqual([27_000, 1]);
+    expect((await db.coupons.findUniqueOrThrow({ where: { id: coupon.id } })).current_uses).toBe(1);
+  });
+});
