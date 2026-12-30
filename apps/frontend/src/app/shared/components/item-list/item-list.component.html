@@ -132,6 +132,9 @@
                   </div>
                 }
               </div>
+              @if (cardConfig().extraTemplate; as extra) {
+                <ng-container [ngTemplateOutlet]="extra" [ngTemplateOutletContext]="{ $implicit: item }" />
+              }
               <!-- Detail Grid (2 or 3 columns) -->
               @if (
                 cardConfig().detailKeys && cardConfig().detailKeys!.length > 0

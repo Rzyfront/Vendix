@@ -312,6 +312,17 @@ export interface TransferMark {
   bank_connected: boolean;
 }
 
+/** QUI-1520 · Vendix seal of an order (`orders/seals`); an order without one is shown as always. */
+export interface OrderPaymentSeal {
+  order_id: number;
+  status: 'validated' | 'possible_fraud';
+  /** Payment the seal leads to. */
+  payment_ref: string;
+  /** 0-100; null when no bank notice exists to score the payment. */
+  score: number | null;
+  validated_at: string | null;
+}
+
 /** Why an order with its payment validated is still open (`orders/:id/auto-finish`, QUI-1489). */
 export interface OrderAutoFinishStatus {
   status: 'waiting' | 'failed';

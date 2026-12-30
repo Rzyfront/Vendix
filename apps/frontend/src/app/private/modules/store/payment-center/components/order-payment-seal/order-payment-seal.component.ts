@@ -1,0 +1,104 @@
+import { ChangeDetectionStrategy, Component, Injectable, computed, inject, input } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { RouterLink } from '@angular/router';
+import { Observable, catchError, map, of } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { OrderPaymentSeal, PAYMENTS_VIEW_PERMISSION } from '../../interfaces/payment-center.interface';
+import { PaymentCenterService } from '../../services/payment-center.service';
+
+export interface SealableOrder {
+  readonly id: number | string;
+  readonly payments?: ReadonlyArray<{
+    store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
+  }> | null;
+}
+
+/** Limit of ids per request (`OrderSealsQueryDto`). */
+const MAX_ORDERS = 100;
+
+/**
+ * Seals of the orders on screen. Only transfers are validated, so an order known to have none is not
+ * asked for; the sales list does not carry `payments` and the server decides.
+ */
+@Injectable({ providedIn: 'root' })
+export class OrderPaymentSealsReader {
+  private readonly api = inject(PaymentCenterService);
+
+  read(orders: ReadonlyArray<SealableOrder>): Observable<ReadonlyMap<number, OrderPaymentSeal>> {
+    const ids = orders
+      .filter((order) =>
+        !order.payments || order.payments.some((p) => p.store_payment_method?.system_payment_method?.type === 'bank_transfer'),
+      )
+      .map((order) => Number(order.id))
+      .slice(0, MAX_ORDERS);
+    if (!ids.length) return of(new Map<number, OrderPaymentSeal>());
+    return this.api.orderSeals(ids).pipe(
+      map((seals) => new Map(seals.map((seal) => [seal.order_id, seal]))),
+      // Without the seal the order is shown the same.
+      catchError(() => of(new Map<number, OrderPaymentSeal>())),
+    );
+  }
+}
+
+/**
+ * QUI-1520 · «Pagado y validado por Vendix» or «Posible estafa · Validar pago» with its score.
+ * One click opens the payment with its analysis; without access to Pagos it only informs.
+ */
+@Component({
+  selector: 'app-order-payment-seal',
+  standalone: true,
+  imports: [IconComponent, NgTemplateOutlet, RouterLink],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'inline-flex min-w-0 max-w-full' },
+  template: `
+    <ng-template #content>
+      <app-icon [name]="fraud() ? 'triangle-alert' : 'shield-check'" [size]="14" class="shrink-0" />
+      <span class="min-w-0">{{ label() }}</span>&ngsp;
+      @if (score(); as points) {
+        <span class="shrink-0 font-bold tabular-nums" data-testid="order-payment-seal-score">{{ points }}</span>
+      }
+    </ng-template>
+    @if (canOpen()) {
+      <a
+        [routerLink]="['/admin/payments/detail', seal().payment_ref]"
+        class="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        [class]="pill()"
+        [attr.aria-label]="ariaLabel()"
+        data-testid="order-payment-seal"
+        (click)="$event.stopPropagation()"
+        (keydown.enter)="$event.stopPropagation()"
+      >
+        <ng-container [ngTemplateOutlet]="content" />
+      </a>
+    } @else {
+      <span [class]="pill()" data-testid="order-payment-seal">
+        <ng-container [ngTemplateOutlet]="content" />
+      </span>
+    }
+  `,
+})
+export class OrderPaymentSealComponent {
+  private readonly auth = inject(AuthFacade);
+
+  readonly seal = input.required<OrderPaymentSeal>();
+
+  readonly canOpen = computed(() => this.auth.hasPermission(PAYMENTS_VIEW_PERMISSION));
+  readonly fraud = computed(() => this.seal().status === 'possible_fraud');
+  readonly label = computed(() => (this.fraud() ? 'Posible estafa · Validar pago' : 'Pagado y validado por Vendix'));
+  readonly score = computed(() => {
+    const { score } = this.seal();
+    return this.fraud() && score !== null ? `${score}/100` : null;
+  });
+  readonly ariaLabel = computed(() => {
+    const score = this.score();
+    return `${this.label()}${score ? `, puntaje ${score}` : ''}. Ver el análisis del pago`;
+  });
+  readonly pill = computed(
+    () =>
+      'inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-tight ' +
+      (this.fraud()
+        ? 'border-warning/25 bg-warning/15 text-amber-700'
+        : 'border-success/25 bg-success/15 text-green-700'),
+  );
+}

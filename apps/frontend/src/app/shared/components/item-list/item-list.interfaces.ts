@@ -1,3 +1,4 @@
+import type { TemplateRef } from '@angular/core';
 import {
   TableColumn,
   TableAction,
@@ -60,6 +61,8 @@ export interface ItemListCardConfig {
   subtitleTransform?: (item: any) => string;
   /** Optional secondary note line (italic, small) rendered under the subtitle. Empty = hidden. */
   noteTransform?: (item: any) => string | null | undefined;
+  /** Optional content under the title row (same context as `TableColumn.template`: `$implicit` = item). */
+  extraTemplate?: TemplateRef<any>;
   /** Key path for avatar/image URL */
   avatarKey?: string;
   /** Optional click handler for avatar/image interactions */
