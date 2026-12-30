@@ -1,5 +1,12 @@
 import { Prisma } from '@prisma/client';
+import { SALE_LANE_SQL } from '../../orders/shared/sale-lane.util';
 import type { PaymentListSource } from '../payment-validation.types';
+
+/**
+ * Quién atiende la orden del pago `u` (QUI-1533): decide la ventana del cruce con el
+ * banco. `u.channel` sigue siendo de dónde vino, y es el que se muestra y se filtra.
+ */
+export const paymentLaneSql = Prisma.sql`(SELECT ${SALE_LANE_SQL} FROM orders o WHERE o.id = u.order_id)`;
 
 /** Orígenes que Pagos ya sumaba en «Recibido»; los demás solo aparecen para verificarse. */
 export const LISTED_BEFORE_VERIFICATION: readonly PaymentListSource[] = [

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { STAFF_WHATSAPP_WHERE } from '../domains/store/orders/shared/sale-lane.util';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { syncDenormalizedProductStock } from '../domains/store/inventory/shared/helpers/sync-product-stock.helper';
 import {
@@ -70,6 +71,9 @@ export class PaymentTimeoutCleanupJob {
           // antes. Misma regla que `isZeroTotalServiceOrder`: alguna línea
           // viva y toda línea viva es un servicio.
           AND: [
+            // QUI-1533: el pedido de WhatsApp que registró la tienda espera su pago
+            // como cualquier venta de caja: no es un checkout abandonado.
+            { NOT: STAFF_WHATSAPP_WHERE },
             {
               NOT: {
                 grand_total: { lte: 0 },

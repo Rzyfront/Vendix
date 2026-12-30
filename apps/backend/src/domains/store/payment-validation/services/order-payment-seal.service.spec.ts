@@ -11,7 +11,7 @@ import { OrderPaymentSealService } from './order-payment-seal.service';
 describe('OrderPaymentSealService', () => {
   const VALIDATED_AT = new Date('2026-12-29T15:43:00Z');
   const row = (source_id: number, order_id: number, over: Record<string, unknown> = {}) => ({
-    source_id, order_id, amount: '1000', registered_at: new Date(), channel: 'pos', customer_name: null,
+    source_id, order_id, amount: '1000', registered_at: new Date(), lane: 'pos', customer_name: null,
     bank_account_id: null, receipt_uploaded_at: null, receipt_s3_key: null,
     validation_state: 'validated', validated_at: VALIDATED_AT, ...over,
   });

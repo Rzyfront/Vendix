@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { isCounterSale } from '../../../orders/shared/sale-lane.util';
 import { sellableStockLevelsWhere } from '../helpers/pos-stock-scope.helper';
 
 /** One sellable `stock_levels` row reduced to what allocation needs. */
@@ -287,7 +288,7 @@ export class SellableStockAllocator {
     const db: any = client;
     const order = await db.orders.findFirst({
       where: { id: orderId },
-      select: { store_id: true, origin_cash_session_id: true, channel: true },
+      select: { store_id: true, origin_cash_session_id: true, channel: true, created_by_user_id: true },
     });
     if (!order) return null;
 
@@ -304,7 +305,7 @@ export class SellableStockAllocator {
     const actingUserId = RequestContextService.getUserId();
     const sessionWhere = order.origin_cash_session_id
       ? { id: order.origin_cash_session_id, store_id: order.store_id }
-      : order.channel === 'pos' && actingUserId
+      : isCounterSale(order) && actingUserId
         ? { store_id: order.store_id, opened_by: actingUserId, status: 'open' }
         : null;
     if (!sessionWhere) return null;
