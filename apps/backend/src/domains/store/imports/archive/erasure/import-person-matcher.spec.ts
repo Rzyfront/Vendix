@@ -98,10 +98,6 @@ describe('De quién es cada fila (u6-14)', () => {
   it.each([
     ['Cédula empleado', ['Factura', 'NIT cliente', 'Cliente', 'Total', 'Empleado', 'Cédula empleado'], ['FV-1', '79555666', 'Pedro Ruiz', '100', 'Laura Gómez', '52123456'], [4, 5]],
     ['Cédula empleado, sin NIT del cliente', ['Factura', 'NIT cliente', 'Cliente', 'Total', 'Empleado', 'Cédula empleado'], ['FV-1', '', 'Marta Díaz', '100', 'Laura Gómez', '52123456'], [4, 5]],
-    ['la cédula al lado del empleado', ['Factura', 'Cliente', 'Total', 'Empleado', 'Cédula'], ['FV-1', 'Pedro Ruiz', '100', 'Laura Gómez', '52123456'], [3, 4]],
-    ['la cédula al lado del mensajero', ['Factura', 'Cliente', 'Total', 'Mensajero', 'Cédula'], ['FV-1', 'Pedro Ruiz', '100', 'Laura Gómez', '52123456'], [3, 4]],
-    ['la cédula antes del empleado', ['Factura', 'Cédula', 'Empleado', 'Cliente'], ['FV-1', '52123456', 'Laura Gómez', 'Pedro Ruiz'], [1, 2]],
-    ['la cédula después del cargo', ['Factura', 'Cliente', 'Empleado', 'Cargo', 'Cédula'], ['FV-1', 'Pedro Ruiz', 'Laura Gómez', 'Cajera', '52123456'], [2, 4]],
     ['Empleado, en una factura con NIT', ['Factura', 'NIT', 'Total', 'Empleado'], ['FV-1', '79555666', '100', 'Laura Gómez 52123456'], [3]],
     ['Empleado, en una venta sin cliente', ['Factura', 'Fecha', 'Total', 'Empleado', 'Cédula empleado'], ['FV-1', '2024-01-01', '100', 'Laura Gómez', '52123456'], [3, 4]],
     ['Mensajero, con CardCode', ['DocNum', 'CardCode', 'CardName', 'DocTotal', 'Mensajero'], ['1', 'C79555666', 'Pedro Ruiz', '100', 'Laura Gómez 52123456'], [4]],
@@ -167,7 +163,7 @@ describe('De quién es cada fila (u6-14)', () => {
   });
 
   it('la cédula suelta al lado de un oficio desconocido no vacía la venta del cliente, y queda en duda', () => {
-    expect(find(['Factura', 'Cliente', 'Total', 'Comisionista', 'Cédula'], ['FV-1', 'Pedro Ruiz', '100', 'Laura Gómez', '52123456'])).toEqual({ role: 'mention', cells: [3, 4], unsure: true });
+    expect(find(['Factura', 'Cliente', 'Total', 'Comisionista', 'Cédula'], ['FV-1', 'Pedro Ruiz', '100', 'Laura Gómez', '52123456'])).toEqual({ role: 'mention', cells: [4], unsure: true });
     // «Ciudad» is nobody.
     expect(find(['Factura', 'Cliente', 'Ciudad', 'Cédula'], ['FV-1', 'Laura Gómez', 'San Gil', '52123456'])).toEqual({ role: 'party', cells: [] });
   });
@@ -249,5 +245,106 @@ describe('De quién es cada fila (u6-14)', () => {
     const rows = new ImportPersonRows(['Código', 'Nombre', 'Cédula', 'Teléfono'], of('52123456'));
     expect(rows.knownAs(['CLI-1045', 'Laura Gómez', '52123456', '300'])).toEqual(['CLI-1045']);
     expect(rows.find(['100045', 'Laura Gómez', '52123456', '300'])).toEqual({ role: 'party', cells: [] });
+  });
+
+  // ─── Corrección 3: una cédula suelta junto a quien atendió puede ser de los dos ─
+
+  /** What the screen asks: whose name takes the whole row, and whose only their own cells. */
+  const asked = (columns: string[], cells: string[]) => {
+    const rows = new ImportPersonRows(columns, of('52123456'));
+    return { found: rows.find(cells), ...rows.askedOf(cells, rows.find(cells)) };
+  };
+  const NEXT_TO = ['Estilista', 'Entregó', 'Barbero', 'Comisionista', 'Doctor', 'Atendió', 'Quien recoge', 'Vendedor', 'Mensajero', 'Usuario', 'Cajero', 'Mesero', 'Asesor', 'Empleado'];
+
+  it.each(NEXT_TO.flatMap((who) => ['Laura Gómez', 'Laura', 'Laura G.', 'LG', ''].map((said) => [who, said])))('«%s» («%s») junto a una «Cédula»: la venta del cliente sigue y se pregunta', (who, said) => {
+    for (const client of ['Pedro Ruiz', 'Marta Díaz']) {
+      const seen = asked(['Factura', 'Fecha', 'Cliente', who, 'Cédula', 'Total'], ['FV-1', '2025-01-02', client, said, '52123456', '100']);
+      expect(seen.found).toEqual({ role: 'mention', cells: [4], unsure: true });
+      expect(seen.whole).toBe(client);
+      expect(seen.near).toEqual(said === '' ? [] : [{ at: 3, name: said }]);
+    }
+  });
+
+  it.each([
+    ['Cliente · Vendedor · Cédula', ['Factura', 'Fecha', 'Cliente', 'Vendedor', 'Cédula', 'Total'], ['FV-1', '2025-01-02', 'Laura Gomez', 'Ana Paz', '52123456', '100'], 4, 3],
+    ['Nombre cliente · Usuario · Número de identificación', ['Factura', 'Fecha', 'Nombre cliente', 'Usuario', 'Número de identificación', 'Total'], ['FV-1', '2025-01-02', 'Laura Gomez', 'Ana Paz', '52123456', '100'], 4, 3],
+    ['Cliente · Cajero · Identificación', ['Factura', 'Cliente', 'Cajero', 'Identificación'], ['FV-1', 'Laura Gomez', 'Ana', '52123456'], 3, 2],
+    ['Cliente · Asesor · Documento', ['Pedido', 'Cliente', 'Asesor', 'Documento', 'Total'], ['P-1', 'Laura Gomez', 'Ana Paz', '52123456', '100'], 3, 2],
+    ['Cédula · Vendedor · Cliente', ['Cédula', 'Vendedor', 'Cliente'], ['52123456', 'Ana Paz', 'Laura Gomez'], 0, 1],
+    ['Vendedor · Cédula · Cliente', ['Factura', 'Fecha', 'Vendedor', 'Cédula', 'Cliente', 'Telefono', 'Total'], ['FV-1', '2025-01-02', 'Ana Paz', '52123456', 'Laura Gomez', '300', '100'], 3, 2],
+    ['Vendedor · Identificación · Nombre cliente', ['Factura', 'Vendedor', 'Identificación', 'Nombre cliente'], ['FV-1', 'Ana', '52123456', 'Laura Gomez'], 2, 1],
+    ['Vendedor · Documento · Cliente', ['Factura', 'Vendedor', 'Documento', 'Cliente'], ['FV-1', 'Ana', '52123456', 'Laura Gomez'], 2, 1],
+    ['Estilista · Cédula · Cliente', ['Factura', 'Estilista', 'Cédula', 'Cliente'], ['FV-1', 'Ana', '52123456', 'Laura Gomez'], 2, 1],
+    ['Empleado · Cargo · Cédula', ['Factura', 'Cliente', 'Empleado', 'Cargo', 'Cédula'], ['FV-1', 'Laura Gomez', 'Ana Paz', 'Cajera', '52123456'], 4, 2],
+  ] as [string, string[], string[], number, number][])('%s: no se toca a quien atendió y se ofrecen los dos nombres', (_order, columns, cells, document, seller) => {
+    expect(asked(columns, cells)).toEqual({ found: { role: 'mention', cells: [document], unsure: true }, whole: 'Laura Gomez', near: [{ at: seller, name: cells[seller] }] });
+  });
+
+  it('si el cliente trae otro documento, la cédula suelta sí es de quien atendió', () => {
+    expect(find(['Factura', 'NIT', 'Cliente', 'Vendedor', 'Cédula'], ['FV-1', '79555666', 'Pedro Ruiz', 'Laura', '52123456'])).toEqual({ role: 'mention', cells: [3, 4] });
+    expect(find(['Factura', 'NIT', 'Cliente', 'Vendedor', 'Cédula'], ['FV-1', '', 'Pedro Ruiz', 'Laura', '52123456'])).toEqual({ role: 'mention', cells: [4], unsure: true });
+    expect(find(['Factura', 'NIT cliente', 'Cliente', 'Empleado', 'Cédula'], ['FV-1', '79555666', 'Pedro Ruiz', 'Laura', '52123456'])).toEqual({ role: 'mention', cells: [3, 4] });
+  });
+
+  it.each([
+    ['justo después del cliente', ['Factura', 'Cliente', 'Cédula', 'Vendedor', 'Total'], ['FV-1', 'Laura Gomez', '52123456', 'Ana', '1']],
+    ['después de sus datos', ['Factura', 'Cliente', 'Dirección', 'Teléfono', 'Cédula', 'Estilista'], ['FV-1', 'Laura Gomez', 'Calle 1', '300', '52123456', 'Ana']],
+    ['con la ciudad en medio', ['Factura', 'Vendedor', 'Ciudad', 'Cédula', 'Cliente'], ['FV-1', 'Ana', 'San Gil', '52123456', 'Laura Gomez']],
+    ['junto a algo que no es nadie', ['Factura', 'Cliente', 'Forma de pago', 'Cédula'], ['FV-1', 'Laura Gomez', 'Efectivo', '52123456']],
+  ])('una cédula que solo puede ser del cliente (%s) no se pregunta', (_what, columns, cells) => {
+    expect(find(columns, cells)).toEqual({ role: 'party', cells: [] });
+  });
+
+  it.each([
+    ['Usuario', ['Usuario', 'Cédula', 'Dirección', 'Teléfono', 'Correo'], ['Laura Gomez', '52123456', 'Cra 7 1-23', '3001112233', 'laura@x.co']],
+    ['Dueño de una mascota', ['Mascota', 'Dueño', 'Cédula dueño', 'Teléfono', 'Correo'], ['Firulais', 'Laura Gomez', '52123456', '3001112233', 'laura@x.co']],
+    ['Vendedor', ['Vendedor', 'Cédula vendedor', 'Teléfono'], ['Laura Gomez', '52123456', '300']],
+    ['Mensajero', ['Mensajero', 'Cédula', 'Teléfono'], ['Laura Gomez', '52123456', '300']],
+    ['Contacto', ['Contacto', 'Identificación', 'Correo'], ['Laura Gomez', '52123456', 'laura@x.co']],
+    ['Asociado', ['Asociado', 'Cédula asociado', 'Teléfono'], ['Laura Gomez', '52123456', '300']],
+    ['Miembro', ['Miembro', 'CC miembro', 'Teléfono'], ['Laura Gomez', '52123456', '300']],
+  ])('en una lista donde nadie más puede ser el dueño de la fila (%s), se va entera con su contacto', (_who, columns, cells) => {
+    expect(find(columns, cells)).toEqual({ role: 'party', cells: [] });
+    expect(new ImportPersonRows(columns, of('52123456')).nameOf(cells)).toBe('Laura Gomez');
+  });
+
+  it.each([
+    ['una venta con un teléfono que nadie sabe de quién es', ['Factura', 'Vendedor', 'Cédula vendedor', 'Teléfono', 'Total'], ['FV-1', 'Laura Gomez', '52123456', '300', '100'], [1, 2]],
+    ['una lista con el documento de dos', ['Usuario', 'Cédula usuario', 'Asesor', 'Cédula asesor', 'Teléfono'], ['Laura Gomez', '52123456', 'Ana', '', '300'], [0, 1]],
+    ['un nombre suelto y la cédula de un vendedor, en una lista', ['Nombre', 'Cédula vendedor', 'Teléfono'], ['Laura Gomez', '52123456', '300'], [1]],
+  ] as [string, string[], string[], number[]][])('si queda un dato de contacto que puede ser suyo (%s), se avisa', (_what, columns, cells, erased) => {
+    expect(find(columns, cells)).toEqual({ role: 'mention', cells: erased, unsure: true });
+  });
+
+  it('una venta sin columna de cliente no pierde a quien atendió: se pregunta', () => {
+    expect(asked(['Factura', 'Fecha', 'Vendedor', 'Cédula', 'Total'], ['FV-1', '2025-01-02', 'Ana Paz', '52123456', '100'])).toEqual({
+      found: { role: 'mention', cells: [3], unsure: true }, whole: null, near: [{ at: 2, name: 'Ana Paz' }],
+    });
+    // Whoever it is bought from may own the row.
+    expect(find(['Factura', 'Proveedor', 'Cédula', 'Total'], ['FC-1', 'Laura Gomez', '52123456', '100'])).toEqual({ role: 'party', cells: [] });
+  });
+
+  it.each([
+    [['ID', 'Nombres', 'Apellidos', 'Salario'], ['52123456', 'Laura', 'Gomez', '100']],
+    [['ID', 'Empleado', 'Cargo', 'Salario'], ['52123456', 'Laura Gomez', 'Cajera', '100']],
+  ])('en una lista de personal, un «ID» igual a su documento se pregunta con el nombre (%j)', (columns, cells) => {
+    const rows = new ImportPersonRows(columns, of('52123456'));
+    expect(rows.find(cells)).toBeNull();
+    expect(rows.isInDoubt(cells)).toBe(true);
+    expect(rows.guessName(cells)).toBe('Laura Gomez');
+    expect(new ImportPersonRows(['ID', 'Nombre', 'Precio'], of('52123456')).isInDoubt(['52123456', 'Mesa', '1'])).toBe(false);
+  });
+
+  it('un «Documento» sin columna de factura sigue en duda aunque esté junto a un vendedor: no se toca', () => {
+    const rows = new ImportPersonRows(['Fecha', 'Cliente', 'Vendedor', 'Documento', 'Total'], of('52123456'));
+    expect(rows.find(['2025-01-02', 'Pedro Ruiz', 'Ana', '52123456', '100'])).toBeNull();
+    expect(rows.isInDoubt(['2025-01-02', 'Pedro Ruiz', 'Ana', '52123456', '100'])).toBe(true);
+  });
+
+  it('la serie de un comprobante se lee de su columna, y no de la de un producto', () => {
+    const series = (columns: string[], cells: string[]) => new ImportPersonRows(columns, of('52123456')).seriesOf(cells);
+    expect(series(['Prefijo', 'Factura', 'Fecha'], [' a ', '1032', ''])).toBe('A');
+    expect(series(['Factura', 'Sede', 'Caja'], ['1032', 'Norte', '2'])).toBe('NORTE|2');
+    expect(series(['Factura', 'Producto', 'Serie'], ['1032', 'Celular', 'X9'])).toBe('');
   });
 });

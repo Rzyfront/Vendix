@@ -18,6 +18,12 @@ export interface IndexedRow {
   chunk: number | null;
 }
 
+/** A row with the number of a voucher; the previous system may have started its numbers again, so its day counts too. */
+export interface NumberedRow extends IndexedRow {
+  number: string;
+  entry_date: Date | null;
+}
+
 /** What is erased of one set. */
 export interface SetErasure {
   /** Rows of the person: they stay, empty. */
@@ -97,11 +103,11 @@ export class ImportArchiveErasureRepository {
   }
 
   /** The other rows with the number of an invoice of `rows`. */
-  sameNumber(set: ImportArchiveSet, rows: readonly number[]): Promise<(IndexedRow & { number: string })[]> {
+  sameNumber(set: ImportArchiveSet, rows: readonly number[]): Promise<NumberedRow[]> {
     const store = { store_id: set.run.store_id };
     return importScopedQueryRaw(
       this.db,
-      importScopedSql`SELECT e."row_number", e."chunk", e."document_number" AS number FROM "import_archive_entries" e
+      importScopedSql`SELECT e."row_number", e."chunk", e."document_number" AS number, e."entry_date" FROM "import_archive_entries" e
         WHERE e."archive_id" = ${set.id} AND ${tenantSql(store, 'e')} AND e."state" <> 'erased' AND e."chunk" IS NOT NULL
           AND e."document_number" IN (
             SELECT m."document_number" FROM "import_archive_entries" m
@@ -112,11 +118,11 @@ export class ImportArchiveErasureRepository {
     );
   }
 
-  /** Number in the index of those rows. */
-  numbersOf(set: ImportArchiveSet, rows: readonly number[]): Promise<{ row_number: number; document_number: string | null }[]> {
+  /** Number and day in the index of those rows. */
+  numbersOf(set: ImportArchiveSet, rows: readonly number[]): Promise<{ row_number: number; document_number: string | null; entry_date: Date | null }[]> {
     return this.db.import_archive_entries.findMany({
       where: tenantWhere({ store_id: set.run.store_id }, { archive_id: set.id, row_number: { in: [...rows] } }),
-      select: { row_number: true, document_number: true },
+      select: { row_number: true, document_number: true, entry_date: true },
     });
   }
 
@@ -141,10 +147,10 @@ export class ImportArchiveErasureRepository {
   }
 
   /** Rows of a set with those numbers, still with their data. */
-  async withNumbers(set: ImportArchiveSet, numbers: readonly string[]): Promise<(IndexedRow & { number: string })[]> {
+  async withNumbers(set: ImportArchiveSet, numbers: readonly string[]): Promise<NumberedRow[]> {
     const rows = await this.db.import_archive_entries.findMany({
       where: tenantWhere({ store_id: set.run.store_id }, { archive_id: set.id, document_number: { in: [...numbers] }, state: { not: 'erased' } }),
-      select: { row_number: true, chunk: true, document_number: true },
+      select: { row_number: true, chunk: true, document_number: true, entry_date: true },
     });
     return rows.map(({ document_number, ...row }) => ({ ...row, number: document_number! }));
   }
@@ -206,13 +212,7 @@ export class ImportArchiveErasureRepository {
     return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
       // The same lock as whoever writes the states of its rows.
       await importScopedQueryRaw(tx, importScopedSql`SELECT a."id" FROM "import_archives" a WHERE a."id" = ${set.id} AND ${tenantSql(store, 'a')} FOR UPDATE`);
-      // Each one with a name of its own: the same PDF may be there twice, with two names.
-      await importScopedExecuteRaw(
-        tx,
-        importScopedSql`UPDATE "import_archive_attachments" t
-          SET "deleted_at" = now(), "document_number" = NULL, "file_name" = ${IMPORT_ERASED_FILE}::text || '-' || t."id"
-          WHERE ${tenantSql(store, 't')} AND t."id" = ANY(${[...attachments]}::int[]) AND t."deleted_at" IS NULL`,
-      );
+      await this.condemn(set, attachments, tx);
       // S3 cannot go back, so the original waits for this to be confirmed; the mark says that it is still to go.
       if (original) await updateImportSourcesKeepingClock(tx, { store_id: store.store_id, id: set.source_id }, { archive_erase_requested_at: new Date() });
       await importScopedExecuteRaw(
@@ -239,6 +239,25 @@ export class ImportArchiveErasureRepository {
           WHERE a."id" = ${set.id} AND ${tenantSql(store, 'a')}`,
       );
     }, TX);
+  }
+
+  /** Attachments nobody sees any more: S3 still has to let go of them. Each one with a name of its own: the same PDF may be there twice, with two names. */
+  async condemn(set: ImportArchiveSet, attachments: readonly number[], db: Parameters<typeof importScopedExecuteRaw>[0] = this.db): Promise<void> {
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_archive_attachments" t
+        SET "deleted_at" = now(), "document_number" = NULL, "file_name" = ${IMPORT_ERASED_FILE}::text || '-' || t."id"
+        WHERE ${tenantSql({ store_id: set.run.store_id }, 't')} AND t."id" = ANY(${[...attachments]}::int[]) AND t."deleted_at" IS NULL`,
+    );
+  }
+
+  /** Rows in doubt that stay as they are: a search for that document does not answer them any more. */
+  async unindex(set: ImportArchiveSet, rows: readonly number[], hmacs: readonly string[]): Promise<void> {
+    await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`UPDATE "import_archive_entries" e SET "document_hmac" = NULL, "updated_at" = now()
+        WHERE e."archive_id" = ${set.id} AND ${tenantSql({ store_id: set.run.store_id }, 'e')} AND e."row_number" = ANY(${[...rows]}::int[]) AND e."document_hmac" = ANY(${[...hmacs]}::text[])`,
+    );
   }
 
   /** Name of the original, in every import that has it, when it says who the person is. */
