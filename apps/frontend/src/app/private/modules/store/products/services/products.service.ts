@@ -337,10 +337,16 @@ export class ProductsService {
       );
   }
 
-  deleteProductVariant(variantId: number): Observable<void> {
+  /** Devuelve el aviso de los premios de fidelidad que quedan de ella, si los hay. */
+  deleteProductVariant(variantId: number): Observable<string | null> {
     return this.http
-      .delete<void>(`${this.apiUrl}/store/products/variants/${variantId}`)
-      .pipe(catchError(this.handleError));
+      .delete<
+        ApiResponse<{ loyalty_notice?: string } | null>
+      >(`${this.apiUrl}/store/products/variants/${variantId}`)
+      .pipe(
+        map((response) => response?.data?.loyalty_notice ?? null),
+        catchError(this.handleError),
+      );
   }
 
   // Gestión de Imágenes

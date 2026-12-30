@@ -23203,6 +23203,9 @@ model loyalty_programs {
   icon               String?   @db.VarChar(60)
   starts_at          DateTime? @db.Timestamptz(6)
   ends_at            DateTime? @db.Timestamptz(6)
+  /// Última pausa. Lo pagado antes de ella conserva su sello.
+  paused_at          DateTime? @db.Timestamptz(6)
+  resumed_at         DateTime? @db.Timestamptz(6)
   created_by         Int?
   updated_by         Int?
   created_at         DateTime  @default(now()) @db.Timestamptz(6)

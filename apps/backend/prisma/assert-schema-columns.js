@@ -43,10 +43,12 @@ const REQUIRED_COLUMNS = [
   // Prisma las nombra en cada lectura de mensajes: sin la migración, la Bandeja da 500.
   'crm_messages.edited_at',
   'crm_messages.body_before_edit',
-  // --- QUI-1492 tarjeta de fidelidad (20270626090400 y 20270626091100) ---
+  // --- QUI-1492 tarjeta de fidelidad (20270626090400, 20270626091100 y 20270704100000) ---
   'coupons.loyalty_reward_id',
   'coupons.max_units',
   'crm_campaigns.loyalty_program_id',
+  'loyalty_programs.paused_at',
+  'loyalty_programs.resumed_at',
   // --- QUI-1474 proveedor que atendió cada llamada de IA (20270622090500) ---
   // Se escribe en cada llamada de IA: sin la migración se pierde el registro.
   'ai_engine_logs.provider',

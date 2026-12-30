@@ -165,6 +165,7 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/public/subscriptions/public-plans.service.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
+src/domains/store/access-gate/access-gate.controller.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
 src/domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
@@ -401,6 +402,7 @@ src/domains/store/loyalty/loyalty-secrets.service.spec.ts
 src/domains/store/loyalty/passes/google/google-wallet.spec.ts
 src/domains/store/loyalty/passes/issuer-key.spec.ts
 src/domains/store/loyalty/passes/pass-images.service.spec.ts
+src/domains/store/loyalty/programs/program-rules.spec.ts
 src/domains/store/loyalty/rewards/loyalty-reward.rules.spec.ts
 src/domains/store/loyalty/rules/loyalty-rules.spec.ts
 src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts

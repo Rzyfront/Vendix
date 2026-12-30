@@ -212,6 +212,7 @@ const CRM_PERMISSION_ROUTES = new Set([
 ]);
 
 export const APPS_CATALOG_ROUTE = '/admin/apps';
+const LOYALTY_ROUTE = '/admin/marketing/loyalty';
 
 /**
  * Why a module is not on screen. Ordered from structural (the store simply
@@ -243,6 +244,8 @@ export interface ModuleVisibilityDiagnosis {
   detail: string;
   /** Route where the current user can lift the block, or `null` if they cannot. */
   fixPath: string | null;
+  /** Vendix has not opened it for this store: it is not even listed. */
+  unlisted?: true;
 }
 
 /**
@@ -379,7 +382,7 @@ export class MenuFilterService {
   private readonly authorizationGates$ = toObservable(
     computed(
       () =>
-        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.attendanceOn()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
+        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.attendanceOn()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.loyaltyOffered()}|${this.orgStoresFiscalSetupMarker()}`,
     ),
   );
 
@@ -460,6 +463,7 @@ export class MenuFilterService {
     Marketing: 'marketing',
     Promociones: 'marketing_promotions',
     Cupones: 'marketing_coupons',
+    Fidelidad: 'marketing_loyalty',
     Anuncios: 'marketing_anuncios',
 
     // STORE_ADMIN - Analíticas (padre + submódulos)
@@ -1747,6 +1751,15 @@ export class MenuFilterService {
         fixPath: null,
       };
     }
+    if (menuItem.route === LOYALTY_ROUTE && !this.loyaltyOffered()) {
+      return {
+        visible: false,
+        blockedBy: 'permission',
+        detail: 'Este módulo no está disponible en tu tienda.',
+        fixPath: null,
+        unlisted: true,
+      };
+    }
     if (menuItem.route === '/admin/pqrs' && this.storeHasPqrs() === false) {
       return {
         visible: false,
@@ -1863,6 +1876,9 @@ export class MenuFilterService {
       return false;
     }
     if (item.route === '/admin/reports/attendance' && !this.attendanceOn()) {
+      return false;
+    }
+    if (item.route === LOYALTY_ROUTE && !this.loyaltyOffered()) {
       return false;
     }
     if (item.route === '/admin/settings/ai-agents' && !this.canConfigureAiAgents()) {
@@ -2450,6 +2466,11 @@ export class MenuFilterService {
     return (item.panelUiAnyOf ?? []).filter(
       (key) => key !== 'orders_scheduled' || this.scheduledOrdersOn(),
     );
+  }
+
+  /** QUI-1492 · Vendix offers the loyalty card store by store. */
+  private loyaltyOffered(): boolean {
+    return this.accessGate.loyaltyAvailable?.() === true;
   }
 
   /** QUI-1375 · A store that does not keep attendance has no attendance report. */

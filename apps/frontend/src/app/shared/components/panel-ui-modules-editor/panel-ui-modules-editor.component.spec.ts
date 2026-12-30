@@ -286,6 +286,14 @@ describe('panelModulesTree', () => {
     expect(expected.filter((key) => !keys.includes(key))).toEqual([]);
   });
 
+  it('Fidelidad solo tiene interruptor si Vendix la ofrece a la tienda; lo demás no cambia (QUI-1492)', () => {
+    for (const apps of [true, false]) {
+      const keys = (loyalty: boolean) => panelModulesTree('STORE_ADMIN', apps, loyalty).flatMap(keysInside);
+      expect(keys(true)).toContain('marketing_loyalty');
+      expect(keys(false)).toEqual(keys(true).filter((key) => key !== 'marketing_loyalty'));
+    }
+  });
+
   it('con Apps apagado, «Tienda en línea» vuelve a ser una sola tarjeta', () => {
     const ecommerce = (apps: boolean) => panelModulesTree('STORE_ADMIN', apps).find((node) => node.key === 'ecommerce')!;
     expect(ecommerce(false).owns).toEqual(['ecommerce']);

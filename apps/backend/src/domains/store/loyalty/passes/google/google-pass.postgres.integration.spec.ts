@@ -15,6 +15,8 @@ import { OrderHistoryService } from '../../../orders/order-history/order-history
 import { LoyaltyCardsService } from '../../cards/loyalty-cards.service';
 import { LoyaltyTurnService } from '../../cards/loyalty-turn.service';
 import { LoyaltyLedgerService } from '../../ledger/loyalty-ledger.service';
+import { LoyaltyCatalogService } from '../../programs/loyalty-catalog.service';
+import { LoyaltyProgramsService } from '../../programs/loyalty-programs.service';
 import { LoyaltySecretsService } from '../../loyalty-secrets.service';
 import { LoyaltySettingsService } from '../../settings/loyalty-settings.service';
 import { IssuerHealthService } from '../issuer-health.service';
@@ -250,6 +252,57 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
     expect(sent).not.toContain(token);
     expect(sent).not.toContain(phone);
     expect(sent).not.toContain('Gómez');
+  });
+
+  it('lleva el producto de la sede donde se activó y el último día, y cambia cuando la tienda los cambia', async () => {
+    const [owner, branch] = [await world(), await world()];
+    await prisma.loyalty_program_stores.updateMany({ where: { store_id: branch.store_id }, data: { active: false } });
+    const { id: program_id } = await prisma.loyalty_programs.findUniqueOrThrow({ where: { public_id: owner.program_public_id } });
+    const product = async (store_id: number, name: string) =>
+      (await prisma.products.create({ data: { store_id, name, slug: `google-${run}-${++next}`, base_price: 20_000 } })).id;
+    await prisma.loyalty_program_versions.update({
+      where: { id: owner.version_id },
+      data: { reward_type: 'product', reward_value: null, reward_product_id: await product(owner.store_id, 'Hamburguesa') },
+    });
+    const programs = new LoyaltyProgramsService(
+      prisma, settings, new LoyaltyCatalogService(prisma, { signUrl: async () => undefined } as never), audit as never,
+    );
+    const actor = {
+      store_id: owner.store_id, organization_id, is_super_admin: true,
+      user_id: await newCustomer(owner.store_id, newPhone()),
+    };
+    const share = async (name: string) =>
+      programs.share(actor, program_id, {
+        store_id: branch.store_id, reward_product_id: await product(branch.store_id, name), reward_variant_id: null, earn_product_ids: [],
+      });
+    await share('Hamburguesa Norte');
+
+    const guest = { ...branch, version_id: owner.version_id };
+    const token = await enroll(guest);
+    await save(guest, token);
+    const texts = () =>
+      Object.fromEntries((onlyObject().textModulesData as Array<{ id: string; body: string }>).map(({ id, body }) => [id, body]));
+    expect(texts()).toMatchObject({ meta: 'Hamburguesa Norte gratis' });
+    expect(texts()).not.toHaveProperty('fin');
+
+    await programs.end(actor, program_id, '2099-07-31');
+    await drain();
+    expect(texts().fin).toBe('31 de julio de 2099. Los premios ganados valen hasta su fecha.');
+    await share('Perro Norte');
+    await drain();
+    expect(texts().meta).toBe('Perro Norte gratis');
+    await expect(loyalty.card(site(guest), token)).resolves.toMatchObject({ reward: { name: 'Perro Norte' }, ends_on: '2099-07-31' });
+    await programs.clearEnd(actor, program_id);
+    await drain();
+    expect(texts()).not.toHaveProperty('fin');
+
+    await programs.pause(actor, program_id);
+    await drain();
+    expect(texts()).toHaveProperty('pausa');
+    expect(JSON.stringify(onlyObject().textModulesData)).toContain('Tu tarjeta está en pausa');
+    await programs.activate(actor, program_id, true);
+    await drain();
+    expect(texts()).not.toHaveProperty('pausa');
   });
 
   it('una compra cambia el avance sola, sin sonar ni crear otro pase', async () => {

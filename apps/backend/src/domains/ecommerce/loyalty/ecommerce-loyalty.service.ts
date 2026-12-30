@@ -15,8 +15,10 @@ import {
   type LoyaltyProgram,
   type LoyaltyVersion,
   type OpenProgram,
+  storeReward,
 } from '../../store/loyalty/cards/loyalty-cards.service';
 import { GooglePassService } from '../../store/loyalty/passes/google/google-pass.service';
+import { rewardStores } from '../../store/loyalty/programs/program-stores';
 import {
   LoyaltyRewardsService,
   type PreparedLoyaltyReward,
@@ -244,18 +246,11 @@ export class EcommerceLoyaltyService {
         max_stamps_per_sale: version.max_stamps_per_sale,
         cooldown_minutes: version.cooldown_minutes,
       },
-      reward: {
-        type: version.reward_type,
-        name:
-          [version.reward_product?.name, version.reward_variant?.name].filter(Boolean).join(' · ') ||
-          null,
-        value: number(version.reward_value),
-        max_discount: number(version.reward_max_discount),
-        claim_days: version.claim_days,
-      },
+      reward: { ...storeReward(version, store_id), claim_days: version.claim_days },
       inactivity_months: version.inactivity_months,
       program_terms: version.terms_text,
-      many_stores: program.stores.length > 1,
+      many_stores: rewardStores(program).length > 1,
+      ...(await this.cards.validity(program)),
     };
   }
 

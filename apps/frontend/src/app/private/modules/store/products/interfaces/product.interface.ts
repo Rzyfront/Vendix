@@ -31,6 +31,8 @@ export enum ServicePricingType {
 
 export interface Product {
   id: number;
+  /** Al guardar: premios de fidelidad sin reclamar de las variantes que se quitaron. */
+  loyalty_notice?: string;
   store_id: number;
   // category_id removed
   brand_id?: number;

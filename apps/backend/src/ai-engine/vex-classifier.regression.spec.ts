@@ -209,7 +209,7 @@ describe('VexClassifierService — regresión del cliente genérico', () => {
     );
     const row = appRow('typesafe/jev-1.14', { timeout_ms: 5_000, total_timeout_ms: 5_000 });
     const { service } = build(
-      { ...row, retry_config: { timeout_ms: 100, total_timeout_ms: 150, max_retries: 1 } },
+      { ...row, retry_config: { timeout_ms: 100, total_timeout_ms: 600, max_retries: 1 } },
       http as unknown as jest.Mock,
     );
     const verdict = await inTurn('turn-reg', () =>

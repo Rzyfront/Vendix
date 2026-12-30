@@ -197,6 +197,7 @@ describe('ProductsService', () => {
     $transaction: jest.fn(),
     // `addImage` locks the product row to serialize concurrent additions.
     $queryRaw: jest.fn().mockResolvedValue([]),
+    $executeRaw: jest.fn().mockResolvedValue(0),
   };
 
   const mockVariantService = {
@@ -1405,6 +1406,63 @@ describe('ProductsService', () => {
         }
       },
     );
+  });
+
+  describe('QUI-1492 — quitar una presentación que es premio de fidelidad', () => {
+    const large = { id: 7, name: 'Grande', sku: 'CAFE-G', image_id: null, product_images: null };
+    const small = { ...large, id: 8, name: 'Pequeño', sku: 'CAFE-P' };
+    const save = (lean = true) => {
+      const existing = {
+        id: 1, store_id: 1, name: 'Café', sku: 'CAFE', base_price: 9000, usage_nature: 'sale', is_ingredient: false,
+        is_sellable: true, state: ProductState.ACTIVE, stock_levels: [], product_variants: [large, small],
+        product_images: [], _count: { product_variants: 2, product_images: 0, reviews: 0 },
+      };
+      const prisma = mockPrismaService as any;
+      prisma.products.findFirst.mockResolvedValue(existing);
+      prisma.products.update.mockResolvedValue(existing);
+      prisma.product_variants.findMany.mockResolvedValue([large, small]);
+      prisma.product_variants.findFirst.mockResolvedValue(small);
+      prisma.stock_levels.aggregate = jest.fn().mockResolvedValue({ _sum: { quantity_on_hand: 0 } });
+      prisma.stock_levels.deleteMany = jest.fn().mockResolvedValue({ count: 0 });
+      prisma.stock_reservations.findFirst.mockResolvedValue(null);
+      prisma.$transaction.mockImplementation((callback: (tx: unknown) => unknown) => callback(prisma));
+      return service.update(1, { variants: [{ id: 8, sku: 'CAFE-P', name: 'Pequeño' }] } as UpdateProductDto, {
+        lean, skip_embedding_event: true,
+      });
+    };
+    const offered = [{ platform: { enabled: true, all_stores: true }, blocked: [] }];
+
+    it('si es el premio de hoy, lo dice y no borra nada', async () => {
+      mockPrismaService.$queryRaw
+        .mockResolvedValueOnce([{ variant_id: 7, store_id: 1, owner_store_id: 1, is_current: true, is_owner: true, cards: 0 }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(offered);
+      await expect(save()).rejects.toMatchObject({
+        errorCode: 'LOYALTY_REWARD_VARIANT_IN_USE',
+        message: expect.stringContaining('«Grande» es el premio de tu tarjeta de fidelidad'),
+      });
+      expect(mockPrismaService.product_variants.delete).not.toHaveBeenCalled();
+    });
+
+    it('si quedan premios sin reclamar, guarda y dice cuántos', async () => {
+      mockPrismaService.$queryRaw
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ variant_id: 7, store_id: 1, owner_store_id: 1, earned: true, rewards: 2 }])
+        .mockResolvedValueOnce(offered);
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 1 } as never);
+      await expect(save(false)).resolves.toEqual({
+        id: 1,
+        loyalty_notice:
+          'Quedan 2 premios de fidelidad sin reclamar de «Grande». Los clientes los siguen viendo con ese nombre y en la caja descuentan lo que valían al ganarlos.',
+      });
+      expect(mockPrismaService.product_variants.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    });
+
+    it('si ya nadie la necesita, suelta la referencia y guarda', async () => {
+      await save();
+      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(3);
+      expect(mockPrismaService.product_variants.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    });
   });
 
   describe('QUI-1209 — registro del cambio de impuesto', () => {

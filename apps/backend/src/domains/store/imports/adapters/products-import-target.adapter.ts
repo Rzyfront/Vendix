@@ -618,6 +618,10 @@ const PRODUCT_DEPENDENTS: readonly ProbeDependent[] = [
   { table: 'stock_transfer_items', column: 'product_id', tenant: 'none' },
   { table: 'stock_reservations', column: 'product_id', tenant: 'organization_id', where: `d."status" = 'active'` },
   { table: 'bookings', column: 'product_id', tenant: 'store_id' },
+  // Tarjeta de fidelidad: el premio y lo que suma sello.
+  { table: 'loyalty_program_versions', column: 'reward_product_id', tenant: 'none' },
+  { table: 'loyalty_program_items', column: 'product_id', tenant: 'none' },
+  { table: 'loyalty_program_store_items', column: 'product_id', tenant: 'store_id' },
   { table: 'recipes', column: 'product_id', tenant: 'store_id', own_items: { entity: 'recipes', column: 'id' } },
   { table: 'inventory_movements', column: 'product_id', tenant: 'organization_id', source_module_column: 'source_module' },
 ];

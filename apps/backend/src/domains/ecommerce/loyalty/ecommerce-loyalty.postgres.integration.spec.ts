@@ -780,6 +780,133 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     await expect(see(w, 'inventado')).rejects.toMatchObject(NOT_FOUND);
   });
 
+  describe('una sede que ya no tiene la tarjeta', () => {
+    const ENDED = new Date(Date.now() - 86_400_000);
+    const withReward = async (w: World, token: string) => {
+      const { account } = await linkOf(token);
+      const expires_at = new Date(Date.now() + 10 * 86_400_000);
+      await prisma.loyalty_rewards.create({
+        data: {
+          organization_id, account_id: account.id, program_version_id: w.version_id, source: 'cycle', cycle_no: 1,
+          reward_type: 'percent', reward_value: 10, earned_store_id: w.store_id, expires_at,
+        },
+      });
+      return expires_at;
+    };
+    const leave = (w: World, stores: number[], left_at: Date) =>
+      prisma.loyalty_program_stores.updateMany({
+        where: { program_id: w.program_id, store_id: { in: stores } }, data: { active: false, left_at },
+      });
+    const names = async (ids: number[]) =>
+      (await prisma.stores.findMany({ where: { id: { in: ids } }, orderBy: { name: 'asc' } })).map(({ name }) => name);
+
+    it('con la tarjeta nueva ya activa, el enlace viejo abre y muestra el premio con su fecha', async () => {
+      const w = await world(2);
+      const token = await enroll(w, newPhone());
+      await confirm(w, token);
+      const expires_at = await withReward(w, token);
+      await prisma.loyalty_programs.update({ where: { id: w.program_id }, data: { status: 'ended', ends_at: ENDED } });
+      await leave(w, w.stores, ENDED);
+      await prisma.loyalty_programs.create({
+        data: {
+          organization_id, owner_store_id: w.store_id, name: 'Nueva', status: 'active',
+          stores: { create: w.stores.map((store_id) => ({ store_id })) },
+        },
+      });
+      for (const store_id of w.stores) {
+        await expect(loyalty.card(site(store_id), token)).resolves.toMatchObject({
+          ended: true, many_stores: true, can_redeem: true, rewards: [{ type: 'percent', expires_at }],
+        });
+      }
+    });
+
+    it('si se retiró antes del final, dice en cuáles tiendas se reclaman los premios', async () => {
+      const w = await world(4);
+      const token = await enroll(w, newPhone());
+      const [owner, gone, off, open] = w.stores;
+      await leave(w, [gone], ENDED);
+      await prisma.store_loyalty_settings.update({ where: { store_id: off }, data: { enabled: false } });
+      const left = { errorCode: 'LOYALTY_CARD_STORE_LEFT', response: { details: { stores: await names([owner, open]) } } };
+      await expect(loyalty.card(site(gone), token)).rejects.toMatchObject(left);
+      await expect(
+        cards.confirmAtCounter({
+          card_public_id: (await linkOf(token)).public_id, store_id: gone, user_id: await cashier(),
+        }),
+      ).rejects.toMatchObject(left);
+      await expect(see(w, token)).resolves.toMatchObject({ many_stores: true });
+
+      // También cuando el programa termina después de su salida.
+      await prisma.loyalty_programs.update({ where: { id: w.program_id }, data: { ends_at: new Date() } });
+      await expect(loyalty.card(site(gone), token)).rejects.toMatchObject(left);
+
+      // Sin una sede que los entregue, o con el enlace eliminado, no hay a dónde mandarla.
+      await prisma.store_loyalty_settings.updateMany({ where: { store_id: { in: [owner, open] } }, data: { enabled: false } });
+      await expect(loyalty.card(site(gone), token)).rejects.toMatchObject(NOT_FOUND);
+      await prisma.store_loyalty_settings.updateMany({ where: { store_id: { in: [owner, open] } }, data: { enabled: true } });
+      await loyalty.close(site(w.store_id), token);
+      await expect(loyalty.card(site(gone), token)).rejects.toMatchObject(NOT_FOUND);
+    });
+  });
+
+  it('con el programa en pausa la tarjeta lo dice, confirmada o no, y el premio sigue', async () => {
+    const w = await world();
+    const token = await enroll(w, newPhone());
+    const status = (value: string, ends_at: Date | null = null) =>
+      prisma.loyalty_programs.update({ where: { id: w.program_id }, data: { status: value, ends_at } });
+    await expect(see(w, token)).resolves.toMatchObject({ paused: false });
+    await status('paused');
+    await expect(see(w, token)).resolves.toMatchObject({ paused: true, verified: false });
+    await confirm(w, token);
+    await expect(see(w, token)).resolves.toMatchObject({ paused: true, can_redeem: true });
+    // Terminado manda sobre la pausa.
+    await status('paused', new Date(Date.now() - 1_000));
+    await expect(see(w, token)).resolves.toMatchObject({ paused: false, ended: true });
+    await status('active');
+    await expect(see(w, token)).resolves.toMatchObject({ paused: false });
+  });
+
+  it('la oferta y la tarjeta dicen el último día en la hora de la tienda dueña, y cuándo ya terminó', async () => {
+    const w = await world(2);
+    const token = await enroll(w, newPhone());
+    await expect(see(w, token)).resolves.toMatchObject({ starts_on: null, ends_on: null, ended: false });
+    // En Tokio ya es el día siguiente: manda la hora de la dueña.
+    await prisma.stores.update({ where: { id: w.stores[1] }, data: { timezone: 'Asia/Tokyo' } });
+    const until = (ends_at: string) =>
+      prisma.loyalty_programs.update({ where: { id: w.program_id }, data: { starts_at: LONG_AGO, ends_at: new Date(ends_at) } });
+    await until('2099-08-01T04:59:59.999Z');
+    const dates = { starts_on: '2025-12-31', ends_on: '2099-07-31', ended: false };
+    for (const store_id of w.stores) {
+      await expect(loyalty.offer(site(store_id))).resolves.toMatchObject(dates);
+      await expect(loyalty.card(site(store_id), token)).resolves.toMatchObject(dates);
+    }
+    await until('2026-02-01T04:59:59.999Z');
+    await expect(loyalty.offer(site(w.store_id))).resolves.toBeNull();
+    await expect(see(w, token)).resolves.toMatchObject({ ends_on: '2026-01-31', ended: true });
+  });
+
+  it('cada sede dice su propio producto de premio, con su presentación', async () => {
+    const w = await world(2);
+    const token = await enroll(w, newPhone());
+    const product = (store_id: number, name: string) =>
+      prisma.products.create({ data: { store_id, name, slug: `premio-${run}-${++next}`, base_price: 20_000 } });
+    const own = await product(w.stores[0], 'Hamburguesa');
+    const equal = await product(w.stores[1], 'Hamburguesa Norte');
+    const variant = await prisma.product_variants.create({
+      data: { product_id: equal.id, sku: `doble-${run}-${++next}`, name: 'Doble' },
+    });
+    await prisma.loyalty_program_versions.update({
+      where: { id: w.version_id },
+      data: {
+        reward_type: 'product', reward_value: null, reward_product_id: own.id,
+        store_items: { create: { store_id: w.stores[1], role: 'reward', product_id: equal.id, variant_id: variant.id } },
+      },
+    });
+    for (const [store_id, name] of [[w.stores[0], 'Hamburguesa'], [w.stores[1], 'Hamburguesa Norte · Doble']] as const) {
+      await expect(loyalty.offer(site(store_id))).resolves.toMatchObject({ reward: { name } });
+      await expect(loyalty.card(site(store_id), token)).resolves.toMatchObject({ reward: { name } });
+    }
+  });
+
   describe('permiso de promociones', () => {
     const NO = ['opted_out', 'opted_out', 'opted_out'];
     const YES = ['opted_in', 'opted_in', 'opted_in'];
