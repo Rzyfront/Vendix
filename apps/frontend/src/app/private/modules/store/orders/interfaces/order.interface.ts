@@ -217,7 +217,7 @@ export interface Order {
    */
   kds_delivery_pending_item_ids?: number[];
   /**
-   * QUI-1507 — cocina física: productos que no se preparan y van en la comanda.
+   * QUI-1507 — cocina física e híbrida: productos que no se preparan y van en la comanda.
    * Se envían con «Enviar a cocina», pero la orden no espera por ellos.
    */
   kitchen_paper_pending_item_ids?: number[];

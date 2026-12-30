@@ -97,6 +97,8 @@ export interface StoreProductRef {
   /** Solo los lee la vista previa del handler; el árbol no los usa. */
   product_type?: string | null;
   kds_id?: number | null;
+  kds_delivery?: boolean | null;
+  paper_delivery?: boolean | null;
 }
 
 export const DIRECT_VARIANT_AXES: Array<{ field: string; label: string }> = [

@@ -26,6 +26,9 @@ describe('QUI-1512 — hoja de corrección de notas y «Para llevar»', () => {
       order?: Record<string, unknown>;
       tickets?: any[];
       tasks?: any[];
+      restaurant?: Record<string, unknown>;
+      lines?: any[];
+      events?: any[];
     } = {},
   ) => {
     const settings = {
@@ -33,6 +36,7 @@ describe('QUI-1512 — hoja de corrección de notas y «Para llevar»', () => {
         kitchen_mode: o.mode ?? 'physical',
         kds_delivery_mode: 'off',
         kitchen_auto_fire: { enabled: o.autoFire ?? true },
+        ...o.restaurant,
       },
     };
     const tasks = o.tasks ?? [{ kitchen_ticket_id: 90, ...PRINTED }];
@@ -54,8 +58,8 @@ describe('QUI-1512 — hoja de corrección de notas y «Para llevar»', () => {
           tasks.find((t) => t.kitchen_ticket_id === where.kitchen_ticket_id) ?? null),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      order_events: { findMany: jest.fn().mockResolvedValue([]) },
-      order_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue(o.events ?? []) },
+      order_items: { findMany: jest.fn().mockResolvedValue(o.lines ?? []) },
     };
     const record = jest.fn().mockResolvedValue({ id: 7 });
     const sheets = await queueDetailCorrectionsInTx(tx, {
@@ -138,6 +142,41 @@ describe('QUI-1512 — hoja de corrección de notas y «Para llevar»', () => {
       { document_id: '90:correction:details:7', central: false },
     ]);
     expect((await run({ mode: 'hybrid', tasks: [] })).sheets).toEqual([]);
+  });
+
+  describe('QUI-1518 — híbrida: lo que no se prepara', () => {
+    const onScreen = ticket(90, [], {
+      items: [{ order_item_id: 1, status: 'pending', is_delivery_only: true }],
+    });
+    const line = { id: 1, product_id: 500, product_variant_id: null, quantity: 2, cancelled_at: null, delivered_at: null };
+    const paper = {
+      mode: 'hybrid',
+      lines: [line],
+      events: [{
+        event_type: 'kitchen_fired',
+        order_item_id: null,
+        payload: {
+          ticket_ids: [90],
+          paper_items: [{ order_item_id: 1, product_id: 500, product_variant_id: null, quantity: 2 }],
+        },
+      }],
+    };
+
+    it('lo que solo está «Por entregar» en la pantalla no saca hoja', async () => {
+      const off = { ...paper, tickets: [onScreen], restaurant: { kds_delivery_mode: 'all' } };
+      expect((await run(off)).sheets).toEqual([]);
+    });
+
+    it.each([
+      ['pendiente', line, {}],
+      ['entregado solo', { ...line, delivered_at: new Date() }, { auto_delivery: true }],
+    ])('lo elegido para el papel sí se corrige (%s)', async (_label, item, extra) => {
+      const on = {
+        ...paper, lines: [item], tickets: [ticket(90, [])],
+        restaurant: { paper_delivery_mode: 'all', ...extra },
+      };
+      expect((await run(on)).sheets.map((s) => s.document_id)).toEqual(['90:correction:details:7']);
+    });
   });
 
   it('en un domicilio «Para llevar» no cambia el papel; la nota de la orden sí', async () => {

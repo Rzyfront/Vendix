@@ -186,7 +186,7 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
-  /** QUI-1507: cocina física, productos que van en la comanda sin prepararse y faltan por enviar. */
+  /** QUI-1507: cocina física e híbrida, productos que van en la comanda sin prepararse y faltan por enviar. */
   kitchen_paper_pending_item_ids?: number[];
   /** QUI-1507: comandas ya enviadas con esos productos. */
   kitchen_paper_ticket_ids?: number[];

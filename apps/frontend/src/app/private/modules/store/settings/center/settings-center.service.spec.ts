@@ -376,14 +376,15 @@ describe('Acceso a Configuración por rol', () => {
     expect(await industry('restaurant', 'retail')).toContain('despachos');
   });
 
-  it('QUI-1514 · en cocina física, qué incluir en la comanda está en «Cocina»; con pantalla, donde siempre', async () => {
+  it('QUI-1514 · qué incluir en la comanda está en «Cocina» si se imprime; en Virtual no (QUI-1518)', async () => {
     const kitchen = async (kitchenMode?: Person['kitchenMode'], industries = ['restaurant']) =>
       groupIds(await accessOf({ role: 'owner', industries, kitchenMode }));
 
     const physical = await kitchen('physical');
     expect(physical).toEqual(jasmine.arrayContaining(['cocina', 'comanda-en-papel']));
     expect(physical).not.toContain('pantallas-cocina');
-    for (const mode of [undefined, 'virtual', 'hybrid'] as const) {
+    expect(await kitchen('hybrid')).toEqual(jasmine.arrayContaining(['comanda-en-papel', 'pantallas-cocina']));
+    for (const mode of [undefined, 'virtual'] as const) {
       const withScreen = await kitchen(mode);
       expect(withScreen).withContext(`${mode}`).toContain('pantallas-cocina');
       expect(withScreen).withContext(`${mode}`).not.toContain('comanda-en-papel');

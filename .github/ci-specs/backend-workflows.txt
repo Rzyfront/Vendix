@@ -231,6 +231,7 @@ src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
 src/domains/store/analytics/utils/reversal-reason.util.spec.ts
 src/domains/store/brands/brands.service.spec.ts
 src/domains/store/bulk-import/bulk-import.module.spec.ts
+src/domains/store/bulk-import/handlers/products-bulk-import.handler.kitchen.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
 src/domains/store/cash-registers/cash-registers.service.spec.ts

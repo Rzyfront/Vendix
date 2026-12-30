@@ -582,6 +582,8 @@ const REQUIRED_COLUMNS = [
   // QUI-1278 — entrega por KDS (20270418090000): toda lectura de products y de
   // tickets de cocina nombra estas columnas; sin ellas catálogo y KDS dan 500.
   'products.kds_delivery',
+  // QUI-1518 — comanda física (20270630090000): mismo caso que la anterior.
+  'products.paper_delivery',
   'kitchen_ticket_items.is_delivery_only',
   // QUI-1333 (migración 20270421090000): unidades canceladas de una comanda
   // viva; Prisma la selecciona en toda lectura de kitchen_ticket_items (KDS).

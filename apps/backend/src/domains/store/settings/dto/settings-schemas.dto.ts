@@ -1981,11 +1981,22 @@ export class RestaurantSettingsDto {
     example: 'off',
     required: false,
     description:
-      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Virtual kitchen only.',
+      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Kitchens with a KDS screen (virtual and hybrid).',
   })
   @IsOptional()
   @IsIn(['off', 'selected', 'all'])
   kds_delivery_mode?: 'off' | 'selected' | 'all';
+
+  @ApiProperty({
+    enum: ['off', 'selected', 'all'],
+    example: 'off',
+    required: false,
+    description:
+      'QUI-1518 — list products that are not prepared on the paper kitchen ticket. `off` (default): nothing is listed; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Physical and hybrid kitchens; independent of `kds_delivery_mode`.',
+  })
+  @IsOptional()
+  @IsIn(['off', 'selected', 'all'])
+  paper_delivery_mode?: 'off' | 'selected' | 'all';
 
   @ApiProperty({
     example: false,

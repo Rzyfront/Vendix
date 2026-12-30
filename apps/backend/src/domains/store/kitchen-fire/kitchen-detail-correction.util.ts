@@ -173,7 +173,7 @@ export async function queueDetailCorrectionsInTx(
       table_id: true,
       auto_printed_at: true,
       manual_printed_at: true,
-      items: { select: { order_item_id: true, status: true } },
+      items: { select: { order_item_id: true, status: true, is_delivery_only: true } },
     },
   });
   if (tickets.length === 0) return [];
@@ -205,7 +205,7 @@ export async function queueDetailCorrectionsInTx(
   });
   // Física con «Entregas automáticas»: el plato queda entregado al enviarse, pero va en el papel.
   const showsDelivered = physical && (await loadAutoDeliveryStore(tx, store_id, settings)) != null;
-  const paper = physical ? await loadKitchenPaper(tx, store_id, order_id, { settings }) : null;
+  const paper = await loadKitchenPaper(tx, store_id, order_id, { settings });
 
   /** Línea viva → comandas en papel que la traen. */
   const onPaper = tickets
@@ -221,8 +221,10 @@ export async function queueDetailCorrectionsInTx(
         ...ticket.items
           .filter(
             (item) =>
-              !(DEAD_KITCHEN_ITEM_STATES as readonly string[]).includes(item.status) ||
-              (showsDelivered && item.status === 'delivered'),
+              // QUI-1518 — en híbrida lo «Por entregar» es de la pantalla, no del papel.
+              (physical || !item.is_delivery_only) &&
+              (!(DEAD_KITCHEN_ITEM_STATES as readonly string[]).includes(item.status) ||
+                (showsDelivered && item.status === 'delivered')),
           )
           .map((item) => item.order_item_id),
         ...(paper?.sends ?? [])
@@ -231,7 +233,7 @@ export async function queueDetailCorrectionsInTx(
               send.ticket_id === ticket.id &&
               send.quantity > 0 &&
               !send.line.cancelled_at &&
-              (!send.line.delivered_at || showsDelivered),
+              (!send.line.delivered_at || paper?.autoDelivery),
           )
           .map((send) => send.line.id),
       ]),

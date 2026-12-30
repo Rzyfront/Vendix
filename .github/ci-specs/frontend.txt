@@ -547,6 +547,7 @@
 **/products/pages/product-create-page/product-create-page.retried-photo.spec.ts
 **/products/pages/product-create-page/product-create-page.state-options.spec.ts
 **/products/products.component.url-filters.spec.ts
+**/products/utils/product-kds-delivery.util.spec.ts
 **/products/utils/product-list-url.util.spec.ts
 **/products/utils/product-stock-display.util.spec.ts
 **/products/utils/product.utils.spec.ts
@@ -629,6 +630,7 @@
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/kitchen-fire.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
+**/restaurant-ops/kds/utils/printable-tickets.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
 **/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
 **/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts

@@ -325,8 +325,11 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     const printsDelivered =
       isPhysical && (await loadAutoDeliveryStore(this.prisma, storeId)) != null;
     // QUI-1507 — lo que se entrega sin preparar y salió (o sale) en papel.
+    const isHybrid = kitchenMode === 'hybrid';
     const paper =
-      isPhysical && order?.id ? await loadKitchenPaper(this.prisma, storeId, order.id) : null;
+      (isPhysical || isHybrid) && order?.id
+        ? await loadKitchenPaper(this.prisma, storeId, order.id)
+        : null;
     if (detail && detailChanges) {
       sheetItems = await this.detailItems(storeId, ticket, detail, detailChanges, isPhysical, paper);
     } else if (cancelledSheet) {
@@ -360,6 +363,9 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
         },
       });
       sheetItems = siblings.flatMap((t) => t.items || []);
+    } else if (isHybrid && !correction) {
+      // QUI-1518 — lo «Por entregar» es de la pantalla: el papel tiene su ajuste.
+      sheetItems = sheetItems.filter((it: any) => !it.is_delivery_only);
     }
     if (correction) {
       sheetItems = [...sheetItems, ...paperItemOfLine(paper, -correction.kitchenTicketItemId)];
@@ -368,10 +374,13 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       const sent = paper.sends.filter(
         (send) =>
           !send.line.cancelled_at &&
-          (send.ticket_id === ticket.id || (!only_round && !send.line.delivered_at)),
+          (send.ticket_id === ticket.id ||
+            (isPhysical && !only_round && !send.line.delivered_at)),
       );
       sheetItems = [...sheetItems, ...kitchenPaperItems(sent)];
     }
+    // Pidieron imprimir desde la pantalla un ticket que solo tiene «Por entregar».
+    if (isHybrid && !cancelledSheet && !detail && sheetItems.length === 0) sheetItems = ticket.items || [];
     const orderItems = sheetItems;
     // Física guarda todo en la estación por defecto: el área sale del producto.
     // En virtual e híbrida el ticket ya es de una sola estación.
@@ -397,6 +406,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     const orderNotes: string | undefined = order?.notes?.trim() || undefined;
     const sheet = await this.describeSheet(storeId, ticket, sheetItems, orderItems, {
       isPhysical,
+      isHybrid,
       stationId: sheetStation && stationSheet ? stationSheet.kdsId : null,
       correction,
       cancelled: cancelledSheet != null,
@@ -596,8 +606,11 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
             },
           })
         ).flatMap((t) => t.items as any[])
-      : ticket.items;
-    const sent = (paper?.sends ?? []).filter((send) => !send.line.cancelled_at);
+      : // QUI-1518 — lo «Por entregar» de la pantalla no está en la comanda.
+        ticket.items.filter((it: any) => !it.is_delivery_only);
+    const sent = (paper?.sends ?? []).filter(
+      (send) => !send.line.cancelled_at && (isPhysical || send.ticket_id === ticket.id),
+    );
     return oneRowPerLine(
       [...kitchenItems, ...kitchenPaperItems(sent)].filter(
         (it) =>
@@ -622,6 +635,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     orderItems: any[],
     opts: {
       isPhysical: boolean;
+      isHybrid: boolean;
       stationId: number | null;
       correction: ReturnType<typeof parseKitchenCorrectionDocumentId>;
       cancelled: boolean;
@@ -706,7 +720,12 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       info.rest = kitchenRestLabel(
         opts.isPhysical
           ? await this.otherStations(ticket, orderItems, opts.stationId)
-          : await this.otherTickets(storeId, ticket, fires.together.get(ticket.id) ?? []),
+          : await this.otherTickets(
+              storeId,
+              ticket,
+              fires.together.get(ticket.id) ?? [],
+              opts.isHybrid,
+            ),
       );
     } catch (error) {
       this.logger.warn(`Comanda ${ticket.id}: sin ronda ni resto (${(error as Error)?.message})`);
@@ -742,15 +761,23 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
   }
 
   /** Virtual e híbrida: las áreas de las comandas que salieron en el mismo envío. */
-  private async otherTickets(storeId: number, ticket: any, together: number[]): Promise<string[]> {
+  private async otherTickets(
+    storeId: number,
+    ticket: any,
+    together: number[],
+    isHybrid: boolean,
+  ): Promise<string[]> {
     const ids = together.filter((id) => id !== ticket.id);
     if (ids.length === 0) return [];
     const tickets = await this.prisma.kitchen_tickets.findMany({
       where: { id: { in: ids }, store_id: storeId, order_id: ticket.order_id },
-      select: { kds_id: true, kds: { select: { name: true } }, items: { select: { status: true } } },
+      select: { kds_id: true, kds: { select: { name: true } }, items: { select: { status: true, is_delivery_only: true } } },
     });
+    // QUI-1518 — en híbrida lo «Por entregar» de la pantalla no tiene comanda.
+    const onSheet = (it: { status: string; is_delivery_only: boolean }) =>
+      isLiveItem(it) && !(isHybrid && it.is_delivery_only);
     return tickets
-      .filter((t) => t.kds_id !== ticket.kds_id && t.items.some(isLiveItem))
+      .filter((t) => t.kds_id !== ticket.kds_id && t.items.some(onSheet))
       .map((t) => t.kds?.name ?? '');
   }
 

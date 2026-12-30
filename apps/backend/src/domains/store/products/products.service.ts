@@ -4775,6 +4775,7 @@ export class ProductsService {
       kds: product.kds,
       // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
       kds_delivery: product.kds_delivery ?? null,
+      paper_delivery: product.paper_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
       booking_stations: bookingStations,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen

@@ -2914,7 +2914,7 @@ export class PaymentsService {
         // fire de arriba ya los envió en su mismo ticket; sin platos se envían
         // aquí. No toca inventario. Un pedido programado espera la agenda.
         let kdsDeliveryTicketIds: number[] = [];
-        // QUI-1507 — cocina física: cuántos productos salieron solo en papel.
+        // QUI-1507 — cuántos productos salieron en la hoja sin prepararse.
         let paperItemCount = 0;
         if (
           !createPosPaymentDto.is_draft &&
