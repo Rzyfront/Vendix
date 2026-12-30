@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, Injector, OnInit, computed, inject, input, output, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { environment } from '../../../../../../../environments/environment';
@@ -11,6 +11,7 @@ import {
 } from '../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { MONEY_REFUND_ISSUE_TEXT, moneyRefundIssue } from '../order-money-refund-modal/money-refund-notice.util';
+import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import {
   cancelDeliveredBody,
   readCancelSurplus,
@@ -45,6 +46,8 @@ interface CancelDeliveredResponse {
   data?: {
     item_cancel_stale?: boolean;
     returned_surplus?: ReturnedSurplus;
+    /** QUI-1507 — comanda física que ya salió con más unidades. */
+    kitchen_correction_document_ids?: string[];
     /** No se pudo ajustar el impuesto que los pagos anteriores ya asentaron. */
     tax_review_needed?: boolean;
   } | null;
@@ -69,6 +72,7 @@ export class DeliveredItemCancellationComponent implements OnInit {
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   readonly target = input.required<DeliveredCancellationTarget>();
 
@@ -194,6 +198,10 @@ export class DeliveredItemCancellationComponent implements OnInit {
                 ? `${units} de ${target.quantity} canceladas; quedan ${target.quantity - units}`
                 : 'Producto cancelado',
             );
+          }
+          const corrections = response?.data?.kitchen_correction_document_ids;
+          if (corrections?.length) {
+            this.injector.get(KitchenTicketPrintService).printCorrection(corrections);
           }
           if (returned && !this.warnReturned(returned)) {
             this.toast.success(

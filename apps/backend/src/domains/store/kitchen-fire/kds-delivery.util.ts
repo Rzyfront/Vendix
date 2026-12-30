@@ -68,6 +68,21 @@ export function resolveKdsDeliveryStorePolicy(
   return { enabled, mode };
 }
 
+/**
+ * QUI-1507 — cocina física: la misma elección de la tienda y del producto decide
+ * qué se lista en la comanda de papel (`kitchen-paper.util.ts`). Nada más.
+ */
+export function resolveKitchenPaperPolicy(facts: KdsDeliveryStoreFacts): KdsDeliveryStorePolicy {
+  const restaurant = (facts.settings as { restaurant?: Record<string, unknown> } | null)
+    ?.restaurant;
+  const mode = normalizeKdsDeliveryMode(restaurant?.kds_delivery_mode);
+  const enabled =
+    mode !== 'off' &&
+    storeIsRestaurant(facts.industries as string[] | null | undefined) &&
+    normalizeKitchenMode(restaurant?.kitchen_mode) === 'physical';
+  return { enabled, mode };
+}
+
 export interface KdsDeliveryLineFacts {
   /** null = línea personalizada (sin producto de catálogo). */
   product: { product_type: string | null; kds_delivery: boolean | null } | null;
@@ -101,7 +116,7 @@ export function isKdsDeliveryLine(
 }
 
 /** Estados en los que una orden ya no recibe líneas nuevas en el KDS (mismos del fire). */
-const TERMINAL_ORDER_STATES = new Set([
+export const TERMINAL_ORDER_STATES = new Set([
   'cancelled',
   'refunded',
   'shipped',

@@ -1185,7 +1185,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             id: 'voz-cocina', name: 'Pantallas y voz', hint: 'Vista, tamaño y voz', keywords: 'kds comandas',
             labels: [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
-              'Qué anunciar', 'Enviar al KDS productos que no se preparan', 'Estaciones que imprimen',
+              'Qué anunciar', 'Enviar al KDS productos que no se preparan',
+              'Incluir en la comanda productos que no se preparan', 'Estaciones que imprimen',
               'Usar voz en el KDS de esta tienda', 'Esta pantalla',
               'Pedir confirmación al cambiar el estado de un ticket',
             ],

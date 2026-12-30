@@ -902,6 +902,8 @@ export class TableSessionPageComponent extends TableAccountActions implements On
         ids.add(row.kitchen_ticket_id);
       }
     }
+    // QUI-1507 — física imprime la primera: los platos van antes.
+    for (const id of this.session()?.order?.kitchen_paper_ticket_ids ?? []) ids.add(id);
     return Array.from(ids);
   });
 

@@ -4,6 +4,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
+  kitchenPaperItems,
+  loadKitchenPaper,
+  paperItemOfLine,
+} from '../../kitchen-fire/kitchen-paper.util';
+import {
   DEAD_KITCHEN_ITEM_STATES,
   kitchenItemStationId,
   kitchenStationDocumentId,
@@ -423,13 +428,21 @@ export class PrintDestinationsService {
       this.separates(routes, general) &&
       (await resolveKitchenMode(this.prisma, ticket.store_id)) === 'physical';
 
+    // QUI-1507 — lo que va en papel sin prepararse también tiene su área.
+    const paper = separates
+      ? await loadKitchenPaper(this.prisma, ticket.store_id, ticket.order_id)
+      : null;
+
     let sheets: { document_id: string; kds_id: number }[];
     if (station) {
       sheets = [{ document_id, kds_id: station.kdsId }];
     } else if (!separates) {
       sheets = [{ document_id, kds_id: ticket.kds_id }];
     } else if (correction) {
-      const item = ticket.items.find((i) => i.id === correction.kitchenTicketItemId);
+      const { kitchenTicketItemId } = correction;
+      const item = [...ticket.items, ...paperItemOfLine(paper, -kitchenTicketItemId)].find(
+        (i) => i.id === kitchenTicketItemId,
+      );
       sheets = [{ document_id, kds_id: kitchenItemStationId(item ?? {}, ticket.kds_id) }];
     } else {
       // Automática: solo las áreas con platos en ESTA ronda. Manual: todas las
@@ -449,7 +462,16 @@ export class PrintDestinationsService {
               })
             ).flatMap((t) => t.items);
       const pending = new Set<number>(
-        [...items.filter(isLive), ...own].map((i) => kitchenItemStationId(i, ticket.kds_id)),
+        [
+          ...items.filter(isLive),
+          ...own,
+          ...kitchenPaperItems(
+            (paper?.sends ?? []).filter(
+              (send) =>
+                send.ticket_id === ticket.id || (trigger !== 'auto' && !send.line.delivered_at),
+            ),
+          ).filter(isLive),
+        ].map((i) => kitchenItemStationId(i, ticket.kds_id)),
       );
       sheets = [...pending]
         .sort((a, b) => a - b)

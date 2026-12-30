@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   expandProduction,
@@ -809,6 +810,17 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
       expect.objectContaining({ allowScheduled: true }),
     );
     expect(scheduledOrders.transitionInTx).toHaveBeenCalled();
+    expect((res as any).fired).toMatchObject({ kitchen_ticket_ids: [9] });
+  });
+
+  it('QUI-1507: en cocina física sale solo el papel y el pedido no cambia de estado', async () => {
+    const { service, kitchenFire, scheduledOrders } = build({ items: [] });
+    kitchenFire.sendPendingDeliveryLines.mockResolvedValue({ kitchen_ticket_ids: [9], paper_only: true });
+    jest
+      .spyOn(service as any, 'confirmWithoutKitchen')
+      .mockRejectedValue(new VendixHttpException(ErrorCodes.SCHED_NOTHING_TO_SEND));
+    const res = await service.sendToKitchen(7);
+    expect(scheduledOrders.transitionInTx).not.toHaveBeenCalled();
     expect((res as any).fired).toMatchObject({ kitchen_ticket_ids: [9] });
   });
 

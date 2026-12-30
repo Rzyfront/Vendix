@@ -373,6 +373,7 @@ src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-table-note.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
 src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
+src/domains/store/kitchen-fire/kitchen-paper.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts

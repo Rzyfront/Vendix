@@ -77,17 +77,19 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
                   (changed)="draft.update('restaurant', { kds_voice_enabled: $event })"
                 />
               </app-setting-row>
+            }
+            @if (canChangeSettings()) {
               <app-setting-row
                 settingId="entrega-kds"
                 entry="voz-cocina"
-                name="Enviar al KDS productos que no se preparan"
-                hint="Como agua o gaseosa, para marcarlos «Entregar»"
+                [name]="deliveryText().name"
+                [hint]="deliveryText().hint"
                 layout="stacked"
               >
                 <app-setting-choice
                   [options]="deliveryModes"
                   [value]="draft.restaurant().kds_delivery_mode ?? 'off'"
-                  ariaLabel="Enviar al KDS productos que no se preparan"
+                  [ariaLabel]="deliveryText().name"
                   (changed)="draft.update('restaurant', { kds_delivery_mode: $event })"
                 />
               </app-setting-row>
@@ -116,10 +118,26 @@ export class RestaurantIndustryPage {
     { value: 'selected', label: 'Los que yo elija' },
     { value: 'all', label: 'Todos los físicos' },
   ];
+  protected readonly canChangeSettings = computed(() =>
+    this.auth.hasPermission('store:settings:update'),
+  );
+  private readonly isPhysical = computed(
+    () => this.draft.restaurant().kitchen_mode === 'physical',
+  );
   /** Same rule as Comandas: only with screens, and who may change the store settings. */
   protected readonly canChangeScreens = computed(
-    () =>
-      this.draft.restaurant().kitchen_mode !== 'physical' &&
-      this.auth.hasPermission('store:settings:update'),
+    () => !this.isPhysical() && this.canChangeSettings(),
+  );
+  /** QUI-1507 — una sola elección: con pantalla van al KDS; en papel, a la comanda. */
+  protected readonly deliveryText = computed(() =>
+    this.isPhysical()
+      ? {
+          name: 'Incluir en la comanda productos que no se preparan',
+          hint: 'Como agua o gaseosa: salen al final, en «Para entregar»',
+        }
+      : {
+          name: 'Enviar al KDS productos que no se preparan',
+          hint: 'Como agua o gaseosa, para marcarlos «Entregar»',
+        },
   );
 }
