@@ -107,6 +107,20 @@ describe('VoiceRecorder (QUI-1524)', () => {
     expect(encoder.start).not.toHaveBeenCalled();
   });
 
+  it('stops asking for the permission once it is granted, while the recorder loads', async () => {
+    const { voice, encoder } = setup();
+    let ready!: () => void;
+    encoder.start.and.returnValue(new Promise<void>((resolve) => (ready = resolve)));
+    const started = voice.start();
+    expect(voice.state()).toBe('starting');
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(encoder.start).toHaveBeenCalled();
+    expect(voice.state()).toBe('preparing');
+    ready();
+    expect(await started).toBeNull();
+    expect(voice.state()).toBe('recording');
+  });
+
   it('stops alone at 5 minutes, or if the microphone is lost, and the note can still be sent', async () => {
     const { voice, track, encoder, at } = setup();
     await voice.start();

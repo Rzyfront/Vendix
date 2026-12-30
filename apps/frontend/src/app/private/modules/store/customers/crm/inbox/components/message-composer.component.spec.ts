@@ -6,7 +6,7 @@ import { ToastService } from '../../../../../../../shared/components';
 import { CrmInboxService, CrmQuickRepliesService } from '../crm-inbox.service';
 import { CrmConversation, CrmQuickReply } from '../crm-inbox.interface';
 import { filterQuickReplies, insertQuickReply, slashToken } from '../crm-quick-replies.utils';
-import { VoiceRecorder } from '../voice-recorder';
+import { VoiceRecorder, VoiceRecorderState } from '../voice-recorder';
 import { MessageComposerComponent } from './message-composer.component';
 
 const REPLIES: CrmQuickReply[] = [
@@ -78,7 +78,7 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
         { provide: ToastService, useValue: toast },
       ],
     });
-    const state = signal<'idle' | 'starting' | 'recording' | 'stopped'>('idle');
+    const state = signal<VoiceRecorderState>('idle');
     const seconds = signal(0);
     const voice = {
       state,
@@ -650,6 +650,30 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       await click(fixture, 'Enviar nota de voz');
       expect(toast.error.calls.mostRecent().args[0]).toContain('No se pudo guardar');
       expect(inbox.uploadAttachment).not.toHaveBeenCalled();
+    });
+
+    it('says what it is waiting for, and does not offer to send a note that is too short', async () => {
+      const ctx = setup();
+      const { fixture, host, voice } = ctx;
+      const status = () => host.querySelector('[data-testid="voice-status"]')?.textContent;
+      await settle(fixture);
+      voice.state.set('starting');
+      await settle(fixture);
+      expect(status()).toContain('Permite el uso del micrófono');
+      voice.state.set('preparing');
+      await settle(fixture);
+      expect(status()).toContain('Preparando el micrófono');
+      expect(host.querySelector('[data-testid="voice-time"]')).toBeNull();
+
+      voice.seconds.set(0.4);
+      voice.state.set('stopped');
+      await settle(fixture);
+      expect(status()).toContain('Descártala y graba otra');
+      expect(status()).not.toContain('Envíala');
+      expect(button(host, 'Enviar nota de voz')!.disabled).toBeTrue();
+      voice.seconds.set(4);
+      await settle(fixture);
+      expect(status()).toContain('Envíala o descártala');
     });
 
     it('changing the chat throws the recording away', async () => {

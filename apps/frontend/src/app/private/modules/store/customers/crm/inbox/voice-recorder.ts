@@ -20,8 +20,12 @@ export const OPUS_RECORDER_LOADER = new InjectionToken<() => Promise<typeof Reco
   { providedIn: 'root', factory: () => () => import('opus-recorder').then((module) => module.default) },
 );
 
-/** `stopped`: nothing else is recorded, but the note can still be sent. */
-export type VoiceRecorderState = 'idle' | 'starting' | 'recording' | 'stopped';
+/**
+ * `starting`: waiting for the permission. `preparing`: already granted, the
+ * recorder is loading. `stopped`: nothing else is recorded, but the note can
+ * still be sent.
+ */
+export type VoiceRecorderState = 'idle' | 'starting' | 'preparing' | 'recording' | 'stopped';
 
 interface Capture {
   context: AudioContext;
@@ -72,6 +76,7 @@ export class VoiceRecorder implements OnDestroy {
       });
       // Cancelled while the browser was asking for the permission.
       if (this.capture !== capture) return this.discard(capture);
+      this._state.set('preparing');
       const OpusRecorder = await this.loadRecorder();
       if (this.capture !== capture) return this.discard(capture);
       const recorder = new OpusRecorder({

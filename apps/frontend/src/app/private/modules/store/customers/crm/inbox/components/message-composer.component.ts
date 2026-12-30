@@ -290,7 +290,7 @@ function sendErrorText(error: unknown, uploading: File | null): string {
           @if (voice.state() === 'recording') {
             <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-error" aria-hidden="true"></span>
           }
-          @if (voice.state() !== 'starting') {
+          @if (voice.state() === 'recording' || voice.state() === 'stopped') {
             <span class="shrink-0 text-sm font-semibold tabular-nums text-[var(--color-text-primary)]" data-testid="voice-time">{{ voiceTime() }}</span>
           }
           <span class="min-w-0 flex-1 text-xs text-[var(--color-text-secondary)]" role="status" data-testid="voice-status">
@@ -541,9 +541,12 @@ export class MessageComposerComponent {
     switch (this.voice.state()) {
       case 'starting':
         return 'Permite el uso del micrófono…';
+      case 'preparing':
+        return 'Preparando el micrófono…';
       case 'recording':
         return 'Grabando…';
       default:
+        if (!this.voice.longEnough()) return 'La grabación se detuvo muy pronto. Descártala y graba otra.';
         return this.voice.seconds() >= VOICE_NOTE_MAX_SECONDS
           ? 'Llegó al máximo de 5 minutos. Envíala o descártala.'
           : 'La grabación se detuvo. Envíala o descártala.';
