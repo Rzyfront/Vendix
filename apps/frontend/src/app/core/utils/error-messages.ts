@@ -1736,8 +1736,6 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El plato cambió de estado. Actualiza cocina.',
   KITCHEN_TICKET_INVALID_STATE:
     'No se puede realizar esta transición en el estado actual del ticket de cocina.',
-  KITCHEN_TICKET_NO_RECIPE:
-    'Este plato no tiene una receta activa: adjunta una receta antes de iniciar la preparación.',
   KITCHEN_TICKET_CANNOT_REVERT:
     'El ticket está en su estado inicial y no se puede revertir.',
   KITCHEN_TICKET_REVERT_ORDER_FINISHED:
