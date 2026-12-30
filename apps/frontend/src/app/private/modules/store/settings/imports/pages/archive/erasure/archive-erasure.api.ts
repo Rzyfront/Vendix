@@ -31,11 +31,21 @@ export type ImportAttachmentsStep =
   | { kind: 'saving' }
   | { kind: 'saved'; result: ImportAttachmentsSaved };
 
+/** `null`: whoever asks may not open that set, and only how much there is is said. */
 export interface ImportPersonSet {
-  archive_id: number;
+  archive_id: number | null;
   label: string;
-  import_number: number;
+  import_number: number | null;
   rows: number;
+  mentions: number;
+}
+
+export interface ImportPersonKept {
+  id: number;
+  archive_id: number | null;
+  label: string;
+  import_number: number | null;
+  file_name: string | null;
 }
 
 /** What the store has of a person, or what was erased. */
@@ -47,8 +57,17 @@ export interface ImportPersonImpact {
   mentions: number;
   same_name: number;
   attachments: number;
+  attachment_ids: number[];
+  /** They may be of the person and stay: also of somebody else, or of another import. */
+  kept: ImportPersonKept[];
   originals: number;
+  original_ids: number[];
+  unread_original_ids: number[];
   sets: ImportPersonSet[];
+  /** Rows with that figure as the number of a voucher or a code: not touched. */
+  same_figure: ImportPersonSet[];
+  /** Left by a deletion that was cut. */
+  unfinished: ImportPersonSet[];
   names: string[];
   about: ImportPersonSet[];
   blocked: ImportPersonSet[];
@@ -56,13 +75,27 @@ export interface ImportPersonImpact {
   unseen: { open: number; failed: number; unread: number; unlinked: number } | null;
 }
 
-const COUNTS = ['rows', 'by_index', 'by_content', 'same_invoice', 'mentions', 'same_name', 'attachments', 'originals'] as const;
+const COUNTS = ['rows', 'by_index', 'by_content', 'same_invoice', 'mentions', 'same_name'] as const;
+
+const once = (a: readonly number[], b: readonly number[]): number[] => [...new Set([...a, ...b])];
 
 function together(a: ImportPersonImpact, b: ImportPersonImpact): ImportPersonImpact {
+  const attachment_ids = once(a.attachment_ids, b.attachment_ids);
+  const original_ids = once(a.original_ids, b.original_ids);
+  const kept = [...a.kept, ...b.kept].filter((file, at, all) => !attachment_ids.includes(file.id) && all.findIndex((one) => one.id === file.id) === at);
   return {
     ...b,
     ...(Object.fromEntries(COUNTS.map((key) => [key, a[key] + b[key]])) as Pick<ImportPersonImpact, (typeof COUNTS)[number]>),
+    // The same file may come up in two parts: it is one.
+    attachments: attachment_ids.length,
+    attachment_ids,
+    kept,
+    originals: original_ids.length,
+    original_ids,
+    unread_original_ids: once(a.unread_original_ids, b.unread_original_ids),
     sets: [...a.sets, ...b.sets],
+    same_figure: [...a.same_figure, ...b.same_figure],
+    unfinished: [...a.unfinished, ...b.unfinished],
     names: [...new Set([...a.names, ...b.names])].slice(0, 20),
     about: [...a.about, ...b.about],
     blocked: [...a.blocked, ...b.blocked],

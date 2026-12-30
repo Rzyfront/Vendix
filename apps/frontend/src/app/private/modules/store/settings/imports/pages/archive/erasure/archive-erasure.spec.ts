@@ -14,8 +14,8 @@ const BASE = `${environment.apiUrl}/store/imports/archive`;
 const LIST = `${BASE}/7/attachments`;
 
 const impact = (over: Partial<ImportPersonImpact> = {}): ImportPersonImpact => ({
-  rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, originals: 0,
-  sets: [], names: [], about: [], blocked: [], next: null, unseen: { open: 0, failed: 0, unread: 0, unlinked: 0 }, ...over,
+  rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, attachment_ids: [], kept: [], originals: 0,
+  original_ids: [], unread_original_ids: [], sets: [], same_figure: [], unfinished: [], names: [], about: [], blocked: [], next: null, unseen: { open: 0, failed: 0, unread: 0, unlinked: 0 }, ...over,
 });
 
 /**
@@ -174,7 +174,7 @@ describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
     });
 
     it('lo que todavía no se puede tocar no se da por borrado', async () => {
-      const waiting = impact({ blocked: [{ archive_id: 7, label: 'Ventas', import_number: 9, rows: 2 }] });
+      const waiting = impact({ blocked: [{ archive_id: 7, label: 'Ventas', import_number: 9, rows: 2, mentions: 0 }] });
       await look(impact({ rows: 1, by_index: 1 }));
       await type('ELIMINAR');
       button('Borrar sus datos')!.click();
@@ -182,6 +182,40 @@ describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
       expect(text()).toContain('Todavía quedan datos por borrar');
       expect(text()).toContain('Repite la solicitud más tarde');
       expect(text()).not.toContain('Borramos');
+    });
+
+    it('antes de borrar dice en qué datos está, y lo que no se va a tocar', async () => {
+      const set = { archive_id: 7, label: 'Ventas', import_number: 9, rows: 1, mentions: 2 };
+      await look(impact({
+        rows: 1, by_index: 1, mentions: 2, originals: 1, original_ids: [4], unread_original_ids: [4], sets: [set],
+        same_figure: [{ ...set, label: 'Productos', rows: 3, mentions: 0 }],
+        kept: [{ id: 5, archive_id: 7, label: 'Ventas', import_number: 9, file_name: 'CE-7.pdf' }],
+      }));
+      expect(el().querySelector('[data-testid="person-sets"]')!.textContent).toContain('Ventas (importación #9): 1 fila y 2 de otras personas que la nombran');
+      expect(text()).toContain('código o número de comprobante en 3 filas de: Productos (importación #9)');
+      expect(text()).toContain('CE-7.pdf en Ventas (importación #9)');
+      expect(text()).toContain('Alguno no se pudo leer completo');
+    });
+
+    it('con un borrado que se cortó no dice que no hay nada, y deja terminarlo', async () => {
+      await look(impact({ unfinished: [{ archive_id: 7, label: 'Ventas', import_number: 9, rows: 0, mentions: 0 }] }));
+      expect(text()).not.toContain('No encontramos datos');
+      expect(text()).toContain('Un borrado anterior se cortó');
+      await type('eliminar');
+      button('Borrar sus datos')!.click();
+      await give(erasure(), impact());
+      expect(text()).toContain('Borramos sus datos');
+      expect(text()).toContain('hace menos de 7 días');
+    });
+
+    it('el mismo original y el mismo documento en dos partes se cuentan una vez', async () => {
+      const component = render(ImportArchivePersonModalComponent);
+      await type('52.123.456');
+      button('Buscar sus datos')!.click();
+      const file = { id: 5, archive_id: 7, label: 'Ventas', import_number: 9, file_name: 'FV-1.pdf' };
+      await give(preview(), impact({ rows: 1, original_ids: [4], originals: 1, attachment_ids: [], kept: [file], next: 7, unseen: null }));
+      await give(preview(), impact({ rows: 1, original_ids: [4], originals: 1, attachment_ids: [5], attachments: 1 }));
+      expect(component.seen()).toEqual(jasmine.objectContaining({ rows: 2, originals: 1, attachments: 1, kept: [] }));
     });
 
     it('si se corta, lo dice y se puede repetir', async () => {

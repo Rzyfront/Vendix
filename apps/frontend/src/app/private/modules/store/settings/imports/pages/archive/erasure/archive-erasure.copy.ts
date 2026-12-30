@@ -73,13 +73,27 @@ export const IMPORT_ERASURE_COPY = {
   personAttachments: (n: number): string => plural(n, 'documento adjunto', 'documentos adjuntos'),
   personOriginals: (n: number): string =>
     n === 1 ? '1 archivo original completo, porque no se puede editar' : `${importThousands(n)} archivos originales completos, porque no se pueden editar`,
+  personUnreadOriginal: 'Alguno no se pudo leer completo: lo que solo está en ese archivo, también de otras personas, se pierde. Descárgalo antes si lo necesitas.',
+  personWhere: 'Dónde están',
+  personSet: (label: string, number: number | null, rows: number, mentions: number): string =>
+    [
+      `${label}${number === null ? '' : ` (importación #${number})`}`,
+      [rows > 0 ? plural(rows, 'fila', 'filas') : '', mentions > 0 ? `${importThousands(mentions)} de otras personas que la nombran` : ''].filter(Boolean).join(' y '),
+    ].filter(Boolean).join(': '),
+  personMoreSets: (n: number): string => `y ${importThousands(n)} más`,
   personExcels: 'Los Excel ya armados de estos datos: se pueden pedir de nuevo',
   personStays: 'Las filas de las demás personas siguen guardadas. Los clientes, ventas y productos que ya cargaste en Vendix no cambian.',
   personSame: (n: number): string => `Borrar también ${plural(n, 'fila', 'filas')} con el mismo nombre y sin documento`,
   personSameHelp: (names: readonly string[]): string => `${names.join(', ')}. Puede ser otra persona que se llama igual.`,
   personAbout: (sets: string): string => `Su documento también está en el título de: ${sets}. Si todo ese archivo es de esa persona, elimínalo completo en «Descargar».`,
   personBlocked: (n: number): string =>
-    `${plural(n, 'grupo de datos', 'grupos de datos')} con información de esta persona todavía no se ${n === 1 ? 'puede' : 'pueden'} tocar: su importación aún no termina de guardarse. Repite la solicitud más tarde.`,
+    `${plural(n, 'grupo de datos', 'grupos de datos')} con información de esta persona todavía no se ${n === 1 ? 'puede' : 'pueden'} tocar: su importación no quedó guardada completa. Repite la solicitud más tarde; si sigue igual, escríbenos a soporte.`,
+  personUnfinished: 'Un borrado anterior se cortó y quedaron restos guardados. Confirma para terminarlo.',
+  personSameFigure: (n: number, sets: string): string =>
+    `Ese mismo número también aparece como código o número de comprobante en ${plural(n, 'fila', 'filas')} de: ${sets}. No ${n === 1 ? 'la tocamos' : 'las tocamos'}, porque puede ser de otra persona. Revísa${n === 1 ? 'la' : 'las'}.`,
+  personKept: (n: number, files: string): string =>
+    `${plural(n, 'documento adjunto', 'documentos adjuntos')} no se ${n === 1 ? 'borra' : 'borran'}, porque ${n === 1 ? 'puede' : 'pueden'} ser también de otra persona: ${files}. Revísa${n === 1 ? 'lo' : 'los'}.`,
+  personTemporary: 'Si importaste un archivo con esta persona hace menos de 7 días, su copia temporal de revisión se borra sola al cumplirlos.',
   personOpen: (n: number): string =>
     `${plural(n, 'importación', 'importaciones')} todavía se ${n === 1 ? 'está' : 'están'} guardando. Repite la búsqueda cuando ${n === 1 ? 'termine' : 'terminen'}.`,
   personFailed: (n: number): string => `${plural(n, 'importación no se guardó', 'importaciones no se guardaron')} bien y no pudimos revisarla${n === 1 ? '' : 's'} toda${n === 1 ? '' : 's'}. Escríbenos a soporte.`,

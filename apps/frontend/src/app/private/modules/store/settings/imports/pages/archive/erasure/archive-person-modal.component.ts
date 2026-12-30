@@ -9,7 +9,7 @@ import { InputComponent } from '../../../../../../../../shared/components/input/
 import { ModalComponent } from '../../../../../../../../shared/components/modal/modal.component';
 import { SpinnerComponent } from '../../../../../../../../shared/components/spinner/spinner.component';
 import { archiveErrorText } from '../archive-error';
-import { ImportArchiveErasureApi, type ImportPersonImpact } from './archive-erasure.api';
+import { ImportArchiveErasureApi, type ImportPersonImpact, type ImportPersonSet } from './archive-erasure.api';
 import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
 
 /**
@@ -34,6 +34,7 @@ import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
             <p class="text-base font-semibold text-text-primary">{{ nothingErased() ? copy.personLeft : copy.personDone(erased.rows) }}</p>
             @if (!nothingErased()) {
               <p class="mt-1 text-sm text-text-secondary">{{ copy.personDoneHelp }}</p>
+              <p class="mt-1 text-sm text-text-secondary">{{ copy.personTemporary }}</p>
             }
           </div>
         } @else if (seen(); as found) {
@@ -58,10 +59,26 @@ import { IMPORT_ERASURE_COPY } from './archive-erasure.copy';
                   <li>{{ copy.personAttachments(found.attachments) }}</li>
                 }
                 @if (found.originals > 0) {
-                  <li>{{ copy.personOriginals(found.originals) }}</li>
+                  <li>
+                    {{ copy.personOriginals(found.originals) }}
+                    @if (found.unread_original_ids.length > 0) {
+                      <span class="block text-xs font-semibold text-text-primary">{{ copy.personUnreadOriginal }}</span>
+                    }
+                  </li>
                 }
                 <li>{{ copy.personExcels }}</li>
               </ul>
+              @if (found.sets.length > 0) {
+                <h5 class="mt-3 text-xs font-bold text-text-primary">{{ copy.personWhere }}</h5>
+                <ul class="mt-1 flex flex-col gap-1 break-words text-xs text-text-secondary" data-testid="person-sets">
+                  @for (set of found.sets.slice(0, maxSets); track $index) {
+                    <li>{{ copy.personSet(set.label, set.import_number, set.rows, set.mentions) }}</li>
+                  }
+                  @if (found.sets.length > maxSets) {
+                    <li>{{ copy.personMoreSets(found.sets.length - maxSets) }}</li>
+                  }
+                </ul>
+              }
               <p class="mt-3 text-xs text-text-secondary">{{ copy.personStays }}</p>
             </section>
             @if (sameName() > 0) {
@@ -129,6 +146,8 @@ export class ImportArchivePersonModalComponent {
   readonly closed = output<boolean>();
 
   readonly copy = IMPORT_ERASURE_COPY;
+  /** Sets and files named before «y N más». */
+  readonly maxSets = 10;
   readonly document = signal('');
   readonly busy = signal<'searching' | 'erasing' | null>(null);
   readonly seen = signal<ImportPersonImpact | null>(null);
@@ -144,21 +163,24 @@ export class ImportArchivePersonModalComponent {
 
   readonly nothing = computed(() => {
     const seen = this.seen();
-    return seen !== null && seen.rows + seen.mentions + seen.attachments + seen.originals + seen.about.length === 0;
+    return seen !== null && seen.rows + seen.mentions + seen.attachments + seen.originals === 0 && seen.about.length === 0 && seen.unfinished.length === 0;
   });
   readonly nothingErased = computed(() => {
     const done = this.done();
-    return done !== null && done.rows + done.mentions + done.attachments + done.originals === 0 && done.blocked.length > 0;
+    return done !== null && done.rows + done.mentions + done.attachments + done.originals === 0 && done.blocked.length + done.unfinished.length > 0;
   });
   readonly canErase = computed(() => this.seen() !== null && !this.done() && !this.nothing());
   /** What the person has to know before and after: where nobody could look. */
   readonly notes = computed(() => {
     const impact = this.done() ?? this.seen();
     if (!impact) return [];
-    const { about, blocked, unseen } = impact;
-    const named = [...new Set(about.map((set) => `${set.label} (importación #${set.import_number})`))].join(', ');
+    const { about, blocked, kept, same_figure, unfinished, unseen } = impact;
+    const figures = same_figure.reduce((rows, set) => rows + set.rows, 0);
     return [
-      about.length > 0 ? this.copy.personAbout(named) : '',
+      unfinished.length > 0 ? this.copy.personUnfinished : '',
+      figures > 0 ? this.copy.personSameFigure(figures, this.listed(same_figure.map((set) => this.nameOf(set)))) : '',
+      kept.length > 0 ? this.copy.personKept(kept.length, this.listed(kept.map((file) => [file.file_name, this.nameOf(file)].filter(Boolean).join(' en ')))) : '',
+      about.length > 0 ? this.copy.personAbout(this.listed(about.map((set) => this.nameOf(set)))) : '',
       blocked.length > 0 ? this.copy.personBlocked(blocked.length) : '',
       unseen && unseen.open > 0 ? this.copy.personOpen(unseen.open) : '',
       unseen && unseen.failed > 0 ? this.copy.personFailed(unseen.failed) : '',
@@ -166,6 +188,15 @@ export class ImportArchivePersonModalComponent {
       unseen && unseen.unlinked > 0 ? this.copy.personUnlinked(unseen.unlinked) : '',
     ].filter(Boolean);
   });
+
+  private nameOf(set: Pick<ImportPersonSet, 'label' | 'import_number'>): string {
+    return this.copy.personSet(set.label, set.import_number, 0, 0);
+  }
+
+  private listed(names: readonly string[]): string {
+    const all = [...new Set(names)];
+    return [all.slice(0, this.maxSets).join(', '), all.length > this.maxSets ? this.copy.personMoreSets(all.length - this.maxSets) : ''].filter(Boolean).join(' ');
+  }
 
   readonly mayClose = (): boolean => this.busy() !== 'erasing';
 
@@ -199,7 +230,7 @@ export class ImportArchivePersonModalComponent {
   erase(): void {
     const seen = this.seen();
     if (!seen || this.busy()) return;
-    const typed = this.typed().trim();
+    const typed = this.typed().trim().toUpperCase();
     if (typed !== this.copy.word) {
       this.mismatch.set(true);
       return;

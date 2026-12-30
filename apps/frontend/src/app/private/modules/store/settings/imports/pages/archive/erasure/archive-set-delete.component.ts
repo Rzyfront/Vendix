@@ -101,7 +101,7 @@ export class ImportArchiveSetDeleteComponent {
 
   remove(): void {
     if (this.deleting()) return;
-    const typed = this.typed().trim();
+    const typed = this.typed().trim().toUpperCase();
     if (typed !== this.copy.word) {
       this.mismatch.set(true);
       return;
