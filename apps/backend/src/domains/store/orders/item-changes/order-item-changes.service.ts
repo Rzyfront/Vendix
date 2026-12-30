@@ -810,7 +810,7 @@ export class OrderItemChangesService {
       requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
     // Las pantallas de cocina abiertas muestran la nota y la marca nuevas.
-    for (const ticketId of new Set(
+    for (const ticketId of new Set<number>(
       plan.details.lines.flatMap((d) => plan.ticketsByLine.get(d.order_item_id) ?? []),
     )) {
       await this.kitchenFireService.emitTicketUpdatedEvent(ticketId);
