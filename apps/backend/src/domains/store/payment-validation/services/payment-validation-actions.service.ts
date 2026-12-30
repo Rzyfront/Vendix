@@ -18,6 +18,7 @@ import {
 } from '../../payments/utils/order-balance-sync.util';
 import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
 import { PAYMENT_CONFIRMED_EVENT, type PaymentConfirmedEvent } from '../contracts/payment-events.contract';
+import { emitCollectedChanged } from './collected-changed.util';
 import {
   NoticeCandidate,
   parseValidatableRef,
@@ -494,6 +495,7 @@ export class PaymentValidationActionsService {
       );
       if (record) await this.addEvent(ctx, record.id, 'not_arrived', reason, { payment_ref: ref }, tx);
     });
+    emitCollectedChanged(this.events, this.logger, { store_id: ctx.storeId, payment_ref: ref, status: 'not_arrived' });
     await this.audit.log({
       userId: ctx.userId,
       storeId: ctx.storeId,

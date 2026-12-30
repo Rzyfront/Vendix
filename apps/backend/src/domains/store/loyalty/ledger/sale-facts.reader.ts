@@ -26,6 +26,8 @@ export interface LoyaltySale extends Omit<LoyaltySaleFacts, 'lines'> {
   store_id: number;
   /** El cliente que tenía la venta cuando se pagó. */
   customer_id: number | null;
+  /** Los cobros que siguen vigentes; el último es `paid_at`. */
+  payment_dates: Date[];
   /** El cliente se inscribió desde el enlace de esta misma compra. */
   enrolled_from_sale: boolean;
   lines: Array<
@@ -120,12 +122,13 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
     ? await creditPaidTowardSale(tx, { ...order, payments }, abonos.lost)
     : getPaidTowardSale({ ...order, payments }).toNumber();
   const unpaid = Number(order.grand_total) - paid;
-  const paid_at = latest([
+  const payment_dates = [
     ...settled
       .filter((payment) => !missing.has(payment.id))
       .map((payment) => payment.paid_at ?? payment.created_at),
     ...(abonos?.dates ?? []),
-  ]);
+  ].filter((date): date is Date => date != null);
+  const paid_at = latest(payment_dates);
 
   let balance_due: number;
   if (abonos) {
@@ -199,6 +202,7 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
     void: UNPAID_STATES.includes(order.state),
     balance_due: Math.round(balance_due * 100) / 100,
     paid_at,
+    payment_dates,
     lines,
     // Sin saldo y aun así con dinero de menos: lo que una ruta no entregó o, a
     // crédito, lo que una nota o una cuota condonada dejó de cobrar.
@@ -327,6 +331,7 @@ async function readLayaway(tx: Tx, source: LoyaltySource): Promise<LoyaltySale |
     void: plan.state === 'cancelled' || plan.state === 'defaulted',
     balance_due: completed ? lost : Number(plan.total_amount),
     paid_at: completed ? plan.completed_at : null,
+    payment_dates: completed && plan.completed_at ? [plan.completed_at] : [],
     lines: plan.layaway_items.map((item) => ({
       product_id: item.product_id,
       variant_id: item.product_variant_id,
