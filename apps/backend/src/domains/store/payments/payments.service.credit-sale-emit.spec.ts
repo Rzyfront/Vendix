@@ -546,9 +546,12 @@ describe('PaymentsService credit_sale.created emission (QUI-540)', () => {
     expect(cancelled).toHaveLength(closed);
     if (!closed) return;
     expect(cancelled[0][0]).toMatchObject({ where: { state: 'pending' }, data: { state: 'cancelled' } });
-    expect(orderHistory.record).toHaveBeenCalledWith(tx, expect.objectContaining({
-      type: 'payment_cancelled', orderId: 10, paymentId: 61, payload: { reported: true, registered_as_payment_id: null },
-    }));
+    const recorded = orderHistory.record.mock.calls.find(([, event]) => event.type === 'payment_cancelled');
+    // Jest no compara un `Proxy` por igualdad: se exige la misma transacción por identidad.
+    expect(recorded?.[0]).toBe(tx);
+    expect(recorded?.[1]).toMatchObject({
+      orderId: 10, paymentId: 61, payload: { reported: true, registered_as_payment_id: null },
+    });
   });
 
   it('no emite credit_sale.created si el $transaction rechaza', async () => {
