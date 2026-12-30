@@ -36,7 +36,10 @@ export interface TrashQuery {
 /** One call empties a part; `next` says where the following one continues. */
 export interface EmptyTrashResult {
   deleted: number;
+  /** In use: they stay on purpose. */
   kept: number;
+  /** An unexpected error: they can be tried again. */
+  failed: number;
   next: string | null;
 }
 

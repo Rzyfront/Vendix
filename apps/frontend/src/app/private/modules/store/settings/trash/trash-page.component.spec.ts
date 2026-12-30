@@ -130,19 +130,33 @@ describe('Papelera de reciclaje', () => {
     await fixture.whenStable();
     modal()!.typed.set('ELIMINAR');
     modal()!.confirm();
-    const step = async (cursor: string | undefined, data: { deleted: number; kept: number; next: string | null }) => {
+    const step = async (cursor: string | undefined, data: { deleted: number; kept: number; failed: number; next: string | null }) => {
       const request = http.expectOne(`${URL}/empty`);
       expect(request.request.body.confirmation).toBe('ELIMINAR');
       expect(request.request.body.cursor).toBe(cursor);
       request.flush({ data });
       await settle();
     };
-    await step(undefined, { deleted: 2, kept: 0, next: 'products:9' });
-    await step('products:9', { deleted: 1, kept: 2, next: null });
-    await step(undefined, { deleted: 1, kept: 1, next: null });
-    await step(undefined, { deleted: 0, kept: 1, next: null });
+    await step(undefined, { deleted: 2, kept: 0, failed: 0, next: 'products:9' });
+    await step('products:9', { deleted: 1, kept: 2, failed: 0, next: null });
+    await step(undefined, { deleted: 1, kept: 1, failed: 0, next: null });
+    await step(undefined, { deleted: 0, kept: 1, failed: 0, next: null });
     await answer([BLOCKED]);
     expect(toast.success).toHaveBeenCalledOnceWith('Se eliminó para siempre: 4 elementos. Se conservó: 1 elemento.');
+  });
+
+  it('si algo falla al vaciar, dice cuánto se eliminó y cuánto falta, sin decir que está en uso', async () => {
+    await open([item(), BLOCKED]);
+    void page().empty();
+    for (const deleted of [2, 0]) {
+      http.expectOne(`${URL}/empty`).flush({ data: { deleted, kept: 1, failed: 1, next: null } });
+      await settle();
+    }
+    await answer([BLOCKED]);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledOnceWith(
+      'Se eliminó para siempre: 2 elementos. Se conservó: 1 elemento. No se pudo eliminar: 1 elemento. Inténtalo de nuevo.',
+    );
   });
 
   it('si el servidor lo rechaza, explica el motivo y vuelve a cargar la lista', async () => {

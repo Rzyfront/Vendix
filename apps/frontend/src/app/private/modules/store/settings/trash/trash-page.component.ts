@@ -330,22 +330,28 @@ export class TrashPageComponent {
     this.progress.set('Vaciando la papelera…');
     let deleted = 0;
     let kept = 0;
+    let failed = 0;
     try {
       for (let pass = 0; pass < MAX_PASSES; pass++) {
         const before = deleted;
         let next: string | null = null;
         kept = 0;
+        failed = 0;
         do {
           const part: EmptyTrashResult = await firstValueFrom(this.api.empty(next));
           deleted += part.deleted;
           kept += part.kept;
+          failed += part.failed;
           next = part.next;
           if (this.left) return;
           this.progress.set(`Vaciando la papelera… ${elements(deleted)}`);
         } while (next);
-        if (!kept || deleted === before) break;
+        if (!(kept + failed) || deleted === before) break;
       }
-      if (deleted) this.toast.success(`Se eliminó para siempre: ${elements(deleted)}.${kept ? ` Se conservó: ${elements(kept)}.` : ''}`);
+      const done = deleted ? `Se eliminó para siempre: ${elements(deleted)}.` : '';
+      const stayed = kept ? ` Se conservó: ${elements(kept)}.` : '';
+      if (failed) this.toast.error(`${done}${stayed} No se pudo eliminar: ${elements(failed)}. Inténtalo de nuevo.`.trim());
+      else if (deleted) this.toast.success(done + stayed);
       else this.toast.info('No se eliminó nada: todo lo que queda está en uso.');
     } catch (error) {
       if (this.left) return;

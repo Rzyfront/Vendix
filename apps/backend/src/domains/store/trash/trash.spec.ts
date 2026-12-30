@@ -36,7 +36,7 @@ describe('Papelera de reciclaje', () => {
 
   it('sin tienda en la sesión no lee nada', async () => {
     const prisma = { $queryRaw: jest.fn() };
-    await expect(new TrashService(prisma as never).list({ page: 1, limit: 20 })).rejects.toMatchObject({
+    await expect(new TrashService(prisma as never, {} as never).list({ page: 1, limit: 20 })).rejects.toMatchObject({
       errorCode: 'STORE_CONTEXT_001',
     });
     expect(prisma.$queryRaw).not.toHaveBeenCalled();

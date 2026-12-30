@@ -5,6 +5,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import type { TrashQueryDto } from './dto/trash.dto';
 import { deleteInspected, inspectTrash, readTrashCatalog } from './trash-engine';
+import { TrashProductLeftoversService, type ProductLeftovers } from './trash-product-leftovers.service';
 import { TRASH_DEFINITIONS, TRASH_TYPES, type TrashType } from './trash-types';
 
 export interface TrashItem {
@@ -28,13 +29,16 @@ export interface TrashPage {
 }
 export interface EmptyTrashResult {
   deleted: number;
+  /** In use: they stay on purpose. */
   kept: number;
+  /** An unexpected error: they can be tried again. */
+  failed: number;
   /** Where to continue; `null` when the pass is over. */
   next: string | null;
 }
 
 type Row = Omit<TrashItem, 'type_label' | 'blocked_reason' | 'deleted_by'> & { deleted_by_id: number | null };
-type Outcome = { done: true } | { done: false; missing: boolean; reason: string };
+type Outcome = { done: true; leftovers: ProductLeftovers | null } | { done: false; missing: boolean; reason: string };
 
 /** One call of "empty" stops here and hands over a cursor: nginx cuts at 60 s. */
 const EMPTY_BUDGET_MS = 20_000;
@@ -47,7 +51,10 @@ const IN_USE = 'No se puede eliminar porque otros registros lo están usando.';
 export class TrashService {
   private readonly logger = new Logger(TrashService.name);
 
-  constructor(private readonly prisma: GlobalPrismaService) {}
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly leftovers: TrashProductLeftoversService,
+  ) {}
 
   async list(query: TrashQueryDto): Promise<TrashPage> {
     const storeId = this.storeId();
@@ -94,13 +101,13 @@ export class TrashService {
 
   /**
    * Deletes everything that can be deleted, each item in its own transaction:
-   * one that is in use stays without stopping the rest.
+   * one that is in use, or that fails, stays without stopping the rest.
    */
   async empty(cursor?: string): Promise<EmptyTrashResult> {
     const storeId = this.storeId();
     const deadline = Date.now() + EMPTY_BUDGET_MS;
     const catalog = await readTrashCatalog(this.prisma);
-    const result: EmptyTrashResult = { deleted: 0, kept: 0, next: null };
+    const result: EmptyTrashResult = { deleted: 0, kept: 0, failed: 0, next: null };
     const [startType, startId] = this.parseCursor(cursor);
 
     for (const type of TRASH_TYPES.slice(TRASH_TYPES.indexOf(startType))) {
@@ -114,13 +121,25 @@ export class TrashService {
         ).map((row) => row.id);
         if (!ids.length) break;
         // One look at the whole batch spares a transaction for each one in use.
-        const { blocked } = await inspectTrash(this.prisma, type, storeId, ids, { catalog });
+        const blocked = await inspectTrash(this.prisma, type, storeId, ids, { catalog }).then(
+          (inspection) => inspection.blocked,
+          (error: unknown) => {
+            // Each one is looked at again on its own.
+            this.logger.error(`Trash: a batch of ${type} could not be checked: ${(error as Error)?.message}`);
+            return new Map<number, string>();
+          },
+        );
         for (const id of ids) {
           if (blocked.has(id)) result.kept++;
           else {
-            const outcome = await this.destroy(type, id, storeId);
-            if (outcome.done) result.deleted++;
-            else if (!outcome.missing) result.kept++;
+            try {
+              const outcome = await this.destroy(type, id, storeId);
+              if (outcome.done) result.deleted++;
+              else if (!outcome.missing) result.kept++;
+            } catch (error) {
+              result.failed++;
+              this.logger.error(`Trash: ${type} #${id} was not deleted: ${(error as Error)?.message}`);
+            }
           }
           after = id;
           if (Date.now() >= deadline) return { ...result, next: `${type}:${after}` };
@@ -131,13 +150,15 @@ export class TrashService {
   }
 
   private async destroy(type: TrashType, id: number, storeId: number): Promise<Outcome> {
+    let outcome: Outcome;
     try {
-      return await this.prisma.$transaction(async (tx: Prisma.TransactionClient): Promise<Outcome> => {
+      outcome = await this.prisma.$transaction(async (tx: Prisma.TransactionClient): Promise<Outcome> => {
         // The foreign keys are read again here: a stale list could let a new one cascade.
         const inspection = await inspectTrash(tx, type, storeId, [id], { lock: true });
         if (!inspection.present.has(id)) return { done: false, missing: true, reason: '' };
         const reason = inspection.blocked.get(id);
         if (reason) return { done: false, missing: false, reason };
+        const leftovers = type === 'products' ? await this.leftovers.read(tx, id) : null;
         await deleteInspected(tx, inspection);
         // Without the name: this row adds no personal data. Earlier audit rows stay as they are.
         await tx.audit_logs.create({
@@ -151,13 +172,16 @@ export class TrashService {
             metadata: { source: 'trash', type },
           },
         });
-        return { done: true };
+        return { done: true, leftovers };
       }, TX);
     } catch (error) {
       if (!isForeignKeyViolation(error)) throw error;
       this.logger.warn(`Trash: ${type} #${id} is still referenced: ${(error as Error).message}`);
       return { done: false, missing: false, reason: IN_USE };
     }
+    // Only after the commit: a rolled back deletion keeps its photos.
+    if (outcome.done && outcome.leftovers) await this.leftovers.clean(storeId, outcome.leftovers);
+    return outcome;
   }
 
   private union(types: readonly TrashType[], storeId: number, full: boolean): Prisma.Sql {

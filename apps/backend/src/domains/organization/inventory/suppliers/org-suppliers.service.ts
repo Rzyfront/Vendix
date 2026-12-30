@@ -385,7 +385,7 @@ export class OrgSuppliersService {
 
       return tx.suppliers.update({
         where: { id },
-        data: { state: supplier_state_enum.archived },
+        data: { state: supplier_state_enum.archived, updated_at: new Date() },
       });
     });
   }

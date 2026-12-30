@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../testing/destructive-e2e.guard';
 import { inspectTrash, readTrashCatalog } from './trash-engine';
+import { TrashProductLeftoversService } from './trash-product-leftovers.service';
 import { TRASH_REFERENCES } from './trash-references';
 import { TRASH_TYPES } from './trash-types';
 import { TrashService } from './trash.service';
@@ -16,7 +17,9 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
   jest.setTimeout(120_000);
   const global = new GlobalPrismaService();
   const prisma = global.withoutScope();
-  const trash = new TrashService(global);
+  const s3 = { deleteFile: jest.fn().mockResolvedValue(undefined) };
+  const optionPricing = { resolve: jest.fn().mockResolvedValue({ unit_price_delta: 500 }) };
+  const trash = new TrashService(global, new TrashProductLeftoversService(global, s3 as never, optionPricing as never));
   const run = Date.now();
   let organization_id: number;
   let role_id: number;
@@ -73,6 +76,7 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     owner = (await newUser({ first_name: 'Dueña' })).id;
   });
   beforeEach(async () => {
+    s3.deleteFile.mockClear();
     store = await newStore();
   });
   afterAll(() => prisma.$disconnect());
@@ -161,6 +165,91 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
       where: { action: 'PERMANENT_DELETE', resource: 'products', resource_id: product.id },
     });
     expect(row).toMatchObject({ user_id: owner, store_id: store, metadata: { source: 'trash', type: 'products' } });
+  });
+
+  it('no elimina el impuesto que cobra la política de anticipos, aunque esté archivado', async () => {
+    const newTax = (name: string) =>
+      prisma.tax_categories.create({ data: { store_id: store, name, archived_at: new Date() } as never });
+    const used = await newTax('IVA reserva');
+    const free = await newTax('IVA libre');
+    await prisma.store_settings.create({
+      data: {
+        store_id: store,
+        settings: { scheduled_orders: { cancellation_policy: { mode: 'retain_all', tax_category_id: used.id } } },
+      },
+    });
+    const reasons = new Map((await list()).items.map((item) => [item.id, item.blocked_reason]));
+    expect(reasons.get(used.id)).toContain('gastos de reserva');
+    expect(reasons.get(free.id)).toBeNull();
+    await expect(asOwner(() => trash.deleteOne('taxes', used.id))).rejects.toEqual(failure('TRASH_ITEM_IN_USE'));
+    expect(await asOwner(() => trash.empty())).toEqual({ deleted: 1, kept: 1, failed: 0, next: null });
+    expect(await prisma.tax_categories.count({ where: { id: used.id } })).toBe(1);
+  });
+
+  it('la fecha de un proveedor es la de su eliminación, no la de su creación', async () => {
+    const created = new Date('2026-06-11T15:00:00Z');
+    const deleted = new Date('2026-07-31T15:00:00Z');
+    const newSupplier = (updated_at: Date) =>
+      prisma.suppliers.create({
+        data: {
+          organization_id, store_id: store, name: 'Proveedor', code: `S${run}${++next}`, state: 'archived',
+          created_at: created, updated_at,
+        } as never,
+      });
+    // Archived before the fix: only the audit trail knows when.
+    const old = await newSupplier(created);
+    await prisma.audit_logs.create({
+      data: { user_id: owner, action: 'DELETE', resource: 'suppliers', resource_id: old.id, created_at: deleted },
+    });
+    // Archived without an audit row: its own date.
+    const silent = await newSupplier(new Date('2026-08-05T15:00:00Z'));
+    expect((await list()).items.map((item) => [item.id, item.deleted_at, item.deleted_by])).toEqual([
+      [silent.id, new Date('2026-08-05T15:00:00Z'), null],
+      [old.id, deleted, 'Dueña Prueba'],
+    ]);
+  });
+
+  it('al eliminar un producto borra sus fotos sin uso y corrige el subtotal de los carritos', async () => {
+    const folder = `organizations/papelera-${organization_id}/stores/tienda-${store}/products`;
+    const product = await newProduct();
+    const alive = await newProduct({ state: 'active' });
+    const addImage = (product_id: number, image_url: string) =>
+      prisma.product_images.create({ data: { product_id, image_url } as never });
+    for (const key of [`${folder}/sola.webp`, `${folder}/compartida.webp`, 'https://otro.example/foto.jpg']) {
+      await addImage(product.id, key);
+    }
+    await addImage(alive.id, `${folder}/compartida.webp`);
+    const buyer = await newUser();
+    const cart = await prisma.carts.create({ data: { store_id: store, user_id: buyer.id, subtotal: 6000 } as never });
+    await prisma.cart_items.createMany({
+      data: [
+        { cart_id: cart.id, product_id: product.id, quantity: 1, unit_price: 1000 },
+        { cart_id: cart.id, product_id: alive.id, quantity: 2, unit_price: 2000, option_ids: [1] },
+      ] as never,
+    });
+
+    // A photo that cannot be deleted does not undo the deletion nor skip the cart.
+    s3.deleteFile.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('S3 caído'));
+    await asOwner(() => trash.deleteOne('products', product.id));
+
+    expect(s3.deleteFile.mock.calls.map(([key]) => key)).toEqual([`${folder}/sola.webp`, `${folder}/thumb_sola.webp`]);
+    expect(await prisma.products.count({ where: { id: product.id } })).toBe(0);
+    const after = await prisma.carts.findUniqueOrThrow({ where: { id: cart.id } });
+    expect(Number(after.subtotal)).toBe(5000);
+    expect(after.updated_at).toEqual(cart.updated_at);
+  });
+
+  it('un error inesperado en un elemento no detiene el vaciado', async () => {
+    const [broken, fine] = [await newProduct(), await newProduct()];
+    const real = global.$transaction.bind(global);
+    const spy = jest
+      .spyOn(global, '$transaction')
+      .mockImplementationOnce(() => Promise.reject(new Error('deadlock detected')) as never)
+      .mockImplementation(real as never);
+    const result = await asOwner(() => trash.empty()).finally(() => spy.mockRestore());
+    expect(result).toEqual({ deleted: 1, kept: 0, failed: 1, next: null });
+    expect(await prisma.products.count({ where: { id: broken.id } })).toBe(1);
+    expect(await prisma.products.count({ where: { id: fine.id } })).toBe(0);
   });
 
   it('un producto que tiene inventario se explica y no se elimina', async () => {
@@ -271,7 +360,7 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     await prisma.workflow_definitions.update({ where: { id: flow.id }, data: { published_version_id: version.id } });
 
     expect((await list()).items.every((item) => item.blocked_reason === null)).toBe(true);
-    expect(await asOwner(() => trash.empty())).toEqual({ deleted: 3, kept: 0, next: null });
+    expect(await asOwner(() => trash.empty())).toEqual({ deleted: 3, kept: 0, failed: 0, next: null });
     expect(await prisma.document_templates.count({ where: { id: template.id } })).toBe(0);
     expect(await prisma.workflow_versions.count({ where: { id: version.id } })).toBe(0);
     expect(await prisma.crm_pipeline_stages.count({ where: { pipeline_id: pipeline.id } })).toBe(0);
@@ -290,7 +379,7 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     const foreign = await newProduct();
     store = mine;
 
-    expect(await asOwner(() => trash.empty())).toEqual({ deleted: 28, kept: 1, next: null });
+    expect(await asOwner(() => trash.empty())).toEqual({ deleted: 28, kept: 1, failed: 0, next: null });
     expect((await list()).items.map((item) => item.id)).toEqual([buyer.id]);
     expect(await prisma.products.count({ where: { id: { in: [alive.id, foreign.id] } } })).toBe(2);
   });
@@ -301,8 +390,8 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     let calls = 0;
     const clock = jest.spyOn(Date, 'now').mockImplementation(() => real() + (calls++ ? 60_000 : 0));
     const page = await asOwner(() => trash.empty()).finally(() => clock.mockRestore());
-    expect(page).toEqual({ deleted: 1, kept: 0, next: `products:${first.id}` });
-    expect(await asOwner(() => trash.empty(page.next!))).toEqual({ deleted: 1, kept: 0, next: null });
+    expect(page).toEqual({ deleted: 1, kept: 0, failed: 0, next: `products:${first.id}` });
+    expect(await asOwner(() => trash.empty(page.next!))).toEqual({ deleted: 1, kept: 0, failed: 0, next: null });
     expect(await prisma.products.count({ where: { id: second.id } })).toBe(0);
   });
 });

@@ -107,7 +107,9 @@ export const TRASH_DEFINITIONS: Readonly<Record<TrashType, TrashTypeDefinition>>
     inTrash: archived,
     name: 't.name',
     detail: 't.tax_id',
-    deletedAt: 't.updated_at',
+    // Suppliers archived before QUI-1530 kept their old `updated_at`: the audit trail has the real date.
+    deletedAt: `GREATEST(t.updated_at, (SELECT MAX(a.created_at) FROM audit_logs a
+      WHERE a.resource = 'suppliers' AND a.resource_id = t.id AND a.action = 'DELETE'))`,
     audit: { resource: 'suppliers', actions: ['DELETE'] },
   },
   taxes: {
@@ -117,6 +119,17 @@ export const TRASH_DEFINITIONS: Readonly<Record<TrashType, TrashTypeDefinition>>
     name: 't.name',
     deletedAt: 't.archived_at',
     audit: { resource: 'taxes', actions: ['DELETE'] },
+    guards: [
+      {
+        reason:
+          'No se puede eliminar porque es el impuesto de los gastos de reserva en los pedidos programados. Elige otro allí primero.',
+        // The policy names the tax inside the settings JSON: no foreign key protects it.
+        when: () => Prisma.sql`EXISTS (
+          SELECT 1 FROM store_settings s
+          WHERE s.store_id = t.store_id
+            AND s.settings->'scheduled_orders'->'cancellation_policy'->>'tax_category_id' = t.id::text)`,
+      },
+    ],
   },
   memberships: {
     label: 'Membresía',
