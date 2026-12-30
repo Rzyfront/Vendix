@@ -267,6 +267,13 @@ export class PaymentCollectorComponent implements OnInit {
    * step, and the submit carries `noCharge: true` with no payment method.
    */
   readonly allowNoCharge = input<boolean>(false);
+  /**
+   * QUI-1528: a discount covers the whole sale. While the total is $0 the
+   * collector asks for no method or amount either, but the submit carries a
+   * direct method with `amount: 0`: the sale has value, so the server records
+   * its $0 payment.
+   */
+  readonly allowZeroPayment = input<boolean>(false);
 
   // ── Outputs ────────────────────────────────────────────────────────────
   readonly submit = output<PaymentSubmit>();
@@ -583,11 +590,40 @@ export class PaymentCollectorComponent implements OnInit {
 
   // ── Stepped sub-wizard (presentation only; drives `layout==='stepped'`) ──
   /**
-   * QUI-1160: nothing to charge (allowed by the parent and a $0 total, tip
-   * included). No mode, no method, no amount: a single «Sin costo» step.
+   * QUI-1528: method that records the $0 payment of a fully discounted sale:
+   * cash, or another method settled at the counter (transfer last). Never a
+   * gateway, Wallet or cash on delivery; `null` keeps the normal charge.
+   */
+  readonly zeroPaymentMethod = computed<PaymentMethod | null>(() => {
+    if (!this.allowZeroPayment() || this.effectiveTotal() > 0) return null;
+    const direct = this.resolvedMethods().filter(
+      (m) => (m.processingMode ?? 'DIRECT') === 'DIRECT',
+    );
+    for (const type of [
+      PaymentMethodType.CASH,
+      PaymentMethodType.CARD,
+      PaymentMethodType.VOUCHER,
+      PaymentMethodType.BANK_TRANSFER,
+    ]) {
+      const method = direct.find((m) => m.type === type);
+      if (method) return method;
+    }
+    return null;
+  });
+  /**
+   * Nothing to charge: a sale without value (QUI-1160) or one fully covered by
+   * a discount (QUI-1528), with a $0 total, tip included. No mode, no method,
+   * no amount: a single step.
    */
   readonly noChargeActive = computed<boolean>(
-    () => this.allowNoCharge() && this.effectiveTotal() <= 0,
+    () =>
+      (this.allowNoCharge() && this.effectiveTotal() <= 0) || this.zeroPaymentMethod() !== null,
+  );
+  /** What the cashier reads instead of the payment methods. */
+  readonly noChargeMessage = computed<string>(() =>
+    this.zeroPaymentMethod()
+      ? 'El descuento cubre toda la compra: no hay nada que cobrar.'
+      : 'Sin costo: no hay nada que cobrar.',
   );
   /** When credit is exposed, sub-step 0 is the "Forma de pago" (mode) picker. */
   readonly hasModoStep = computed<boolean>(
@@ -2410,6 +2446,19 @@ export class PaymentCollectorComponent implements OnInit {
   private buildSubmit(): PaymentSubmit {
     const base = this.effectiveBase();
     const customerId = this.customer()?.id ?? null;
+
+    // QUI-1528: a fully discounted sale records a $0 payment with its method.
+    const zeroMethod = this.zeroPaymentMethod();
+    if (zeroMethod) {
+      return {
+        storePaymentMethodId: Number(zeroMethod.id) || null,
+        methodType: zeroMethod.type,
+        amount: 0,
+        mode: 'contado',
+        customerId,
+        method: zeroMethod,
+      };
+    }
 
     // QUI-1160: a $0 sale finishes without a payment method.
     if (this.noChargeActive()) {

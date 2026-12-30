@@ -30,7 +30,7 @@
       }
 
       @if (noChargeActive()) {
-        <div class="pf-status pf-status--ok"><app-icon name="check" [size]="16" /><span>Sin costo: no hay nada que cobrar.</span></div>
+        <div class="pf-status pf-status--ok"><app-icon name="check" [size]="16" /><span>{{ noChargeMessage() }}</span></div>
       } @else if (mode() === 'credito') {
         <div class="pf-credit" [class.pc-flash-target]="flashSection() === 'credit'">
           @if (!customer()) {
@@ -234,7 +234,11 @@
                 <h3 class="pc-section-label">Sin costo</h3>
               </div>
               <p class="text-sm text-text-secondary">
-                No hay nada que cobrar: la venta se finaliza sin medio de pago.
+                @if (zeroPaymentMethod()) {
+                  {{ noChargeMessage() }}
+                } @else {
+                  No hay nada que cobrar: la venta se finaliza sin medio de pago.
+                }
               </p>
             </section>
           } @else {

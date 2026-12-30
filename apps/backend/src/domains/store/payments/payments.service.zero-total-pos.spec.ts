@@ -277,6 +277,41 @@ describe('PaymentsService POS sale with nothing to charge (QUI-1160)', () => {
     expect(updateStatus).not.toHaveBeenCalled();
   });
 
+  describe('QUI-1528: a $12.000 coupon covers a $12.000 sale', () => {
+    const covered = { ...freeOrder, subtotal_amount: 12000, discount_amount: 12000 };
+
+    const charge = async (order: any) => {
+      const mocks = arrange(order);
+      jest
+        .spyOn(service as any, 'resolvePosPaymentRoute')
+        .mockResolvedValue({ isDigitalPayment: false, isOnDelivery: false });
+      mocks.chargeTx.mockResolvedValue({ id: 99, state: 'succeeded', amount: order.grand_total });
+      // «Esperar la confirmación» with the sale charged by transfer.
+      ((service as any).settingsService.getSettings as jest.Mock).mockResolvedValue({
+        checkout: { require_customer_data: false },
+        transfer_verification: { on_charge: 'wait' },
+      });
+      const transfer = jest.spyOn(service as any, 'chargesOneTransfer').mockResolvedValue(true);
+      const result: any = await service.processPosPayment(buildDto({ store_payment_method_id: 7 }), posUser);
+      return { ...mocks, transfer, result };
+    };
+
+    it('records its $0 payment and closes the sale, without waiting for a transfer', async () => {
+      const { chargeTx, updateStatus, transfer, result } = await charge(covered);
+
+      expect(result.success).toBe(true);
+      expect(chargeTx).toHaveBeenCalledTimes(1);
+      expect(transfer).not.toHaveBeenCalled();
+      expect(updateStatus.mock.calls[0].slice(1, 3)).toEqual([covered.id, 'succeeded']);
+    });
+
+    it('a partial coupon paid by transfer still waits for its confirmation', async () => {
+      const { transfer } = await charge({ ...covered, subtotal_amount: 20000, grand_total: 8000 });
+
+      expect(transfer).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('a $0 table bill still asks for a method (its session closes through the payment)', async () => {
     const { updateStatus } = arrange(freeOrder, { tableSessionOrderId: freeOrder.id });
 

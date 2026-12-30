@@ -525,6 +525,7 @@ src/domains/store/payments/payments.service.promo-gross-price.spec.ts
 src/domains/store/payments/payments.service.promo-line-discount.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
+src/domains/store/payments/payments.service.zero-total-pos.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
 src/domains/store/payments/services/addi-payments.service.spec.ts
 src/domains/store/payments/services/bank-accounts.service.spec.ts

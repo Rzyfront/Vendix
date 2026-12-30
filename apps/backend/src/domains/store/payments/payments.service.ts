@@ -2275,7 +2275,9 @@ export class PaymentsService {
         // con retención o una venta que reemplaza a otra se cobra y se verifica después.
         // Si el comensal ya dejó un pago por confirmar, cobrar la mesa lo reemplaza: con
         // los dos pendientes no se podría verificar ninguno.
+        // QUI-1528 — un cobro de $0 (cupón del 100 %) no trae transferencia que esperar.
         awaitTransfer =
+          directPayable > 0 &&
           !partialPlan &&
           !noChargeSale &&
           !!createPosPaymentDto.requires_payment &&

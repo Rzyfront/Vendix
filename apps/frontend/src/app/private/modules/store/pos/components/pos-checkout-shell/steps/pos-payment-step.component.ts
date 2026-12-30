@@ -865,7 +865,27 @@ export class PosPaymentStepComponent implements OnInit {
       Number(summary.discountAmount ?? 0) === 0
     );
   });
-  /** True while the collector is on the «Sin costo» step (nothing to charge). */
+  /**
+   * QUI-1528: a coupon or discount leaves a new counter sale in $0. It finishes
+   * without asking for a method or amount and records a $0 payment. An open
+   * table bill is excluded (the table may owe more than this cart), and so are
+   * saved orders, which finish from their detail.
+   */
+  readonly allowZeroPayment = computed<boolean>(() => {
+    const cart = this.cartState();
+    const summary = cart?.summary;
+    if (!cart || !summary || cart.items.length === 0) return false;
+    return (
+      this.autoExecute() &&
+      this.checkoutIntent() !== 'delivery' &&
+      this.editingOrderId() == null &&
+      cart.linkedOrderId == null &&
+      this.sessionId() == null &&
+      Number(summary.total) === 0 &&
+      Number(summary.subtotal) > 0
+    );
+  });
+  /** True while the collector has nothing to charge («Sin costo» or full discount). */
   readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
   /**
    * Base de la propina, la misma del servidor según a dónde va el cobro. La

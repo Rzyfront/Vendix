@@ -7,6 +7,7 @@ import { of } from 'rxjs';
 
 import { PosPaymentStepComponent } from './pos-payment-step.component';
 import { PaymentCollectorComponent } from '../../../../../../../shared/components/payment-collector/payment-collector.component';
+import type { PaymentSubmit } from '../../../../../../../shared/components/payment-collector/payment-collector.model';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { PaymentMethodsCatalogService } from '../../../../../../../shared/services/payment-methods-catalog.service';
 import {
@@ -114,6 +115,7 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
               [tipPolicy]="tipPolicy()"
               [allowMultiTender]="true"
               [allowNoCharge]="allowNoCharge()"
+              [allowZeroPayment]="allowZeroPayment()"
               [paymentResetKey]="paymentResetKey()"
             ></app-payment-collector>
           `,
@@ -214,6 +216,97 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
 
     it('sin los montos guardados, los deduce del total y el descuento', () => {
       expect(suggested({ summary: promotion, linkedOrderId: 7 }, { editingOrderId: 7 })).toBe(3513);
+    });
+  });
+
+  // Como cajero, quiero finalizar la venta que un cupón deja en $0.
+  // Producto de $12.000 (INC 8 % incluido) con cupón fijo de $12.000.
+  describe('QUI-1528: el cupón cubre toda la venta', () => {
+    const covered = { subtotal: 11111.11, taxAmount: 0, discountAmount: 11111.11, total: 0 };
+    const card: PaymentMethod = { ...cash, id: '3', type: PaymentMethodType.CARD, name: 'Datáfono' };
+    const wompi: PaymentMethod = { ...cash, id: '5', type: PaymentMethodType.WOMPI, name: 'Wompi' };
+
+    const open = (options: {
+      summary?: object;
+      cart?: object;
+      methods?: PaymentMethod[];
+      inputs?: Record<string, unknown>;
+    } = {}) => {
+      const fixture = TestBed.createComponent(PosPaymentStepComponent);
+      const published: { label: string; disabled: boolean; hint: string | null }[] = [];
+      fixture.componentInstance.ctaChange.subscribe((cta) => published.push(cta));
+      fixture.componentRef.setInput('paymentMethods', options.methods ?? [cash]);
+      fixture.componentRef.setInput('isAnonymous', true);
+      for (const [name, value] of Object.entries(options.inputs ?? {})) {
+        fixture.componentRef.setInput(name, value);
+      }
+      fixture.componentRef.setInput('cartState', {
+        items: [{ itemType: 'product', product: { id: 1, name: 'Salchipapa' }, quantity: 1 }],
+        summary: options.summary ?? covered,
+        customer: null,
+        ...options.cart,
+      } as never);
+      fixture.detectChanges();
+      fixture.detectChanges();
+      const collector: PaymentCollectorComponent = fixture.debugElement
+        .query(By.directive(PaymentCollectorComponent)).componentInstance;
+      const submitted: PaymentSubmit[] = [];
+      collector.submit.subscribe((payload) => submitted.push(payload));
+      return { fixture, collector, submitted, cta: () => published[published.length - 1] };
+    };
+
+    it('no pide monto, ofrece «Finalizar venta» y registra el pago de $0 en efectivo', () => {
+      const { fixture, collector, submitted, cta } = open({ methods: [wompi, card, cash] });
+
+      expect(cta()).toEqual(jasmine.objectContaining({ label: 'Finalizar venta', disabled: false, hint: null }));
+      expect(fixture.nativeElement.textContent).toContain('El descuento cubre toda la compra');
+      expect(fixture.nativeElement.querySelector('.pf-mets')).toBeNull();
+
+      collector.triggerSubmit();
+      expect(submitted).toEqual([
+        jasmine.objectContaining({
+          storePaymentMethodId: 1, methodType: PaymentMethodType.CASH, method: cash, amount: 0, mode: 'contado',
+        }),
+      ]);
+      // Con método: el servidor crea el pago que lleva el asiento del descuento.
+      expect(submitted[0].noCharge).toBeUndefined();
+      expect(submitted[0].amountReceived).toBeUndefined();
+    });
+
+    it('sin efectivo usa otro medio directo; una pasarela nunca se elige sola', () => {
+      const direct = open({ methods: [wompi, card] });
+      direct.collector.triggerSubmit();
+      expect(direct.submitted[0].storePaymentMethodId).toBe(3);
+
+      const onlyGateway = open({ methods: [wompi] });
+      expect(onlyGateway.fixture.componentInstance.noCharge()).toBeFalse();
+      expect(onlyGateway.cta().disabled).toBeTrue();
+    });
+
+    it('una mesa sin cuenta abierta también se finaliza', () => {
+      expect(open({ inputs: { tableId: 4 } }).cta().label).toBe('Finalizar venta');
+    });
+
+    it('cupón parcial, domicilio, mesa con cuenta u orden guardada: el cobro de siempre', () => {
+      const partial = { subtotal: 20000, taxAmount: 0, discountAmount: 12000, total: 8000 };
+      expect(open({ summary: partial }).cta().label).toContain('8.000');
+      for (const options of [
+        { inputs: { checkoutIntent: 'delivery' } },
+        { inputs: { tableId: 4, sessionId: 9 } },
+        { inputs: { editingOrderId: 7 } },
+        { cart: { linkedOrderId: 7 } },
+      ]) {
+        expect(open(options).fixture.componentInstance.noCharge()).toBeFalse();
+      }
+    });
+
+    it('QUI-1160: la venta «Sin costo» (sin descuento) sigue sin medio de pago', () => {
+      const { fixture, collector, submitted } = open({
+        summary: { subtotal: 0, taxAmount: 0, discountAmount: 0, total: 0 },
+      });
+      expect(fixture.nativeElement.textContent).toContain('Sin costo: no hay nada que cobrar.');
+      collector.triggerSubmit();
+      expect(submitted[0]).toEqual(jasmine.objectContaining({ noCharge: true, storePaymentMethodId: null }));
     });
   });
 
