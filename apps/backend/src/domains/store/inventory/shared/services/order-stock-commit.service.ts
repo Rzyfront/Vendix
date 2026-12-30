@@ -1884,12 +1884,24 @@ export class OrderStockCommitService {
   /**
    * Build a claim-once matcher over an order's order_items, keyed by
    * product/variant, so each dispatch line maps to at most one order line.
+   * The line's own link wins: with the same product on two order lines, matching
+   * by product flags the other one, which then never leaves inventory.
    */
   private buildOrderItemMatcher(
     orderItems: any[],
   ): (dispatchItem: any) => any | undefined {
     const claimed = new Set<number>();
     return (dispatchItem: any): any | undefined => {
+      const linked =
+        dispatchItem.sales_order_item_id == null
+          ? -1
+          : orderItems.findIndex((oi) => oi.id === dispatchItem.sales_order_item_id);
+      if (linked >= 0) {
+        // Same line split in several lots: only the first one claims it.
+        if (claimed.has(linked)) return undefined;
+        claimed.add(linked);
+        return orderItems[linked];
+      }
       for (let i = 0; i < orderItems.length; i++) {
         if (claimed.has(i)) continue;
         const oi = orderItems[i];

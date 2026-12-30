@@ -1464,6 +1464,40 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
       expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
     });
 
+    it('same product on two order lines: the remisión claims its own line, and each leaves once', async () => {
+      setupDispatch(['restaurant']);
+      const BEER = 900;
+      const [base] = row.order_items;
+      const beer = (id: number, quantity: number) => ({
+        ...base, id, product_id: BEER, quantity, inventory_committed: false, inventory_consumed_at_fire: false,
+      });
+      row.order_items = [beer(10, 1), beer(11, 3)];
+      txMock.products.findMany = jest.fn(async () => [
+        { id: BEER, name: 'Cerveza', track_inventory: true, product_type: 'physical', is_combo: false },
+      ]);
+      levels[BEER] = 50;
+      const send = (sales_order_item_id: number, dispatched_quantity: number) =>
+        service.commitDispatchDelivery(
+          {
+            ...note,
+            dispatch_note_items: [
+              { product_id: BEER, product_variant_id: null, sales_order_item_id, dispatched_quantity, location_id: 3 },
+            ],
+          },
+          OPTS,
+          txMock,
+        );
+
+      await send(11, 3);
+      expect(row.order_items.map((line: any) => line.inventory_committed)).toEqual([false, true]);
+      await send(10, 1);
+      await send(11, 3);
+      expect(deductions()).toEqual([
+        [BEER, -3],
+        [BEER, -1],
+      ]);
+    });
+
     it('restaurants keep today’s remisión behavior (the combo line is not exploded)', async () => {
       setupDispatch(['restaurant']);
 

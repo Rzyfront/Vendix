@@ -243,6 +243,8 @@ const ALREADY_DISPATCHED_CODES: ReadonlySet<string> = new Set([
   ErrorCodes.DSP_ORDER_STATE_001.code,
   ErrorCodes.DSP_ORDER_CONCURRENT_001.code,
   ErrorCodes.DSP_VALIDATE_005.code,
+  // El primer clic ya descontó: el segundo puede no encontrar existencias.
+  ErrorCodes.DISPATCH_NOTE_INSUFFICIENT_STOCK.code,
 ]);
 
 const REPLAY_AFTER_MS = 30_000;
@@ -2673,6 +2675,10 @@ export class DispatchNotesService {
             organization_id: context?.organization_id ?? null,
             user_id: user_id ?? null,
             order_item_ids: [...new Set(effective_items.map((item) => item.order_item_id))],
+            // `sent` ya incluye lo que lleva esta remisión.
+            partial_item_ids: order.order_items
+              .filter((item) => (sent.get(item.id)?.units ?? 0) < Number(item.quantity))
+              .map((item) => item.id),
             isRestaurant,
             policy: dishes_policy,
           },

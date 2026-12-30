@@ -17,6 +17,8 @@ export interface DeliverDishesInput {
   user_id: number | null;
   /** Líneas que lleva la remisión: solo sus platos se entregan. */
   order_item_ids: number[];
+  /** De esas, las que salen incompletas: un plato se entrega entero o no sale. */
+  partial_item_ids: number[];
   isRestaurant: boolean;
   policy: DeliverDishesPolicy;
 }
@@ -40,6 +42,15 @@ export async function deliverDishesInTx(
   if (order_item_ids.length === 0) return [];
 
   // La cocina no bloquea la orden: se bloquean sus filas antes de leerlas.
+  // Primero el ticket y luego sus platos, el mismo orden de la pantalla.
+  await tx.$queryRaw(Prisma.sql`
+    SELECT id FROM kitchen_tickets
+    WHERE id IN (
+      SELECT kitchen_ticket_id FROM kitchen_ticket_items
+      WHERE order_item_id IN (${Prisma.join(order_item_ids)})
+    )
+    ORDER BY id
+    FOR UPDATE`);
   await tx.$queryRaw(Prisma.sql`
     SELECT id FROM kitchen_ticket_items
     WHERE order_item_id IN (${Prisma.join(order_item_ids)})
@@ -75,6 +86,23 @@ export async function deliverDishesInTx(
 
   const dishes = lines.filter((line) => isDeliveredByDispatch(line, policy));
   if (dishes.length === 0) return [];
+  // La entrega y la salida de inventario son por línea completa: entregar 1 de
+  // 3 dejaría las otras 2 sin descontar nunca.
+  const split = dishes.filter((dish) => input.partial_item_ids.includes(dish.id));
+  if (split.length > 0) {
+    const names = split.map((dish) => dish.product_name).join(', ');
+    throw new VendixHttpException(
+      ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
+      `Para enviar solo una parte, entrégalo antes en cocina: ${names}. O despáchalo completo.`,
+      {
+        dishes: split.map((dish) => ({
+          order_item_id: dish.id,
+          name: dish.product_name,
+          status: dish.kitchen_ticket_items[0].status,
+        })),
+      },
+    );
+  }
   const dish_ids = dishes.map((dish) => dish.id);
   const rows = dishes.map((dish) => dish.kitchen_ticket_items[0]);
   const now = new Date();

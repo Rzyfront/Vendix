@@ -330,6 +330,38 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
     expect(t.delivered()).toHaveLength(0);
   });
 
+  it('asistente: un plato sin entregar no sale por partes, y nada cambia', async () => {
+    const t = setup('physical', ['in_preparation', 'in_preparation']);
+    t.db().lines[1].quantity = 3;
+    const send = (dispatched_quantity: number) =>
+      t.service.createFromOrder(
+        ORDER_ID,
+        { items: [{ order_item_id: 2, dispatched_quantity, location_id: 50 }] } as any,
+        { deliver_dishes: true },
+      );
+    await expect(send(1)).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+      message: expect.stringContaining('Sopa'),
+    });
+    expect(t.db().rows[1].status).toBe('in_preparation');
+    expect(t.db().notes).toHaveLength(0);
+
+    await send(3);
+    expect(t.db().rows[1].status).toBe('delivered');
+  });
+
+  it('el segundo clic no encuentra existencias porque el primero ya las descontó: misma remisión', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    const { VendixHttpException, ErrorCodes } = jest.requireActual('src/common/errors');
+    t.client.dispatch_notes.findMany.mockResolvedValueOnce([]);
+    t.stock.mockRejectedValue(new VendixHttpException(ErrorCodes.DISPATCH_NOTE_INSUFFICIENT_STOCK));
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).resolves.toMatchObject({
+      id: 1,
+      already_dispatched: true,
+    });
+  });
+
   it('los demás caminos (masivo, repartidor, agentes) siguen esperando a la cocina', async () => {
     const t = setup('physical', ['in_preparation']);
     await expect(t.service.createFromOrder(ORDER_ID, { items: [] } as any)).rejects.toMatchObject({

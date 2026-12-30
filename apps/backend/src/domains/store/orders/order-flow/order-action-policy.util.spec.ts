@@ -1653,7 +1653,7 @@ describe('order-action-policy — «Despachar» entrega los platos (despacho rá
   it.each(['off', 'ready', 'all'] as const)('%s: una comanda cancelada frena con su mensaje', (policy) => {
     const items = [dish(1, 'Bandeja', 'cancelled')];
     expect(block(items, policy)?.message).toBe(
-      describeKitchenHandoffBlocker(kitchenHandoffBlocker(items, { isRestaurant: true })),
+      describeKitchenHandoffBlocker(kitchenHandoffBlocker(items, { isRestaurant: true })!),
     );
   });
 
