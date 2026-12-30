@@ -92,6 +92,10 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - Un premio que ya es de una orden abierta se cobra aunque venza o se apague la función.
 - `validate` solo acepta un premio de quien también lo aparta (`opts.loyalty`); para los demás el código no existe.
 - `loyalty-reward-sweep`, cada 5 minutos, pone cada premio como dice su orden.
+- En línea (`checkout.service.ts`, pedido web y por WhatsApp) se aparta en la misma transacción que crea el pedido (`takeRewardInTx`), y en $0 queda usado. Solo con un premio el pedido guarda `coupon_id`: así cancelar, reactivar, cobrar y el barrido lo mueven igual que en la caja. Un cupón normal sigue sin guardarse ahí.
+- En línea se cotiza con el total CON impuesto de cada línea, para que descuente lo mismo que la caja.
+- En línea lo usa quien entró con la cuenta del dueño, o un invitado con el enlace confirmado (`x-loyalty-card`) cuyo pedido queda a nombre del dueño. Escribir su celular no basta: `LOYALTY_REWARD_SIGN_IN`.
+- A las 2 horas sin pago el pedido se cancela y el premio vuelve. Uno de $0 con premio no se cancela solo; con cualquier otro cupón, sí.
 - IVA e INC: la misma regla de los cupones (`coupon-line-discount.util`, `order-discount-tax.util`); se cambia ahí.
 
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
@@ -115,7 +119,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
 - [x] T5b Saldo a favor con su asiento (`fidelidad-saldo`)
 - [x] T5b-1 Botón «Usar premio» en la caja y la mesa (`fidelidad-caja`)
-- [ ] T5c Pedidos en línea (`premio-linea`)
+- [ ] T5c Pedidos en línea y por WhatsApp (`fidelidad-premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [ ] T6c Avisos y campañas (`fidelidad-avisos`)
@@ -172,6 +176,9 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
   - En la mesa poner o quitar el premio pide `store:orders:update`, el permiso que ya tenía cambiar el código de una orden. El cajero base no lo tiene.
   - En el cobro de una orden guardada solo se informa: el premio se pone al editarla.
   - Cuando el producto del premio está en la venta, esa unidad no cuenta como compra en la vista previa.
+- 2026-12-30 · T5c. Sin migraciones. Para `fidelidad-tienda`: `POST ecommerce/loyalty/card/reward/:id/prepare` (el `id` es el del premio en la tarjeta) da el código, y se manda como `coupon_code` con el encabezado `x-loyalty-card` en `coupon-preview`, `checkout` y `checkout/whatsapp`. El texto de `LOYALTY_REWARD_OTHER_CUSTOMER` está escrito para el cajero: ahí hay que cambiarlo.
+- 2026-12-30 · El plan suponía que cancelar y reactivar ya servían en línea. No: dependen de `orders.coupon_id`, que el checkout no guardaba.
+- 2026-12-30 · Límites conocidos: un pedido directo por WhatsApp queda en `created` y nadie lo cancela solo, así que el premio sigue apartado hasta que la tienda lo cancele; pagado en línea, pasa de apartado a usado con el barrido de 5 minutos si ningún cobro lo hizo antes.
 - 2026-12-30 · T5b. El premio en saldo a favor entra solo al completar la tarjeta, en la billetera de la sede donde se ganó. Migración `20270704090000_seed_puc_523560_propaganda_y_publicidad` (solo inserta). Para `campanas`: acreditar con `LoyaltyCreditService.grantInTx` y avisar con `announce` después de guardar.
 - 2026-12-30 · T5b. Los asientos `loyalty.credit_granted` y `loyalty.credit_reverted` usan el número del premio. El retiro espera al del premio si sigue pendiente, y va al mismo libro con las mismas cuentas. Siguen el interruptor contable «billetera».
 - 2026-12-30 · T5b. Si el cliente ya gastó el saldo, el premio pasa a `used` y queda un sello en contra: una recarga posterior no se le descuenta.

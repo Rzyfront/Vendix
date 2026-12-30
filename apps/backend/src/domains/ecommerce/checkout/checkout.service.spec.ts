@@ -1002,7 +1002,11 @@ describe('CheckoutService - promotions and coupons', () => {
           cart_subtotal: 9000, // post-promo subtotal
           customer_id: USER_ID,
         }),
+        // QUI-1492: solo se llama si el código es de un premio de fidelidad.
+        { loyalty: expect.any(Function) },
       );
+      // Un cupón normal no se guarda en la orden, como siempre.
+      expect(prisma.orders.create.mock.calls[0][0].data).not.toHaveProperty('coupon_id');
 
       const orderArgs = prisma.orders.create.mock.calls[0][0].data;
       expect(orderArgs.subtotal_amount).toBe(10000);

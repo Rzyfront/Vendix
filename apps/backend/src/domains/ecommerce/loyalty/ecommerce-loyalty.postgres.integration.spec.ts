@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
+import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../testing/destructive-e2e.guard';
@@ -9,6 +10,7 @@ import { LoyaltyCardsService } from '../../store/loyalty/cards/loyalty-cards.ser
 import { LoyaltyCounterService } from '../../store/loyalty/counter/loyalty-counter.service';
 import { LoyaltyTurnService } from '../../store/loyalty/cards/loyalty-turn.service';
 import { LoyaltyLedgerService } from '../../store/loyalty/ledger/loyalty-ledger.service';
+import { LoyaltyRewardsService } from '../../store/loyalty/rewards/loyalty-rewards.service';
 import { LoyaltySecretsService } from '../../store/loyalty/loyalty-secrets.service';
 import { LoyaltySettingsService } from '../../store/loyalty/settings/loyalty-settings.service';
 import { evaluateOrderHolder } from '../../store/invoicing/utils/order-acquirer-holder.util';
@@ -53,6 +55,7 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     { isEnforce: () => false } as never,
     { signUrl: async () => undefined } as never,
     { available: async () => false } as never,
+    new LoyaltyRewardsService(prisma, settings),
   );
   loyalty.enroll_floor_ms = 0;
   const counter = new LoyaltyCounterService(
@@ -284,6 +287,46 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       expect(await linkOf(own.card_token!)).toMatchObject({ confirmed_how: 'account', confirmed_by: customer_id });
       await expect(see(w, own.card_token!)).resolves.toMatchObject({ verified: true });
       await expect(see(w, other)).rejects.toMatchObject(NOT_FOUND);
+    });
+  });
+
+  describe('preparar un premio para un pedido en línea', () => {
+    const newReward = async (w: World, account_id: number) =>
+      (
+        await raw.loyalty_rewards.create({
+          data: {
+            organization_id, account_id, program_version_id: w.version_id, cycle_no: ++next, source: 'manual',
+            earned_store_id: w.store_id, reward_type: 'percent', reward_value: 10, status: 'available',
+          },
+        })
+      ).public_id;
+    const prepare = (w: World, token: string, id: string, customer_id: number | null = null) =>
+      RequestContextService.runIsolated({ store_id: w.store_id, organization_id } as never, () =>
+        loyalty.prepareReward(site(w.store_id, customer_id), token, id),
+      );
+
+    it('solo con la tarjeta confirmada o con la cuenta de su dueño, y solo los suyos', async () => {
+      const w = await world();
+      const token = await enroll(w, newPhone());
+      const { account } = await linkOf(token);
+      const id = await newReward(w, account.id);
+      const refused = { errorCode: 'LOYALTY_REWARD_SIGN_IN' };
+      const outsider = await newCustomer(w.store_id, newPhone());
+      await expect(prepare(w, token, id)).rejects.toMatchObject(refused);
+      await expect(prepare(w, token, id, outsider)).rejects.toMatchObject(refused);
+      expect(await raw.coupons.count({ where: { store_id: w.store_id } })).toBe(0);
+
+      const { coupon_code } = await prepare(w, token, id, account.customer_id);
+      expect(coupon_code).toMatch(/^PREMIO-/);
+      await confirm(w, token);
+      await expect(prepare(w, token, id)).resolves.toMatchObject({ coupon_code });
+      // Solo entrega el código: todavía no lo aparta.
+      expect((await raw.loyalty_rewards.findUniqueOrThrow({ where: { public_id: id } })).status).toBe('available');
+
+      const other = (await linkOf(await enroll(w, newPhone()))).account.id;
+      await expect(prepare(w, token, await newReward(w, other))).rejects.toMatchObject({
+        errorCode: 'LOYALTY_REWARD_NOT_FOUND',
+      });
     });
   });
 
