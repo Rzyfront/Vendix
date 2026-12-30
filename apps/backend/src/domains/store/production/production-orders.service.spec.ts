@@ -833,6 +833,54 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
       );
     });
 
+    describe('QUI-1532: consecutive and plant of a kitchen order', () => {
+      const withSequences = () => {
+        arrange(10);
+        (prismaMock as any).manufacturing_plants = {
+          findFirst: jest.fn().mockResolvedValue({ is_active: true }),
+        };
+        (prismaMock as any).manufacturing_plant_users = {
+          findMany: jest.fn().mockResolvedValue([]),
+        };
+        prismaMock.$transaction.mockImplementation(async (cb: any) => cb(prismaMock));
+        const args = new Array(9).fill(undefined);
+        args.splice(0, 4, prismaMock, stockLevelManager, stockValidatorService, eventEmitter);
+        service = new (ProductionOrdersService as any)(...args, {
+          next: jest.fn().mockResolvedValue('OP-000007'),
+        });
+      };
+      const dto = { product_id: 50, recipe_id: 7, planned_qty: 30 };
+      const created = () => (prismaMock.production_orders as any).create.mock.calls[0][0].data;
+
+      it('takes the store consecutive and the chosen plant, and stays a kitchen order', async () => {
+        withSequences();
+        await service.create({ ...dto, plant_id: 3 } as any);
+        expect(created()).toMatchObject({
+          order_number: 'OP-000007',
+          plant_id: 3,
+          production_site: 'kitchen',
+        });
+      });
+
+      it('without a plant it keeps none, as before', async () => {
+        withSequences();
+        await service.create(dto as any);
+        expect(created()).not.toHaveProperty('plant_id');
+      });
+
+      it.each([
+        [null, 'MFG_PLANT_NOT_FOUND'],
+        [{ is_active: false }, 'MFG_PLANT_INACTIVE'],
+      ])('plant %j is rejected with %s and nothing is created', async (row, errorCode) => {
+        withSequences();
+        (prismaMock as any).manufacturing_plants.findFirst.mockResolvedValue(row);
+        await expect(service.create({ ...dto, plant_id: 3 } as any)).rejects.toMatchObject({
+          errorCode,
+        });
+        expect((prismaMock.production_orders as any).create).not.toHaveBeenCalled();
+      });
+    });
+
     it('rejects a planned quantity that is not a multiple of the recipe yield', async () => {
       arrange(10);
       await expect(

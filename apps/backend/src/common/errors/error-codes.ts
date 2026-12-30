@@ -10978,6 +10978,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe una planta con ese nombre',
   },
+  MFG_PLANT_CODE_DUPLICATE: {
+    code: 'MFG_PLANT_CODE_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'Ya existe una planta con ese código',
+  },
+  MFG_PLANT_INVALID_PRODUCT: {
+    code: 'MFG_PLANT_INVALID_PRODUCT',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos elegidos no se produce en esta tienda',
+  },
   MFG_PLANT_INVALID_MANAGER: {
     code: 'MFG_PLANT_INVALID_MANAGER',
     httpStatus: 422,

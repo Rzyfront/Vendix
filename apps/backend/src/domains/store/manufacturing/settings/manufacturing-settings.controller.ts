@@ -10,7 +10,7 @@ import { IndustryModule } from '../../../../common/decorators/industry-module.de
 /** Configuración de planta. Los errores se propagan al filtro global. */
 @Controller('store/manufacturing/settings')
 @UseGuards(PermissionsGuard, IndustryModuleGuard)
-@IndustryModule('manufacturing_settings')
+@IndustryModule('manufacturing_settings', 'restaurant_ops_production')
 export class ManufacturingSettingsController {
   constructor(
     private readonly settingsService: ManufacturingSettingsService,

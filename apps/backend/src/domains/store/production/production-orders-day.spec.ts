@@ -149,6 +149,18 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
     });
   });
 
+  it('QUI-1532: the kitchen day of the default plant includes the orders without plant; another plant does not', async () => {
+    prisma.manufacturing_plants = { findFirst: jest.fn().mockResolvedValue({ id: 3 }) };
+    prisma.manufacturing_plant_users = { findMany: jest.fn().mockResolvedValue([]) };
+    await service.findDay({ date: '2026-11-10', plant_id: 3 }, 'kitchen');
+    const main = prisma.production_orders.findMany.mock.calls[0][0].where;
+    expect(main).not.toHaveProperty('plant_id');
+    expect(main.AND).toContainEqual({ OR: [{ plant_id: 3 }, { plant_id: null }] });
+    prisma.production_orders.findMany.mockClear();
+    await service.findDay({ date: '2026-11-10', plant_id: 4 }, 'kitchen');
+    expect(prisma.production_orders.findMany.mock.calls[0][0].where.plant_id).toBe(4);
+  });
+
   describe('cada pantalla ve solo lo suyo (cocina vs planta)', () => {
     it('Producción (kitchen) filters list, summary and supplies to kitchen orders', async () => {
       prisma.production_orders.findMany.mockResolvedValue([]);

@@ -771,6 +771,15 @@ describe('ProductsService', () => {
         apply({ production_site: 'kitchen', production_plant_id: 4 }),
       ).resolves.toMatchObject({ production_plant_id: null });
     });
+
+    it('QUI-1532: guardar un producto de cocina no le quita la planta; cambiarlo a cocina sí', async () => {
+      industries(['restaurant', 'manufacturing']);
+      const dto = { is_batch_produced: true, production_site: 'kitchen' };
+      expect(await apply(dto, dto)).not.toHaveProperty('production_plant_id');
+      expect(await apply(dto, { ...dto, production_site: 'plant' })).toMatchObject({
+        production_plant_id: null,
+      });
+    });
   });
 
   describe('alquiler de estación — rental_pricing_mode (S2, T15)', () => {

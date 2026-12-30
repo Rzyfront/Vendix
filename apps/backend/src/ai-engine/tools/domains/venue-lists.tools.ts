@@ -303,7 +303,7 @@ export function createProductionPlantTools(
     },
     save: {
       tool: 'save_production_plants',
-      description: `Crea plantas de producción o cambia su nombre, bodega de insumos, bodega de terminados y si siguen activas. Úsala para «crea la planta Norte» o «que la planta entregue en la bodega central». No la uses para el responsable ni el acceso de las personas, que se asignan en Manufactura › Configuración. Requiere las dos bodegas al crear; con órdenes en curso no se desactiva. ${SAVE_RULES}`,
+      description: `Crea plantas de producción o cambia su nombre, bodega de insumos, bodega de terminados y si siguen activas. Úsala para «crea la planta Norte» o «que la planta entregue en la bodega central». No la uses para el responsable ni el acceso de las personas, que se asignan en Producción › Plantas. Requiere las dos bodegas al crear; con órdenes en curso no se desactiva. ${SAVE_RULES}`,
       createPermission: 'store:manufacturing:settings:update',
       updatePermission: 'store:manufacturing:settings:update',
       synonyms: ['crear planta de producción', 'cambiar bodega de la planta', 'desactivar planta'],
