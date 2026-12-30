@@ -27,6 +27,7 @@ import {
   initialImportStageProgress,
   type ImportAnalysisStageKey,
 } from '../runs/import-run-state';
+import { waitsForUnsolvedPages } from '../split/import-split-notice';
 import { ImportSplitStage } from '../split/import-split.rules';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../staging/staging.types';
 import type { ImportAiWork } from './ai-estimate.port';
@@ -157,6 +158,9 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       for (const key of IMPORT_ANALYSIS_STAGES) await stage.skip(key);
       if (!importSplitAsked(ctx.run)) return this.review(ctx.run.id, progress);
       const read = await this.runRecord(ctx);
+      // Pages read again and not counted (`closeAiRead` closes the notice or
+      // renews it): the card stays, and only the person cuts (u5-43).
+      if (waitsForUnsolvedPages(read.error_detail)) return this.review(read.id, progress);
       return this.cutOrReview(read, progress, (await this.sourcesOf(read)).all, []);
     }
 
@@ -312,7 +316,12 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     const rowLimit = cut?.kind === 'split' || cut?.kind === 'row_limit' ? cut.row_limit : undefined;
     const detail = this.errorDetail(run, kept, problems, rowLimit);
     if (cut?.kind === 'row_limit') {
-      return { status: 'needs_input', needs_input_reason: 'decisions', stage_progress: progress, ...detail };
+      return {
+        status: 'needs_input',
+        needs_input_reason: 'decisions',
+        stage_progress: progress,
+        error_detail: { ...detail.error_detail, ...cut.detail },
+      };
     }
     return { ...(await this.review(run.id, progress)), ...detail };
   }

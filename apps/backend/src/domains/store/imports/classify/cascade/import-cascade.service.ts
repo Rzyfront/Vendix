@@ -55,6 +55,7 @@ import {
   type RuleOutcome,
   stockHistoryKind,
 } from './rule-level';
+import { saleLineTables } from './sale-lines';
 import {
   SETTLED_PAYROLL,
   hasPayrollHeaders,
@@ -336,6 +337,26 @@ export class ImportCascadeService {
       result.stock_history = byPerson && stockHistoryKind(table, this.ruleOptions(input, specs)) !== null;
       work.push(this.startWork(table, rule, specs, byPerson));
       results.push(result);
+    }
+
+    // The products of past sales in a sheet of their own (§18.3, u6-06): as any
+    // other history, no module takes them and nobody is asked.
+    const sold = saleLineTables(input.tables, results);
+    for (const w of work.filter(({ input: table, rule }) => sold.sales.has(table.table_id) && !rule.profile)) {
+      const at = results.findIndex((r) => r.table_id === w.input.table_id);
+      results[at] = {
+        ...this.unsupportedResult(emptyResult(w.input), 'historical_sales', 'rule'),
+        decisions: [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}historical_sales`, 'rule', 1, false, true)],
+        stock_history: true,
+      };
+      work.splice(work.indexOf(w), 1);
+    }
+    // «No.» may be the number of the sale or count the rows of a list: what the person already said stays.
+    for (const [at, w] of work.entries()) {
+      if (!sold.asked.has(w.input.table_id) || w.rule.profile || w.targetBy === 'user') continue;
+      const { candidates } = w.rule;
+      const open: Extract<RuleOutcome, { kind: 'target' }> = { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates, undecided: true };
+      work[at] = this.startWork(w.input, open, specs);
     }
 
     // ── C ──

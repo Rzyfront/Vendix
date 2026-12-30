@@ -76,8 +76,11 @@ export function decisionColumn(suggested: unknown): string | null {
 /** D17: cards of the whole run (`table_id = null`), one for the stock, the receivables and the payables, read by them and by the entries. */
 export const IMPORT_SUBLEDGERS_KIND = SUBLEDGERS_KIND;
 
+/** «¿Tus saldos iniciales ya incluyen estos gastos?» (§5.3.3, u5-41): one card for the whole run. */
+export const OPENING_EXPENSES_KIND = 'opening_includes_expenses' satisfies ImportDecisionKind;
+
 /** Cards of the whole run (`table_id = null`) that the validation of a table reads. */
-export const IMPORT_RUN_CARD_KINDS: readonly ImportDecisionKind[] = [IMPORT_SUBLEDGERS_KIND, ADVANCES_KIND];
+export const IMPORT_RUN_CARD_KINDS: readonly ImportDecisionKind[] = [IMPORT_SUBLEDGERS_KIND, ADVANCES_KIND, OPENING_EXPENSES_KIND];
 
 /** Kinds whose card asks to type CARGAR (§14.5 «Confirmación escrita»). */
 const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, readonly string[]>>> = {
@@ -117,8 +120,8 @@ const isTypedConfirmation = (kind: string, value: string, details?: unknown): bo
 export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>
   options.some((o) => o.value === value) || (kind === 'auto_entries_overlap' && isPickedInitialStock(value, options, details));
 
-/** «No cargarlos» of these cards covers the ones it listed; with more it asks again, with fewer it holds. */
-const LISTED_KINDS: readonly string[] = ['journal_repeated', 'portfolio_overlap'] satisfies ImportDecisionKind[];
+/** The answer to these cards covers the ones it listed; with more it asks again, with fewer it holds. */
+const LISTED_KINDS: readonly string[] = ['journal_repeated', 'portfolio_overlap', OPENING_EXPENSES_KIND] satisfies ImportDecisionKind[];
 
 /** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
 function listsMore(kind: string, suggested: unknown, details: Record<string, unknown> | undefined): boolean {
@@ -129,6 +132,8 @@ function listsMore(kind: string, suggested: unknown, details: Record<string, unk
   const known = new Set(listed(before?.accounts).map(nameOf));
   // With more repeated entries than fit in the list, fewer of them show others: only their count tells.
   const cut = kind === 'journal_repeated' && Number(before?.count ?? 0) > known.size;
+  // It names no expense: as many of them that add up to more are other ones (u5-41).
+  if (kind === OPENING_EXPENSES_KIND && Number(details?.amount ?? 0) > Number(before?.amount ?? 0)) return true;
   return (!cut && listed(details?.accounts).some((a) => !known.has(nameOf(a)))) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
 }
 

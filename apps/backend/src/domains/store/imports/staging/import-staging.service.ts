@@ -31,7 +31,11 @@ import {
   type ImportSetExistingChoiceResult,
   type ImportSetExistingChoicesRequest,
   type RelationSpec,
+  importTargetEnabled,
 } from '../contracts/imports-contract';
+import { NEW_LOCATION_COLUMN } from '../adapters/locations/run-locations';
+import { nameKey } from '../match/import-existing.core';
+import { closeSolvedNotice } from '../split/import-split-notice';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaultMovement, isChangingChoice } from '../match/import-existing-choice';
@@ -43,7 +47,7 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
+import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, OPENING_EXPENSES_KIND, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService, type StagingEditBatch } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { ImportStagingWriterService, stagingRowRef } from './import-staging-writer.service';
@@ -76,9 +80,11 @@ import {
   type StagingLayoutOp,
   type StagingRaw,
   type StagingRowRecord,
+  isAdvancesTable,
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
+import { BOOKINGS_TARGET, BOOKING_ADVANCES_TARGET } from './import-booking-advances';
 
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 const PAGE = IMPORT_LIMITS.validatePageSize;
@@ -117,6 +123,10 @@ interface CardHeir {
   from: bigint;
   to: bigint;
 }
+
+/** The card of the AI is what it waits for: nobody reviews its rows yet. */
+const isWaitingForAi = (run: Pick<StagingRunRecord, 'status' | 'needs_input_reason'>): boolean =>
+  run.status === 'needs_input' && !!run.needs_input_reason?.startsWith('ai_');
 
 /** Page of a document row (`<source>:p<n>:…`); `null` for sheet rows. */
 export function rowPage(rowRef: string): number | null {
@@ -179,23 +189,28 @@ export class ImportStagingService {
 
   /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
   private async locationsChanged(run: StagingRunRecord, seen: Pick<Awaited<ReturnType<ImportRunViewService['view']>>, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
-    const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
-    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
+    const open = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
+    // «Crear esta bodega» offers no warehouse: it changes when somebody created one of its names.
+    const cards = open.filter((d) => d.column !== NEW_LOCATION_COLUMN);
+    const missing = new Set(open.filter((d) => d.column === NEW_LOCATION_COLUMN).flatMap((d) => (d.details?.names as string[] | undefined) ?? []).map(nameKey));
+    if (cards.length === 0 && missing.size === 0 && !seen.stock_entry?.without_location) return false;
     const active = await this.prisma.inventory_locations.findMany({
       where: { store_id: run.store_id, is_active: true },
-      select: { id: true },
+      select: { id: true, name: true, code: true },
     });
+    if (missing.size > 0 && active.some((l) => missing.has(nameKey(l.name)) || missing.has(nameKey(l.code)))) return true;
+    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
     if (cards.length === 0) return active.length > 0;
     const ids = new Set(active.map((l) => String(l.id)));
     return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
   }
 
   /**
-   * «Corregir ahora»: the rows that were fine and only missed
-   * their turn (another operation had the record, the time ran out, or the
-   * rest of a sheet that loads whole or not at all failed) are read
-   * again, so they are ready to load, with the choice they had and what they
-   * change TODAY. The other ones keep their error until the person corrects
+   * «Corregir ahora»: the rows that were fine and only missed their turn
+   * (another operation had the record, the time ran out, the opening balances
+   * changed after the review, or the rest of a sheet that loads whole or not at
+   * all failed) are read again, so they are ready to load, with the choice they
+   * had and what they change TODAY. The other ones keep their error until the person corrects
    * them. A failure here leaves the retry as it was; asking again repeats it.
    */
   async reviewRetried(publicId: string): Promise<void> {
@@ -301,7 +316,7 @@ export class ImportStagingService {
         },
       });
       await this.validation.revalidateRows(bumped, tableId, [row.id]);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -340,13 +355,18 @@ export class ImportStagingService {
     const byRef = new Map(columns.map((c) => [c.ref, c]));
     const filterColumn = body.filter.column ? byRef.get(body.filter.column) : undefined;
     if (body.filter.column && !filterColumn) throw invalid('La columna no existe en esta tabla.');
+    // Its reasons are of a field: without one, the rows would be the ones of any column with that code.
+    if (filterColumn && !filterColumn.field) throw invalid('Esa columna no tiene un dato asignado. Asígnalo antes de cambiar sus filas.');
     if (body.set && !byRef.has(body.set.column)) throw invalid('La columna no existe en esta tabla.');
 
+    // The rows the screen counts for the reason: a notice with the same code
+    // in the same data is not one of them (u5-31).
+    const reasonField = filterColumn ? (filterColumn.field as string) : body.filter.field;
     const ids =
-      !filterColumn && body.filter.field !== undefined
+      reasonField !== undefined
         ? await this.repo.rowsWithReason(this.access.tenantOf(run), run.id, tableId, {
             code: body.filter.error_code,
-            field: body.filter.field,
+            field: reasonField,
             message: body.filter.message,
           })
         : null;
@@ -361,7 +381,6 @@ export class ImportStagingService {
               array_contains: [
                 {
                   code: body.filter.error_code,
-                  ...(filterColumn?.field ? { field: filterColumn.field } : {}),
                   ...(body.filter.message ? { message: body.filter.message } : {}),
                 },
               ],
@@ -374,52 +393,70 @@ export class ImportStagingService {
     return this.access.edit(run, body.revision, async (bumped) => {
       let updated = 0;
       if (body.exclude) {
-        const res = await this.prisma.import_staging_rows.updateMany({
-          where,
-          data: { excluded: true, status: 'excluded', row_version: { increment: 1 } },
-        });
-        updated = res?.count ?? 0;
+        // Known ids go by pages: all of them do not fit in one query.
+        for (let from = 0; ids ? from < ids.length : from === 0; from += PAGE) {
+          const res = await this.prisma.import_staging_rows.updateMany({
+            where: ids ? { ...where, id: { in: ids.slice(from, from + PAGE) } } : where,
+            data: { excluded: true, status: 'excluded', row_version: { increment: 1 } },
+          });
+          updated += res?.count ?? 0;
+        }
       } else if (body.set) {
         const set = body.set;
         const batch: StagingEditBatch = {};
+        let validated = false;
         let cursor: bigint | null = null;
         let from = 0;
-        for (;;) {
-          // Keyset cursor by id: a row whose error survives the value is not
-          // read twice, and no query carries the ids already touched.
-          const rows = (await this.prisma.import_staging_rows.findMany({
-            // Known ids go by pages too: all of them do not fit in one query.
-            where: ids ? { ...where, id: { in: ids.slice(from, from + PAGE) } } : { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
-            orderBy: { id: 'asc' },
-            take: PAGE,
-          })) as StagingRowRecord[];
-          if (rows.length === 0) break;
-          // One statement for the page's cells and one for its flags (no per-row round trip).
-          const value = String(set.value).slice(0, 2_000);
-          await this.repo.updateRows(
-            this.access.tenantOf(run),
-            run.id,
-            rows.map((row) => {
-              const raw = readRaw(row.raw);
-              return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
-            }),
-          );
-          const touched = rows.map((r) => r.id);
-          await this.prisma.import_staging_rows.updateMany({
-            where: { run_id: run.id, table_id: tableId, id: { in: touched } },
-            data: { edited: true, row_version: { increment: 1 } },
-          });
-          cursor = touched[touched.length - 1];
-          from += PAGE;
-          updated += rows.length;
-          if (!whole) await this.validation.revalidateRows(bumped, tableId, touched, { documents: false, batch });
-          if (ids ? from >= ids.length : rows.length < PAGE) break;
+        try {
+          for (;;) {
+            // Keyset cursor by id: a row whose error survives the value is not
+            // read twice, and no query carries the ids already touched.
+            const rows = (await this.prisma.import_staging_rows.findMany({
+              // Known ids go by pages too: all of them do not fit in one query.
+              where: ids ? { ...where, id: { in: ids.slice(from, from + PAGE) } } : { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: 'asc' },
+              take: PAGE,
+            })) as StagingRowRecord[];
+            if (rows.length === 0) break;
+            // One statement for the page's cells and one for its flags (no per-row round trip).
+            const value = String(set.value).slice(0, 2_000);
+            await this.repo.updateRows(
+              this.access.tenantOf(run),
+              run.id,
+              rows.map((row) => {
+                const raw = readRaw(row.raw);
+                return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
+              }),
+            );
+            const touched = rows.map((r) => r.id);
+            await this.prisma.import_staging_rows.updateMany({
+              where: { run_id: run.id, table_id: tableId, id: { in: touched } },
+              data: { edited: true, row_version: { increment: 1 } },
+            });
+            cursor = touched[touched.length - 1];
+            from += PAGE;
+            updated += rows.length;
+            if (!whole) {
+              await this.validation.revalidateRows(bumped, tableId, touched, { documents: false, batch });
+              validated = true;
+            }
+            if (ids ? from >= ids.length : rows.length < PAGE) break;
+          }
+        } catch (error) {
+          // The pages before it are stored: their repeated rows are counted too.
+          // The person sees why the page failed, whatever happens here.
+          if (validated) {
+            await this.validation
+              .closeBatch(bumped, tableId, batch)
+              .catch((failed: unknown) => this.logger.error(`Import run ${run.public_id}: repeated rows not counted: ${(failed as Error)?.message ?? failed}`));
+          }
+          throw error;
         }
         await this.validation.closeBatch(bumped, tableId, batch);
       }
       if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
       else if (updated > 0 && isDocumentTable(table)) await this.validation.validateDocuments(bumped, table.source_id);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { updated, revision: bumped.revision };
     });
   }
@@ -518,6 +555,10 @@ export class ImportStagingService {
     if (!Number.isInteger(count) || count < 1 || count > STAGING_ADD_ROWS_MAX) {
       throw invalid(`Puedes agregar entre 1 y ${STAGING_ADD_ROWS_MAX} filas a la vez.`);
     }
+    // Each row is the advance of a booking: one of nobody would go away with the next change.
+    if (isAdvancesTable(table)) {
+      throw invalid('Esta tabla sale de los anticipos de tus reservas: agrega otros saldos en una tabla de «Saldos a favor» escrita a mano.');
+    }
     // It loads nothing and nobody can bring it back: the row would be lost there.
     if (isEmptiedTable(table)) {
       throw invalid('Lo que se leyó de esta página quedó por fuera: esta tabla no se carga. Agrega tus filas en una tabla escrita a mano.');
@@ -547,7 +588,8 @@ export class ImportStagingService {
       })) as { id: bigint }[];
       await this.validation.revalidateRows(bumped, tableId, inserted.map((r) => r.id));
       await this.touchRowCount(run.id, tableId);
-      await this.decisions.settle(bumped);
+      // A page that was left out has rows again: without a module, it asks for it.
+      await this.settle(bumped);
       return { revision: bumped.revision, row_refs: rows.map((r) => r.row_ref) };
     });
   }
@@ -569,7 +611,8 @@ export class ImportStagingService {
       select: { row_ledger: true },
     })) as { row_ledger: unknown } | null;
     let last = table.is_manual ? 0 : lastOf(own?.row_ledger);
-    if (record(own?.row_ledger).retry !== true) return last;
+    // A page of a retry read again starts its own count, and its copy still has the rows of the parent.
+    if (record(own?.row_ledger).retry !== true && table.is_manual) return last;
     last = lastOf(own?.row_ledger);
     const seen = new Set<number>([run.id]);
     for (let parent = run.parent_run_id ?? null; parent !== null && !seen.has(parent); ) {
@@ -589,12 +632,12 @@ export class ImportStagingService {
   /** Removes a row of a MANUAL table; any other table excludes instead (409). */
   async deleteRow(publicId: string, tableId: bigint, rowRef: string, revision: number): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, revision);
-    if (!table.is_manual) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Solo se quitan filas de una tabla escrita a mano; en las demás, exclúyelas.');
+    if (!table.is_manual || isAdvancesTable(table)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Solo se quitan filas de una tabla escrita a mano; en las demás, exclúyelas.');
     const row = await this.row(run.id, tableId, rowRef);
     return this.access.edit(run, revision, async (bumped) => {
       await this.prisma.import_staging_rows.deleteMany({ where: { id: row.id, run_id: run.id, table_id: tableId } });
       await this.validation.revalidateTable(bumped, tableId);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -1047,6 +1090,7 @@ export class ImportStagingService {
         dropUnfinishedPages(tx, { run_id: run.id, store_id: run.store_id }, source, unfinished),
       );
       await this.handOver(bumped, heirs);
+      await this.dropEmptyQuestions(run.id, sourceId);
       if (rows_removed) await this.validation.validateDocuments(bumped, sourceId);
       const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
       await this.prisma.import_sources.updateMany({
@@ -1109,7 +1153,9 @@ export class ImportStagingService {
   /**
    * After «Quitar archivo» (u6-27): the stock sheets of the other files are
    * validated again, because what they load is what the run creates, and so
-   * are the documents that said the removed file repeated them (u4-07). The file
+   * are the documents that said the removed file repeated them (u4-07). The
+   * expenses, because that file may have had their opening balances, and their
+   * question, which goes away with the last of them (u5-41). The file
    * is already gone: a failure here is not one of the removal, and the load
    * rejects by itself the stock of a product nobody creates.
    */
@@ -1120,7 +1166,10 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock'))
+      !tables.some((t) => t.target_key === BOOKINGS_TARGET || isAdvancesTable(t) || t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock') ||
+        // The removed file may have brought its warehouse (u6-07).
+        (t.target_key === 'inventory_adjustments' && importTargetEnabled('locations'))) &&
+      (await this.decisions.ofRun(run.id, [OPENING_EXPENSES_KIND])).length === 0
     ) {
       return { revision };
     }
@@ -1224,6 +1273,8 @@ export class ImportStagingService {
         await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
       } else if (card.kind === ADVANCES_KIND) {
         await this.validation.revalidateAdvances(bumped);
+      } else if (card.kind === OPENING_EXPENSES_KIND) {
+        await this.validation.revalidateOpeningExpenses(bumped, undefined, { answered: true });
       }
       await this.settle(bumped);
       return { revision: bumped.revision };
@@ -1508,10 +1559,26 @@ export class ImportStagingService {
     }
   }
 
-  /** «Nunca queda una página sin módulo y sin explicación»: what this edit left so asks before the run settles. */
+  /**
+   * «Nunca queda una página sin módulo y sin explicación»: what this edit left
+   * so asks before the run settles. The notice of the unsolved pages closes by
+   * itself when the edit solved the last one and everything fits (u5-43).
+   */
   private async settle(run: StagingRunRecord, opts: { leaveAiWait?: boolean } = {}): Promise<void> {
+    // It stops waiting for the AI: what the check of the documents says has to be of the rows that stay.
+    if (opts.leaveAiWait && isWaitingForAi(run)) await this.writer?.recheckRead(run);
     await this.writer?.askUndecided(run);
+    await closeSolvedNotice(this.prisma, this.decisions, run);
     await this.decisions.settle(run, opts);
+  }
+
+  /** «¿A qué módulo va?» over a page that was left without rows: there is nothing to take anywhere. */
+  private async dropEmptyQuestions(runId: number, sourceId: number): Promise<void> {
+    const empty = (await this.view.tables(runId)).filter((t) => t.source_id === sourceId && isAiTable(t) && isUndecided(t) && t.row_count === 0);
+    for (const table of empty) {
+      const card = await this.decisions.find(runId, table.id, 'target');
+      if (card?.status === 'open') await this.decisions.obsolete(runId, table.id, 'target');
+    }
   }
 
   /** The questions a page no longer asks for the rest: left out, without rows, or with other columns. */
@@ -1615,6 +1682,9 @@ export class ImportStagingService {
 
   private async planMove(run: StagingRunRecord, table: StagingTableRecord, targetKey: string | null, movement: string | null): Promise<MovePlan> {
     if (targetKey === null) return { target: null, movement: null };
+    if (isAdvancesTable(table) && targetKey !== BOOKING_ADVANCES_TARGET) {
+      throw invalid('Los anticipos de tus reservas solo se cargan como «Saldos a favor». Si no los quieres cargar, deja esta tabla por fuera.');
+    }
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
     assertImportTargetOn(targetKey);
     // A voucher that does not say what it was. A sheet nobody knew carries the

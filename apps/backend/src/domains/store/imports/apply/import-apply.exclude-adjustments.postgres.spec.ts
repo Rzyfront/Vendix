@@ -19,7 +19,7 @@ import { ApprovalGateProcessor } from '../../workflows/gates/approval-gate.proce
 import { withdrawGate } from '../../workflows/gates/gate-resolution';
 import { WorkflowsModule } from '../../workflows/workflows.module';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
-import { IMPORT_WITHDRAW_RETRIES } from '../adapters/import-approval-marks';
+import { IMPORT_WITHDRAW_RETRIES, takeRequestToWithdraw } from '../adapters/import-approval-marks';
 import { OrgAdjustmentsImportTargetsRegistrar } from '../adapters/org-adjustments/org-adjustments-import-targets.registrar';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
@@ -815,6 +815,71 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     cancel.mockClear();
     for (let i = 0; i < IMPORT_WITHDRAW_RETRIES + 2; i += 1) await nextPass(run);
     expect(cancel).toHaveBeenCalledTimes(IMPORT_WITHDRAW_RETRIES);
+    expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['pending']);
+  });
+
+  const requestOf = async (gate: any): Promise<any> => (await db().workflow_approval_gates.findUniqueOrThrow({ where: { id: gate.id } })).request;
+
+  it('un reinicio antes de intentar cerrarla no gasta un intento: aún le quedan los cinco (u5-51)', async () => {
+    const { run, gate, cancel } = await leftOpen();
+    cancel.mockClear();
+    const target = registry.get('inventory_adjustments') as any;
+    // The process dies once it knows what is left, before trying.
+    const dead = jest.spyOn(target, 'withdrawApprovals').mockRejectedValue(new Error('se reinició'));
+    for (let i = 0; i < IMPORT_WITHDRAW_RETRIES + 1; i += 1) await nextPass(run).catch(() => undefined);
+    expect(dead).toHaveBeenCalled();
+    expect((await requestOf(gate)).withdraw_tries ?? 0).toBe(0);
+    dead.mockRestore();
+    for (let i = 0; i < IMPORT_WITHDRAW_RETRIES + 2; i += 1) await nextPass(run);
+    expect(cancel).toHaveBeenCalledTimes(IMPORT_WITHDRAW_RETRIES);
+    expect((await requestOf(gate)).withdraw_tries).toBe(IMPORT_WITHDRAW_RETRIES);
+  });
+
+  it('dos procesos a la vez: solo uno intenta cerrarla; la que tomó uno que murió vuelve a estar libre (u5-51)', async () => {
+    const { owner, run, gate, cancel } = await leftOpen();
+    cancel.mockClear();
+    let free: () => void = () => undefined;
+    const freed = new Promise<void>((resolve) => (free = resolve));
+    cancel.mockImplementationOnce(async () => {
+      await freed;
+      throw new Error('a propósito');
+    });
+    const first = nextPass(run);
+    for (let i = 0; i < 200 && cancel.mock.calls.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await nextPass(run);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    free();
+    await first;
+    expect((await requestOf(gate)).withdraw_tries).toBe(1);
+
+    // One that took it and died: after a while it is of nobody.
+    const { withdraw_taken_at: _none, ...request } = await requestOf(gate);
+    const taken = (minutes: number) => ({ ...request, withdraw_taken_at: new Date(Date.now() - minutes * 60_000).toISOString() });
+    await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { request: taken(1) } });
+    await nextPass(run);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { request: taken(30) } });
+    cancel.mockRestore();
+    await nextPass(run);
+    expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['cancelled']);
+  });
+
+  it('un proceso que muere siempre mientras la cierra: cada toma vencida cuenta, y a la quinta no hay otra (u5-57)', async () => {
+    const { owner, run, gate, cancel } = await leftOpen();
+    cancel.mockClear();
+    const scope = { organization_id: owner.organization_id };
+    for (let i = 0; i < IMPORT_WITHDRAW_RETRIES; i += 1) {
+      expect(await takeRequestToWithdraw(db(), scope, gate.id)).toBe(true);
+      // While it is taken nobody else gets it, and asking does not spend a try.
+      expect(await takeRequestToWithdraw(db(), scope, gate.id)).toBe(false);
+      const request = await requestOf(gate);
+      expect(request.withdraw_tries ?? 0).toBe(i);
+      await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { request: { ...request, withdraw_taken_at: new Date(Date.now() - 30 * 60_000).toISOString() } } });
+    }
+    expect(await takeRequestToWithdraw(db(), scope, gate.id)).toBe(false);
+    await nextPass(run);
+    expect(cancel).not.toHaveBeenCalled();
     expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['pending']);
   });
 

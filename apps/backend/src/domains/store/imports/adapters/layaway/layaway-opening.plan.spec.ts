@@ -1,0 +1,242 @@
+import { Prisma } from '@prisma/client';
+import type { ImportStagingRow } from '../../contracts/imports-contract';
+import { layawayFlowOffMessage, planLayaways, type LayawayPlanInput, type LayawayProduct } from './layaway-opening.plan';
+
+/**
+ * u6-10 · reglas de los planes separe vigentes
+ * (odd/tasks/importador-universal.md §18.3, §18.6.1, PERLA-O6 a, d y e).
+ */
+
+const D = (n: number) => new Prisma.Decimal(n);
+const row = (id: number, data: Record<string, unknown>): ImportStagingRow => ({
+  id, table_id: '1', row_ref: `1:s1:${id}` as ImportStagingRow['row_ref'], row_number: id, action: 'create', status: 'valid', issues: [],
+  data: { plan_number: 'S-1', party_tax_id: '52000001', product_sku: 'TV-1', total: '300.000', paid: '120.000', installment_date: '30/01/2027', ...data },
+});
+const product = (extra: Partial<LayawayProduct> = {}): LayawayProduct => ({
+  key: 'p:1', product_id: 1, variant_id: null, sku: 'TV-1', name: 'Televisor', variant_name: null, price: D(300_000), tracks: true, never_sold: false, by_variant: false, price_units: 1, ...extra,
+});
+const RADIO = product({ key: 'p:2', product_id: 2, sku: 'RA-1', name: 'Radio', price: D(100_000) });
+const plan = (rows: ImportStagingRow[], extra: Partial<LayawayPlanInput> = {}) =>
+  planLayaways({
+    rows,
+    parties: [{ id: 7, tax_id: '52000001', names: ['Juan Pérez'] }, { id: 8, tax_id: '52000002', names: ['Ana Ruiz'] }],
+    products: [product(), RADIO],
+    stock: new Map([['p:1', [5]], ['p:2', [5]]]),
+    twins: [],
+    decisions: {},
+    cutoff: { date: '2026-12-31', period_id: 1, create: null, error: null, card: null },
+    accounting_excluded: false,
+    posts: true,
+    not_ready: [],
+    broken_accounts: [],
+    today: '2027-01-10',
+    ...extra,
+  });
+type Plan = ReturnType<typeof plan>;
+const said = (p: Plan, id = 1) => [p.rows.get(id)!.action, p.rows.get(id)!.issues.map((i) => i.code)];
+const words = (p: Plan, id = 1) => p.rows.get(id)!.issues.map((i) => i.message).join(' ');
+const due = (p: Plan) => p.drafts[0].installments.map((i) => [i.date, +i.amount]);
+
+describe('u6-10 · plan de los planes separe', () => {
+  it('$300.000 con $120.000 pagados: debe $180.000 en su cuota, con su producto y su cliente', () => {
+    const found = plan([row(1, {})]);
+    expect(said(found)).toEqual(['create', []]);
+    const [draft] = found.drafts;
+    expect([draft.customer_id, draft.number, +draft.total, +draft.paid, +draft.pending]).toEqual([7, 'S-1', 300_000, 120_000, 180_000]);
+    expect(draft.items.map((i) => [i.product.product_id, i.quantity, +i.unit_price, +i.subtotal])).toEqual([[1, 1, 300_000, 300_000]]);
+    expect([due(found), +found.total, found.cards]).toEqual([[['2027-01-30', 180_000]], 120_000, []]);
+  });
+
+  describe('abonado + pendiente = total', () => {
+    it.each([
+      ['falta el saldo', { pending: '180.000' }, 'create', []],
+      ['solo trae el saldo', { paid: null, pending: '180.000' }, 'create', []],
+      ['no suman el total', { pending: '100.000' }, 'error', ['plan_total']],
+      ['abonado más que el total', { paid: '320.000' }, 'error', ['paid_over_total']],
+      ['saldo más que el total', { paid: null, pending: '320.000' }, 'error', ['pending_over_total']],
+      ['sin abonado ni saldo', { paid: null }, 'error', ['required']],
+      ['sin total', { total: null }, 'error', ['required']],
+      ['negativo', { paid: '-5' }, 'error', ['amount_negative']],
+      ['sin fecha de cuota', { installment_date: null }, 'error', ['required']],
+    ])('%s', (_what, data, action, codes) => {
+      const found = plan([row(1, data)]);
+      expect(said(found)).toEqual([action, codes]);
+      if (action === 'create') expect([+found.drafts[0].paid, +found.drafts[0].pending]).toEqual([120_000, 180_000]);
+    });
+
+    it('sin nada abonado entra y no aporta anticipo', () => {
+      const found = plan([row(1, { paid: 0 })]);
+      expect([said(found)[0], +found.total, due(found)]).toEqual(['create', 0, [['2027-01-30', 300_000]]]);
+    });
+
+    it('pagado completo y sin entregar: entra sin cuotas y dice que se termina con «Completar»', () => {
+      const found = plan([row(1, { paid: '300.000', installment_date: null, status: 'Pagado' })]);
+      expect([said(found), found.drafts[0].installments]).toEqual([['create', ['plan_paid']], []]);
+      expect(words(found)).toContain('«Completar»');
+    });
+  });
+
+  describe('cuotas', () => {
+    it('una por fila: entra lo que falta de la abonada a medias y no las pagadas', () => {
+      const found = plan([
+        row(1, { installment_number: 1, installment_date: '30/12/2026', installment_amount: '100.000', installment_paid: '100.000' }),
+        row(2, { installment_number: 2, installment_date: '30/01/2027', installment_amount: '100.000', installment_paid: '20.000' }),
+        row(3, { installment_number: 3, installment_date: '28/02/2027', installment_amount: '100.000' }),
+      ]);
+      expect([1, 2, 3].map((id) => said(found, id)[0])).toEqual(['create', 'create', 'create']);
+      expect([found.drafts.length, due(found), found.drafts[0].items.length]).toEqual([1, [['2027-01-30', 80_000], ['2027-02-28', 100_000]], 1]);
+    });
+
+    it('si vienen enteras, lo abonado cubre las primeras', () => {
+      const found = plan([1, 2, 3].map((n) => row(n, { installment_number: n, installment_date: `15/0${n}/2027`, installment_amount: '100.000' })));
+      expect(due(found)).toEqual([['2027-02-15', 80_000], ['2027-03-15', 100_000]]);
+    });
+
+    it('no alcanzan para lo que debe: error con las dos cifras', () => {
+      const found = plan([1, 2].map((n) => row(n, { installment_number: n, installment_date: `15/0${n}/2027`, installment_amount: '50.000' })));
+      expect(said(found)).toEqual(['error', ['installments_total']]);
+      expect(words(found)).toMatch(/\$100\.000.*\$180\.000/);
+      expect(said(found, 2)).toEqual(['error', ['plan_incomplete']]);
+    });
+
+    it('una fila con cuota y frecuencia arma las que faltan, y el 31 no salta de mes', () => {
+      expect(due(plan([row(1, { installment_date: '31/01/2027', installment_amount: '60.000', frequency: 'Mensual' })]))).toEqual([
+        ['2027-01-31', 60_000], ['2027-02-28', 60_000], ['2027-03-31', 60_000],
+      ]);
+      expect(due(plan([row(1, { installment_amount: '80.000', installment_paid: '10.000', frequency: 'Quincenal' })]))).toEqual([
+        ['2027-01-30', 70_000], ['2027-02-14', 80_000], ['2027-03-01', 30_000],
+      ]);
+      const shared = plan([row(1, { installments_pending: 7 })]);
+      expect([due(shared).length, +shared.drafts[0].installments.reduce((sum, i) => sum.plus(i.amount), D(0)), said(shared)[1]]).toEqual([7, 180_000, ['frequency_monthly']]);
+    });
+
+    it('las vencidas entran vencidas y sin aviso al cliente', () => {
+      const found = plan([row(1, { installment_date: '05/01/2027' })]);
+      expect([said(found), words(found)]).toEqual([['create', ['installments_overdue']], expect.stringContaining('sin avisarle al cliente')]);
+    });
+
+    it('la que vence hoy no está vencida: solo la de un día anterior', () => {
+      expect(['09/01/2027', '10/01/2027', '11/01/2027'].map((installment_date) => said(plan([row(1, { installment_date })]))[1])).toEqual([['installments_overdue'], [], []]);
+    });
+  });
+
+  describe('solo los vigentes', () => {
+    it.each(['Cancelado', 'ANULADO', 'anulada'])('«%s» no abre un plan aunque traiga saldo, y lo dice', (status) => {
+      const found = plan([row(1, { status }), row(2, { plan_number: 'S-2', party_tax_id: '52000002' })]);
+      expect([said(found), found.drafts.map((d) => d.number)]).toEqual([['skip', ['plan_cancelled']], ['S-2']]);
+      expect(words(found)).toContain('aunque traiga saldo');
+    });
+
+    it('terminado y sin deuda va al archivo; terminado que debe es error', () => {
+      const found = plan([row(1, { status: 'Entregado', paid: '300.000' }), row(2, { plan_number: 'S-2', status: 'Entregado' })]);
+      expect([said(found), said(found, 2)]).toEqual([['skip', ['plan_ended']], ['error', ['plan_ended_owing']]]);
+    });
+
+    it('«Cancelada» solo en una cuota es de esa fila; si las cuotas no explican lo que debe, no entra', () => {
+      const parts = (paid: string) => [
+        row(1, { paid, status: 'Cancelada', installment_number: 1, installment_date: '30/12/2026', installment_amount: '100.000' }),
+        row(2, { paid, installment_number: 2, installment_date: '30/01/2027', installment_amount: '100.000' }),
+        row(3, { paid, installment_number: 3, installment_date: '28/02/2027', installment_amount: '100.000' }),
+      ];
+      expect(due(plan(parts('100.000')))).toEqual([['2027-01-30', 100_000], ['2027-02-28', 100_000]]);
+      expect(said(plan(parts('0')))).toEqual(['error', ['installments_total']]);
+      // The same installment beside another product: the plan is cancelled.
+      const same = plan([row(1, { status: 'Cancelado' }), row(2, { product_sku: 'RA-1' })]);
+      expect([said(same)[1], same.drafts]).toEqual([['plan_cancelled'], []]);
+      // Finished and paid: still finished.
+      expect(said(plan(parts('300.000').map((r, i) => ({ ...r, data: { ...r.data, status: i === 0 ? 'Entregado' : null } }))))[1]).toEqual(['plan_ended']);
+    });
+  });
+
+  describe('producto y cliente', () => {
+    it('dos productos en dos filas son un plan y suman su total', () => {
+      const found = plan([row(1, { total: '400.000', unit_price: '300.000', paid: '120.000' }), row(2, { total: '400.000', product_sku: 'RA-1', unit_price: '100.000', installment_date: null })]);
+      expect(found.drafts[0].items.map((i) => [i.product.sku, +i.subtotal])).toEqual([['TV-1', 300_000], ['RA-1', 100_000]]);
+      expect([found.drafts[0].row_ids, due(found)]).toEqual([[1, 2], [['2027-01-30', 280_000]]]);
+    });
+
+    it.each([
+      ['no existe', [], { product_sku: 'X' }, 'product_missing'],
+      ['se vende por variantes', [product({ by_variant: true })], {}, 'variant_required'],
+      ['es un insumo', [product({ never_sold: true })], {}, 'product_not_for_sale'],
+      ['dos con el mismo nombre', [product(), product({ key: 'p:9', sku: 'TV-9' })], { product_sku: null, product_name: 'televisor' }, 'product_ambiguous'],
+      ['cantidad con decimales', [product()], { quantity: '1,5' }, 'invalid_quantity'],
+    ])('%s: error en su fila', (_what, products, data, code) => {
+      expect(said(plan([row(1, data)], { products }))).toEqual(['error', [code]]);
+    });
+
+    it('sin el cliente en Vendix pregunta, y no carga mientras tanto', () => {
+      const found = plan([row(1, { party_tax_id: '99', party_name: 'Luis' })]);
+      expect([found.cards.map((c) => c.kind), found.drafts]).toEqual([['relation'], []]);
+    });
+
+    it('las filas de un plan con dos clientes o dos totales no se adivinan', () => {
+      expect(said(plan([row(1, {}), row(2, { party_tax_id: '52000002' })]), 2)[1]).toContain('plan_two_customers');
+      expect(said(plan([row(1, {}), row(2, { total: '500.000' })]), 2)[1]).toContain('plan_figures_differ');
+    });
+  });
+
+  describe('inventario', () => {
+    const two = [row(1, {}), row(2, { plan_number: 'S-2', party_tax_id: '52000002' })];
+    const card = (p: Plan) => p.cards.find((c) => c.kind === 'layaway_stock')!;
+
+    it('solo alcanza para uno: el otro queda en su tarjeta, y al dejarlo fuera el primero carga', () => {
+      const stock = new Map([['p:1', [1]]]);
+      const asked = plan(two, { stock });
+      expect([said(asked), said(asked, 2)]).toEqual([['create', []], ['error', ['layaway_stock']]]);
+      expect([asked.pending?.kind, asked.drafts.map((d) => d.number)]).toEqual(['layaway_stock', ['S-1']]);
+      expect(card(asked).message).toContain('aparta 1 de «Televisor» y hay 0');
+      const left = plan(two, { stock, decisions: { layaway_stock: card(asked).options[1].value } });
+      expect([said(left, 2), left.pending, left.drafts.length]).toEqual([['skip', ['excluded_by_decision']], null, 1]);
+      // Fewer units later is another question.
+      expect(plan(two, { stock: new Map(), decisions: { layaway_stock: card(asked).options[1].value } }).pending?.kind).toBe('layaway_stock');
+    });
+
+    it('cada reserva sale de una sola bodega; un producto sin inventario no pregunta', () => {
+      expect(card(plan([row(1, { quantity: 4 })], { stock: new Map([['p:1', [3, 3]]]) }))).toBeDefined();
+      expect(plan([row(1, { quantity: 4 })], { products: [product({ tracks: false })], stock: new Map() }).cards).toEqual([]);
+    });
+
+    it('lo que aparta la hoja anterior ya no está para esta', () => {
+      const ahead = plan([two[0]]).drafts;
+      expect(card(plan([two[1]], { ahead, stock: new Map([['p:1', [1]]]) }))).toBeDefined();
+    });
+  });
+
+  it('el mismo plan otra vez pregunta; «No cargar» lo deja fuera y «Cargar igual» lo repite', () => {
+    const twins = [{ customer_id: 7, customer_ref: null, number: 's-1', total: D(300_000), paid: D(120_000), products: ['p:1'], label: 'ya está como LAY-00001' }];
+    const asked = plan([row(1, {})], { twins });
+    expect([asked.pending?.kind, asked.cards[0].message.includes('LAY-00001')]).toEqual(['opening_double_count', true]);
+    expect(said(plan([row(1, {})], { twins, decisions: { opening_double_count: 'exclude' } }))).toEqual(['skip', ['excluded_by_decision']]);
+    expect(plan([row(1, {})], { twins, decisions: { opening_double_count: 'load_anyway' } })).toMatchObject({ pending: null, drafts: [{ number: 'S-1' }] });
+    // Another number of the same customer is another plan.
+    expect(plan([row(1, { plan_number: 'S-9' })], { twins }).cards).toEqual([]);
+    // Without a number, the same figures of another product are another plan.
+    const loose = { plan_number: null };
+    expect(plan([row(1, loose)], { twins }).pending?.kind).toBe('opening_double_count');
+    expect(plan([row(1, { ...loose, product_sku: 'RA-1' })], { twins }).cards).toEqual([]);
+    expect(plan([row(1, loose), row(2, { ...loose, product_sku: 'RA-1' })]).cards).toEqual([]);
+  });
+
+  it('una cuenta mal configurada bloquea la tabla también sin asiento o sin nada abonado; el periodo, solo con asiento', () => {
+    const broken_accounts = [{ label: 'Anticipos de planes separe', configured_code: '11' }];
+    for (const extra of [{}, { posts: false }]) {
+      const found = plan([row(1, {})], { broken_accounts, ...extra });
+      expect([said(found), found.drafts]).toEqual([['error', ['opening_table']], []]);
+    }
+    expect(said(plan([row(1, { paid: 0 })], { broken_accounts }))[0]).toBe('error');
+    const cutoff = { date: '2026-12-31', period_id: null, create: null, error: 'Diciembre 2026 está cerrado', card: null };
+    expect([{}, { posts: false }].map((extra) => said(plan([row(1, {})], { cutoff, ...extra }))[0])).toEqual(['error', 'create']);
+    expect(said(plan([row(1, { paid: 0 })], { cutoff }))[0]).toBe('create');
+  });
+
+  it('si se eligió no cargar las tablas contables, no carga ninguno', () => {
+    expect(said(plan([row(1, {})], { accounting_excluded: true }))).toEqual(['skip', ['excluded_by_decision']]);
+  });
+
+  it('con la contabilidad apagada dice qué no quedará en asientos', () => {
+    expect(layawayFlowOffMessage({ automatic: false, layaway: false })).toBeNull();
+    expect(layawayFlowOffMessage({ automatic: false, layaway: true })).toContain('«Plan separe»');
+    expect(layawayFlowOffMessage({ automatic: true, layaway: true })).toContain('no tiene contabilidad automática');
+  });
+});

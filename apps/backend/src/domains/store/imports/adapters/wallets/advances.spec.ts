@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ADVANCES_KIND, importDecisionKey, isTypedAdvancesChoice } from '../../staging/staging.types';
-import { advancesCards, advancesColumn, advancesWithoutEntryText, includesWallets, type AdvancesBooks, type AdvancesPart } from './advances';
+import { advancesCards, advancesColumn, advancesWithoutEntryText, includesLayaway, includesWallets, type AdvancesBooks, type AdvancesPart } from './advances';
 
 /**
  * u6-09 · «¿Tu balance ya incluye los anticipos de clientes?»
@@ -86,6 +86,7 @@ describe('u6-09 · tarjeta de anticipos', () => {
 
   it('qué respuestas dicen que los saldos a favor ya están', () => {
     expect([undefined, 'none', 'layaway', 'wallets', 'both'].map(includesWallets)).toEqual([false, false, false, true, true]);
+    expect([undefined, 'none', 'layaway', 'wallets', 'both'].map(includesLayaway)).toEqual([false, false, true, false, true]);
   });
 
   it('el servicio de tarjetas conoce la suya aunque el adaptador se cargue primero', () => {
@@ -94,12 +95,20 @@ describe('u6-09 · tarjeta de anticipos', () => {
       require('./advances');
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { IMPORT_RUN_CARD_KINDS } = require('../../staging/import-staging-decisions.service') as { IMPORT_RUN_CARD_KINDS: readonly string[] };
-      expect(IMPORT_RUN_CARD_KINDS).toEqual(['opening_includes_subledgers', 'opening_includes_advances']);
+      expect(IMPORT_RUN_CARD_KINDS).toEqual(['opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses']);
     });
   });
 
   it('el valor sin asiento solo lo ve quien puede abrir los asientos', () => {
-    expect(advancesWithoutEntryText({ count: 3, amount: D(70_000) })).toBe('3 saldos a favor de clientes se cargaron sin asiento, por $70.000,');
-    expect(advancesWithoutEntryText({ count: 1, amount: D(70_000) }, false)).toBe('1 saldo a favor de un cliente se cargó sin asiento');
+    expect(advancesWithoutEntryText({ count: 3, plans: 0, amount: D(70_000) })).toBe('3 saldos a favor de clientes se cargaron sin asiento, por $70.000,');
+    expect(advancesWithoutEntryText({ count: 1, plans: 0, amount: D(70_000) }, false)).toBe('1 saldo a favor de un cliente se cargó sin asiento');
+  });
+
+  it('con planes separe (u6-10) los nombra, y lo que otra importación ya cargó cuenta aunque esta solo traiga saldos', () => {
+    expect(advancesWithoutEntryText({ count: 3, plans: 1, amount: D(170_000) })).toBe('2 saldos a favor de clientes y 1 plan separe se cargaron sin asiento, por $170.000,');
+    expect(advancesWithoutEntryText({ count: 1, plans: 1, amount: D(120_000) }, false)).toBe('1 plan separe se cargó sin asiento');
+    const card = ask([part('wallets', 50_000), part('layaway', 0, 'A', 120_000)], 170_000);
+    expect([card.suggested, card.details.layaway]).toEqual(['both', 120_000]);
+    expect(card.options.at(-1)!.description).toContain('Cada anticipo entra con su asiento');
   });
 });

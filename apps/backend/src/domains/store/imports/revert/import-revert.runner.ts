@@ -102,6 +102,8 @@ interface RevertState {
   keys: string[];
   /** Stores those keys lock. */
   stores: readonly number[];
+  /** Central warehouses it undoes, read before taking those keys. */
+  central?: readonly number[] | null;
   started: number;
   cadence: ImportProgressCadence;
   stage: StageProgress[];
@@ -163,6 +165,7 @@ export class ImportRevertRunner {
       revert,
       keys: this.keysOf(run, revert, stores),
       stores: [run.store_id, ...stores],
+      ...(run.org_scope ? { central: await this.store.centralLocationIds(base, run, revert.scope_detail.item_ids ?? null) } : {}),
       started: this.clock.now(),
       cadence: new ImportProgressCadence(() => this.clock.now()),
       stage: run.stage_progress.filter((s) => s.stage !== 'revert'),
@@ -335,7 +338,7 @@ export class ImportRevertRunner {
         await this.expire(state, page.flatMap((u) => u.items));
         continue;
       }
-      const context = () => ({ run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId, created_products, store_ids: state.stores });
+      const context = () => ({ run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId, created_products, store_ids: state.stores, ...(state.central ? { central_location_ids: state.central } : {}) });
       /** Undoes the units, together or one by one; `false` = nothing was written and each one needs its own turn. */
       const undo = async (units: readonly ImportRevertUnit[]): Promise<boolean> => {
         // A block found in an earlier unit keeps the records it uses.

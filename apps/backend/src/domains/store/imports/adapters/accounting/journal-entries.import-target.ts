@@ -97,6 +97,8 @@ import {
   JOURNAL_ENTRIES_IMPORT_FIELDS,
   VOUCHER_PART,
   acceptedStockDifference,
+  isAcceptedStockDifference,
+  type StockGapInput,
   elsewhereNotice,
   journalCandidates,
   journalGroupKey,
@@ -150,6 +152,8 @@ const ORG_STOCK = 'org_inventory_adjustments';
 const CENTRAL = 0;
 /** `import_run_items.id` is a BigInt and `accounting_entries.source_id` an Int (§6.1). */
 const SOURCE_ID_MAX = 2_147_483_647n;
+/** Every code starts with it: entries of the import whatever the account they move. */
+const EVERY_ACCOUNT = '';
 
 /** The opening of the same run, for the preview: it is not in the books yet. */
 export type ComingOpeningReader = Pick<OpeningBalancesImportTarget, 'comingOpening'>;
@@ -317,9 +321,8 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
         WHERE d."run_id" = ${run_id} AND ${tenantSql(store, 'd')} AND d."kind" = 'opening_includes_subledgers' AND d."status" = 'resolved'
           AND d."suggested" ->> 'column' = 'stock' AND starts_with(d."chosen" ->> 'value', 'yes:') LIMIT 1`,
     );
-    // «Sí» leaves without an entry only the stock of the stores the card named.
-    const without = silenced ? subledgersStoresOf(silenced.suggested) : null;
-    if (silenced && !without) return [];
+    // «Sí» leaves without an entry only the stock of the stores the card named; if it named none, the one of the import.
+    const without = silenced ? (subledgersStoresOf(silenced.suggested) ?? new Set([tenant.store_id])) : null;
     const out = new Set<number>();
     for (const { id, target_key } of sheets) {
       if (target_key !== ORG_STOCK) out.add(tenant.store_id);
@@ -390,7 +393,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       db,
       importScopedSql`SELECT d."kind", d."suggested" FROM "import_decisions" d
         WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')}
-          AND d."kind" IN ('opening_overlap', 'auto_entries_overlap', 'period') AND d."status" = 'resolved'
+          AND d."kind" IN ('opening_overlap', 'auto_entries_overlap', 'period', 'stock_difference') AND d."status" = 'resolved'
         ORDER BY d."id"`,
     );
     const details = (kind: string) => record(record(cards.filter((c) => c.kind === kind).at(-1)?.suggested).details);
@@ -398,7 +401,9 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const cutoff = details('opening_overlap').cutoff_date;
     const overlap = details('auto_entries_overlap');
     const { periods } = details('period');
+    const { account } = details('stock_difference');
     return {
+      difference_account: typeof account === 'string' ? account : null,
       cutoff_date: typeof cutoff === 'string' ? cutoff : null,
       new_periods: Array.isArray(periods) ? periods.map(String) : [],
       periods: items(overlap.periods).map((p) => Number(p.id)),
@@ -490,7 +495,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     let loads: InitialStockLoad[] = [];
     let stock: InitialStockInput = { prefix, groups: [], books: [], opening: [] };
     let elsewhere: StockElsewhere | null = null;
-    let gap: JournalPlanInput['gap'] = null;
+    const gaps: StockGapInput[] = [];
     let counts_stock = false;
     let counted: InitialStockRegister[] = [];
     let siblings: Awaited<ReturnType<JournalEntriesImportTarget['siblingsOf']>> | null = null;
@@ -498,22 +503,32 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       const scope = { organization_id: tenant.organization_id, accounting_entity_id: entity_id };
       const run = { id: info.run_id, ...tenant };
       counted = await this.stock.outstanding(db, run);
+      const owing = await this.stock.holding(db, run);
       // What any sheet of this import took out was there when the person compared.
       const registers = await this.stock.registers(db, run, { outstanding: true });
       const taken = new Set(registers.flatMap((r) => r.loads).filter((l) => l.restored_by === null).map((l) => l.entry_id));
       const found = await this.stock.live(db, scope, prefix, taken);
       loads = found.filter((l) => !l.elsewhere);
-      const out = found.filter((l) => l.elsewhere).map((l) => l.entry_id);
+      // Taken out under another mapping: it does not count any more.
+      const out = found.filter((l) => l.elsewhere && !l.out).map((l) => l.entry_id);
       if (out.length > 0) elsewhere = { count: out.length, accounts: await this.stock.accountsOf(db, scope, out) };
       const coming_stock = loading ? [] : await this.comingGroups(db, tenant, info.run_id, shared);
       counts_stock = found.length + coming_stock.length > 0;
       const groups = moves_inventory ? [...this.describeGroups(this.groupsOf(loads), tenant.store_id, info.run_id), ...coming_stock] : [];
       const last_sheet = info.siblings.every((s) => s.status === 'applied' || BigInt(s.id) < BigInt(table_id));
-      const owed = last_sheet && counted.some((r) => r.prefix === prefix) ? await initialStockGap(db, run, prefix) : null;
-      if (groups.length > 0 || owed) siblings = await this.siblingsOf(db, tenant, entity_id, info, table_id, prefix, base, loading);
-      if (owed && siblings) {
-        const number = await this.numberOfRegister(db, tenant, counted, prefix);
-        gap = { missing: owed.missing, run_number: number, siblings: siblings.coming.reduce((total, a) => total.plus(a.net), new Prisma.Decimal(0)) };
+      const siblingsAt = (of: string) => this.siblingsOf(db, tenant, entity_id, info, table_id, of, base, loading);
+      if (groups.length > 0) siblings = await siblingsAt(prefix);
+      // Every account it took them out of: the mapping may have changed since (u5-51).
+      for (const pending of last_sheet ? new Set(owing.map((r) => r.prefix)) : []) {
+        const owed = await initialStockGap(db, run, pending);
+        if (!owed) continue;
+        const others = pending === prefix ? (siblings ??= await siblingsAt(prefix)) : await siblingsAt(pending);
+        gaps.push({
+          prefix: pending,
+          missing: owed.missing,
+          run_number: await this.numberOfRegister(db, tenant, owing, pending),
+          siblings: others.coming.reduce((total, a) => total.plus(a.net), new Prisma.Decimal(0)),
+        });
       }
       if (groups.length > 0 && siblings) {
         const opened = opening.entry_ids.length > 0 ? await this.booksOf(db, tenant, entity_id, prefix, opening.entry_ids) : [];
@@ -543,7 +558,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       elsewhere,
       counted_prefix: counts_stock ? prefix : null,
       repeated: await this.repeatedOf(db, tenant, entity_id, info.run_id, base),
-      gap,
+      gaps,
       ...(loading
         ? { answered: await this.answeredOf(db, tenant.store_id, info.run_id, table_id), kept_out: await this.reader.leftOutRows(db, tenant.store_id, table_id) }
         : {
@@ -1055,11 +1070,33 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
    * with every row left out, where the table has nothing to write.
    */
   private async acceptDifference({ tx, snapshot, options }: ImportApplyPageCtx, table: Loading | undefined): Promise<void> {
-    const difference = acceptedStockDifference(options?.decisions?.stock_difference);
-    if (!difference) return;
+    const answer = options?.decisions?.stock_difference;
+    if (!isAcceptedStockDifference(answer)) return;
     const run = table?.run ?? (await this.runOf(tx, { id: snapshot.run_id, store_id: snapshot.store_id }));
-    const registers = await this.stock.outstanding(tx, run);
-    for (const prefix of new Set(registers.map((r) => r.prefix))) await this.stock.acceptGap(tx, run, prefix, difference);
+    const prefixes = new Set((await this.stock.holding(tx, run)).map((r) => r.prefix));
+    // Of one account: the others that are pending have no difference to write down.
+    const account = prefixes.size > 1 ? await this.differenceAccount(tx, run, { answer, table_id: table?.table_id ?? null }) : null;
+    for (const prefix of prefixes) {
+      if (account && prefix !== account) continue;
+      const difference = acceptedStockDifference(answer, prefix);
+      if (difference) await this.stock.acceptGap(tx, run, prefix, difference);
+    }
+  }
+
+  /**
+   * Account of the accepted difference, when it is of only one: its answer is
+   * just the amount. Of the sheet that closes; with every row of it left out
+   * there is no sheet in hand, and its answer tells it.
+   */
+  private async differenceAccount(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>, card_of: { answer: string; table_id: bigint | null }): Promise<string | null> {
+    const [card] = await query<{ account: string | null }>(
+      db,
+      importScopedSql`SELECT d."suggested" #>> '{details,account}' AS account FROM "import_decisions" d
+        WHERE d."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'd')} AND d."kind" = 'stock_difference' AND d."status" = 'resolved'
+          AND ${card_of.table_id === null ? Prisma.sql`d."chosen" ->> 'value' = ${card_of.answer}` : Prisma.sql`d."table_id" = ${card_of.table_id}`}
+        ORDER BY d."id" DESC LIMIT 1`,
+    );
+    return card?.account ?? null;
   }
 
   /** Every month this transaction touches, in one call (PERLA-U311 Q1). */
@@ -1116,10 +1153,24 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
         return this.serializable(fn);
       });
       for (const sheet of settled) await this.tellWaiting(db, own, sheet);
+      await this.forgetElsewhere(db, own);
       sheets.push(...settled);
     }
     await this.tellMissing(db, found);
     return { restored: sheets.reduce((n, s) => n + s.restored, 0), waiting: sheets.reduce((n, s) => n + s.waiting, 0) };
+  }
+
+  /** Without any entry of the import, nor of its retries, left in the books, an initial stock in another account is not beside anything it loaded. */
+  private async forgetElsewhere(db: Db, run: InitialStockRun): Promise<void> {
+    const key = IMPORT_TARGET_NOTICES.initialStockElsewhere;
+    const told = await query<{ id: bigint }>(
+      db,
+      importScopedSql`SELECT t."id" FROM "import_tables" t
+        WHERE t."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 't')} AND t."target_key" = ${this.key}
+          AND (t."decided_by" -> 'notices') @> ${JSON.stringify([{ key }])}::jsonb`,
+    );
+    if (told.length === 0 || (await this.stock.historical(db, run, EVERY_ACCOUNT, { any: true })).length > 0) return;
+    for (const { id } of told) await this.tell(db, run, BigInt(id), key, []);
   }
 
   /** The person reads in the sheet that part of the initial stock is still out, until it is back. */
@@ -1134,22 +1185,26 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   /**
    * The sheets of the import that did not load say how much inventory is
    * missing and how to go on (PERLA-U311 Q2); if all of them loaded, the ones
-   * that took the initial stock out do. It goes away with the difference.
+   * that took the initial stock out do. It goes away with the difference, or
+   * with the loads somebody brought back by hand: it looks at the same ones
+   * that hold the month.
    */
   private async tellMissing(db: Db, run: InitialStockRun): Promise<void> {
     const key = IMPORT_TARGET_NOTICES.initialStockMissing;
     const family = await this.stock.family(db, run);
-    const registers = await this.stock.outstanding(db, run);
+    const registers = await this.stock.holding(db, run);
     const gaps: { prefix: string; missing: Prisma.Decimal }[] = [];
     for (const prefix of new Set(registers.map((r) => r.prefix))) {
       const gap = await initialStockGap(db, run, prefix);
       if (!gap?.open || (await this.stock.historical(db, run, prefix, { any: true })).length === 0) continue;
       gaps.push({ prefix, missing: gap.missing });
     }
+    // One account needs no name while it is the one the store uses.
+    const named = gaps.length > 1 || (gaps.length === 1 && gaps[0].prefix !== (await this.inventoryPrefix(run, await this.fiscalScope.findFiscalAccountingEntityId({ organization_id: run.organization_id, store_id: run.store_id }))));
     const way_out = gaps.length > 0 ? INITIAL_STOCK_WAY_OUT[await initialStockWayOut(db, run)] : '';
     const notices = gaps.map(({ prefix, missing }): ImportTableNotice => {
       const less = !missing.isNegative();
-      const account = gaps.length > 1 ? ` en la cuenta ${prefix}` : '';
+      const account = named ? ` en la cuenta ${prefix}` : '';
       const why = `la carga inicial se revirtió y los asientos que la reemplazan no ${less ? 'entraron todos' : 'coinciden con lo que revisaste'}. No podrás cerrar ese mes. ${way_out}`;
       return {
         key,
@@ -1334,7 +1389,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
 
   /** Customer balances without entry in an account these entries move (u6-09), but the ones that are undone with them (`going`). */
   private async advancesMovedBy(db: Db, run: { id: number; organization_id: number; store_id: number }, undoing: readonly number[], going: readonly number[]): Promise<AdvancesWithoutEntry> {
-    const none = { count: 0, amount: new Prisma.Decimal(0) };
+    const none = { count: 0, plans: 0, amount: new Prisma.Decimal(0) };
     if (undoing.length === 0) return none;
     const shared = await storesSharingBooks(db, this.fiscalScope, run.organization_id);
     const tenant = shared === null ? { store_id: run.store_id } : { organization_id: run.organization_id };

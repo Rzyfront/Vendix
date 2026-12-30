@@ -35,7 +35,7 @@ import { ImportApplyRepository, LOAD_END_TX, type ImportApplyDb } from '../apply
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from '../revert/import-revert-interrupted';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { quantityDecimals, withQuantityDecimals, type QuantityDecimals } from '../staging/quantity-decimals';
-import { STOCK_HISTORY_KEY } from '../staging/staging.types';
+import { STOCK_HISTORY_KEY, isAdvancesTable } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
 import {
@@ -146,6 +146,16 @@ function retryDecidedBy(value: unknown, decimals: QuantityDecimals | null): { de
   }
   if (decimals) return { decided_by: withQuantityDecimals(kept, decimals) };
   return Object.keys(kept).length ? { decided_by: kept as Prisma.InputJsonValue } : {};
+}
+
+/**
+ * A receipt keeps its date and its total in the header of its table: without
+ * it, the retry of its lines could never load (u5-41). It is erased with the
+ * child's staging, like the cells the retry copies (§4.4).
+ */
+function retryExpenseHeader(table: { target_key: string | null; document_header: Prisma.JsonValue | null }): { document_header?: Prisma.InputJsonValue } {
+  if (table.target_key !== 'expenses' || table.document_header === null) return {};
+  return { document_header: table.document_header as Prisma.InputJsonValue };
 }
 
 /**
@@ -610,6 +620,7 @@ export class ImportRunControlService {
               atomicity: table.atomicity,
               // Its rows are some of the column: they are read as the whole one told.
               ...retryDecidedBy(table.decided_by, await quantityDecimals(tx, table)),
+              ...retryExpenseHeader(table),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,
@@ -637,7 +648,8 @@ export class ImportRunControlService {
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
                 AND s."status" = 'error' AND s."excluded" = false`,
           );
-          await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
+          // Not rows of the file: the ones of its bookings are counted there (u6-38).
+          if (!isAdvancesTable(table)) await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
         }
         await this.copyDecisions(tx, parent, created.id, tableMap);
         return { child: created, created: true };

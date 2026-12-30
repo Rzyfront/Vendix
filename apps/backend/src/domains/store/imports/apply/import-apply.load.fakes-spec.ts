@@ -4,11 +4,12 @@
  * match, like `import-apply.fakes-spec.ts`. The spec mocks `bullmq`. */
 import * as fs from 'fs';
 import * as path from 'path';
+import type { Type } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
-import { IMPORT_TARGET_PERMISSIONS, type ImportTargetKey } from '../contracts/imports-contract';
+import { IMPORT_TARGET_PERMISSIONS, type ImportTargetKey, type MovementKind } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
 import { ImportRevertRunner } from '../revert/import-revert.runner';
@@ -19,6 +20,7 @@ import {
   PrismaImportRevertStore,
   PrismaImportRevertTransactions,
   type ImportRevertJobData,
+  type ImportRevertRequest,
 } from '../revert/import-revert.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { FakeRedis, FixedPermissions, ManualSignals } from './import-apply.fakes-spec';
@@ -40,6 +42,10 @@ export interface WorldSheet {
   target: ImportTargetKey;
   /** Rows by field; the columns of the sheet are the fields of all of them. */
   rows: Record<string, string | number>[];
+  /** `create` when it says nothing. */
+  movement?: MovementKind;
+  /** Date of the document: the cut-off of an opening. */
+  date?: string;
 }
 
 /** Where the worker dies in a page: with its mark saved and nothing written, or with everything written and no item. */
@@ -104,11 +110,12 @@ export class ImportWorld {
   digits = (): string => String(++this.numbers);
   db = (): any => this.prisma.withoutScope();
 
-  inStore = <T>(store: WorldStore, fn: () => Promise<T>): Promise<T> =>
-    RequestContextService.runIsolated({ ...store, is_super_admin: false, is_owner: true, roles: ['owner'], permissions: PERMISSIONS } as any, fn);
+  inStore = <T>(store: WorldStore, fn: () => Promise<T>, reads: readonly string[] = []): Promise<T> =>
+    RequestContextService.runIsolated({ ...store, is_super_admin: false, is_owner: true, roles: ['owner'], permissions: [...PERMISSIONS, ...reads] } as any, fn);
 
-  async start(): Promise<void> {
-    ({ app: this.app } = await bulkImportApp());
+  /** `outer`: global modules of the application the spec needs for real. */
+  async start(outer: Type<unknown>[] = []): Promise<void> {
+    ({ app: this.app } = await bulkImportApp(outer));
     this.prisma = this.app.get(StorePrismaService, { strict: false });
     // Also the targets a later delivery mounts.
     this.registry = registerEveryTarget(this.app, this.app.get(ImportTargetRegistry, { strict: false }));
@@ -170,6 +177,17 @@ export class ImportWorld {
     return user;
   }
 
+  /** Answers a card of the review, and the sheets are validated again like the screen does. */
+  async answer(store: WorldStore, run: any, kind: string, value: string): Promise<void> {
+    const open = await this.db().import_decisions.findMany({ where: { run_id: run.id, kind, status: 'open' } });
+    for (const { id } of open) {
+      await this.db().import_decisions.update({ where: { id }, data: { chosen: { value }, chosen_by: 'user', status: 'resolved' } });
+    }
+    for (const { id } of await this.db().import_tables.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } })) {
+      await this.inStore(store, () => this.validation.revalidateTable(run, id));
+    }
+  }
+
   /** One file with its sheets, read and validated as «Revisar» shows it. */
   async preview(store: WorldStore, sheets: WorldSheet[]): Promise<any> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
@@ -178,13 +196,14 @@ export class ImportWorld {
       data: { ...tenant, run_id: run.id, file_name: 'carga.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
     const tables: bigint[] = [];
-    for (const [index, { target, rows }] of sheets.entries()) {
+    for (const [index, { target, rows, movement, date }] of sheets.entries()) {
       const key = `s${index + 1}`;
       const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
       const table = await this.db().import_tables.create({
         data: {
-          ...tenant, run_id: run.id, source_id: source.id, table_key: key, locator: `Hoja ${index + 1}`, target_key: target, movement: 'create',
+          ...tenant, run_id: run.id, source_id: source.id, table_key: key, locator: `Hoja ${index + 1}`, target_key: target, movement: movement ?? 'create',
           status: 'ready', layout: 'grid', row_ledger: { first_row: 2, last_row: rows.length + 1, discarded: [] },
+          ...(date ? { document_header: [{ key: 'date', value: date }] } : {}),
           column_map: fields.map((field, column_index) => ({ column_index, header: field, field })),
         },
       });
@@ -238,12 +257,12 @@ export class ImportWorld {
     expect(await this.db().import_runs.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ status: 'applying' });
   }
 
-  /** «Deshacer todo». */
-  undoPreview = (store: WorldStore, run: any): Promise<any> =>
-    this.inStore(store, () => this.undoService.preview(run.public_id, { scope: 'all' }));
+  /** «Deshacer todo», unless `request` picks modules. `reads`: read permissions, which the world does not give by default. */
+  undoPreview = (store: WorldStore, run: any, request: ImportRevertRequest = { scope: 'all' }, reads: readonly string[] = []): Promise<any> =>
+    this.inStore(store, () => this.undoService.preview(run.public_id, request), reads);
 
-  async undo(store: WorldStore, run: any): Promise<unknown> {
-    await this.inStore(store, () => this.undoService.start(run.public_id, { scope: 'all' }));
+  async undo(store: WorldStore, run: any, request: ImportRevertRequest = { scope: 'all' }): Promise<unknown> {
+    await this.inStore(store, () => this.undoService.start(run.public_id, request));
     const { data, id } = this.queue.jobs[this.queue.jobs.length - 1];
     return this.inStore(store, () => this.undoRunner.execute(data, id));
   }

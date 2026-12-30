@@ -405,6 +405,7 @@ export class ImportStockEntryCheck {
     );
     const posted = new Set(all.filter((found) => found.created > 0).map((found) => found.place_store_id));
     const suspense = await this.unclassified(run, [...posted]);
+    const none_read = posted.size > 0 && suspense.unread.size === posted.size;
     const total = this.sumOf(stores);
     const names = by_store ? await this.storeNames(run.organization_id, places) : null;
     return {
@@ -416,13 +417,14 @@ export class ImportStockEntryCheck {
       in_process: stores.reduce((n, store) => n + (store.in_process ?? 0), 0),
       missing: stores.reduce((n, store) => n + (store.missing ?? 0), 0),
       missing_products: missing > 0 ? await this.missingProducts(run) : [],
-      ...(suspense === null ? {} : { unclassified: [...suspense.values()].reduce((n, of) => n + of, 0) }),
+      ...(none_read ? {} : { unclassified: [...suspense.of.values()].reduce((n, of) => n + of, 0) }),
       ...(names
         ? {
             by_store: stores.map((store) => ({
               ...store,
               store_name: names.get(store.store_id) ?? '',
-              ...(suspense === null ? {} : { unclassified: suspense.get(store.store_id) ?? 0 }),
+              // Absent, the screen says of which store it is not known.
+              ...(suspense.unread.has(store.store_id) ? {} : { unclassified: suspense.of.get(store.store_id) ?? 0 }),
             })),
           }
         : {}),
@@ -732,15 +734,16 @@ export class ImportStockEntryCheck {
 
   /**
    * Entries of the run with a line in the suspense account of the books of each
-   * store; `null` = not read. What is in that account is read once and apart:
+   * store. `unread`: the stores that could not be read, and only them. What is in that account is read once and apart:
    * asked for each product, a load Postgres has no statistics of yet went over
    * every entry of the organization each time (104 s for 400 products, u5-38).
    */
-  private async unclassified(run: StagingRunRecord, stores: readonly StoreKey[]): Promise<Map<StoreKey, number> | null> {
+  private async unclassified(run: StagingRunRecord, stores: readonly StoreKey[]): Promise<{ of: Map<StoreKey, number>; unread: ReadonlySet<StoreKey> }> {
     const { organization_id } = run;
-    const out = new Map<StoreKey, number>();
-    try {
-      for (const store_id of stores) {
+    const of = new Map<StoreKey, number>();
+    const unread = new Set<StoreKey>();
+    for (const store_id of stores) {
+      try {
         const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id });
         const suspense = await this.mappings.previewSuspenseAccount(organization_id, entity.id);
         if (!suspense) continue;
@@ -757,13 +760,13 @@ export class ImportStockEntryCheck {
             SELECT COUNT(*)::int AS n FROM stock x JOIN suspense s ON s."source_id" = x."ref_id"
             WHERE ${tenantSql({ store_id: run.store_id }, 'x')} AND x.place_store_id IS NOT DISTINCT FROM ${store_id}::int AND x.posted`,
         );
-        out.set(store_id, found.n);
+        of.set(store_id, found.n);
+      } catch (error) {
+        unread.add(store_id);
+        this.logger.warn(`[ImportStockEntry] run=${run.public_id} store=${store_id ?? 'central'} suspense account not read: ${(error as Error)?.message}`);
       }
-      return out;
-    } catch (error) {
-      this.logger.warn(`[ImportStockEntry] run=${run.public_id} suspense account not read: ${(error as Error)?.message}`);
-      return null;
     }
+    return { of, unread };
   }
 
   /** Whatever store of the organization the product is of: the stock may be in the warehouse of another. */

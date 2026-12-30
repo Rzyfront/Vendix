@@ -307,6 +307,8 @@ type AccountBefore = {
    * of an older version, proves nothing.
    */
   member_at_start?: boolean;
+  /** Which access it was: taken away and given again, it is another one. Missing in the mark of an older version. */
+  member_link_id?: number;
 };
 
 const APP_TYPES = new Set<string>(Object.values(app_type_enum));
@@ -337,6 +339,20 @@ const ACCOUNT_ACCESS_UNKNOWN: ImportRowIssue = {
     'Esta persona ya tenía cuenta y recibió el acceso a esta tienda durante una carga que se interrumpió: no se pudo comprobar si se lo diste tú o la carga. Si deshaces la importación, ese acceso se retira; si se lo diste tú, vuelve a dárselo en Usuarios.',
   severity: 'warning',
 };
+
+/** The account was made by the load and somebody already uses it: nobody can say it was there before. */
+const ACCOUNT_IN_USE: ImportRowIssue = {
+  ...ACCOUNT_ACCESS_UNKNOWN,
+  message:
+    'La cuenta de esta persona se creó durante una carga que se interrumpió y ya está en uso. Si deshaces la importación, se le retira el acceso a esta tienda y la cuenta sigue activa; si quieres que siga entrando, vuelve a dárselo en Usuarios.',
+};
+
+/** Notices about what the undo does with an account: its preview says them before anything is undone. */
+export const EMPLOYEE_UNDO_NOTICES: ReadonlySet<string> = new Set([
+  ACCOUNT_BEFORE_UNKNOWN.code,
+  ACCOUNT_CHANGE_UNKNOWN.code,
+  ACCOUNT_ACCESS_UNKNOWN.code,
+]);
 
 /** The load keeps ONE notice per row (`addRowNotices`): with more to say, the first one says it all. */
 const oneNotice = (notices: readonly ImportRowIssue[]): { notices?: ImportRowIssue[] } =>
@@ -371,7 +387,8 @@ function changedInBetween(first: Partial<AccountBefore> | undefined, last: Parti
 }
 
 /** Only what the first attempt read proves it ({@link AccountBefore.member_at_start}). */
-const memberAtStart = (first: Partial<AccountBefore> | undefined): boolean => first?.member_at_start === true;
+const memberAtStart = (first: Partial<AccountBefore> | undefined, linkId: number): boolean =>
+  first?.member_at_start === true && (first.member_link_id === undefined || first.member_link_id === linkId);
 
 /** `defaults_changed` when well formed; `undefined` when absent; `null` when malformed. */
 function defaultsChanged(value: unknown): ProvisioningDefaultsChanged | undefined | null {
@@ -466,6 +483,8 @@ interface ExistingEmployee {
 interface AccessLeft {
   /** `false`: only the link of an account that was already there, which a person may have given too. */
   user_created: boolean;
+  /** The page made the account and somebody activated it since: undone like one that was there. */
+  in_use: boolean;
   role_ids: number[];
 }
 
@@ -1037,7 +1056,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       // The receipt only says what this attempt changed: what was already there stays when it is undone.
       const notices: ImportRowIssue[] = [];
       if (receipt?.user_id != null && !receipt.user_created && doubtful.has(receipt.user_id)) notices.push(ACCOUNT_CHANGE_UNKNOWN);
-      if (recovered && !recovered.user_created) notices.push(ACCOUNT_ACCESS_UNKNOWN);
+      if (recovered && !recovered.user_created) notices.push(recovered.in_use ? ACCOUNT_IN_USE : ACCOUNT_ACCESS_UNKNOWN);
       return {
         row_id: rowId,
         status: 'created',
@@ -1143,7 +1162,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     }
     const link = await ctx.tx.store_users.findFirst({ where: { store_id, user_id: userId }, select: { id: true } });
     const userCreated = (await createdByPage('users', [userId])).has(userId);
-    const linkCreated = link !== null && !memberAtStart(first?.[userId]) && (await createdByPage('store_users', [link.id])).has(link.id);
+    const linkCreated = link !== null && !memberAtStart(first?.[userId], link.id) && (await createdByPage('store_users', [link.id])).has(link.id);
     const roles = userCreated || linkCreated ? await this.storeRoles([userId], ctx) : new Map<number, number[]>();
     const defaults = userCreated ? undefined : defaultsGiven(accounts[userId], store_id);
     return {
@@ -1192,6 +1211,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
           high_privilege: StaffProvisioningService.hasHighPrivilege(user.user_roles.flatMap(({ roles }) => roles?.name ?? [])),
           // Seen for the first time in a later attempt, an earlier one may have given it.
           member_at_start: attempts.length === 1 && user.store_users.length > 0,
+          ...(attempts.length === 1 && user.store_users[0] ? { member_link_id: user.store_users[0].id } : {}),
         },
       ]),
     );
@@ -1249,12 +1269,13 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     });
     const made = (entity: 'users' | 'store_users', ids: number[]) =>
       createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, entity, ids, attempts);
-    const accounts = await made('users', found.filter((user) => user.state === 'pending_verification').map((user) => user.id));
-    const links = await made('store_users', found.filter((user) => !memberAtStart(first[user.id])).flatMap((user) => user.store_users.map((link) => link.id)));
-    const left = found.filter((user) => accounts.has(user.id) || user.store_users.some((link) => links.has(link.id)));
+    const accounts = await made('users', found.map((user) => user.id));
+    const links = await made('store_users', found.flatMap((user) => user.store_users.flatMap(({ id }) => (memberAtStart(first[user.id], id) ? [] : [id]))));
+    const own = (user: (typeof found)[number]) => accounts.has(user.id) && user.state === 'pending_verification';
+    const left = found.filter((user) => own(user) || user.store_users.some((link) => links.has(link.id)));
     if (left.length === 0) return new Map();
     const roles = await this.storeRoles(left.map((user) => user.id), ctx);
-    return new Map(left.map((user) => [user.id, { user_created: accounts.has(user.id), role_ids: roles.get(user.id) ?? [] }]));
+    return new Map(left.map((user) => [user.id, { user_created: own(user), in_use: accounts.has(user.id) && !own(user), role_ids: roles.get(user.id) ?? [] }]));
   }
 
   /** Tracked columns of `ids` before the write, in `ctx.tx` with the organization explicit. */

@@ -20,7 +20,7 @@ import {
 } from '../../contracts/imports-contract';
 import type { ImportExistingHooks, ImportExistingVerdicts, ImportMatchRow } from '../../match/import-existing.types';
 import type { AdoptedRows, ImportAdoptionHook, InterruptedRows } from '../../match/import-interrupted';
-import { PosteriorActivityProbe, mergeLaterActivity, type ProbeEntityTable } from '../../revert/posterior-activity.probe';
+import { PosteriorActivityProbe, mergeLaterActivity, type ProbeEntityTable, type RevertItemReference } from '../../revert/posterior-activity.probe';
 import { contextStoreId } from '../import-adapter.helpers';
 import { blockedOutcome } from './serials-images.outcomes';
 
@@ -813,6 +813,21 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
       const loadedAt = item.after?.location_id;
       const moved = loadedAt !== undefined && loadedAt !== null && Number(loadedAt) !== Number(row.location_id ?? 0);
       return moved ? [{ item_id: item.id, reason: 'used_downstream', ref: { ref_table: 'inventory_serial_numbers', ref_id: Number(row.id) } }] : [];
+    });
+  }
+
+  /** The warehouse of each serial: one that stays only keeps its own (§9.3, u6-07). */
+  async revertReferences(items: ImportRunItem[], { tx }: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
+    const ids = items.flatMap((item) => (item.entity_id === null ? [] : [item.entity_id]));
+    if (ids.length === 0) return [];
+    const found = await tx.inventory_serial_numbers.findMany({
+      where: { id: { in: ids }, location_id: { not: null }, products: { store_id: items[0].store_id } },
+      select: { id: true, location_id: true },
+    });
+    const placeOf = new Map(found.map((serial) => [serial.id, serial.location_id as number]));
+    return items.flatMap((item) => {
+      const entity_id = placeOf.get(item.entity_id as number);
+      return entity_id === undefined ? [] : [{ item_id: item.id, entity: 'locations', entity_id }];
     });
   }
 

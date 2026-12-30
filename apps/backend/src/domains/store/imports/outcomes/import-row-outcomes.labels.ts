@@ -3,7 +3,7 @@ import { IMPORT_DEFERRED_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/c
 import type { ImportRowOutcome } from '../contracts/imports-contract';
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
-import { IMPORT_OUTCOME_CODES, type ImportExclusionCode } from './import-row-outcomes.types';
+import { IMPORT_OUTCOME_CODES, STOCK_BY_HAND, type ImportExclusionCode } from './import-row-outcomes.types';
 
 /** Why a product was saved without its stock (`stock_reasons` of the count, `reason` of the notice). */
 const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
@@ -12,7 +12,7 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   stock_not_tracked: 'El producto no controla inventario.',
   count_excluded: 'Elegiste no cargar los conteos: su inventario no cambió.',
   IMPORT_APPROVAL_REJECTED: 'El conteo no fue aprobado: su inventario no cambió.',
-  opening_unanswered: 'Tus saldos iniciales ya no son los que revisaste y falta decir si incluyen este inventario. Carga su cantidad en Inventario → Ajustes → Carga con plantilla.',
+  opening_unanswered: `Tus saldos iniciales ya no son los que revisaste y falta decir si incluyen este inventario. ${STOCK_BY_HAND}.`,
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
   stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
   stock_moved: 'Hubo movimientos de este producto durante la carga: su inventario no se cambió. Vuelve a contarlo, sube la cantidad y elige «Conteo» en Revisar.',
@@ -77,6 +77,8 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   // Proveedores
   tax_id_other_supplier: 'El NIT ya es de otro proveedor de la tienda.',
   tax_id_repeated_in_file: 'Otra fila del archivo trae el mismo NIT con otro código.',
+  // Reservas
+  booking_pending: 'La cita quedó pendiente: ábrela en Reservas para confirmarla.',
   // Cualquier columna
   required: 'Falta un dato obligatorio.',
   invalid: 'Un dato de la fila no es válido.',
@@ -211,7 +213,8 @@ const FIX_TEXTS: Readonly<Record<string, string>> = {
 
 /** Codes of a row that did not load and somebody may have to fix: each one says what to do. */
 export const IMPORT_FIXABLE_CODES: readonly string[] = Object.keys({ ...ERROR_TEXTS, ...EXCLUSION_TEXTS }).filter(
-  (code) => !['excluded_by_decision', 'total_row', 'zero_balance'].includes(code),
+  // `booking_pending` is a notice of a booking that did load (u6-11).
+  (code) => !['excluded_by_decision', 'total_row', 'zero_balance', 'booking_pending'].includes(code),
 );
 
 /** What to do about a code: `''` when its text already says it, or for a row nobody has to fix. */

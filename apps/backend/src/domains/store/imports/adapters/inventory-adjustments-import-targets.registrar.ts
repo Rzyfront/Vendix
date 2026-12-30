@@ -7,6 +7,7 @@ import { ImportEntryReversalAdapter } from '../accounting/import-entry-reversal.
 import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunStockPreview } from './import-run-stock.preview';
+import type { LocationsImportTarget } from './locations/locations.import-target';
 import { InventoryAdjustmentsImportTarget } from './inventory-adjustments.import-target';
 
 /**
@@ -36,6 +37,7 @@ export class InventoryAdjustmentsImportTargetsRegistrar implements OnModuleInit 
         new ImportRunStockPreview(this.prisma, this.registry),
         () => (this.registry.get('opening_balances') as unknown as OpeningBalancesImportTarget | undefined) ?? null,
         () => importApprovalRequests(this.moduleRef),
+        () => (this.registry.get('locations') as unknown as LocationsImportTarget | undefined) ?? null,
       ),
     );
   }

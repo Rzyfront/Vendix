@@ -9,12 +9,13 @@
  * score the same: every target is scored, none is filtered out (D11).
  */
 import { headerKey, mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column-mapper';
-import type {
-  ImportDeferredKind,
-  ImportDeferredKindEntry,
-  ImportTargetKey,
-  ImportUnsupportedKind,
-  MovementKind,
+import {
+  isImportUnsupportedKind,
+  type ImportDeferredKind,
+  type ImportDeferredKindEntry,
+  type ImportTargetKey,
+  type ImportUnsupportedKind,
+  type MovementKind,
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
 import { importDefaultMovement } from '../../match/import-existing-choice';
@@ -50,6 +51,9 @@ import {
   SETTLED_PAYROLL,
   offModuleSignature,
   tableNameOf,
+  isAboutSomebody,
+  isWarehouseSheet,
+  warehouseList,
   type HistoryEvidence,
   type HistoryReading,
   type Resemblance,
@@ -251,6 +255,16 @@ function findsPriceOrStock(c: RuleCandidate, options: RuleLevelOptions): boolean
   if (!isProductTarget(c.key)) return false;
   const fields = options.catalog.find((s) => s.key === c.key)!.fields;
   return [...c.columns.values()].some((key) => IMPORT_STOCK_FIELDS.has(key) || fields.find((f) => f.key === key)?.type === 'money');
+}
+
+/**
+ * The table lists warehouses: it says so, or every column is one of a
+ * warehouse and some tells more than its name and code. «Código, Nombre,
+ * Bodega» is where each product is kept.
+ */
+function isWarehouses(c: RuleCandidate, headers: readonly string[], sheet: string): boolean {
+  const said = warehouseList(headers, sheet);
+  return said === 'says' || (said === 'may' && c.coverage === 1 && [...c.columns.values()].some((field) => field !== 'name' && field !== 'code'));
 }
 
 /** Every column of the table equals a field label or key of the target. */
@@ -572,7 +586,9 @@ const verdictOf = (rule: RuleOutcome): string =>
  * table out of a module that is on, and it never makes one history by itself:
  * Revisar does not see the titles, and the lock of a history is read again there.
  */
-export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
+export function ruleLevel(input: CascadeTableInput, given: RuleLevelOptions): RuleOutcome {
+  // A module that is off and whose data the archive keeps meanwhile (warehouses, u6-07) is only a kind of the archive.
+  const options = { ...given, catalog: given.catalog.filter((spec) => !(given.deferredKinds[spec.key] && isImportUnsupportedKind(spec.key))) };
   const named = ruleByName(input, options);
   const titles = input.titles ?? [];
   if (titles.length === 0 || !input.table || named.kind !== 'target' || named.source_system) return named;
@@ -740,6 +756,7 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
     if (signal && !signal.some((field) => mapped.has(field))) candidate.missing_signal = true;
     const named = IMPORT_TARGET_SIGNAL_NAMES[candidate.key];
     if (named && ![...headers, input.sheet_name ?? ''].some((name) => named.test(headerKey(name)))) candidate.missing_signal = true;
+    if (candidate.key === 'locations' && !isWarehouses(candidate, headers, tableName(input))) candidate.missing_signal = true;
   }
   for (const candidate of scored) {
     const yields = IMPORT_TARGET_YIELDS_TO[candidate.key];
@@ -760,11 +777,12 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
   // costos» stays in its module (D11: classified by its content).
   // Except the history that says it is (§18.3): it wins even over a strong
   // candidate. When it only may be, nobody decides: the person is asked.
-  const reading: HistoryReading = { today: options.today, beyond: input.beyond_sample };
+  const warehouses = options.catalog.some((spec) => spec.key === 'locations');
+  const reading: HistoryReading = { today: options.today, beyond: input.beyond_sample, warehouses };
   const off = () => bestDeferred(scored, options, table.columns, input.sheet_name);
   const offModule = offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]);
   const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
-  const headerSig = supported ? null : headerSignature(headers);
+  const headerSig = supported ? null : headerSignature(headers, reading);
   let history = historyOf(input, reading);
   // The invoices and the open balances only their headers tell are as much of
   // what happened as the rest: no kind of the archive, plan or booking takes
@@ -776,6 +794,26 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
     if (invoices) history = { ...history, locked: true };
   } else if (offModule || invoices) {
     history = recorded;
+  }
+  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
+  // The list of warehouses, with its module on: what the signature kept in the archive goes to it. Another
+  // module that explains the columns competes with it below, unless the sheet is called «Bodegas»: «Código,
+  // Nombre, Dirección» there are warehouses, and people («Apellido», «Correo») are asked about.
+  const places = warehouses && !recorded && !offModule ? candidates.find((c) => c.key === 'locations' && c.required_ok) : undefined;
+  const rival = candidates.some((c) => c.key !== 'locations' && isStrongCandidate(c));
+  const sheetOfPlaces = isWarehouseSheet(tableName(input));
+  if (places && rival && sheetOfPlaces && isAboutSomebody(headers)) return undecided;
+  if (places && (!rival || sheetOfPlaces) && warehouseList(headers, tableName(input)) === 'says') {
+    return {
+      ...empty,
+      target: places.key,
+      decided_by: 'rule',
+      confidence: Math.round(Math.min(1, places.coverage) * 100) / 100,
+      movement: defaultMovement(options.catalog.find((s) => s.key === places.key)!),
+      columns: places.columns,
+      exact: places.exact,
+      candidates,
+    };
   }
   let doubtful = false;
   // What only resembles data of no module gives way to the module that
@@ -805,7 +843,6 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
   if (history?.level === 'strong' && !doubtful) {
     return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}), ...(history.locked ? { locked: true } : {}) };
   }
-  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
   if (doubtful) return undecided;
   const plan = offModule || invoices || stays ? null : currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
   const planIs = plan && options.deferredKinds[plan.kind] ? verdict(plan.resembles) : null;

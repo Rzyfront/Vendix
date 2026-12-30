@@ -574,6 +574,13 @@ export const IMPORT_REVIEW_COPY = {
     origin: { sheet: '', pdf_text: 'Leído del PDF', ai: 'Leído por IA', manual: 'Escrito a mano' },
   },
 
+  // Corrections that go with the pages left out (how many: `reread.replaced`)
+  editsLost: {
+    exclude: { title: '¿Excluir y perder tus correcciones?', confirm: 'Excluir' },
+    skip_ai: { title: '¿Seguir sin IA y perder tus correcciones?', confirm: 'Seguir sin IA' },
+    error: 'No pudimos revisar si perderías correcciones; intenta de nuevo',
+  },
+
   // Reading again with AI
   reread: {
     improveTitle: 'Mejorar con IA',
@@ -841,6 +848,14 @@ const MESSAGE_CARDS: Readonly<Partial<Record<ImportDecisionView['kind'], ImportD
     title: '¿Tu balance ya incluye los anticipos de clientes?',
     name: 'Anticipos de clientes',
   },
+  opening_includes_expenses: {
+    title: '¿Tus saldos iniciales ya incluyen estos gastos?',
+    name: 'Gastos anteriores a tus saldos iniciales',
+  },
+  layaway_stock: {
+    title: 'No hay unidades suficientes para reservar los productos de estos planes separe',
+    name: 'Unidades para planes separe',
+  },
   opening_exists: { title: 'Parece que ya cargaste saldos iniciales', name: 'Saldos iniciales anteriores' },
   opening_overlap: {
     title: 'Ya hay asientos hasta esa fecha; los saldos iniciales se sumarán a ellos',
@@ -907,6 +922,10 @@ const repeatsBalances = (decision: Pick<ImportDecisionView, 'kind' | 'details'>)
 export const importIsMeasureDecision = (decision: { kind: ImportDecisionView['kind']; column?: string | null }): boolean =>
   decision.kind === 'format' && decision.column === 'measure';
 
+/** The card of the layaway plans that look like one already there (u6-10). */
+const repeatsLayaways = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
+  decision.kind === 'opening_double_count' && Number(decision.details?.['plans'] ?? 0) > 0;
+
 /** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'> & { column?: string | null },
@@ -935,7 +954,13 @@ export function importDecisionText(
     return { title: detail(decision, 'message') || card.title, name: code ? `${card.name} en ${code}` : card.name };
   }
   if (card) {
-    const name = repeatsDocuments(decision) ? 'Documentos repetidos' : repeatsBalances(decision) ? 'Saldos a favor repetidos' : card.name;
+    const name = repeatsDocuments(decision)
+      ? 'Documentos repetidos'
+      : repeatsBalances(decision)
+        ? 'Saldos a favor repetidos'
+        : repeatsLayaways(decision)
+          ? 'Planes separe repetidos'
+          : card.name;
     return { title: detail(decision, 'message') || card.title, name };
   }
   switch (decision.kind) {
@@ -945,10 +970,19 @@ export function importDecisionText(
       return { title: '¿Qué hacemos con estas cantidades?', name: `Cantidades de «${where.sheet}»` };
     case 'column_movement':
       return { title: `¿Qué hacemos con la columna «${where.column}»?`, name: `Columna «${where.column}»` };
-    case 'location':
+    case 'location': {
+      // «Crear esta bodega»: the warehouses the sheet names and the store does not have.
+      if (decision.column === 'new') {
+        const named = decision.details?.['names'];
+        const names = Array.isArray(named) ? named.map(String) : [];
+        return names.length === 1
+          ? { title: `No tienes la bodega «${names[0]}». ¿La creamos?`, name: 'Bodega nueva' }
+          : { title: `Hay ${names.length} bodegas que no tienes. ¿Las creamos?`, name: 'Bodegas nuevas' };
+      }
       return where.target === 'purchase_orders'
         ? { title: '¿A qué bodega llega esta compra?', name: 'Bodega de la compra' }
         : { title: '¿A qué bodega entra este inventario?', name: 'Bodega' };
+    }
     case 'supplier':
       return { title: '¿Quién es el proveedor de esta factura?', name: 'Proveedor' };
     case 'purchase_lines': {
@@ -963,8 +997,11 @@ export function importDecisionText(
     }
     case 'segment':
       return { title: '¿A qué segmento entran estos clientes?', name: 'Segmento' };
-    case 'relation':
-      return { title: detail(decision, 'message') || `¿Con qué se relaciona «${where.column || where.sheet}»?`, name: `Relación de «${where.column || where.sheet}»` };
+    case 'relation': {
+      // A service of the opening bookings is not a column of the file: the card says which one it is.
+      const about = detail(decision, 'service') || where.column || where.sheet;
+      return { title: detail(decision, 'message') || `¿Con qué se relaciona «${about}»?`, name: `Relación de «${about}»` };
+    }
     case 'duplicate':
       return {
         title: keys > 0 ? `${plural(keys, 'registro se repite', 'registros se repiten')} en el archivo` : 'Hay registros repetidos en el archivo',
@@ -1007,7 +1044,7 @@ export function importDecisionText(
 /** What the person accepts by typing CARGAR; it is shown next to the field. */
 const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], string>>> = {
   opening_double_count: 'Inventario y cartera quedarán dos veces',
-  opening_includes_advances: 'Tu contabilidad trae menos de lo que dices que incluye: al usar esos saldos, la cuenta quedará en contra por lo que falta',
+  opening_includes_advances: 'Tu contabilidad trae menos de lo que dices que incluye: al usar esos anticipos, la cuenta quedará en contra por lo que falta',
   opening_exists: 'Los saldos iniciales quedarán dos veces',
   opening_overlap: 'Los saldos iniciales se sumarán a lo que ya está contabilizado',
   result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',
@@ -1020,7 +1057,7 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
 };
 
 /** «Sí» of D17, `yes:<balance>:<load>` per set of books, read like the server does (`adapters/import-subledgers-answer.ts`). */
-const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:-?\d+\.\d{2}(?:\+-?\d+\.\d{2}:-?\d+\.\d{2})*)$/;
+const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:\d+\.\d{2}(?:\+-?\d+\.\d{2}:\d+\.\d{2})*)$/;
 function needsTypedSubledgers(value: string): boolean {
   const pairs = SUBLEDGERS_YES.exec(value)?.[1].split('+') ?? [];
   return pairs.some((pair) => {
@@ -1043,8 +1080,9 @@ export function importTypedConsequence(decision: Pick<ImportDecisionView, 'kind'
   if (repeatsDocuments(decision)) return 'Esos documentos quedarán dos veces en Cartera';
   if (decision.kind === 'opening_double_count' && value?.startsWith('absent_ok:')) return 'Si es lo mismo, esas cuentas quedarán dos veces';
   if (repeatsBalances(decision)) return 'Esos clientes quedarán con los dos saldos a favor';
+  if (repeatsLayaways(decision)) return 'Esos planes separe quedarán dos veces: sus productos apartados y lo abonado se cuentan de nuevo';
   const sources = decision.details?.['sources'];
-  if (decision.kind === 'opening_double_count' && Array.isArray(sources) && sources.includes('advances')) {
+  if (decision.kind === 'opening_double_count' && Array.isArray(sources) && (sources.includes('advances') || sources.includes('layaway'))) {
     return 'Lo que ya registraste quedará dos veces en tu contabilidad';
   }
   if (decision.kind === 'portfolio_overlap' && PORTFOLIO_INCLUDED.test(value ?? '')) {

@@ -1397,6 +1397,7 @@ describe('what stays, and who said no (u5-22)', () => {
       'imports.revert.employees.reverted',
       'imports.revert.expenses.cancelled',
       'imports.revert.failed',
+      'imports.revert.locations.deactivated',
       'imports.revert.price_tier_overrides.removed',
       'imports.revert.price_tier_overrides.restored',
       'imports.revert.product_images_zip.removed',
@@ -1979,6 +1980,20 @@ describe('D17 soft dependents (§9.5)', () => {
     ]);
   });
 
+  it('layaway plans loaded without entry are named next to the balances of customers (u6-10)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    for (const [id, target] of [[2, 'wallets_opening'], [3, 'layaway_opening']] as const) {
+      h.addItem(h.table(target), id, target, 500 + id);
+      h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'layaway_plans', ref_id: 500 + id, ref_status: 'skipped_by_decision', amount: '50000' });
+    }
+    const balanceOnly = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(balanceOnly.preview.notices).toEqual([expect.stringMatching(/^1 saldo a favor de un cliente y 1 plan separe se cargaron sin asiento/)]);
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['layaway_opening'] }));
+    expect(only.preview.notices).toEqual([expect.stringMatching(/^El balance seguirá mostrando .*plan(es)? separe por \$50\.000/)]);
+  });
+
   it('customer balances that stay while the balance goes are said; and a balance that stays is not counted against them', async () => {
     const h = new Harness();
     balanceAndWallets(h);
@@ -2004,6 +2019,17 @@ describe('D17 soft dependents (§9.5)', () => {
     expect(only.preview.notices).toEqual([]);
     expect((await held.admin(() => held.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([
       'El balance seguirá mostrando estos saldos a favor de clientes por $100.000 aunque los deshagas: ajústalo con un asiento.',
+    ]);
+
+    // Layaway plans that stay are named with the balances of customers (u6-10).
+    const plans = new Harness();
+    balanceAndWallets(plans);
+    plans.addItem(plans.table('layaway_opening'), 4, 'layaway_opening', 600);
+    plans.effect(4, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'layaway_plans', ref_id: 600, ref_status: 'skipped_by_decision', amount: '50000' });
+    plans.handler('wallets_opening').blocked.set(2, { reason: 'used_downstream' }).set(3, { reason: 'used_downstream' });
+    plans.handler('layaway_opening').blocked.set(4, { reason: 'payment_registered' });
+    expect((await plans.admin(() => plans.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá estos saldos a favor de clientes ni estos planes separe por $150.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
     ]);
   });
 

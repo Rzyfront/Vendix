@@ -122,6 +122,7 @@
 **/customers/crm/tasks/tasks.component.spec.ts
 **/customers/customers.component.spec.ts
 **/customers/details/customer-details.component.spec.ts
+**/customers/details/customer-previous-purchases.component.spec.ts
 **/customers/details/profile/center/profile-summary.component.spec.ts
 **/customers/details/profile/customer-profile.store.spec.ts
 **/customers/details/profile/header/profile-actions-bar.component.spec.ts

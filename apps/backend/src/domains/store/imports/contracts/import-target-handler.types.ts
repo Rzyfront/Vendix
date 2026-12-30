@@ -86,6 +86,8 @@ export interface RevertCtx {
    * caller owns the transaction and its locks.
    */
   store_ids?: readonly number[];
+  /** Warehouses of this undo that were central when it took its locks: any other one without a store became central meanwhile. */
+  central_location_ids?: readonly number[];
 }
 
 /** One side effect reported by `applyPage`; the runner persists it. */

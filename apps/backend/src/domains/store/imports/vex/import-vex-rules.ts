@@ -62,10 +62,10 @@ export interface ImportVexRuleInput {
 const CHAT_DECISION_KINDS: readonly ImportDecisionKind[] = ['target', 'column', 'duplicate', 'price_change'];
 const DUPLICATE_CHAT_CHOICES: readonly string[] = ['keep_last', 'keep_first', 'skip'];
 const STOCK_MOVEMENTS: readonly MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
-const STOCK_CARDS: readonly ImportDecisionKind[] = ['column_movement', 'location', 'approval'];
+const STOCK_CARDS: readonly ImportDecisionKind[] = ['column_movement', 'location', 'approval', 'layaway_stock'];
 /** Any other card, also one added later, is neither stock nor accounting. */
 export const ACCOUNTING_CARDS: readonly ImportDecisionKind[] = [
-  'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_double_count',
+  'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses', 'opening_double_count',
   'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'puc_seed', 'puc_intermediate', 'puc_existing_conflict', 'puc_nature_conflict',
   'puc_leaf_with_entries', 'puc_leaf_mapped', 'fiscal_not_ready', 'journal_grouping',
   'journal_repeated', 'stock_difference', 'portfolio_overlap',

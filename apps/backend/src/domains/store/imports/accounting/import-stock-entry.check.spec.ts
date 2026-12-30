@@ -1047,6 +1047,17 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 1, missing: 0, unclassified: 1 });
   });
 
+  it('la única tienda no se pudo leer: hay asientos y no dice cuántos quedaron por clasificar, para que la pantalla lo diga (u5-57)', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await confirm(a, run);
+    await execute(a, run);
+    const { mappings } = app.get(ImportStockEntryCheck, { strict: false }) as any;
+    jest.spyOn(mappings, 'previewSuspenseAccount').mockRejectedValue(new Error('no se pudo leer'));
+    const { stock_entry } = await see(a, run);
+    expect([stock_entry?.created, stock_entry?.by_store, stock_entry?.unclassified]).toEqual([1, undefined, undefined]);
+  });
+
   it('«Continuar» sin inventario pendiente no se bloquea por la cuenta, aunque falten asientos de una fila que falló', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5), item(1_000, 5)])]);
@@ -1248,6 +1259,30 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       expect(after?.by_store?.map((s) => [s.store_id, s.unclassified])).toEqual([[a.store_id, 0], [c.store_id, 1]]);
       const ofC = (await entriesOf(a)).filter((e) => e.store_id === c.store_id);
       expect(ofC.map((e) => e.accounting_entity_id)).toEqual([await entityOf(c)]);
+    });
+
+    it('los libros de C no se pueden leer: solo C queda sin «por clasificar», y A conserva el suyo (u5-51)', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      await confirm(a, run);
+      // A's account breaks after «Cargar»: its entry stays in «Partidas por clasificar».
+      const engine = app.get(AutoEntryService, { strict: false });
+      const real = engine.onInventoryAdjusted.bind(engine);
+      jest.spyOn(engine, 'onInventoryAdjusted').mockImplementation(async (data) => {
+        if (data.store_id === a.store_id) await breakMapping(a, DEBIT_KEY);
+        return real(data);
+      });
+      expect(await execute(a, run)).toBe('completed');
+      const mappings: AccountMappingService = (app.get(ImportStockEntryCheck, { strict: false }) as any).mappings;
+      const read = mappings.previewSuspenseAccount.bind(mappings);
+      const broken = await entityOf(c);
+      jest.spyOn(mappings, 'previewSuspenseAccount').mockImplementation(async (organization_id, entity_id, ...rest) => {
+        if (entity_id === broken) throw new Error('no se pudo leer');
+        return (read as any)(organization_id, entity_id, ...rest);
+      });
+      const after = (await see(a, run)).stock_entry;
+      expect(after).toMatchObject({ created: 2, unclassified: 1 });
+      expect(after?.by_store?.map((s) => [s.store_id, s.unclassified])).toEqual([[a.store_id, 1], [c.store_id, undefined]]);
     });
 
     it('un asiento de C que no se pudo hacer: el producto de C sale en la lista desde la importación de A', async () => {

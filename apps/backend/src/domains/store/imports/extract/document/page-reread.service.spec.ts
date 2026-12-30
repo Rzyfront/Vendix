@@ -106,6 +106,7 @@ function build(opts: { cap?: number; used?: number; queueFails?: boolean } = {})
     dispatcher,
     estimator,
     pool as any,
+    { recheckRead: async () => undefined, askUndecided: async () => undefined } as any,
   );
   // The real payroll rule of the kept originals.
   const archive = new ImportSourceArchiveService(prisma, s3 as any, {} as any, {} as any, access, {} as any);
@@ -283,6 +284,49 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       };
       expect(await count(['keep', 'keep', null])).toBe(1);
       expect(await count(['update', 'update', 'keep'])).toBe(3);
+    });
+
+    describe('«Excluir página» y «Seguir sin IA»: cuántas correcciones se irían (u5-41)', () => {
+      it('cuenta las de las filas leídas de esa página, aunque no haya saldo ni original; no escribe nada', async () => {
+        const w = build({ cap: 0 });
+        const run = seedRun(w);
+        const source = seedPdf(w, run, ['image', 'image'], { storage_status: 'expired' });
+        seedTable(w, run, source, 1, [{ edits: { '0': 'x' } }]);
+        const table = seedTable(w, run, source, 2, [{ edits: { '0': 'x' } }, { edits: { '0': 'z' } }, {}, { edits: { '0': 'mía' } }]);
+        // A row the person added: it stays, so it is not a loss.
+        w.db.rows('import_staging_rows', { table_id: table.id })[3].row_ref = `${source.id}:ai-p2:4`;
+        const lost = (pages: number[]) => asUser(AUTHOR, () => w.service.editsLost(run.public_id, { source_id: source.id, pages }));
+
+        expect(await lost([2])).toEqual({ edits_lost: 2 });
+        expect(await lost([1, 2])).toEqual({ edits_lost: 3 });
+        expect(run).toMatchObject({ status: 'ready', revision: 3 });
+      });
+
+      it('sin páginas: solo las que quedaron a medio leer, que son las que «Seguir sin IA» quita', async () => {
+        const w = build();
+        const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'ai_quota' });
+        const source = seedPdf(w, run, ['image', 'image', 'image'], {
+          pages_pending: [2, 3],
+          ai_batches: [{ pages: [1], status: 'saved' }, { pages: [2], status: 'saved' }],
+        });
+        seedTable(w, run, source, 1, [{ edits: { '0': 'x' } }]).table_key = 'ai-p1';
+        seedTable(w, run, source, 2, [{ edits: { '0': 'x' } }, { edits: { '0': 'z' } }]).table_key = 'ai-p2';
+        expect(await asUser(AUTHOR, () => w.service.editsLost(run.public_id))).toEqual({ edits_lost: 2 });
+        source.pages_pending = [3];
+        expect(await asUser(AUTHOR, () => w.service.editsLost(run.public_id))).toEqual({ edits_lost: 0 });
+      });
+
+      it('solo para quien la hizo, y solo sus archivos', async () => {
+        const w = build();
+        const run = seedRun(w);
+        const source = seedPdf(w, run, ['image']);
+        const other = seedPdf(w, seedRun(w), ['image']);
+        const ask = (user: typeof AUTHOR, source_id: number) =>
+          code(asUser(user, () => w.service.editsLost(run.public_id, { source_id, pages: [1] })));
+        expect(await ask(COLLEAGUE, source.id)).not.toMatchObject({ code: 'OK' });
+        expect(await ask(OTHER_STORE, source.id)).toMatchObject({ status: 404 });
+        expect(await ask(AUTHOR, other.id)).toMatchObject({ status: 404 });
+      });
     });
 
     describe('tablas sin encabezado («Columna 1…N»): el aviso cuenta lo que la persona eligió y se pierde', () => {

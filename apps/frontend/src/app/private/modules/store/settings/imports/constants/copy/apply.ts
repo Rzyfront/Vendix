@@ -293,6 +293,9 @@ export const IMPORT_APPLY_COPY = {
   // The first row to correct, in the main card
   toFix: (n: number): string => plural(n, 'fila no se cargó', 'filas no se cargaron'),
   toFixMore: (n: number): string => plural(n, 'fila más por corregir', 'filas más por corregir'),
+  /** Without `stores`, the only one of the import. */
+  entriesUnread: (stores?: string): string =>
+    `No pudimos comprobar si quedaron asientos en «Partidas por clasificar»${stores ? ` en ${stores}` : ''}. Recarga la página para volver a intentarlo`,
 
   // Rows
   rowsTitle: 'Filas que no se cargaron',
