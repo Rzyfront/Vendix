@@ -206,7 +206,7 @@ describe('u6-10 · plan de los planes separe', () => {
     it.each([
       ['con la misma cuota', {}],
       ['sin cuota', { installment_date: null }],
-    ])('cancelada junto a otra sin estado %s: error que pide el estado, no se omite', (_what, data) => {
+    ])('cancelada junto a otra sin estado %s: error que pide el estado, no se omite', (_what, data: { installment_date?: null }) => {
       const found = plan([row(1, { status: 'Cancelado' }), row(2, { product_sku: 'RA-1', ...data })]);
       expect([said(found), said(found, 2), found.drafts]).toEqual([['error', ['plan_incomplete']], ['error', ['plan_status_unclear']], []]);
       expect(words(found, 2)).toContain('escribe «Vigente»');
