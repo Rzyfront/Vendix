@@ -1281,10 +1281,10 @@ export class ImportRunViewService {
     return asks || loads ? 'load' : 'save_only';
   }
 
-  /** `max_rows` of the scope over the rows of the tables that load (§16.1). */
+  /** `max_rows` of the scope over the rows of the tables that load (§16.1). The advances of the bookings are not rows of the file (u6-38). */
   loadRowLimit(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportRowLimit | undefined {
     let rows = 0;
-    for (const table of tables.filter((t) => this.isIncluded(t))) {
+    for (const table of tables.filter((t) => this.isIncluded(t) && !isAdvancesTable(t))) {
       const c = counts.get(table.id.toString());
       rows += (c?.total ?? 0) - (c?.excluded ?? 0);
     }

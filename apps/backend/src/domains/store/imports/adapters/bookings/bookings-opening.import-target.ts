@@ -33,9 +33,11 @@ import { createdDuring, type AdoptedRows, type ImportAdoptionHook, type Interrup
 import { customerLabel, customerNames } from '../../match/import-existing.reader';
 import type { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PosteriorActivityProbe, mergeLaterActivity, type ProbeDependent } from '../../revert/posterior-activity.probe';
-import { IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, advancesTableKey, type BookingAdvance, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
+import { advanceRouteSql } from '../../staging/import-booking-advances';
+import { IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, advancesTableKey, type AdvanceRoute, type BookingAdvance, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
 import { AccountingTableReader, query, type Db, type Tenant } from '../accounting/accounting-table-reader';
 import { formatAmount } from '../accounting/opening-balances.plan';
+import { OPENING_CUSTOMERS } from '../accounting/receivables-opening.import-target';
 import { contextStoreId, declareReferences } from '../import-adapter.helpers';
 import {
   Agenda,
@@ -48,7 +50,6 @@ import {
   shownDay,
   storedPerson,
   withAdvance,
-  type AdvanceRoute,
   type AgendaEntry,
   type BookableService,
   type BookingCustomer,
@@ -86,6 +87,8 @@ const ADVANCES_TARGET = 'wallets_opening' as const;
 const ADVANCES_NOTICE: Readonly<Record<AdvanceRoute, string>> = {
   table: 'Van en la tabla «Saldos a favor» de esta misma importación: revísala antes de cargar. Si no quieres cargarlos, déjala por fuera.',
   denied: 'Las citas entran, pero los anticipos no: no tienes permiso para cargar saldos a favor. Pídele a quien lo tenga que los cargue como «Saldos a favor».',
+  stuck: 'Todavía no pueden cargar: corrígelos en la tabla «Saldos a favor». Las citas entran igual.',
+  left: 'No se cargan: así lo elegiste en la tabla «Saldos a favor».',
   apart: 'No entran con la agenda: cárgalos como «Saldos a favor» para que tus clientes los usen al pagar.',
 };
 /** A cell the reader of the staging takes as that amount whatever the format of the file. */
@@ -224,6 +227,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
             id: null,
             names: customerNames(data ?? {}),
             label: customerLabel({ first_name: text(data?.first_name), last_name: text(data?.last_name), legal_name: text(data?.legal_name) }) || text(data?.full_name) || undefined,
+            party_name: OPENING_CUSTOMERS.comingParty(data ?? {}).names[0],
             document: text(data?.document_number),
             phone: text(data?.phone),
             email: text(data?.email),
@@ -426,7 +430,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     const notice = (message: string): ImportTableNotice => ({ key: IMPORT_TARGET_NOTICES.bookings, params: { message } });
     return [
       notice(QUIET_LOAD_NOTICE),
-      ...(['table', 'denied', 'apart'] as const).flatMap((route) => {
+      ...(['table', 'stuck', 'left', 'denied', 'apart'] as const).flatMap((route) => {
         const those = paid.filter((r) => r.route === route);
         if (those.length === 0) return [];
         const what = `${those.length === 1 ? 'Una cita trae un anticipo' : `${those.length} citas traen anticipos`} por $${formatAmount(those.reduce((sum, r) => sum + r.advance, 0))}`;
@@ -452,16 +456,16 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
       importScopedSql`SELECT t."run_id", t."source_id", t."table_key" FROM "import_tables" t WHERE t."id" = ${BigInt(table_id)} AND ${tenantSql({ store_id: tenant.store_id }, 't')}`,
     );
     if (!sheet) return () => 'table';
-    const out = await query<{ whole: boolean; booking: string | null }>(
+    const out = await query<{ whole: boolean; booking: string | null; route: AdvanceRoute }>(
       db,
-      importScopedSql`SELECT t."status" = ANY(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AS whole, r."raw" ->> 'booking' AS booking
-        FROM "import_tables" t LEFT JOIN "import_staging_rows" r ON r."table_id" = t."id" AND r."run_id" = t."run_id" AND r."excluded" = true
+      importScopedSql`SELECT t."status" = ANY(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AS whole, r."raw" ->> 'booking' AS booking, ${advanceRouteSql('r')} AS route
+        FROM "import_tables" t LEFT JOIN "import_staging_rows" r ON r."table_id" = t."id" AND r."run_id" = t."run_id" AND ${advanceRouteSql('r')} <> 'table'
         WHERE t."run_id" = ${sheet.run_id} AND ${tenantSql({ store_id: tenant.store_id }, 't')} AND t."source_id" = ${sheet.source_id}
           AND t."is_manual" = true AND t."table_key" = ${advancesTableKey(sheet.table_key)}`,
     );
     if (out.some((r) => r.whole)) return () => 'apart';
-    const left = new Set(out.flatMap((r) => r.booking ?? []));
-    return (row_ref) => (left.has(row_ref) ? 'apart' : 'table');
+    const routes = new Map(out.map((r) => [r.booking, r.route]));
+    return (row_ref) => routes.get(row_ref) ?? 'table';
   }
 
   /**
@@ -476,8 +480,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     const decisions = await this.reader.answersOf(db, tenant.store_id, run_id, scope.table_id);
     const pass: ImportValidationPass['pass'] = scope.pass ?? new Map();
     const { rows, sheet } = await this.preview([], { ...scope, decisions, pass });
-    const route = await this.advancesRoute(db, tenant, scope.table_id);
-    if (!importTargetEnabled(ADVANCES_TARGET) || !this.registry?.get(ADVANCES_TARGET) || route('') === 'denied') return null;
+    if (!importTargetEnabled(ADVANCES_TARGET) || !this.registry?.get(ADVANCES_TARGET) || [...rows.values()].some((r) => r.route === 'denied')) return null;
     const services = new Map((await this.servicesOf(db, tenant.store_id)).map((s) => [s.id, s.name]));
     return sheet.flatMap((row) => {
       const { booking, advance } = rows.get(row.id) ?? {};
@@ -490,6 +493,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
       return [{
         booking: row.row_ref,
         row_number: row.row_number,
+        customer: customer ? { id: customer.id, document: customer.document, name: customer.party_name ?? name } : null,
         cells: [customer ? customer.document ?? '' : String(row.data?.customer_document ?? '').trim(), name, moneyCell(advance), `${what} · ${shownDay(booking.date)} ${booking.start_time}`],
       }];
     });

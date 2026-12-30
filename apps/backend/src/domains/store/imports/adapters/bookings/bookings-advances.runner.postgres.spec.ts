@@ -28,6 +28,10 @@ import { AvailabilityService } from '../../../reservations/availability.service'
 import { BusinessHoursService } from '../../../reservations/business-hours/business-hours.service';
 import { ProvidersService } from '../../../reservations/providers/providers.service';
 import { ReservationsService } from '../../../reservations/reservations.service';
+import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
+import { CustomersBulkImportHandler } from '../../../bulk-import/handlers/customers-bulk-import.handler';
+import { CustomersBulkService } from '../../../customers/customers-bulk.service';
+import { CustomersService } from '../../../customers/customers.service';
 import { WalletBalanceService } from '../../../wallet/services/wallet-balance.service';
 import { WalletService } from '../../../wallet/wallet.service';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../../apply/import-apply.fakes-spec';
@@ -36,7 +40,7 @@ import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../../app
 import { ImportApplyRepository, type ImportApplyDb } from '../../apply/import-apply.repository';
 import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
-import type { ImportTransactionOptions } from '../../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, type ImportTransactionOptions } from '../../contracts/import-decisions';
 import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
@@ -64,6 +68,8 @@ import { ChartOfAccountsImportTargetsRegistrar } from '../accounting/chart-of-ac
 import { JournalEntriesImportTargetsRegistrar } from '../accounting/journal-entries-import-targets.registrar';
 import { OpeningBalancesImportTargetsRegistrar } from '../accounting/opening-balances.import-target';
 import { WALLET_ADVANCE_KEY, WalletsOpeningImportTargetsRegistrar } from '../wallets/wallets-opening.import-target';
+import { CustomersImportTargetAdapter } from '../party/customers-import-target.adapter';
+import { CustomersImportTarget } from '../party/party-import-target.handler';
 import { BookingsImportTargetsRegistrar } from './bookings-import-targets.registrar';
 
 /**
@@ -218,6 +224,11 @@ describeDestructiveE2E('u6-38 · los anticipos de las reservas entran como saldo
     await db().store_users.create({ data: { store_id: store.store_id, user_id: customer.id } });
     return customer;
   }
+  /** A customer without document; `last_name` as the importer («-») or the form ('') leave it. */
+  async function unnamed(store: SpecStore, first_name: string, last_name: string, phone: string): Promise<{ id: number }> {
+    const { id } = await customerOf(store, first_name);
+    return db().users.update({ where: { id }, data: { last_name, phone, document_number: null }, select: { id: true } });
+  }
   /** A store with «Corte», Ana Ruiz who does it, and `n` customers. */
   async function ready(n = 1) {
     const store = await createStore();
@@ -248,28 +259,30 @@ describeDestructiveE2E('u6-38 · los anticipos de las reservas entran como saldo
     const source = await db().import_sources.create({
       data: { ...tenant, run_id: run.id, file_name: 'citas.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
-    for (const [n, sheet] of sheets.entries()) {
-      const key = `s${n + 1}`;
-      const fields = Object.keys(sheet.rows[0]);
-      const table = await db().import_tables.create({
-        data: {
-          ...tenant, run_id: run.id, source_id: source.id, table_key: key, target_key: sheet.target, movement: sheet.target === BOOKINGS || sheet.target === 'customers' ? 'create' : 'opening_balance',
-          status: 'ready', row_ledger: { first_row: 1, last_row: sheet.rows.length, discarded: [] },
-          column_map: fields.map((field, column_index) => ({ column_index, header: field, field, decided_by: 'user' })),
-          ...(sheet.date ? { document_header: [{ key: 'date', value: sheet.date }] } : {}),
-        },
-      });
-      await db().import_staging_rows.createMany({
-        data: sheet.rows.map((row, i) => ({
-          ...tenant, run_id: run.id, table_id: table.id, row_ref: `${source.id}:${key}:${i + 1}`, row_number: i + 1, action: 'create', status: 'valid', data: {},
-          raw: { cells: fields.map((f) => (row[f] === null ? '' : String(row[f]))) } as Prisma.InputJsonValue,
-        })),
-      });
-    }
+    for (const [n, sheet] of sheets.entries()) await addSheet(tenant, run.id, source.id, n + 1, sheet);
     return {
       run_id: run.id, public_id: run.public_id, ...tenant, user_id: store.user_id, roles: [], permissions: PERMISSIONS,
       request_id: `import-run-${run.public_id}`, kind: 'confirm', queued_attempts: 0, enqueued_at: new Date().toISOString(),
     } as ImportApplyJobData;
+  }
+  async function addSheet(tenant: { store_id: number; organization_id: number }, run_id: number, source_id: number, n: number, sheet: Sheet): Promise<{ id: bigint }> {
+    const key = `s${n}`;
+    const fields = Object.keys(sheet.rows[0]);
+    const table = await db().import_tables.create({
+      data: {
+        ...tenant, run_id, source_id, table_key: key, target_key: sheet.target, movement: sheet.target === BOOKINGS || sheet.target === 'customers' ? 'create' : 'opening_balance',
+        status: 'ready', row_ledger: { first_row: 1, last_row: sheet.rows.length, discarded: [] },
+        column_map: fields.map((field, column_index) => ({ column_index, header: field, field, decided_by: 'user' })),
+        ...(sheet.date ? { document_header: [{ key: 'date', value: sheet.date }] } : {}),
+      },
+    });
+    await db().import_staging_rows.createMany({
+      data: sheet.rows.map((row, i) => ({
+        ...tenant, run_id, table_id: table.id, row_ref: `${source_id}:${key}:${i + 1}`, row_number: i + 1, action: 'create', status: 'valid', data: {},
+        raw: { cells: fields.map((f) => (row[f] === null ? '' : String(row[f]))) } as Prisma.InputJsonValue,
+      })),
+    });
+    return table;
   }
   const runOf = (job: { run_id: number }) => db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
   const tablesOf = (job: { run_id: number }, target_key?: string): Promise<any[]> =>
@@ -290,7 +303,7 @@ describeDestructiveE2E('u6-38 · los anticipos de las reservas entran como saldo
     const staging = new ImportStagingService(prisma, repo, registry, access, view, validation, decisions);
     const act = <T>(fn: (revision: number) => Promise<T>): Promise<T> => inStore(store, async () => fn((await runOf(job)).revision), { permissions });
     return {
-      validation, access, decisions,
+      validation, access, decisions, view,
       /** What the end of the analysis does with each sheet. */
       analyze: () => act(async () => {
         for (const { id } of (await tablesOf(job)).filter((t) => !t.is_manual)) await validation.revalidateTable(await access.reload({ id: job.run_id } as any), id);
@@ -402,6 +415,7 @@ describeDestructiveE2E('u6-38 · los anticipos de las reservas entran como saldo
         ImportTargetRegistry, ChartOfAccountsImportTargetsRegistrar, OpeningBalancesImportTargetsRegistrar, JournalEntriesImportTargetsRegistrar,
         AccountsReceivableService, AccountsPayableService, OperatingScopeService, WalletBalanceService, WalletService, WalletsOpeningImportTargetsRegistrar,
         BusinessHoursService, ProvidersService, AvailabilityService, ReservationsService, BookingsImportTargetsRegistrar,
+        CustomersService, CustomersBulkService, BulkColumnMapperService, CustomersBulkImportHandler,
         { provide: FiscalGateService, useValue: { isAreaEnabled: async () => true, isSubflowEnabled: async () => true } },
         { provide: EventEmitter2, useValue: events },
         { provide: ImportRunTransitionHooks, useValue: { afterMove: async () => undefined } },
@@ -429,6 +443,7 @@ describeDestructiveE2E('u6-38 · los anticipos de las reservas entran como saldo
     await module.init();
     prisma = module.get(StorePrismaService);
     registry = module.get(ImportTargetRegistry);
+    registry.register(new CustomersImportTarget(new CustomersImportTargetAdapter(module.get(CustomersBulkImportHandler), prisma), module.get(CustomersService)));
     reverts = module.get(ImportRevertService);
     for (const sql of INDEXES) await db().$executeRawUnsafe(sql);
     revertRunner = new ImportRevertRunner(
@@ -611,6 +626,177 @@ describeDestructiveE2E('u6-38 · los anticipos de las reservas entran como saldo
     expect((await cardsOf(job)).some((c) => c.table_id === table.id && c.status === 'open')).toBe(true);
     await execute(store, job);
     expect([(await bookingsOf(store)).length, await credits(store)]).toEqual([1, 0]);
+  });
+
+  // ── El cliente es el que encontró la cita ────────────────────────────────
+
+  describe('el saldo es del cliente que encontró la cita', () => {
+    it('dos «María» sin documento: el saldo es de la del teléfono de la cita, no de la otra', async () => {
+      const { store } = await ready(0);
+      const maria = await unnamed(store, 'María', '-', '3001112233');
+      const other = await unnamed(store, 'María', '', '3094445566');
+      const { job, table } = await review(store, [agenda(cita(null, 0, { customer_name: 'María', customer_phone: '3001112233', advance: 20_000 }))]);
+      expect((await rowsOf(table)).map((r) => [r.raw.cells[1], r.status])).toEqual([['María', 'valid']]);
+      await execute(store, job);
+      expect((await bookingsOf(store)).map((b) => b.customer_id)).toEqual([maria.id]);
+      expect([await available(store, maria), await available(store, other), await statusOf(job)]).toEqual([20_000, null, 'completed']);
+      // The «-» of the importer is not part of the name.
+      const [entry] = await entriesOf(store);
+      expect([entry.description, ...entry.accounting_entry_lines.map((l: any) => l.third_party_name)]).toEqual([expect.stringMatching(/· María$/), 'María', 'María']);
+    });
+
+    it('dos «Ana Gil» con el mismo nombre: entra sin pedir un documento que no tienen', async () => {
+      const { store } = await ready(0);
+      const first = await unnamed(store, 'Ana', 'Gil', '3001112233');
+      const second = await unnamed(store, 'Ana', 'Gil', '3094445566');
+      const { job } = await review(store, [agenda(cita(null, 0, { customer_name: 'Ana Gil', customer_phone: '3094445566', advance: 20_000 }))]);
+      expect(await statusOf(job)).toBe('ready');
+      await execute(store, job);
+      expect([await available(store, first), await available(store, second)]).toEqual([null, 20_000]);
+    });
+
+    it('la hoja de Clientes viene en el mismo archivo: entran el cliente nuevo, su cita y su saldo, y los demás', async () => {
+      const { store, customers: [juan] } = await ready();
+      const { job } = await review(store, [
+        { target: 'customers', rows: [{ full_name: 'María', phone: '3001112233' }] },
+        agenda(cita(null, 0, { customer_name: 'María', customer_phone: '3001112233', advance: 20_000 }), cita(juan, 1, { advance: 30_000 })),
+      ]);
+      expect(await statusOf(job)).toBe('ready');
+      expect((await rowsOf(await derived(job))).map((r) => r.status)).toEqual(['valid', 'valid']);
+      await execute(store, job);
+      const maria = await db().users.findFirstOrThrow({ where: { organization_id: store.organization_id, first_name: 'María' } });
+      expect((await bookingsOf(store)).map((b) => b.customer_id)).toEqual([maria.id, juan.id]);
+      expect([await available(store, maria), await available(store, juan), await owed(store), await statusOf(job)]).toEqual([20_000, 30_000, 50_000, 'completed']);
+    });
+
+    it('si ese cliente ya no está al cargar, el saldo no se le da a otro con su nombre', async () => {
+      const { store } = await ready(0);
+      const maria = await unnamed(store, 'María', '', '3001112233');
+      const { job, table } = await review(store, [agenda(cita(null, 0, { customer_name: 'María', customer_phone: '3001112233', advance: 20_000 }))]);
+      await db().users.update({ where: { id: maria.id }, data: { state: 'archived' } });
+      const other = await unnamed(store, 'María', '', '3094445566');
+      await execute(store, job);
+      expect([await available(store, other), await credits(store)]).toEqual([null, 0]);
+      expect((await saysOf(table)).join()).toContain('no existe en Vendix');
+    });
+
+    it('al corregir el documento en la tabla manda lo escrito, y el asiento lleva el nombre del cliente sin el teléfono', async () => {
+      const { store, customers: [juan] } = await ready();
+      const { job, ui, table } = await review(store, [agenda(cita(null, 0, { customer_name: 'Juan P', customer_phone: '3001112233', advance: 20_000 }))]);
+      await ui.edit((await rowsOf(table))[0], { 0: juan.document_number });
+      expect(await statusOf(job)).toBe('ready');
+      await execute(store, job);
+      const { first_name, last_name } = await db().users.findUniqueOrThrow({ where: { id: juan.id } });
+      const [entry] = await entriesOf(store);
+      expect([await available(store, juan), entry.accounting_entry_lines[0].third_party_name]).toEqual([20_000, `${first_name} ${last_name}`]);
+      expect(entry.description).not.toContain('3001112233');
+    });
+  });
+
+  // ── Lo que la persona decidió ────────────────────────────────────────────
+
+  const column = (field: string) => String(Object.keys(cita(null, 0)).indexOf(field));
+
+  it('un saldo dejado por fuera, o corregido, sigue así cuando su cita sale y vuelve; también su fecha de corte', async () => {
+    const { store, customers: [juan, rosa] } = await ready(2);
+    const { job, ui, table } = await review(store, [agenda(cita(juan, 0, { advance: 20_000 }), cita(rosa, 1, { advance: 30_000 }))]);
+    const [one, two] = await rowsOf(table);
+    await ui.exclude(one);
+    await ui.edit(two, { 2: '25000' });
+    const [sheet] = await tablesOf(job, BOOKINGS);
+    const bookings = await rowsOf(sheet);
+    for (const row of bookings) await ui.exclude(row);
+    expect(await derived(job)).toBeUndefined();
+    for (const row of bookings) await ui.exclude(row, false);
+    const again = await derived(job);
+    expect((await rowsOf(again)).map((r) => [r.excluded, r.status, r.edited, r.data.balance])).toEqual([[true, 'excluded', false, '20000'], [false, 'valid', true, '25000']]);
+    expect(await statusOf(job)).toBe('ready');
+    await execute(store, job);
+    expect([await available(store, juan), await available(store, rosa)]).toEqual([null, 25_000]);
+  });
+
+  it('la tabla dejada por fuera sigue por fuera si su hoja de citas sale y vuelve', async () => {
+    const { store, customers: [juan] } = await ready();
+    const { job, ui, table } = await review(store, [agenda(cita(juan, 0, { advance: 20_000 }))]);
+    await ui.leaveOut(table);
+    const [sheet] = await tablesOf(job, BOOKINGS);
+    await ui.leaveOut(sheet);
+    await ui.move(sheet, BOOKINGS);
+    await execute(store, job);
+    expect([(await bookingsOf(store)).length, await credits(store)]).toEqual([1, 0]);
+  });
+
+  it('si la cita cambia de cliente o de valor, no queda lo que se había escrito para el anterior', async () => {
+    const { store, customers: [juan, rosa] } = await ready(2);
+    const { job, ui, table } = await review(store, [agenda(cita(juan, 0, { advance: 20_000 }))]);
+    const [row] = await rowsOf(table);
+    await ui.edit(row, { 0: juan.document_number, 2: '15000' });
+    const [booking] = await rowsOf((await tablesOf(job, BOOKINGS))[0]);
+    await ui.edit(booking, { [column('customer_document')]: rosa.document_number });
+    // The amount of the booking is the same: what was written stays.
+    expect((await rowsOf(table)).map((r) => [r.data.party_tax_id, r.data.balance])).toEqual([[rosa.document_number, '15000']]);
+    await ui.edit(booking, { [column('advance')]: '45000' });
+    expect((await rowsOf(table)).map((r) => [r.data.balance, r.edited])).toEqual([['45000', false]]);
+    await execute(store, job);
+    expect([await available(store, juan), await available(store, rosa)]).toEqual([null, 45_000]);
+  });
+
+  it('la cita dice lo que pasa con su anticipo cuando el saldo no puede cargar, y lo cambia al resolverlo', async () => {
+    const { store, customers: [juan] } = await ready();
+    const { job, ui, table } = await review(store, [agenda(cita(null, 0, { customer_name: 'Rosa Gil', customer_phone: '3001112233', advance: 20_000 }))]);
+    const [sheet] = await tablesOf(job, BOOKINGS);
+    expect((await saysOf(sheet)).join()).toContain('El anticipo de $20.000 todavía no puede cargar: corrígelo en la tabla «Saldos a favor».');
+    expect(await noticesOf(store, sheet)).toContain('Todavía no pueden cargar');
+    await ui.edit((await rowsOf(table))[0], { 0: juan.document_number });
+    expect((await saysOf(sheet)).join()).toContain('va en «Saldos a favor»');
+    await ui.edit((await rowsOf(table))[0], { 0: null as unknown as string });
+    await ui.answer('relation', 'leave');
+    expect((await saysOf(sheet)).join()).toContain('El anticipo de $20.000 no se carga: así lo elegiste en la tabla «Saldos a favor».');
+  });
+
+  it('la hoja propia de saldos que entra después de la tabla de anticipos también pregunta', async () => {
+    const { store, customers: [juan] } = await ready();
+    const { job, ui, table } = await review(store, [agenda(cita(juan, 0, { advance: 20_000 }))]);
+    const late = await addSheet({ store_id: store.store_id, organization_id: store.organization_id }, job.run_id, table.source_id, 2, balances([juan, 20_000]));
+    await ui.analyze();
+    expect((await cardsOf(job)).filter((c) => c.kind === 'opening_double_count').map((c) => [c.table_id, c.status])).toEqual([[table.id, 'open']]);
+    await execute(store, job);
+    expect(late.id > table.id).toBe(true);
+    expect([await credits(store), await available(store, juan)]).toEqual([1, 20_000]);
+  });
+
+  it('los anticipos no cuentan en el máximo de filas por cargar', async () => {
+    const { store, customers: [juan, rosa] } = await ready(2);
+    const { job, table } = await review(store, [agenda(cita(juan, 0, { advance: 20_000 }), cita(rosa, 1))]);
+    const [sheet] = await tablesOf(job, BOOKINGS);
+    const { view } = screen(store, job);
+    const count = (total: number) => ({ total, excluded: 0 }) as any;
+    const limit = (rows: number) => view.loadRowLimit([sheet, table], new Map([[String(sheet.id), count(rows)], [String(table.id), count(200)]]));
+    const max = IMPORT_ENABLED_SCOPE.max_rows;
+    expect([limit(max - 100), limit(max + 1)?.rows]).toEqual([undefined, max + 1]);
+  });
+
+  it('el periodo que la persona acepta se crea al cargar, y el saldo entra en él', async () => {
+    const { store, customers: [juan] } = await ready();
+    await db().fiscal_periods.deleteMany({ where: { accounting_entity_id: store.entity } });
+    const { job, ui } = await review(store, [agenda(cita(juan, 0, { advance: 20_000 }))]);
+    await ui.answer('period', '');
+    await execute(store, job);
+    expect([await available(store, juan), await db().fiscal_periods.count({ where: { accounting_entity_id: store.entity } }), await owed(store)]).toEqual([20_000, 1, 20_000]);
+  });
+
+  it('«Reintentar filas con error» trae la cita que chocó al cargar y su anticipo, una sola vez', async () => {
+    const { store, customers: [juan, rosa, luis] } = await ready(3);
+    const { job, ui } = await review(store, [agenda(cita(juan, 0, { advance: 20_000 }), cita(rosa, 1, { advance: 30_000 }))]);
+    await execute(store, (await review(store, [agenda(cita(luis, 0))])).job);
+    await execute(store, job);
+    const child = await ui.retry();
+    const again = screen(store, child);
+    const [sheet] = await tablesOf(child, BOOKINGS);
+    await again.edit((await rowsOf(sheet))[0], { [column('date')]: day(9) });
+    await again.date(await derived(child));
+    await execute(store, child);
+    expect([(await bookingsOf(store)).length, await available(store, juan), await available(store, rosa), await owed(store)]).toEqual([3, 20_000, 30_000, 50_000]);
   });
 
   // ── La hoja propia de saldos ─────────────────────────────────────────────

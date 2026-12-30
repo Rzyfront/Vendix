@@ -1,5 +1,5 @@
 import type { ImportStagingRow } from '../../contracts/imports-contract';
-import { importDecisionKey } from '../../staging/staging.types';
+import { importDecisionKey, type AdvanceRoute } from '../../staging/staging.types';
 import {
   Agenda,
   CustomerDirectory,
@@ -290,12 +290,14 @@ describe('u6-11 · reglas de las reservas futuras', () => {
   });
 
   it('u6-38 · el anticipo dice a dónde va: a la tabla de esta importación, a ninguna por permiso, o aparte', () => {
-    const said = (route: 'table' | 'denied' | 'apart') => {
+    const said = (route: AdvanceRoute) => {
       const [found] = plan([{ advance: 50000 }], { advances: () => route }).all;
       expect(found).toMatchObject({ action: 'create', route });
-      return found.issues.find((i) => i.code === 'advance_apart')!.message;
+      return found.issues.find((i) => i.code === `advance_${route}`)!.message;
     };
     expect(said('table')).toBe('El anticipo de $50.000 va en «Saldos a favor», en esta misma importación: revísalo en esa tabla.');
+    expect(said('stuck')).toBe('El anticipo de $50.000 todavía no puede cargar: corrígelo en la tabla «Saldos a favor».');
+    expect(said('left')).toBe('El anticipo de $50.000 no se carga: así lo elegiste en la tabla «Saldos a favor».');
     expect(said('denied')).toContain('no tienes permiso para cargar saldos a favor. La cita sí entra');
     expect(said('apart')).toBe('El anticipo de $50.000 no entra con la cita: cárgalo como «Saldos a favor» para que el cliente lo pueda usar.');
     // Without a booking there is no route.

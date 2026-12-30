@@ -127,6 +127,10 @@ export interface StagingRaw {
   added_from?: string;
   /** Row of {@link isAdvancesTable}: `row_ref` of the booking that brought the money. */
   booking?: string;
+  /** Row of {@link isAdvancesTable}: the customer its booking found; the balance is theirs. */
+  customer?: AdvanceCustomer | null;
+  /** Row of a booking that does not enter now: what the person had decided about its advance. */
+  advance?: KeptAdvance;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   /** What the preview showed that a chosen row changes; the load compares it. */
@@ -394,7 +398,36 @@ export interface BookingAdvance {
   booking: string;
   row_number: number;
   cells: string[];
+  /** `null`: who books is only a contact. */
+  customer: AdvanceCustomer | null;
 }
+
+/**
+ * Where what a booking brings paid goes: `table` = to the balances in favour
+ * of this same import; `stuck` = it is there and cannot load yet; `left` =
+ * there the person answered not to load it; `denied` = whoever loads may not
+ * load them; `apart` = the person loads it later, because the target is off or
+ * they left that table, or that row, out. The row of the booking says it with
+ * the code `advance_<route>`.
+ */
+export type AdvanceRoute = 'table' | 'stuck' | 'left' | 'denied' | 'apart';
+
+/** Whoever the booking resolved to; `id: null` = a row of the sheet of customers of this same import. */
+export interface AdvanceCustomer {
+  id: number | null;
+  document: string | null;
+  name: string;
+}
+
+export interface KeptAdvance {
+  cells: string[];
+  customer: AdvanceCustomer | null;
+  edits: Record<string, string>;
+  excluded: boolean;
+}
+
+/** `decided_by` key of a sheet of bookings: header its table of advances had when it was left without rows. */
+export const ADVANCES_HEADER_KEY = 'advances_header';
 
 /** Table statuses that never load nor count (§4.6). */
 export const STAGING_IGNORED_TABLE_STATUSES: readonly string[] = [

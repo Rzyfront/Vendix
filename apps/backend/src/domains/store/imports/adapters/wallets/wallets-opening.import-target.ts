@@ -31,7 +31,7 @@ import {
 } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
-import { ADVANCES_KIND, IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, importDecisionKey, isAdvancesTable, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
+import { ADVANCES_KIND, IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, importDecisionKey, isAdvancesTable, type AdvanceCustomer, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
 import {
   AccountingTableReader,
   mayCreatePeriod,
@@ -60,7 +60,7 @@ import {
 } from '../accounting/opening-balances.import-target';
 import { discountedByOpening } from '../accounting/opening-discount';
 import { formatDay, isIsoDay, monthPeriodOf, type OpeningCutoff } from '../accounting/opening-balances.plan';
-import { OPENING_CUSTOMERS, answeredRepeats, groupedEvents, portfolioCutoff, portfolioParties, type ComingHistoryReader } from '../accounting/receivables-opening.import-target';
+import { OPENING_CUSTOMERS, answeredRepeats, groupedEvents, portfolioCutoff, portfolioParties, type ComingHistoryReader, type PortfolioParty } from '../accounting/receivables-opening.import-target';
 import { advancesColumn, includesWallets, type AdvancesCard } from './advances';
 import { AdvancesLedger, type AdvancesTexts, type BringsAdvances, type RunAdvances } from './advances-ledger';
 import { advancesLeftNotice } from './advances-notices';
@@ -238,11 +238,13 @@ export class WalletsOpeningImportTarget implements ImportTargetHandler, ImportAp
     const answer = own.account ? decisions[importDecisionKey(ADVANCES_KIND, advancesColumn(own.account.code))] : undefined;
     const posts = !includesWallets(answer);
     const parties = await portfolioParties(db, OPENING_CUSTOMERS, tenant, info.run_id, rows, loading);
+    const advances = await this.ofBookings(db, tenant, entity_id, info.run_id, table_id, person, loading);
+    const customers = [...parties, ...(advances.booked?.values() ?? [])].flatMap((p) => p?.id ?? []);
     const not_ready = await missingToPost(this.deps.readiness, tenant, cutoff, info, loading);
     const input: WalletsPlanInput = {
       rows,
       parties,
-      wallets: await this.walletsOf(db, tenant, parties.flatMap((p) => p.id ?? []), info.run_id),
+      wallets: await this.walletsOf(db, tenant, customers, info.run_id),
       ahead,
       decisions,
       cutoff,
@@ -256,7 +258,7 @@ export class WalletsOpeningImportTarget implements ImportTargetHandler, ImportAp
       ],
       kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
       answered_repeats: loading ? await answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
-      ...(await this.ofBookings(db, tenant, entity_id, info.run_id, table_id, person, loading)),
+      ...advances,
     };
     let plan = planWallets(input);
     // The period it lacks is one nobody created because another card asks again: that card is the reason.
@@ -267,10 +269,10 @@ export class WalletsOpeningImportTarget implements ImportTargetHandler, ImportAp
 
   /**
    * What only the table of the advances of the bookings looks at (u6-38): the
-   * bookings that did not enter, and what the sheets of balances the person
+   * customer each booking found, the bookings that did not enter, and what the sheets of balances the person
    * brought say of each customer, loaded already or not.
    */
-  private async ofBookings(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, table_id: string, person: Person, loading: boolean): Promise<Pick<WalletsPlanInput, 'without_booking' | 'in_file'>> {
+  private async ofBookings(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, table_id: string, person: Person, loading: boolean): Promise<Pick<WalletsPlanInput, 'without_booking' | 'in_file' | 'booked'>> {
     const store = { store_id: tenant.store_id };
     const tables = await query<{ id: string; is_manual: boolean; table_key: string }>(
       db,
@@ -286,15 +288,31 @@ export class WalletsOpeningImportTarget implements ImportTargetHandler, ImportAp
       const { plan } = await this.evaluate(db, tenant, entity_id, id, rows, await this.reader.answersOf(db, tenant.store_id, run_id, id), person, loading);
       for (const [customer, amount] of plan.brings) in_file.set(customer, (in_file.get(customer) ?? D(0)).plus(amount));
     }
-    if (!loading) return { in_file };
-    const missing = await query<{ id: bigint }>(
+    // Once the booking is in the agenda its customer is the one of the balance, also one this import created.
+    const found = await query<{ id: bigint; loaded: boolean; customer: AdvanceCustomer | null; corrected: boolean; user_id: number | null; tax_id: string | null; legal_name: string | null; name: string | null }>(
       db,
-      importScopedSql`SELECT s."id" FROM "import_staging_rows" s
-        WHERE s."table_id" = ${BigInt(table_id)} AND ${tenantSql(store, 's')} AND NOT EXISTS (
-          SELECT 1 FROM "import_run_items" i WHERE i."store_id" = s."store_id" AND i."entity" = 'bookings_opening' AND i."action" = 'created'
-            AND i."row_ref" = s."raw" ->> 'booking' AND i."revert_status" <> 'reverted')`,
+      importScopedSql`SELECT s."id", b.item IS NOT NULL AS loaded, NULLIF(s."raw" -> 'customer', 'null'::jsonb) AS customer,
+          COALESCE(s."raw" -> 'edits' ->> '0' <> s."raw" -> 'cells' ->> 0, false) OR COALESCE(s."raw" -> 'edits' ->> '1' <> s."raw" -> 'cells' ->> 1, false) AS corrected,
+          u."id" AS user_id, u."document_number" AS tax_id, u."legal_name", btrim(concat_ws(' ', u."first_name", u."last_name")) AS name
+        FROM "import_staging_rows" s
+        LEFT JOIN LATERAL (
+          SELECT i."id" AS item, k."customer_id" FROM "import_run_items" i LEFT JOIN "bookings" k ON k."id" = i."entity_id" AND k."store_id" = i."store_id"
+          WHERE i."store_id" = s."store_id" AND i."entity" = 'bookings_opening' AND i."action" = 'created'
+            AND i."row_ref" = s."raw" ->> 'booking' AND i."revert_status" <> 'reverted'
+          ORDER BY i."id" DESC LIMIT 1) b ON true
+        LEFT JOIN "users" u ON u."id" = COALESCE(b."customer_id", (s."raw" -> 'customer' ->> 'id')::int) AND ${tenantSql({ organization_id: tenant.organization_id }, 'u')}
+          AND u."state"::text <> 'archived' AND EXISTS (SELECT 1 FROM "store_users" su WHERE su."user_id" = u."id" AND su."store_id" = ${tenant.store_id})
+        WHERE s."table_id" = ${BigInt(table_id)} AND ${tenantSql(store, 's')}`,
     );
-    return { in_file, without_booking: new Set(missing.map((r) => Number(r.id))) };
+    const booked = new Map<number, PortfolioParty | null>();
+    for (const row of found) {
+      if (row.corrected) continue;
+      const { customer } = row;
+      if (row.user_id !== null) booked.set(Number(row.id), { id: Number(row.user_id), tax_id: row.tax_id, names: [row.name ?? '', row.legal_name ?? ''] });
+      // Of the sheet of customers of this import: until it loads there is no number.
+      else if (customer) booked.set(Number(row.id), customer.id === null && !loading ? { id: null, tax_id: customer.document, names: [customer.name] } : null);
+    }
+    return { in_file, booked, ...(loading ? { without_booking: new Set(found.filter((r) => !r.loaded).map((r) => Number(r.id))) } : {}) };
   }
 
   /** What the sheets of this import that still have to load add to the account of the advances. */

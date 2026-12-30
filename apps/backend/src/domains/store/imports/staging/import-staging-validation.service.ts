@@ -78,7 +78,7 @@ import {
   type StagingDuplicateGroup,
   type StagingTenant,
 } from './import-staging.repository';
-import { BOOKINGS_TARGET, BOOKING_ADVANCES_TARGET, advancesTables, saveBookingAdvances, type BringsAdvances } from './import-booking-advances';
+import { BOOKINGS_TARGET, BOOKING_ADVANCES_TARGET, advancesTables, saveBookingAdvances, sheetsSayingOtherwise, type BringsAdvances } from './import-booking-advances';
 import {
   applyStructural,
   columnRef,
@@ -705,6 +705,8 @@ export class ImportStagingValidationService {
       await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id || (sheet.id !== from.id && isAdvancesTable(sheet)), [from.target_key as string]);
     }
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
+    // Last: only now it is known which of those balances load.
+    if (advances && importTargetEnabled(BOOKING_ADVANCES_TARGET)) for (const id of await sheetsSayingOtherwise(this.prisma, run)) await this.validateTable(run, id, checkpoint);
   }
 
   /**
@@ -717,11 +719,12 @@ export class ImportStagingValidationService {
     const wallets = this.registry.get(BOOKING_ADVANCES_TARGET) as { atomicity?: string } | undefined;
     const target = this.registry.get(BOOKINGS_TARGET) as unknown as Partial<BringsAdvances> | undefined;
     if (!wallets || !target?.advancesSheet || !importTargetEnabled(BOOKING_ADVANCES_TARGET)) return;
-    const sheets = ((await this.prisma.import_tables.findMany({
+    const all = ((await this.prisma.import_tables.findMany({
       where: { run_id: run.id, target_key: BOOKINGS_TARGET },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
-    })) as StagingTableRecord[]).filter((t) => !isStagingTableReplaced(t) && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+    })) as StagingTableRecord[]).filter((t) => !isStagingTableReplaced(t));
+    const sheets = all.filter((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
     const tables = await advancesTables(this.prisma, run.id);
     if (sheets.length + tables.length === 0) return;
     const deps = { prisma: this.prisma, repo: this.repo, atomicity: wallets.atomicity ?? 'table' };
@@ -743,7 +746,10 @@ export class ImportStagingValidationService {
     // Their sheet is gone, was left out or is of another module now.
     for (const orphan of own.values()) {
       if (orphan.status === 'applied') continue;
-      const { table_id, changed } = await saveBookingAdvances(deps, run, null, orphan, []);
+      const sheet = all.find((t) => keyOf({ source_id: t.source_id, table_key: advancesTableKey(t.table_key) }) === keyOf(orphan)) ?? null;
+      // Both left out: its own answer waits for the sheet to come back.
+      if (sheet && STAGING_IGNORED_TABLE_STATUSES.includes(orphan.status)) continue;
+      const { table_id, changed } = await saveBookingAdvances(deps, run, sheet, orphan, []);
       if (changed) await this.advancesChanged(run, orphan.id, table_id, checkpoint);
     }
   }

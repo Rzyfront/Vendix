@@ -125,6 +125,22 @@ describe('u6-09 · plan de los saldos a favor', () => {
       expect([both.pending, +both.total]).toEqual([null, 60_000]);
     });
 
+    it('el cliente es el que encontró la cita, aunque la fila no traiga con qué distinguirlo, y el asiento lleva su nombre', () => {
+      const parties = [{ id: 7, tax_id: null, names: ['María -'] }, { id: 8, tax_id: null, names: ['María -'] }];
+      const rows = [row(1, 50_000, null, { party_name: 'María (3001112233)' })];
+      const found = plan(rows, { parties, booked: new Map([[1, parties[1]]]) });
+      expect(found.rows.get(1)).toMatchObject({ action: 'create', credit: { customer_id: 8, customer_name: 'María' } });
+      // Corrected by the person, or of a sheet they brought: by what the row says, as always.
+      const named = [row(1, 50_000, null, { party_name: 'María -' })];
+      const own = plan(named, { parties, booked: new Map() });
+      expect([said(own, 1), own.rows.get(1)!.issues[0].message]).toEqual([['error', ['party_ambiguous']], 'Hay 2 clientes con ese dato: escribe el documento. Si no tiene, agrégaselo en Clientes.']);
+      expect(plan(named, { parties }).rows.get(1)!.issues[0].message).toBe('Hay 2 clientes con ese dato: escribe el documento.');
+    });
+
+    it('si el cliente de la cita ya no está en la tienda, su saldo no busca a otro', () => {
+      expect(said(plan([row(1, 50_000)], { booked: new Map([[1, null]]) }), 1)[0]).toBe('error');
+    });
+
     it('si además ya tenía una apertura, la pregunta dice las dos cosas', () => {
       const { pending } = plan([row(1, 50_000)], { in_file, wallets: [wallet({ opened: { amount: D(20_000), run_number: 12 } })] });
       expect(pending!.message).toContain('de la importación #12');

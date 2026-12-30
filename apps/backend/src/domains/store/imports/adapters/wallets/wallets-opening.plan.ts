@@ -131,6 +131,11 @@ export interface WalletsPlanInput {
    * The advance may already be in that balance.
    */
   in_file?: ReadonlyMap<string, Decimal>;
+  /**
+   * Only that table: the customer the booking of each row found, unless the
+   * person corrected who it is; `null` = they are not in the store any more.
+   */
+  booked?: ReadonlyMap<number, PortfolioParty | null>;
   /** Load only: the customers the card listed when the person answered it. */
   answered_repeats?: AnsweredRepeats;
 }
@@ -145,6 +150,8 @@ const issue = (field: string | undefined, code: string, message: string, severit
   message,
   severity,
 });
+/** Without the «-» the writer of customers keeps as the last name of who has none. */
+const storedName = (party: PortfolioParty): string => (party.names.find((n) => n.trim()) ?? '').replace(/\s+-$/, '').trim();
 const leftOut = (issues: ImportRowIssue[]): WalletOutcome => ({ action: 'skip', issues, credit: null });
 const list = (names: readonly string[], max = 5): string => `${names.slice(0, max).join(', ')}${names.length > max ? ` y ${names.length - max} más` : ''}`;
 const MAX_LISTED = 500;
@@ -246,12 +253,13 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
     const tax_id = text(data.party_tax_id);
     const name = text(data.party_name);
     if (partyTaxIdTooLong(tax_id)) issues.push(issue('party_tax_id', 'invalid_document', `${PARTY_TAX_ID_TOO_LONG[0].toUpperCase()}${PARTY_TAX_ID_TOO_LONG.slice(1)}: corrígelo o deja la celda vacía.`));
-    const found = matchParty(tax_id, name, byDigits, byName);
+    const known_party = input.booked?.get(row.id);
+    const found = known_party === undefined ? matchParty(tax_id, name, byDigits, byName) : known_party ? [known_party] : [];
     if (!tax_id && !name) issues.push(issue('party_tax_id', 'required', 'Falta el cliente: escribe su documento o su nombre.'));
     else if (found.length > 1) {
       issues.push(issue('party_name', 'party_ambiguous', tax_id
         ? `Hay ${found.length} clientes con ese dato: revisa en Clientes cuál es y corrige el documento del otro.`
-        : `Hay ${found.length} clientes con ese dato: escribe el documento.`));
+        : `Hay ${found.length} clientes con ese dato: escribe el documento.${input.booked ? ' Si no tiene, agrégaselo en Clientes.' : ''}`));
     } else if (found.length === 0 && !issues.some((i) => i.severity === 'error')) {
       const key = partyTaxId(tax_id).digits || partyNameKey(name ?? '');
       const known = missing.get(key) ?? { label: name ?? (tax_id as string), rows: [] };
@@ -265,7 +273,8 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
       issues,
       credit: amount.isZero() ? null : {
         customer_id: party?.id ?? null,
-        customer_name: name ?? party?.names.find((n) => n.trim()) ?? '',
+        // The cell of an advance may say how to reach who booked: the entry takes the name of the customer.
+        customer_name: (input.booked && party && storedName(party)) || (name ?? party?.names.find((n) => n.trim()) ?? ''),
         customer_tax_id: party?.tax_id ?? tax_id,
         amount,
       },

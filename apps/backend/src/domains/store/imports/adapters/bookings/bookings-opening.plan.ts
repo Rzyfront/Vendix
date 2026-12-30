@@ -2,7 +2,7 @@ import { addDaysToDateString, bookingEndDateFor, bookingMinuteSpan, coversSpan, 
 import type { FieldSpec, ImportDecisionKind, ImportRowIssue, ImportStagingRow } from '../../contracts/imports-contract';
 import { documentKey, nameKey, phoneKey } from '../../match/import-existing.core';
 import { cellText, parseNumberCell } from '../../normalize/value-parsers';
-import { BOOKING_SERVICE_CARD, importDecisionKey, type ImportTargetCard } from '../../staging/staging.types';
+import { BOOKING_SERVICE_CARD, importDecisionKey, type AdvanceRoute, type ImportTargetCard } from '../../staging/staging.types';
 import { formatAmount } from '../accounting/opening-balances.plan';
 
 /**
@@ -167,6 +167,8 @@ export interface BookingCustomer {
   names: readonly string[];
   /** As the store writes the name; `names` are only to compare. */
   label?: string;
+  /** Of a row of this import: the name the sheets of balances know them by. */
+  party_name?: string;
   document: string | null;
   phone: string | null;
   email: string | null;
@@ -254,14 +256,6 @@ export class ServiceDirectory {
     return service && service.refused === null ? service : null;
   }
 }
-
-/**
- * Where what a booking brings paid goes (u6-38): `table` = to the balances in
- * favour of this same import; `denied` = whoever loads may not load them;
- * `apart` = the person loads it later, because the target is off or they left
- * that table, or that row, out.
- */
-export type AdvanceRoute = 'table' | 'denied' | 'apart';
 
 export interface BookingsCatalog {
   /** Preview only; without it, `apart`. */
@@ -438,6 +432,8 @@ export const withAdvance = (message: string, advance: number): string =>
 function advanceMessage(advance: number, route: AdvanceRoute, is_customer: boolean): string {
   const what = `El anticipo de $${formatAmount(advance)}`;
   if (route === 'table') return `${what} va en «Saldos a favor», en esta misma importación: revísalo en esa tabla.`;
+  if (route === 'stuck') return `${what} todavía no puede cargar: corrígelo en la tabla «Saldos a favor».`;
+  if (route === 'left') return `${what} no se carga: así lo elegiste en la tabla «Saldos a favor».`;
   if (route === 'denied') return `${what} no entra: no tienes permiso para cargar saldos a favor. La cita sí entra; pídele a quien tenga el permiso que cargue el anticipo como «Saldos a favor».`;
   const how = is_customer
     ? 'cárgalo como «Saldos a favor» para que el cliente lo pueda usar.'
@@ -710,7 +706,7 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_ref' | 'row_numbe
   issues.push(...oddHours(entry, service, provider, written_end, catalog));
   const route = catalog.advances?.(row.row_ref) ?? 'apart';
   if (advance > 0) {
-    issues.push(issue('advance', 'advance_apart', advanceMessage(advance, route, customer !== null), 'warning'));
+    issues.push(issue('advance', `advance_${route}`, advanceMessage(advance, route, customer !== null), 'warning'));
   }
   return {
     action: 'create',
