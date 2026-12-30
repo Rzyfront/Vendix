@@ -47,10 +47,6 @@ import {
   InvoiceEmitReadinessFinding,
 } from '../../invoicing/services/invoice-emit-readiness.service';
 import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
-import {
-  shouldAutoPrintDispatchTicket,
-  type ShouldAutoPrintDispatchTicketContext,
-} from '../../../../../shared/services/print/dispatch-ticket-autoprint';
 import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import type { PrintOptions } from '../models/ticket.model';
@@ -62,6 +58,7 @@ import {
   DispatchMethod,
 } from '../../orders/components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../orders/components/courier-name-modal/courier-name-modal.component';
+import { DispatchBlockedModalComponent } from '../../orders/components/dispatch-blocked-modal/dispatch-blocked-modal.component';
 import { GenerateDispatchWizardComponent } from '../../orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component';
 import { OrderDispatchFlowService } from '../../orders/services/order-dispatch-flow.service';
 import {
@@ -90,6 +87,7 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
     SaveRequirementsModalComponent,
     DispatchMethodSelectorModalComponent,
     CourierNameModalComponent,
+    DispatchBlockedModalComponent,
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
 ],
@@ -521,9 +519,16 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
     <app-courier-name-modal
       [isOpen]="showCourierNameModal()"
       (isOpenChange)="showCourierNameModal.set($event)"
+      [orderNumber]="deliveryOrderNumber()"
+      [notice]="deliveryNotice()"
       (confirmed)="onCourierNameConfirmed($event)"
       (closed)="onCourierNameClosed()"
     ></app-courier-name-modal>
+
+    <app-dispatch-blocked-modal
+      [block]="dispatchBlock()"
+      (closed)="dispatchBlock.set(null)"
+    ></app-dispatch-blocked-modal>
 
     <!-- Wizard de remisión con ruta (orden completa con relaciones) -->
     <app-generate-dispatch-wizard
@@ -1633,6 +1638,7 @@ private authFacade = inject(AuthFacade);
       this.cleanupFiscalPrintTimeout();
       this.clearInvoiceWatchdog();
       this.clearPrintWatchdog();
+      this.releaseDispatchTicket(this.orderId);
     });
   }
 
@@ -1683,6 +1689,7 @@ private authFacade = inject(AuthFacade);
     if (this.orderId !== previousOrderId) {
       this.cleanupFiscalPrintTimeout();
       this.awaitingFiscalPrint.set(false);
+      this.releaseDispatchTicket(previousOrderId);
       this.fiscalFallbackNotice.set(null);
       this.electronicInvoice.set(null);
       this.fiscalStatus.set(null);
@@ -1770,14 +1777,17 @@ private authFacade = inject(AuthFacade);
     // opened in the confirmation modal, including fresh drafts, which
     // produced an unwanted receipt every time the cashier clicked
     // `Guardar`.
-    if (!this.derivedIsPaid()) return;
+    // Sin pagar (contra entrega) no hay ticket que esperar; ya impreso, tampoco.
+    if (!this.derivedIsPaid() || this.autoPrintedOrderId === this.orderId) {
+      this.releaseDispatchTicket(this.orderId);
+      return;
+    }
     const orderId = this.orderId;
     const documentId = Number(orderId);
     if (
       !orderId ||
       !Number.isInteger(documentId) ||
       documentId <= 0 ||
-      this.autoPrintedOrderId === orderId ||
       this.autoPrintPreflightOrderId === orderId ||
       this.awaitingFiscalPrint()
     ) return;
@@ -1790,7 +1800,10 @@ private authFacade = inject(AuthFacade);
       // printReceipt('automatic') performs the fresh gate on the final format.
       const waitForFiscalEmission = this.shouldWaitForFiscalEmission();
 
-      if (!waitForFiscalEmission && !(await this.ticketService.shouldAutoPrint(documentId))) return;
+      if (!waitForFiscalEmission && !(await this.ticketService.shouldAutoPrint(documentId))) {
+        this.releaseDispatchTicket(orderId);
+        return;
+      }
 
       // The shared server gate is async. Do not act on a stale response if the
       // cashier closed the modal, opened another order, or the order ceased to
@@ -1800,7 +1813,10 @@ private authFacade = inject(AuthFacade);
         this.orderId !== orderId ||
         !this.derivedIsPaid() ||
         this.autoPrintedOrderId === orderId
-      ) return;
+      ) {
+        this.releaseDispatchTicket(orderId);
+        return;
+      }
 
       // CP-POS-FE-AUTOPRINT — If the store emits FE automatically, wait for its
       // final status so the ticket does not precede the official document.
@@ -1815,7 +1831,6 @@ private authFacade = inject(AuthFacade);
               : 'Factura aceptada por la DIAN',
           );
           this.printReceipt('automatic');
-          void this.printDispatchTicketIfNeeded('automatic');
           return;
         }
         if (currentFiscalState === 'contingency') {
@@ -1824,7 +1839,6 @@ private authFacade = inject(AuthFacade);
             this.fiscalStatus()?.message || 'Documento expedido bajo contingencia.',
           );
           this.printReceipt('automatic');
-          void this.printDispatchTicketIfNeeded('automatic');
           return;
         }
         if (currentFiscalState === 'failed') {
@@ -1834,7 +1848,6 @@ private authFacade = inject(AuthFacade);
           this.fiscalFallbackNotice.set(msg);
           this.toastService.warning(msg);
           this.printReceipt('automatic');
-          void this.printDispatchTicketIfNeeded('automatic');
           return;
         }
 
@@ -1845,11 +1858,11 @@ private authFacade = inject(AuthFacade);
 
       this.autoPrintedOrderId = orderId;
       this.printReceipt('automatic');
-      void this.printDispatchTicketIfNeeded('automatic');
     } catch (error) {
       // The gate is fail-closed. A permission/config lookup failure is not a
       // reason to fall back to legacy settings and print automatically.
       console.warn('[POS auto-print] No se pudo validar la impresión automática:', error);
+      this.releaseDispatchTicket(orderId);
     } finally {
       if (this.autoPrintPreflightOrderId === orderId) {
         this.autoPrintPreflightOrderId = null;
@@ -1873,7 +1886,6 @@ private authFacade = inject(AuthFacade);
         this.fiscalFallbackNotice.set(msg);
         this.toastService.warning(msg);
         this.printReceipt('automatic');
-        void this.printDispatchTicketIfNeeded('automatic');
       }
     }, PosOrderConfirmationComponent.FISCAL_PRINT_TIMEOUT_MS);
   }
@@ -1893,6 +1905,7 @@ private authFacade = inject(AuthFacade);
     this.awaitingFiscalPrint.set(false);
     this.manualInvoicePrintFor = null;
     this.queuedManualInvoicePrintFor = null;
+    this.releaseDispatchTicket(this.orderId);
     this.closed.emit();
   }
 
@@ -1906,12 +1919,23 @@ private authFacade = inject(AuthFacade);
     if (this.printing()) {
       if (trigger === 'explicit') {
         this.toastService.info('La impresión de esta venta ya está en curso.');
+      } else if (this.printingOrderId !== this.orderId) {
+        // Imprime otra venta: el ticket de esta no sale solo, su tiquete sí.
+        void this.dispatchTicketPrint.releaseSale(this.orderId);
       }
       return;
     }
 
+    const printedOrderId = this.orderId;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      this.afterReceipt(printedOrderId, trigger);
+    };
+    this.printingOrderId = printedOrderId;
     this.printing.set(true);
-    this.startPrintWatchdog();
+    this.startPrintWatchdog(settle);
 
     // Create TicketData from orderData
     const docId = Number(this.orderId || this.orderData()?.id);
@@ -2008,26 +2032,57 @@ private authFacade = inject(AuthFacade);
         } else if (trigger === 'explicit') {
           this.toastService.error('Error al imprimir ticket');
         }
-        // El documento de despacho mantiene el trigger POS. Se salta cuando
-        // el carril automático ya encadenó el suyo.
-        if (this.autoPrintedOrderId !== this.orderId) {
-          void this.printDispatchTicketIfNeeded(trigger);
-        }
+        settle();
       },
       error: (error: any) => {
         this.finishPrinting();
         console.error('Error al imprimir ticket:', error);
         this.toastService.error(printFailureMessage(error, 'Error al imprimir ticket'));
-        // Misma lógica en el path de error — no perdemos el intento.
-        if (this.autoPrintedOrderId !== this.orderId) {
-          void this.printDispatchTicketIfNeeded(trigger);
-        }
+        settle();
       } });
+  }
+
+  /** Venta cuyo ticket o factura se está imprimiendo. */
+  private printingOrderId: string | null = null;
+
+  /**
+   * Terminó una impresión de la venta (bien, con error o sin respuesta): sale su
+   * tiquete de despacho. Si todavía falta la factura u otra hoja, la espera.
+   */
+  private afterReceipt(orderId: string | null, trigger: PrintTrigger): void {
+    if (orderId === this.orderId && (this.awaitingFiscalPrint() || this.printing())) return;
+    if (this.dispatchTicketPrint.hasHeldSale(orderId)) {
+      void this.dispatchTicketPrint.releaseSale(orderId, { afterReceipt: true });
+      return;
+    }
+    const order = this.orderData();
+    if (
+      trigger !== 'explicit' ||
+      !order ||
+      orderId !== this.orderId ||
+      this.autoPrintedOrderId === orderId
+    ) {
+      return;
+    }
+    void this.dispatchTicketPrint.printAfterManualReceipt(this.buildDispatchTicketData(order), {
+      order,
+      counterEnabled: this.printDispatchTicketOnCounter(),
+    });
+  }
+
+  /**
+   * Ya no va a salir ningún ticket solo para esta venta: su tiquete no espera más.
+   * Con una impresión en curso lo libera `afterReceipt`.
+   */
+  private releaseDispatchTicket(orderId: string | null): void {
+    if (this.printing() && this.printingOrderId === orderId) return;
+    void this.dispatchTicketPrint.releaseSale(orderId);
   }
 
   startNewSale(): void {
     this.cleanupFiscalPrintTimeout();
     this.awaitingFiscalPrint.set(false);
+    this.releaseDispatchTicket(this.orderId);
     this.fiscalFallbackNotice.set(null);
     this.newSale.emit();
   }
@@ -2037,6 +2092,7 @@ private authFacade = inject(AuthFacade);
       this.toastService.warning('Esta venta todavía no tiene detalle disponible.');
       return;
     }
+    this.releaseDispatchTicket(this.orderId);
     this.viewDetail.emit(this.orderId);
   }
 
@@ -2049,6 +2105,9 @@ private authFacade = inject(AuthFacade);
   readonly showDispatchSelector = this.dispatchFlow.showDispatchSelector;
   readonly isDispatchFlowOpen = this.dispatchFlow.isDispatchFlowOpen;
   readonly showCourierNameModal = this.dispatchFlow.showCourierNameModal;
+  readonly deliveryOrderNumber = this.dispatchFlow.deliveryOrderNumber;
+  readonly deliveryNotice = this.dispatchFlow.deliveryNotice;
+  readonly dispatchBlock = this.dispatchFlow.dispatchBlock;
   readonly showDispatchModal = this.dispatchFlow.showDispatchModal;
   readonly enabledDispatchMethods = this.dispatchFlow.enabledDispatchMethods;
   readonly fullDispatchOrder = this.dispatchFlow.fullDispatchOrder;
@@ -2264,7 +2323,7 @@ private authFacade = inject(AuthFacade);
     }
   }
 
-  private startPrintWatchdog(): void {
+  private startPrintWatchdog(settled: () => void): void {
     this.clearPrintWatchdog();
     this.printWatchdog = setTimeout(() => {
       this.printWatchdog = null;
@@ -2274,6 +2333,7 @@ private authFacade = inject(AuthFacade);
       console.warn('[POS] La impresión no respondió a tiempo; se libera el botón.');
       this.printing.set(false);
       this.flushQueuedManualInvoicePrint();
+      settled();
     }, PosOrderConfirmationComponent.PRINT_ACTION_TIMEOUT_MS);
   }
 
@@ -2343,7 +2403,6 @@ private authFacade = inject(AuthFacade);
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
         this.autoPrintedOrderId = this.orderId;
-        void this.printDispatchTicketIfNeeded('automatic');
       } else if (status.state === 'issued') {
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
@@ -2355,7 +2414,6 @@ private authFacade = inject(AuthFacade);
             : 'Factura aceptada por la DIAN',
         );
         this.printReceipt('automatic');
-        void this.printDispatchTicketIfNeeded('automatic');
       } else if (status.state === 'contingency') {
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
@@ -2365,7 +2423,6 @@ private authFacade = inject(AuthFacade);
         // y se avisa con el mensaje real del backend, no con éxito DIAN.
         this.toastService.warning(status.message);
         this.printReceipt('automatic');
-        void this.printDispatchTicketIfNeeded('automatic');
       } else if (status.state === 'failed') {
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
@@ -2375,13 +2432,11 @@ private authFacade = inject(AuthFacade);
         this.fiscalFallbackNotice.set(msg);
         this.toastService.warning(msg);
         this.printReceipt('automatic');
-        void this.printDispatchTicketIfNeeded('automatic');
       } else if (status.state === 'not_applicable') {
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
         this.autoPrintedOrderId = this.orderId;
         this.printReceipt('automatic');
-        void this.printDispatchTicketIfNeeded('automatic');
       }
     }
 
@@ -2463,7 +2518,11 @@ private authFacade = inject(AuthFacade);
    */
   private printManualInvoice(): void {
     const orderId = this.orderId;
-    if (!orderId || this.autoPrintedFeOrderId === orderId) return;
+    if (!orderId) return;
+    if (this.autoPrintedFeOrderId === orderId) {
+      this.releaseDispatchTicket(orderId);
+      return;
+    }
     // H1 r2 — con otra impresión en curso, printReceipt la descartaría y la FE
     // quedaría marcada como impresa sin salir: se encola hasta que termine.
     if (this.printing()) {
@@ -2555,14 +2614,6 @@ private authFacade = inject(AuthFacade);
     return formatSaleAmount(value);
   }
 
-  // ── CP-DTLP Phase E.1/E.2 — Helpers del disparador POS del tiquete de despacho ─
-  //
-  // `isDirectDeliveryOrder` y `hasShippingOrder` se consolidaron en el
-  // predicado compartido `shouldAutoPrintDispatchTicket`
-  // (`shared/services/print/dispatch-ticket-autoprint.ts`). El contexto
-  // que arma `printDispatchTicketIfNeeded` pasa `deliveryType`,
-  // `isShippingSale` y `counterEnabled`; el predicado decide.
-
   /**
    * Construye el `DispatchTicketData` desde el `orderData` actual. La dirección
    * puede venir incompleta desde el POS (el endpoint del POS puede no devolver
@@ -2610,42 +2661,5 @@ private authFacade = inject(AuthFacade);
       },
       items,
     };
-  }
-
-  /**
-   * Encadena el tiquete de despacho si la elegibilidad de entrega pasa. La
-   * configuración fresca de formato y auto-print se consulta en el servicio
-   * central; este predicado conserva las reglas de counter/delivery.
-   */
-  private async printDispatchTicketIfNeeded(
-    trigger: 'automatic' | 'explicit',
-  ): Promise<void> {
-    const order = this.orderData();
-    if (!order) return;
-    try {
-      const data = this.buildDispatchTicketData(order);
-      const counterEnabled = this.printDispatchTicketOnCounter();
-
-      if (trigger === 'automatic') {
-        await this.dispatchTicketPrint.printFromPos(data, {
-          origin: 'confirmation',
-          order,
-          counterEnabled,
-        });
-        return;
-      }
-
-      const context: ShouldAutoPrintDispatchTicketContext = {
-        printDispatchTicketEnabled: true,
-        counterEnabled,
-        deliveryType: order.delivery_type,
-        isShippingSale: order.isShippingSale,
-      };
-      if (!shouldAutoPrintDispatchTicket(trigger, context)) return;
-
-      await this.dispatchTicketPrint.printDispatchTicket(data, trigger);
-    } catch (err) {
-      console.error('[CP-DTLP] Error al imprimir tiquete de despacho:', err);
-    }
   }
 }
