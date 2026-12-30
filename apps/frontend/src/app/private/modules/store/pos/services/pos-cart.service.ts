@@ -24,6 +24,7 @@ import {
   CartItem,
   CartItemBooking,
   CartSummary,
+  CancelledCartLine,
   CartState,
   CartDiscount,
   AddToCartRequest,
@@ -82,6 +83,7 @@ import {
   ServerPromotion,
   ServerSaleTotals,
 } from './pos-api.service';
+import { formatOrderLineQuantity } from '../../orders/utils/order-line-quantity.util';
 import {
   isLegacyWeightLine,
   isPresentationLine,
@@ -1736,9 +1738,40 @@ export class PosCartService {
   }
 
   private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
-    return this.restorablePresentations(order).pipe(
-      switchMap((tiers) => this.hydrateOrderLines(order, commit, tiers)),
+    const sale = this.withoutCancelledLines(order);
+    return this.restorablePresentations(sale).pipe(
+      switchMap((tiers) => this.hydrateOrderLines(sale, commit, tiers)),
     );
+  }
+
+  /**
+   * QUI-1501 — una línea cancelada no vuelve a la venta: sale de `order_items`
+   * antes de armar el carrito, las promociones y las reservas, y queda aparte
+   * solo para mostrarla.
+   */
+  private withoutCancelledLines(order: any): any {
+    const rows: any[] = order?.order_items ?? [];
+    const cancelled = rows.filter((row) => row.cancelled_at);
+    if (cancelled.length === 0) return order;
+    // Su cita tampoco pasa a otra línea del mismo servicio.
+    const cancelledRefs = new Set(cancelled.flatMap((row) => [`cart-${row.id}`, `oi-${row.id}`]));
+    return {
+      ...order,
+      ...(Array.isArray(order.bookings)
+        ? { bookings: order.bookings.filter((b: any) => !cancelledRefs.has(b?.cart_item_id)) }
+        : {}),
+      order_items: rows.filter((row) => !row.cancelled_at),
+      cancelled_items: cancelled.map((row): CancelledCartLine => {
+        const line = this.mapOrderItemToCartItem(row, null, new Map());
+        return {
+          id: Number(row.id),
+          name: [line.product.name, line.variant_display_name].filter(Boolean).join(' · '),
+          quantity: formatOrderLineQuantity(row),
+          total: this.roundMoney(line.totalPrice),
+          reason: row.cancellation_reason || null,
+        };
+      }),
+    };
   }
 
   /**
@@ -1788,6 +1821,7 @@ export class PosCartService {
       const linkedState = this.getInitialState();
       const built = {
         ...linkedState,
+        cancelledItems: order?.cancelled_items,
         linkedOrderId: order?.id ?? null,
         linkedOrderNumber: order?.order_number ?? null,
         notes: order?.notes ?? '',
@@ -2061,6 +2095,7 @@ export class PosCartService {
 
     return {
       items: cartItems,
+      cancelledItems: order?.cancelled_items,
       customer: this.mapOrderUsersToCustomer(order),
       notes: order?.notes ?? '',
       internalNotes: order?.internal_notes ?? '',
@@ -5789,7 +5824,8 @@ export function assignOrderBookingsToLines(
     if (at >= 0) assigned[index] = unused.splice(at, 1)[0];
   };
   orderItems.forEach((item, i) =>
-    take(i, (b) => !!b?.cart_item_id && b.cart_item_id === `cart-${item?.id}`),
+    // `oi-`: cita creada al editar la orden (`PUT /editor`).
+    take(i, (b) => [`cart-${item?.id}`, `oi-${item?.id}`].includes(b?.cart_item_id)),
   );
   orderItems.forEach((item, i) => {
     const productId = Number(item?.product_id ?? 0);

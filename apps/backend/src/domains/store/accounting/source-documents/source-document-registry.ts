@@ -317,6 +317,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'ap_payment.carried_in': doc('Deuda con proveedor trasladada entre libros', null),
   'ap_write_off.carried_out': doc('Deuda con proveedor trasladada entre libros', null),
   'ap_write_off.carried_in': doc('Deuda con proveedor trasladada entre libros', null),
+  // QUI-1499 — `source_id` = wallet_transactions.id. Los `wallet.*` son los de antes (wallets.id).
+  'wallet_transaction.credited': doc('Billetera', null),
+  'wallet_transaction.debited': doc('Billetera', null),
   'wallet.credited': doc('Billetera', null),
   'wallet.debited': doc('Billetera', null),
   'platform_invoice.payment_received': doc('Pago de la plataforma', null),

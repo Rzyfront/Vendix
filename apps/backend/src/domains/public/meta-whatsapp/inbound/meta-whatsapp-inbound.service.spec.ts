@@ -1075,7 +1075,38 @@ describe('MetaWhatsappInboundService', () => {
       expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
         data: [expect.objectContaining({ consent: 'whatsapp', new_value: 'opted_out', source: 'whatsapp_button' })],
       });
-      // The button reply also counts as «respondió» for the quoted template.
+      // It is only an opt-out: the campaign is not marked as answered (QUI-1482).
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each(['BAJA', 'Parar', 'salir', 'STOP'])('«%s» opts out and does not answer the campaign (QUI-1482)', async (text) => {
+      const { service, prisma } = setup('message-text');
+      withBody(prisma, text);
+      await service.processEvent(99, defaults);
+      expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ new_value: 'opted_out', source: 'whatsapp_keyword' })],
+      });
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('another button of the template does answer the campaign it quotes', async () => {
+      const { service, prisma } = setup('message-text');
+      const payload = fixture('message-text');
+      const message = payload.entry[0].changes[0].value.messages[0];
+      payload.entry[0].changes[0].value.messages[0] = {
+        ...message,
+        type: 'button',
+        text: undefined,
+        button: { text: 'Me interesa', payload: 'Me interesa' },
+        context: { from: '573000000000', id: 'wamid.CAMPAIGN1' },
+      };
+      prisma.social_webhook_events.findUnique.mockResolvedValue({
+        id: 99,
+        provider: 'meta_cloud',
+        processing_status: 'received',
+        payload,
+      });
+      await service.processEvent(99, defaults);
       expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({

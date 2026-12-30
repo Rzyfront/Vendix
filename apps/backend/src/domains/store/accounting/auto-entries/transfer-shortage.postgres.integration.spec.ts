@@ -13,6 +13,7 @@ import {
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
 import { OrgTransfersService } from '../../../organization/inventory/transfers/org-transfers.service';
+import { InventoryAnalyticsService } from '../../analytics/services/inventory-analytics.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
@@ -1696,6 +1697,125 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
         });
       },
     );
+
+    // Las que ya había no tienen capa, como el stock inicial de un producto.
+    const fifo = { inventory: { costing_method: 'fifo' } };
+    it.each([
+      ['promedio', undefined, 100, 1_000, 1, 2_000, 102_000],
+      ['PEPS', fifo, 100, 1_000, 1, 2_000, 102_000],
+      ['PEPS', fifo, 100, 1_000, 100, 2_000, 300_000],
+      ['PEPS', fifo, 100, 2_000, 100, 1_000, 300_000],
+    ] as const)(
+      'con %s (%#): Valoración y el costo de venderlo todo son lo que ya había más lo que llegó',
+      async (_name, settings, had, hadCost, arrives, cost, expected) => {
+        const shop = await openShop(settings as any);
+        const second = await addLocation(shop.storeId);
+        const product_id = await stock(shop, { quantity: arrives, cost });
+        await onHand(product_id, second, had, hadCost);
+
+        await move('tienda', 'recepción', shop, second, product_id, arrives);
+
+        const analytics = new InventoryAnalyticsService(
+          prisma,
+          {} as any,
+          new CostingMethodResolverService(global),
+        );
+        const { totals } = await inContext(shop.storeId, () =>
+          analytics.getInventoryValuation({ location_id: second } as any),
+        );
+        expect(totals.total_quantity).toBe(had + arrives);
+        expect(Math.round(totals.total_value)).toBe(expected);
+
+        const sold = await inContext(shop.storeId, () =>
+          stockLevels.updateStock({
+            product_id,
+            location_id: second,
+            quantity_change: -(had + arrives),
+            movement_type: 'sale',
+            reason: 'Venta de todo',
+          } as any),
+        );
+        expect(Math.round(sold.cost_snapshot!.total_cost)).toBe(expected);
+      },
+    );
+
+    it.each([
+      ['promedio', undefined, 150_000, 150_000],
+      ['PEPS', fifo, 200_000, 100_000],
+    ] as const)(
+      'con %s: trasladar la mitad a una bodega vacía no cambia el total de Valoración',
+      async (_name, settings, stays, moves) => {
+        const shop = await openShop(settings as any);
+        const second = await addLocation(shop.storeId);
+        // Dos compras: 100 a $1.000 y 100 a $2.000.
+        const product_id = await stock(shop, {
+          quantity: 200,
+          cost: 1_500,
+          layers: [
+            [100, 1_000],
+            [100, 2_000],
+          ],
+        });
+
+        await move('tienda', 'recepción', shop, second, product_id, 100);
+
+        const analytics = new InventoryAnalyticsService(
+          prisma,
+          {} as any,
+          new CostingMethodResolverService(global),
+        );
+        const { rows } = await inContext(shop.storeId, () =>
+          analytics.getInventoryValuation({} as any),
+        );
+        expect(
+          Object.fromEntries(rows.map((r) => [r.location_id, r.total_value])),
+        ).toEqual({ [shop.locationId]: stays, [second]: moves });
+      },
+    );
+
+    it('con PEPS, lo que no tiene costo sigue avisado después de una entrada', async () => {
+      const shop = await openShop(fifo);
+      const second = await addLocation(shop.storeId);
+      const product_id = await stock(shop, { quantity: 1, cost: 2_000 });
+      await db.products.update({
+        where: { id: product_id },
+        data: { cost_price: 0 },
+      });
+      await onHand(product_id, second, 100, 0);
+
+      await move('tienda', 'recepción', shop, second, product_id, 1);
+
+      const analytics = new InventoryAnalyticsService(
+        prisma,
+        {} as any,
+        new CostingMethodResolverService(global),
+      );
+      const { totals, coverage } = await inContext(shop.storeId, () =>
+        analytics.getInventoryValuation({ location_id: second } as any),
+      );
+      expect(totals.total_value).toBe(2_000);
+      expect(coverage.units_without_cost).toBe(100);
+    });
+
+    it('entre tiendas manda el método de la que recibe', async () => {
+      const north = await openShop();
+      const south = await openShop(fifo);
+      const product_id = await stock(north, { quantity: 1, cost: 2_000 });
+      await onHand(product_id, south.locationId, 100, 1_000);
+
+      await move('organización', 'recepción', north, south.locationId, product_id, 1);
+
+      const layers = await db.inventory_cost_layers.findMany({
+        where: { product_id, location_id: south.locationId },
+        orderBy: { received_at: 'asc' },
+      });
+      expect(
+        layers.map((l) => [l.quantity_remaining, Number(l.unit_cost)]),
+      ).toEqual([
+        [100, 1_000],
+        [1, 2_000],
+      ]);
+    });
 
     it('con PEPS: el inventario se promedia y cada capa conserva su costo', async () => {
       const shop = await openShop({ inventory: { costing_method: 'fifo' } });

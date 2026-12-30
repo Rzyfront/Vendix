@@ -1334,6 +1334,15 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     delivery: 'targeted',
   }),
 
+  // QUI-1503: only the person who asked, never copies (see `LearningCommunityAdminService`).
+  admin(
+    'learning_question_answered',
+    'vendix_account',
+    'Respuesta en una ruta de aprendizaje',
+    'Cuando el equipo de Vendix responde una pregunta de una ruta de aprendizaje. Le llega solo a quien la hizo: por privacidad no salen copias a otras personas.',
+    { keywords: ['ruta', 'aprendizaje', 'pregunta', 'respuesta', 'ayuda'], delivery: 'targeted' },
+  ),
+
   // ── Integraciones ─────────────────────────────────────────────────────────
   admin(
     'mcp_change_approval',
@@ -2019,6 +2028,10 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
     type: 'partner_commission_available',
     reason:
       'La comisión de partner es de la organización partner, no de una tienda: no cabe en la configuración por tienda.',
+  },
+  {
+    type: 'learning_question_new',
+    reason: 'Solo existe en el feed de súper admin (`notifyPlatform`): ninguna tienda la recibe.',
   },
   { type: 'checkout_reconciliation_required', reason: 'La conciliación de checkout no emite aviso.' },
   {

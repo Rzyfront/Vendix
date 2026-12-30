@@ -359,6 +359,24 @@ describe('POS Guardar al modificar un borrador', () => {
     expect('weight' in payload.items[0]).toBeFalse();
   });
 
+  it('«Actualizar» manda la cita guardada solo con su id; la reagendada va completa (QUI-1501)', () => {
+    const component = editor();
+    const moved = { booking_id: 32, provider_id: 5, date: '2030-01-09', start_time: '09:00', end_time: '10:00' };
+    Object.assign(component, {
+      editingOrder: signal({ customer_id: 1 }),
+      cartBookingsFromChild: signal(new Map([['b', moved]])),
+    });
+    const line = (id: string, booking?: any) => ({ id, product: { id: '7', name: 'Corte' }, quantity: 1,
+      unitPrice: 20000, finalPrice: 20000, taxAmount: 0, booking });
+    const payload = (component as any).buildEditorRequest({
+      items: [line('a', { booking_id: 31, date: '2030-01-07', start_time: '09:00', end_time: '10:00' }), line('b', moved), line('c')],
+      customer: null, appliedDiscounts: [],
+    });
+    expect(payload.items[0].booking).toEqual({ booking_id: 31 });
+    expect(payload.items[1].booking).toEqual(jasmine.objectContaining(moved));
+    expect('booking' in payload.items[2]).toBeFalse();
+  });
+
   it('guarda el peso de un producto de balanza (QUI-1435)', () => {
     const component = editor();
     Object.assign(component, { editingOrder: signal({ customer_id: 1 }), cartBookingsFromChild: null });

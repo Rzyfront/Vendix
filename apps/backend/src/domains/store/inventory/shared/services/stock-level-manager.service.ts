@@ -443,6 +443,15 @@ export class StockLevelManager {
       }
     }
 
+    if (
+      params.movement_type === 'transfer' &&
+      params.quantity_change > 0 &&
+      params.unit_cost !== undefined &&
+      stock_level.quantity_on_hand > 0
+    ) {
+      await this.layerStockBeforeTransfer(prisma, params, stock_level);
+    }
+
     let updated_stock: typeof stock_level;
     if (params.validate_availability && params.quantity_change < 0) {
       // The earlier availability read is only a helpful fast rejection.
@@ -876,6 +885,46 @@ export class StockLevelManager {
     return batch
       ? batch.once(`costing:${organization_id}:${storeId ?? ''}`, resolve)
       : resolve();
+  }
+
+  /**
+   * QUI-1497 — con PEPS, lo que ya había sin capa la recibe antes de que el
+   * traslado promedie el costo del saldo. Manda el método de la tienda de la
+   * bodega que recibe: es la que venderá esas unidades.
+   */
+  private async layerStockBeforeTransfer(
+    prisma: any,
+    params: UpdateStockParams,
+    stockLevel: any,
+  ): Promise<void> {
+    const location = await prisma.inventory_locations.findUnique({
+      where: { id: params.location_id },
+      select: { organization_id: true, store_id: true },
+    });
+    if (!location) return;
+    const method =
+      params.costing_method ??
+      (location.store_id
+        ? await this.costingMethodResolver.resolveCostingMethod(
+            location.organization_id,
+            location.store_id,
+            prisma,
+          )
+        : await this.resolveCostingMethodForStockUpdate(
+            prisma,
+            params,
+            stockLevel,
+          ));
+    if (method !== 'fifo') return;
+    await this.costingService.layerUncoveredStock(
+      {
+        organization_id: location.organization_id,
+        product_id: params.product_id,
+        variant_id: params.variant_id,
+        location_id: params.location_id,
+      },
+      prisma,
+    );
   }
 
   private async createEntryCostLayer(
