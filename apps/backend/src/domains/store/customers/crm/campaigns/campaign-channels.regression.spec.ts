@@ -1,4 +1,5 @@
-import { campaignMessageFailureText, isUnconfirmedFailure } from './campaign-failure-text';
+import { campaignMessageFailureText, cardNoticeNote, isUnconfirmedFailure } from './campaign-failure-text';
+import { isRetryableFailure } from './campaign-retry';
 import { campaignRecipientsSql } from './campaign-recipients.sql';
 import {
   PROVIDER_BY_CAMPAIGN_CHANNEL,
@@ -114,5 +115,25 @@ describe('canales de campaña · regresión de WhatsApp, SMS y correo', () => {
     expect(sql('whatsapp')).toContain('WHERE TRUE AND w."status"');
     expect(sql('sms')).toContain('WHERE FALSE AND w."status"');
     expect(sql('email')).toContain('WHERE FALSE AND w."status"');
+  });
+
+  it('la tarjeta de fidelidad explica cada falla y por qué no sonó un aviso', () => {
+    const failed = (error_code: string) => ({ error_code, error_message: null, status_reason_code: null });
+    expect(campaignMessageFailureText('loyalty_card', failed('NOTICE_FAILED'))).toBe(
+      'El beneficio quedó en la tarjeta, pero el aviso no sonó.',
+    );
+    expect(campaignMessageFailureText('loyalty_card', failed('LOYALTY_OFF'))).toContain('apagada');
+    expect(campaignMessageFailureText('loyalty_card', failed('UNKNOWN'))).not.toContain('cobr');
+    expect(['NOTICE_FAILED', 'LOYALTY_OFF', 'BENEFIT_ENDED', 'CARD_CLOSED', 'UNKNOWN'].map((code) => isRetryableFailure({ status: 'failed', ...failed(code) }))).toEqual(
+      [true, true, false, false, false],
+    );
+
+    const note = (status: string, status_reason_code: string | null) => cardNoticeNote({ status, status_reason_code });
+    expect(note('sent', 'notice_store_limit')).toBe(
+      'El aviso no sonó. Ya había recibido los avisos que permites por semana. El beneficio sigue en su tarjeta.',
+    );
+    expect(note('sent', 'notice_algo_nuevo')).toContain('No había cómo avisarle.');
+    expect(note('sent', null)).toBeNull();
+    expect(note('delivered', 'notice_muted')).toBeNull();
   });
 });

@@ -266,3 +266,25 @@ describe('segments by whole pipeline and several values (QUI-1480)', () => {
     });
   });
 });
+
+describe('segments of the loyalty card (QUI-1492)', () => {
+  it('builds, reads back and says each condition', () => {
+    const cases: Array<[Parameters<typeof newCondition>[0], object, string]> = [
+      ['loyalty_card', { field: 'loyalty.has_card', cmp: 'exists', value: true }, 'tienen la tarjeta de fidelidad'],
+      ['loyalty_missing', { field: 'loyalty.missing', cmp: 'lte', value: 1 }, 'les falta 1 sello para completar la tarjeta'],
+      ['loyalty_reward', { field: 'loyalty.reward', cmp: 'exists', value: true }, 'tienen un premio de fidelidad sin reclamar'],
+      [
+        'loyalty_away_days',
+        { field: 'loyalty.last_visit_days', cmp: 'older_than_days', value: 30 },
+        'tienen la tarjeta y no vienen hace más de 30 días',
+      ],
+    ];
+    for (const [kind, rule, phrase] of cases) {
+      const draft = { ...draftFromTemplate(SEGMENT_TEMPLATES[0]), conditions: [newCondition(kind)] };
+      const filter = filterFromConditions(draft)!;
+      expect(filter.rules).toEqual([rule as never]);
+      expect(segmentSentence(draft, labels)).toContain(phrase);
+      expect(conditionsFromFilter(filter)?.conditions.map((item) => item.kind)).toEqual([kind]);
+    }
+  });
+});

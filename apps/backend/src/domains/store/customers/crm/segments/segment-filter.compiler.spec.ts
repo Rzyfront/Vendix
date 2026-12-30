@@ -67,6 +67,28 @@ describe('segment filter compiler', () => {
       expect(sql.values).toEqual(values);
     });
 
+    it('QUI-1492: asks about the loyalty card in force in the store', () => {
+      const now = '2026-10-31T15:00:00.000Z';
+      const card = compile(one('loyalty.has_card', 'exists', true));
+      expect(card.text).toMatch(/^EXISTS \(\s+SELECT 1 FROM "loyalty_accounts" a/);
+      expect(card.text).toContain('ps."store_id" = su."store_id" AND ps."active"');
+      expect(card.values).toEqual([now]);
+      expect(compile(one('loyalty.has_card', 'exists', false)).text).toMatch(/^NOT EXISTS/);
+
+      const missing = compile(one('loyalty.missing', 'lte', 1));
+      expect(missing.text).toContain('(v."stamps_required" - a."stamps_balance") <= $2::int');
+      expect(missing.values).toEqual([now, 1]);
+      expect(compile(one('loyalty.reward', 'exists', true)).text).toContain(`rw."status" = 'available'`);
+      expect(compile(one('loyalty.last_visit_days', 'older_than_days', 30)).values).toEqual([
+        now,
+        '2026-10-01T15:00:00.000Z',
+      ]);
+      expect(collectSegmentRequirements(parseSegmentFilter(one('loyalty.missing', 'lte', 1)))).toMatchObject({
+        loyalty: true,
+      });
+      expect(collectSegmentRequirements(parseSegmentFilter(one('orders_count', 'gte', 1)))).not.toHaveProperty('loyalty');
+    });
+
     it('compares date-only bounds as store-local days', () => {
       const sql = compile(one('last_order_at', 'gte', '2026-01-01'));
       expect(sql.text).toContain(`((os."last_order_at" AT TIME ZONE 'UTC') AT TIME ZONE $1)::date >= $2::date`);
