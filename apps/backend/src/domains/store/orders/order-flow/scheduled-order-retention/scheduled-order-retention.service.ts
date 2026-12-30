@@ -139,6 +139,15 @@ function creditPerLeg(legs: RetentionLeg[], portions: RetentionLeg[]): Retention
     .filter((leg) => leg.cents > 0);
 }
 
+interface WalletCredit {
+  wallet_id: number;
+  /** El movimiento de la billetera: identifica su asiento (QUI-1499). */
+  wallet_transaction_id: number;
+  amount: number;
+  /** Lo que venía de cada medio: vuelve a la cuenta de la que salió al cancelar. */
+  payment_parts: Array<{ payment_method?: string; amount: number }>;
+}
+
 /**
  * QUI-1015 — what happens with the advance of a scheduled order when it is
  * cancelled. A store policy suggests how much of the received money is
@@ -269,7 +278,7 @@ export class ScheduledOrderRetentionService {
     }
 
     let fee: { order_id: number; order_number: string; payments: FeePaymentRecord[]; currency: string } | null = null;
-    let walletCredit: { wallet_id: number; amount: number } | null = null;
+    let walletCredit: WalletCredit | null = null;
     const afterStateWrite = async (tx: Prisma.TransactionClient): Promise<void> => {
       fee = null;
       walletCredit = null;
@@ -315,7 +324,7 @@ export class ScheduledOrderRetentionService {
       await this.emitPaymentReceived(created, userId);
       await this.invoiceFeeOrder(created.order_id);
     }
-    const credited = walletCredit as { wallet_id: number; amount: number } | null;
+    const credited = walletCredit as WalletCredit | null;
     if (credited) this.emitWalletCredited(ctx.order, credited, userId);
 
     return {
@@ -640,7 +649,7 @@ export class ScheduledOrderRetentionService {
       legById: Map<number, ReceivedLeg>;
       user_id: number | null;
     },
-  ): Promise<{ wallet_id: number; amount: number }> {
+  ): Promise<WalletCredit> {
     const { source } = input;
     const totalCents = input.credits.reduce((sum, leg) => sum + leg.cents, 0);
     const credited = await this.walletService.creditInTransaction(tx, source.customer_id!, amount(totalCents), {
@@ -667,7 +676,17 @@ export class ScheduledOrderRetentionService {
         });
       }
     }
-    return { wallet_id: credited.wallet_id, amount: amount(totalCents) };
+    const centsByMethod = new Map<string | undefined, number>();
+    for (const credit of input.credits) {
+      const method = input.legById.get(credit.payment_id)?.method_type ?? undefined;
+      centsByMethod.set(method, (centsByMethod.get(method) ?? 0) + credit.cents);
+    }
+    return {
+      wallet_id: credited.wallet_id,
+      wallet_transaction_id: credited.transaction.id,
+      amount: amount(totalCents),
+      payment_parts: [...centsByMethod].map(([payment_method, cents]) => ({ payment_method, amount: amount(cents) })),
+    };
   }
 
   /** Merges the decision into the cancelled order's `_flow_metadata.retention`, never touching other keys. */
@@ -753,15 +772,17 @@ export class ScheduledOrderRetentionService {
    */
   private emitWalletCredited(
     order: RetentionContext['order'],
-    credit: { wallet_id: number; amount: number },
+    credit: WalletCredit,
     userId: number | null,
   ): void {
     try {
       this.eventEmitter.emit('wallet.credited', {
         wallet_id: credit.wallet_id,
+        wallet_transaction_id: credit.wallet_transaction_id,
         store_id: order?.store_id,
         organization_id: RequestContextService.getContext()?.organization_id ?? null,
         amount: credit.amount,
+        payment_parts: credit.payment_parts,
         reference_type: 'scheduled_order_cancellation',
         user_id: userId ?? undefined,
       });

@@ -4,9 +4,12 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ButtonComponent, IconComponent } from '../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import {
   AiTopup,
+  AiTopupDocument,
   AiTopupService,
   aiTopupMethodLabel,
   formatAiTokens,
@@ -48,6 +51,40 @@ const PAGE_SIZE = 10;
               <span>{{ t.expired ? 'Venció' : 'Vence' }} el {{ t.expires_at | panelDate: 'd MMM y, h:mm a' }}</span>
             }
           </div>
+          @if (t.invoice; as invoice) {
+            <div class="flex flex-wrap items-center justify-between gap-x-3 text-xs text-text-secondary">
+              @if (invoice.number; as number) {
+                <span>Factura {{ number }}</span>
+                <app-button
+                  variant="ghost"
+                  size="sm"
+                  [loading]="downloading() === t.id + '-invoice'"
+                  [disabled]="downloading() !== null"
+                  [ariaLabel]="'Descargar la factura ' + number"
+                  (clicked)="download(t, 'invoice', number)"
+                >
+                  Descargar
+                </app-button>
+              } @else {
+                <span>Factura en proceso</span>
+              }
+            </div>
+            @if (invoice.credit_note_number; as number) {
+              <div class="flex flex-wrap items-center justify-between gap-x-3 text-xs text-text-secondary">
+                <span>Nota crédito {{ number }}</span>
+                <app-button
+                  variant="ghost"
+                  size="sm"
+                  [loading]="downloading() === t.id + '-credit_note'"
+                  [disabled]="downloading() !== null"
+                  [ariaLabel]="'Descargar la nota crédito ' + number"
+                  (clicked)="download(t, 'credit_note', number)"
+                >
+                  Descargar
+                </app-button>
+              </div>
+            }
+          }
         </li>
       }
     </ul>
@@ -63,12 +100,15 @@ const PAGE_SIZE = 10;
 })
 export class AiTopupHistoryComponent {
   private readonly topups = inject(AiTopupService);
+  private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly items = signal<AiTopup[]>([]);
   readonly loading = signal(false);
   readonly loaded = signal(false);
   readonly error = signal<string | null>(null);
+  /** `<top-up>-<document>` being downloaded. */
+  readonly downloading = signal<string | null>(null);
   private readonly total = signal(0);
   private page = 1;
 
@@ -97,6 +137,24 @@ export class AiTopupHistoryComponent {
         error: (err) => {
           this.error.set(extractApiErrorMessage(err));
           this.loading.set(false);
+        },
+      });
+  }
+
+  download(topup: AiTopup, document: AiTopupDocument, number: string): void {
+    if (this.downloading()) return;
+    this.downloading.set(`${topup.id}-${document}`);
+    this.topups
+      .downloadDocument(topup.id, document)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (pdf) => {
+          this.downloading.set(null);
+          downloadBlob(pdf, `${number}.pdf`);
+        },
+        error: () => {
+          this.downloading.set(null);
+          this.toast.error('No pudimos descargar el documento. Intenta de nuevo.');
         },
       });
   }

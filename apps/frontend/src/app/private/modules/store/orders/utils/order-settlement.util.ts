@@ -339,6 +339,12 @@ export function onlineAbonoUnapplied(
   return Math.max(round2((toFiniteNumber(payment?.amount) ?? 0) - applied), 0);
 }
 
+/** QUI-1488 — el personal ya confirmó esta transferencia de la mesa: ahora se verifica o se rechaza en Pagos. */
+export function confirmedAtTable(payment: SettlementPaymentLike | null | undefined): boolean {
+  const response = payment?.gateway_response as { metadata?: { awaiting_bank?: unknown } } | null | undefined;
+  return response?.metadata?.awaiting_bank === true;
+}
+
 /** Lo que ya se devolvió o se abonó del sobrante de un pago en línea (QUI-1360). */
 export function surplusResolutions(
   payment: SettlementPaymentLike | null | undefined,

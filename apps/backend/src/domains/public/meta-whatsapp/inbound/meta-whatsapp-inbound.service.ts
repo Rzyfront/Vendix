@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma } from '@prisma/client';
+import { Prisma, type crm_messages } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { MessagingService } from '../../../../messaging/messaging.service';
@@ -10,6 +10,10 @@ import {
   maskAddress,
   toE164,
 } from '../../../../messaging/utils/mask-address.util';
+import {
+  asEditedOriginal,
+  UNREADABLE_EDIT_BODY,
+} from './whatsapp-message-edit';
 import { isOptOutKeyword } from '../../../../messaging/utils/opt-out-keywords.util';
 import {
   isWhatsappUserId,
@@ -353,6 +357,9 @@ export class MetaWhatsappInboundService {
       // Its `from_user_id` may still be the old one.
       contact = { ...contact, user_id: null, username: null };
     }
+    // QUI-1517: an edit is handled as its original message with the new text.
+    const editedAt = message?.type === 'edit' ? this.toDate(message.timestamp) : null;
+    if (editedAt) message = asEditedOriginal(message);
     const wamid = typeof message?.id === 'string' ? message.id : null;
     if (!wamid || !contact || message.type === 'reaction') return false;
 
@@ -364,7 +371,14 @@ export class MetaWhatsappInboundService {
         },
       },
     });
-    if (existing) return false;
+    if (existing) {
+      if (editedAt) {
+        await this.applyEdit(channel.store_id, existing, message, editedAt, contact);
+      } else {
+        await this.completeEditedFirst(channel, existing, message, options);
+      }
+      return false;
+    }
 
     const sentAt = this.toDate(message.timestamp);
     const media = await this.collectMedia(channel, message, options);
@@ -417,6 +431,7 @@ export class MetaWhatsappInboundService {
               created_at: sentAt,
               // Kept for the customer this chat is linked to later.
               ...(optOut ? { origin_key: optOut } : {}),
+              ...(editedAt ? { edited_at: editedAt } : {}),
             },
           });
           // QUI-1225: the flows trigger commits with the message (a re-delivery
@@ -437,7 +452,8 @@ export class MetaWhatsappInboundService {
         },
       );
     } catch (error) {
-      if ((error as { code?: string })?.code === 'P2002') return false;
+      // The original of an edit was stored meanwhile: the retry updates it.
+      if ((error as { code?: string })?.code === 'P2002' && !editedAt) return false;
       throw error;
     }
 
@@ -470,7 +486,8 @@ export class MetaWhatsappInboundService {
       });
     }
 
-    await this.markCampaignReply(conversation.id, message, sentAt);
+    // Asking to stop is only an opt-out, never an answer (QUI-1482).
+    if (!optOut) await this.markCampaignReply(conversation.id, message, sentAt);
 
     if (optOut) {
       await this.optOutOfWhatsappMarketing(
@@ -511,6 +528,8 @@ export class MetaWhatsappInboundService {
     options: InboundProcessOptions,
     contact: WhatsappContact | null,
   ): Promise<'created' | 'duplicate' | 'skipped' | 'ignored'> {
+    const editedAt = echo?.type === 'edit' ? this.toDate(echo.timestamp) : null;
+    if (editedAt) echo = asEditedOriginal(echo);
     const wamid = typeof echo?.id === 'string' ? echo.id : null;
     if (!wamid) return 'ignored';
     if (!contact) return 'skipped';
@@ -524,7 +543,14 @@ export class MetaWhatsappInboundService {
         },
       },
     });
-    if (existing) return 'duplicate';
+    if (existing) {
+      if (editedAt) {
+        await this.applyEdit(channel.store_id, existing, echo, editedAt, contact);
+      } else {
+        await this.completeEditedFirst(channel, existing, echo, options);
+      }
+      return 'duplicate';
+    }
 
     const sentAt = this.toDate(echo.timestamp);
     const media = await this.collectMedia(channel, echo, options);
@@ -557,11 +583,12 @@ export class MetaWhatsappInboundService {
           sent_at: sentAt,
           created_at: sentAt,
           sent_by_user_id: null,
+          ...(editedAt ? { edited_at: editedAt } : {}),
         },
       });
       createdId = created.id;
     } catch (error) {
-      if ((error as { code?: string })?.code === 'P2002') return 'duplicate';
+      if ((error as { code?: string })?.code === 'P2002' && !editedAt) return 'duplicate';
       throw error;
     }
 
@@ -585,6 +612,177 @@ export class MetaWhatsappInboundService {
       direction: 'outbound',
     });
     return 'created';
+  }
+
+  /**
+   * QUI-1517: the stored message takes the text its author left last and keeps
+   * the one it had. Same row and date, so it stays in its place of the chat; an
+   * edit is not a new message: no unread, no 24h window, no flow.
+   */
+  private async applyEdit(
+    storeId: number,
+    stored: crm_messages,
+    message: any,
+    editedAt: Date,
+    contact: WhatsappContact,
+  ): Promise<void> {
+    const direction = stored.direction;
+    if (stored.store_id !== storeId) {
+      this.logger.warn(
+        `Edit of message ${stored.id} arrived through a channel of another store (${storeId}); ignored`,
+      );
+      return;
+    }
+    const body = this.extractBody(message);
+    // Meta may deliver again an edit, or an older one after the last.
+    if (
+      stored.edited_at &&
+      (stored.edited_at > editedAt ||
+        (stored.edited_at.getTime() === editedAt.getTime() && stored.body === body))
+    ) {
+      return;
+    }
+
+    const conversation = await this.prisma.crm_conversations.findUnique({
+      where: { id: stored.conversation_id },
+      select: { assigned_user_id: true, customer_id: true },
+    });
+    // Before the message: once it is saved, a retry finds nothing to apply.
+    const optOut = direction === 'inbound' ? this.optOutSource(message) : null;
+    if (optOut) {
+      await this.optOutOfWhatsappMarketing(
+        storeId,
+        contact.phone,
+        conversation?.customer_id ?? null,
+        editedAt,
+        optOut,
+      );
+    }
+
+    const result = await this.prisma.crm_messages.updateMany({
+      where: {
+        id: stored.id,
+        OR: [{ edited_at: null }, { edited_at: { lte: editedAt } }],
+      },
+      data: {
+        body,
+        edited_at: editedAt,
+        // The notice of an unreadable edit is not something they wrote.
+        ...(stored.body !== body && stored.body !== UNREADABLE_EDIT_BODY
+          ? { body_before_edit: stored.body }
+          : {}),
+        ...(optOut ? { origin_key: optOut } : {}),
+      },
+    });
+    if (result.count === 0) return;
+
+    await this.events.publish({
+      type: 'crm.message',
+      store_id: storeId,
+      conversation_id: stored.conversation_id,
+      assigned_user_id: conversation?.assigned_user_id ?? null,
+      message_id: stored.id,
+      status: stored.status,
+      direction,
+    });
+  }
+
+  /**
+   * QUI-1517: the original arrived after its edit, which already created the
+   * row with the date of the edit. Adds what only the original brings: what it
+   * said, its file, its real date and the ad that opened the chat. Also runs
+   * on every re-delivery of a stored message; there the dates match and it
+   * does nothing. The row goes last: until then, a retry starts over.
+   */
+  private async completeEditedFirst(
+    channel: WhatsappChannelRow,
+    stored: crm_messages,
+    message: any,
+    options: InboundProcessOptions,
+  ): Promise<void> {
+    const sentAt = this.toDate(message.timestamp);
+    if (
+      stored.store_id !== channel.store_id ||
+      !stored.edited_at ||
+      stored.created_at <= sentAt
+    ) {
+      return;
+    }
+    const inbound = stored.direction === 'inbound';
+    const conversation = await this.prisma.crm_conversations.findUnique({
+      where: { id: stored.conversation_id },
+      select: { assigned_user_id: true, customer_id: true },
+    });
+    const media = stored.media
+      ? null
+      : await this.collectMedia(channel, message, options);
+
+    const referral = inbound ? parseMetaAdReferral(message) : null;
+    if (referral) {
+      const earlier = await this.prisma.crm_messages.findFirst({
+        where: {
+          conversation_id: stored.conversation_id,
+          id: { lt: stored.id },
+        },
+        select: { id: true },
+      });
+      await captureMetaAdReferral(this.prisma, {
+        store_id: stored.store_id,
+        conversation_id: stored.conversation_id,
+        customer_id: conversation?.customer_id ?? null,
+        provider_message_id: message.id,
+        new_contact: !earlier && !conversation?.customer_id,
+        at: sentAt,
+        referral,
+      });
+    }
+
+    if (inbound) {
+      // The edit left its own date as the last message of the customer, and
+      // the 24h window counts from there.
+      const other = await this.prisma.crm_messages.findFirst({
+        where: {
+          conversation_id: stored.conversation_id,
+          direction: 'inbound',
+          id: { not: stored.id },
+        },
+        orderBy: { created_at: 'desc' },
+        select: { created_at: true },
+      });
+      await this.prisma.crm_conversations.updateMany({
+        where: {
+          id: stored.conversation_id,
+          last_inbound_at: stored.created_at,
+        },
+        data: {
+          last_inbound_at:
+            other && other.created_at > sentAt ? other.created_at : sentAt,
+        },
+      });
+    }
+
+    const original = this.extractBody(message);
+    await this.prisma.crm_messages.updateMany({
+      where: { id: stored.id },
+      data: {
+        sent_at: sentAt,
+        created_at: sentAt,
+        ...(!stored.body_before_edit && original && original !== stored.body
+          ? { body_before_edit: original }
+          : {}),
+        ...(media ? { media: media as unknown as Prisma.InputJsonValue } : {}),
+      },
+    });
+
+    await this.events.publish({
+      type: 'crm.message',
+      store_id: stored.store_id,
+      conversation_id: stored.conversation_id,
+      assigned_user_id: conversation?.assigned_user_id ?? null,
+      message_id: stored.id,
+      status: stored.status,
+      direction: stored.direction,
+    });
   }
 
   /**
@@ -1064,9 +1262,9 @@ export class MetaWhatsappInboundService {
 
   /**
    * QUI-1217 (decision 9C): a customer «responded» to a campaign message when
-   * any message of theirs arrives within 72 h of it, or they tap a button of
-   * that template (the reply quotes it in `context.id`, at any time). Only
-   * the first reply is kept.
+   * any message of theirs but an opt-out arrives within 72 h of it, or they
+   * tap a button of that template (the reply quotes it in `context.id`, at any
+   * time). Only the first reply is kept.
    */
   private async markCampaignReply(
     conversationId: number,
@@ -1396,6 +1594,8 @@ export class MetaWhatsappInboundService {
     switch (message?.type) {
       case 'text':
         return message.text?.body ?? null;
+      case 'edit':
+        return UNREADABLE_EDIT_BODY;
       case 'button':
         return message.button?.text ?? null;
       case 'interactive':

@@ -150,6 +150,13 @@ export class WalletService {
           description:
             dto.description ||
             `Top-up via ${dto.payment_method || 'manual'}${dto.reference ? ` (ref: ${dto.reference})` : ''}`,
+          // QUI-1499: con el medio, Pagos sabe qué recargas verificar en el banco.
+          ...(dto.payment_method && {
+            metadata: {
+              payment_method: dto.payment_method,
+              ...(dto.reference && { reference: dto.reference }),
+            },
+          }),
           created_by: userId,
         },
       );
@@ -174,6 +181,7 @@ export class WalletService {
 
     this.eventEmitter.emit('wallet.credited', {
       wallet_id: wallet.id,
+      wallet_transaction_id: result.transaction.id,
       store_id: wallet.store_id,
       organization_id: wallet.organization_id,
       amount: dto.amount,
@@ -191,9 +199,8 @@ export class WalletService {
    * `reference_id=refund_id`) es la pista de auditoría durable.
    *
    * NO emite `wallet.credited` a propósito (corrección del orquestador):
-   * `onWalletCredited` postea con mapping de RECARGA (DR Caja/Banco) e
-   * idempotencia por `wallet_id`, lo cual es incorrecto para un refund
-   * (no entra caja) y colisionaría con recargas reales. El carril
+   * `onWalletCredited` postea con mapping de RECARGA (DR Caja/Banco), lo cual
+   * es incorrecto para un refund (no entra caja). El carril
    * `refund.completed.store_credit` (2805/2335) ya cubre la contabilidad.
    * Re-habilitar la emisión solo cuando el listener discrimine
    * `reference_type='refund'` con mapping contable aprobado.

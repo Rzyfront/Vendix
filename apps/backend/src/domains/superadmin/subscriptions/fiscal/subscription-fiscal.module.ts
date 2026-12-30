@@ -71,6 +71,12 @@ import { PayrollTestSetModule } from '../../../store/payroll/dian-test-set/payro
 import { PlatformPayrollDianController } from './platform-payroll-dian.controller';
 import { PlatformPayrollDianService } from './platform-payroll-dian.service';
 import { PlatformInvoicePaymentsService } from './platform-invoice-payments.service';
+import {
+  AiTopupInvoiceController,
+  AiTopupInvoicingAdminController,
+} from './ai-topup-invoicing.controller';
+import { AiTopupInvoicingJob } from './ai-topup-invoicing.job';
+import { AiTopupInvoicingService } from './ai-topup-invoicing.service';
 
 @Module({
   imports: [
@@ -114,6 +120,9 @@ import { PlatformInvoicePaymentsService } from './platform-invoice-payments.serv
     // controller de tienda para evitar colisión con ParseIntPipe.
     PlatformProfilesController,
     PlatformPayrollDianController,
+    // QUI-1502 — factura de las recargas de IA.
+    AiTopupInvoicingAdminController,
+    AiTopupInvoiceController,
   ],
   providers: [
     ManualCertificateIssuerAdapter,
@@ -167,6 +176,10 @@ import { PlatformInvoicePaymentsService } from './platform-invoice-payments.serv
     // Cartera: cobros de facturas de plataforma + evento contable.
     PlatformInvoicePaymentsService,
     PlatformPayrollDianService,
+    // QUI-1502 — factura de las recargas de IA. Lo que la tienda anota al pagar
+    // (`AiTopupInvoiceQueueService`) llega del SubscriptionsModule, que es global.
+    AiTopupInvoicingService,
+    AiTopupInvoicingJob,
   ],
   exports: [SubscriptionFiscalService],
 })

@@ -754,7 +754,7 @@ export class PlatformInvoicingService {
       | 'debit_note'
       | null;
     q: string | null;
-    collectionStatus?: 'overdue' | 'pending' | 'partial' | 'paid' | null;
+    collectionStatus?: 'overdue' | 'pending' | 'partial' | 'paid' | 'refunded' | null;
     page: number;
     limit: number;
   }): Promise<{

@@ -6,6 +6,8 @@
 export const OPT_OUT_KEYWORDS: ReadonlySet<string> = new Set([
   'STOP',
   'BAJA',
+  'PARAR',
+  'SALIR',
   'NO MAS',
   'DAR DE BAJA',
   'CANCELAR SUSCRIPCION',

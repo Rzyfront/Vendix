@@ -22,6 +22,13 @@ function unwrap<T>(r: any): T {
   return (r && typeof r === 'object' && 'data' in r ? (r.data as T) : (r as T));
 }
 
+/** `correction_document_ids`: hojas de corrección que imprime esta pantalla. */
+interface SavedNote {
+  id: number;
+  notes: string | null;
+  correction_document_ids?: string[];
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -231,13 +238,20 @@ export class OrdersService {
     orderId: number,
     orderItemId: number,
     notes: string | null,
-  ): Observable<{ id: number; notes: string | null }> {
+  ): Observable<SavedNote> {
     return this.http
-      .patch<{ id: number; notes: string | null }>(
+      .patch<SavedNote>(
         `${this.api_url}/store/orders/${orderId}/flow/items/${orderItemId}/notes`,
         { notes },
       )
-      .pipe(map((res) => unwrap<{ id: number; notes: string | null }>(res)));
+      .pipe(map((res) => unwrap<SavedNote>(res)));
+  }
+
+  /** QUI-1512 — nota general de la orden (máx. 500; null la borra). */
+  updateOrderNotes(orderId: number, notes: string | null): Observable<SavedNote> {
+    return this.http
+      .patch<SavedNote>(`${this.api_url}/store/orders/${orderId}/flow/notes`, { notes })
+      .pipe(map((res) => unwrap<SavedNote>(res)));
   }
 
   /**

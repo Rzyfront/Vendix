@@ -1206,7 +1206,9 @@ export class StoreEcommerceLayoutComponent {
     return (
       !!pending &&
       this.table_context_service.manualPaymentPending() &&
-      !this.table_context_service.receiptSentFor().has(pending.payment_id)
+      !this.table_context_service.pendingAwaitsBank() &&
+      (this.table_context_service.pendingBankRejected() ||
+        !this.table_context_service.receiptSentFor().has(pending.payment_id))
     );
   });
 
@@ -1252,7 +1254,7 @@ export class StoreEcommerceLayoutComponent {
     const token = this.table_context_service.tableToken();
     if (!token) return;
     // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
-    const amount = this.table_bill_amount() ?? undefined;
+    const amount = this.table_payable_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,
@@ -1282,7 +1284,7 @@ export class StoreEcommerceLayoutComponent {
     const token = this.table_context_service.tableToken();
     if (!token) return;
     // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
-    const amount = this.table_bill_amount() ?? undefined;
+    const amount = this.table_payable_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,
@@ -1394,6 +1396,17 @@ export class StoreEcommerceLayoutComponent {
       ? bill.balance_due
       : bill.grand_total;
   });
+
+  /** QUI-1488 — lo que se cobra al pagar: el saldo sin lo que ya se verifica en el banco. */
+  readonly table_payable_amount = computed<number | null>(
+    () => this.table_context_service.bill()?.payable_amount ?? this.table_bill_amount(),
+  );
+  /** QUI-1488 — con una transferencia en espera, lo que se agregó después sí se puede pagar. */
+  readonly can_pay_rest = computed(
+    () =>
+      this.table_context_service.pendingAwaitsBank() &&
+      (this.table_context_service.bill()?.payable_amount ?? 0) > 0,
+  );
 
   // Footer helper methods
   hasValidSocialLink(platform: 'facebook' | 'instagram' | 'tiktok'): boolean {

@@ -13,6 +13,7 @@
  */
 
 import { Prisma } from '@prisma/client';
+import type { ResolvedCostingMethod } from '../inventory/shared/services/costing-method-resolver.service';
 
 /**
  * Order states that count as a CONSUMMATED sale. A sale is recognized when it
@@ -515,32 +516,51 @@ export interface StockRowValueInput {
   quantity: number;
   /** Σ(quantity_remaining × unit_cost) of the row's open cost layers; `undefined` when it has none. */
   layerValue: number | undefined;
+  /** Σ quantity_remaining of those same layers. */
+  layerUnits: number;
+  /** Units of those layers whose cost is unknown (`isUnknownCostLayer`). */
+  layerUnitsWithoutCost: number;
   /** `stock_levels.cost_per_unit` when one was recorded; `null` otherwise. */
   unitCost: number | null;
+  /** Effective costing method of the store (`CostingMethodResolverService`). */
+  costingMethod: ResolvedCostingMethod;
 }
 
-/** Value of one stock_levels row and whether it came from a real cost. */
+/** Value of one stock_levels row and how many of its units have no known cost. */
 export interface StockRowValue {
   value: number;
-  /** `false` = no cost layer and no unit cost: the row entered the total at 0. */
-  costed: boolean;
+  /** Units with no known cost: they entered the total at 0. */
+  unitsWithoutCost: number;
 }
 
 /**
  * Current value of one stock_levels row (QUI-619). Never `products.cost_price`
  * (catalog price, not stock cost):
- *  1. open cost layers → their remaining value (CPP/FIFO snapshot);
- *  2. else `stock_levels.cost_per_unit` → quantity × unit cost;
- *  3. else → 0, flagged `costed: false` so coverage can warn about it.
+ *  1. weighted average with a unit cost → quantity × unit cost, the cost every
+ *     sale and transfer is charged at. Its layers are consumed oldest first at
+ *     that average, so what they have left is NOT what the stock is worth
+ *     (QUI-1497);
+ *  2. open cost layers (FIFO, or no unit cost) → their remaining value, plus
+ *     the units without a layer (initial stock, positive adjustments) at the
+ *     unit cost, the same `consumeCostLayers` charges for them;
+ *  3. no layers → quantity × `stock_levels.cost_per_unit`;
+ *  4. units left without any cost add 0 and are counted so coverage can warn.
  */
 export function resolveStockRowValue(input: StockRowValueInput): StockRowValue {
-  if (input.layerValue !== undefined) {
-    return { value: input.layerValue, costed: true };
+  const { quantity, layerValue, unitCost } = input;
+  const averaged = input.costingMethod === 'weighted_average' && !!unitCost;
+  if (layerValue !== undefined && !averaged) {
+    const unitsWithoutLayer = Math.max(0, quantity - input.layerUnits);
+    return {
+      value: layerValue + unitsWithoutLayer * (unitCost ?? 0),
+      unitsWithoutCost:
+        input.layerUnitsWithoutCost + (unitCost ? 0 : unitsWithoutLayer),
+    };
   }
-  if (input.unitCost !== null) {
-    return { value: input.quantity * input.unitCost, costed: true };
+  if (unitCost !== null) {
+    return { value: quantity * unitCost, unitsWithoutCost: 0 };
   }
-  return { value: 0, costed: false };
+  return { value: 0, unitsWithoutCost: quantity };
 }
 
 /**

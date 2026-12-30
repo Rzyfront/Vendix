@@ -473,6 +473,12 @@ export class PlatformInvoiceCustomerDto {
   @MaxLength(2)
   department_code?: string;
 
+  /** País de la dirección (ISO 3166-1 alfa-2). Sin él, Colombia. */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Z]{2}$/, { message: 'El país debe ser un código de dos letras, como CO.' })
+  country_code?: string;
+
   /**
    * Tipo de documento del destinatario. El legacy hoy hardcodea `'31'`
    * (NIT); cuando frank extienda `providerData.customer_document_type`,

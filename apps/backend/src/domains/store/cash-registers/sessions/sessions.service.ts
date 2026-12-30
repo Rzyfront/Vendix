@@ -505,6 +505,17 @@ export class SessionsService {
     // viven dentro de la tx; los índices únicos parciales (por caja y por usuario)
     // son la garantía final ante aperturas concurrentes.
     const session = await this.prisma.$transaction(async (tx: any) => {
+      // QUI-1509 — la caja se vuelve a mirar con candado: si la están
+      // desactivando al mismo tiempo, se espera y se rechaza la apertura.
+      const active: { id: number }[] = await tx.$queryRaw`
+        SELECT id FROM cash_registers
+        WHERE id = ${dto.cash_register_id} AND store_id = ${context.store_id} AND is_active
+        FOR SHARE
+      `;
+      if (!active.length) {
+        throw new NotFoundException('Caja registradora no encontrada o inactiva');
+      }
+
       const existing_session = await tx.cash_register_sessions.findFirst({
         where: { cash_register_id: dto.cash_register_id, status: 'open' },
       });

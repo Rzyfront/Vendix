@@ -76,6 +76,7 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 500 }),
       findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     // QUI-1379: avisos a destinatarios externos (ninguno, salvo que el test lo diga).
@@ -523,6 +524,332 @@ describe('MetaWhatsappInboundService', () => {
     });
   });
 
+  function mockMediaDownload() {
+    fetchSpy
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: jest.fn().mockResolvedValue({
+          url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1003383421387256',
+          mime_type: 'image/jpeg',
+          file_size: 3,
+          id: '1003383421387256',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': '3' }),
+        arrayBuffer: jest
+          .fn()
+          .mockResolvedValue(new Uint8Array([1, 2, 3]).buffer),
+      });
+  }
+
+  describe('QUI-1517 · edited messages', () => {
+    const EDIT_AT = 1761900060;
+    const textEdit = (body: string) => ({ type: 'text', text: { body }, context: { id: 'M0' } });
+
+    function editEvent(
+      prisma: ReturnType<typeof setup>['prisma'],
+      content: unknown,
+      { timestamp = EDIT_AT, echo = false } = {},
+    ) {
+      const payload = fixture(echo ? 'smb-message-echo-text' : 'message-text');
+      const value = payload.entry[0].changes[0].value;
+      const list = echo ? value.message_echoes : value.messages;
+      const { text: _text, ...envelope } = list[0];
+      list[0] = {
+        ...envelope,
+        id: 'wamid.EDIT-EVENT',
+        timestamp: String(timestamp),
+        type: 'edit',
+        edit: { original_message_id: TEXT_WAMID, message: content },
+      };
+      prisma.social_webhook_events.findUnique.mockResolvedValue({
+        id: 99,
+        provider: 'meta_cloud',
+        processing_status: 'received',
+        payload,
+      });
+    }
+
+    const stored = (extra: Record<string, unknown> = {}) => ({
+      id: 500,
+      store_id: 10,
+      conversation_id: 3,
+      direction: 'inbound',
+      status: 'received',
+      body: 'quiero 2 gaseosas',
+      media: null,
+      created_at: new Date(1761900000 * 1000),
+      edited_at: null,
+      body_before_edit: null,
+      ...extra,
+    });
+
+    it('updates the stored message in its place, keeps the old text and tells the inbox', async () => {
+      const { service, prisma, events } = setup('message-text');
+      editEvent(prisma, textEdit('quiero 3 gaseosas'));
+      prisma.crm_messages.findUnique.mockResolvedValue(stored());
+
+      const outcome = await service.processEvent(99, defaults);
+
+      expect(outcome).toMatchObject({ status: 'processed', messages_created: 0 });
+      expect(prisma.crm_messages.findUnique.mock.calls[0][0].where).toEqual({
+        provider_provider_message_id: { provider: 'meta_cloud', provider_message_id: TEXT_WAMID },
+      });
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(prisma.crm_conversations.update).not.toHaveBeenCalled();
+      expect(prisma.workflow_outbox.create).not.toHaveBeenCalled();
+      const editedAt = new Date(EDIT_AT * 1000);
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: 500, OR: [{ edited_at: null }, { edited_at: { lte: editedAt } }] },
+        data: {
+          body: 'quiero 3 gaseosas',
+          edited_at: editedAt,
+          body_before_edit: 'quiero 2 gaseosas',
+        },
+      });
+      expect(events.publish).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'crm.message', message_id: 500, direction: 'inbound' }),
+      );
+    });
+
+    it('ignores the same edit again and an older one that arrives late', async () => {
+      const { service, prisma, events } = setup('message-text');
+      prisma.crm_messages.findUnique.mockResolvedValue(
+        stored({ body: 'quiero 3 gaseosas', edited_at: new Date(EDIT_AT * 1000) }),
+      );
+      editEvent(prisma, textEdit('quiero 3 gaseosas'));
+      await service.processEvent(99, defaults);
+      editEvent(prisma, textEdit('quiero 5 gaseosas'), { timestamp: EDIT_AT - 30 });
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+      expect(events.publish).not.toHaveBeenCalled();
+    });
+
+    it('takes the new caption of a photo', async () => {
+      const { service, prisma } = setup('message-text');
+      editEvent(prisma, { type: 'image', image: { id: '1', caption: 'dos de estas' } });
+      prisma.crm_messages.findUnique.mockResolvedValue(stored({ body: 'una de estas' }));
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({
+        body: 'dos de estas',
+        body_before_edit: 'una de estas',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('a photo edited without a caption is read as a caption removed', async () => {
+      const { service, prisma } = setup('message-text');
+      editEvent(prisma, { type: 'image', image: { id: '1' } });
+      prisma.crm_messages.findUnique.mockResolvedValue(stored({ body: 'una de estas' }));
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({
+        body: null,
+        body_before_edit: 'una de estas',
+      });
+    });
+
+    it.each([undefined, { type: 'text' }, { type: 'unsupported' }])(
+      'says so when the new text cannot be read (%j)',
+      async (content) => {
+        const { service, prisma } = setup('message-text');
+        editEvent(prisma, content);
+        prisma.crm_messages.findUnique.mockResolvedValue(stored());
+
+        await service.processEvent(99, defaults);
+
+        expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({
+          body: 'Mensaje editado: no se pudo leer',
+          body_before_edit: 'quiero 2 gaseosas',
+        });
+      },
+    );
+
+    it('never keeps that notice as the previous text', async () => {
+      const { service, prisma } = setup('message-text');
+      editEvent(prisma, textEdit('quiero 3 gaseosas'));
+      prisma.crm_messages.findUnique.mockResolvedValue(
+        stored({
+          body: 'Mensaje editado: no se pudo leer',
+          body_before_edit: 'quiero 2 gaseosas',
+          edited_at: new Date((EDIT_AT - 30) * 1000),
+        }),
+      );
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toEqual({
+        body: 'quiero 3 gaseosas',
+        edited_at: new Date(EDIT_AT * 1000),
+      });
+    });
+
+    it('without the original, stores it once under the id of the original', async () => {
+      const { service, prisma } = setup('message-text');
+      editEvent(prisma, textEdit('quiero 3 gaseosas'));
+
+      const outcome = await service.processEvent(99, defaults);
+
+      expect(outcome.messages_created).toBe(1);
+      expect(prisma.crm_messages.create.mock.calls[0][0].data).toMatchObject({
+        body: 'quiero 3 gaseosas',
+        provider_message_id: TEXT_WAMID,
+        edited_at: new Date(EDIT_AT * 1000),
+      });
+    });
+
+    it('retries when the original is stored at the same time', async () => {
+      const { service, prisma } = setup('message-text');
+      editEvent(prisma, textEdit('quiero 3 gaseosas'));
+      prisma.crm_messages.create.mockRejectedValue(Object.assign(new Error('dup'), { code: 'P2002' }));
+
+      await expect(service.processEvent(99, defaults)).rejects.toThrow('dup');
+    });
+
+    /** Row created by an edit that arrived before its original. */
+    const editedFirst = (extra: Record<string, unknown> = {}) => {
+      const at = new Date(EDIT_AT * 1000);
+      return stored({ body: 'corregido', edited_at: at, created_at: at, ...extra });
+    };
+
+    it('the original arriving after its edit adds what it said, its date and tells the inbox', async () => {
+      const { service, prisma, events } = setup('message-text');
+      prisma.crm_messages.findUnique.mockResolvedValue(editedFirst());
+
+      await service.processEvent(99, defaults);
+
+      const sentAt = new Date(1761900000 * 1000);
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: 500 },
+        data: {
+          body_before_edit: 'Hola, ¿tienen envío a Medellín?',
+          sent_at: sentAt,
+          created_at: sentAt,
+        },
+      });
+      // The 24h window counts from the message, not from its edit.
+      expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+        where: { id: 3, last_inbound_at: new Date(EDIT_AT * 1000) },
+        data: { last_inbound_at: sentAt },
+      });
+      expect(events.publish).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'crm.message', message_id: 500 }),
+      );
+    });
+
+    it('the late original keeps the window of another message the customer sent in between', async () => {
+      const { service, prisma } = setup('message-text');
+      prisma.crm_messages.findUnique.mockResolvedValue(editedFirst());
+      const between = new Date((EDIT_AT - 20) * 1000);
+      prisma.crm_messages.findFirst.mockResolvedValue({ created_at: between });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_conversations.updateMany.mock.calls[0][0].data).toEqual({
+        last_inbound_at: between,
+      });
+    });
+
+    it('the late original brings the ad that opened the chat', async () => {
+      const { service, prisma } = setup('message-ad-referral');
+      prisma.crm_messages.findUnique.mockResolvedValue(editedFirst());
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_ad_chats.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        ad_id: 70,
+        conversation_id: 3,
+        new_contact: true,
+      });
+    });
+
+    it('the late original brings the photo an unreadable edit did not have', async () => {
+      mockMediaDownload();
+      const { service, prisma } = setup('message-image');
+      prisma.crm_messages.findUnique.mockResolvedValue(
+        editedFirst({
+          body: 'Mensaje editado: no se pudo leer',
+          // The photo of the fixture was sent at EDIT_AT.
+          edited_at: new Date((EDIT_AT + 60) * 1000),
+          created_at: new Date((EDIT_AT + 60) * 1000),
+        }),
+      );
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({
+        media: [expect.objectContaining({ type: 'image', s3_key: expect.any(String) })],
+      });
+    });
+
+    it('a normal re-delivery of an edited message changes nothing', async () => {
+      const { service, prisma, events } = setup('message-text');
+      prisma.crm_messages.findUnique.mockResolvedValue(
+        stored({ body: 'corregido', edited_at: new Date(EDIT_AT * 1000) }),
+      );
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+      expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+      expect(events.publish).not.toHaveBeenCalled();
+    });
+
+    it('never touches a message of another store', async () => {
+      const { service, prisma } = setup('message-text');
+      editEvent(prisma, textEdit('quiero 3 gaseosas'));
+      prisma.crm_messages.findUnique.mockResolvedValue(stored({ store_id: 11 }));
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a message edited to «BAJA» opts the customer out', async () => {
+      const { service, prisma } = setup('message-text');
+      editEvent(prisma, textEdit('BAJA'));
+      prisma.crm_messages.findUnique.mockResolvedValue(stored());
+      prisma.crm_conversations.findUnique.mockResolvedValue({ assigned_user_id: null, customer_id: 42 });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ consent: 'whatsapp', new_value: 'opted_out' })],
+      });
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({
+        body: 'BAJA',
+        origin_key: 'whatsapp_keyword',
+      });
+    });
+
+    it('an edit made by the store in the WhatsApp Business app updates its message', async () => {
+      const { service, prisma } = setup('smb-message-echo-text');
+      editEvent(prisma, textEdit('Son $12.000'), { echo: true });
+      prisma.crm_messages.findUnique.mockResolvedValue(
+        stored({ direction: 'outbound', status: 'read', body: 'Son $10.000' }),
+      );
+
+      const outcome = await service.processEvent(99, defaults);
+
+      expect(outcome.echoes_created).toBe(0);
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({
+        body: 'Son $12.000',
+        body_before_edit: 'Son $10.000',
+      });
+    });
+  });
+
   describe('QUI-1216 · Meta ad referral', () => {
     const AD_WAMID =
       'wamid.HBgLMTY1MDM4Nzk0MzkVAgASGBQzQUQxMjM0NTY3ODkwQUJDREVGAA==';
@@ -642,28 +969,6 @@ describe('MetaWhatsappInboundService', () => {
   });
 
   describe('inbound media', () => {
-    function mockMediaDownload() {
-      fetchSpy
-        .mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          json: jest.fn().mockResolvedValue({
-            url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1003383421387256',
-            mime_type: 'image/jpeg',
-            file_size: 3,
-            id: '1003383421387256',
-          }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          headers: new Headers({ 'content-length': '3' }),
-          arrayBuffer: jest
-            .fn()
-            .mockResolvedValue(new Uint8Array([1, 2, 3]).buffer),
-        });
-    }
-
     it('downloads the media with the channel token and stores the S3 key', async () => {
       const { service, prisma, s3 } = setup('message-image');
       mockMediaDownload();
@@ -1075,7 +1380,38 @@ describe('MetaWhatsappInboundService', () => {
       expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
         data: [expect.objectContaining({ consent: 'whatsapp', new_value: 'opted_out', source: 'whatsapp_button' })],
       });
-      // The button reply also counts as «respondió» for the quoted template.
+      // It is only an opt-out: the campaign is not marked as answered (QUI-1482).
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each(['BAJA', 'Parar', 'salir', 'STOP'])('«%s» opts out and does not answer the campaign (QUI-1482)', async (text) => {
+      const { service, prisma } = setup('message-text');
+      withBody(prisma, text);
+      await service.processEvent(99, defaults);
+      expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ new_value: 'opted_out', source: 'whatsapp_keyword' })],
+      });
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('another button of the template does answer the campaign it quotes', async () => {
+      const { service, prisma } = setup('message-text');
+      const payload = fixture('message-text');
+      const message = payload.entry[0].changes[0].value.messages[0];
+      payload.entry[0].changes[0].value.messages[0] = {
+        ...message,
+        type: 'button',
+        text: undefined,
+        button: { text: 'Me interesa', payload: 'Me interesa' },
+        context: { from: '573000000000', id: 'wamid.CAMPAIGN1' },
+      };
+      prisma.social_webhook_events.findUnique.mockResolvedValue({
+        id: 99,
+        provider: 'meta_cloud',
+        processing_status: 'received',
+        payload,
+      });
+      await service.processEvent(99, defaults);
       expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({

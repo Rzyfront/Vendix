@@ -881,6 +881,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La tarjeta de fidelidad no está disponible para esta tienda.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
+  LOYALTY_ISSUER_NOT_FOUND:
+    'Ese emisor de billetera no existe.',
+  LOYALTY_ISSUER_KEY_INVALID:
+    'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  LOYALTY_ISSUER_CHECK_FAILED:
+    'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  LOYALTY_ISSUER_REVOKED:
+    'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  LOYALTY_ISSUER_ACTIVE_EXISTS:
+    'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  LOYALTY_ISSUER_HAS_PASSES:
+    'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  LOYALTY_ISSUER_CHANGED:
+    'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -1046,6 +1060,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AI_TOPUP_009: 'No encontramos esa recarga.',
   AI_TOPUP_010:
     'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
+  AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
+  AI_TOPUP_012: 'La factura de esa recarga ya no espera esa decisión.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',
@@ -1849,6 +1865,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Caja registradora — transiciones de configuración (QUI-560)
   CASH_REGISTER_DISABLE_001:
     'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas en Finanzas › Cajas antes de continuar.',
+
+  // Caja registradora — desactivar y volver a activar (QUI-1509)
+  CASH_REGISTER_OPEN_SESSION_001:
+    'La caja tiene un turno abierto. Ciérralo antes de desactivarla.',
+  CASH_REGISTER_CODE_INACTIVE_001:
+    'Ese código es de una caja desactivada. Actívala de nuevo o usa otro código.',
 
   // Caja registradora — cierre contra un esperado rancio (QUI-572)
   CASH_SESSION_EXPECTED_STALE_001:

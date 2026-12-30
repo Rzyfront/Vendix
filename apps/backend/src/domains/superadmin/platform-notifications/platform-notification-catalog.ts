@@ -16,6 +16,8 @@ export const PLATFORM_NOTIFICATION_TYPES = [
   'certificate_expiry_fiscal',
   'resolution_range_low_fiscal',
   'onboarding_stale_fiscal',
+  // QUI-1503 — pregunta en una ruta de aprendizaje (`LearningCommunityService`).
+  'learning_question_new',
 ] as const satisfies readonly notification_type_enum[];
 
 export type PlatformNotificationType =

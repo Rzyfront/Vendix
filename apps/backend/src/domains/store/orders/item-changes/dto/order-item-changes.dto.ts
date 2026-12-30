@@ -1,7 +1,9 @@
-import { Type } from 'class-transformer';
+import { applyDecorators } from '@nestjs/common';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
@@ -10,6 +12,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { ItemNotes } from '@common/decorators/item-notes.decorator';
 
 /** Tipos de cancelación aceptados al quitar un plato ya disparado a cocina. */
 export const ORDER_ITEM_CHANGE_CANCELLATION_TYPES = [
@@ -43,6 +46,11 @@ export class OrderItemChangeAddDto {
   @IsOptional()
   @IsIn(['stock', 'production'])
   fulfillment_destination?: 'stock' | 'production';
+
+  /** QUI-1512 — se empaca para llevar. */
+  @IsOptional()
+  @IsBoolean()
+  is_takeaway?: boolean;
 }
 
 export class OrderItemChangeUpdateDto {
@@ -82,6 +90,34 @@ export class OrderItemChangeRetierDto {
 }
 
 /**
+ * QUI-1512 — nota y «Para llevar» de una línea existente. Solo cambia lo que
+ * dicen la orden y la comanda: ni precio, ni inventario, ni entrega. La clave
+ * ausente no se toca; `notes: null` borra la nota.
+ */
+export class OrderItemChangeDetailsDto {
+  @IsInt()
+  @Min(1)
+  order_item_id: number;
+
+  @ItemNotes()
+  notes?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  is_takeaway?: boolean;
+}
+
+/** Nota general de la orden: `undefined` = no se toca; vacía o `null` = se borra. */
+export function OrderNotes() {
+  return applyDecorators(
+    Transform(({ value }) => (typeof value === 'string' ? value.trim() || null : value)),
+    IsOptional(),
+    IsString(),
+    MaxLength(500),
+  );
+}
+
+/**
  * Change-set por diferencia sobre las líneas de una orden (QUI-650).
  * Las reglas cruzadas (vacío, ids repetidos, motivo/versión obligatorios en
  * apply) las valida `OrderItemChangesService`.
@@ -114,6 +150,16 @@ export class OrderItemChangesDto {
   @ValidateNested({ each: true })
   @Type(() => OrderItemChangeRetierDto)
   retier?: OrderItemChangeRetierDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => OrderItemChangeDetailsDto)
+  details?: OrderItemChangeDetailsDto[];
+
+  @OrderNotes()
+  order_notes?: string | null;
 
   @IsOptional()
   @IsString()

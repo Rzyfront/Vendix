@@ -7837,6 +7837,41 @@ export const ErrorCodes = {
     devMessage:
       'LOYALTY_ENCRYPTION_KEY is not set (at least 32 characters): refusing to protect or read loyalty data',
   },
+  LOYALTY_ISSUER_NOT_FOUND: {
+    code: 'LOYALTY_ISSUER_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese emisor de billetera no existe.',
+  },
+  LOYALTY_ISSUER_KEY_INVALID: {
+    code: 'LOYALTY_ISSUER_KEY_INVALID',
+    httpStatus: 400,
+    devMessage: 'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  },
+  LOYALTY_ISSUER_CHECK_FAILED: {
+    code: 'LOYALTY_ISSUER_CHECK_FAILED',
+    httpStatus: 422,
+    devMessage: 'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  },
+  LOYALTY_ISSUER_REVOKED: {
+    code: 'LOYALTY_ISSUER_REVOKED',
+    httpStatus: 409,
+    devMessage: 'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  },
+  LOYALTY_ISSUER_ACTIVE_EXISTS: {
+    code: 'LOYALTY_ISSUER_ACTIVE_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  },
+  LOYALTY_ISSUER_HAS_PASSES: {
+    code: 'LOYALTY_ISSUER_HAS_PASSES',
+    httpStatus: 409,
+    devMessage: 'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  },
+  LOYALTY_ISSUER_CHANGED: {
+    code: 'LOYALTY_ISSUER_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  },
 
   // MCP (Model Context Protocol)
   // Conexión de una IA externa (QUI-1385)
@@ -8992,6 +9027,16 @@ export const ErrorCodes = {
     code: 'AI_TOPUP_010',
     httpStatus: 409,
     devMessage: 'The AI top-up size was changed by someone else',
+  },
+  AI_TOPUP_011: {
+    code: 'AI_TOPUP_011',
+    httpStatus: 409,
+    devMessage: 'AI top-up invoicing is off or cannot be turned on as asked',
+  },
+  AI_TOPUP_012: {
+    code: 'AI_TOPUP_012',
+    httpStatus: 409,
+    devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
   },
 
   // Partner / reseller
@@ -11484,6 +11529,18 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Cannot disable the cash register module while the store has open cash register sessions',
+  },
+
+  // Caja registradora — desactivar y volver a activar una caja (QUI-1509).
+  CASH_REGISTER_OPEN_SESSION_001: {
+    code: 'CASH_REGISTER_OPEN_SESSION_001',
+    httpStatus: 409,
+    devMessage: 'Cannot deactivate a cash register with an open session',
+  },
+  CASH_REGISTER_CODE_INACTIVE_001: {
+    code: 'CASH_REGISTER_CODE_INACTIVE_001',
+    httpStatus: 409,
+    devMessage: 'The code belongs to a deactivated cash register of the store',
   },
 
   // Caja registradora — cierre contra un esperado rancio (QUI-572).

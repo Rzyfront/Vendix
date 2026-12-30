@@ -51,7 +51,7 @@ describe('PaymentsService — adiciones en borradores POS', () => {
       errorCode: 'OPT_REQUIRES_SCHEDULE',
     });
     expect(tx.order_item_options.count).toHaveBeenCalledWith({
-      where: { store_id: 1, order_item: { order_id: 77 } },
+      where: { store_id: 1, order_item: { order_id: 77, cancelled_at: null } },
     });
   });
 

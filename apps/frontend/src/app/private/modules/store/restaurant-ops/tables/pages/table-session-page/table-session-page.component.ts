@@ -303,6 +303,8 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   // ── Pending payments (E2 — staff confirmation) ────────────────────
   /** Pending manual payments for the order backing this session. */
   readonly pendingPayments = signal<PaymentPendingView[]>([]);
+  /** QUI-1488 — todos ya se confirmaron aquí y solo falta verificarlos en Pagos. */
+  readonly onlyAwaitingBank = computed(() => this.pendingPayments().every((payment) => payment.awaiting_bank));
   /** QUI-1351 — pagos ya recibidos: se les puede adjuntar el comprobante después. */
   readonly receivedPayments = signal<PaymentPendingView[]>([]);
   /** Solo confirma quien maneja caja; los demás leen «Lo confirma caja». */
@@ -398,6 +400,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   confirmBlockedReason(payment: PaymentPendingView): string | null {
     if (!this.canConfirmPayments()) return PAYMENT_CONFIRM_BY_CASHIER;
     if (this.isAccountSettled()) return this.accountPaidReason;
+    if (payment.bank_rejected) return 'En Pagos marcaron que no llegó. Pide un comprobante nuevo o usa «Cobrar».';
     const due = this.session()?.order?.balance_due;
     return due != null && Number(payment.amount) > due + 0.01
       ? 'Este pago supera lo que falta por cobrar. Usa «Cobrar».'
@@ -1584,11 +1587,17 @@ export class TableSessionPageComponent extends TableAccountActions implements On
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (result) => {
           this.isConfirmingPayment.set(false);
           this.isConfirmOpen.set(false);
           this.pendingConfirmPayment.set(null);
-          this.toastService.success('Pago confirmado');
+          if (result?.awaiting_transfer) {
+            this.toastService.info(
+              'Transferencia por verificar en Pagos. La cuenta sigue pendiente y la mesa queda abierta.',
+            );
+          } else {
+            this.toastService.success('Pago confirmado');
+          }
           // Silent refetch: keeps the page body intact while the
           // pending row disappears and the order balance updates.
           this.loadPendingPayments(sessionId, { silent: true });

@@ -23,9 +23,11 @@ import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { MenuCompactService } from '../../../core/services/menu-compact.service';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
 import { SupportService } from '../../modules/super-admin/support/services/support.service';
-import { timer } from 'rxjs';
-import { switchMap, filter } from 'rxjs/operators';
-import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { LearningCommunityAdminService } from '../../../shared/learning-routes/community/learning-community-admin.service';
+import { NotificationsFacade } from '../../../core/store/notifications/notifications.facade';
+import { EMPTY, merge, timer } from 'rxjs';
+import { catchError, switchMap, filter, skip } from 'rxjs/operators';
+import { toObservable, toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { PanelHistoryService } from '../../../shared/services/panel-history.service';
@@ -191,6 +193,15 @@ export class SuperAdminLayoutComponent {
   private readonly openTicketsCount = signal(0);
   // --- Support PQRs open count (sibling badge on the same Soporte group) ---
   private readonly openPqrsCount = signal(0);
+  // --- QUI-1503: preguntas nuevas de las rutas de aprendizaje ---
+  private readonly learningCommunity = inject(LearningCommunityAdminService);
+  private readonly learningQuestionsCount = computed(
+    () => this.learningCommunity.summary()?.pending ?? 0,
+  );
+  private readonly notifications = inject(NotificationsFacade).notifications;
+  private readonly lastLearningNotice = computed<number | null>(
+    () => this.notifications().find((item) => item.type === 'learning_question_new')?.id ?? null,
+  );
 
   // --- Dynamic menu items with support badge ---
   readonly menuItems = computed<MenuItem[]>(() => {
@@ -198,10 +209,12 @@ export class SuperAdminLayoutComponent {
     const pqrsCount = this.openPqrsCount();
     const ticketsBadge = ticketsCount > 0 ? ticketsCount.toString() : undefined;
     const pqrsBadge = pqrsCount > 0 ? pqrsCount.toString() : undefined;
-    // Sum of both children — used on the parent "Soporte" group so the
+    const questionsCount = this.learningQuestionsCount();
+    const questionsBadge = questionsCount > 0 ? questionsCount.toString() : undefined;
+    // Sum of these children — used on the parent "Soporte" group so the
     // operator sees at-a-glance how many items are pending across the
     // support section, then drills into the right sub-view.
-    const groupTotal = ticketsCount + pqrsCount;
+    const groupTotal = ticketsCount + pqrsCount + questionsCount;
     const groupBadge = groupTotal > 0 ? groupTotal.toString() : undefined;
     return this.baseMenuItems.map((item) => {
       if (item.label === 'Soporte' && item.children) {
@@ -214,6 +227,9 @@ export class SuperAdminLayoutComponent {
             }
             if (child.label === 'PQRS') {
               return { ...child, badge: pqrsBadge };
+            }
+            if (child.route === '/super-admin/learning-routes/questions') {
+              return { ...child, badge: questionsBadge };
             }
             return child;
           }),
@@ -242,8 +258,10 @@ export class SuperAdminLayoutComponent {
     '/super-admin/domains': 'Dominios',
     '/super-admin/legal-documents': 'Documentos Legales',
     '/super-admin/help-center': 'Centro de Ayuda',
+    '/super-admin/learning-routes/questions': 'Preguntas de las rutas',
     '/super-admin/video-library': 'Biblioteca de Videos',
     '/super-admin/video-library/new': 'Publicar Video',
+    '/super-admin/learning-routes': 'Rutas de aprendizaje',
     '/super-admin/currencies': 'Monedas',
     '/super-admin/settings/shipping': 'Envíos del Sistema',
     '/super-admin/audit': 'Auditoría',
@@ -420,6 +438,11 @@ export class SuperAdminLayoutComponent {
             route: '/super-admin/support/pqrs',
           },
           {
+            label: 'Preguntas de las rutas',
+            icon: 'help-circle',
+            route: '/super-admin/learning-routes/questions',
+          },
+          {
             label: 'Centro de Ayuda',
             icon: 'circle',
             route: '/super-admin/help-center',
@@ -428,6 +451,11 @@ export class SuperAdminLayoutComponent {
             label: 'Biblioteca de Videos',
             icon: 'video',
             route: '/super-admin/video-library',
+          },
+          {
+            label: 'Rutas de aprendizaje',
+            icon: 'book-open',
+            route: '/super-admin/learning-routes',
           },
         ],
       },
@@ -607,6 +635,14 @@ export class SuperAdminLayoutComponent {
           console.error('Error loading PQR stats:', err);
         },
       });
+
+    // QUI-1503: cada minuto y apenas llega el aviso. Un fallo no apaga el contador.
+    merge(timer(0, 60000), toObservable(this.lastLearningNotice).pipe(skip(1)))
+      .pipe(
+        switchMap(() => this.learningCommunity.loadSummary().pipe(catchError(() => EMPTY))),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe();
   }
 
   toggleSidebar() {
@@ -626,6 +662,9 @@ export class SuperAdminLayoutComponent {
     let title = this.routeTitles[path];
     if (!title && path.startsWith('/super-admin/video-library/') && path.endsWith('/edit')) {
       title = 'Editar Video';
+    }
+    if (!title && path.startsWith('/super-admin/learning-routes/')) {
+      title = 'Editar ruta';
     }
     if (!title && path.startsWith('/super-admin/mi-perfil')) {
       title = 'Mi perfil';

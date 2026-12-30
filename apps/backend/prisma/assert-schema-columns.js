@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1517 mensajes de WhatsApp editados (20270629110000) ---
+  // Prisma las nombra en cada lectura de mensajes: sin la migración, la Bandeja da 500.
+  'crm_messages.edited_at',
+  'crm_messages.body_before_edit',
   // --- QUI-1492 tarjeta de fidelidad (20270626090400 y 20270626091100) ---
   'coupons.loyalty_reward_id',
   'coupons.max_units',
@@ -706,6 +710,8 @@ const REQUIRED_TABLES = [
   'store_ai_topups',
   // QUI-1475 — tamaños de recarga (20270622110000).
   'ai_topup_offers',
+  // QUI-1502 — factura de cada recarga (20270629090000): el historial y el cobro la leen.
+  'ai_topup_invoices',
   // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).
@@ -796,7 +802,7 @@ const REQUIRED_ENUM_VALUES = {
   product_type_enum: ['manufactured', 'semi_finished'],
   // CRM PR 6: aviso del tope de SMS (20261106100300) y reclamo de la fila
   // antes de enviar (20261106100400).
-  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval', 'stock_transfer_shortage'],
+  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval', 'stock_transfer_shortage', 'learning_question_new', 'learning_question_answered'],
   // QUI-1380 (20270505090000).
   notification_channel_enum: ['vendix_whatsapp'],
   crm_message_status_enum: ['sending'],

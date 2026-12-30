@@ -18,7 +18,8 @@ export type PaymentListSource =
   | 'lodging_deposit'
   | 'service_deposit'
   | 'ar_payment'
-  | 'route_stop';
+  | 'route_stop'
+  | 'wallet_topup';
 export type PaymentValidationState = 'not_required' | 'pending' | 'validated' | 'rejected';
 export type PaymentValidator = 'manual' | 'assistant';
 export type MatchBand = 'verified' | 'review' | 'no_match' | 'alert';
@@ -299,6 +300,7 @@ export const SOURCE_LABELS: Record<PaymentListSource, string> = {
   service_deposit: 'Anticipo de reserva',
   ar_payment: 'Abono de cartera',
   route_stop: 'Cobro en ruta',
+  wallet_topup: 'Recarga de saldo',
 };
 
 /** Mark of a transfer inside its order (`orders/:id/verification`). */
@@ -519,6 +521,8 @@ export function originRoute(item: Pick<PaymentCenterItem, 'source_type' | 'origi
       return ['/admin/cartera/receivables'];
     case 'route_stop':
       return origin?.id ? ['/admin/orders/rutas', String(origin.id)] : ['/admin/orders/rutas'];
+    case 'wallet_topup':
+      return origin?.id ? ['/admin/customers', String(origin.id)] : null;
     default:
       return null;
   }

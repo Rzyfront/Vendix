@@ -1,0 +1,128 @@
+<app-sticky-header
+  title="Preguntas"
+  subtitle="Rutas de aprendizaje"
+  icon="help-circle"
+  [badgeText]="badge()"
+  badgeVariant="warning"
+  [badgeOnMobile]="true"
+  [tabs]="tabs"
+  [activeTab]="tab()"
+  tabsAriaLabel="Preguntas y comentarios"
+  (tabChanged)="selectTab($event)"
+></app-sticky-header>
+
+<div class="mx-auto flex w-full max-w-4xl flex-col gap-4 p-3 md:p-6">
+  @if (only()) {
+    <div>
+      <app-button variant="outline" size="sm" (clicked)="showAll()">Ver todas las preguntas</app-button>
+    </div>
+  } @else {
+    <div class="flex items-center gap-2">
+      <div class="min-w-0 flex-1 md:max-w-sm">
+        <app-selector
+          ariaLabel="Ruta"
+          size="sm"
+          variant="outline"
+          [options]="routeOptions()"
+          [value]="routeFilter() ?? 0"
+          (valueChange)="filterRoute($event)"
+        ></app-selector>
+      </div>
+      <app-button
+        variant="outline"
+        size="sm"
+        [iconOnlyMobile]="true"
+        ariaLabel="Actualizar"
+        [disabled]="loading()"
+        (clicked)="load()"
+      >
+        <app-icon slot="icon" name="refresh-cw" [size]="16"></app-icon>
+        Actualizar
+      </app-button>
+    </div>
+  }
+
+  @if (hasNews()) {
+    <div role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-primary/10 px-3 py-2">
+      <span class="text-sm text-text-primary">Llegaron preguntas nuevas.</span>
+      <app-button variant="outline" size="sm" (clicked)="load()">Verlas</app-button>
+    </div>
+  }
+
+  @if (loadError() && hasItems()) {
+    <app-alert-banner variant="danger" tone="token" icon="alert-triangle">{{ loadError() }}</app-alert-banner>
+  }
+
+  @if (loadError() && !hasItems()) {
+    <app-empty-state
+      mode="error"
+      [description]="loadError()"
+      (retry)="load()"
+    ></app-empty-state>
+  } @else if (loading() && !hasItems()) {
+    <div class="flex justify-center py-12" role="status" aria-label="Cargando">
+      <app-spinner></app-spinner>
+    </div>
+  } @else if (tab() === 'comments' && !only()) {
+    <ul class="flex flex-col gap-3" [attr.aria-busy]="loading()">
+      @for (item of comments(); track item.id) {
+        <li class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-semibold text-text-primary">{{ item.author.alias }}</span>
+            @if (item.stars) {
+              <app-learning-stars [value]="item.stars" [size]="12"></app-learning-stars>
+            }
+            <span class="min-w-0 break-words text-xs text-text-secondary">{{ item.route_title }}</span>
+            <time class="text-xs text-text-secondary" [attr.datetime]="item.created_at">{{
+              item.created_at | panelDate: 'd MMM y, h:mm a' : undefined : 'es-CO'
+            }}</time>
+            @if (item.status === 'hidden') {
+              <app-badge variant="neutral" size="xs">Oculto</app-badge>
+            }
+          </div>
+          <p class="whitespace-pre-line break-words text-sm text-text-primary">{{ item.body }}</p>
+          <div>
+            <app-button
+              [variant]="item.status === 'hidden' ? 'outline' : 'ghost'"
+              size="sm"
+              [loading]="changingComment() === item.id"
+              [disabled]="!!changingComment()"
+              (clicked)="setCommentHidden(item, item.status !== 'hidden')"
+              >{{ item.status === 'hidden' ? 'Volver a mostrar' : 'Ocultar' }}</app-button
+            >
+          </div>
+        </li>
+      } @empty {
+        <li>
+          <app-empty-state icon="message-circle" [title]="emptyText()" description="" [showActionButton]="false"></app-empty-state>
+        </li>
+      }
+    </ul>
+  } @else {
+    <div class="flex flex-col gap-3" [attr.aria-busy]="loading()">
+      @for (item of questions(); track item.id) {
+        <app-learning-question-card
+          [item]="item"
+          [drafts]="drafts"
+          [highlighted]="item.id === only()"
+          (changed)="changed($event)"
+        ></app-learning-question-card>
+      } @empty {
+        <app-empty-state icon="help-circle" [title]="emptyText()" description="" [showActionButton]="false"></app-empty-state>
+      }
+    </div>
+  }
+
+  @if (!only() && totalPages() > 1) {
+    <div class="flex justify-center">
+      <app-pagination
+        [currentPage]="page()"
+        [totalPages]="totalPages()"
+        [total]="total()"
+        [limit]="limit"
+        infoStyle="range"
+        (pageChange)="page.set($event)"
+      ></app-pagination>
+    </div>
+  }
+</div>

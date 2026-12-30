@@ -4,6 +4,7 @@ import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import type { WompiWidgetConfig } from '../../../../../core/services/wompi-checkout.service';
 import { ApiResponse } from '../interfaces/store-subscription.interface';
+import type { BillingProfile } from './store-subscription.service';
 
 /**
  * Cuotas de IA T7 / QUI-1475 — paid AI token top-ups.
@@ -42,6 +43,15 @@ export type AiTopupPaymentMethod = 'card' | 'checkout';
 /** `reversed`: paid, then voided/refunded/charged back (tokens no longer count). */
 export type AiTopupState = 'pending' | 'paid' | 'failed' | 'reversed';
 
+/** QUI-1502 — Vendix's invoice of a top-up. `in_process`: still being issued. */
+export interface AiTopupInvoice {
+  status: 'in_process' | 'issued' | 'credited';
+  number: string | null;
+  credit_note_number: string | null;
+}
+
+export type AiTopupDocument = 'invoice' | 'credit_note';
+
 export interface AiTopup {
   id: number;
   state: AiTopupState;
@@ -65,6 +75,8 @@ export interface AiTopup {
   idempotency_key: string;
   /** Wompi's window, only while the payment is left to finish. */
   checkout?: WompiWidgetConfig;
+  /** Only in the history; `null` when Vendix does not invoice it. */
+  invoice?: AiTopupInvoice | null;
 }
 
 export interface AiTopupBalance {
@@ -77,6 +89,8 @@ export interface AiTopupSummary {
   saved_card: { brand: string | null; last4: string | null } | null;
   balance: AiTopupBalance;
   topups: AiTopup[];
+  /** Vendix invoices top-ups and this store's billing data is incomplete. */
+  billing_data_required?: boolean;
 }
 
 export interface AiTopupHistoryPage {
@@ -86,6 +100,11 @@ export interface AiTopupHistoryPage {
 
 /** Backend error when the subscription has no chargeable saved card. */
 export const AI_TOPUP_NO_CARD_ERROR = 'AI_TOPUP_001';
+/** The billing data is missing or wrong: nothing was charged. */
+export const AI_TOPUP_BILLING_DATA_ERRORS: readonly string[] = [
+  'SUBSCRIPTION_FISCAL_001',
+  'SUBSCRIPTION_FISCAL_002',
+];
 const UNANSWERED_KEY = 'vendix.ai-topup.unanswered';
 const UNANSWERED_ID_KEY = 'vendix.ai-topup.unanswered-id';
 
@@ -97,6 +116,8 @@ export const AI_TOPUP_CARD_REVOKED_REASON = 'payment_source_revoked';
 export const AI_TOPUP_NOT_REJECTED_REASONS: readonly string[] = ['abandoned', 'amount_mismatch'];
 /** Closed because nobody ever paid it: the bank did not reject anything. */
 export const AI_TOPUP_NEVER_PAID_REASON = 'no_gateway_transaction';
+/** Closed because the bank never answered; a late approval still adds the tokens. */
+export const AI_TOPUP_BANK_TIMEOUT_REASON = 'bank_timeout';
 
 /** Approximate tokens per message shown to the customer (R26: 50 M ≈ 250). */
 export const AI_TOKENS_PER_MESSAGE = 200_000;
@@ -127,6 +148,7 @@ export class AiTopupService {
     idempotencyKey: string,
     offer: Pick<AiTopupOffer, 'code' | 'version'>,
     paymentMethod: AiTopupPaymentMethod,
+    billingProfile?: BillingProfile,
   ): Observable<ApiResponse<AiTopup>> {
     return this.http.post<ApiResponse<AiTopup>>(this.baseUrl, {
       idempotency_key: idempotencyKey,
@@ -134,6 +156,15 @@ export class AiTopupService {
       offer_version: offer.version,
       payment_method: paymentMethod,
       return_url: this.returnUrl(),
+      ...(billingProfile ? { billing_profile: billingProfile } : {}),
+    });
+  }
+
+  /** PDF of the invoice of a top-up, or of the credit note of a returned one. */
+  downloadDocument(id: number, document: AiTopupDocument): Observable<Blob> {
+    return this.http.get(`${this.baseUrl}/${id}/invoice/pdf`, {
+      params: { document },
+      responseType: 'blob',
     });
   }
 
@@ -146,12 +177,10 @@ export class AiTopupService {
 
   /**
    * Leaves an unfinished PSE/Nequi payment to start another one. If the bank is
-   * already working on it, it stays pending unless the person accepts the risk.
+   * already working on it, it stays pending: only one top-up is paid at a time.
    */
-  abandon(id: number, acceptDoubleCharge: boolean): Observable<ApiResponse<AiTopup>> {
-    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {
-      accept_double_charge: acceptDoubleCharge,
-    });
+  abandon(id: number): Observable<ApiResponse<AiTopup>> {
+    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {});
   }
 
   /**

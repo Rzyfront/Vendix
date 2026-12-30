@@ -646,6 +646,49 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.user_learning_progress;
   }
 
+  // QUI-1503: rutas por diapositivas. Solo Global a propósito: los comentarios se
+  // comparten entre tiendas y lo de cada persona se filtra por `learner_id`, que
+  // LearnerService resuelve con la persona y la tienda de la sesión.
+  get learning_route_slides() {
+    return this.baseClient.learning_route_slides;
+  }
+
+  get learning_route_versions() {
+    return this.baseClient.learning_route_versions;
+  }
+
+  get learning_route_media() {
+    return this.baseClient.learning_route_media;
+  }
+
+  get learning_route_media_requests() {
+    return this.baseClient.learning_route_media_requests;
+  }
+
+  get learning_learners() {
+    return this.baseClient.learning_learners;
+  }
+
+  get learning_route_progress() {
+    return this.baseClient.learning_route_progress;
+  }
+
+  get learning_route_exam_results() {
+    return this.baseClient.learning_route_exam_results;
+  }
+
+  get learning_route_ratings() {
+    return this.baseClient.learning_route_ratings;
+  }
+
+  get learning_route_comments() {
+    return this.baseClient.learning_route_comments;
+  }
+
+  get learning_route_questions() {
+    return this.baseClient.learning_route_questions;
+  }
+
   get ai_agent_script_runs() {
     return this.baseClient.ai_agent_script_runs;
   }
@@ -1109,6 +1152,11 @@ export class GlobalPrismaService extends BasePrismaService {
   // QUI-1475 — platform catalog of AI top-up sizes.
   get ai_topup_offers() {
     return this.baseClient.ai_topup_offers;
+  }
+
+  // QUI-1502 — electronic invoice of each AI top-up.
+  get ai_topup_invoices() {
+    return this.baseClient.ai_topup_invoices;
   }
 
   get partner_commissions() {

@@ -279,6 +279,19 @@ describe('KitchenTicketPrintService', () => {
     });
   });
 
+  it('QUI-1512 — imprime la corrección de una nota y, si falla, pide avisar el cambio', async () => {
+    restaurant({ kitchen_mode: 'physical' });
+    service().printCorrection(['10:correction:details:7']);
+    await flush();
+    expect(printViaGateway).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ documentId: '10:correction:details:7', trigger: 'explicit' }),
+    );
+    printViaGateway.and.resolveTo(null);
+    service().printCorrection(['10:correction:details:8']);
+    await flush();
+    expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('Avísale a cocina el cambio'));
+  });
+
   it('virtual: enviar a cocina es un no-op', async () => {
     restaurant({ kitchen_mode: 'virtual', hybrid_printing: { print_trigger: 'on_fire' } });
     service().printAfterFire([10]);

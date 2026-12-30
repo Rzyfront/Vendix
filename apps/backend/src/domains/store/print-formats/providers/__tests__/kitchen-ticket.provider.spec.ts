@@ -728,6 +728,18 @@ describe('KitchenTicketDataProvider', () => {
         // Los platos de su ticket, también el ya entregado; la gaseosa salió en la otra.
         expect(names(data)).toEqual([[1, 'Plato 1'], [1, 'Plato 2']]);
       });
+
+      it('la corrección de una nota lleva lo del papel una vez; la de la orden, ningún plato', async () => {
+        const detail = (payload: any) => {
+          const row = { ...withDelivery().items[1], order_item_id: 50 };
+          const built = paper({ kitchen: 'hybrid', ticket: ticketRow({ items: [row] }) });
+          built.prisma.order_events.findFirst = jest.fn().mockResolvedValue({ payload, created_at: new Date() });
+          return built.provider.fetchDocumentData(3, '1:correction:details:7');
+        };
+        const note = { before: null, after: 'Bien fría' };
+        expect(names(await detail({ lines: [{ order_item_id: 50, note }] }))).toEqual([[2, 'Gaseosa']]);
+        expect(names(await detail({ lines: [], order_note: note }))).toEqual([]);
+      });
     });
 
     it('cancelar una parte dice cuántas quedan', async () => {
@@ -736,6 +748,77 @@ describe('KitchenTicketDataProvider', () => {
       expect(data.items).toMatchObject([
         { product_name: 'Gaseosa', quantity: 1, kitchen: { cancelled: { units: 1, before: 2, left: 1 } } },
       ]);
+    });
+  });
+
+  describe('QUI-1512: cambió una nota o «Para llevar»', () => {
+    const EVENT_AT = new Date('2026-10-07T16:00:00Z');
+    const noted = (id: number, notes: string | null, over: any = {}) =>
+      item(id, 'in_preparation', {
+        order_item_id: id, notes: 'nota vieja', order_item: { is_takeaway: true, notes, quantity: 1 }, ...over,
+      });
+    const detail = (payload: any, opts: { mode?: string; siblings?: any[] } = {}) => {
+      const ticket = ticketRow({ kds_id: 11, items: [noted(1, 'sin sal'), noted(2, null)] });
+      const built = build({ mode: opts.mode ?? 'hybrid', ticket, siblings: opts.siblings ?? [ticket] });
+      built.prisma.order_events = {
+        findFirst: jest.fn().mockResolvedValue(payload && { payload, created_at: EVENT_AT }),
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+      built.prisma.stores = { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) };
+      built.prisma.kds = { findFirst: jest.fn().mockResolvedValue({ name: 'Barra', code: 'bar' }) };
+      return built;
+    };
+    const change = { order_item_id: 1, note: { before: 'con sal', after: 'sin sal' } };
+
+    it.each(['hybrid', 'physical'])('%s: solo el plato que cambió, con el antes y el ahora', async (mode) => {
+      const data = await detail({ lines: [change] }, { mode })
+        .provider.fetchDocumentData(3, '1:correction:details:7');
+      expect(data.items).toHaveLength(1);
+      expect(data.items[0]).toMatchObject({
+        product_name: 'Plato 1',
+        modifiers: ['CORRECCIÓN: Nota antes: con sal', 'CORRECCIÓN: Nota ahora: sin sal'],
+        packaging_label: 'PARA LLEVAR',
+        kitchen: { changes: ['Nota antes: con sal', 'Nota ahora: sin sal'] },
+      });
+      expect(data.items[0].notes).toBeUndefined();
+      expect(data.kitchen).toMatchObject({ mark: 'CORRECCIÓN' });
+      expect(data.document.notes).toMatch(/^COMANDA DE CORRECCIÓN/);
+    });
+
+    it('física: un plato enviado dos veces sale una vez y cada área recibe lo suyo', async () => {
+      const bar = { product: { id: 20, name: 'Limonada', kds_id: 12 } };
+      const siblings = [
+        ticketRow({ items: [noted(1, 'sin sal'), noted(1, 'sin sal')] }),
+        ticketRow({ id: 2, items: [noted(2, null, bar)] }),
+      ];
+      const payload = { lines: [change, { order_item_id: 2, takeaway: { before: false, after: true } }] };
+      const all = await detail(payload, { mode: 'physical', siblings })
+        .provider.fetchDocumentData(3, '1:correction:details:7');
+      expect(all.items.map((i) => [i.quantity, i.product_name])).toEqual([[1, 'Plato 1'], [1, 'Limonada']]);
+      const barra = await detail(payload, { mode: 'physical', siblings })
+        .provider.fetchDocumentData(3, '1:correction:details:7:12');
+      expect(barra.items.map((i) => i.product_name)).toEqual(['Limonada']);
+      expect(barra.items[0].packaging_label).toBeUndefined();
+    });
+
+    it('nota de la orden: la hoja sale aunque ningún plato cambie', async () => {
+      const order_note = { before: null, after: 'todo junto' };
+      const data = await detail({ lines: [], order_note })
+        .provider.fetchDocumentData(3, '1:correction:details:7');
+      expect(data.items).toEqual([]);
+      expect(data.kitchen).toMatchObject({ mark: 'CORRECCIÓN', order_note });
+      expect(data.document.notes).toContain('Nota de la orden ahora: todo junto');
+    });
+
+    it('un cambio que no es de esa orden no se imprime', async () => {
+      await expect(
+        detail(null).provider.fetchDocumentData(3, '1:correction:details:7'),
+      ).rejects.toThrow();
+    });
+
+    it('al reimprimir la comanda sale la nota vigente', async () => {
+      const data = await detail(null).provider.fetchDocumentData(3, 1);
+      expect(data.items.map((i) => i.notes)).toEqual(['sin sal', undefined]);
     });
   });
 });

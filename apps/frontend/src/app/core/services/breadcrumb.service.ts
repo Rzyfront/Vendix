@@ -436,6 +436,12 @@ export class BreadcrumbService {
       icon: 'chart-line',
     },
     {
+      path: '/super-admin/learning-routes/questions',
+      title: 'Preguntas de las rutas',
+      parent: 'Super Admin',
+      icon: 'help-circle',
+    },
+    {
       path: '/super-admin/video-library',
       title: 'Biblioteca de Videos',
       parent: 'Super Admin',
@@ -451,6 +457,18 @@ export class BreadcrumbService {
       path: '/super-admin/video-library/:id/edit',
       title: 'Editar Video',
       parent: 'Biblioteca de Videos',
+      icon: 'edit',
+    },
+    {
+      path: '/super-admin/learning-routes',
+      title: 'Rutas de aprendizaje',
+      parent: 'Super Admin',
+      icon: 'book-open',
+    },
+    {
+      path: '/super-admin/learning-routes/:id',
+      title: 'Editar ruta',
+      parent: 'Rutas de aprendizaje',
       icon: 'edit',
     },
 
@@ -1857,6 +1875,12 @@ export class BreadcrumbService {
       icon: 'file-text',
     },
     {
+      path: '/admin/help/learning-routes/:id/community',
+      title: 'Comentarios y preguntas',
+      parent: 'Ayuda',
+      icon: 'message-circle',
+    },
+    {
       path: '/admin/help/videos',
       title: 'Videos de Capacitación',
       parent: 'Ayuda',
@@ -1867,6 +1891,24 @@ export class BreadcrumbService {
       title: 'Video',
       parent: 'Videos de Capacitación',
       icon: 'play-circle',
+    },
+    {
+      path: '/admin/help/learning-routes',
+      title: 'Rutas de aprendizaje',
+      parent: 'Ayuda',
+      icon: 'book-open',
+    },
+    {
+      path: '/admin/help/learning-routes/:id',
+      title: 'Ruta',
+      parent: 'Ayuda',
+      icon: 'book-open',
+    },
+    {
+      path: '/admin/help/learning-routes/videos/:id',
+      title: 'Ruta en video',
+      parent: 'Ayuda',
+      icon: 'video',
     },
 
     // PQRs (Peticiones, Quejas y Reclamos) — visible as "PQRS" in the

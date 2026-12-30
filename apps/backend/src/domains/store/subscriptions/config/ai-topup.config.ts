@@ -37,12 +37,16 @@ export const AI_TOPUP_RECONCILE_BATCH = 50;
 /**
  * A closed window payment (rejected, abandoned, expired) can still be approved
  * by the bank: the cron keeps asking for it this long. The webhook and the
- * panel have no limit.
+ * panel have no limit. It is also the most a payment the bank never settles
+ * keeps the store from paying another top-up.
  */
 export const AI_TOPUP_LATE_APPROVAL_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Closed window payments re-checked per cron tick, least recent first. */
 export const AI_TOPUP_LATE_APPROVAL_BATCH = 20;
+
+/** Closed window payments of the store asked for before selling another one. */
+export const AI_TOPUP_LATE_CHECK_BEFORE_SALE = 10;
 
 /**
  * Subscription states that may buy a top-up: the ones whose AI access is not
@@ -63,3 +67,18 @@ export type AiTopupReversalReason = (typeof AI_TOPUP_REVERSAL_REASONS)[number];
 
 /** A lookup at Wompi slower than this counts as «could not be asked» (QUI-1475). */
 export const AI_TOPUP_LOOKUP_TIMEOUT_MS = 10_000;
+
+// ── QUI-1502: electronic invoice of each top-up ───────────────────────
+
+/** `platform_settings` row with the switch. Without it, nothing is invoiced. */
+export const AI_TOPUP_INVOICING_SETTINGS_KEY = 'ai_topup_invoicing';
+
+/**
+ * How VAT is declared inside the published price: not taxed (like the plans),
+ * or 19 % already included. The super admin picks it; nothing is assumed.
+ */
+export const AI_TOPUP_VAT_TREATMENTS = ['excluded', 'included_19'] as const;
+export type AiTopupVatTreatment = (typeof AI_TOPUP_VAT_TREATMENTS)[number];
+
+/** A top-up was credited or returned and its invoice row has work to do. */
+export const AI_TOPUP_INVOICE_DUE_EVENT = 'ai_topup.invoice_due';
