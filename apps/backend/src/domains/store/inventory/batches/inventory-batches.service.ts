@@ -38,6 +38,9 @@ export class InventoryBatchesService {
     if (!batch_number) {
       throw new BadRequestException('Batch number is required');
     }
+    if (!location_id) {
+      throw new BadRequestException('Location is required');
+    }
 
     return await this.prisma.$transaction(async (prisma) => {
       // 1. Validar que el batch number sea único para el producto
@@ -107,7 +110,7 @@ export class InventoryBatchesService {
       await this.stockLevelManager.updateStock({
         product_id,
         variant_id: product_variant_id,
-        location_id: location_id || 1,
+        location_id,
         quantity_change: createBatchDto.quantity,
         movement_type: 'stock_in',
         reason: `Batch ${batch_number} received`,

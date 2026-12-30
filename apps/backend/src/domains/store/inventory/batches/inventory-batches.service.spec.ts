@@ -118,6 +118,13 @@ describe('InventoryBatchesService — el stock se mueve en la tx del lote', () =
     expect(tx.inventory_batches.create).not.toHaveBeenCalled();
   });
 
+  it('sin bodega no crea el lote ni suma en la bodega 1, que puede ser de otra tienda (u6-08)', async () => {
+    const { service, tx, stockLevelManager } = build();
+    await expect(service.createBatch({ product_id: 100, quantity: 5, batch_code: 'L-8' } as any)).rejects.toThrow('Location is required');
+    expect(tx.inventory_batches.create).not.toHaveBeenCalled();
+    expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+  });
+
   it('usar cantidad de un lote descuenta el stock con la tx del lote', async () => {
     const { service, tx, stockLevelManager } = build();
 
