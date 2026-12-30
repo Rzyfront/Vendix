@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { StorePlanActivationCatalogService } from './store-plan-activation-catalog.service';
+import { couponExtensionPayload } from '../../../store/subscriptions/types/reward-plan';
 import { VendixHttpException } from '../../../../common/errors';
 
 const D = (v: string | number) => new Prisma.Decimal(v);
@@ -59,6 +60,7 @@ function build(opts: {
   sub?: any;
   invoices?: any[];
   givenDays?: any[];
+  coupons?: any[];
   store?: any;
 }) {
   const prisma: any = {
@@ -85,6 +87,9 @@ function build(opts: {
     },
     store_subscription_rewards: {
       findMany: jest.fn().mockResolvedValue(opts.givenDays ?? []),
+    },
+    subscription_events: {
+      findMany: jest.fn().mockResolvedValue(opts.coupons ?? []),
     },
   };
   const billing: any = { computePricing: jest.fn(computePricing) };
@@ -217,6 +222,40 @@ describe('StorePlanActivationCatalogService', () => {
       const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
       expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
         days_remaining: 45,
+        estimated_value: '15000.00',
+      });
+    });
+
+    it('the days of a coupon are lost but worth nothing (QUI-1531)', async () => {
+      const end = new Date(now.getTime() + 60 * DAY);
+      const h = build({
+        planById: plan(),
+        sub: {
+          id: 5,
+          state: 'active',
+          plan_id: 3,
+          effective_price: D(30000),
+          current_period_start: now,
+          current_period_end: end,
+          metadata: null,
+          partner_override: null,
+        },
+        coupons: [
+          {
+            created_at: now,
+            payload: couponExtensionPayload(
+              {
+                start: new Date(now.getTime() - 15 * DAY),
+                end: new Date(now.getTime() + 15 * DAY),
+              },
+              end,
+            ),
+          },
+        ],
+      });
+      const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
+      expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
+        days_remaining: 60,
         estimated_value: '15000.00',
       });
     });

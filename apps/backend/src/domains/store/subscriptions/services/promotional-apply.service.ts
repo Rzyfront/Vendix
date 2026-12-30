@@ -8,13 +8,17 @@ import {
 import Redis from 'ioredis';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
-import { SubscriptionResolverService } from './subscription-resolver.service';
+import {
+  SubscriptionResolverService,
+  computePromoOverlayState,
+} from './subscription-resolver.service';
 import { SubscriptionStateService } from './subscription-state.service';
 import {
   AI_FEATURE_KEYS,
   FeatureConfig,
   ResolvedFeatures,
 } from '../types/access.types';
+import { couponExtensionPayload } from '../types/reward-plan';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PromotionalRulesEvaluator } from '../evaluators/promotional-rules.evaluator';
 
@@ -218,6 +222,7 @@ export class PromotionalApplyService {
     }
 
     await this.apply(storeId, promoPlan.id, options);
+    const extension = await this.paidPeriodExtended(sub);
 
     const rules = (promoPlan.promo_rules ?? {}) as {
       duration_days?: number;
@@ -236,10 +241,77 @@ export class PromotionalApplyService {
           duration_days: rules.duration_days ?? null,
           overlay_features: this.coerceFeatures(promoPlan.ai_feature_flags),
           redeemed_by_user_id: triggeredByUserId,
+          ...extension,
         } as unknown as Prisma.InputJsonValue,
         triggered_by_user_id: triggeredByUserId,
       },
     });
+  }
+
+  /**
+   * QUI-1531 — the coupon the store already has, if a new one with this
+   * priority would not replace it. `null` when the new one would be used.
+   */
+  async couponInTheWay(
+    storeId: number,
+    priority: number,
+  ): Promise<{ name: string; until: Date | null } | null> {
+    const sub = await this.prisma.store_subscriptions.findUnique({
+      where: { store_id: storeId },
+      include: { promotional_plan: true },
+    });
+    const current = sub ? this.promoInForce(sub) : null;
+    if (!sub || !current || current.promo_priority < priority) return null;
+    return {
+      name: current.name,
+      until: computePromoOverlayState(
+        current.promo_rules,
+        sub.promotional_applied_at,
+      ).overlayExpiresAt,
+    };
+  }
+
+  /** The coupon of the store, unless its days are over. */
+  private promoInForce<T extends { promo_rules: Prisma.JsonValue }>(sub: {
+    promotional_plan: T | null;
+    promotional_applied_at: Date | null;
+  }): T | null {
+    if (!sub.promotional_plan) return null;
+    const { overlayActive, overlayExpiresAt } = computePromoOverlayState(
+      sub.promotional_plan.promo_rules,
+      sub.promotional_applied_at,
+    );
+    return overlayExpiresAt && !overlayActive ? null : sub.promotional_plan;
+  }
+
+  /**
+   * QUI-1531 — writes down what an active store had before the coupon moved the
+   * end of its period: the days of the coupon are not money when it upgrades.
+   */
+  private async paidPeriodExtended(before: {
+    id: number;
+    state: store_subscription_state_enum;
+    current_period_start: Date | null;
+    current_period_end: Date | null;
+  }): Promise<object> {
+    const end = before.current_period_end;
+    if (before.state !== 'active' || !end) return {};
+    const after = await this.prisma.store_subscriptions.findUnique({
+      where: { id: before.id },
+      select: { current_period_end: true },
+    });
+    const until = after?.current_period_end;
+    if (!until || until.getTime() <= end.getTime()) return {};
+    // Paying an open invoice may keep these dates: then those days are paid.
+    const open = await this.prisma.subscription_invoices.count({
+      where: {
+        store_subscription_id: before.id,
+        state: { in: ['issued', 'overdue'] },
+      },
+    });
+    return open > 0
+      ? {}
+      : couponExtensionPayload({ start: before.current_period_start, end }, until);
   }
 
   async apply(
@@ -277,8 +349,10 @@ export class PromotionalApplyService {
       throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_001);
     }
 
+    // QUI-1531: a coupon whose days are over never beats the new one.
+    const currentPromo = this.promoInForce(sub);
     const effectivePromoPlan = this.resolveHighestPriorityPromo(
-      sub.promotional_plan,
+      currentPromo,
       promoPlan,
     );
 
@@ -306,8 +380,8 @@ export class PromotionalApplyService {
     // Derive the promo window from the EFFECTIVE (winning) promo plan so the
     // extension reflects the overlay actually governing features.
     const effectivePromoFull =
-      sub.promotional_plan && effectivePromoPlan.id === sub.promotional_plan.id
-        ? sub.promotional_plan
+      currentPromo && effectivePromoPlan.id === currentPromo.id
+        ? currentPromo
         : promoPlan;
     const durationDays = this.resolvePromoDurationDays(effectivePromoFull);
     const periodEnd = new Date(now.getTime() + durationDays * DAY_MS);

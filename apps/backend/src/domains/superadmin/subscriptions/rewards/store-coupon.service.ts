@@ -10,6 +10,11 @@ const REASONS: Record<string, string> = {
   invalid_state: 'Ese cupón no está activo.',
 };
 
+const longDate = new Intl.DateTimeFormat('es-CO', {
+  dateStyle: 'long',
+  timeZone: 'America/Bogota',
+});
+
 /** QUI-1531 — a coupon added to a store by the super admin. */
 @Injectable()
 export class StoreCouponService {
@@ -22,6 +27,18 @@ export class StoreCouponService {
       throw new VendixHttpException(
         ErrorCodes.PROMO_001,
         REASONS[result.reason ?? ''] ?? 'No se puede usar ese cupón.',
+      );
+    }
+    const current = await this.promotional.couponInTheWay(
+      storeId,
+      result.plan!.promo_priority,
+    );
+    if (current) {
+      throw new VendixHttpException(
+        ErrorCodes.PROMO_001,
+        `Esta tienda ya tiene el cupón «${current.name}»${
+          current.until ? `, vigente hasta el ${longDate.format(current.until)}` : ''
+        }. Mientras siga vigente, este cupón no lo reemplaza.`,
       );
     }
     return {

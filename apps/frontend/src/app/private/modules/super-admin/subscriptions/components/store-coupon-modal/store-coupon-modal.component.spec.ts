@@ -1,4 +1,5 @@
 import { provideZonelessChangeDetection } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 
@@ -69,6 +70,23 @@ describe('StoreCouponModalComponent (QUI-1531)', () => {
     modal().code.setValue('OTRO');
     modal().next();
     expect(api.checkCoupon).toHaveBeenCalledWith(5, 'OTRO');
+    expect(api.applyCoupon).not.toHaveBeenCalled();
+  });
+
+  it('says which coupon the store already has and does not add the new one', () => {
+    const message =
+      'Esta tienda ya tiene el cupón «Amigos», vigente hasta el 29 de enero de 2027. ' +
+      'Mientras siga vigente, este cupón no lo reemplaza.';
+    api.checkCoupon.and.returnValue(
+      throwError(
+        () => new HttpErrorResponse({ status: 409, error: { error_code: 'PROMO_001', message } }),
+      ),
+    );
+    modal().code.setValue('MES');
+    modal().next();
+    fixture.detectChanges();
+    expect(text()).toContain(message);
+    modal().next();
     expect(api.applyCoupon).not.toHaveBeenCalled();
   });
 

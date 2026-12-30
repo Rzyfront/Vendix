@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { SubscriptionProrationService } from './subscription-proration.service';
+import { couponExtensionPayload } from '../types/reward-plan';
 
 /**
  * Unit tests for SubscriptionProrationService.
@@ -31,6 +32,7 @@ describe('SubscriptionProrationService', () => {
       },
       subscription_events: {
         create: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
       $queryRaw: jest.fn().mockResolvedValue([{ id: 1 }]),
@@ -571,6 +573,53 @@ describe('SubscriptionProrationService', () => {
         }
       },
     );
+
+    it('1 paid day + a coupon of 60 days: the credit only counts the paid day', async () => {
+      const DAY = 86_400_000;
+      const now = new Date('2026-12-30T15:00:00Z');
+      jest.useFakeTimers({ now });
+      try {
+        const paidEnd = new Date(now.getTime() + DAY);
+        const end = new Date(now.getTime() + 60 * DAY);
+        prismaMock.subscription_events.findMany.mockResolvedValue([
+          {
+            created_at: now,
+            payload: couponExtensionPayload(
+              { start: new Date(now.getTime() - 29 * DAY), end: paidEnd },
+              end,
+            ),
+          },
+        ]);
+        prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+          subFixture({ paid_plan_id: 5, current_period_start: now, current_period_end: end }),
+        );
+        prismaMock.subscription_plans.findUnique.mockImplementation(
+          async ({ where }: any) => ({
+            id: where.id,
+            code: `plan-${where.id}`,
+            name: `Plan ${where.id}`,
+            base_price: new Prisma.Decimal(where.id === 5 ? 100_000 : 200_000),
+            max_partner_margin_pct: null,
+            billing_cycle: 'monthly',
+          }),
+        );
+        billingMock.computePricing.mockImplementation((input: any) => ({
+          base_price: input.plan.base_price,
+          margin_pct: new Prisma.Decimal(0),
+          margin_amount: new Prisma.Decimal(0),
+          fixed_surcharge: new Prisma.Decimal(0),
+          effective_price: input.plan.base_price,
+          partner_org_id: null,
+        }));
+
+        const preview = await service.preview(1, 6);
+
+        expect(preview.proration_amount).toBe('196666.67');
+        expect(preview.days_remaining).toBe(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
 
     it('preview with no paid plan treats origin as free (proration_amount = full new price)', async () => {
       prismaMock.store_subscriptions.findUnique.mockResolvedValue(subFixture());

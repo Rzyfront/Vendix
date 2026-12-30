@@ -1,4 +1,11 @@
-import { monthlyPlanPrice, paidPeriodEnd, rewardPlanInForce } from './reward-plan';
+import {
+  couponExtensionPayload,
+  GivenTime,
+  monthlyPlanPrice,
+  paidPeriod,
+  readPaidPeriod,
+  rewardPlanInForce,
+} from './reward-plan';
 
 const now = new Date('2026-12-30T15:00:00Z');
 const later = new Date('2027-01-14T15:00:00Z');
@@ -51,6 +58,9 @@ describe('días regalados (QUI-1531)', () => {
     current_period_end: end,
   });
 
+  const paidPeriodEnd = (sub: ReturnType<typeof period>, given: GivenTime[]) =>
+    paidPeriod(sub, given)?.end ?? null;
+
   it('lo pagado termina antes de los días regalados, sean uno o varios', () => {
     expect(paidPeriodEnd(period(paid), [])).toEqual(paid);
     expect(paidPeriodEnd(period(plus(30)), [gift(30, plus(30))])).toEqual(paid);
@@ -67,5 +77,30 @@ describe('días regalados (QUI-1531)', () => {
 
   it('sin fin de periodo no hay nada que restar', () => {
     expect(paidPeriodEnd(period(null), [])).toBeNull();
+  });
+
+  it('los días de un cupón tampoco son dinero, con recompensas antes y después', async () => {
+    const couponStart = new Date(start.getTime() + 20 * DAY);
+    const read = (end: Date, rewards: object[]) =>
+      readPaidPeriod(
+        {
+          store_subscription_rewards: { findMany: async () => rewards },
+          subscription_events: {
+            findMany: async () => [
+              { created_at: now, payload: null },
+              {
+                created_at: now,
+                payload: couponExtensionPayload({ start, end: plus(15) }, plus(60)),
+              },
+            ],
+          },
+        } as any,
+        { id: 1, current_period_start: couponStart, current_period_end: end },
+      );
+    const before = gift(15, plus(15), new Date(start.getTime() + DAY));
+    expect(await read(plus(60), [before])).toEqual({ start, end: paid });
+    expect(await read(plus(75), [before, gift(15, plus(75))])).toEqual({ start, end: paid });
+    // A period charged later ends elsewhere: all of it is paid.
+    expect(await read(plus(90), [before])).toEqual({ start: couponStart, end: plus(90) });
   });
 });

@@ -472,4 +472,94 @@ describe('PromotionalApplyService', () => {
       expect(stateServiceMock.ensureOperational).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('a store that already has a coupon (QUI-1531)', () => {
+    const DAY = 86_400_000;
+    const ago = (days: number) => new Date(Date.now() - days * DAY);
+    const current = (over: object = {}) =>
+      promoPlan({ id: 50, name: 'Amigos', promo_rules: { duration_days: 30 }, ...over });
+    const withCurrent = (appliedAt: Date, over: object = {}) =>
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        subFixture({
+          promotional_plan: current(over),
+          promotional_plan_id: 50,
+          promotional_applied_at: appliedAt,
+        }),
+      );
+
+    it.each([
+      ['same priority', 10, true],
+      ['lower priority', 11, false],
+      ['higher priority', 9, true],
+    ])('the current one, still running, with %s', async (_label, priority, stays) => {
+      const appliedAt = ago(5);
+      withCurrent(appliedAt);
+      expect(await service.couponInTheWay(10, priority)).toEqual(
+        stays
+          ? { name: 'Amigos', until: new Date(appliedAt.getTime() + 30 * DAY) }
+          : null,
+      );
+    });
+
+    it('one without an end stays', async () => {
+      withCurrent(ago(500), { promo_rules: {} });
+      expect(await service.couponInTheWay(10, 10)).toEqual({ name: 'Amigos', until: null });
+    });
+
+    it('one whose days are over is replaced, whatever its priority', async () => {
+      prismaMock.subscription_plans.findUnique.mockResolvedValue(promoPlan());
+      withCurrent(ago(31), { promo_priority: 100 });
+      expect(await service.couponInTheWay(10, 10)).toBeNull();
+      await service.apply(10, 99);
+      expect(
+        prismaMock.store_subscriptions.update.mock.calls[0][0].data.promotional_plan_id,
+      ).toBe(99);
+    });
+
+    it('nothing is in the way without a coupon', async () => {
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(subFixture());
+      expect(await service.couponInTheWay(10, 0)).toBeNull();
+    });
+  });
+
+  describe('what was paid before the coupon (QUI-1531)', () => {
+    const start = new Date('2026-12-01T15:00:00Z');
+    const paid = new Date('2026-12-31T15:00:00Z');
+    const later = new Date('2027-02-28T15:00:00Z');
+
+    const redeem = async (before: object, end: Date, openInvoices = 0) => {
+      const event = jest.fn(async (..._args: any[]) => ({}));
+      prismaMock.subscription_events = { create: event };
+      prismaMock.subscription_invoices = { count: jest.fn(async () => openInvoices) };
+      prismaMock.subscription_plans.findFirst = jest.fn(async () => promoPlan());
+      prismaMock.subscription_plans.findUnique.mockResolvedValue(promoPlan());
+      const row = subFixture({
+        current_period_start: start,
+        current_period_end: paid,
+        ...before,
+      });
+      prismaMock.store_subscriptions.findUnique.mockImplementation(async ({ select }: any) =>
+        select ? { current_period_end: end } : row,
+      );
+      await service.applyCoupon(10, 'HOLA', 3);
+      expect(event).toHaveBeenCalledTimes(1);
+      return event.mock.calls[0][0].data.payload;
+    };
+
+    it('is written down when the coupon makes the period longer', async () => {
+      expect((await redeem({}, later)).extended_period).toEqual({
+        from_start: start.toISOString(),
+        from_end: paid.toISOString(),
+        to_end: later.toISOString(),
+      });
+    });
+
+    it.each([
+      ['the period did not move', {}, paid, 0],
+      ['the store was not active', { state: 'cancelled' }, later, 0],
+      ['an invoice is waiting to be paid', {}, later, 1],
+    ])('is not written down if %s', async (_label, before, end, open) => {
+      expect(await redeem(before, end, open)).not.toHaveProperty('extended_period');
+    });
+  });
 });
