@@ -50,6 +50,7 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     {} as never,
     { isEnforce: () => false } as never,
     { signUrl: async () => undefined } as never,
+    { available: async () => false } as never,
   );
   loyalty.enroll_floor_ms = 0;
 

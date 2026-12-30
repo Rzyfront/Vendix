@@ -900,6 +900,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Hay muchas activaciones en este momento. Espera un minuto e intenta de nuevo.',
   LOYALTY_CARD_CUSTOMER_REQUIRED:
     'Varios clientes tienen ese celular. Elige de quién es la tarjeta.',
+  LOYALTY_WALLET_NOT_AVAILABLE:
+    'Por ahora no se puede guardar en la billetera. Tu tarjeta sigue en este enlace.',
+  LOYALTY_WALLET_FAILED:
+    'No pudimos conectar con la billetera. Tu tarjeta sigue en este enlace; intenta de nuevo en unos minutos.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   LOYALTY_ISSUER_NOT_FOUND:
@@ -1003,8 +1007,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
   CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
   // QUI-1524: fotos y documentos desde la Bandeja.
-  CRM_INBOX_012: 'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio o un documento PDF, Word, Excel, PowerPoint o TXT.',
-  CRM_INBOX_013: 'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB y los documentos hasta 100 MB.',
+  CRM_INBOX_012: 'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio, un sticker WebP o un documento PDF, Word, Excel, PowerPoint o TXT.',
+  CRM_INBOX_013: 'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB, los documentos hasta 100 MB y los stickers hasta 500 KB.',
   CRM_INBOX_014: 'No encontramos el archivo adjunto. Vuelve a elegirlo y envíalo de nuevo.',
   CRM_INBOX_015: 'El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo.',
   CRM_CHAT_ORDER_001: 'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',

@@ -997,7 +997,10 @@ describe('CrmConversationsService', () => {
         const audio = { type: 'audio' as const, key: keyOf(STORE_A, 1, 'n.ogg'), filename: 'nota-de-voz.ogg' };
         await expect(
           service.send(1, { body: 'Hola', attachments: [audio], client_request_id: 'req-00001532' }),
-        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        ).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_012',
+          message: expect.stringContaining('Un audio no lleva texto'),
+        });
         expect(outbound.enqueue).not.toHaveBeenCalled();
 
         const message = await service.send(1, { attachments: [audio], client_request_id: 'req-00001533' });
@@ -1013,6 +1016,25 @@ describe('CrmConversationsService', () => {
             voice: true,
           },
         ]);
+        expect(outbound.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('sticker: sale como sticker y sin texto; con texto se explica y no sale', async () => {
+        const { service, prisma, outbound, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'image/webp', contentLength: 9 });
+        as('ownerA');
+        const sticker = { type: 'sticker' as const, key: keyOf(STORE_A, 1, 's.webp'), filename: 's.webp' };
+        await expect(
+          service.send(1, { body: 'Hola', attachments: [sticker], client_request_id: 'req-00001535' }),
+        ).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_012',
+          message: expect.stringContaining('sticker no lleva texto'),
+        });
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+
+        const message = await service.send(1, { attachments: [sticker], client_request_id: 'req-00001536' });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: null, media: [{ type: 'sticker', mime: 'image/webp' }] });
         expect(outbound.enqueue).toHaveBeenCalledTimes(1);
       });
 

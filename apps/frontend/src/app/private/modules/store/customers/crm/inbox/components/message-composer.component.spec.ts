@@ -323,7 +323,7 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
 
     async function choose(
       fixture: ComponentFixture<MessageComposerComponent>,
-      kind: 'photo' | 'video' | 'document',
+      kind: 'photo' | 'video' | 'audio' | 'document' | 'sticker',
       file: File,
     ) {
       await settle(fixture);
@@ -342,13 +342,13 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       await settle(fixture);
     }
 
-    it('the clip offers Foto, Video and Documento, and a click outside closes the menu', async () => {
+    it('the clip offers everything WhatsApp takes, and a click outside closes the menu', async () => {
       const { fixture, host } = setup();
       await settle(fixture);
       button(host, 'Adjuntar archivo')!.click();
       await settle(fixture);
       const items = Array.from(host.querySelectorAll('[role="menuitem"]')).map((i) => i.textContent?.trim());
-      expect(items).toEqual(['Foto', 'Video', 'Documento']);
+      expect(items).toEqual(['Foto', 'Video', 'Audio', 'Documento', 'Sticker']);
       document.body.click();
       await settle(fixture);
       expect(host.querySelector('[role="menu"]')).toBeNull();
@@ -409,6 +409,83 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       await send(fixture);
       expect(inbox.uploadAttachment).toHaveBeenCalledOnceWith(5, 'video', jasmine.any(File));
       expect(inbox.send.calls.mostRecent().args[1].attachments[0].type).toBe('video');
+    });
+
+    it('a video can be played before sending; one this browser cannot read shows an icon and still goes', async () => {
+      const { fixture, host, inbox } = setup();
+      await settle(fixture);
+      const input = host.querySelector('[data-testid="video-input"]') as HTMLInputElement;
+      expect(input.accept).toBe('video/mp4');
+      // Not a real video: the browser fires `error` on its own time.
+      const created = spyOn(URL, 'createObjectURL').and.returnValue('blob:video-1');
+      const revoked = spyOn(URL, 'revokeObjectURL');
+      const composer = fixture.componentInstance as unknown as {
+        attachment: { (): { preview: string | null } | null };
+        dropPreview(pending: unknown): void;
+      };
+      const file = new File(['x'], 'demo.mp4', { type: 'video/mp4' });
+      const files = new DataTransfer();
+      files.items.add(file);
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      const video = preview(host)?.querySelector('video');
+      expect(created).toHaveBeenCalledOnceWith(file);
+      expect(video?.controls).toBeTrue();
+      expect(video?.getAttribute('src')).toBe('blob:video-1#t=0.1');
+      expect(preview(host)?.textContent).toContain('demo.mp4');
+
+      video!.dispatchEvent(new Event('error'));
+      await settle(fixture);
+      expect(composer.attachment()?.preview).toBeNull();
+      expect(preview(host)?.querySelector('video')).toBeNull();
+      expect(revoked).toHaveBeenCalledWith('blob:video-1');
+
+      await type(fixture, 'Así funciona');
+      await send(fixture);
+      expect(inbox.send.calls.mostRecent().args[1]).toEqual({
+        body: 'Así funciona',
+        attachments: [{ type: 'video', key: 'k/demo.mp4', filename: 'demo.mp4', mime: 'video/mp4' }],
+        client_request_id: jasmine.any(String),
+      });
+    });
+
+    it('a sticker shows itself and goes alone: the text stays in the box', async () => {
+      const { fixture, host, inbox, toast } = setup();
+      await choose(fixture, 'sticker', new File(['x'], 'foto.png'));
+      await choose(fixture, 'sticker', new File([new Uint8Array(500 * 1024 + 1)], 'grande.webp'));
+      expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(preview(host)).toBeNull();
+
+      await type(fixture, 'Para después');
+      await choose(fixture, 'sticker', new File(['x'], 'hola.webp', { type: 'image/webp' }));
+      expect(preview(host)?.querySelector('img')?.alt).toBe('Sticker por enviar');
+      expect(host.textContent).toContain('El sticker sale solo');
+      await send(fixture);
+      expect(inbox.uploadAttachment).toHaveBeenCalledOnceWith(5, 'sticker', jasmine.any(File));
+      expect(inbox.send).toHaveBeenCalledOnceWith(5, {
+        attachments: [{ type: 'sticker', key: 'k/hola.webp', filename: 'hola.webp', mime: 'image/webp' }],
+        client_request_id: jasmine.any(String),
+      });
+      expect(preview(host)).toBeNull();
+      expect(textarea(host).value).toBe('Para después');
+    });
+
+    it('an audio file goes alone, and its retry is not a second message', async () => {
+      const { fixture, host, inbox, toast } = setup();
+      await choose(fixture, 'audio', new File(['x'], 'cancion.wav'));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      inbox.send.and.returnValues(throwError(() => new Error('offline')), of({ id: 800, channel: 'whatsapp' }));
+      await choose(fixture, 'audio', new File(['x'], 'saludo.mp3', { type: 'audio/mpeg' }));
+      expect(preview(host)?.textContent).toContain('saludo.mp3');
+      await send(fixture);
+      await type(fixture, 'Otra cosa');
+      await send(fixture);
+      const [first, second] = inbox.send.calls.allArgs().map(([, request]) => request);
+      expect(second).toEqual(first);
+      expect(second.body).toBeUndefined();
+      expect(second.attachments[0].type).toBe('audio');
+      expect(textarea(host).value).toBe('Otra cosa');
     });
 
     it('a heavy file stopped without an answer talks about its size; a light one does not', async () => {
@@ -536,10 +613,14 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       expect(button(host, 'Adjuntar archivo')).toBeNull();
     });
 
-    it('outside the 24 h window there is no clip', async () => {
+    it('outside the 24 h window there is no clip nor free text, only the templates', async () => {
       const { fixture, host } = setup({ conversation: conversation({ window_open: false }) });
       await settle(fixture);
       expect(button(host, 'Adjuntar archivo')).toBeNull();
+      expect(host.querySelector('input[type="file"]')).toBeNull();
+      expect(textarea(host).disabled).toBeTrue();
+      expect(button(host, 'Enviar mensaje')!.disabled).toBeTrue();
+      expect(button(host, 'Enviar plantilla')!.disabled).toBeFalse();
       expect(host.querySelector('[data-testid="window-closed-templates"]')).not.toBeNull();
     });
   });

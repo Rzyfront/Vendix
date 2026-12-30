@@ -52,6 +52,8 @@ export interface LoyaltyCardView extends LoyaltyProgramView {
   can_redeem: boolean;
   rewards: Array<LoyaltyReward & { id: string; expires_at: string | null; reserved: boolean }>;
   movements: Array<{ kind: string; stamps: number; at: string; store_name: string; timezone: string | null }>;
+  /** Dónde se puede guardar hoy, además del enlace. */
+  wallets: { google: boolean };
   preferences: { promotions: boolean; notices: boolean };
   terms: { version: string | null; text: string[]; accepted_at: string | null };
 }
@@ -109,6 +111,11 @@ export class LoyaltyPublicService {
     return this.data(
       this.http.patch<{ data: LoyaltyCardView }>(`${this.url}/card/preferences`, change, this.with(token)),
     );
+  }
+
+  /** Enlace oficial de Google para guardarla. */
+  saveToGoogle(token: string): Observable<{ url: string }> {
+    return this.data(this.http.post<{ data: { url: string } }>(`${this.url}/card/google`, {}, this.with(token)));
   }
 
   close(token: string): Observable<{ closed: true }> {

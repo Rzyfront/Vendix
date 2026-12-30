@@ -96,6 +96,22 @@ export interface EnrollInput {
   session_customer_id?: number | null;
 }
 
+/** El avance y los premios que este enlace puede mostrar. */
+export interface CardProgress {
+  version: LoyaltyVersion;
+  stamps: number;
+  paused: boolean;
+  rewards: Array<{
+    id: string;
+    type: string;
+    name: string | null;
+    value: number | null;
+    max_discount: number | null;
+    expires_at: Date | null;
+    reserved: boolean;
+  }>;
+}
+
 interface Holder {
   customer_id: number;
   status: Exclude<LinkStatus, 'revoked'>;
@@ -593,6 +609,70 @@ export class LoyaltyCardsService {
     return card;
   }
 
+  /** La tarjeta de un pase; `null` si su enlace ya no vale. */
+  async findUsable(card_id: number): Promise<LoyaltyCard | null> {
+    const card = await this.prisma.loyalty_cards.findUnique({ where: { id: card_id }, include: CARD });
+    return !card || card.link_status === 'revoked' || card.account.status === 'closed' ? null : card;
+  }
+
+  /**
+   * §13.2 — la misma vista para la página y para la billetera: un enlace sin
+   * confirmar solo muestra lo hecho desde ese teléfono, sin premios.
+   */
+  async progress({ id, link_status, account }: LoyaltyCard): Promise<CardProgress> {
+    const whole = seesWholeCard(link_status);
+    const version = whole
+      ? account.cycle_version
+      : (account.program.current_version ?? account.cycle_version);
+    const [stamps, rewards] = await Promise.all([
+      whole ? account.stamps_balance : this.stampsOfThisPhone(id, account.id, version),
+      whole ? this.rewards(account.id) : [],
+    ]);
+    return {
+      version,
+      stamps: Math.min(Math.max(stamps, 0), version.stamps_required),
+      paused: whole && account.status === 'blocked',
+      rewards,
+    };
+  }
+
+  /** El regalo y las compras hechas desde ese teléfono; nada anterior. */
+  private async stampsOfThisPhone(card_id: number, account_id: number, version: LoyaltyVersion) {
+    const orders = await this.prisma.loyalty_card_orders.findMany({
+      where: { card_id },
+      select: { order_id: true },
+    });
+    const { _sum } = await this.prisma.loyalty_evaluations.aggregate({
+      where: {
+        account_id,
+        source_type: 'order',
+        source_id: { in: orders.map((row) => row.order_id) },
+      },
+      _sum: { net_stamps: true },
+    });
+    return version.welcome_stamps + (_sum.net_stamps ?? 0);
+  }
+
+  private async rewards(account_id: number): Promise<CardProgress['rewards']> {
+    const rows = await this.prisma.loyalty_rewards.findMany({
+      where: {
+        account_id,
+        status: { in: ['available', 'reserved'] },
+        OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }],
+      },
+      orderBy: [{ expires_at: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map((row) => ({
+      id: row.public_id,
+      type: row.reward_type,
+      name: row.product_name,
+      value: row.reward_value === null ? null : Number(row.reward_value),
+      max_discount: row.max_discount === null ? null : Number(row.max_discount),
+      expires_at: row.expires_at,
+      reserved: row.status === 'reserved',
+    }));
+  }
+
   /**
    * El enlace que abre la página. Con la sesión del dueño, uno sin confirmar se cambia
    * por el suyo (`card_token`): pudo crearlo otra persona, que todavía lo tiene. Uno ya
@@ -778,6 +858,11 @@ export class LoyaltyCardsService {
         },
       });
       await this.revokeUnproven(tx, target, id);
+      // Confirmado muestra más: el pase se vuelve a pintar.
+      await tx.loyalty_passes.updateMany({
+        where: { card_id: id, status: { in: ['created', 'installed'] } },
+        data: { content_version: { increment: 1 } },
+      });
       // Lo que la persona respondió en este enlace pasa a su tarjeta.
       const notices = card.notices_enabled ?? (first === 0 && card.link_status === 'unconfirmed' ? true : null);
       await tx.loyalty_accounts.update({
@@ -876,7 +961,8 @@ export class LoyaltyCardsService {
       data: { link_status: 'revoked', revoked_at: new Date(), token_enc: '', holder_name: null },
     });
     await tx.loyalty_passes.updateMany({
-      where: { card_id: { in: ids }, status: { in: ['created', 'installed'] } },
+      // También el que la persona quitó del celular: la billetera aún guarda su nombre.
+      where: { card_id: { in: ids }, status: { not: 'voided' } },
       data: { status: 'voided', content_version: { increment: 1 } },
     });
   }

@@ -12,6 +12,10 @@ import { LoyaltyCardsService } from './cards/loyalty-cards.service';
 import { LoyaltyCustomersService } from './cards/loyalty-customers.service';
 import { LoyaltyTurnService } from './cards/loyalty-turn.service';
 import { LoyaltyController } from './loyalty.controller';
+import { GooglePassPlatform } from './passes/google/google-pass.platform';
+import { GooglePassService } from './passes/google/google-pass.service';
+import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
+import { GoogleWalletLimiter } from './passes/google/google-wallet.limiter';
 import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
 import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
 import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalty-evaluate.queue';
@@ -28,6 +32,7 @@ import { IssuerWatchJob } from './passes/issuer-watch.job';
 import { LoyaltyIssuersController } from './passes/issuers.controller';
 import { IssuersService } from './passes/issuers.service';
 import { PassImagesService } from './passes/pass-images.service';
+import { PassLogoController } from './passes/pass-logo.controller';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
 import { LoyaltyCatalogService } from './programs/loyalty-catalog.service';
@@ -52,6 +57,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyCardsController,
     LoyaltySalesController,
     LoyaltyIssuersController,
+    PassLogoController,
   ],
   providers: [
     LoyaltySettingsService,
@@ -73,8 +79,17 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     IssuerWatchJob,
     PassImagesService,
     PassSyncJob,
-    // Sin billeteras conectadas la cola no toca la base; `fidelidad-google` agrega la suya.
-    { provide: PASS_PLATFORMS, useValue: [] },
+    { provide: GOOGLE_WALLET_URLS, useValue: GOOGLE_WALLET },
+    GoogleWalletLimiter,
+    GoogleWalletClient,
+    GooglePassPlatform,
+    GooglePassService,
+    // Para agregar otra billetera: implementar `PassPlatform` y sumarla aquí.
+    {
+      provide: PASS_PLATFORMS,
+      useFactory: (google: GooglePassPlatform) => [google],
+      inject: [GooglePassPlatform],
+    },
     LoyaltyStoreSettingsService,
     LoyaltyCatalogService,
     LoyaltyProgramsService,
@@ -88,6 +103,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyCardsService,
     IssuerResolver,
     PassImagesService,
+    GooglePassService,
   ],
 })
 export class LoyaltyModule {}

@@ -14,7 +14,7 @@ export type MessagingProviderName =
   | 'ses_email'
   | 'console';
 
-export type MessagingMediaType = 'image' | 'document' | 'audio' | 'video';
+export type MessagingMediaType = 'image' | 'document' | 'audio' | 'video' | 'sticker';
 
 export interface OutboundMedia {
   type: MessagingMediaType;

@@ -1,3 +1,4 @@
+import { ErrorCodes } from '../../../common/errors';
 import { LoyaltyTurnService } from '../../store/loyalty/cards/loyalty-turn.service';
 import { LoyaltyLimitsService } from './loyalty-limits.service';
 
@@ -95,5 +96,30 @@ describe('turno por celular (QUI-1492)', () => {
     expect(redis.values.size).toBe(0);
     const down = { set: jest.fn().mockRejectedValue(new Error('caído')) };
     await expect(new LoyaltyTurnService(down as never).run('x', async () => 5)).resolves.toBe(5);
+    await expect(new LoyaltyTurnService(down as never).first('x', 1_000)).resolves.toBe(true);
+  });
+
+  it('si el turno no llega, responde lo que pidió quien esperaba', async () => {
+    jest.useFakeTimers();
+    try {
+      const turns = new LoyaltyTurnService({ set: async () => null } as never);
+      for (const [busy, errorCode] of [
+        [undefined, 'LOYALTY_ENROLL_BUSY'],
+        [ErrorCodes.LOYALTY_WALLET_FAILED, 'LOYALTY_WALLET_FAILED'],
+      ] as const) {
+        const answer = expect(turns.run('x', async () => 5, busy)).rejects.toMatchObject({ errorCode });
+        await jest.advanceTimersByTimeAsync(11_000);
+        await answer;
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('en un mismo plazo solo cuenta el primero', async () => {
+    const turns = new LoyaltyTurnService(fakeRedis() as never);
+    expect([await turns.first('x', 1_000), await turns.first('x', 1_000), await turns.first('y', 1_000)]).toEqual([
+      true, false, true,
+    ]);
   });
 });

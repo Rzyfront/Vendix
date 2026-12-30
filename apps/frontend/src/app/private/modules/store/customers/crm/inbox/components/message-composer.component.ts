@@ -29,8 +29,8 @@ import { newClientRequestId } from '../crm-inbox.utils';
 import {
   ATTACHMENT_ACCEPT,
   CAPTION_MAX_LENGTH,
-  CrmFileType,
   attachmentProblem,
+  goesAlone,
 } from '../crm-attachment.utils';
 import { VOICE_NOTE_MAX_SECONDS, VoiceRecorder } from '../voice-recorder';
 import {
@@ -46,14 +46,24 @@ type ComposerMode = 'message' | 'note';
 interface PendingAttachment {
   type: CrmAttachmentType;
   file: File;
-  /** Local thumbnail of a photo. */
+  /** Local URL of a photo, video or sticker, to look at it before sending. */
   preview: string | null;
+  /** Shown when there is no preview. */
+  icon: string;
   title: string;
   /** Size of a file, length of a voice note. */
   detail: string;
-  /** A voice note is its own send: the text of the box never changes it. */
+  /** An audio or a sticker is its own send: the text of the box never changes it. */
   requestId?: string;
 }
+
+const ATTACHMENT_ICONS: Record<CrmAttachmentType, string> = {
+  image: 'image',
+  video: 'video',
+  audio: 'music-2',
+  document: 'file-text',
+  sticker: 'sticker',
+};
 
 /** 0:07, 4:59. */
 function clock(seconds: number): string {
@@ -115,8 +125,8 @@ function sendErrorText(error: unknown, uploading: File | null): string {
  * click or a retry after a network error never sends twice.
  *
  * QUI-1524: one photo, video or document per message, with the text as its caption.
- * The file is uploaded when it is sent, not when it is chosen. A voice note
- * goes alone (WhatsApp gives it no caption): the text of the box stays.
+ * The file is uploaded when it is sent, not when it is chosen. An audio and a
+ * sticker go alone (WhatsApp gives them no caption): the text of the box stays.
  */
 @Component({
   selector: 'app-crm-message-composer',
@@ -232,18 +242,30 @@ function sendErrorText(error: unknown, uploading: File | null): string {
 
       @if (mode() === 'message' && attachment(); as pending) {
         <div
-          class="mb-2 flex items-center gap-3 rounded-xl border border-[var(--color-border)] bg-surface p-2"
+          class="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--color-border)] bg-surface p-2"
           data-testid="attachment-preview"
         >
-          @if (pending.preview) {
+          @if (pending.preview && pending.type === 'video') {
+            <!-- «#t» makes Safari paint a first frame. -->
+            <video
+              class="h-40 w-60 max-w-full rounded-lg bg-black object-contain"
+              controls
+              playsinline
+              preload="metadata"
+              aria-label="Video por enviar"
+              [src]="pending.preview + '#t=0.1'"
+              (error)="dropPreview(pending)"
+            ></video>
+          } @else if (pending.preview) {
             <img
               [src]="pending.preview"
-              alt="Foto por enviar"
-              class="h-14 w-14 shrink-0 rounded-lg object-cover"
+              [alt]="pending.type === 'sticker' ? 'Sticker por enviar' : 'Foto por enviar'"
+              class="h-14 w-14 shrink-0 rounded-lg"
+              [class]="pending.type === 'sticker' ? 'object-contain' : 'object-cover'"
             />
           } @else {
             <span class="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <app-icon [name]="pending.type === 'video' ? 'video' : pending.type === 'audio' ? 'mic' : 'file-text'" [size]="24"></app-icon>
+              <app-icon [name]="pending.icon" [size]="24"></app-icon>
             </span>
           }
           <div class="min-w-0 flex-1">
@@ -319,7 +341,7 @@ function sendErrorText(error: unknown, uploading: File | null): string {
               type="button"
               class="flex h-10 w-10 items-center justify-center rounded-md text-primary hover:bg-primary/10 disabled:opacity-50"
               aria-label="Adjuntar archivo"
-              title="Adjuntar foto, video o documento"
+              title="Adjuntar foto, video, audio, documento o sticker"
               aria-haspopup="menu"
               [attr.aria-expanded]="attachMenuOpen()"
               [disabled]="textDisabled()"
@@ -355,10 +377,28 @@ function sendErrorText(error: unknown, uploading: File | null): string {
                   type="button"
                   role="menuitem"
                   class="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[var(--color-text-primary)] hover:bg-primary/5"
+                  (click)="attachMenuOpen.set(false); audioInput.click()"
+                >
+                  <app-icon name="music-2" [size]="16" class="text-primary"></app-icon>
+                  Audio
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[var(--color-text-primary)] hover:bg-primary/5"
                   (click)="attachMenuOpen.set(false); documentInput.click()"
                 >
                   <app-icon name="file-text" [size]="16" class="text-primary"></app-icon>
                   Documento
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-[var(--color-text-primary)] hover:bg-primary/5"
+                  (click)="attachMenuOpen.set(false); stickerInput.click()"
+                >
+                  <app-icon name="sticker" [size]="16" class="text-primary"></app-icon>
+                  Sticker
                 </button>
               </div>
             }
@@ -379,12 +419,28 @@ function sendErrorText(error: unknown, uploading: File | null): string {
               (change)="onFile('video', videoInput)"
             />
             <input
+              #audioInput
+              type="file"
+              class="hidden"
+              data-testid="audio-input"
+              [accept]="accept.audio"
+              (change)="onFile('audio', audioInput)"
+            />
+            <input
               #documentInput
               type="file"
               class="hidden"
               data-testid="document-input"
               [accept]="accept.document"
               (change)="onFile('document', documentInput)"
+            />
+            <input
+              #stickerInput
+              type="file"
+              class="hidden"
+              data-testid="sticker-input"
+              [accept]="accept.sticker"
+              (change)="onFile('sticker', stickerInput)"
             />
           </div>
         }
@@ -450,7 +506,7 @@ function sendErrorText(error: unknown, uploading: File | null): string {
         } @else if (voice.active()) {
           Nada se envía hasta que toques enviar.
         } @else if (keepsText()) {
-          La nota de voz sale sola; tu texto se queda aquí.
+          {{ attachment()?.type === 'sticker' ? 'El sticker sale solo' : 'El audio sale solo' }}; tu texto se queda aquí.
         } @else if (captionTooLong()) {
           <span class="text-error" data-testid="caption-too-long">El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo para enviar.</span>
         } @else {
@@ -557,22 +613,24 @@ export class MessageComposerComponent {
     () => this.mode() === 'message' && this.attachment() !== null,
   );
 
-  private readonly sendsVoice = computed(
-    () => this.sendsAttachment() && this.attachment()?.type === 'audio',
-  );
+  /** An audio or a sticker: it takes no text. */
+  private readonly sendsAlone = computed(() => {
+    const pending = this.attachment();
+    return this.sendsAttachment() && pending !== null && goesAlone(pending.type);
+  });
 
-  /** Text written while a voice note waits for its retry. */
-  protected readonly keepsText = computed(() => this.sendsVoice() && this.draft().trim().length > 0);
+  /** Text in the box that does not go with the file. */
+  protected readonly keepsText = computed(() => this.sendsAlone() && this.draft().trim().length > 0);
 
   protected readonly maxLength = computed(() =>
-    this.sendsAttachment() && !this.sendsVoice() ? CAPTION_MAX_LENGTH : MAX_LENGTH,
+    this.sendsAttachment() && !this.sendsAlone() ? CAPTION_MAX_LENGTH : MAX_LENGTH,
   );
 
   /** Text written before choosing the file. */
   protected readonly captionTooLong = computed(
     () =>
       this.sendsAttachment() &&
-      !this.sendsVoice() &&
+      !this.sendsAlone() &&
       this.draft().trim().length > CAPTION_MAX_LENGTH,
   );
 
@@ -612,7 +670,7 @@ export class MessageComposerComponent {
   protected readonly placeholder = computed(() => {
     if (this.mode() === 'note') return 'Escribe una nota para tu equipo…';
     if (this.windowClosed()) return 'Usa una plantilla para escribirle';
-    if (this.attachment() && !this.sendsVoice()) return 'Agrega un texto (opcional)…';
+    if (this.attachment() && !this.sendsAlone()) return 'Agrega un texto (opcional)…';
     return 'Escribe un mensaje…';
   });
 
@@ -672,8 +730,8 @@ export class MessageComposerComponent {
     const id = conversation.id;
     const note = this.mode() === 'note';
     const pending = note ? null : this.attachment();
-    const voice = pending?.type === 'audio';
-    const body = voice ? '' : this.draft().trim();
+    const alone = pending !== null && goesAlone(pending.type);
+    const body = alone ? '' : this.draft().trim();
     const requestId = pending?.requestId ?? this.requestId;
     const run = ++this.sendRun;
     this.sending.set(true);
@@ -686,7 +744,7 @@ export class MessageComposerComponent {
           : await firstValueFrom(this.inbox.send(id, { body, client_request_id: requestId }));
       // Cancelled, or another chat is open now: its draft and thread stay as they are.
       if (!message || run !== this.sendRun) return;
-      if (!voice) this.resetDraft();
+      if (!alone) this.resetDraft();
       if (pending) this.clearAttachment();
       this.sent.emit(message);
     } catch (error) {
@@ -766,6 +824,7 @@ export class MessageComposerComponent {
       type: 'audio',
       file,
       preview: null,
+      icon: 'mic',
       title: 'Nota de voz',
       detail,
       requestId: newClientRequestId(),
@@ -773,7 +832,7 @@ export class MessageComposerComponent {
     await this.submit();
   }
 
-  protected onFile(type: CrmFileType, input: HTMLInputElement): void {
+  protected onFile(type: CrmAttachmentType, input: HTMLInputElement): void {
     const file = input.files?.[0];
     // Choosing the same file again must fire `change` too.
     input.value = '';
@@ -787,11 +846,20 @@ export class MessageComposerComponent {
     this.attachment.set({
       type,
       file,
-      preview: type === 'image' ? URL.createObjectURL(file) : null,
+      preview: ['image', 'video', 'sticker'].includes(type) ? URL.createObjectURL(file) : null,
+      icon: ATTACHMENT_ICONS[type],
       title: file.name,
       detail: formatFileSize(file.size),
+      ...(goesAlone(type) ? { requestId: newClientRequestId() } : {}),
     });
     this.textarea()?.nativeElement.focus();
+  }
+
+  /** This browser cannot play it: the icon takes its place. The API decides if it goes. */
+  protected dropPreview(pending: PendingAttachment): void {
+    if (!pending.preview || this.attachment() !== pending) return;
+    URL.revokeObjectURL(pending.preview);
+    this.attachment.set({ ...pending, preview: null });
   }
 
   /** The X: also stops an upload in progress. The text stays. */
