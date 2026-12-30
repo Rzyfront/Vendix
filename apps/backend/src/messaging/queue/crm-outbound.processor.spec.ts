@@ -100,6 +100,30 @@ describe('CrmOutboundProcessor', () => {
     });
   });
 
+  describe('QUI-1524 · files sent from the inbox', () => {
+    const media = [
+      { type: 'document', mime: 'application/pdf', filename: 'c.pdf', s3_key: 'org/c.pdf', size_bytes: 9 },
+    ];
+
+    it('signs the stored key right before sending, with the text as caption', async () => {
+      const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed/c.pdf') };
+      const { processor, messaging } = setup(row({ media }), undefined, s3);
+      await processor.process(job());
+      expect((messaging.send as jest.Mock).mock.calls[0][0]).toMatchObject({
+        body: 'Hola',
+        media: [{ type: 'document', url: 'https://signed/c.pdf', filename: 'c.pdf' }],
+      });
+    });
+
+    it('never sends the caption alone when the link cannot be signed: the job retries', async () => {
+      const s3 = { getPresignedUrl: jest.fn().mockRejectedValue(new Error('no credentials')) };
+      const { processor, prisma, messaging } = setup(row({ media }), undefined, s3);
+      await expect(processor.process(job())).rejects.toThrow('no credentials');
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+      expect(messaging.send).not.toHaveBeenCalled();
+    });
+  });
+
   it('publishes nothing when the guarded update changed no row', async () => {
     const { processor, prisma, events } = setup();
     prisma.crm_messages.updateMany

@@ -2,6 +2,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '../../../../../common/responses/response.module';
 import { EmailModule } from '../../../../../email/email.module';
 import { CrmConversationsController } from './crm-conversations.controller';
+import { CrmAttachmentsService } from './crm-attachments.service';
 import { CrmAgentModule } from '../agent/crm-agent.module';
 import {
   CrmEmailsController,
@@ -59,6 +60,7 @@ import { createQuickReplyTools } from '../../../../../ai-engine/tools/domains/st
     ChatOrdersController,
   ],
   providers: [
+    CrmAttachmentsService,
     CrmEmailsService,
     CrmEmailResendLimiter,
     CrmEmailReplyReceiverService,
