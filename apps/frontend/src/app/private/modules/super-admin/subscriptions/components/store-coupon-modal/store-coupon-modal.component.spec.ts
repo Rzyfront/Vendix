@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { RewardsAdminService } from '../../services/rewards-admin.service';
 import { StoreCouponModalComponent } from './store-coupon-modal.component';
 
@@ -28,6 +29,16 @@ describe('StoreCouponModalComponent (QUI-1531)', () => {
         provideZonelessChangeDetection(),
         { provide: RewardsAdminService, useValue: api },
         { provide: ToastService, useValue: jasmine.createSpyObj('toast', ['success', 'error']) },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => undefined,
+            format: String,
+            currencyFormatStyle: () => 'dot_comma',
+            currencyDecimals: () => 0,
+            currentCurrency: () => null,
+          },
+        },
       ],
     });
     fixture = TestBed.createComponent(StoreCouponModalComponent);
