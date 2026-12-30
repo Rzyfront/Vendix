@@ -394,8 +394,8 @@ export class ImportRowsArchive {
   /**
    * A retry holds the copy of its parent (`parentKey`) and copies nothing,
    * unless the person wrote something by hand in it (another table, or rows of
-   * one it brought): nobody else has those rows, so it keeps a copy of its own
-   * with the ones of the parent and them.
+   * one it brought) or a page was read again in it (u5-59): nobody else has
+   * those rows, so it keeps a copy of its own with the ones of the parent and them.
    */
   async secureRetry(
     run: ImportRowsRun,
@@ -403,10 +403,16 @@ export class ImportRowsArchive {
     parentKey: string,
     { added, own }: Pick<HandWrittenRows, 'added' | 'own'>,
   ): Promise<void> {
-    if (added.length) {
+    // What this retry read itself: the parent's batches are not here.
+    const read = batchesOf(source.ai_batches).filter((b) => b.status === 'saved');
+    if (added.length || read.length) {
       // A key the parent also used for another table: here it is the one of this import.
       const parents = (await this.copyOf(parentKey)).filter((row) => !own.includes(row.table_key));
-      await this.keep(run, source, [...parents, ...added]);
+      await this.keep(run, source, [
+        ...(await this.readAgain(run, source, read, parents.filter((row) => !isHandWritten(row)))),
+        ...parents.filter(isHandWritten),
+        ...added,
+      ]);
     } else if (source.archive_rows_key && source.archive_rows_key !== parentKey) {
       // An earlier attempt kept a table that was emptied since then.
       await this.dropOwn(run, source, source.archive_rows_key, parentKey);
@@ -550,9 +556,19 @@ export class ImportRowsArchive {
       rows = (await this.copyOf(kept)).filter((row) => !isHandWritten(row));
       if (!inherited.length) return rows;
     }
+    // What this part read again after the cut goes over it.
+    return this.readAgain(run, source, own, rows);
+  }
+
+  /** `rows` with what those batches read over them. */
+  private async readAgain(
+    run: Owner,
+    source: Pick<ImportRowsSource, 'id'>,
+    batches: readonly ImportAiBatch[],
+    rows: readonly ImportReadRow[],
+  ): Promise<ImportReadRow[]> {
     try {
-      // What this part read again after the cut goes over it.
-      return await this.joined(run, own, rows);
+      return await this.joined(run, batches, rows);
     } catch (error) {
       throw isS3NotFoundError(error) ? this.gone(source) : error;
     }

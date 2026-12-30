@@ -59,7 +59,7 @@ import {
   type ImportRereadBatch,
 } from '../../analysis/import-reread-rescue.service';
 import { aiTablePeers, isClassified } from '../../analysis/ai-table-groups';
-import { dropHalfBatch, isEmptiedTable, withoutEmptied } from '../../analysis/import-half-read';
+import { dropHalfBatch, dropHeaderOf, isEmptiedTable, wasTargetAsked, withoutEmptied } from '../../analysis/import-half-read';
 import { ImportAiTablesService } from '../../analysis/import-ai-tables.service';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
@@ -2092,33 +2092,54 @@ class ReadJob {
     return !!last && !!mine && last !== mine;
   }
 
-  /** The header of a page without tables, to the last table read before it; `false` when there is none of its invoice. */
+  /**
+   * The header of a page without tables, to the last table read before it that
+   * loads something of its invoice; `false` when there is none of its invoice.
+   */
   protected async attachHeader(source: SourceState, page: number, pairs: HeaderPairs): Promise<boolean> {
-    const tables = ((await this.d.prisma.import_tables.findMany({
-      where: { run_id: this.runRow.id, source_id: source.row.id, is_manual: false },
+    const id = await this.headerTable(source, page, pairs, this.d.prisma);
+    if (id === null) return false;
+    await this.setTableMeta(id, null, pairs);
+    return true;
+  }
+
+  protected async headerTable(source: SourceState, page: number, pairs: HeaderPairs, db: ImportDb): Promise<bigint | null> {
+    const mine = { run_id: this.runRow.id, store_id: this.runRow.store_id };
+    const tables = ((await db.import_tables.findMany({
+      where: { ...mine, source_id: source.row.id, is_manual: false },
       orderBy: { id: 'asc' },
-      select: { id: true, table_key: true, document_header: true, decided_by: true },
-    })) as { id: bigint; table_key: string; document_header: unknown; decided_by: unknown }[])
+      select: { id: true, table_key: true, status: true, document_header: true, decided_by: true },
+    })) as { id: bigint; table_key: string; status: string; document_header: unknown; decided_by: unknown }[])
       // One left without rows with its page does not load: the header would go with it.
       .filter((t) => !isStagingTableReplaced(t) && !isEmptiedTable(t))
       .map((t) => ({ ...t, page: documentTablePage({ table_key: t.table_key, is_manual: false }) }))
       .filter((t): t is typeof t & { page: number } => t.page !== null && t.page <= page)
       .sort((a, b) => a.page - b.page);
     const last = tables[tables.length - 1];
-    if (!last || this.otherInvoice(tables.map((t) => t.document_header), pairs)) return false;
-    await this.setTableMeta(last.id, null, pairs);
-    return true;
+    if (!last || this.otherInvoice(tables.map((t) => t.document_header), pairs)) return null;
+    // A page that says no number goes on with the invoice of the one before.
+    let number: string | undefined;
+    const numbers = tables.map((t) => (number = documentNumbers(t.document_header).pop() ?? number));
+    for (let i = tables.length - 1; i >= 0; i -= 1) {
+      if (numbers[i] && number && numbers[i] !== number) break;
+      if (STAGING_IGNORED_TABLE_STATUSES.includes(tables[i].status)) continue;
+      const loads = await db.import_staging_rows.count({ where: { ...mine, table_id: tables[i].id, excluded: false } });
+      if (loads > 0) return tables[i].id;
+    }
+    // All the invoice was left out: its data stay with it, in case it comes back.
+    return last.id;
   }
 
   /** Column names of a new table (never overwrites a mapping) and its header. */
-  private async setTableMeta(
+  protected async setTableMeta(
     tableId: bigint,
     headers: string[] | null,
     documentHeader: HeaderPairs | null,
     extra: Record<string, unknown> = {},
+    db: ImportDb = this.d.prisma,
   ): Promise<void> {
-    const current = (await this.d.prisma.import_tables.findFirst({
-      where: { id: tableId, run_id: this.runRow.id },
+    const current = (await db.import_tables.findFirst({
+      where: { id: tableId, run_id: this.runRow.id, store_id: this.runRow.store_id },
       select: { column_map: true, document_header: true },
     })) as { column_map: unknown; document_header: unknown } | null;
     const data: Record<string, unknown> = { ...extra };
@@ -2130,7 +2151,7 @@ class ReadJob {
     const merged = documentHeader ? mergeDocumentHeader(current?.document_header, documentHeader) : null;
     if (merged) data.document_header = json(merged);
     if (!Object.keys(data).length) return;
-    await this.saveTable(tableId, data);
+    await this.saveTable(tableId, data, db);
   }
 
   /**
@@ -2867,8 +2888,10 @@ class RereadJob extends ReadJob {
    * A page that left no table in the first reading was never classified: it
    * goes through the cascade once, like the others did, with the module the
    * import came from. What it cannot decide asks its module when the read
-   * closes (`closeAiRead`). The pages that had a module, an answer or a card
-   * are not here: nothing is classified, nor charged, twice.
+   * closes (`closeAiRead`). Also the pages a cut job had already saved
+   * (`to_classify`): the ones it got to classify say so in their table. The
+   * pages that had a module, an answer or a card are not here: nothing is
+   * classified, nor charged, twice.
    */
   private async classifyNew(): Promise<void> {
     const { aiTables } = this.d;
@@ -2932,6 +2955,7 @@ class RereadJob extends ReadJob {
         ai_batches: true,
       },
     })) as (SourceRow & { storage_status: string })[];
+    await this.loadUnclassified(rows);
     const failures = await this.sourceFailuresBefore();
     const units: RereadUnit[] = [];
     const bySource: ImportAiEstimate['by_source'] = [];
@@ -2976,6 +3000,19 @@ class RereadJob extends ReadJob {
       provider_note: null,
     };
     return units;
+  }
+
+  /** What this same reread saved and did not get to classify, if its job was cut (u5-59). */
+  private async loadUnclassified(rows: readonly SourceRow[]): Promise<void> {
+    const ids = rows.flatMap((row) =>
+      asBatches(row.ai_batches).flatMap((b: ImportRereadBatch) => (this.isMine(b) ? (b.to_classify ?? []).map(BigInt) : [])),
+    );
+    if (!ids.length) return;
+    const tables = (await this.d.prisma.import_tables.findMany({
+      where: { run_id: this.runRow.id, id: { in: ids } },
+      select: { id: true, decided_by: true },
+    })) as { id: bigint; decided_by: unknown }[];
+    tables.filter((t) => !isStagingTableReplaced(t)).forEach((t) => this.unclassified.add(t.id));
   }
 
   private isMine(batch: ImportAiBatch): boolean {
@@ -3348,10 +3385,11 @@ class RereadJob extends ReadJob {
   /**
    * Neither the cascade nor the person ever said, or was asked, where the page
    * goes. One question speaks for all the pages of its group, and one that was
-   * withdrawn (its pages were left out) was asked all the same (u5-43).
+   * withdrawn (its pages were left out) was asked all the same (u5-43), also
+   * when its card left with the rows of a page half read (`wasTargetAsked`).
    */
   private async isUnseen(old: readonly StagedPageTable[]): Promise<boolean> {
-    if (old.some(({ table }) => table.target_key || isClassified(table) || STAGING_IGNORED_TABLE_STATUSES.includes(table.status))) return false;
+    if (old.some(({ table }) => table.target_key || isClassified(table) || wasTargetAsked(table) || STAGING_IGNORED_TABLE_STATUSES.includes(table.status))) return false;
     if (!old.length) return true;
     const tables = (await this.d.prisma.import_tables.findMany({
       where: { run_id: this.runRow.id },
@@ -3396,7 +3434,7 @@ class RereadJob extends ReadJob {
    */
   private async commitBatch(
     source: SourceState,
-    entry: ImportAiBatch,
+    entry: ImportRereadBatch,
     swaps: PageSwap[],
     failed: ReadonlyMap<number, ImportAiBatchReason>,
     truncated: boolean,
@@ -3404,6 +3442,12 @@ class RereadJob extends ReadJob {
     const back = this.snapshot(source, entry);
     const pages = swaps.map((s) => s.page);
     const created = swaps.flatMap((s) => s.created);
+    const toClassify = created.filter((id) => this.unclassified.has(id)).map(String);
+    const close = (read: number[]) => {
+      this.closeBatch(source, entry, read, failed, truncated);
+      // In the same write: if the job is cut before classifying them, the next one knows.
+      if (entry.status === 'saved' && toClassify.length) entry.to_classify = toClassify;
+    };
     const replaced = swaps.flatMap((s) => s.old.map(({ table }) => table.id));
     const regrouped = await this.steady('documents', () =>
       this.d.staging.documentTables(this.runRow as unknown as StagingRunRecord, replaced),
@@ -3414,7 +3458,7 @@ class RereadJob extends ReadJob {
         back();
         // First what was read: without it the pages keep what they had.
         await this.keepRead(entry, swaps.flatMap((s) => s.read));
-        this.closeBatch(source, entry, pages, failed, truncated);
+        close(pages);
         await this.d.prisma.$transaction(
           async (tx: Prisma.TransactionClient) => {
             // First the batch: it only passes while the run is this job's.
@@ -3438,7 +3482,7 @@ class RereadJob extends ReadJob {
         this.unclosed = true;
         return;
       }
-      this.closeBatch(source, entry, landed ? pages : [], failed, truncated);
+      close(landed ? pages : []);
       if (!landed) {
         await this.discard(created);
         return;
@@ -3454,6 +3498,22 @@ class RereadJob extends ReadJob {
     // failed): the document its new table says.
     const last = created[created.length - 1];
     if (last !== undefined && (!regrouped || regrouped.length)) this.regrouped.set(last, regrouped ?? []);
+  }
+
+  /**
+   * What a page says of its document, read again: it leaves the table that had
+   * it (maybe one that no longer loads) and goes to the one that has it now,
+   * both at once, so it is neither lost nor in two of them (u5-59).
+   */
+  protected override async attachHeader(source: SourceState, page: number, pairs: HeaderPairs): Promise<boolean> {
+    const mine = { run_id: this.runRow.id, store_id: this.runRow.store_id };
+    return this.d.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const id = await this.headerTable(source, page, pairs, tx);
+      if (id === null) return false;
+      await dropHeaderOf(tx, mine, source.row.id, [page]);
+      await this.setTableMeta(id, null, pairs, {}, tx);
+      return true;
+    });
   }
 
   /** The old rows of a page leave and what was decided about them follows its new table. */
@@ -3792,6 +3852,8 @@ class RereadJob extends ReadJob {
         delete b.staged_from;
         delete (b as ImportRereadBatch).asked;
       }
+      // Classified by now, or asked when the read closes.
+      for (const b of source.batches) if (this.isMine(b)) delete (b as ImportRereadBatch).to_classify;
       const kept = await this.steady(`source=${source.row.id} batches`, async () => {
         await this.persist(source);
         return true;

@@ -431,21 +431,22 @@ export class ImportSplitService implements ImportSplitStage {
       return { kind: 'split', row_limit: this.splitLimit(run, rows) };
     }
 
-    const staged = await this.stagedRows(run.id);
-    if ((await this.loadRows(run.id)) <= IMPORT_MAX_ROWS) {
+    const toLoad = await this.loadRows(run.id);
+    if (toLoad <= IMPORT_MAX_ROWS) {
       await clearSplitMark(this.prisma, run);
       return { kind: 'not_needed' };
     }
     if (await this.hasUnsolvedPages(run.id, (await this.readLimit(run as unknown as StagingRunRecord)).live_ids)) {
       // Whole, with «Dividir» still offered: once they are solved the cut runs.
       return this.leaveWhole(run, {
-        rows: staged,
+        rows: toLoad,
         max: IMPORT_MAX_ROWS,
         split_max: IMPORT_SPLIT_MAX_ROWS,
         can_split: null,
         reason: UNSOLVED_PAGES_MESSAGE,
       }, UNSOLVED_PAGES_DETAIL);
     }
+    const staged = await this.stagedRows(run.id);
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] }, NOT: ADVANCES_TABLE_WHERE },
       select: {

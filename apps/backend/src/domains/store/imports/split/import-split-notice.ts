@@ -17,6 +17,9 @@ import { IMPORT_COUNTED_STORAGE, importFilesRowLimit, type ImportCountedSource }
 export const UNSOLVED_PAGES_MESSAGE =
   'Quedaron páginas sin leer. Antes de dividir, vuelve a leerlas, escríbelas a mano o exclúyelas.';
 
+/** Over the cap with the pages solved, and a file nobody analyzed: «Dividir» would not cut either. */
+const UNREAD_FILE_MESSAGE = 'Hay un archivo sin analizar. Analízalo antes de dividir.';
+
 /** Key of `import_runs.error_detail` with why the import waits. Internal: no view reads it. */
 const SPLIT_WAITS_KEY = 'split_waits';
 const UNSOLVED_PAGES = 'unsolved_pages';
@@ -132,6 +135,21 @@ export async function unreadFiles(db: Db, runId: number, live: readonly number[]
   return unread;
 }
 
+/** Some live file was never analyzed, or its rows or its pages for the AI are not in the preview. */
+async function hasUnreadFile(db: Db, run: StagingRunRecord, live: readonly number[]): Promise<boolean> {
+  return importPendingAnalysis(run).some((id) => live.includes(id)) || (await unreadFiles(db, run.id, live)).length > 0;
+}
+
+/**
+ * Whether something of the import is still to be read: with it, the notice
+ * stays although what is there fits. The only rule, for an edit and for the
+ * end of a read (u5-59).
+ */
+export async function hasSomethingUnread(db: Db, run: StagingRunRecord): Promise<boolean> {
+  const { live_ids } = importFilesRowLimit(run, await splitSources(db, run.id));
+  return (await hasUnsolvedPages(db, run.id, live_ids)) || (await hasUnreadFile(db, run, live_ids));
+}
+
 /** Nothing to split: the run goes on as a plain run. */
 export async function clearSplitMark(db: Db, run: { id: number; split_group_id?: string | null }): Promise<void> {
   await db.import_runs.updateMany({
@@ -164,10 +182,7 @@ export async function closeSolvedNotice(
     await refreshNotice(db, decisions, run, limit);
     return;
   }
-  const { live_ids } = importFilesRowLimit(run, await splitSources(db, run.id));
-  if (importPendingAnalysis(run).some((id) => live_ids.includes(id))) return;
-  if (await hasUnsolvedPages(db, run.id, live_ids)) return;
-  if ((await unreadFiles(db, run.id, live_ids)).length > 0) return;
+  if (await hasSomethingUnread(db, run)) return;
   await releaseNotice(db, decisions, run);
 }
 
@@ -184,13 +199,18 @@ export async function releaseNotice(db: Db, decisions: NoticeCards, run: Staging
 
 /**
  * Still over the cap: the card and the import stay, with the rows there are
- * now, and say that pages are missing only while they are. «Dividir» is
- * offered while two parts can hold them, and only the person cuts (u5-43).
+ * now, and say that pages, or a file, are missing only while they are.
+ * «Dividir» is offered while two parts can hold them, and only the person cuts
+ * (u5-43).
  */
 export async function refreshNotice(db: Db, decisions: NoticeCards, run: StagingRunRecord, limit: ImportRowLimit): Promise<void> {
   const { live_ids } = importFilesRowLimit(run, await splitSources(db, run.id));
-  const unsolved = await hasUnsolvedPages(db, run.id, live_ids);
-  const row_limit: ImportRowLimit = unsolved && limit.can_split === null ? { ...limit, reason: UNSOLVED_PAGES_MESSAGE } : limit;
+  let reason: string | undefined;
+  if (limit.can_split === null) {
+    if (await hasUnsolvedPages(db, run.id, live_ids)) reason = UNSOLVED_PAGES_MESSAGE;
+    else if (await hasUnreadFile(db, run, live_ids)) reason = UNREAD_FILE_MESSAGE;
+  }
+  const row_limit: ImportRowLimit = reason ? { ...limit, reason } : limit;
   await decisions.ensure(run, rowLimitCard(row_limit));
   await db.import_runs.updateMany({
     where: { id: run.id, revision: run.revision },

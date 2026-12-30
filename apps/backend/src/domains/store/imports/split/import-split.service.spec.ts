@@ -697,6 +697,14 @@ describe('ImportSplitService · páginas sin resolver (u5-34)', () => {
     await expect(h.service.closeStructure({ id: 10 })).resolves.toEqual({ kind: 'not_needed' });
   });
 
+  it('el aviso de las páginas sin leer dice desde el principio las filas por cargar, no las excluidas (u5-59)', async () => {
+    const h = unitHarness({ sources: [sheet, failed] });
+    const run = { ...h.run, split_group_id: GROUP, split_part: 1 };
+    h.prisma.import_runs.findFirst.mockImplementation(async (args: any) => (args.where.split_group_id ? null : run));
+    h.prisma.import_staging_rows.count.mockImplementation((async (args: any) => (args.where.excluded === false ? 50_300 : 50_500)) as never);
+    await expect(h.service.closeStructure({ id: 10 })).resolves.toMatchObject({ kind: 'row_limit', row_limit: { rows: 50_300, can_split: null, reason: UNSOLVED_PAGES_MESSAGE } });
+  });
+
   it('el aviso decía que no cabía ni dividida y ya no es así: «Dividir» vuelve a contar (u5-43)', async () => {
     const row_limit = { rows: 100_500, max: 50_000, split_max: 100_000, can_split: false, reason: 'Hay 100.500 filas por cargar' };
     const run = { ...reviewing, error_detail: { row_limit, split_waits: 'unsolved_pages' } };
