@@ -292,6 +292,23 @@ describe('CrmAttachmentsService (QUI-1524)', () => {
       }
     });
 
+    it('animado de muchos cuadros (más de 40 megapíxeles en total): se guarda tal cual', async () => {
+      const { service, stored } = setup();
+      const frames = await Promise.all(
+        Array.from({ length: 160 }, (_, i) =>
+          still(512, 512)
+            .linear([0, 0, 0, 1], [(i * 97) % 256, (i * 53) % 256, (i % 2) * 255, 0])
+            .png({ compressionLevel: 1 })
+            .toBuffer(),
+        ),
+      );
+      const content = await sharp(frames, { join: { animated: true } }).webp({ loop: 0, effort: 0 }).toBuffer();
+      const { pages } = await sharp(content).metadata();
+      expect(pages! * 512 * 512).toBeGreaterThan(40_000_000);
+      const result = await service.upload(7, 'sticker', fileOf('largo.webp', content));
+      expect(stored.get(result.key)!.body.equals(content)).toBe(true);
+    });
+
     it('de otra medida: queda de 512 px, con fondo transparente y sin perder el movimiento', async () => {
       const { service, stored } = setup();
       const wide = await service.upload(7, 'sticker', fileOf('a.webp', await still(300, 100).webp().toBuffer()));

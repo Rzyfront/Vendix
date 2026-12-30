@@ -166,7 +166,10 @@ export class CrmAttachmentsService {
     const filename = `${fileStem(original) || 'sticker'}.webp`;
     // `animated` reads every frame: without it only the first one is left.
     const options = { animated: true, limitInputPixels: IMAGE_MAX_INPUT_PIXELS };
-    const metadata = await sharp(source, options).metadata().catch(unreadableSticker);
+    // Only the header: the frames of a valid sticker may add up to more pixels.
+    const metadata = await sharp(source, { ...options, limitInputPixels: false })
+      .metadata()
+      .catch(unreadableSticker);
     if (metadata.format !== 'webp') return unreadableSticker();
     const moves = (metadata.pages ?? 1) > 1;
     const maxBytes = moves ? CRM_ATTACHMENT_MAX_BYTES.sticker : CRM_STILL_STICKER_MAX_BYTES;
