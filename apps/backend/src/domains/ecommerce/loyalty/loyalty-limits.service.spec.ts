@@ -95,5 +95,13 @@ describe('turno por celular (QUI-1492)', () => {
     expect(redis.values.size).toBe(0);
     const down = { set: jest.fn().mockRejectedValue(new Error('caído')) };
     await expect(new LoyaltyTurnService(down as never).run('x', async () => 5)).resolves.toBe(5);
+    await expect(new LoyaltyTurnService(down as never).first('x', 1_000)).resolves.toBe(true);
+  });
+
+  it('en un mismo plazo solo cuenta el primero', async () => {
+    const turns = new LoyaltyTurnService(fakeRedis() as never);
+    expect([await turns.first('x', 1_000), await turns.first('x', 1_000), await turns.first('y', 1_000)]).toEqual([
+      true, false, true,
+    ]);
   });
 });

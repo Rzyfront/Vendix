@@ -36,6 +36,16 @@ export class LoyaltyTurnService {
     }
   }
 
+  /** `true` la primera vez en ese plazo. Sin Redis, siempre. */
+  async first(name: string, within_ms: number): Promise<boolean> {
+    try {
+      return (await this.redis.set(`loyalty:first:${name}`, '1', 'PX', within_ms, 'NX')) === 'OK';
+    } catch (error) {
+      this.logger.warn(`Sin plazo por Redis: ${(error as Error).message}`);
+      return true;
+    }
+  }
+
   private async take(key: string, owner: string): Promise<boolean> {
     const deadline = Date.now() + WAIT_MS;
     for (;;) {

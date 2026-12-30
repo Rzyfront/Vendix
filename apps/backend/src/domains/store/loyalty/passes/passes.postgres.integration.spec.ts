@@ -702,6 +702,32 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       });
     });
 
+    it('avisa si hay tarjetas eliminadas que siguen en Google porque su emisor está detenido', async () => {
+      const issuer = await activeIssuer();
+      const erased = await newPass(issuer.id);
+      await newPass(issuer.id);
+      await prisma.loyalty_passes.update({
+        where: { id: erased.id }, data: { status: 'voided', object_ref: 'x.y' },
+      });
+      const waiting = () => incidents.filter(({ dedupeKey }) => dedupeKey === `loyalty-pass-erase:${issuer.id}`);
+      // Con el emisor activo se borra sola: no hay nada que avisar.
+      await watch.run();
+      expect(waiting()).toEqual([]);
+
+      await issuers.deactivate(issuer.id, 5);
+      await watch.run();
+      expect(waiting()).toEqual([
+        expect.objectContaining({ severity: 'warning', summary: expect.stringMatching(/^Una persona eliminó/) }),
+      ]);
+
+      await issuers.activate(issuer.id, 5);
+      await newJob().handle();
+      await issuers.deactivate(issuer.id, 5);
+      incidents.length = 0;
+      await watch.run();
+      expect(waiting()).toEqual([]);
+    });
+
     it('prueba la clave: avisa si falla, detiene el rechazado y sigue con los demás', async () => {
       const [broken, rejected, good] = [await activeIssuer(), await activeIssuer('a'), await activeIssuer('b')];
       google.checked.length = 0;

@@ -85,17 +85,58 @@ export class PassSyncJob {
     return passes.length;
   }
 
-  /** Pone al día un pase ahora, sin esperar su turno en la cola. Si falla, queda en ella. */
+  /**
+   * Pone al día un pase ahora, porque la persona tocó el botón. No lo aparta ni gasta un
+   * intento: si falla, la cola sigue con su turno y su espera de siempre.
+   */
   async syncNow(pass_id: number): Promise<void> {
     const vendix = await this.settings.platform();
     const platforms = this.health.connected().filter((platform) => vendix.enabled && vendix[platform]);
     if (!platforms.length) return;
-    const [pass] = await this.claim(platforms, pass_id);
+    const [pass] = await this.prisma.$queryRaw<PassToSync[]>(Prisma.sql`
+      SELECT p.id, p.issuer_id, p.platform, p.content_version, p.attempts
+        FROM loyalty_passes p
+       WHERE p.id = ${pass_id}::int AND ${this.pending(platforms)}`);
     if (!pass) return;
     try {
-      await this.sync(pass, await this.open(pass.issuer_id));
+      await this.sync(pass, await this.open(pass.issuer_id), false);
     } catch (error) {
-      await this.fail(pass, error);
+      const last_error = safeReason(error);
+      this.logger.warn(`Pase ${pass.id}, desde el botón: ${last_error}`);
+      await this.prisma.loyalty_passes.updateMany({ where: { id: pass.id }, data: { last_error } });
+    }
+  }
+
+  /**
+   * Tarjetas eliminadas cuyo nombre sigue en Google porque su emisor está detenido: la
+   * cola no las puede vencer hasta que vuelva a estar activo. Se avisa a Vendix una vez.
+   */
+  async watchErasures(): Promise<void> {
+    const rows = await this.prisma.$queryRaw<Array<{ id: number; label: string; waiting: number }>>(Prisma.sql`
+      SELECT i.id, i.label,
+             (COUNT(p.id) FILTER (WHERE i.status <> 'active'))::int AS waiting
+        FROM loyalty_wallet_issuers i
+        LEFT JOIN loyalty_passes p
+          ON p.issuer_id = i.id AND p.status = 'voided'
+         AND p.object_ref IS NOT NULL AND p.synced_version < p.content_version
+       WHERE i.platform = 'google'
+       GROUP BY i.id
+       ORDER BY i.id`);
+    for (const { id, label, waiting } of rows) {
+      const dedupeKey = `loyalty-pass-erase:${id}`;
+      if (!waiting) {
+        await this.health.recovered(dedupeKey);
+        continue;
+      }
+      await this.health.report({ id, label }, {
+        dedupeKey,
+        severity: 'warning',
+        title: `Hay tarjetas eliminadas que siguen en Google Wallet: «${label}»`,
+        summary:
+          `${waiting === 1 ? 'Una persona eliminó su tarjeta' : `${waiting} personas eliminaron su tarjeta`} ` +
+          'y su nombre sigue en Google porque este emisor está detenido. ' +
+          'Actívalo en Sistema › Tarjeta de fidelidad para que se borre.',
+      });
     }
   }
 
@@ -108,11 +149,14 @@ export class PassSyncJob {
     if (!stuck) await this.health.recovered(stuckKey(issuer_id));
   }
 
-  private claim(platforms: WalletPlatform[], pass_id?: number): Promise<PassToSync[]> {
-    const turn =
-      pass_id === undefined
-        ? Prisma.sql`(p.next_attempt_at IS NULL OR p.next_attempt_at <= now())`
-        : Prisma.sql`p.id = ${pass_id}::int`;
+  /** Le falta algo por enviar. */
+  private pending(platforms: WalletPlatform[]): Prisma.Sql {
+    return Prisma.sql`p.platform IN (${Prisma.join(platforms)})
+           AND p.synced_version < p.content_version
+           AND p.status <> 'removed'`;
+  }
+
+  private claim(platforms: WalletPlatform[]): Promise<PassToSync[]> {
     return this.prisma.$queryRaw<PassToSync[]>(Prisma.sql`
       UPDATE loyalty_passes SET
         attempts = attempts + 1,
@@ -121,10 +165,8 @@ export class PassSyncJob {
       WHERE id IN (
         SELECT p.id FROM loyalty_passes p
           JOIN loyalty_wallet_issuers i ON i.id = p.issuer_id AND i.status = 'active'
-         WHERE p.platform IN (${Prisma.join(platforms)})
-           AND p.synced_version < p.content_version
-           AND p.status <> 'removed'
-           AND ${turn}
+         WHERE ${this.pending(platforms)}
+           AND (p.next_attempt_at IS NULL OR p.next_attempt_at <= now())
          ORDER BY p.next_attempt_at NULLS FIRST, p.id
          LIMIT ${PASS_SYNC_BATCH}::int
          FOR UPDATE OF p SKIP LOCKED
@@ -139,15 +181,16 @@ export class PassSyncJob {
       : { issuer };
   }
 
-  private async sync(pass: PassToSync, batch: BatchIssuer): Promise<void> {
+  /** `claimed`: lo tomó la cola y gastó un intento. */
+  private async sync(pass: PassToSync, batch: BatchIssuer, claimed = true): Promise<void> {
     const wallet = this.health.wallet(pass.platform);
-    if (!batch.credentials || !wallet) return this.release(pass);
+    if (!batch.credentials || !wallet) return claimed ? this.release(pass) : undefined;
     try {
       await wallet.sync(pass, batch.credentials, AbortSignal.timeout(PASS_SYNC_TIMEOUT_MS));
     } catch (error) {
       if (!(error instanceof PassIssuerRevokedError) || !batch.issuer) throw error;
       batch.credentials = undefined;
-      await this.release(pass);
+      if (claimed) await this.release(pass);
       await this.health.revoke(batch.issuer, safeReason(error));
       return;
     }

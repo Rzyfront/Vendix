@@ -28,7 +28,8 @@ export const googleClass = ({ id, store_name, title, logo_url, background }: Goo
     sourceUri: { uri: logo_url },
     contentDescription: { defaultValue: { language: 'es-419', value: store_name } },
   },
-  ...(background && /^#[0-9a-f]{6}$/i.test(background) && { hexBackgroundColor: background }),
+  // Vacío borra el que tenía: Google vuelve a elegirlo por el logo.
+  hexBackgroundColor: background && /^#[0-9a-f]{6}$/i.test(background) ? background : null,
   // Es personal: sirve en los equipos de una sola cuenta.
   multipleDevicesAndHoldersAllowedStatus: 'ONE_USER_ALL_DEVICES',
 });

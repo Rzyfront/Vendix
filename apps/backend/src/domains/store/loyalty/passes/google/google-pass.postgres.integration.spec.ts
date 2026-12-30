@@ -46,13 +46,14 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const secrets = new LoyaltySecretsService();
   const settings = new LoyaltySettingsService(prisma, audit as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
   const turns = new LoyaltyTurnService(redis);
   const cards = new LoyaltyCardsService(
     prisma, settings, secrets, ledger,
     new CustomersService(store_prisma, { emit: jest.fn() } as never),
     new OrderHistoryService(store_prisma),
     turns,
+    { wake: async () => undefined } as never,
   );
   const resolver = new IssuerResolver(prisma, settings);
   let loyalty: EcommerceLoyaltyService;
@@ -343,6 +344,52 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
     google.onRequest = () => undefined;
     await drain();
     expect(onlyObject().state).toBe('ACTIVE');
+  });
+
+  it('insistir con Google caído no gasta intentos ni corre la espera de la cola', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    google.onRequest = () => ({ status: 503 });
+    const pass = async () => (await linkOf(token)).passes[0];
+    for (let tap = 0; tap < 6; tap++) {
+      await redis.flushdb(); // Ya pasó el plazo entre un toque y otro.
+      await expect(save(w, token)).rejects.toMatchObject({ errorCode: 'LOYALTY_WALLET_FAILED' });
+    }
+    expect(await pass()).toMatchObject({ attempts: 0, next_attempt_at: null, last_error: 'Google respondió 503' });
+
+    await queue.handle();
+    const waiting = await pass();
+    expect(waiting.attempts).toBe(1);
+    await redis.flushdb();
+    await expect(save(w, token)).rejects.toMatchObject({ errorCode: 'LOYALTY_WALLET_FAILED' });
+    expect(await pass()).toMatchObject({ attempts: 1, next_attempt_at: waiting.next_attempt_at });
+  });
+
+  it('toques seguidos dan el enlace sin volver a escribir en Google', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    const sent = google.requests.length;
+    for (let tap = 0; tap < 5; tap++) {
+      expect((await save(w, token)).url).toMatch(/^https:\/\/pay\.google\.com/);
+    }
+    expect(google.requests).toHaveLength(sent);
+  });
+
+  it('si la tienda quita su color, Google también lo olvida', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    const { classId } = onlyObject();
+    await prisma.loyalty_programs.update({ where: { public_id: w.program_public_id }, data: { bg_color: null } });
+    await buy(w, (await linkOf(token)).account.customer_id);
+    await drain();
+    expect(google.classes.get(classId)).not.toHaveProperty('hexBackgroundColor');
+    const written = google.writes('loyaltyClass').length;
+    await redis.flushdb();
+    await buy(w, (await linkOf(token)).account.customer_id);
+    await drain();
+    expect(google.writes('loyaltyClass')).toHaveLength(written);
   });
 
   it('clave rechazada: la tarjeta pasa al emisor nuevo al volver a guardarla', async () => {

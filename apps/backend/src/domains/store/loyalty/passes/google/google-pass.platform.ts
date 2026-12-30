@@ -187,7 +187,8 @@ const classKey = (id: string): string => `loyalty:google:class:${id}`;
 
 /** Lo que Google tiene ya incluye lo que queremos; los campos que él agrega no cuentan. */
 function includes(remote: unknown, wanted: unknown): boolean {
-  if (wanted === null || typeof wanted !== 'object') return remote === wanted;
+  if (wanted === null) return remote === null || remote === undefined;
+  if (typeof wanted !== 'object') return remote === wanted;
   if (remote === null || typeof remote !== 'object') return false;
   return Object.entries(wanted).every(([key, value]) =>
     includes((remote as Record<string, unknown>)[key], value),

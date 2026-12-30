@@ -10,6 +10,9 @@ import { PassSyncJob } from '../pass-sync.job';
 import { googleClassId, googleObjectId } from './google-pass.content';
 import { GoogleWalletClient } from './google-wallet.client';
 
+/** Entre un envío y otro desde el botón: el ritmo hacia Google es de todas las tiendas. */
+export const TAP_REST_MS = 20_000;
+
 /** QUI-1492 — el botón «Agregar a la Billetera de Google». */
 @Injectable()
 export class GooglePassService {
@@ -35,7 +38,10 @@ export class GooglePassService {
     if (!issuer) throw new VendixHttpException(ErrorCodes.LOYALTY_WALLET_NOT_AVAILABLE);
     return this.turns.run(`save:${card_id}`, async () => {
       const pass_id = await this.open(card_id, issuer.id);
-      await this.queue.syncNow(pass_id);
+      // Insistir no repite el envío: lo que falte lo pone al día la cola.
+      if (await this.turns.first(`google:${pass_id}:${issuer.id}`, TAP_REST_MS)) {
+        await this.queue.syncNow(pass_id);
+      }
       const pass = await this.prisma.loyalty_passes.findUniqueOrThrow({
         where: { id: pass_id },
         select: {

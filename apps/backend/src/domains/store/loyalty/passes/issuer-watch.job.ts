@@ -47,6 +47,7 @@ export class IssuerWatchJob {
     for (const issuer of await this.health.withStatus('revoked')) {
       await this.each(issuer, () => this.health.reportRevoked(issuer));
     }
+    await this.queue.watchErasures();
   }
 
   /** La falla de un emisor no deja sin revisar a los demás. */

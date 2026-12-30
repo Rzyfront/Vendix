@@ -224,9 +224,10 @@ describe('lo que se ve en Google Wallet', () => {
     }
   });
 
-  it('un color inválido no llega a Google', () => {
+  it('un color inválido no llega a Google; sin color, se borra el anterior', () => {
     const input = { id: 'c', store_name: 'T', title: 'Club', logo_url: 'https://example.com/l.png' };
     expect(googleClass({ ...input, background: '#A1B2C3' })).toMatchObject({ hexBackgroundColor: '#A1B2C3' });
-    expect(googleClass({ ...input, background: 'rojo' })).not.toHaveProperty('hexBackgroundColor');
+    expect(googleClass({ ...input, background: 'rojo' })).toMatchObject({ hexBackgroundColor: null });
+    expect(googleClass({ ...input, background: null })).toMatchObject({ hexBackgroundColor: null });
   });
 });
