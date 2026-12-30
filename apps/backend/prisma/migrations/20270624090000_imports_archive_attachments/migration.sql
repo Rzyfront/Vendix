@@ -6,10 +6,12 @@
 -- qué conjunto y a qué número de documento pertenece. Sin número = «Documentos
 -- sin vincular». `import_sources.archive_tables_deleted_at`: el dueño eliminó
 -- los datos guardados de ese archivo; el archivo histórico no los vuelve a escribir.
+-- `import_sources.archive_erase_requested_at`: ya se borró a una persona de esas
+-- filas y falta borrar el original; un borrado que se cortó se termina por aquí.
 --
 -- DATA IMPACT:
--- Tables affected: import_archive_attachments (nueva), import_sources (1 columna
---   nueva, sin DEFAULT)
+-- Tables affected: import_archive_attachments (nueva), import_sources (2 columnas
+--   nuevas, sin DEFAULT)
 -- Expected row changes: ninguna
 -- Destructive operations: ninguna
 -- FK/cascade risk: ninguno; la FK de la tabla nueva es RESTRICT y lleva la
@@ -19,6 +21,7 @@
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE "import_sources" ADD COLUMN IF NOT EXISTS "archive_tables_deleted_at" TIMESTAMPTZ(6);
+ALTER TABLE "import_sources" ADD COLUMN IF NOT EXISTS "archive_erase_requested_at" TIMESTAMPTZ(6);
 
 CREATE TABLE IF NOT EXISTS "import_archive_attachments" (
   "id" SERIAL NOT NULL,

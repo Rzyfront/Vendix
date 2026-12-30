@@ -3160,6 +3160,8 @@ model import_sources {
   archive_deleted_by      Int?
   // El dueño eliminó los datos guardados de este archivo (u6-14): no se vuelven a escribir.
   archive_tables_deleted_at DateTime? @db.Timestamptz(6)
+  // Se borró a una persona de sus filas y el original, que también la tiene, falta por borrar (u6-14).
+  archive_erase_requested_at DateTime? @db.Timestamptz(6)
   // Filas tal como se leyeron de PDF, foto o texto y tablas a mano (§18.2,
   // u6-23): <archivo>.rows.ndjson.gz de esta fuente. Se borra con el original.
   archive_rows_key        String?         @db.VarChar(512)
