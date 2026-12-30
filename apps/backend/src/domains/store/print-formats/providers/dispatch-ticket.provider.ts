@@ -23,6 +23,7 @@ import {
   type UnitCatalog,
 } from './ticket-line-quantity.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { resolveOrderShippingAddress } from '../lib/order-shipping-address';
 import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
@@ -442,7 +443,7 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
       },
     );
 
-    const customerAddress = this.resolveCustomerAddress(order);
+    const customerAddress = resolveOrderShippingAddress(order);
 
     return {
       store: {
@@ -558,69 +559,6 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           ? { vehicle_plate: transporter.vehicle_plate }
           : {}),
       },
-    };
-  }
-
-  /**
-   * Prioridad: relación vigente `shipping_address_id` (refleja ediciones desde
-   * el detalle de la orden) > snapshot de envío > snapshot de facturación.
-   * Un candidato solo cuenta si produce `line1` no vacío.
-   */
-  private resolveCustomerAddress(order: any): {
-    line1?: string;
-    line2?: string;
-    city?: string;
-    combined?: string;
-    phone?: string;
-  } {
-    const candidates = [
-      order.addresses_orders_shipping_address_idToaddresses,
-      order.shipping_address_snapshot,
-      order.billing_address_snapshot,
-    ];
-    for (const c of candidates) {
-      const parts = this.addressParts(c);
-      if (parts.line1) return parts;
-    }
-    return {};
-  }
-
-  private addressParts(src: any): {
-    line1?: string;
-    line2?: string;
-    city?: string;
-    combined?: string;
-    phone?: string;
-  } {
-    if (!src) return {};
-    let a: any = src;
-    if (typeof src === 'string') {
-      const trimmed = src.trim();
-      if (!trimmed) return {};
-      try {
-        const parsed = JSON.parse(trimmed);
-        a = parsed && typeof parsed === 'object' ? parsed : null;
-      } catch {
-        a = null;
-      }
-      if (!a) return { line1: trimmed, combined: trimmed };
-    }
-    if (typeof a !== 'object') return {};
-    const clean = (v: any): string | undefined =>
-      typeof v === 'string' && v.trim() ? v.trim() : undefined;
-    const line1 = clean(a.address_line1);
-    if (!line1) return {};
-    const line2 = clean(a.address_line2);
-    const city = clean(a.city);
-    const combined = [line1, line2, city, clean(a.state_province)]
-      .filter(Boolean)
-      .join(', ');
-    return {
-      line1,
-      line2,
-      city,
-      combined: combined || undefined,
-      phone: clean(a.phone_number) ?? clean(a.phone),
     };
   }
 }

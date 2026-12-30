@@ -57,6 +57,13 @@ const DOC_INFO: CatalogField[] = [
   { id: 'f_tracking', key: 'document.shipping_tracking_number', label: 'Guía', format: 'text', position: 'left' },
   { id: 'f_origin', key: 'document.origin_location', label: 'Origen', format: 'text', position: 'left' },
   { id: 'f_dest', key: 'document.destination_location', label: 'Destino', format: 'text', position: 'left' },
+  // QUI-1526 — envío del pedido; apagados: ponerlos aquí los saca del bloque automático.
+  { id: 'f_shipping_name', key: 'document.shipping_name', label: 'Envío: entregar a (alias)', format: 'text', position: 'left' },
+  { id: 'f_shipping_address', key: 'document.shipping_address', label: 'Envío: dirección completa', format: 'text', position: 'left' },
+  { id: 'f_shipping_address_line1', key: 'document.shipping_address_line1', label: 'Envío: dirección', format: 'text', position: 'left' },
+  { id: 'f_shipping_address_line2', key: 'document.shipping_address_line2', label: 'Envío: complemento', format: 'text', position: 'left' },
+  { id: 'f_shipping_city', key: 'document.shipping_city', label: 'Envío: ciudad', format: 'text', position: 'left' },
+  { id: 'f_shipping_phone', key: 'document.shipping_phone', label: 'Envío: teléfono', format: 'text', position: 'left' },
 ];
 
 const CUSTOMER: CatalogField[] = [
@@ -172,9 +179,22 @@ const RNT_PRINT_FORMATS: ReadonlySet<string> = new Set([
   'fiscal_credit_note',
 ]);
 
-/** Quita el RNT de lo que ofrece el editor en un formato que no lo imprime. */
-export function withoutUnprintedRnt<T extends { id: string }>(fields: T[], formatType: string | null): T[] {
-  return formatType && RNT_PRINT_FORMATS.has(formatType) ? fields : fields.filter((field) => field.id !== 'f_rnt');
+/** QUI-1526 — formatos con datos de envío (espejo de `ORDER_SHIPPING_PRINT_FORMATS` del backend). */
+const ORDER_SHIPPING_PRINT_FORMATS: ReadonlySet<string> = new Set([
+  'pos_sale_ticket',
+  'pos_electronic_invoice',
+  'fiscal_electronic_invoice',
+  'sales_order_invoice',
+]);
+
+/** Quita el RNT y los datos de envío de lo que ofrece el editor en un formato que no los imprime. */
+export function withoutUnprintedFields<T extends { id: string }>(fields: T[], formatType: string | null): T[] {
+  const prints = (formats: ReadonlySet<string>) => !!formatType && formats.has(formatType);
+  return fields.filter((field) => {
+    if (field.id === 'f_rnt') return prints(RNT_PRINT_FORMATS);
+    if (field.id.startsWith('f_shipping_')) return prints(ORDER_SHIPPING_PRINT_FORMATS);
+    return true;
+  });
 }
 
 export function catalogFieldsForSectionType(sectionType: string): CatalogField[] {

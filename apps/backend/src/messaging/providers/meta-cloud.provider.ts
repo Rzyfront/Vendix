@@ -343,11 +343,12 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
 
     const media = message.media?.[0];
     if (media) {
-      const object: Record<string, string> = { link: media.url };
+      const object: Record<string, string | boolean> = { link: media.url };
       if (message.body && media.type !== 'audio') object.caption = message.body;
       if (media.filename && media.type === 'document') {
         object.filename = media.filename;
       }
+      if (media.voice && media.type === 'audio') object.voice = true;
       return { body: { ...base, type: media.type, [media.type]: object } };
     }
 

@@ -26,6 +26,10 @@
  * than 1.5 mm to the printable edge (content 69 mm on 80 mm paper, 45 mm on 58 mm),
  * and the values of the cash close are never clipped. Sheets keep their old bytes.
  *
+ * QUI-1526 added on purpose the «DATOS DE ENVÍO» block to the POS ticket and the
+ * sale invoices, whose sample data now carries an order with delivery. Every other
+ * byte is the same, and a document without delivery does not print the block.
+ *
  * Regenerate ONLY on purpose (never to hide a difference):
  *   PRINT_PARITY_UPDATE=1 npm run test:path -w apps/backend -- src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
  */

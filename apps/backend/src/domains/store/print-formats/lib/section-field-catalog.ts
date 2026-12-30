@@ -70,6 +70,13 @@ const DOCUMENT_INFO_FIELDS: SectionFieldCatalogEntry[] = [
   { id: 'f_tracking', key: 'document.shipping_tracking_number', label: 'Guía', format: 'text', position: 'left' },
   { id: 'f_origin', key: 'document.origin_location', label: 'Origen', format: 'text', position: 'left' },
   { id: 'f_dest', key: 'document.destination_location', label: 'Destino', format: 'text', position: 'left' },
+  // QUI-1526 — envío del pedido; apagados: ponerlos aquí los saca del bloque automático.
+  { id: 'f_shipping_name', key: 'document.shipping_name', label: 'Envío: entregar a (alias)', format: 'text', position: 'left' },
+  { id: 'f_shipping_address', key: 'document.shipping_address', label: 'Envío: dirección completa', format: 'text', position: 'left' },
+  { id: 'f_shipping_address_line1', key: 'document.shipping_address_line1', label: 'Envío: dirección', format: 'text', position: 'left' },
+  { id: 'f_shipping_address_line2', key: 'document.shipping_address_line2', label: 'Envío: complemento', format: 'text', position: 'left' },
+  { id: 'f_shipping_city', key: 'document.shipping_city', label: 'Envío: ciudad', format: 'text', position: 'left' },
+  { id: 'f_shipping_phone', key: 'document.shipping_phone', label: 'Envío: teléfono', format: 'text', position: 'left' },
 ];
 
 const CUSTOMER_FIELDS: SectionFieldCatalogEntry[] = [

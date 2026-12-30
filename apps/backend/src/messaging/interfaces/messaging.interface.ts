@@ -21,6 +21,8 @@ export interface OutboundMedia {
   /** Public or presigned URL Meta can download. */
   url: string;
   filename?: string;
+  /** Audio in mono Ogg/Opus shown as a voice note (QUI-1524). */
+  voice?: boolean;
 }
 
 export interface OutboundTemplate {
