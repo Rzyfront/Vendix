@@ -1351,7 +1351,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
   //
   // Pasos en pantalla: Importador → Cargar; a la vez, Contabilidad → Periodos →
   // «Cerrar» → el importador dice qué mes se cerró, o el cierre espera. Después,
-  // «Deshacer» o «Reintentar filas con error».
+  // «Deshacer» o «Corregir ahora».
   describe('Condiciones de Perla (u5-33)', () => {
     const monthNamed = (store: SpecStore, name: string) => db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, name } });
     const closeMonth = async (store: SpecStore, name = 'Octubre 2026') => {
@@ -1401,7 +1401,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       });
       return out;
     };
-    /** What «Reintentar filas con error» creates: another import that says which one it comes from. */
+    /** What «Corregir ahora» creates: another import that says which one it comes from. */
     async function retry(store: SpecStore, of: ImportApplyJobData, sheets: Sheet[], choices: Record<string, Choice> = REVERT): Promise<ImportApplyJobData> {
       const job = await createRun(store, sheets);
       await db().import_runs.update({ where: { id: job.run_id }, data: { parent_run_id: of.run_id } });
@@ -1528,7 +1528,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect(await isClosed(store)).toBe(true);
     });
 
-    /** «Reintentar filas con error», «Excluir filas», las tarjetas y «Cargar», con los servicios de las rutas. */
+    /** «Corregir ahora», «Excluir filas», las tarjetas y «Cargar», con los servicios de las rutas. */
     function screen(store: SpecStore) {
       const extra = { is_super_admin: true };
       const repo = new ImportStagingRepository(prisma);
@@ -1593,7 +1593,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       }
     }
 
-    it('Q2 · por los botones: «Reintentar filas con error» y «Cargar» traen la hoja que falta, y el mes se cierra', async () => {
+    it('Q2 · por los botones: «Corregir ahora» y «Cargar» traen la hoja que falta, y el mes se cierra', async () => {
       const { store, job } = await halfLoaded();
       await withCells(job);
       const at = screen(store);
