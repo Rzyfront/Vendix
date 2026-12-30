@@ -10,6 +10,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { ResponsiveDataViewComponent } from '../../../../../shared/components/responsive-data-view/responsive-data-view.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { TrashConfirmModalComponent } from './trash-confirm-modal.component';
 import { TrashPageComponent, type TrashRow } from './trash-page.component';
 import type { TrashItem } from './trash.api';
@@ -67,6 +68,7 @@ describe('Papelera de reciclaje', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ToastService, useValue: toast },
+        { provide: CurrencyFormatService, useValue: { currencyFormatStyle: () => 'dot_comma' } },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         {
           provide: AuthFacade,

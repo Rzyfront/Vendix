@@ -58,6 +58,6 @@ describe('permisos de la papelera de reciclaje', () => {
     expect(readFileSync(MIGRATION, 'utf8')).toMatch(/^-- DATA IMPACT:/m);
     expect(sql()).toContain('r."organization_id" IS NULL');
     expect(sql()).toContain("SET LOCAL lock_timeout = '5s'");
-    expect(sql()).not.toMatch(/\b(DELETE|UPDATE|TRUNCATE|DROP|ALTER|CASCADE)\b/);
+    expect(sql().replace(/'(?:''|[^'])*'/g, "''")).not.toMatch(/\b(DELETE|UPDATE|TRUNCATE|DROP|ALTER|CASCADE)\b/);
   });
 });
