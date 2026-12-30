@@ -8,6 +8,8 @@ import type { StorePrismaService } from '../../../../../prisma/services/store-pr
 import type { CreateExpenseDto, ExpenseLineItemDto } from '../../../expenses/dto/create-expense.dto';
 import type { ExpenseFlowService } from '../../../expenses/expense-flow/expense-flow.service';
 import type { ExpensesService } from '../../../expenses/expenses.service';
+import type { ImportApplyPageCtx } from '../../apply/import-apply.types';
+import { STAGING_IGNORED_TABLE_STATUSES } from '../../staging/staging.types';
 import type {
   ApplyCtx,
   ApplyRowResult,
@@ -36,6 +38,15 @@ import {
   mergeLaterActivity,
 } from '../../revert/posterior-activity.probe';
 import { contextStoreId } from '../import-adapter.helpers';
+import {
+  OPENING_EXPENSES_CHANGED,
+  openingCutoffOf,
+  openingExpenseIncludedText,
+  openingExpensesCard,
+  readOpeningExpensesAnswer,
+  type ExpensesOpeningDeps,
+  type OpeningExpensesCard,
+} from './expenses-opening';
 
 /**
  * Expenses target of the universal importer (odd/tasks/importador-universal
@@ -69,6 +80,11 @@ import { contextStoreId } from '../import-adapter.helpers';
  *   entry: the entry is born when a person approves it, by today's path
  *   (`expense.approved` → accounting-events.listener). This adapter resolves
  *   no account and writes no entry (accounting contract, 13-dic).
+ * - Opening balances (u5-41, `expenses-opening.ts`): expenses dated up to
+ *   their cut-off ask, once for the whole import, whether the balances already
+ *   include them. «Sí» leaves them out (`skip`, `excluded_by_decision`), «No»
+ *   loads them pending. The load compares that cut-off again: with other
+ *   balances the row fails instead of following an old answer.
  * - Undo (D2), in the item's Serializable transaction:
  *   `ExpenseFlowService.cancel(id, { tx })` only while it is still `pending`
  *   (→ `cancelled`, no accounting event). Approved or linked to a received
@@ -194,6 +210,9 @@ export const EXPENSE_IMPORT_FIELDS: readonly FieldSpec[] = [
       'Líneas opcionales del gasto en una celda: lista JSON con descripción, cantidad, precio unitario y total de cada una.',
   },
 ];
+
+/** Code of the notice of a row the opening balances already include. */
+const INCLUDED_CODE = 'excluded_by_decision';
 
 /** Expense categories are not an importable lookup: resolved by name here. */
 const RELATIONS: readonly RelationSpec[] = [];
@@ -740,8 +759,8 @@ export class ExpensesImportTarget implements ImportTargetHandler {
   readonly movements: readonly MovementKind[] = ['create'];
   readonly fields = EXPENSE_IMPORT_FIELDS;
   readonly relations = RELATIONS;
-  /** Categories are not imported: nothing must load first (§5.4). */
-  readonly dependsOn = [] as const;
+  /** The opening balances go first: the load compares each expense with their cut-off (u5-41). */
+  readonly dependsOn = ['opening_balances'] as const;
   /** Every row is a new expense: there is no natural key to match. */
   readonly matchKeys = [] as const;
   readonly requiredPermission = IMPORT_TARGET_PERMISSIONS.expenses.load;
@@ -754,6 +773,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     private readonly prisma: StorePrismaService,
     private readonly writer: ExpensesService,
     private readonly flow: ExpenseFlowService,
+    private readonly opening: ExpensesOpeningDeps,
   ) {}
 
   /** D13 / SP30: born `pending` and without entry, so not high impact. */
@@ -940,7 +960,8 @@ export class ExpensesImportTarget implements ImportTargetHandler {
         store_id: storeId,
         excluded: false,
         // Rows kept out by the person are not lines: never counted nor folded.
-        action: { not: 'skip' },
+        // The ones her answer left out are: with another answer they load.
+        OR: [{ action: { not: 'skip' } }, { errors: { array_contains: [{ code: INCLUDED_CODE }] } }],
         ...(runId !== undefined ? { run_id: runId } : {}),
       },
       orderBy: { id: 'asc' },
@@ -953,10 +974,80 @@ export class ExpensesImportTarget implements ImportTargetHandler {
       row_ref: row.row_ref,
       row_number: row.row_number,
       data: asRecord(row.data),
-      action: row.action as ImportStagingRow['action'],
+      // A `skip` here is the one of the answer.
+      action: row.action === 'skip' ? 'create' : (row.action as ImportStagingRow['action']),
       status: row.status as ImportStagingRow['status'],
       issues: [],
     }));
+  }
+
+  /** Rows `skip` because of the answer about the opening balances: the answer of now decides them again. */
+  private async reconsidered(db: Prisma.TransactionClient, rows: ImportStagingRow[], storeId: number): Promise<ImportStagingRow[]> {
+    const skipped = rows.filter((row) => row.action === 'skip').map((row) => BigInt(row.id));
+    if (skipped.length === 0) return rows;
+    const found = await db.import_staging_rows.findMany({
+      where: { id: { in: skipped }, store_id: storeId, errors: { array_contains: [{ code: INCLUDED_CODE }] } },
+      select: { id: true },
+    });
+    const own = new Set(found.map((row) => Number(row.id)));
+    return rows.map((row) => (own.has(row.id) ? { ...row, action: 'create' as const } : row));
+  }
+
+  /**
+   * «¿Tus saldos iniciales ya incluyen estos gastos?» (u5-41): one card for the
+   * whole import, over the expenses of all its sheets that load and are dated
+   * up to the cut-off. `null` = there is nothing to ask.
+   */
+  async openingCard(tenant: { store_id: number; organization_id: number }, run_id: number): Promise<OpeningExpensesCard | null> {
+    const db = this.prisma.withoutScope() as unknown as Prisma.TransactionClient;
+    const sheets = (
+      await db.import_tables.findMany({
+        where: {
+          run_id,
+          store_id: tenant.store_id,
+          target_key: this.key,
+          status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES, 'applied'] },
+        },
+        select: { id: true, document_header: true, column_map: true, decided_by: true },
+        orderBy: { id: 'asc' },
+      })
+    ).filter((sheet) => asRecord(sheet.decided_by).replaced_by == null);
+    if (sheets.length === 0) return null;
+    const cutoff = await openingCutoffOf(db, this.prisma, this.opening, tenant, run_id);
+    if (!cutoff) return null;
+    let count = 0;
+    let amount = new Prisma.Decimal(0);
+    const add = (expense: { expense_date: string; amount: number } | null | undefined): void => {
+      if (!expense || expense.expense_date > cutoff) return;
+      count += 1;
+      amount = amount.plus(expense.amount);
+    };
+    for (const sheet of sheets) {
+      const header = expenseDocumentHeaderOf(sheet);
+      if (header) {
+        const rows = await this.documentRows(db, String(sheet.id), tenant.store_id, run_id);
+        add(foldExpenseDocument(header, rows, { id: null, issues: [] }).dto as { expense_date: string; amount: number } | null);
+        continue;
+      }
+      for (let cursor = 0n; ; ) {
+        const page = await db.import_staging_rows.findMany({
+          where: {
+            table_id: sheet.id,
+            store_id: tenant.store_id,
+            excluded: false,
+            id: { gt: cursor },
+            OR: [{ action: { not: 'skip' } }, { errors: { array_contains: [{ code: INCLUDED_CODE }] } }],
+          },
+          orderBy: { id: 'asc' },
+          take: IMPORT_LIMITS.validatePageSize,
+          select: { id: true, data: true },
+        });
+        for (const row of page) add(this.parse(asRecord(row.data)).parsed);
+        if (page.length < IMPORT_LIMITS.validatePageSize) break;
+        cursor = page[page.length - 1].id;
+      }
+    }
+    return count === 0 ? null : openingExpensesCard(cutoff, count, amount);
   }
 
   /** Category of a document: the header's, else the first line that names one. */
@@ -981,17 +1072,20 @@ export class ExpensesImportTarget implements ImportTargetHandler {
 
   async validateRows(stagingRows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
     const tenant = this.requestTenant();
-    const subset = stagingRows.filter((row) => row.status !== 'excluded');
-    if (subset.length === 0) return [];
+    const live = stagingRows.filter((row) => row.status !== 'excluded');
+    if (live.length === 0) return [];
     const db = this.prisma.withoutScope() as unknown as Prisma.TransactionClient;
+    const subset = await this.reconsidered(db, live, tenant.store_id);
+    const included = this.includedUntil(scope.decisions?.opening_includes_expenses);
     const catalog = await this.loadCategories(db, tenant.organization_id);
     const header = await this.documentOf(db, scope.table_id, tenant.store_id, scope.run_id);
-    if (header) return this.validateDocument(db, header, subset, scope, tenant.store_id, catalog);
+    if (header) return this.validateDocument(db, header, subset, scope, tenant.store_id, catalog, included);
     return subset.map((row): ImportRowValidation => {
       if (row.action === 'skip') {
         return { row_id: row.id, status: 'valid', action: 'skip', existing_id: null, issues: [] };
       }
       const resolution = this.resolve(row, catalog);
+      if (resolution.ok && included && resolution.parsed.expense_date <= included) return this.leftOut(row.id, included);
       const hasError = resolution.issues.some((i) => i.severity === 'error');
       const hasWarning = resolution.issues.some((i) => i.severity === 'warning');
       return {
@@ -1002,6 +1096,22 @@ export class ExpensesImportTarget implements ImportTargetHandler {
         issues: resolution.issues,
       };
     });
+  }
+
+  /** Cut-off up to which the person said her balances already include the expenses. */
+  private includedUntil(answer: string | undefined): string | null {
+    const given = readOpeningExpensesAnswer(answer);
+    return given?.answer === 'included' ? given.cutoff : null;
+  }
+
+  private leftOut(row_id: number, cutoff: string): ImportRowValidation {
+    return {
+      row_id,
+      status: 'warning',
+      action: 'skip',
+      existing_id: null,
+      issues: [issue(undefined, INCLUDED_CODE, openingExpenseIncludedText(cutoff), 'warning')],
+    };
   }
 
   /**
@@ -1016,6 +1126,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     scope: ImportValidateScope,
     storeId: number,
     catalog: CategoryCatalog,
+    included: string | null,
   ): Promise<ImportRowValidation[]> {
     const edited = new Map(subset.map((row) => [row.id, row]));
     const stored = await this.documentRows(db, scope.table_id, storeId, scope.run_id);
@@ -1026,6 +1137,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
       if (row.action === 'skip') {
         return { row_id: row.id, status: 'valid', action: 'skip', existing_id: null, issues: [] };
       }
+      if (included && fold.dto && fold.dto.expense_date <= included) return this.leftOut(row.id, included);
       const issues = fold.issues.get(row.id) ?? [];
       const hasError = issues.some((i) => i.severity === 'error');
       const hasWarning = issues.some((i) => i.severity === 'warning');
@@ -1047,7 +1159,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
    * usable. Rows are re-resolved against the categories visible in `ctx.tx`
    * (one deactivated since the preview loads «Sin categoría»).
    */
-  async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ApplyRowResult[]> {
+  async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>): Promise<ApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     // The writer reads the store from the request context: it must be the
     // run's (the worker's `runIsolated(snapshot)`), never another one.
@@ -1059,6 +1171,12 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     }
     const catalog = await this.loadCategories(tx, snapshot.organization_id);
     const results: ApplyRowResult[] = [];
+    // The balances may be others since the review, also the ones of this run
+    // (they went first): an old answer neither loads an expense nor drops it.
+    const cutoff = await openingCutoffOf(tx, this.prisma, this.opening, tenant, null);
+    const answer = readOpeningExpensesAnswer(ctx.options?.decisions.opening_includes_expenses);
+    /** Up to the cut-off of today without an answer about it. */
+    const unasked = (expense_date: string): boolean => cutoff !== null && expense_date <= cutoff && answer?.cutoff !== cutoff;
     let savepoints = 0;
     /** Writes one expense under its own savepoint; a business refusal → message. */
     const writeOne = async (dto: CreateExpenseDto): Promise<{ id: number } | { message: string }> => {
@@ -1094,6 +1212,11 @@ export class ExpensesImportTarget implements ImportTargetHandler {
       const fail = (code: string, message: string, field?: string): void => {
         results.push({ row_id: rowId, status: 'error', error: { code, message, ...(field ? { field } : {}) } });
       };
+      const included = row.action === 'skip' && (row.issues ?? []).some((i) => i.code === INCLUDED_CODE);
+      if (included && row.status !== 'excluded' && (answer?.answer !== 'included' || answer.cutoff !== cutoff)) {
+        fail('opening_changed', OPENING_EXPENSES_CHANGED);
+        continue;
+      }
       if (row.action === 'skip' || row.status === 'excluded') {
         results.push({ row_id: rowId, status: 'skipped' });
         continue;
@@ -1107,7 +1230,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
         const header = await this.documentOf(tx, row.table_id, snapshot.store_id, snapshot.run_id);
         documents.set(
           row.table_id,
-          header ? await this.applyDocument(header, row.table_id, stagingRows, ctx, catalog, writeOne) : null,
+          header ? await this.applyDocument(header, row.table_id, stagingRows, ctx, catalog, writeOne, unasked) : null,
         );
       }
       const document = documents.get(row.table_id);
@@ -1120,6 +1243,10 @@ export class ExpensesImportTarget implements ImportTargetHandler {
       if (!resolution.ok) {
         const first = resolution.issues.find((i) => i.severity === 'error');
         fail(first?.code ?? 'invalid_row', first?.message ?? 'Fila inválida', first?.field);
+        continue;
+      }
+      if (unasked(resolution.parsed.expense_date)) {
+        fail('opening_changed', OPENING_EXPENSES_CHANGED);
         continue;
       }
       const written = await writeOne(resolution.dto);
@@ -1147,6 +1274,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     ctx: ApplyCtx,
     catalog: CategoryCatalog,
     writeOne: (dto: CreateExpenseDto) => Promise<{ id: number } | { message: string }>,
+    unasked: (expense_date: string) => boolean,
   ): Promise<Map<number, ApplyRowResult>> {
     const { tx, snapshot } = ctx;
     const mine = pageRows.filter((row) => row.table_id === tableId && row.action !== 'skip' && row.status !== 'excluded');
@@ -1197,6 +1325,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
       for (const row of mine) out.set(row.id, { row_id: BigInt(row.id), status: 'skipped', ...(entity_id === null ? {} : { entity_id }) });
       return out;
     }
+    if (unasked(fold.dto.expense_date)) return failAll('opening_changed', OPENING_EXPENSES_CHANGED);
     const written = await writeOne(fold.dto);
     if (!('id' in written)) return failAll('writer_rejected', written.message);
     for (const row of mine) {

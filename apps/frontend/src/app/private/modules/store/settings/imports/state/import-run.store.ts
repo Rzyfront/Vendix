@@ -28,7 +28,7 @@ import { IMPORT_AI_COPY } from '../constants/copy/analyze';
 import { IMPORT_REVIEW_COPY } from '../constants/copy/review';
 import { IMPORTS_BASE_ROUTE, isValidImportReturn } from '../constants/import-return';
 import { AnalyzeApi, type ImportAiAnswerResult, type ImportAiReadAnswer } from '../services/analyze.api';
-import { ImportRunApi, importFileExtension } from '../services/import-run.api';
+import { ImportRunApi, type ImportPagesOfSource, importFileExtension } from '../services/import-run.api';
 import { ImportProgressSse } from '../services/import-progress.sse';
 import { IMPORT_IN_FLIGHT_STATUSES } from './import-run-screen';
 
@@ -523,6 +523,25 @@ export class ImportRunStore {
   adoptView(view: ImportRunView): void {
     const open = this.viewSig();
     if (open?.public_id === view.public_id && view.revision >= open.revision) this.setView(view);
+  }
+
+  /**
+   * Corrections of the person that leaving out those pages would take (without
+   * `asked`: that «Seguir sin IA» would). `null` when they could not be known,
+   * and it says so: they are never taken in silence.
+   */
+  async editsLost(asked?: readonly ImportPagesOfSource[]): Promise<number | null> {
+    const id = this.viewSig()?.public_id;
+    if (!id) return null;
+    const visit = this.visit;
+    try {
+      let lost = 0;
+      for (const pages of asked ?? [undefined]) lost += await firstValueFrom(this.api.editsLost(id, pages));
+      return visit === this.visit ? lost : null;
+    } catch {
+      if (visit === this.visit) this.toast.error(IMPORT_REVIEW_COPY.editsLost.error);
+      return null;
+    }
   }
 
   /** Permission to read with AI: read (all or some pages), later or without AI. `null` when it was not saved. */

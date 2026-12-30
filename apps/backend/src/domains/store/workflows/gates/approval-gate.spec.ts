@@ -274,6 +274,7 @@ describe('approval gate (P1.3)', () => {
       kit.prisma,
       { emit: jest.fn() } as any,
       {} as any,
+      { cutoffToConfirm: async () => null } as any,
     );
     await expect(expenses.approve(7)).rejects.toMatchObject({
       status: 409,

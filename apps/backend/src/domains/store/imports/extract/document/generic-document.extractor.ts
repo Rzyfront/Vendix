@@ -765,9 +765,11 @@ export interface StagedPageTable {
   };
   /**
    * Rows of the asked pages; `edits` = what the person did in each (cells,
-   * leaving it out, or what to do with the record the store already had).
+   * leaving it out, or what to do with the record the store already had);
+   * `keyed` = its key names the page (excluding it takes the row away); without
+   * it, a row added by hand, which has the page of its table and stays.
    */
-  rows: { id: bigint; page: number; edits: number }[];
+  rows: { id: bigint; page: number; edits: number; keyed: boolean }[];
   /** Rows of other pages in the same table: they stay. */
   others: number;
   /** The asked pages it is a table of. */
@@ -918,7 +920,7 @@ export async function stagedTablesOfPages(
         // A row a layout op removed was not left out by the person.
         const leftOut = row.excluded && !raw.layout_dropped ? 1 : 0;
         const chosen = row.existing_choice && row.existing_choice !== 'keep' ? 1 : 0;
-        found.rows.push({ id: row.id, page, edits: cells + leftOut + chosen });
+        found.rows.push({ id: row.id, page, edits: cells + leftOut + chosen, keyed: !!ref });
       }
       if (rows.length < IMPORT_LIMITS.validatePageSize) break;
       cursor = rows[rows.length - 1].id;
