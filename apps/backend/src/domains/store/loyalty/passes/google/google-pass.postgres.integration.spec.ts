@@ -201,13 +201,15 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
       where: { token_hash: secrets.hmac('token', token) },
       include: { account: true, passes: true },
     });
-  const buy = async (w: World, customer_id: number) => {
+  /** `card_id`: la compra entró por ese enlace. */
+  const buy = async (w: World, customer_id: number | null, card_id?: number) => {
     const { id } = await prisma.orders.create({
       data: {
         store_id: w.store_id, customer_id, order_number: `G-${run}-${++next}`, state: 'finished',
         subtotal_amount: 20_000, grand_total: 20_000,
         order_items: { create: { product_name: 'Producto', quantity: 1, unit_price: 20_000, total_price: 20_000 } },
         payments: { create: { amount: 20_000, state: 'succeeded', paid_at: new Date() } },
+        ...(card_id && { loyalty_card_orders: { create: { card_id } } }),
       },
     });
     await ledger.evaluate({ type: 'order', id });
@@ -272,6 +274,55 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
     await cards.confirmAtCounter({ card_public_id: (await linkOf(token)).public_id, store_id: w.store_id, user_id: owner });
     await drain();
     expect(onlyObject().loyaltyPoints.balance.string).toBe('3 de 8');
+  });
+
+  it('el dueño abre con su cuenta un enlace ajeno: ese pase se vence y el botón guarda el suyo', async () => {
+    const w = await world();
+    const phone = newPhone();
+    const owner = await newCustomer(w.store_id, phone);
+    const strange = await enroll(w, phone);
+    await save(w, strange);
+    const strange_object = onlyObject();
+    await buy(w, owner);
+
+    const view = await loyalty.card(site(w, owner), strange);
+    const own = view.card_token!;
+    expect(own).toEqual(expect.any(String));
+    expect(own).not.toBe(strange);
+    expect(view.terms.accepted_at).toBeNull();
+    expect(view.terms.text.join(' ')).toMatch(/Google recibe/);
+    await expect(save(w, strange)).rejects.toMatchObject({ errorCode: 'LOYALTY_CARD_NOT_FOUND' });
+
+    await loyalty.saveToGoogle(site(w, owner), own);
+    await drain();
+    const expired = google.objects.get(strange_object.id)!;
+    expect(expired.state).toBe('EXPIRED');
+    for (const field of ['accountName', 'loyaltyPoints', 'barcode']) expect(expired).not.toHaveProperty(field);
+    expect((await linkOf(strange)).passes[0].status).toBe('voided');
+
+    const [pass] = (await linkOf(own)).passes;
+    expect(pass.object_ref).not.toBe(strange_object.id);
+    expect(google.objects.size).toBe(2);
+    expect(google.objects.get(pass.object_ref!)).toMatchObject({
+      state: 'ACTIVE', loyaltyPoints: { balance: { string: '2 de 8' } },
+    });
+
+    // Las compras siguientes solo llegan al pase del dueño.
+    await buy(w, owner);
+    await drain();
+    expect(google.objects.get(pass.object_ref!)!.loyaltyPoints.balance.string).toBe('3 de 8');
+    expect(google.objects.get(strange_object.id)).not.toHaveProperty('loyaltyPoints');
+  });
+
+  it('sin confirmar, la compra de ese enlace suma en el pase aunque la orden siga sin cliente', async () => {
+    const w = await world();
+    const phone = newPhone();
+    await newCustomer(w.store_id, phone);
+    const token = await enroll(w, phone);
+    await save(w, token);
+    await buy(w, null, (await linkOf(token)).id);
+    await drain();
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('2 de 8');
   });
 
   it('sabe si la persona la guardó, si la quitó y si la volvió a guardar', async () => {

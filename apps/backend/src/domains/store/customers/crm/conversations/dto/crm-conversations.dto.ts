@@ -20,6 +20,8 @@ import {
   CrmEmailOrigin,
   CrmEmailStatusFilter,
 } from '../crm-email-filters';
+import { IsSafeS3Key } from '@common/decorators/is-safe-s3-key.decorator';
+import { CRM_ATTACHMENT_TYPES, CrmAttachmentType } from '../crm-message-attachments';
 import { CALENDAR_DAY } from './crm-emails.dto';
 
 export const CRM_CONVERSATION_STATUSES = [
@@ -163,6 +165,36 @@ export class CrmTemplateDto {
   parameters?: CrmTemplateParameterDto[];
 }
 
+/** QUI-1524 · Kind of the file uploaded with `POST :id/attachments`. */
+export class UploadCrmAttachmentDto {
+  @IsIn(CRM_ATTACHMENT_TYPES)
+  type!: CrmAttachmentType;
+}
+
+/** QUI-1524 · File already uploaded with `POST :id/attachments`. */
+export class CrmMessageAttachmentDto {
+  @IsIn(CRM_ATTACHMENT_TYPES)
+  type!: CrmAttachmentType;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1024)
+  @IsSafeS3Key()
+  key!: string;
+
+  /** Name the customer sees on a document. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  filename?: string;
+
+  /** Informative: the type that counts is the one of the stored file. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  mime?: string;
+}
+
 export class SendCrmMessageDto {
   @IsOptional()
   @IsString()
@@ -173,6 +205,14 @@ export class SendCrmMessageDto {
   @ValidateNested()
   @Type(() => CrmTemplateDto)
   template?: CrmTemplateDto;
+
+  /** QUI-1524 · One photo, video or document; `body` becomes its caption. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => CrmMessageAttachmentDto)
+  attachments?: CrmMessageAttachmentDto[];
 
   /**
    * Client-generated id of this send. Repeating it (double click, network

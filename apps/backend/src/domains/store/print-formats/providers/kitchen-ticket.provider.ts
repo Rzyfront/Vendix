@@ -15,6 +15,7 @@ import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { kitchenPaperItems, loadKitchenPaper, paperItemOfLine, paperItemsOfTicket } from '../../kitchen-fire/kitchen-paper.util';
 import { USABLE_PRINTER } from '../../vendix-print/services/print-routes.service';
+import { ORDER_CREATOR_SELECT, isStaffCreator } from '../../sellers/order-people.util';
 import { startEarly } from '../lib/early-read.util';
 import { parseKitchenCancelledDocumentId } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
@@ -148,7 +149,8 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
    * Origen real: `kitchen_tickets` (cabecera) + `kitchen_ticket_items`
    * (líneas con `notes` por ítem) + la mesa y el mesero derivados vía
    * `orders → table_sessions → tables/opener` (la tabla `orders` no
-   * carga `table_id` directo, lo carga la sesión).
+   * carga `table_id` directo, lo carga la sesión). Sin sesión, el mesero es
+   * quien creó la orden.
    *
    * Las columnas `waiter_name`, `table_number` y `notes` que el token-set
    * declara vienen de ese grafo: `kitchen_tickets` no las trae. La
@@ -204,6 +206,8 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
             delivery_type: true,
             customer_alias: true,
             users: { select: { first_name: true, last_name: true } },
+            // QUI-1525: quién creó el pedido; en mostrador no hay sesión de mesa.
+            users_orders_created_by: { select: ORDER_CREATOR_SELECT },
             // QUI-1192: same origin label as the KDS card for a station attention.
             service_session: {
               select: { station: { select: { name: true } } },
@@ -266,9 +270,14 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     const table = (ticket as any).table || session?.table;
     // ADR-04: el mesero de la mesa es quien abrió su sesión, no la asignación
     // estática de table_waiters (que puede cambiar después del servicio).
-    const waiterName = opener
-      ? `${opener.first_name || ''} ${opener.last_name || ''}`.trim()
-      : '';
+    // QUI-1525: sin quien abriera la mesa, es quien creó el pedido, cobrado o en
+    // borrador. En una reserva en línea el creador es el cliente: ese no se imprime.
+    const creator = ticket.order?.users_orders_created_by;
+    const waiter = opener ?? (creator && isStaffCreator(creator, storeId) ? creator : null);
+    const waiterName = [waiter?.first_name, waiter?.last_name]
+      .map((name) => name?.trim())
+      .filter(Boolean)
+      .join(' ');
     const tableName = table?.name
       ? `Mesa ${table.name}`
       : '';

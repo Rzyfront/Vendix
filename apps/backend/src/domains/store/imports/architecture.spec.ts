@@ -616,6 +616,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.send':
     SINGLE_RECORD,
+  'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.uploadAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/pipeline/crm-pipeline.controller.ts#CrmPipelineController.uploadAttachment':

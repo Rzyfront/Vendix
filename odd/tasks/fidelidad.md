@@ -66,7 +66,11 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 | `confirmed` | La caja lo confirmó o entró con su cuenta | ✓ | ✓ | ✓ | ✓ |
 - La respuesta es igual exista o no el cliente, y nunca trae el nombre guardado: se muestra el que la persona escribió.
 - Lo que responde un enlace sin confirmar espera en el enlace; pasa a la tarjeta cuando la caja lo confirma. Al confirmar uno se anulan los demás sin confirmar.
-- Casilla de promociones sin marcar: queda de baja quien nunca había respondido; un permiso ya aceptado no cambia. Al confirmar en caja manda la última respuesta (`marketing_answered_at`).
+- Abrirlo con la sesión del dueño no confirma ese enlace, que pudo crear otra persona: le da uno propio, anula el que abrió y no aplica nada de lo que se respondió en él.
+- La compra desde la que se activa sin confirmar da sello por el enlace (`loyalty_card_orders`), pero la orden sigue sin cliente: la factura y las reseñas saldrían a nombre del dueño del celular. Pasa a su nombre cuando la caja confirma, si no tiene factura ni cartera. Un cliente identificado que ponga la caja antes de cobrar manda sobre el enlace.
+- En la mesa, quien ya se identificó sin celular en esa visita y activa con el mismo nombre completa esa ficha. Si solo dio el correo, o el celular ya era de un cliente, suma sin mezclar fichas. Con otro nombre es otra persona: no suma, y la página lo avisa a todos los de la mesa.
+- El permiso de promociones es de la sede donde se activó, y la tarjeta la nombra aunque se abra en otra.
+- Casilla de promociones sin marcar: queda de baja quien nunca había respondido; un permiso ya aceptado no cambia. Al confirmar en caja, un «sí» solo se aplica si es la última respuesta (`marketing_answered_at`); un «no» siempre se aplica.
 - Una venta ya pagada solo pasa a nombre de quien activa si su tarjeta nace en esa activación. Con una de antes (también eliminada y vuelta a activar) la venta no cambia ni da sello: el tiquete trae ese enlace impreso. La mesa sin pagar sí.
 - La tienda sale del dominio; si `x-store-id` no coincide, el enlace no abre.
 - Eliminar la tarjeta quita nombre, celular y enlaces; ventas y libro quedan.
@@ -134,3 +138,6 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6b, corrección 2. Se une la corrección 2 de `fidelidad-activar` (incluye su prueba de cocina, que tenía «Frontend» en rojo).
 - 2026-12-30 · Pendiente antes de encender: si la clave de un emisor se detiene y la tarjeta pasa a otro, la copia del emisor anterior queda en Google con nombre y sellos viejos. Vencerla exige guardar esa referencia (columna nueva).
 - 2026-12-30 · Por confirmar con Rafael: quien activó antes de encender Google ve el aviso de datos junto al botón, pero no queda registro de que lo aceptó.
+- 2026-12-30 · T4a, corrección 3. `GET ecommerce/loyalty/card` puede traer `card_token`: el enlace propio que reemplaza al que se abrió. `fidelidad-google` debe crear el pase con ese enlace, porque los del anterior quedan anulados.
+- 2026-12-30 · T4a, corrección 4. Activar con el celular de otro cliente ya no pone ese cliente en la orden: el sello va por el enlace y la factura sale como antes. En la mesa, quien solo dio su nombre o su correo también suma. `fidelidad-tienda` y `fidelidad-caja` no deben leer `orders.customer_id` para saber si una compra tiene tarjeta: usar `GET store/loyalty/orders/:id`.
+- 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.

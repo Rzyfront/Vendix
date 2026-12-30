@@ -106,6 +106,19 @@
   }
 </div>
 } @else {
+<!-- QUI-1520 — sello de Vendix en la fila (tabla) y en la tarjeta (celular). -->
+<ng-template #sealCell let-order>
+  @if (seals().get(+order.id); as seal) {
+    <app-order-payment-seal [seal]="seal" />
+  } @else {
+    <span class="text-text-secondary">—</span>
+  }
+</ng-template>
+<ng-template #sealCard let-order>
+  @if (seals().get(+order.id); as seal) {
+    <app-order-payment-seal class="mt-1.5" [seal]="seal" />
+  }
+</ng-template>
 <div class="md:space-y-4">
   <!-- Lista de Órdenes -->
   <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[600px]">

@@ -32,6 +32,7 @@ const PROGRAM = {
 const OFFER: LoyaltyOffer = { ...PROGRAM, terms: { version: '1.5', text: ['Autorizas a Tienda Prueba.'] } };
 const CARD: LoyaltyCardView = {
   ...PROGRAM,
+  signup_store_name: 'Sede Centro',
   holder_name: 'Ana',
   scan_code: 'VXF0123456789ABCDEF',
   verified: false,
@@ -88,6 +89,8 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     expect(el.textContent).toContain('Cada compra desde $15000 te da un sello.');
     expect(el.textContent).toContain('Empiezas con un sello de regalo.');
     expect(el.textContent).not.toMatch(/Apple|Google/);
+    expect(el.textContent).not.toContain('Si ya tenías tarjeta');
+    expect(el.textContent).not.toContain('Si la mesa está');
     expect(el.querySelector<HTMLInputElement>('[data-testid="promotions"]')?.checked).toBeFalse();
   });
 
@@ -125,7 +128,9 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
 
   it('desde la mesa o un pedido lleva su enlace', async () => {
     const enroll = jasmine.createSpy().and.returnValue(of({ card_token: TOKEN }));
-    const { page } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll }, { table: 'mesa-1', pedido: 'pedido-1' });
+    const { page, el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER), enroll }, { table: 'mesa-1', pedido: 'pedido-1' });
+    expect(el.textContent).toContain('Si ya tenías tarjeta, una compra que pagaste sin tus datos no suma sellos después.');
+    expect(el.textContent).toContain('Si la mesa está a nombre de otra persona, esta compra no suma en tu tarjeta.');
     spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
     page.name.set('Ana');
     page.phone.set('3000000001');
@@ -235,6 +240,36 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(meta.getTag('name="robots"')?.content).toBe('noindex, nofollow');
     fixture.destroy();
     expect(meta.getTag('name="referrer"')).toBeNull();
+  });
+
+  it('con su cuenta recibe un enlace nuevo: queda en la dirección y es el que se usa', async () => {
+    const own = 'b'.repeat(43);
+    const view = {
+      ...CARD, verified: true, wallets: { google: true }, terms: { ...CARD.terms, version: null, accepted_at: null },
+    };
+    const saveToGoogle = jasmine.createSpy().and.returnValue(of({ url: 'https://pay.google.com/gp/v/save/x' }));
+    const updatePreferences = jasmine.createSpy().and.returnValue(of(view));
+    const card = jasmine.createSpy().and.returnValues(of({ ...view, card_token: own }), of(view));
+    const navigate = spyOn(Router.prototype, 'navigate').and.resolveTo(true);
+    const { fixture, page, el } = await render(LoyaltyCardComponent, { card, updatePreferences, saveToGoogle });
+    expect(navigate).toHaveBeenCalledOnceWith(['/fidelidad', own], { replaceUrl: true });
+    expect(el.textContent).toContain('te dimos un enlace nuevo');
+    expect(el.textContent).not.toContain('Aceptaste el');
+    spyOn(page, 'open');
+    el.querySelector<HTMLButtonElement>('[data-testid="google-wallet"]')!.click();
+    expect(saveToGoogle).toHaveBeenCalledOnceWith(own);
+    page.load();
+    expect(card.calls.mostRecent().args).toEqual([own]);
+    el.querySelector<HTMLInputElement>('[data-testid="promotions"]')!.click();
+    await fixture.whenStable();
+    expect(updatePreferences).toHaveBeenCalledOnceWith(own, { promotions: true });
+  });
+
+  it('las promociones son de la sede donde se activó, y al eliminar avisa que siguen', async () => {
+    const { page, el } = await render(LoyaltyCardComponent, { card: () => of(CARD) });
+    expect(el.textContent).toContain('Quiero recibir promociones de Sede Centro');
+    expect(page.removal()).toContain('vuelve tu avance');
+    expect(page.removal()).toContain('no cambia tu permiso de promociones de Sede Centro');
   });
 
   it('un cambio que falla deja la casilla como estaba', async () => {

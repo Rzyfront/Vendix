@@ -19,7 +19,7 @@ function build(switches: Partial<typeof ON> = {}, mode = 'allow', google = false
     findByToken: jest.fn(),
     close: jest.fn(),
     updatePreferences: jest.fn(),
-    confirmWithSession: jest.fn(),
+    openLink: jest.fn(),
   };
   const limits = { checkEnroll: jest.fn() };
   const wallet = { available: async () => google, saveUrl: jest.fn().mockResolvedValue('https://pay.example/x') };

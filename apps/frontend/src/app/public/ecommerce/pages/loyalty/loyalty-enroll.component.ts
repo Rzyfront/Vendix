@@ -91,6 +91,16 @@ import { earnText, programRules, rewardText } from './loyalty-text.util';
                 </details>
               </div>
 
+              @if (table_token()) {
+                <p class="text-xs text-text-secondary">
+                  Si la mesa está a nombre de otra persona, esta compra no suma en tu tarjeta.
+                </p>
+              }
+              @if (order_token) {
+                <p class="text-xs text-text-secondary">
+                  Si ya tenías tarjeta, una compra que pagaste sin tus datos no suma sellos después.
+                </p>
+              }
               @if (message()) {
                 <p class="text-sm text-error" role="alert">{{ message() }}</p>
               }
@@ -119,8 +129,9 @@ export class LoyaltyEnrollComponent {
   private readonly money = inject(CurrencyFormatService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  protected readonly table_token = this.table.tableToken;
   /** `?pedido=`: el enlace del pedido que acaba de hacer. */
-  private readonly order_token = inject(ActivatedRoute).snapshot.queryParamMap.get('pedido');
+  protected readonly order_token = inject(ActivatedRoute).snapshot.queryParamMap.get('pedido');
 
   readonly state = signal<'loading' | 'ready' | 'closed' | 'error'>('loading');
   readonly offer = signal<LoyaltyOffer | null>(null);
@@ -193,7 +204,7 @@ export class LoyaltyEnrollComponent {
     this.message.set('');
     if (Object.keys(errors).length > 0) return;
 
-    const table_token = this.table.tableToken();
+    const table_token = this.table_token();
     this.sending.set(true);
     this.api
       .enroll({
