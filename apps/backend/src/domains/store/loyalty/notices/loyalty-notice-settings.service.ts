@@ -41,7 +41,11 @@ export class LoyaltyNoticeSettingsService {
       per_week: change.per_week ?? before.per_week,
       away_days: change.away_days === undefined ? before.away_days : change.away_days,
     };
-    if (after.channel === 'whatsapp' || change.template_id) await this.checkTemplate(store_id, after.template_id);
+    // Solo si cambia el envío: con la plantilla caída, el dueño igual puede bajar el límite.
+    const changed = after.channel !== before.channel || after.template_id !== before.template_id;
+    if (changed && (after.channel === 'whatsapp' || change.template_id)) {
+      await this.checkTemplate(store_id, after.template_id);
+    }
     const data = {
       notice_channel: after.channel,
       // Se conserva con otro medio: al volver a WhatsApp no hay que elegirla otra vez.

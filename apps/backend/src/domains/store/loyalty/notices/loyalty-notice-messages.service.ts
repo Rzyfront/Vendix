@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { crm_message_templates, Prisma } from '@prisma/client';
 import { normalizeEmail } from '@common/utils/email.util';
@@ -15,6 +15,7 @@ import {
   waTemplateSendBlocker,
 } from '../../customers/crm/templates/whatsapp-templates';
 import { waTemplateStoredFiles } from '../../template-flows/carousel-media';
+import { safeReason } from '../passes/pass-platform';
 import type { NoticeStore } from './loyalty-notice-planner.service';
 import type { MessageChannel, NoticeText } from './notice-rules';
 
@@ -80,6 +81,8 @@ function saysHowToLeave(components: Prisma.JsonValue): boolean {
 /** Los avisos comerciales de quien no tiene la tarjeta en una billetera. */
 @Injectable()
 export class LoyaltyNoticeMessages {
+  private readonly logger = new Logger('loyalty-notices');
+
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly messaging: MessagingService,
@@ -147,18 +150,23 @@ export class LoyaltyNoticeMessages {
     });
     const now = new Date();
     if (result.status === 'sent') {
-      await this.prisma.crm_messages.updateMany({
-        where: { id, status: 'sending' },
-        data: {
-          status: 'sent',
-          provider: result.provider,
-          provider_message_id: result.provider_message_id ?? null,
-          ...(result.cost_amount !== undefined && { cost_amount: result.cost_amount }),
-          sent_at: now,
-          error_code: null,
-          error_message: null,
-        },
-      });
+      const where = { id, status: 'sending' } as const;
+      const sent = { status: 'sent', sent_at: now, error_code: null, error_message: null } as const;
+      try {
+        await this.prisma.crm_messages.updateMany({
+          where,
+          data: {
+            ...sent,
+            provider: result.provider,
+            provider_message_id: result.provider_message_id ?? null,
+            ...(result.cost_amount !== undefined && { cost_amount: result.cost_amount }),
+          },
+        });
+      } catch (error) {
+        // Ya salió: el historial lo dice, aunque falte el número del proveedor.
+        this.logger.warn(`Mensaje ${id} enviado, sin guardar sus datos: ${safeReason(error)}`);
+        await this.prisma.crm_messages.updateMany({ where, data: sent });
+      }
       return { status: 'sent' };
     }
     const code = result.error_code ?? 'UNKNOWN';
@@ -169,6 +177,14 @@ export class LoyaltyNoticeMessages {
     if (code === 'OPTED_OUT') return { status: 'opted_out' };
     const maybe_sent = MAYBE_SENT[channel].has(code);
     return { status: 'failed', reason: code, retry: result.retryable && !maybe_sent, maybe_sent };
+  }
+
+  /** Cierra los mensajes de esos avisos que quedaron a la mitad: no se sabe si llegaron. */
+  async close(notice_ids: number[]): Promise<void> {
+    await this.prisma.crm_messages.updateMany({
+      where: { loyalty_notices: { some: { id: { in: notice_ids } } }, status: 'sending' },
+      data: { status: 'failed', error_code: 'UNKNOWN', failed_at: new Date() },
+    });
   }
 
   /** La fila de la Bandeja, igual que un envío de campaña. Un reintento usa la misma. */

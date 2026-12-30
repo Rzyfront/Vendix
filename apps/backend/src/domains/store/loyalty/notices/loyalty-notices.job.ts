@@ -13,7 +13,7 @@ import { PassSyncJob } from '../passes/pass-sync.job';
 import type { LoyaltyPlatform } from '../settings/loyalty-platform';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyNoticeMessages, type MessageTarget } from './loyalty-notice-messages.service';
-import { lastPurchaseAt, LoyaltyNoticePlanner, noticeStore, type NoticeStore } from './loyalty-notice-planner.service';
+import { lastPurchaseAt, LoyaltyNoticePlanner, noticeStore, type NoticeStore, rewardStore } from './loyalty-notice-planner.service';
 import {
   frequencyTurn,
   googleTurn,
@@ -70,6 +70,7 @@ type Tx = Prisma.TransactionClient;
 interface Due {
   id: number;
   organization_id: number;
+  /** La del aviso; si habla de un premio, la que hoy lo entrega. */
   store_id: number;
   customer_id: number;
 }
@@ -166,11 +167,15 @@ export class LoyaltyNoticesJob {
       SELECT id, organization_id, store_id, customer_id
         FROM (
           SELECT DISTINCT ON (n.organization_id, a.customer_id)
-                 n.id, n.organization_id, n.store_id, a.customer_id, n.class,
+                 n.id, n.organization_id, home.store_id, a.customer_id, n.class,
                  array_position(${[...NOTICE_KINDS]}::text[], n.kind::text) AS priority
             FROM loyalty_notices n
             JOIN loyalty_accounts a ON a.id = n.account_id
-           WHERE n.status = 'scheduled' AND n.store_id = ANY(${open}::int[])
+            LEFT JOIN loyalty_rewards r ON r.id = n.reward_id
+           CROSS JOIN LATERAL (
+             SELECT CASE WHEN r.id IS NULL THEN n.store_id ELSE ${rewardStore(open)} END AS store_id
+           ) home
+           WHERE n.status = 'scheduled' AND home.store_id = ANY(${open}::int[])
              AND (n.not_before IS NULL OR n.not_before <= ${this.clock()})
            ORDER BY n.organization_id, a.customer_id, priority, n.id
         ) due
@@ -215,7 +220,7 @@ export class LoyaltyNoticesJob {
       });
       if (!notice) return null;
       const now = this.clock();
-      const store = await noticeStore(tx, notice.store_id);
+      const store = await noticeStore(tx, due.store_id);
       const decided = await this.decide(tx, { notice, store, vendix, now, ...options });
       if ('go' in decided) {
         if (!decided.go) {
@@ -234,6 +239,7 @@ export class LoyaltyNoticesJob {
         where: { id: notice.id },
         data: {
           status: 'sending',
+          store_id: store.id,
           channel: 'pass' in way ? way.pass.platform : way.target.channel,
           sent_at: now,
           attempts: { increment: 1 },
@@ -280,7 +286,6 @@ export class LoyaltyNoticesJob {
             select: { status: true },
           });
     const over = isOver(notice, {
-      timezone: store.timezone,
       now,
       has_benefit: mine?.status === 'active',
       last_purchase: kind === 'away' ? await lastPurchaseAt(tx, account.id) : null,
@@ -463,6 +468,7 @@ export class LoyaltyNoticesJob {
     } catch (error) {
       // Por WhatsApp o correo no se sabe hasta dónde llegó; la billetera sí lo dice.
       const maybe_sent = 'target' in way || error instanceof PassNoticeUnknownError;
+      if ('target' in way) await this.messages.close([notice.id]);
       await this.failed(notice, safeReason(error), { retry: 'pass' in way, maybe_sent });
       return 'done';
     }
@@ -499,12 +505,9 @@ export class LoyaltyNoticesJob {
       where: { ...stuck, channel: wallets, attempts: { lt: MAX_ATTEMPTS } },
       data: { status: 'scheduled', last_error: 'El envío se cortó' },
     });
-    const lost = await this.prisma.loyalty_notices.findMany({ where: stuck, select: { id: true, crm_message_id: true } });
+    const lost = await this.prisma.loyalty_notices.findMany({ where: stuck, select: { id: true } });
     if (!lost.length) return;
-    await this.prisma.crm_messages.updateMany({
-      where: { id: { in: lost.flatMap((row) => row.crm_message_id ?? []) }, status: 'sending' },
-      data: { status: 'failed', error_code: 'UNKNOWN', failed_at: new Date() },
-    });
+    await this.messages.close(lost.map((row) => row.id));
     await this.prisma.loyalty_notices.updateMany({
       where: { ...stuck, id: { in: lost.map((row) => row.id) } },
       data: { status: 'failed', last_error: 'El envío se cortó' },
@@ -532,8 +535,7 @@ function wroteThisWeek(prior: PriorContact[], channel: string | null | undefined
 /** Lo que decía el aviso ya no es cierto. */
 function isOver(
   notice: Notice,
-  { timezone, now, has_benefit, last_purchase }: {
-    timezone: string;
+  { now, has_benefit, last_purchase }: {
     now: Date;
     has_benefit: boolean;
     last_purchase: Date | null;
@@ -549,7 +551,7 @@ function isOver(
     case 'reward_expiring':
       return reward?.status === 'available' &&
         reward.expires_at &&
-        notice.dedupe_key === noticeKey.reward_expiring(reward.id, reward.expires_at, timezone)
+        notice.dedupe_key === noticeKey.reward_expiring(reward.id, reward.expires_at)
         ? null
         : 'reward_gone';
     case 'one_left':

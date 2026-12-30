@@ -102,7 +102,10 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
 
   beforeEach(async () => {
     google.reset();
-    send.mockReset().mockResolvedValue({ status: 'sent', provider: 'ses_email', provider_message_id: 'm', retryable: false });
+    // Cada envío con su número, como el proveedor de verdad: la base no admite dos iguales.
+    send.mockReset().mockImplementation(async () => ({
+      status: 'sent', provider: 'ses_email', provider_message_id: `m-${run}-${++next}`, retryable: false,
+    }));
     access.canUseModule.mockReset().mockResolvedValue({ mode: 'allow' });
     await redis.flushdb();
     await clean();
@@ -187,6 +190,16 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
   };
   type World = Awaited<ReturnType<typeof world>>;
 
+  /** Otra sede en la misma tarjeta; una sede solo puede tener una activa. */
+  const branch = async (w: World, over: { active?: boolean; left_at?: Date } = {}): Promise<World> => {
+    const { store_id, name } = await world();
+    await prisma.loyalty_program_stores.deleteMany({ where: { store_id } });
+    await prisma.loyalty_program_stores.create({
+      data: { program_id: w.program_id, store_id, joined_at: new Date('2026-01-01T00:00:00Z'), ...over },
+    });
+    return { ...w, store_id, name };
+  };
+
   const customer = async (consent: Record<string, 'opted_in' | 'opted_out' | 'unknown'> = {}, stores: World[] = []) => {
     const key = `${run}-${++next}`;
     const { id } = await prisma.users.create({
@@ -266,7 +279,7 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     const { id, expires_at } = await reward(w, c, { ...(kind === 'reward_expiring' && old), ...over });
     return schedule(kind, w, c, {
       reward_id: id,
-      dedupe_key: kind === 'reward_ready' ? noticeKey.reward_ready(id) : noticeKey.reward_expiring(id, expires_at!, TZ),
+      dedupe_key: kind === 'reward_ready' ? noticeKey.reward_ready(id) : noticeKey.reward_expiring(id, expires_at!),
     });
   };
   const noticeOf = (id: number) => prisma.loyalty_notices.findUniqueOrThrow({ where: { id } });
@@ -606,6 +619,27 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     expect(send).toHaveBeenCalledTimes(3);
   });
 
+  it('el correo que salió queda como enviado aunque falle guardar sus datos; si no se supo, los dos quedan cerrados', async () => {
+    const w = await world({ notice_channel: 'email' });
+    const consent = { email_consent: 'opted_in' } as const;
+    const messageOf = async (id: number) =>
+      prisma.crm_messages.findUniqueOrThrow({ where: { id: (await noticeOf(id)).crm_message_id! } });
+    // El segundo repite el número del primero y la base lo rechaza.
+    const repeated = { status: 'sent', provider: 'ses_email', provider_message_id: `r-${run}`, retryable: false };
+    for (let i = 0; i < 2; i++) {
+      const { id } = await schedule('one_left', w, await card(w, { wallet: false, consent }));
+      send.mockResolvedValueOnce(repeated);
+      await job.handle();
+      expect(await noticeOf(id)).toMatchObject({ status: 'sent', channel: 'email' });
+      expect(await messageOf(id)).toMatchObject({ status: 'sent', provider_message_id: i ? null : `r-${run}` });
+    }
+    const { id } = await schedule('one_left', w, await card(w, { wallet: false, consent }));
+    send.mockRejectedValueOnce(new Error('se cortó'));
+    await job.handle();
+    expect(await noticeOf(id)).toMatchObject({ status: 'failed', sent_at: now });
+    expect(await messageOf(id)).toMatchObject({ status: 'failed', error_code: 'UNKNOWN' });
+  });
+
   it('tres intentos y queda registrado', async () => {
     const w = await world();
     const c = await card(w);
@@ -711,6 +745,40 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     expect(rang(holder)).toMatchObject([{ header: 'Tu premio vence el 12 de julio' }]);
   });
 
+  it.each([
+    ['se retiró de la tarjeta', (store_id: number) =>
+      prisma.loyalty_program_stores.updateMany({ where: { store_id }, data: { active: false, left_at: now } })],
+    ['apagó la fidelidad', (store_id: number) =>
+      prisma.store_loyalty_settings.updateMany({ where: { store_id }, data: { enabled: false } })],
+  ])('si la sede que dio el premio %s, el aviso nombra otra que sí lo entrega', async (_, leave) => {
+    const sur = await world();
+    const norte = await branch(sur);
+    const c = await card(norte, { stamps: 0 });
+    // Uno anotado antes de que la sede saliera y otro que se anota después.
+    const ready = await rewardNotice('reward_ready', norte, c);
+    await leave(norte.store_id);
+    const old = { created_at: new Date(now.getTime() - 20 * DAY), expires_at: at(MONDAY, '23:59') };
+    const expiring = await reward(norte, c, old);
+    await job.planCommercial();
+    await job.planCommercial();
+    await job.handle();
+    expect(rang(c).map(({ body }) => body)).toEqual([
+      expect.stringContaining(`en ${sur.name}.`), expect.stringContaining(`Úsalo en ${sur.name}.`),
+    ]);
+    const sent = await all();
+    expect(sent.map(({ reward_id }) => reward_id)).toEqual([ready.reward_id, expiring.id]);
+    expect(sent.map((notice) => [notice.store_id, notice.status])).toEqual([[sur.store_id, 'sent'], [sur.store_id, 'sent']]);
+  });
+
+  it('el saldo a favor se anuncia en la sede que lo dio, aunque ya no esté en la tarjeta', async () => {
+    const sur = await world();
+    const norte = await branch(sur, { active: false, left_at: now });
+    const c = await card(norte, { stamps: 0 });
+    await reward(norte, c, { reward_type: 'store_credit', reward_value: 5_000, status: 'credited', expires_at: null });
+    await job.handle();
+    expect(rang(c)).toMatchObject([{ body: expect.stringContaining(`en ${norte.name}.`) }]);
+  });
+
   it('«Te esperamos» mira la última compra, aunque no haya dado sello', async () => {
     const w = await world();
     const bought = async (c: Card, days: number, reason_code: string) =>
@@ -772,6 +840,15 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     // Pasar a correo y volver no pierde la plantilla.
     await expect(service.update(owner, { channel: 'email' })).resolves.toMatchObject({ channel: 'email', template_id: good.id });
     await expect(service.update(owner, { channel: 'whatsapp' })).resolves.toMatchObject({ channel: 'whatsapp', template_id: good.id });
+
+    // Meta suspende la plantilla: el límite se puede bajar; volver a elegirla, no.
+    await prisma.crm_message_templates.update({ where: { id: good.id }, data: { status: 'PAUSED' } });
+    await expect(service.update(owner, { per_week: 2, away_days: 45 })).resolves.toMatchObject({ per_week: 2, away_days: 45 });
+    await expect(service.update(owner, { per_week: 1, away_days: null })).resolves.toMatchObject({ channel: 'whatsapp', per_week: 1, away_days: null });
+    await service.update(owner, { channel: 'email' });
+    await expect(service.update(owner, { channel: 'whatsapp' })).rejects.toMatchObject({ errorCode: 'LOYALTY_NOTICE_TEMPLATE_INVALID' });
+    await prisma.crm_message_templates.update({ where: { id: good.id }, data: { status: 'APPROVED' } });
+    await service.update(owner, { channel: 'whatsapp' });
 
     const c = await card(w, { wallet: false, consent: { whatsapp_consent: 'opted_in' } });
     const { id } = await schedule('one_left', w, c);

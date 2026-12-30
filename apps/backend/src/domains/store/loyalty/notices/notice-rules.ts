@@ -1,4 +1,4 @@
-import { localCivil, localDateString, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
+import { localCivil, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
 import {
   evaluateContactFrequency,
   evaluateContactWindow,
@@ -122,9 +122,9 @@ const unlessEnded = (turn: Turn, ends_at: Date | null): Turn =>
 
 export const noticeKey = {
   reward_ready: (reward_id: number) => `reward_ready:${reward_id}`,
-  /** Un premio que vuelve con otra fecha se puede avisar otra vez. */
-  reward_expiring: (reward_id: number, expires_at: Date, timezone: string) =>
-    `reward_expiring:${reward_id}:${localDateString(expires_at, timezone)}`,
+  /** Un premio que vuelve con otra fecha se puede avisar otra vez. En UTC: no cambia con la sede. */
+  reward_expiring: (reward_id: number, expires_at: Date) =>
+    `reward_expiring:${reward_id}:${expires_at.toISOString().slice(0, 10)}`,
   one_left: (account_id: number, cycle_no: number) => `one_left:${account_id}:${cycle_no}`,
   benefit: (benefit_id: number, account_id: number) => `benefit:${benefit_id}:${account_id}`,
   away: (account_id: number, last_purchase: Date) =>
