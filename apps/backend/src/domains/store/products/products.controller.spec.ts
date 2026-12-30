@@ -605,6 +605,16 @@ describe('ProductsController', () => {
 
       expect(mockProductVariantService.removeVariant).toHaveBeenCalledWith(1);
     });
+
+    it('QUI-1492: al quitarla, pasa el aviso de los premios que quedan', async () => {
+      const loyalty_notice = 'Queda 1 premio de fidelidad sin reclamar de «Grande».';
+      mockProductVariantService.removeVariant.mockResolvedValue({ id: 1, loyalty_notice });
+      await controller.removeVariant(1);
+      expect(mockResponseService.success).toHaveBeenCalledWith(
+        { loyalty_notice },
+        'Variante de producto eliminada exitosamente',
+      );
+    });
   });
 
   describe('PRODUCT IMAGES', () => {

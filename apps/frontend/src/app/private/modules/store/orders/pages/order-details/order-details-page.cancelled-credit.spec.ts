@@ -118,7 +118,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
             tipPolicy: () => null,
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => false } },
         {
           provide: OrderDetailSseService,
           useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null), kitchenChange: signal(0) },

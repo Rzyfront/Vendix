@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -8,6 +8,7 @@ import {
   AiTopupOfferAdmin,
   AiTopupOffersAdminService,
 } from '../../services/ai-topup-offers-admin.service';
+import { AiTopupInvoicingAdminService } from '../../services/ai-topup-invoicing-admin.service';
 import { AiTopupOffersComponent } from './ai-topup-offers.component';
 
 describe('AiTopupOffersComponent (QUI-1475)', () => {
@@ -58,6 +59,10 @@ describe('AiTopupOffersComponent (QUI-1475)', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: AiTopupOffersAdminService, useValue: api },
+        {
+          provide: AiTopupInvoicingAdminService,
+          useValue: { getSwitch: () => NEVER, list: () => NEVER },
+        },
         { provide: ToastService, useValue: toast },
         {
           provide: CurrencyFormatService,

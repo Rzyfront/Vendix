@@ -15,7 +15,7 @@ export const LISTED_BEFORE_VERIFICATION: readonly PaymentListSource[] = [
  */
 const SINCE = Prisma.sql`(SELECT started_at AT TIME ZONE 'UTC' FROM transfer_verification_rollout WHERE id = 1)`;
 
-/** Medio de un abono de Cartera: es texto libre (la pantalla, Vex y los flujos). */
+/** Medio de un abono de Cartera o de una recarga de saldo: es texto libre (la pantalla, Vex y los flujos). */
 const TRANSFER_TEXT = '(transfer|nequi|daviplata|consignaci|bre-?b)';
 
 /**
@@ -78,7 +78,14 @@ export function paymentSourceSql(storeId: number): Prisma.Sql {
           -- D15: solo transferencias (mismo criterio que isValidatableTransfer).
           AND sys.type::text = 'bank_transfer'
           AND sys.processing_mode::text <> 'ON_DELIVERY'
-          AND o.state::text = 'pending_payment'
+          -- QUI-1488: el pago del comensal que espera al banco se verifica con la cuenta de la mesa abierta.
+          AND (o.state::text = 'pending_payment'
+            OR (p.gateway_response ->> 'table_session_id' IS NOT NULL
+                AND (p.gateway_response #>> '{metadata,awaiting_bank}' = 'true'
+                  OR p.gateway_response -> 'reported_payment' IS NOT NULL)
+                AND o.state::text NOT IN ('cancelled', 'refunded'))
+            -- QUI-1519: aviso de pago de una orden sin mesa.
+            OR (p.gateway_response -> 'reported_payment' IS NOT NULL AND o.state::text = 'created'))
           AND (r.id IS NULL OR r.status::text = 'pending'
             OR (r.status::text = 'rejected' AND p.receipt_uploaded_at IS NOT NULL
                 AND (p.receipt_uploaded_at AT TIME ZONE 'UTC') > r.rejected_at))
@@ -236,7 +243,7 @@ export function paymentSourceSql(storeId: number): Prisma.Sql {
     WHERE lp.store_id = ${storeId}
   `;
 
-  // Los cuatro que siguen no estaban en la lista: solo entran para verificarse.
+  // Los cinco que siguen no estaban en la lista: solo entran para verificarse.
   const lodgingDeposits = Prisma.sql`
     SELECT
       'lodging_deposit'::text, ld.id,
@@ -347,12 +354,40 @@ export function paymentSourceSql(storeId: number): Prisma.Sql {
       AND ${stopAmount} > 0
   `;
 
+  // Una recarga anterior a QUI-1499 no guardó su medio: no se verifica.
+  const walletTopUps = Prisma.sql`
+    SELECT
+      'wallet_topup'::text, wt.id,
+      NULL::int, NULL::text,
+      NULL::int, NULL::int, NULL::int,
+      u.id,
+      NULLIF(BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+      u.email::text, u.document_number::text,
+      'bank_transfer'::text, 'Transferencia'::text,
+      NULL::int, NULL::text, NULL::text,
+      wt.amount::numeric, w.currency::text, 'succeeded'::text,
+      ${collectedState(Prisma.sql`TRUE`, Prisma.sql`wt.created_at`)},
+      FALSE, NULL::text, NULL::timestamp,
+      NULL::text, (wt.metadata ->> 'reference')::text, COALESCE(wt.metadata ->> 'reference', '')::text, NULL::text,
+      wt.created_at, wt.created_at, wt.created_at,
+      ${RECORD_COLUMNS},
+      TRUE, w.customer_id
+    FROM wallet_transactions wt
+    JOIN wallets w ON w.id = wt.wallet_id
+    LEFT JOIN users u ON u.id = w.customer_id
+    ${records(storeId, 'wallet_topup', Prisma.sql`wt.id`)}
+    WHERE w.store_id = ${storeId} AND wt.created_at >= ${SINCE}
+      AND wt.type::text = 'credit' AND wt.state::text = 'completed' AND wt.reference_type = 'topup'
+      AND wt.metadata ->> 'payment_method' ~* ${TRANSFER_TEXT}
+  `;
+
   return Prisma.sql`
     WITH src AS (
       ${orderPayments} UNION ALL ${paymentRequests}
       UNION ALL ${layawayPayments} UNION ALL ${lodgingPayments}
       UNION ALL ${lodgingDeposits} UNION ALL ${serviceDeposits}
       UNION ALL ${receivablePayments} UNION ALL ${routeStops}
+      UNION ALL ${walletTopUps}
     ),
     u AS (SELECT src.*, COALESCE(src.paid_at, src.created_at) AS effective_at FROM src)
   `;

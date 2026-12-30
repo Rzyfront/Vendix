@@ -82,6 +82,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           has_multiple_price_tiers: true,
           product_type: true,
           kds_id: true,
+          kds_delivery: true,
+          paper_delivery: true,
         },
       }),
       this.prisma.product_variants.findMany({
@@ -103,6 +105,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           has_multiple_price_tiers: Boolean(p.has_multiple_price_tiers),
           product_type: p.product_type ?? null,
           kds_id: p.kds_id ?? null,
+          kds_delivery: p.kds_delivery ?? null,
+          paper_delivery: p.paper_delivery ?? null,
         });
         existingSkuSet.add(key);
       }

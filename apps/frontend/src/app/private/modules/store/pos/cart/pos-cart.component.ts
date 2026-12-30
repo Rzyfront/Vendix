@@ -4,6 +4,7 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
+import { PosCartCancelledLinesComponent } from '../components/pos-cart-cancelled-lines.component';
 import { StationDepositLegendComponent } from '../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
 import { stationChargeLegend } from '../utils/pos-station-deposit.util';
 import { PosPlanPaxStepperComponent } from '../components/pos-plan-pax-stepper/pos-plan-pax-stepper.component';
@@ -120,6 +121,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
     BookingSchedulerModalComponent,
     StationDepositLegendComponent,
     PosSessionStatusBarComponent,
+    PosCartCancelledLinesComponent,
   ],
   template: `
     <div
@@ -650,6 +652,7 @@ ${POS_CART_LINE_QUANTITY}                  </div>
             }
           </div>
         }
+        <app-pos-cart-cancelled-lines [lines]="cartState().cancelledItems" />
       </div>
 
       <!--

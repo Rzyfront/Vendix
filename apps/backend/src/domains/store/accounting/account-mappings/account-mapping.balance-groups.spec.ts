@@ -61,6 +61,7 @@ function build(initial: Array<{ mapping_key: string; code: string }> = []) {
     account: plan.find((a) => a.code === r.code),
   }));
   const base: Row = {
+    platform_settings: { findUnique: jest.fn().mockResolvedValue(null) },
     organizations: { findUnique: jest.fn().mockResolvedValue({ is_platform: false }) },
     accounting_account_mappings: {
       findFirst: jest.fn(async ({ where }: Row) =>

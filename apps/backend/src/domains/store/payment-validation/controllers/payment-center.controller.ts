@@ -19,8 +19,10 @@ import { ResponseService } from '@common/responses/response.service';
 import { PaymentCenterQueryService } from '../services/payment-center-query.service';
 import { PaymentNoticesQueryService } from '../services/payment-notices-query.service';
 import { PaymentAssistantSettingsService } from '../services/payment-assistant-settings.service';
+import { OrderPaymentSealService } from '../services/order-payment-seal.service';
 import { PaymentNoticeRawService } from '../services/payment-notice-raw.service';
 import {
+  OrderSealsQueryDto,
   PaymentCenterQueryDto,
   PaymentNoticesQueryDto,
 } from '../dto/payment-center-query.dto';
@@ -43,6 +45,7 @@ export class PaymentCenterController {
     private readonly settings: PaymentAssistantSettingsService,
     private readonly raw: PaymentNoticeRawService,
     private readonly autoFinish: OrderAutoFinishService,
+    private readonly seals: OrderPaymentSealService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -76,6 +79,13 @@ export class PaymentCenterController {
       await this.payments.detail(ref),
       'Pago obtenido',
     );
+  }
+
+  /** QUI-1520: sello de Vendix de las órdenes (validada o posible estafa); lo ve quien ve la orden. */
+  @Get('orders/seals')
+  @Permissions('store:orders:read')
+  async orderSeals(@Query() query: OrderSealsQueryDto) {
+    return this.responseService.success(await this.seals.ofOrders(query.ids), 'Sellos de pago obtenidos');
   }
 
   /** Marca «Por verificar» de las transferencias de una orden. */

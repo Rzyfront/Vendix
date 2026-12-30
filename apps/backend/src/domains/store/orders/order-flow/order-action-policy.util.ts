@@ -32,6 +32,7 @@ import {
 } from '../../payments/services/payment-validator.service';
 import type { ReplacementInvoiceBlock } from '../utils/invoice-lock.util';
 import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
+import { isAwaitedTablePayment } from '../../payment-validation/awaited-transfer.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { routeUndeliveredAmount } from '../../payments/utils/route-undelivered-payment.util';
 
@@ -89,6 +90,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
        * Lo saldado por el pago es `amount + withheld_amount`. */
       withheld_amount: Prisma.Decimal | number | string;
       gateway_response?: unknown;
+      receipt_uploaded_at?: Date | string | null;
     }
   >;
   refunds?: ReadonlyArray<{
@@ -246,6 +248,10 @@ export function canPay(order: OrderActionSnapshot): OrderActionResult {
   }
   if (isOrderFullyPaid(toSettlementSnapshot(order))) {
     return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
+  }
+  // QUI-1488 — la mesa ya espera una transferencia: cobrarla aquí sería cobrar dos veces.
+  if ((order.payments ?? []).some(isAwaitedTablePayment)) {
+    return { enabled: false, reason: ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001.code };
   }
   // Con dinero recibido y sin saldo no hay qué cobrar (p. ej. la ruta condonó lo
   // no entregado). Misma regla de saldo que «Finalizar»; `payOrder` es más
@@ -486,8 +492,9 @@ export function isZeroTotalServiceOrder(order: {
 /**
  * QUI-1160 — order with no value at all (a "Sin costo" service): $0 total, $0
  * subtotal and no discount. It produces no electronic invoice. A 100 % coupon
- * is NOT valueless (it carries subtotal and discount) and keeps its invoice,
- * as before. Any amount not loaded counts as value: unknown keeps the invoice.
+ * is NOT valueless (it carries subtotal and discount), but since QUI-1161 it
+ * has no invoice either: `createFromOrder` excludes its $0 lines. Any amount
+ * not loaded counts as value.
  */
 export function isValuelessOrder(order: {
   grand_total?: Prisma.Decimal | number | string | null;

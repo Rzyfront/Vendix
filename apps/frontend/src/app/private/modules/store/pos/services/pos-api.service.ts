@@ -14,6 +14,8 @@ export interface DiscountCodeRequest {
   order_id?: number;
   items: Array<{
     product_id: number;
+    /** `null` = sin variante: un premio puede ser de una sola. */
+    variant_id: number | null;
     category_ids: number[];
     line_total: number;
     /** Promoción que `line_total` aún no trae restada: al cupón le queda la diferencia. */

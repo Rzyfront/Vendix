@@ -1379,6 +1379,15 @@ describe('PaymentCollectorComponent — QUI-1160 venta sin nada que cobrar', () 
     );
   });
 
+  it('QUI-1528: el paso de un cupón que cubre todo se llama «Descuento total», no «Sin costo»', () => {
+    fixture.componentRef.setInput('allowZeroPayment', true);
+    fixture.detectChanges();
+
+    expect(component.subSteps()).toEqual([{ label: 'Descuento total' }]);
+    expect(fixture.nativeElement.textContent).toContain('Descuento total');
+    expect(fixture.nativeElement.textContent).not.toContain('Sin costo');
+  });
+
   it('el cliente obligatorio se sigue exigiendo al finalizar, no al confirmar', () => {
     fixture.componentRef.setInput('allowNoCharge', true);
     fixture.componentRef.setInput('requireCustomer', true);

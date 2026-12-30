@@ -166,7 +166,7 @@
                     <span>
                       {{ pendingPayments().length }}
                       <span class="pending-payments-notice__word">{{ pendingPayments().length === 1 ? 'pago' : 'pagos' }}</span>
-                      por confirmar
+                      {{ onlyAwaitingBank() ? 'por verificar' : 'por confirmar' }}
                     </span>
                   </button>
                 } @else if (receivedPayments().length > 0) {
@@ -245,6 +245,15 @@
             </dl>
           </section>
         </app-card>
+
+        <!-- QUI-1519 — el mesero avisa el pago a caja; solo si la tienda lo permite. -->
+        @if (!isClosed()) {
+          <app-report-payment-launcher
+            [orderId]="session()?.order_id ?? null"
+            [refreshKey]="reportsKey()"
+            (changed)="onPaymentReceiptChanged()"
+          />
+        }
 
         <!-- ── Items (Main Area) ────────────────────────────────────── -->
         <div class="items-column">
@@ -524,7 +533,13 @@
     [isOpen]="isPendingPaymentsOpen()"
     (isOpenChange)="isPendingPaymentsOpen.set($event)"
     size="sm"
-    [title]="pendingPayments().length > 0 ? 'Pagos por confirmar' : 'Pagos recibidos'"
+    [title]="
+      pendingPayments().length === 0
+        ? 'Pagos recibidos'
+        : onlyAwaitingBank()
+          ? 'Pagos por verificar'
+          : 'Pagos por confirmar'
+    "
   >
     <ul class="pending-payments-list" role="list">
       @for (payment of pendingPayments(); track trackByPaymentId($index, payment)) {
@@ -550,7 +565,19 @@
               </span>
             }
           </div>
-          @if (canConfirmPayments()) {
+          @if (reporterOf(payment); as who) {
+            <span class="pending-payment-cashier" data-testid="payment-reporter">
+              <app-icon name="bell-ring" [size]="12"></app-icon>
+              Avisó {{ who }}
+            </span>
+          }
+          @if (payment.awaiting_bank) {
+            <!-- QUI-1488 — ya se confirmó aquí: la cuenta se salda al verificarla. -->
+            <span class="pending-payment-cashier" data-testid="awaiting-bank">
+              <app-icon name="clock" [size]="12"></app-icon>
+              Por verificar en Pagos
+            </span>
+          } @else if (canConfirmPayments()) {
             <app-button
               class="pending-payment-action"
               variant="primary"
@@ -617,6 +644,10 @@
     }
     <div slot="footer" class="modal-footer-actions">
       <app-button variant="outline" size="md" (clicked)="isPendingPaymentsOpen.set(false)">Cerrar</app-button>
+      @if (hasReports() && canRegisterReports() && !chargeBlockedReason()) {
+        <!-- QUI-1519 — abre el cobro con lo avisado: se confirma o se cambia. -->
+        <app-button variant="outline" size="md" (clicked)="registerReports()">Registrar pago</app-button>
+      }
     </div>
   </app-modal>
 

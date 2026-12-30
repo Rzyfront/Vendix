@@ -52,6 +52,8 @@ export interface SettingsGroupDef {
   readonly queryParams?: Readonly<Record<string, string>>;
   /** The screen shows these settings only to stores of this industry. */
   readonly industry?: SettingsIndustry;
+  /** The screen shows these settings only when the kitchen prints (`kitchen_mode` `'physical'` or `'hybrid'`). */
+  readonly paperKitchen?: boolean;
   /** The screen shows these settings only to industries that have this module. */
   readonly industryModule?: string;
   /** Module the person needs, when `menu` is an entry that gathers several. */
@@ -675,6 +677,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        id: 'avisos-pago',
+        label: 'Avisos de pago',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/pagos/avisos-pago`,
+        settings: [
+          {
+            id: 'avisar-pagos', name: 'Los meseros pueden avisar pagos', hint: 'Caja los recibe y los registra',
+            keywords: 'mesero comprobante notificar mesa caja rol',
+          },
+        ],
+      },
+      {
         id: 'validacion-pagos',
         label: 'Validación de pagos',
         hosted: true,
@@ -1155,6 +1170,27 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        // QUI-1514: on paper there is no «Comandas» in the menu, so «Pantallas de
+        // cocina» does not open; this choice is one more row of «Cocina».
+        // QUI-1518: hybrid prints too, and there it is apart from the KDS one.
+        id: 'comanda-en-papel',
+        label: 'Cocina',
+        tab: RESTAURANT_TAB,
+        hosted: true,
+        menu: GENERAL,
+        route: MESAS,
+        fragment: 'section-kitchen',
+        industry: 'restaurant',
+        paperKitchen: true,
+        permissionAnyOf: ['store:settings:update'],
+        settings: [
+          {
+            id: 'comanda-sin-preparar', name: 'Incluir en la comanda productos que no se preparan',
+            hint: 'Salen al final, en «Para entregar»', keywords: 'bebidas gaseosa agua física impresa',
+          },
+        ],
+      },
+      {
         id: 'tiempos-cocina',
         label: 'Tickets de cocina',
         tab: RESTAURANT_TAB,
@@ -1186,7 +1222,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
               'Qué anunciar', 'Enviar al KDS productos que no se preparan',
-              'Incluir en la comanda productos que no se preparan', 'Estaciones que imprimen',
+              'Estaciones que imprimen',
               'Usar voz en el KDS de esta tienda', 'Esta pantalla',
               'Pedir confirmación al cambiar el estado de un ticket',
             ],

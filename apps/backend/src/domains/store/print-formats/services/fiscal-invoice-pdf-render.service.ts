@@ -22,6 +22,10 @@ import { resolvePaperDefinition } from '../print-templates/paper-defaults';
 import { PdfPrintDesign, withPdfPrintDesign } from '../lib/pdf-print-design';
 import { rntFromSettings } from '../lib/print-rnt';
 import {
+  ORDER_SHIPPING_SELECT,
+  invoiceShippingFields,
+} from '../lib/order-shipping-address';
+import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
   resolveStoreTimezone,
@@ -91,6 +95,8 @@ const FISCAL_INVOICE_PDF_RENDER_INCLUDE = {
       verification_digit: true,
     },
   },
+  // QUI-1526 — datos de envío del pedido (informativos).
+  order: { select: ORDER_SHIPPING_SELECT },
 };
 
 /**
@@ -218,6 +224,7 @@ export function buildFiscalInvoicePdfData(
     customer_verification_digit: acquirer_identity.verification_digit ?? undefined,
     customer_address: formatCustomerAddress(invoice.customer_address),
     customer_email: acquirer_identity.email ?? undefined,
+    ...invoiceShippingFields(invoice),
 
     // Factura
     invoice_number: invoice.invoice_number,

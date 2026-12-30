@@ -53,6 +53,21 @@ describe('TableContextService — espera del pago del comensal (QUI-1351)', () =
     expect(service.paymentPending()).toEqual(WAITING);
   });
 
+  it('QUI-1488: sabe cuándo caja ya confirmó y solo falta el banco', () => {
+    service.applyBill(bill(20000, [PENDING]));
+    expect(service.pendingAwaitsBank()).toBeFalse();
+    service.applyBill(bill(20000, [{ ...PENDING, awaiting_bank: true }]));
+    expect(service.pendingAwaitsBank()).toBeTrue();
+  });
+
+  it('QUI-1488: con otro comprobante, lo rechazado vuelve a esperar y ya no se puede pagar otra vez', () => {
+    service.applyBill({ ...bill(25000, [{ ...PENDING, bank_rejected: true }]), payable_amount: 25000 });
+    service.uploadPaymentReceipt(8, new File(['x'], 'recibo.png')).subscribe();
+    http.expectOne((r) => r.url.endsWith('/payments/8/receipt')).flush({ success: true });
+    expect(service.pendingAwaitsBank()).toBeTrue();
+    expect(service.bill()?.payable_amount).toBe(5000);
+  });
+
   it('se perdió el aviso: al releer la cuenta, el pago que ya no está pendiente se suelta', () => {
     service.paymentPending.set(WAITING);
     service.getMyBill().subscribe();
@@ -72,5 +87,28 @@ describe('TableContextService — espera del pago del comensal (QUI-1351)', () =
     service.applyBill(bill(20000));
     service.applySessionPaid();
     expect(service.paymentPending()?.payment_id).toBe(8);
+  });
+
+  it('QUI-1519: avisar con comprobante lo envía junto con el pago', () => {
+    service.payTable('mesa-prueba', { store_payment_method_id: 3, amount: 20000 }, new File(['x'], 'recibo.png')).subscribe();
+    const request = http.expectOne((r) => r.url.endsWith('/mesa-prueba/pay')).request;
+    const body = request.body as FormData;
+    expect(body.get('store_payment_method_id')).toBe('3');
+    expect(body.get('amount')).toBe('20000');
+    expect((body.get('file') as File).name).toBe('recibo.png');
+  });
+
+  it('QUI-1519: corregir y retirar un aviso', () => {
+    service.applyBill(bill(20000, [{ ...PENDING, has_receipt: true, editable: true }]));
+    service.correctPayment(8, { store_payment_method_id: 4, amount: 15000 }, null).subscribe();
+    const patch = http.expectOne((r) => r.method === 'PATCH' && r.url.endsWith('/payments/8'));
+    expect((patch.request.body as FormData).get('file')).toBeNull();
+    patch.flush({ success: true });
+    expect(service.paymentPending()).toEqual(jasmine.objectContaining({ payment_id: 8, amount: 15000 }));
+
+    service.withdrawPayment(8).subscribe();
+    http.expectOne((r) => r.method === 'DELETE' && r.url.endsWith('/payments/8')).flush({ success: true });
+    expect(service.paymentPending()).toBeNull();
+    expect(service.bill()?.pending_payments).toEqual([]);
   });
 });

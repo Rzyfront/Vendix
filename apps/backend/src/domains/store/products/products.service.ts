@@ -71,6 +71,13 @@ import {
 } from './services/sale-uoms-sync.util';
 import { lodgingNightProductMessage } from './services/lodging-night-product.util';
 import { PRODUCT_NOT_PLAN_WHERE } from './services/product-plan.util';
+import {
+  isComputedSort,
+  PRODUCT_PRICE_SORT_SELECT,
+  productSortOrderBy,
+  sortProductIds,
+  type ComputedProductSort,
+} from './services/product-sort.util';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   assertSaleUomsValid as assertSaleUomsValidShared,
@@ -105,6 +112,7 @@ import {
   assertVariantRemovalAllowed,
   VariantRemovalCandidate,
 } from './services/variant-removal-guard.util';
+import { releaseRewardVariants } from '../loyalty/programs/reward-variant.guard';
 import {
   findReservedInventoryChanges,
   RESERVED_INVENTORY_CHANGE_MESSAGE,
@@ -2504,6 +2512,15 @@ export class ProductsService {
    */
   private static readonly BEST_SELLING_SCAN_CAP = 5000;
 
+  /**
+   * QUI-1527 — tope del catálogo que se ordena por precio de tarjeta o nombre.
+   * Por encima manda el orden aproximado de la base (`productSortOrderBy`).
+   */
+  private static readonly SORT_SCAN_CAP = 10_000;
+
+  /** Las promociones se resuelven por tandas: su costo crece al cuadrado. */
+  private static readonly SORT_PROMOTIONS_CHUNK = 500;
+
   /** Desde aquí la página se resuelve por ids antes de hidratarla (QUI-1396). */
   private static readonly DEEP_PAGE_SKIP = 500;
 
@@ -2643,6 +2660,10 @@ export class ProductsService {
    * Devuelve `null` cuando no hay nada que reordenar (sin ranking, o catálogo
    * por encima del tope): en ese caso el listado usa el `orderBy` de Prisma de
    * siempre.
+   *
+   * QUI-1527 — con `loadSortedRest`, el resto va en ese orden y no por fecha.
+   * Aplica aunque la tienda no tenga ventas, y solo se calcula si la página
+   * llega a necesitarlo.
    */
   private async resolveBestSellingPageIds(
     where: any,
@@ -2650,33 +2671,46 @@ export class ProductsService {
     limit: number,
     featured_first: boolean,
     totalPromise: Promise<number>,
+    scanCap: number,
+    loadSortedRest?: (where: Prisma.productsWhereInput) => Promise<number[]>,
   ): Promise<number[] | null> {
     const [rank, total] = await Promise.all([
       this.resolveBestSellingRank(),
       totalPromise,
     ]);
-    if (rank.size === 0) return null;
-    if (total > ProductsService.BEST_SELLING_SCAN_CAP) return null;
+    if (rank.size === 0 && !loadSortedRest) return null;
+    if (total > scanCap) return null;
 
     const inRank = { id: { in: [...rank.keys()] } };
     const prioritized: Prisma.productsWhereInput = featured_first
       ? { OR: [{ is_featured: true }, inRank] }
       : inRank;
-    const loadRest = (restSkip: number, take: number) =>
-      this.prisma.products.findMany({
-        where: { AND: [where, { NOT: prioritized }] },
-        select: { id: true },
-        orderBy: [{ created_at: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
-        skip: restSkip,
-        take,
-      });
+    const restWhere = { AND: [where, { NOT: prioritized }] };
+    const loadRest = async (
+      restSkip: number,
+      take: number,
+    ): Promise<Array<{ id: number }>> =>
+      loadSortedRest
+        ? (await loadSortedRest(restWhere))
+            .slice(restSkip, restSkip + take)
+            .map((id) => ({ id }))
+        : this.prisma.products.findMany({
+            where: restWhere,
+            select: { id: true },
+            orderBy: [
+              { created_at: { sort: 'desc', nulls: 'last' } },
+              { id: 'desc' },
+            ],
+            skip: restSkip,
+            take,
+          });
     // En la primera página el resto siempre arranca en 0: van juntas.
     const [first, firstRest] = await Promise.all([
       this.prisma.products.findMany({
         where: { AND: [where, prioritized] },
         select: { id: true, is_featured: true, created_at: true },
       }),
-      skip === 0 ? loadRest(0, limit) : null,
+      skip === 0 && !loadSortedRest ? loadRest(0, limit) : null,
     ]);
 
     const rankOf = (id: number) => rank.get(id) ?? Number.MAX_SAFE_INTEGER;
@@ -2706,6 +2740,112 @@ export class ProductsService {
     return [...page, ...rest.slice(0, missing)].map((row: any) =>
       Number(row.id),
     );
+  }
+
+  /**
+   * QUI-1527 — ids de TODO el conjunto filtrado, por precio de tarjeta o por
+   * nombre. Ninguno de los dos se puede pedir a la base: el precio lleva
+   * impuestos, ofertas, promociones y variantes, y el alfabeto depende de cómo
+   * se creó la base.
+   *
+   * La primera página siempre recalcula; las siguientes reusan esa misma lista
+   * por unos segundos, así el orden no se mueve al bajar en la grilla.
+   */
+  private async resolveSortedProductIds(args: {
+    where: Prisma.productsWhereInput;
+    sort: ComputedProductSort;
+    cacheKey: string | null;
+    reuse: boolean;
+    promotions: Promise<PromotionRecord[] | null>;
+  }): Promise<number[]> {
+    const { where, sort, cacheKey, reuse } = args;
+    if (cacheKey && reuse) {
+      try {
+        const cached = this.readSmartSearchCache(
+          await this.cache.get(cacheKey),
+        );
+        if (cached) return [...cached.ids];
+      } catch {
+        // Sin caché se recalcula.
+      }
+    }
+
+    let ids: number[];
+    if (sort === 'price_asc' || sort === 'price_desc') {
+      const rows = await this.prisma.products.findMany({
+        where,
+        select: PRODUCT_PRICE_SORT_SELECT,
+      });
+      const prices = await this.resolveCardPrices(rows, await args.promotions);
+      ids = sortProductIds(
+        rows.map((row: any) => ({
+          id: row.id,
+          created_at: row.created_at,
+          price: prices.get(row.id),
+        })),
+        sort,
+      );
+    } else {
+      ids = sortProductIds(
+        await this.prisma.products.findMany({
+          where,
+          select: { id: true, name: true, created_at: true },
+        }),
+        sort,
+      );
+    }
+
+    if (cacheKey) {
+      try {
+        await this.cache.set(
+          cacheKey,
+          { ids, total: ids.length } satisfies SmartSearchRankCacheEntry,
+          ProductsService.SMART_SEARCH_CACHE_TTL_MS,
+        );
+      } catch (error) {
+        this.logger.warn(
+          `No se pudo guardar el orden del listado (${cacheKey}): ${
+            (error as Error)?.message ?? error
+          }`,
+        );
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Precio que muestra la tarjeta del POS: con impuestos, oferta y promoción
+   * vigente. Con variantes, el de la más barata.
+   */
+  private async resolveCardPrices(
+    products: any[],
+    promotions: PromotionRecord[] | null,
+  ): Promise<Map<number, number>> {
+    const prices = new Map<number, number>(
+      products.map((product) => [
+        product.id,
+        product.product_variants?.length
+          ? Math.min(
+              ...product.product_variants.map((variant: any) =>
+                calculateVariantFinalPrice(variant, product),
+              ),
+            )
+          : this.calculateFinalPrice(product),
+      ]),
+    );
+    if (!promotions?.length) return prices;
+    const chunk = ProductsService.SORT_PROMOTIONS_CHUNK;
+    for (let start = 0; start < products.length; start += chunk) {
+      const active = await this.resolveActivePromotionsForListing(
+        products.slice(start, start + chunk),
+        promotions,
+        (product) => prices.get(product.id) ?? 0,
+      );
+      for (const [id, promotion] of active) {
+        prices.set(id, Number(promotion.promotional_price));
+      }
+    }
+    return prices;
   }
 
   /**
@@ -3216,6 +3356,12 @@ export class ProductsService {
       featured_first,
       best_selling_first,
     } = query;
+    // QUI-1527 — un escaneo busca un código exacto: el orden no aplica. Con
+    // `best_selling_first` (orden por defecto), `sort_by` solo ordena el resto.
+    const sortBy = barcode ? undefined : query.sort_by;
+    const sortsRest = !!sortBy && best_selling_first === true;
+    const chosenSort = sortsRest ? undefined : sortBy;
+    const featuredFirst = featured_first === true && !chosenSort;
     const skip = (page - 1) * limit;
     // B.2 (F-068) — base del ms_total de la línea estructurada.
     const requestStart = Date.now();
@@ -3346,12 +3492,14 @@ export class ProductsService {
     // suprimido (rank textual primario; featured vive como boost/tiebreak
     // dentro del score, no como orderBy) — también en degradado: sobre el cap
     // manda el `orderBy` de abajo, sin segundo rank peleando en silencio.
-    const useSmartRank =
+    // QUI-1527: con un orden elegido el texto filtra y ese orden manda.
+    const textSearch =
       !!search &&
       !barcode &&
       !!context?.store_id &&
       smartTokens.length > 0 &&
       (smartSearch.path === 'l2' || smartSearch.path === 'trigram');
+    const useSmartRank = textSearch && !chosenSort;
     const scanCap = this.resolveSmartSearchScanCap();
     // B.2 (F-045) — el DTO no pone @Max (bulk legitima límites grandes), así
     // que el path rank clampdea el slice al scan-cap: `limit=99999` hidrata
@@ -3430,6 +3578,69 @@ export class ProductsService {
       }
     }
 
+    // C.3 — base del hydrate SIN predicado de texto: en path trigram los ids
+    // ya vienen filtrados por texto desde el raw (acentos incluidos);
+    // re-aplicar el AND×OR smart de Prisma (sin unaccent) vaciaría la página.
+    // Solo se nudea el texto (AND/OR lo produce únicamente la condición de
+    // búsqueda); los escalares se conservan como segunda cerradura.
+    const { AND: _omitTextAnd, OR: _omitTextOr, ...hydrateBaseNoText } =
+      where as Record<string, unknown>;
+
+    // QUI-1527 — orden elegido con búsqueda: se ordenan los MISMOS productos
+    // que encuentra la búsqueda por relevancia, no los del `where` sin tildes.
+    let listWhere = where;
+    if (
+      chosenSort &&
+      textSearch &&
+      smartSearch.path === 'trigram' &&
+      search &&
+      context?.store_id
+    ) {
+      try {
+        const found = await this.searchIdsRankedTrigram({
+          search,
+          tokens: smartTokens,
+          storeId: context.store_id,
+          query,
+          limit: ProductsService.SORT_SCAN_CAP,
+          skip: 0,
+        });
+        listWhere = {
+          ...(hydrateBaseNoText as typeof where),
+          id: { in: found.pageIds },
+        };
+      } catch (error) {
+        // Mismo criterio que el rank: el alcance de tienda nunca degrada.
+        if (error instanceof ForbiddenException) throw error;
+        rankDegraded = true;
+        rankMode = 'unranked_error';
+        recordSearchDegraded('rank_error', context.store_id);
+        this.logger.warn(
+          `[PosSmartSearch] degraded reason=sort_error store=${context.store_id} ` +
+            `qhash=${this.hashSearchQuery(search)} sort=${chosenSort}: ` +
+            `${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    const loadSortedIds = (
+      sort: ComputedProductSort,
+      sortWhere: Prisma.productsWhereInput,
+    ) =>
+      this.resolveSortedProductIds({
+        where: sortWhere,
+        sort,
+        cacheKey: context?.store_id
+          ? `${this.buildSmartSearchCacheKey(
+              context.store_id,
+              search ?? '',
+              query,
+              registerCatalogWhere ? posStockScope?.mainLocationId : null,
+            )}:sort:${sort}:${sortsRest ? `rest${+featuredFirst}` : 'all'}`
+          : null,
+        reuse: skip > 0,
+        promotions: promotionsPromise,
+      });
+
     // Prioridad de la grilla del POS: destacados → más vendidos → resto.
     // Sólo se activa con el flag explícito; devuelve `null` (y no cuesta nada)
     // cuando la tienda no tiene ventas rankeadas o el catálogo es demasiado
@@ -3438,34 +3649,65 @@ export class ProductsService {
     // B.2: suprimido con search rankeado (ver regla de composición arriba).
     let totalPromise: Promise<number> | null = null;
     let bestSellingPageIds: number[] | null = null;
-    if (!useSmartRank && best_selling_first) {
+    let sortedPageIds: number[] | null = null;
+    if (
+      !useSmartRank &&
+      (chosenSort ? chosenSort === 'best_selling' : best_selling_first)
+    ) {
       const countPromise: Promise<number> = this.prisma.products.count({
-        where,
+        where: listWhere,
       });
       totalPromise = countPromise;
       bestSellingPageIds = await this.resolveBestSellingPageIds(
-        where,
+        listWhere,
         skip,
         limit,
-        featured_first === true,
+        featuredFirst,
         countPromise,
+        // «Más vendidos» elegido no lee el catálogo: el resto lo pagina la base.
+        chosenSort
+          ? Infinity
+          : sortsRest
+            ? ProductsService.SORT_SCAN_CAP
+            : ProductsService.BEST_SELLING_SCAN_CAP,
+        sortsRest && sortBy && isComputedSort(sortBy)
+          ? (restWhere) => loadSortedIds(sortBy, restWhere)
+          : undefined,
       );
+    } else if (chosenSort && isComputedSort(chosenSort)) {
+      const countPromise: Promise<number> = this.prisma.products.count({
+        where: listWhere,
+      });
+      totalPromise = countPromise;
+      if ((await countPromise) <= ProductsService.SORT_SCAN_CAP) {
+        sortedPageIds = (await loadSortedIds(chosenSort, listWhere)).slice(
+          skip,
+          skip + limit,
+        );
+      }
     }
     // featured_first antepone is_featured; created_at desc siempre queda
     // como desempate para que el orden sea estable entre lotes cuando el
     // frontend pagina por scroll (mismo criterio sin el flag).
-    const listOrderBy = featured_first
-      ? [{ is_featured: 'desc' as const }, { created_at: 'desc' as const }]
-      : { created_at: 'desc' as const };
+    const listOrderBy: Prisma.productsFindManyArgs['orderBy'] =
+      sortBy && !useSmartRank
+        ? [
+            ...(featuredFirst ? [{ is_featured: 'desc' as const }] : []),
+            ...productSortOrderBy(sortBy),
+          ]
+        : featuredFirst
+          ? [{ is_featured: 'desc' as const }, { created_at: 'desc' as const }]
+          : { created_at: 'desc' as const };
     // Página lejana: ordenar filas completas para descartarlas casi todas
     // desborda a disco. Primero solo los ids, después se hidrata la página.
     const deepPageIds: number[] | null =
       !useSmartRank &&
       !bestSellingPageIds &&
+      !sortedPageIds &&
       skip >= ProductsService.DEEP_PAGE_SKIP
         ? (
             await this.prisma.products.findMany({
-              where,
+              where: listWhere,
               select: { id: true },
               orderBy: listOrderBy,
               skip,
@@ -3479,15 +3721,11 @@ export class ProductsService {
     // ambos): la hidratación de abajo solo trae esas filas. `let` porque el
     // fail-open de hydrate (F-034) lo anula al re-hidratar en legacy.
     let pageIds =
-      rankOutcome?.pageIds ?? bestSellingPageIds ?? deepPageIds;
+      rankOutcome?.pageIds ??
+      bestSellingPageIds ??
+      sortedPageIds ??
+      deepPageIds;
 
-    // C.3 — base del hydrate SIN predicado de texto: en path trigram los ids
-    // ya vienen filtrados por texto desde el raw (acentos incluidos);
-    // re-aplicar el AND×OR smart de Prisma (sin unaccent) vaciaría la página.
-    // Solo se nudea el texto (AND/OR lo produce únicamente la condición de
-    // búsqueda); los escalares se conservan como segunda cerradura.
-    const { AND: _omitTextAnd, OR: _omitTextOr, ...hydrateBaseNoText } =
-      where as Record<string, unknown>;
     // B.2 (F-034) — args del hydrate como builder: el path rank lo invoca con
     // los ids de la página y, si ESE hydrate lanza, el fallback lo re-invoca
     // sin ids (`orderBy` legacy, mismo include/mismo map, F-076). `satisfies`
@@ -3504,10 +3742,10 @@ export class ProductsService {
           ? {
               ...(rankOutcome && smartSearch.path === 'trigram'
                 ? (hydrateBaseNoText as typeof where)
-                : where),
+                : listWhere),
               id: { in: ids },
             }
-          : where,
+          : listWhere,
         ...(ids ? {} : { skip, take: limit }),
         // Textos largos que el listado no devuelve (el QR es una imagen).
         omit: {
@@ -3686,7 +3924,7 @@ export class ProductsService {
     } else {
       fetched = await runFetch(
         pageIds,
-        totalPromise ?? this.prisma.products.count({ where }),
+        totalPromise ?? this.prisma.products.count({ where: listWhere }),
       );
     }
     const [productsRaw, countedTotal, settings, activePromotions] = fetched;
@@ -4538,6 +4776,7 @@ export class ProductsService {
       kds: product.kds,
       // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
       kds_delivery: product.kds_delivery ?? null,
+      paper_delivery: product.paper_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
       booking_stations: bookingStations,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen
@@ -5814,6 +6053,7 @@ export class ProductsService {
       // Claves de fotos que el guardado deja sin fila. Sus archivos se borran
       // tras el commit: si el guardado se rechaza, el producto conserva sus fotos.
       const removedImageKeys: (string | null)[] = [];
+      let loyalty_notice = null as string | null;
       const result = await this.prisma.$transaction(
         async (prisma) => {
           // Guardia optimista: UPDATE … WHERE id AND <valores esperados> toma
@@ -6552,6 +6792,7 @@ export class ProductsService {
                   variantsToDelete.length === allExistingVariants.length,
                 removalMode: sanitizedDto.variant_removal_stock_mode,
               });
+              loyalty_notice = await releaseRewardVariants(prisma, variantsToDelete);
 
               const allVariantsDeleting =
                 variantsToDelete.length === allExistingVariants.length;
@@ -6732,7 +6973,7 @@ export class ProductsService {
       }
 
       const [detail] = await Promise.all([this.findOne(result.id), announced]);
-      return detail;
+      return loyalty_notice ? { ...detail, loyalty_notice } : detail;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         if (error.code === 'P2002') {
@@ -8524,6 +8765,8 @@ export class ProductsService {
   private async resolveActivePromotionsForListing(
     products: any[],
     promotions: PromotionRecord[] | null,
+    unitPriceOf: (product: any) => number = (product) =>
+      this.calculateFinalPrice(product),
   ): Promise<Map<number, ActiveProductPromotion>> {
     if (!promotions?.length || products.length === 0) {
       return new Map();
@@ -8533,7 +8776,7 @@ export class ProductsService {
       .map((product) => {
         const productId = Number(product?.id);
         if (!Number.isFinite(productId)) return null;
-        const unitPrice = this.calculateFinalPrice(product);
+        const unitPrice = unitPriceOf(product);
         if (!Number.isFinite(unitPrice) || unitPrice <= 0) return null;
         const categoryIds: number[] = (product.product_categories ?? [])
           .map((pc: any) => Number(pc?.categories?.id ?? pc?.category_id))

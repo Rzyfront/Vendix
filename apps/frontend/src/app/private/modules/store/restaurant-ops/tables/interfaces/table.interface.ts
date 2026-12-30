@@ -186,12 +186,14 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
-  /** QUI-1507: cocina física, productos que van en la comanda sin prepararse y faltan por enviar. */
+  /** QUI-1507: cocina física e híbrida, productos que van en la comanda sin prepararse y faltan por enviar. */
   kitchen_paper_pending_item_ids?: number[];
   /** QUI-1507: comandas ya enviadas con esos productos. */
   kitchen_paper_ticket_ids?: number[];
   /** QUI-1488: la cuenta espera que Pagos verifique su transferencia. */
   awaiting_transfer?: boolean;
+  /** QUI-1519: hay pagos avisados que caja no ha registrado. Ausente para el rol cocina. */
+  has_reported_payments?: boolean;
   /** QUI-1440: lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
   delivered_cancel?: 'available' | 'charged' | 'invoiced' | 'locked';
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
@@ -793,6 +795,12 @@ export interface PaymentPendingView {
   currency: string;
   /** 'pending' por confirmar; 'succeeded' / 'captured' ya recibido. */
   state: string;
+  /** QUI-1488 — ya se confirmó en la mesa y falta verificarla en Pagos: sigue sin cobrarse. */
+  awaiting_bank?: boolean;
+  /** QUI-1488 — en Pagos marcaron que no llegó y no hay un comprobante nuevo. */
+  bank_rejected?: boolean;
+  /** QUI-1519 — lo avisó un mesero o el cliente; caja aún no lo registra. */
+  reported?: { source: 'staff' | 'diner'; by_name: string | null } | null;
   /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
   has_receipt?: boolean;
   receipt_uploaded_at?: string | Date | null;
@@ -815,10 +823,14 @@ export interface PaymentPendingView {
  * The backend returns the bare `{ state: 'succeeded', payment_id }` envelope
  * (no full payment row); we mirror it here so the mesero UI can react to the
  * confirmation without re-fetching the pending list immediately.
+ *
+ * QUI-1488: with «Esperar la confirmación» a transfer comes back `pending` and
+ * `awaiting_transfer`: it is not collected until Pagos verifies it.
  */
 export interface ConfirmTablePaymentResult {
-  state: 'succeeded';
+  state: 'succeeded' | 'pending';
   payment_id: number;
+  awaiting_transfer?: boolean;
 }
 
 /**

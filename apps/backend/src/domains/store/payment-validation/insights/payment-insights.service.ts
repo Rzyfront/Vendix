@@ -57,6 +57,7 @@ const OTHER_SALES: Record<string, string> = {
   service_deposit: 'Reserva',
   ar_payment: 'Cartera',
   route_stop: 'Ruta',
+  wallet_topup: 'Saldo a favor',
 };
 
 type PaymentKind = Exclude<InsightKind, 'blocked'>;

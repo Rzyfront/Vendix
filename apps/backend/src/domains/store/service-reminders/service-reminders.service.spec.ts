@@ -9,6 +9,7 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
   let service: ServiceRemindersService;
   let prisma: Record<string, any>;
   let email: { sendEmail: jest.Mock };
+  const record = jest.fn();
 
   const ctx: any = {
     row: {
@@ -35,6 +36,7 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
       email as any,
       // Flow on, no store template: the sender asks for the default email.
       { send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }) } as any,
+      { record } as any,
     );
     jest.spyOn(service as any, 'contextForLog').mockResolvedValue(ctx);
   });
@@ -70,6 +72,7 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
       {} as any,
       email as any,
       templates as any,
+      {} as any,
     );
     jest
       .spyOn(service as any, 'contextForLog')
@@ -115,6 +118,7 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
       {} as any,
       email as any,
       templates as any,
+      {} as any,
     );
     jest
       .spyOn(service as any, 'contextForLog')
@@ -135,5 +139,29 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
       BadRequestException,
     );
     expect(prisma.service_reminder_logs.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('asignar el cliente queda en el historial de la orden, y solo si se asignó', async () => {
+    const tx = { orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+    prisma.users = { findFirst: jest.fn().mockResolvedValue({ id: 3 }) };
+    prisma.$transaction = jest.fn((work: (client: typeof tx) => unknown) => work(tx));
+    jest.spyOn(service as any, 'resolveRow').mockResolvedValue(ctx);
+    record.mockClear();
+    const assign = () =>
+      RequestContextService.runIsolated({ ...context, organization_id: 7 }, () =>
+        service.registryAssignCustomer({ source_order_id: 40, product_id: 11, customer_id: 3 }),
+      );
+    await assign();
+    expect(record).toHaveBeenCalledWith(tx, {
+      orderId: 40,
+      storeId: 1,
+      organizationId: 7,
+      type: 'customer_changed',
+      payload: { from_customer_id: null, to_customer_id: 3 },
+    });
+
+    tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    await expect(assign()).rejects.toBeInstanceOf(BadRequestException);
+    expect(record).toHaveBeenCalledTimes(1);
   });
 });

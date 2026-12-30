@@ -10,6 +10,7 @@ import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { orderShippingFields } from '../lib/order-shipping-address';
 import { startEarly } from '../lib/early-read.util';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — G-06: factura comercial
 // declara `money_basis: 'taxable_base'` y propaga el gate de C.1.
@@ -167,6 +168,8 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
         channel: order.channel,
         notes: order.notes,
         internal_notes: order.internal_notes,
+        // QUI-1526 — datos de envío; sin envío no agrega ninguna clave.
+        ...orderShippingFields(order),
       },
       // C.2 (ADR-12) — declaración fija de negocio (G-06): esta factura
       // comercial siempre imprime sobre base gravable; el gate de IVA se

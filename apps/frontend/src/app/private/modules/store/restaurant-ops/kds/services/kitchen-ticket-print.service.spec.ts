@@ -105,9 +105,22 @@ describe('KitchenTicketPrintService', () => {
     });
   });
 
+  it('QUI-1518 — la comanda lista lo que no se prepara en física e híbrida; solo física imprime «lo nuevo»', () => {
+    const s = service();
+    const at = (kitchen_mode: string, paper_delivery_mode: string) => {
+      restaurant({ kitchen_mode, paper_delivery_mode });
+      return [s.listsUnprepared(), s.printsOnlyNew()];
+    };
+    expect(at('physical', 'all')).toEqual([true, true]);
+    expect(at('hybrid', 'all')).toEqual([true, false]);
+    expect(at('hybrid', 'selected')).toEqual([true, false]);
+    expect(at('hybrid', 'off')).toEqual([false, false]);
+    expect(at('virtual', 'all')).toEqual([false, false]);
+  });
+
   describe('QUI-1507 — productos que no se preparan en la comanda física', () => {
     it('cada envío imprime solo lo nuevo', async () => {
-      restaurant({ kitchen_mode: 'physical', kds_delivery_mode: 'selected' });
+      restaurant({ kitchen_mode: 'physical', paper_delivery_mode: 'selected' });
       claimFirePrint.and.returnValue(of([10]));
       service().printAfterFire([10]);
       await flush();
@@ -117,13 +130,13 @@ describe('KitchenTicketPrintService', () => {
     });
 
     it('«Imprimir comanda» sigue sacando la hoja completa', async () => {
-      restaurant({ kitchen_mode: 'physical', kds_delivery_mode: 'all' });
+      restaurant({ kitchen_mode: 'physical', paper_delivery_mode: 'all' });
       await service().printTickets([10, 11]);
       expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: 10 }));
     });
 
     it('imprime la corrección de una bebida que solo va en papel', async () => {
-      restaurant({ kitchen_mode: 'physical', kds_delivery_mode: 'selected' });
+      restaurant({ kitchen_mode: 'physical', paper_delivery_mode: 'selected' });
       service().printCorrection(['10:correction:-50:1:2']);
       await flush();
       expect(printViaGateway).toHaveBeenCalledOnceWith(
@@ -277,6 +290,19 @@ describe('KitchenTicketPrintService', () => {
       await flush();
       expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('No se pudo imprimir la corrección para cocina'));
     });
+  });
+
+  it('QUI-1512 — imprime la corrección de una nota y, si falla, pide avisar el cambio', async () => {
+    restaurant({ kitchen_mode: 'physical' });
+    service().printCorrection(['10:correction:details:7']);
+    await flush();
+    expect(printViaGateway).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ documentId: '10:correction:details:7', trigger: 'explicit' }),
+    );
+    printViaGateway.and.resolveTo(null);
+    service().printCorrection(['10:correction:details:8']);
+    await flush();
+    expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('Avísale a cocina el cambio'));
   });
 
   it('virtual: enviar a cocina es un no-op', async () => {

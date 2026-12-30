@@ -1473,6 +1473,7 @@ private authFacade = inject(AuthFacade);
           const dishes = saleKitchenTicketIds(
             order?.order_items,
             this.kitchenTicketPrint.isPhysicalKitchen(),
+            this.kitchenTicketPrint.isHybridKitchen(),
           );
           // QUI-1507 — comandas con solo productos que no se preparan.
           const ids = [...new Set([...dishes, ...(order?.kitchen_paper_ticket_ids ?? [])])];
@@ -2569,7 +2570,8 @@ private authFacade = inject(AuthFacade);
    * tiquete se imprime con campos vacíos — no bloqueamos la venta por eso.
    */
   private buildDispatchTicketData(order: any): DispatchTicketData {
-    const items = (order?.items || order?.order_items || []).map(
+    const lines = order?.items || order?.order_items || [];
+    const items = lines.filter((item: any) => !item.cancelled_at).map(
       (item: any) => ({
         sku:
           item.sku ||

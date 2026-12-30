@@ -35,7 +35,8 @@ import {
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
-import { isAwaitingBank } from '../awaited-transfer.util';
+import { isReportedAtTable, isReportedPayment } from '../../reported-payments/reported-payment.util';
+import { awaitingBankSince, isAwaitedTablePayment, isAwaitingBank } from '../awaited-transfer.util';
 import { rowsOfReceipt } from '../auto/payment-auto-rules';
 import { paymentSourceSql } from './payment-source.sql';
 import { onlyAccountOfBank, SourceAccounts } from './recipient-account.util';
@@ -61,7 +62,14 @@ export interface LoadedPayment extends ScorablePayment {
   currency?: string | null;
   /** QUI-1488: transferencia que cobró la tienda con «Esperar la confirmación». */
   awaiting_bank?: boolean;
+  /** QUI-1488: cuándo se confirmó en la mesa el pago por QR que espera al banco. */
+  awaiting_since?: Date | null;
+  /** QUI-1488: pago por QR que espera al banco; puede cubrir solo una parte de la cuenta. */
+  at_table?: boolean;
 }
+
+/** Por qué el comprobante de un pago hace dudar (QUI-1520). */
+export type ReceiptAlert = 'reused' | 'scheduled' | 'altered';
 
 /** Cuándo se registraron las transferencias ya cobradas que interesan. */
 export interface CollectedRange {
@@ -255,7 +263,7 @@ export class PaymentMatchingService {
         channel: row.channel ?? null,
         customer_name: row.customer_name ?? null,
         bank_account_id: row.bank_account_id != null ? Number(row.bank_account_id) : null,
-        receipt_reference: source.source_type === 'ar_payment' ? (row.reference ?? null) : null,
+        receipt_reference: ['ar_payment', 'wallet_topup'].includes(source.source_type) ? (row.reference ?? null) : null,
         order_id: row.order_id != null ? Number(row.order_id) : null,
         pending_basis: false,
         resubmitted_at: row.receipt_uploaded_at ?? null,
@@ -402,6 +410,31 @@ export class PaymentMatchingService {
     return result;
   }
 
+  /**
+   * QUI-1520: pagos cuyo comprobante tiene señales de estafa (alterado, ya usado o
+   * de una transferencia programada), haya o no un aviso del banco para cruzarlo.
+   * El motivo va aparte porque un comprobante repetido o programado no baja el
+   * puntaje: solo mide el cruce con el banco. `altered` sí lo baja.
+   */
+  async receiptAlerts(payments: MatchablePayment[]): Promise<Map<string, ReceiptAlert>> {
+    const alerts = new Map<string, ReceiptAlert>();
+    if (!payments.length) return alerts;
+    const state = await this.loadAiState(await this.getSettings(), payments);
+    for (const [ref, ai] of state) {
+      const signals = buildScoreSignals({
+        reading: ai.reading,
+        verdict: ai.verdict,
+        reuse: ai.reuse,
+        coherent_with_notice: false,
+        ai_read_notice: false,
+      });
+      if (signals.reused) alerts.set(ref, 'reused');
+      else if (signals.scheduled) alerts.set(ref, 'scheduled');
+      else if (signals.fraud) alerts.set(ref, 'altered');
+    }
+    return alerts;
+  }
+
   /** Cuándo pudo registrarse una venta a la que le sirvan esos avisos (la ventana de T154, al revés). */
   salesNear(notices: Array<{ occurred_at: Date | string | null }>, settings: ResolvedAssistantSettings): CollectedRange {
     const times = notices.flatMap((notice) => (notice.occurred_at ? [new Date(notice.occurred_at).getTime()] : []));
@@ -434,7 +467,15 @@ export class PaymentMatchingService {
       this.prisma.payments.findMany({
         where: {
           state: 'pending',
-          orders: { ...(storeId ? { store_id: storeId } : {}), state: 'pending_payment' },
+          orders: { ...(storeId ? { store_id: storeId } : {}), state: { notIn: ['cancelled', 'refunded'] } },
+          // El del comensal que espera al banco se verifica con la cuenta de la mesa abierta (QUI-1488).
+          OR: [
+            { orders: { state: 'pending_payment' } },
+            { gateway_response: { path: ['metadata', 'awaiting_bank'], equals: true } },
+            // QUI-1519: la transferencia que avisó el mesero o el comensal.
+            { gateway_response: { path: ['reported_payment', 'source'], equals: 'staff' } },
+            { gateway_response: { path: ['reported_payment', 'source'], equals: 'diner' } },
+          ],
         },
         include: ORDER_PAYMENT_INCLUDE,
       }) as Promise<any[]>,
@@ -468,6 +509,11 @@ export class PaymentMatchingService {
 
   private toLoadedOrderPayment(payment: any): LoadedPayment {
     const order = payment.orders;
+    const atTable =
+      (isAwaitedTablePayment(payment) || isReportedAtTable(payment)) &&
+      !['cancelled', 'refunded'].includes(order?.state);
+    const waitsPayment =
+      order?.state === 'pending_payment' || (order?.state === 'created' && isReportedPayment(payment));
     return {
       ref: formatPaymentRef({ source_type: 'order_payment', source_id: payment.id }),
       source_type: 'order_payment',
@@ -479,10 +525,12 @@ export class PaymentMatchingService {
       bank_account_id: payment.bank_account_id ?? null,
       receipt_reference: null,
       order_id: payment.order_id ?? order?.id ?? null,
-      pending_basis: order?.state === 'pending_payment' && isValidatableTransfer(payment),
+      pending_basis: (waitsPayment || atTable) && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
       receipt_key: payment.receipt_s3_key ?? null,
       awaiting_bank: isAwaitingBank(payment),
+      awaiting_since: awaitingBankSince(payment),
+      at_table: atTable,
     };
   }
 

@@ -407,6 +407,7 @@ const EXCEPTIONS = [
   { file: 'private/modules/store/orders/pages/order-details/order-details-page.component.html', ink: '.oi-deliver--done', icon: true, why: `${NEVER}: entregado siempre lleva aria-disabled, que quita ese fondo` },
   { file: 'private/modules/store/settings/templates/print/print-paper-preview.component.ts', ink: '.ruler-label', why: 'el «fondo» son las rayitas de 1 px de la regla, al lado del número' },
   { file: 'private/modules/store/workflows/editor/components/simulator-panel.component.ts', ink: '.text-text-secondary\\/10', why: 'marca de agua, oculta a lectores de pantalla' },
+  { file: 'public/ecommerce/pages/loyalty/loyalty-card-face.component.ts', fill: 'style →', why: BRAND },
 ];
 
 /** Una pareja falla por debajo de 4,5 a 1; un ícono, por debajo de 3 a 1. */

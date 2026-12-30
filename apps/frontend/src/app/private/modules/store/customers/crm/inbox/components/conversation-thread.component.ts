@@ -35,6 +35,9 @@ import {
 import { MessageComposerComponent } from './message-composer.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
 import { MessageCampaignComponent } from './message-campaign.component';
+import { MessageMediaComponent } from './message-media.component';
+import { MediaViewerComponent } from './media-viewer.component';
+import { MediaView, isStickerOnly } from './message-media.utils';
 import { AgentStatusChipComponent } from './agent-status-chip.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 import { ConversationCustomerComponent } from './conversation-customer.component';
@@ -67,6 +70,8 @@ export type ThreadAction =
     MessageComposerComponent,
     EmailMessageCardComponent,
     MessageCampaignComponent,
+    MessageMediaComponent,
+    MediaViewerComponent,
     AgentStatusChipComponent,
     AgentPendingActionsComponent,
     ConversationCustomerComponent,
@@ -523,14 +528,9 @@ export type ThreadAction =
                     />
                   }
                   <div
-                    class="max-w-xs rounded-2xl border px-3 py-2 sm:max-w-md"
-                    [class]="
-                      message.direction === 'outbound'
-                        ? message.status === 'failed' || message.status === 'bounced'
-                          ? 'border-error/25 bg-error/10'
-                          : 'border-primary/25 bg-primary/10'
-                        : 'border-[var(--color-border)] bg-surface'
-                    "
+                    class="min-w-0 max-w-xs rounded-2xl sm:max-w-md"
+                    [class]="bubbleClass(message)"
+                    data-testid="message-bubble"
                   >
                     @if (message.campaign; as campaign) {
                       <app-crm-message-campaign class="mb-1" [campaign]="campaign"></app-crm-message-campaign>
@@ -543,44 +543,49 @@ export type ThreadAction =
                         Plantilla {{ message.template_name }}
                       </p>
                     }
+                    @for (media of message.media; track $index) {
+                      <app-crm-message-media
+                        class="mt-1 block"
+                        [media]="media"
+                        [locked]="selecting() && canSelect(message)"
+                        (view)="viewing.set($event)"
+                      ></app-crm-message-media>
+                    }
                     @if (message.body) {
                       <p
                         class="whitespace-pre-wrap break-words text-sm text-[var(--color-text-primary)]"
+                        [class.mt-1]="message.media.length > 0"
                       >
                         {{ message.body }}
                       </p>
                     }
-                    @for (media of message.media; track $index) {
-                      @if (media.url) {
-                        @if (media.type === 'image') {
-                          <a [href]="media.url" target="_blank" rel="noopener">
-                            <img
-                              [src]="media.url"
-                              [alt]="media.filename || 'Imagen adjunta'"
-                              class="mt-1 max-h-60 rounded-xl"
-                              loading="lazy"
-                            />
-                          </a>
-                        } @else {
-                          <a
-                            [href]="media.url"
-                            target="_blank"
-                            rel="noopener"
-                            class="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-primary underline"
-                          >
-                            <app-icon name="file-text" [size]="12"></app-icon>
-                            {{ media.filename || 'Archivo adjunto' }}
-                          </a>
-                        }
-                      } @else {
-                        <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
-                          [{{ media.type || 'adjunto' }} no disponible]
-                        </p>
-                      }
+                    @if (message.edited_at && message.body_before_edit && isEditOpen(message.id)) {
+                      <p
+                        class="mt-1 whitespace-pre-wrap break-words border-l-2 border-[var(--color-border)] pl-2 text-xs text-[var(--color-text-secondary)]"
+                        [id]="'crm-before-edit-' + message.id"
+                        data-testid="before-edit"
+                      >Antes decía: {{ message.body_before_edit }}</p>
                     }
                     <div
                       class="mt-1 flex items-center justify-end gap-1 text-xs text-[var(--color-text-secondary)]"
                     >
+                      @if (message.edited_at) {
+                        @if (message.body_before_edit) {
+                          <button
+                            type="button"
+                            class="-my-2 py-2 pl-2 underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
+                            data-testid="edited"
+                            title="Ver lo que decía antes"
+                            [attr.aria-expanded]="isEditOpen(message.id)"
+                            [attr.aria-controls]="isEditOpen(message.id) ? 'crm-before-edit-' + message.id : null"
+                            (pointerdown)="$event.stopPropagation()"
+                            (click)="$event.stopPropagation(); toggleEdit(message.id)"
+                          >editado</button>
+                        } @else {
+                          <span data-testid="edited">editado</span>
+                        }
+                        <span aria-hidden="true">·</span>
+                      }
                       @if (message.is_ai) {
                         <span
                           class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-text-secondary"
@@ -685,6 +690,10 @@ export type ThreadAction =
             </button>
           </p>
         }
+      }
+
+      @if (viewing(); as view) {
+        <app-crm-media-viewer [view]="view" (closed)="viewing.set(null)"></app-crm-media-viewer>
       }
 
       <app-crm-message-composer
@@ -825,6 +834,10 @@ export class ConversationThreadComponent {
   protected readonly selectedIds = signal<number[]>([]);
   protected readonly selecting = computed(() => this.selectedIds().length > 0);
   protected readonly orderOpen = signal(false);
+  /** QUI-1517 · Edited messages showing what they said before. */
+  private readonly openEdits = signal<number[]>([]);
+  /** QUI-1524 · Photo, video or PDF open in full screen. */
+  protected readonly viewing = signal<MediaView | null>(null);
   private press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
   /** The click that ends a long press must not undo it. */
   private pressed = false;
@@ -902,6 +915,8 @@ export class ConversationThreadComponent {
         this.cancelPress();
         this.orderOpen.set(false);
         this.selectedIds.set([]);
+        this.openEdits.set([]);
+        this.viewing.set(null);
       });
     });
     inject(DestroyRef).onDestroy(() => this.cancelPress());
@@ -1001,6 +1016,26 @@ export class ConversationThreadComponent {
     if (!this.selecting() || !this.canSelect(message)) return;
     event.preventDefault();
     this.toggleSelected(message.id);
+  }
+
+  protected bubbleClass(message: CrmMessage): string {
+    if (message.direction !== 'outbound') {
+      return isStickerOnly(message) ? '' : 'border px-3 py-2 border-[var(--color-border)] bg-surface';
+    }
+    if (message.status === 'failed' || message.status === 'bounced') {
+      return 'border px-3 py-2 border-error/25 bg-error/10';
+    }
+    return isStickerOnly(message) ? '' : 'border px-3 py-2 border-primary/25 bg-primary/10';
+  }
+
+  protected isEditOpen(id: number): boolean {
+    return this.openEdits().includes(id);
+  }
+
+  protected toggleEdit(id: number): void {
+    this.openEdits.update((ids) =>
+      ids.includes(id) ? ids.filter((open) => open !== id) : [...ids, id],
+    );
   }
 
   protected async copySelection(): Promise<void> {

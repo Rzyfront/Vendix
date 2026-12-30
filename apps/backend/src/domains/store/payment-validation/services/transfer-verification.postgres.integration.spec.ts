@@ -6,6 +6,7 @@ import { readSessionTransfers } from '../../cash-registers/sessions/session-tran
 import { PaymentTimeoutCleanupJob } from '../../../../jobs/payment-timeout-cleanup.job';
 import { UnseenTransfersJob } from '../alerts/unseen-transfers.job';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
+import { OrderPaymentSealService } from './order-payment-seal.service';
 import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentValidationActionsService } from './payment-validation-actions.service';
 import { PaymentValidationRevertService } from './payment-validation-revert.service';
@@ -43,8 +44,11 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
   const actions = new PaymentValidationActionsService(
     prisma, orderFlow as any, requests as any, matching, audit as any, undefined, events as any,
   );
-  const server = () => new PaymentAutoValidationService(prisma, matching, actions, notifications as any);
-  const revert = new PaymentValidationRevertService(prisma, orderFlow as any, audit as any);
+  const server = () => new PaymentAutoValidationService(
+    prisma, matching, actions, notifications as any,
+    { isGranted: async () => true } as any, { check: async () => ({ allowed: true }) } as any,
+  );
+  const revert = new PaymentValidationRevertService(prisma, orderFlow as any, audit as any, events as any);
   const alerts = () => new UnseenTransfersJob(prisma, matching, notifications as any);
 
   const asOwner = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -78,6 +82,18 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     });
     const paymentId = order.payments[0].id;
     return { orderId: order.id, paymentId, ref: `order_payment:${paymentId}` };
+  }
+
+  /** Comprobante ya leído y avalado por la IA (QUI-1522) con cada aviso de ese valor que ya llegó. */
+  async function reviewedReceipt(paymentId: number, amount: number) {
+    const done = { store_id: storeId, source_type: 'order_payment', source_id: paymentId, status: 'done', attempts: 1, receipt_sha256: `sha-${paymentId}` };
+    await db.payments.update({ where: { id: paymentId }, data: { receipt_s3_key: `prueba/${paymentId}.jpg` } });
+    await db.payment_ai_analyses.create({ data: { ...done, kind: 'receipt_read', dedup_key: `read:${paymentId}`, result: { amount } } });
+    for (const { id } of await db.bank_payment_notices.findMany({ where: { store_id: storeId, amount }, select: { id: true } })) {
+      await db.payment_ai_analyses.create({
+        data: { ...done, kind: 'classification', dedup_key: `cls:${paymentId}:${id}`, notice_id: id, verdict: 'CONSISTENT' },
+      });
+    }
   }
 
   /** Con «Esperar»: cobrada por la tienda, sin comprobante y pendiente hasta verificarse. */
@@ -165,7 +181,7 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     ).id;
     await db.payment_assistant_settings.create({
       data: {
-        store_id: storeId, enabled: true, mode: 'auto', notices_email_enabled: true,
+        store_id: storeId, enabled: true, ai_enabled: true, mode: 'auto', notices_email_enabled: true,
         auto_enabled_at: new Date(Date.now() - 5 * 60 * MINUTE),
         destination_accounts: { create: [{ store_id: storeId, bank_account_id: accountId }] },
       },
@@ -216,6 +232,47 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     expect((await loaded(direct.ref)).collected_state).toBe('validated');
   });
 
+  it('una recarga de saldo por transferencia queda por verificar; en efectivo o sin medio guardado, no', async () => {
+    const wallet = await db.wallets.create({
+      data: { store_id: storeId, organization_id: organizationId, customer_id: userId },
+    });
+    const topUp = async (amount: number, metadata?: Prisma.InputJsonObject) => {
+      const row = await db.wallet_transactions.create({
+        data: {
+          wallet_id: wallet.id, type: 'credit', state: 'completed', amount, balance_before: 0, balance_after: amount,
+          reference_type: 'topup', description: 'Pagó con lo de siempre', metadata,
+        },
+      });
+      return { id: row.id, ref: `wallet_topup:${row.id}` };
+    };
+    const amount = nextAmount();
+    const transfer = await topUp(amount, { payment_method: 'bank_transfer', reference: 'TRX-9' });
+    expect(await loaded(transfer.ref)).toMatchObject({
+      collected: true, collected_state: 'pending', amount, customer_name: 'Caja Prueba', receipt_reference: 'TRX-9',
+    });
+    for (const other of [await topUp(nextAmount(), { payment_method: 'cash' }), await topUp(nextAmount())]) {
+      await expect(loaded(other.ref)).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_FOUND' });
+    }
+
+    // El cierre de la caja donde se recibió también la cuenta.
+    const inSession = async () => (await session())?.missing.total ?? 0;
+    const before = await inSession();
+    await db.cash_register_movements.create({
+      data: {
+        session_id: sessionId, store_id: storeId, user_id: userId, type: 'sale', amount,
+        payment_method: 'bank_transfer', source_type: 'wallet_topup', source_id: transfer.id,
+      },
+    });
+    expect((await inSession()) - before).toBe(amount);
+
+    const notice = await bankNotice(amount);
+    await asOwner(() => actions.validate(transfer.ref, { notice_id: notice.id }));
+    expect((await loaded(transfer.ref)).collected_state).toBe('validated');
+    expect(Number((await db.wallets.findUniqueOrThrow({ where: { id: wallet.id } })).balance)).toBe(0);
+    // Las demás pruebas suman las transferencias de este turno.
+    await db.cash_register_movements.deleteMany({ where: { source_type: 'wallet_topup', store_id: storeId } });
+  });
+
   it('verificar con su aviso no mueve el dinero, avisa una vez y el aviso no sirve para otra venta', async () => {
     const amount = nextAmount();
     const first = await soldAtCounter(amount);
@@ -232,7 +289,9 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     });
     expect(await money(first.orderId)).toEqual(before);
     expect(untouched).not.toHaveBeenCalled();
-    expect(events.emit).toHaveBeenCalledTimes(1);
+    // Una vez a la caja y una vez a la orden, que se refresca sola (QUI-1520).
+    expect(events.emit.mock.calls.map(([name]) => name)).toEqual(['payment_validation.confirmed', 'order.payments_changed']);
+    expect(events.emit).toHaveBeenCalledWith('order.payments_changed', { store_id: storeId, order_id: expect.any(Number) });
     expect(await db.bank_payment_notice_uses.count({ where: { notice_id: notice.id } })).toBe(1);
     expect([(await loaded(first.ref)).collected_state, (await loaded(second.ref)).collected_state].sort()).toEqual([
       'pending', 'validated',
@@ -244,6 +303,9 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     const { orderId, paymentId, ref } = await soldAtCounter(amount);
     const notice = await bankNotice(amount);
     const before = await money(orderId);
+    // Sin comprobante la IA no tiene qué revisar: no se verifica sola (QUI-1522).
+    expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    await reviewedReceipt(paymentId, amount);
     const results = await Promise.all([1, 2].map(() => asOwner(() => server().validateOne(ref))));
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await money(orderId)).toEqual(before);
@@ -253,12 +315,63 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     expect(untouched).not.toHaveBeenCalled();
   });
 
+  it('QUI-1520: sello de la orden: validada sola, posible estafa con puntaje, y nada en las demás', async () => {
+    const seals = (ids: number[]) => asOwner(() => new OrderPaymentSealService(prisma, matching).ofOrders(ids));
+    const amount = nextAmount();
+    const automatic = await soldAtCounter(amount);
+    await bankNotice(amount);
+    // Con IA obligatoria (QUI-1522) el comprobante es lo que se revisa: sin él no se valida sola.
+    await reviewedReceipt(automatic.paymentId, amount);
+    expect(await asOwner(() => server().validateOne(automatic.ref))).toBe(true);
+    const byHand = await soldAtCounter(nextAmount());
+    await asOwner(() => actions.validate(byHand.ref));
+    const waiting = await soldAtCounter(nextAmount());
+    const cash = await soldAtCounter(nextAmount(), { method: cashId, account: null });
+
+    const suspectAmount = nextAmount();
+    const suspect = await soldAtCounter(suspectAmount);
+    await bankNotice(suspectAmount);
+    const unscored = await soldAtCounter(nextAmount());
+    for (const [index, { paymentId }] of [suspect, unscored].entries()) {
+      await db.payments.update({
+        where: { id: paymentId },
+        data: { receipt_s3_key: `prueba/${run}-${index}.png`, receipt_uploaded_at: new Date(Date.now() - MINUTE) },
+      });
+      await db.payment_ai_analyses.create({
+        data: {
+          store_id: storeId, kind: 'receipt_read', dedup_key: `read:order_payment:${paymentId}:${run}`,
+          source_type: 'order_payment', source_id: paymentId, status: 'done', receipt_sha256: `sha-${run}-${index}`,
+          result: { reuse: { reused: true, reasons: ['same_image'], matches: [] } },
+        },
+      });
+    }
+
+    const ids = [automatic, byHand, waiting, cash, suspect, unscored].map((sale) => sale.orderId);
+    const found = await seals(ids);
+    expect(found).toHaveLength(3);
+    const of = (sale: { orderId: number }) => found.find((seal) => seal.order_id === sale.orderId);
+    expect(of(automatic)).toMatchObject({ status: 'validated', payment_ref: automatic.ref, validated_at: expect.any(String) });
+    expect(of(suspect)).toMatchObject({ status: 'possible_fraud', payment_ref: suspect.ref, score: expect.any(Number), alert: 'reused' });
+    expect(of(unscored)).toMatchObject({ status: 'possible_fraud', payment_ref: unscored.ref, score: null, alert: 'reused' });
+
+    // Con la validación automática apagada, todo se ve como siempre.
+    await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { mode: 'indicator' } });
+    try {
+      expect(await seals(ids)).toEqual([]);
+    } finally {
+      await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { mode: 'auto' } });
+    }
+  });
+
   it('dos ventas con el mismo valor y un solo aviso: la automática no escoge', async () => {
     const amount = nextAmount();
     const first = await soldAtCounter(amount);
     const second = await soldAtCounter(amount);
     await bankNotice(amount);
-    for (const { ref } of [first, second]) expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    for (const { ref, paymentId } of [first, second]) {
+      await reviewedReceipt(paymentId, amount);
+      expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    }
   });
 
   it('«No llegó» y quitar la verificación solo anotan; después se puede verificar', async () => {
@@ -267,10 +380,21 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     const before = await money(orderId);
     await asOwner(() => actions.reject(ref, { reason: 'No aparece en el banco' }));
     expect((await loaded(ref)).collected_state).toBe('rejected');
+    const changed = 'payment_validation.collected_changed';
+    expect(events.emit.mock.calls).toEqual([
+      [changed, { store_id: storeId, payment_ref: ref, status: 'not_arrived' }],
+      // La orden abierta y Ventas se releen solas (QUI-1520).
+      ['order.payments_changed', { store_id: storeId, order_id: orderId }],
+    ]);
     const notice = await bankNotice(amount);
     await asOwner(() => actions.validate(ref, { notice_id: notice.id }));
     expect((await loaded(ref)).collected_state).toBe('validated');
+    // Quien escucha puede fallar: lo que la persona hizo ya quedó guardado.
+    events.emit.mockImplementationOnce(() => {
+      throw new Error('sin quien escuche');
+    });
     await asOwner(() => revert.revert(ref, { reason: 'Era de otra venta' }, 'dueño'));
+    expect(events.emit).toHaveBeenLastCalledWith(changed, { store_id: storeId, payment_ref: ref, status: 'pending' });
     expect(await db.bank_payment_notice_uses.count({ where: { notice_id: notice.id } })).toBe(0);
     expect(await money(orderId)).toEqual(before);
     expect(untouched).not.toHaveBeenCalled();
@@ -367,6 +491,13 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
       await awaitingBank('ecommerce', false);
       expect(await sweep(new Date(Date.now() + 11 * MINUTE))).toBe(2);
       expect(notifications.createAndBroadcast.mock.calls[0][4].refs.sort()).toEqual([table.ref, chat.ref].sort());
+    });
+
+    it('el pago por QR cuenta desde que el mesero lo confirma, no desde que el comensal lo pidió', async () => {
+      const confirmed = new Date(Date.now() + 12 * MINUTE);
+      await awaitingBank('ecommerce', true, { awaiting_since: confirmed.toISOString() });
+      expect(await sweep(new Date(Date.now() + 13 * MINUTE))).toBe(0);
+      expect(await sweep(new Date(confirmed.getTime() + 11 * MINUTE))).toBe(1);
     });
 
     it('no avisa si ya hay un aviso del banco que le sirve ni si alguien ya la verificó', async () => {

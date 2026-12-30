@@ -651,6 +651,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/marketing/coupons',
       },
       {
+        // Solo se ve si Vendix la ofrece a la tienda (`loyaltyAvailable`).
+        label: 'Fidelidad',
+        orderKey: 'marketing_loyalty',
+        icon: 'circle',
+        route: '/admin/marketing/loyalty',
+      },
+      {
         label: 'Anuncios',
         orderKey: 'marketing_anuncios',
         icon: 'image',
@@ -1040,6 +1047,15 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         orderKey: 'help_center',
         icon: 'circle',
         route: '/admin/help/center',
+      },
+      {
+        // Vivía dentro del Centro de Ayuda: responde al mismo interruptor.
+        label: 'Rutas de aprendizaje',
+        orderKey: 'help_learning_routes',
+        icon: 'book-open',
+        route: '/admin/help/learning-routes',
+        panelUiOptOut: true,
+        panelUiKey: 'help_center',
       },
       {
         label: 'Videos de Capacitación',

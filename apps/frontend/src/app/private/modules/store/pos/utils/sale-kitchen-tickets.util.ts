@@ -10,11 +10,13 @@ const VOID_STATES = new Set<string>(['cancelled', 'expired']);
  * Devuelve `[]` si la venta no lleva ningún plato de cocina: un producto que
  * solo se entrega por la estación (`is_delivery_only`) no cuenta como plato. En
  * cocina física la hoja omite lo ya entregado, así que una orden entregada por
- * completo tampoco tiene nada que imprimir.
+ * completo tampoco tiene nada que imprimir. En híbrida, un ticket que solo tiene
+ * productos «Por entregar» es de la pantalla, no una comanda (QUI-1518).
  */
 export function saleKitchenTicketIds(
   items: ReadonlyArray<Pick<OrderItem, 'kitchen_ticket_items'>> | null | undefined,
   isPhysicalKitchen: boolean,
+  isHybridKitchen: boolean,
 ): number[] {
   const rows = (items ?? [])
     .flatMap((item) => item.kitchen_ticket_items ?? [])
@@ -25,5 +27,6 @@ export function saleKitchenTicketIds(
         !(isPhysicalKitchen && row.status === 'delivered'),
     );
   if (!rows.some((row) => !row.is_delivery_only)) return [];
-  return [...new Set(rows.map((row) => row.kitchen_ticket_id))].sort((a, b) => a - b);
+  const sheets = isHybridKitchen ? rows.filter((row) => !row.is_delivery_only) : rows;
+  return [...new Set(sheets.map((row) => row.kitchen_ticket_id))].sort((a, b) => a - b);
 }

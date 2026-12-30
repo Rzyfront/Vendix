@@ -98,7 +98,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => printsTickets } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => printsTickets } },
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
@@ -328,6 +328,26 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(row().textContent).toContain('Lo confirma caja');
     expect(row().querySelector('app-button')).toBeNull();
     expect(row().querySelector('app-payment-receipt-control')).not.toBeNull();
+  });
+
+  it('QUI-1488: la transferencia que ya espera al banco dice «Por verificar en Pagos» y no se confirma otra vez', async () => {
+    const page = fixture.componentInstance;
+    await render([item(1, true)]);
+    const payment = { id: 1, order_id: 30, amount: '20000', state: 'pending', awaiting_bank: true } as PaymentPendingView;
+    page.pendingPayments.set([payment]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const row = fixture.nativeElement.querySelector('.pending-payment-row') as HTMLElement;
+    expect(row.textContent).toContain('Por verificar en Pagos');
+    expect(row.textContent).not.toContain('Confirmar');
+    expect(row.querySelector('app-payment-receipt-control')).not.toBeNull();
+    const notice = () => fixture.nativeElement.querySelector('.pending-payments-notice').textContent.replace(/\s+/g, ' ').trim();
+    expect(notice()).toBe('1 pago por verificar');
+
+    page.pendingPayments.set([payment, { ...payment, id: 2, awaiting_bank: false }]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(notice()).toBe('2 pagos por confirmar');
   });
 
   it('QUI-1351: con el pago ya confirmado queda dónde subir su comprobante, también con la mesa cerrada', async () => {

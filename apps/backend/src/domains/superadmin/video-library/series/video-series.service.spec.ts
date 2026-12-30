@@ -167,6 +167,30 @@ describe('LearningPathsService (store side)', () => {
     });
   });
 
+  it('tells a series with a half-watched video from an untouched one', async () => {
+    prisma.video_series.findMany.mockResolvedValue([
+      { id: 1, title: 'A', items: [{ video_id: 11 }, { video_id: 12 }] },
+      { id: 2, title: 'B', items: [{ video_id: 13 }] },
+      { id: 3, title: 'C', items: [{ video_id: 14 }] },
+    ]);
+    prisma.user_learning_progress.findMany.mockResolvedValue([
+      { video_id: 11, seconds_watched: 20, completed: false },
+      { video_id: 13, seconds_watched: 0, completed: false },
+      { video_id: 14, seconds_watched: 60, completed: true },
+    ]);
+
+    const list = await service.list(3);
+
+    expect(prisma.user_learning_progress.findMany.mock.calls[0][0].where).toMatchObject({
+      user_id: 3,
+    });
+    expect(list.map((s) => [s.id, s.completed_count, s.started])).toEqual([
+      [1, 0, true],
+      [2, 0, false],
+      [3, 1, true],
+    ]);
+  });
+
   it('does not expose a draft series by id', async () => {
     prisma.video_series.findFirst = jest.fn().mockResolvedValue(null);
     await expect(service.getOne(7, 3)).rejects.toBeDefined();

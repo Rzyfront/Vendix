@@ -137,6 +137,72 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     service = TestBed.inject(PosCartService);
   });
 
+  describe('productos cancelados (QUI-1501)', () => {
+    const line = (id: number, price: number, extra: any = {}) => ({
+      ...buildItem(id, embeddedProduct(id)),
+      id,
+      quantity: 1,
+      unit_price: price,
+      final_unit_price: price,
+      total_price: price,
+      tax_amount_item: 0,
+      ...extra,
+    });
+    const cancelled = { cancelled_at: '2026-12-01T10:00:00Z', cancellation_reason: 'Se arrepintió' };
+
+    it('orden de $50.000 con $20.000 cancelados: abre en $30.000 y el cancelado queda aparte', async () => {
+      await firstValueFrom(service.loadFromOrder(buildOrder([line(1, 30000), line(2, 20000, cancelled)])));
+      const state = service.cartState();
+      expect(state.items.map((item) => item.product.id)).toEqual(['1']);
+      expect(state.summary.total).toBe(30000);
+      expect(state.cancelledItems).toEqual([
+        { id: 2, name: 'Producto 2', quantity: '1', total: 20000, reason: 'Se arrepintió' },
+      ]);
+    });
+
+    it('el cancelado vendido por medida se muestra en su unidad de venta', async () => {
+      const measured = line(2, 20000, {
+        ...cancelled, quantity: 3000, sale_unit_code_snapshot: 'm', sale_quantity_snapshot: '3',
+      });
+      await firstValueFrom(service.loadFromOrder(buildOrder([line(1, 30000), measured])));
+      expect(service.cartState().cancelledItems?.[0].quantity).toBe('3 m');
+    });
+
+    for (const prefix of ['cart', 'oi']) {
+      it(`con dos citas del mismo servicio, la línea vigente conserva la suya (${prefix}-)`, async () => {
+        const booking = (id: number, lineId: number, date: string) => ({
+          id, cart_item_id: `${prefix}-${lineId}`, product_id: 7, product_variant_id: null,
+          status: 'confirmed', date, start_time: '09:00', end_time: '10:00',
+        });
+        const service7 = (id: number, extra: any = {}) => ({ ...line(7, 20000), id, ...extra });
+        await firstValueFrom(service.loadFromOrder({
+          ...buildOrder([service7(21, cancelled), service7(22)]),
+          bookings: [booking(31, 21, '2030-01-07'), booking(32, 22, '2030-01-08')],
+        }));
+        expect(service.cartState().items.map((item) => item.booking?.booking_id)).toEqual([32]);
+      });
+    }
+
+    it('la línea vigente sin cita no toma la de la cancelada', async () => {
+      const service7 = (id: number, extra: any = {}) => ({ ...line(7, 20000), id, ...extra });
+      await firstValueFrom(service.loadFromOrder({
+        ...buildOrder([service7(21, cancelled), service7(22)]),
+        bookings: [{ id: 31, cart_item_id: 'cart-21', product_id: 7, product_variant_id: null,
+          status: 'confirmed', date: '2030-01-07', start_time: '09:00', end_time: '10:00' }],
+      }));
+      expect(service.cartState().items.map((item) => item.booking)).toEqual([undefined]);
+      expect(service.cartState().pendingBookings).toEqual([]);
+    });
+
+    it('con todo cancelado abre vacía, sin pedir los productos cancelados', async () => {
+      await firstValueFrom(service.loadFromOrder(buildOrder([{ ...line(2, 20000, cancelled), products: undefined }])));
+      expect(service.cartState().items).toEqual([]);
+      expect(service.cartState().linkedOrderId).toBe(500);
+      expect(service.cartState().cancelledItems?.length).toBe(1);
+      expect(productService.getProductById).not.toHaveBeenCalled();
+    });
+  });
+
   describe('recarga por versión nueva (QUI-1332)', () => {
     const work = () => TestBed.inject(UnsavedWorkService);
     const edited = async () => {
@@ -4474,6 +4540,7 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     applyTen();
     const { items, cart_subtotal } = lastRequest();
     expect(items.map((i: any) => i.line_total)).toEqual([10000, 11900, 108000, 11900]);
+    expect(items.map((i: any) => i.variant_id)).toEqual([null, 8, null, null]);
     expect(cart_subtotal).toBe(141800);
     expect(items[2]).toEqual(jasmine.objectContaining({ applied_price_tier_id: 6, unit_price: 54000, quantity: 2 }));
     expect(summary().total).toBe(127620);
@@ -4727,6 +4794,44 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     expect(lastRequest().items.map((item: any) => [item.line_total, item.promotion_discount]))
       .toEqual([[22000, 4400], [8000, undefined]]);
     expect(lastRequest().cart_subtotal).toBe(25600);
+  });
+
+  describe('QUI-1492: el servidor rechaza el código de un premio', () => {
+    const rejectReward = (error_code: string, message: string) =>
+      validateCoupon.and.returnValue(
+        throwError(() => new HttpErrorResponse({ status: 409, error: { error_code, message } })),
+      );
+
+    it('al escribir uno ya usado, dice en qué orden está', () => {
+      setItems([line(1, 22000)]);
+      rejectReward('LOYALTY_REWARD_TAKEN', 'Este premio ya está en la orden #1042.');
+      let message = '';
+      service.applyCode('premio').subscribe({ error: (e: Error) => (message = e.message) });
+      expect(message).toBe('Este premio ya está en la orden #1042.');
+      expect(service.getAppliedCoupon()).toBeNull();
+    });
+
+    const changes: Array<[string, string, string, () => void]> = [
+      ['quitar el producto', 'LOYALTY_REWARD_PRODUCT_MISSING', 'Agrega a la venta el producto del premio.',
+        () => setItems([line(2, 8000)])],
+      ['cambiar de cliente', 'LOYALTY_REWARD_OTHER_CUSTOMER',
+        'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+        () => service.setCustomer({ id: 77, first_name: 'Luis' } as any).subscribe()],
+    ];
+    for (const [name, code, message, change] of changes) {
+      it(`con el premio puesto, ${name} lo quita, dice por qué y deja cobrar`, () => {
+        setItems([line(1, 22000), line(2, 8000)]);
+        applyTen();
+        rejectReward(code, message);
+        change();
+        TestBed.tick();
+        settle();
+        expect(service.getAppliedCoupon()).toBeNull();
+        expect(toast.warning).toHaveBeenCalledOnceWith(message, 'Se quitó el código DIEZ');
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(service.couponBlocksCharge()).toBeFalse();
+      });
+    }
   });
 
   it('un cupón de valor fijo nunca descuenta más que lo que dejan las promociones', () => {

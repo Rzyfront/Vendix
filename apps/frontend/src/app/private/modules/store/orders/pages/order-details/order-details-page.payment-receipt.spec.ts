@@ -21,7 +21,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
         userRoles: () => [],
       },
       ordersService: { getPaymentReceiptUrl: jasmine.createSpy('getPaymentReceiptUrl').and.returnValue(opts.receipt$ ?? of(null)) },
-      toastService: jasmine.createSpyObj('ToastService', ['error', 'success']),
+      toastService: jasmine.createSpyObj('ToastService', ['error', 'success', 'info']),
       refreshOrder: jasmine.createSpy('refreshOrder'),
       isLoadingPaymentReceipt: signal(false),
       loadingPaymentReceiptId: signal<number | null>(null),
@@ -99,6 +99,20 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       expect(self.tablesService.confirmPayment).toHaveBeenCalledTimes(1);
     });
 
+    it('QUI-1488: si la transferencia queda esperando al banco no dice «Pago confirmado» ni se ofrece otra vez', () => {
+      const self = table();
+      self.tablesService.confirmPayment.and.returnValue(of({ state: 'pending', payment_id: 55, awaiting_transfer: true }));
+      self.confirmTablePayment(55);
+      expect(self.toastService.success).not.toHaveBeenCalled();
+      expect(self.toastService.info).toHaveBeenCalledOnceWith(jasmine.stringContaining('por verificar en Pagos'));
+      expect(self.refreshOrder).toHaveBeenCalled();
+
+      const awaiting = { metadata: { awaiting_bank: true } };
+      expect(self.isTablePaymentToConfirm(pending({ gateway_response: awaiting }))).toBeFalse();
+      const rejected = { metadata: { awaiting_bank: true, bank_rejected_at: '2026-12-29T10:00:00Z' } };
+      expect(self.isTablePaymentToConfirm(pending({ gateway_response: rejected }))).toBeFalse();
+    });
+
     it('si el servidor lo rechaza muestra el motivo y trae el estado real', () => {
       const self = table();
       self.tablesService.confirmPayment.and.returnValue(throwError(() => 'Solo quien maneja la caja puede confirmar este pago.'));
@@ -151,5 +165,15 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
     expect(orderEventLabel(evt('payment_receipt_replaced'), fmt)).toBe(
       'Comprobante de pago reemplazado (el anterior queda guardado)',
     );
+  });
+
+  it('QUI-1519: el historial dice qué pasó con un aviso de pago; los demás anulados siguen igual', () => {
+    const label = (payload: object | null) =>
+      orderEventLabel({ event_type: 'payment_cancelled', from_state: null, to_state: null, amount: null, payload } as any, String);
+    expect(label({ reported: true, registered_as_payment_id: 90 })).toBe('Aviso de pago registrado por caja');
+    expect(label({ reported: true, registered_as_payment_id: null })).toBe(
+      'Aviso de pago anulado: caja registró la cuenta de otra forma',
+    );
+    expect(label(null)).toBe('Pago anulado');
   });
 });

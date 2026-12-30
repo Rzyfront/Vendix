@@ -149,6 +149,76 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     expect(component.canSave()).toBeTrue();
   });
 
+  describe('QUI-1512 — nota y «Para llevar»', () => {
+    it('viajan solo las líneas que cambiaron, también en cocina o entregadas', () => {
+      const { component } = create();
+      component.setNote(component.draft()[1], '  sin cebolla ');
+      component.toggleTakeaway(component.draft()[2]);
+      expect(component.changeSet()).toEqual({
+        details: [
+          { order_item_id: 2, notes: 'sin cebolla' },
+          { order_item_id: 3, is_takeaway: true },
+        ],
+      });
+      expect(component.hasChanges()).toBeTrue();
+      component.setNote(component.draft()[1], '');
+      component.toggleTakeaway(component.draft()[2]);
+      expect(component.hasChanges()).toBeFalse();
+    });
+
+    it('borrar la nota la manda vacía; al quitar la línea no viaja', () => {
+      const order = buildOrder();
+      order.order_items![0].notes = 'con hielo';
+      const { component } = create(order);
+      expect(component.draft()[0].note).toBe('con hielo');
+      component.setNote(component.draft()[0], '');
+      expect(component.changeSet()).toEqual({ details: [{ order_item_id: 1, notes: null }] });
+      component.remove(component.draft()[0]);
+      expect(component.changeSet()).toEqual({ remove: [{ order_item_id: 1 }] });
+    });
+
+    it('un producto nuevo lleva su nota y su marca, sin copiar las de la línea de origen', () => {
+      const order = buildOrder();
+      Object.assign(order.order_items![1], { notes: 'bien asada', is_takeaway: true });
+      const { component } = create(order);
+      component.increment(component.draft()[1]);
+      const added = component.draft()[3];
+      expect([added.note, added.takeaway]).toEqual(['', false]);
+      component.setNote(added, 'sin salsa');
+      component.toggleTakeaway(component.draft()[3]);
+      expect(component.changeSet()).toEqual({
+        add: [{ product_id: 11, quantity: 1, notes: 'sin salsa', is_takeaway: true }],
+      });
+    });
+
+    it('agregar otra vez el mismo producto no hereda la nota ni «Para llevar»', () => {
+      const { component } = create();
+      const burger = { id: 30, name: 'Hamburguesa', base_price: 20000 } as unknown as Product;
+      component.addProduct(burger, null);
+      component.setNote(component.draft().at(-1)!, 'sin cebolla');
+      component.toggleTakeaway(component.draft().at(-1)!);
+      component.addProduct(burger, null);
+      component.addProduct(burger, null);
+      expect(component.changeSet().add).toEqual([
+        { product_id: 30, quantity: 1, notes: 'sin cebolla', is_takeaway: true },
+        { product_id: 30, quantity: 2 },
+      ]);
+      // «+» en la línea marcada sí suma a esa misma línea.
+      component.increment(component.draft().at(-2)!);
+      expect(component.changeSet().add![0].quantity).toBe(2);
+    });
+
+    it('nota de la orden: solo viaja si cambió', () => {
+      const { component } = create({ ...buildOrder(), notes: 'todo junto' } as Order);
+      expect(component.orderNote()).toBe('todo junto');
+      expect(component.hasChanges()).toBeFalse();
+      component.orderNote.set('por tiempos');
+      expect(component.changeSet()).toEqual({ order_notes: 'por tiempos' });
+      component.orderNote.set(' ');
+      expect(component.changeSet()).toEqual({ order_notes: null });
+    });
+  });
+
   it('removing a kitchen line sends remove and shows the ticket-cancel message from the preview', async () => {
     ordersService.previewItemChanges.and.returnValue(
       of(

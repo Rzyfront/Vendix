@@ -21,6 +21,7 @@ import {
 } from '../dispatch-notes/utils/pending-order-lines.util';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import { effectiveDriverUserId } from '../dispatch-routes/utils/carrier-route-guard';
+import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { FulfillmentAvailabilityService } from '../scheduled-orders/fulfillment-availability.service';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import {
@@ -394,11 +395,28 @@ export class OrdersBulkEditService {
           order_id: { in: orders.map((order) => order.id) },
           status: { not: 'cancelled' },
         },
-        select: { id: true, order_id: true, daily_number: true, status: true },
+        select: {
+          id: true,
+          order_id: true,
+          daily_number: true,
+          status: true,
+          items: { select: { is_delivery_only: true } },
+        },
         orderBy: { id: 'asc' },
       });
+      // QUI-1518 — en híbrida, un ticket que solo tiene «Por entregar» es de la
+      // pantalla. Sin renglones es la hoja de lo elegido para el papel.
+      const settings = await this.settingsService.getSettings();
+      const isHybrid =
+        normalizeKitchenMode(settings?.restaurant?.kitchen_mode) === 'hybrid';
+      const sheets = tickets.filter(
+        (ticket) =>
+          !isHybrid ||
+          ticket.items.length === 0 ||
+          ticket.items.some((item) => !item.is_delivery_only),
+      );
       documents.push(
-        ...tickets.map((ticket) => ({
+        ...sheets.map((ticket) => ({
           id: ticket.id,
           order_id: ticket.order_id,
           number: `#${ticket.daily_number ?? ticket.id}`,

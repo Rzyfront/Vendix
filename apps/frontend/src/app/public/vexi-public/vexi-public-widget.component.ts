@@ -48,8 +48,11 @@ export const VEXI_PUBLIC_APPS: readonly AppType[] = [
   AppType.STORE_SERVICE_PAGE,
 ];
 
-/** Routes where the bubble never shows (payment steps). */
-const HIDDEN_ROUTES = [/^\/pagar(\/|$)/, /^\/checkout(\/|\?|$)/];
+/**
+ * Routes where the bubble never shows: payment steps, and the loyalty card, whose
+ * secret link would travel to the AI as `context.route`.
+ */
+const HIDDEN_ROUTES = [/^\/pagar(\/|$)/, /^\/checkout(\/|\?|$)/, /^\/fidelidad\//];
 
 const CONSENT_KEY = 'vexi_public_consent';
 const SESSION_KEY = 'vexi_public_session';

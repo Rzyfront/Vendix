@@ -82,6 +82,9 @@ function setup(options: { messages?: any[]; events?: any[]; channel?: string } =
     canBypassScheduleCheck: jest.fn(async () => false),
     validateBusinessHours: jest.fn(async (): Promise<any> => ({ isWithinBusinessHours: true })),
   };
+  const bookings = {
+    propose: jest.fn(async (reservation: unknown, _context: unknown): Promise<any> => ({ existing: [], options: null, reservation })),
+  };
   const service = new ChatOrdersService(
     prisma as any,
     conversations as any,
@@ -89,8 +92,9 @@ function setup(options: { messages?: any[]; events?: any[]; channel?: string } =
     productOptions as any,
     ai as any,
     schedule as any,
+    bookings as any,
   );
-  return { service, prisma, conversations, payments, productOptions, ai, schedule };
+  return { service, prisma, conversations, payments, productOptions, ai, schedule, bookings };
 }
 
 const asUser = <T>(run: () => Promise<T>, permissions = PERMISSIONS) =>
@@ -150,6 +154,46 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(sent).not.toContain('Hamburguesa Clásica');
       expect(ai.run).toHaveBeenCalledTimes(1);
       expect(payments.processPosPayment).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1516: la IA recibe el día de cada mensaje y la reserva leída va a la propuesta', async () => {
+      const messages = [
+        { ...MESSAGES[0], body: 'Quiero una mesa para el viernes a las 8:00 p. m. para 4 personas' },
+        { ...MESSAGES[1], body: 'llámame al 300 000 0000' },
+      ];
+      const { service, ai, bookings } = setup({ messages });
+      ai.run.mockResolvedValue({
+        success: true,
+        content: JSON.stringify({
+          lines: [],
+          customer: { phone: '300 000 0000' },
+          reservation: {
+            service: 'mesa', date: '2026-12-25', time: '20:00', people: 4,
+            phrase: 'una mesa para el viernes a las 8:00 p. m. para 4 personas',
+          },
+        }),
+      });
+      const draft = await asUser(() => service.draft(5, { message_ids: [1, 2] }, user));
+      const sent = JSON.parse((ai.run.mock.calls[0][2] as any)[0].content);
+      expect(sent.messages[0].sent_on).toBe('miercoles 2026-12-23');
+      expect(sent.today).toContain(draft.today);
+      expect(bookings.propose).toHaveBeenCalledWith(
+        expect.objectContaining({ service: 'mesa', date: '2026-12-25', time: '20:00', people: 4 }),
+        { conversation_id: 5, since: MESSAGES[0].created_at, today: draft.today },
+      );
+      expect(draft.existing_bookings).toEqual([]);
+      expect(draft.reservation).toMatchObject({ date: '2026-12-25' });
+      expect(draft.customer).toMatchObject({ phone: '300 000 0000', phone_phrase: 'llámame al 300 000 0000' });
+    });
+
+    it('una edición ilegible no se manda a la IA y se avisa que no se leyó', async () => {
+      const { service, ai } = setup({
+        messages: [MESSAGES[0], { ...MESSAGES[1], body: 'Mensaje editado: no se pudo leer' }],
+      });
+      const draft = await asUser(() => service.draft(5, { message_ids: [1, 2] }, user));
+      const sent = JSON.parse((ai.run.mock.calls[0][2] as any)[0].content);
+      expect(sent.messages).toHaveLength(1);
+      expect(draft.skipped_messages).toEqual([{ message_id: 2, types: ['unreadable_edit'] }]);
     });
 
     it('«sin gas» no elige la única variante «con gas» ni da el producto por seguro', async () => {

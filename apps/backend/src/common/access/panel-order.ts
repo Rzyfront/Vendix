@@ -111,7 +111,7 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
   { key: 'ecommerce', children: ['apps', 'ecommerce', 'customers_crm'] },
   {
     key: 'marketing',
-    children: ['marketing_promotions', 'marketing_coupons', 'marketing_anuncios'],
+    children: ['marketing_promotions', 'marketing_coupons', 'marketing_loyalty', 'marketing_anuncios'],
   },
   // Industry modules, together: a store only sees the ones of its industries.
   {
@@ -213,7 +213,13 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
   },
   {
     key: 'help',
-    children: ['help_support', 'help_pqrs', 'help_center', 'help_videos'],
+    children: [
+      'help_support',
+      'help_pqrs',
+      'help_center',
+      'help_learning_routes',
+      'help_videos',
+    ],
   },
   {
     key: 'settings',
@@ -325,6 +331,7 @@ export const PANEL_ENTRY_SWITCHES: Readonly<
     finance: [],
     fiscal_wizard: ['settings'],
     reports_hospitality: ['hospitality_reservations'],
+    help_learning_routes: ['help_center'],
     settings_printers: [],
     settings_bulk_uploads: ['settings_general'],
   },

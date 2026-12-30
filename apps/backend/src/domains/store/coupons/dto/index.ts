@@ -213,6 +213,12 @@ export class ValidateCouponItemDto {
   @Min(0)
   @Type(() => Number)
   weight?: number;
+
+  /** Variante vendida (`null` = sin variante): un premio puede ser de una sola. */
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  variant_id?: number | null;
 }
 
 export class ValidateCouponDto {

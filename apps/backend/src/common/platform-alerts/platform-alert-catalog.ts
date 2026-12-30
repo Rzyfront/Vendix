@@ -186,6 +186,15 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
     action: 'ejecutar una generación de IA en segundo plano',
     aiFeature: 'async_queue',
   },
+  // Sin `aiFeature`: lo paga Vendix, nunca el cupo de una tienda (QUI-1503).
+  'learning-routes-ai': {
+    module: 'Rutas de aprendizaje',
+    action: 'crear contenido de una ruta con IA',
+    jobs: {
+      propose: { action: 'preparar una propuesta de ruta con Vex' },
+      media: { action: 'crear la voz o la imagen de una diapositiva' },
+    },
+  },
   'ai-agent': {
     module: 'Vexi',
     action: 'ejecutar una tarea del agente en segundo plano',
@@ -228,6 +237,14 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
   'payment-ai-analysis': {
     module: 'Pagos',
     action: 'revisar con IA el comprobante de un pago',
+  },
+  'loyalty-evaluate': {
+    module: 'Fidelidad',
+    action: 'calcular los sellos de una venta',
+    entity: (data) => {
+      const id = positiveId(data.source_id);
+      return data.source_type === 'order' && id ? { type: 'order', id } : null;
+    },
   },
   'payment-check-follow-up': {
     module: 'Pagos',
@@ -410,6 +427,7 @@ export const ROUTE_MODULE_LABELS: Readonly<Record<string, string>> = {
   pos: 'Punto de venta',
   'cash-registers': 'Caja',
   layaway: 'Separados',
+  loyalty: 'Fidelidad',
   'scheduled-orders': 'Pedidos programados',
   quotations: 'Cotizaciones',
   checkout: 'Checkout',

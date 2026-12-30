@@ -58,6 +58,7 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
       loading: () => false,
       searching: () => false,
       filteredProducts: () => [PRODUCT],
+      sortBy: () => '',
       isProductCardUnavailable: () => false,
       searchSubject$: { next: jasmine.createSpy('searchNext') },
       toastService: { info: jasmine.createSpy('info') },

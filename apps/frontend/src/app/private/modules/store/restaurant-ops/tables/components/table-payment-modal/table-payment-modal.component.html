@@ -46,6 +46,13 @@
           <span class="label">Recibido</span>
           <span>{{ pendingPayment()?.created_at | panelDate: 'short' }}</span>
         </div>
+        @if (reportedBy(); as who) {
+          <div class="confirm-row">
+            <app-icon name="bell-ring" [size]="16"></app-icon>
+            <span class="label">Avisó</span>
+            <span>{{ who }}</span>
+          </div>
+        }
       </div>
 
       @if (pendingPayment(); as payment) {
@@ -103,6 +110,7 @@
     [subtitle]="tableName()"
     context="table"
     [amount]="total()"
+    [presetLegs]="presetLegs()"
     [tipPolicy]="tipPolicy()"
     [tipBase]="tipBase()"
     [replaceableTip]="replaceableTip()"
@@ -120,6 +128,9 @@
         [askWithoutSeller]="true"
         [disabled]="isProcessing()"
       />
+    }
+    @if (isOpen() && reports().length) {
+      <app-reported-payments-note paymentHeader [orderId]="+(orderId() ?? 0)" [reports]="reports()" />
     }
   </app-payment-modal>
 }

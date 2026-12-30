@@ -12,6 +12,7 @@ import { SettingRowComponent } from '../../components/setting-row.component';
 import { SettingsGroupComponent } from '../../components/settings-group.component';
 import { SettingsPageStateComponent } from '../../components/settings-page-state.component';
 import { openGroupIds } from '../../settings-open-groups';
+import { normalizeHybridPrintTrigger } from '../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { StoreSettingsDraft } from '../../store-settings-draft';
 
 /** Industria › Restaurante: mesas, cocina, tickets y pantallas. */
@@ -51,6 +52,23 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
               [settings]="draft.restaurant()"
               (settingsChange)="draft.update('restaurant', $event)"
             />
+            @if (printsOnPaper() && canChangeSettings()) {
+              <app-setting-row
+                settingId="comanda-sin-preparar"
+                entry="comanda-sin-preparar"
+                name="Incluir en la comanda productos que no se preparan"
+                hint="Como agua o gaseosa: salen al final, en «Para entregar»"
+                [warning]="looseSheetWarning()"
+                layout="stacked"
+              >
+                <app-setting-choice
+                  [options]="deliveryModes"
+                  [value]="draft.restaurant().paper_delivery_mode ?? 'off'"
+                  ariaLabel="Incluir en la comanda productos que no se preparan"
+                  (changed)="draft.update('restaurant', { paper_delivery_mode: $event })"
+                />
+              </app-setting-row>
+            }
           </app-settings-group>
         }
         @if (open().has('tiempos-cocina')) {
@@ -78,18 +96,18 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
                 />
               </app-setting-row>
             }
-            @if (canChangeSettings()) {
+            @if (!isPhysical() && canChangeSettings()) {
               <app-setting-row
                 settingId="entrega-kds"
                 entry="voz-cocina"
-                [name]="deliveryText().name"
-                [hint]="deliveryText().hint"
+                name="Enviar al KDS productos que no se preparan"
+                hint="Como agua o gaseosa, para marcarlos «Entregar»"
                 layout="stacked"
               >
                 <app-setting-choice
                   [options]="deliveryModes"
                   [value]="draft.restaurant().kds_delivery_mode ?? 'off'"
-                  [ariaLabel]="deliveryText().name"
+                  ariaLabel="Enviar al KDS productos que no se preparan"
                   (changed)="draft.update('restaurant', { kds_delivery_mode: $event })"
                 />
               </app-setting-row>
@@ -121,23 +139,29 @@ export class RestaurantIndustryPage {
   protected readonly canChangeSettings = computed(() =>
     this.auth.hasPermission('store:settings:update'),
   );
-  private readonly isPhysical = computed(
+  protected readonly isPhysical = computed(
     () => this.draft.restaurant().kitchen_mode === 'physical',
   );
+  /**
+   * QUI-1518 — la comanda y el KDS se eligen por separado: en Física solo la
+   * comanda, en Virtual solo el KDS, en Híbrida las dos.
+   */
+  protected readonly printsOnPaper = computed(
+    () => this.isPhysical() || this.draft.restaurant().kitchen_mode === 'hybrid',
+  );
+  /** QUI-1518 — sin plato en la hoja nadie toca «Iniciar», y con «Al preparar» no sale sola. */
+  protected readonly looseSheetWarning = computed(() => {
+    const { kitchen_mode, hybrid_printing, paper_delivery_mode } = this.draft.restaurant();
+    const waits =
+      kitchen_mode === 'hybrid' &&
+      (paper_delivery_mode ?? 'off') !== 'off' &&
+      normalizeHybridPrintTrigger(hybrid_printing?.print_trigger) === 'on_preparation';
+    return waits
+      ? 'Con «Al preparar», si su comanda no lleva platos no sale sola: usa «Imprimir comanda»'
+      : '';
+  });
   /** Same rule as Comandas: only with screens, and who may change the store settings. */
   protected readonly canChangeScreens = computed(
     () => !this.isPhysical() && this.canChangeSettings(),
-  );
-  /** QUI-1507 — una sola elección: con pantalla van al KDS; en papel, a la comanda. */
-  protected readonly deliveryText = computed(() =>
-    this.isPhysical()
-      ? {
-          name: 'Incluir en la comanda productos que no se preparan',
-          hint: 'Como agua o gaseosa: salen al final, en «Para entregar»',
-        }
-      : {
-          name: 'Enviar al KDS productos que no se preparan',
-          hint: 'Como agua o gaseosa, para marcarlos «Entregar»',
-        },
   );
 }

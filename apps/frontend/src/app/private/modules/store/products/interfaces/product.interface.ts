@@ -31,6 +31,8 @@ export enum ServicePricingType {
 
 export interface Product {
   id: number;
+  /** Al guardar: premios de fidelidad sin reclamar de las variantes que se quitaron. */
+  loyalty_notice?: string;
   store_id: number;
   // category_id removed
   brand_id?: number;
@@ -110,6 +112,8 @@ export interface Product {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   online_purchase_url?: string | null;
   online_purchase_qr_code?: string | null;
   online_purchase_domain_id?: number | null;
@@ -284,6 +288,8 @@ export interface ProductVariant {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   image_id?: number;
   /**
    * Subcuenta PUC propia de la variante. GANA sobre la del producto padre,
@@ -491,6 +497,8 @@ export interface CreateProductDto {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   // ===== Restaurant Suite toggles (Fase B) =====
   /** Naturaleza de uso. Ausente = venta (default de la columna). */
   usage_nature?: ProductUsageNature;
@@ -702,6 +710,8 @@ export interface CreateProductVariantDto {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   /**
    * Subcuenta PUC propia de la variante. GANA sobre la del producto padre.
    * `null` ⇒ hereda del producto.

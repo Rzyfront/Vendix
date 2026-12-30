@@ -8,6 +8,7 @@ import type {
   PromotionQuoteItemInput,
   PromotionQuoteResult,
 } from './dto/promotion-quote.interface';
+import { dropLoyaltyRewardInTx } from '../loyalty/rewards/loyalty-reward-claim.util';
 import { promotionDiscountByLine } from './promotion-line-discount.util';
 import {
   loadCategoryIdsByProduct,
@@ -30,6 +31,8 @@ export interface OpenOrderRepriceResult {
   items_total: number;
   /** Solo con `keepCoupon`: el descuento que conserva, o por qué ya no aplica. */
   coupon?: KeptCouponResult;
+  /** QUI-1492 — el premio dejó de aplicar y volvió a la tarjeta del cliente. */
+  loyalty_reward_released?: true;
 }
 
 /** QUI-1440 — cupón que hoy descuenta en una cuenta abierta. */
@@ -101,6 +104,9 @@ export class OpenOrderPromotionService {
   /**
    * `keepCoupon` (QUI-1440) lo pasa solo la cancelación de un producto entregado: vuelve a
    * calcular ese cupón con sus reglas sobre las líneas vivas. Sin él, como siempre.
+   *
+   * QUI-1492 — un premio de fidelidad se conserva siempre. Si ya no aplica, aquí mismo se
+   * suelta y la orden queda sin su cupón.
    */
   async repriceInTx(
     tx: any,
@@ -110,15 +116,41 @@ export class OpenOrderPromotionService {
     const [order, lines] = await Promise.all([
       tx.orders.findFirst({
         where: { id: orderId },
-        select: { customer_id: true },
+        select: {
+          customer_id: true,
+          state: true,
+          coupon_id: true,
+        },
       }),
       this.readLines(tx, orderId),
     ]);
+    // Aparte y solo con cupón: una mesa sin él no paga la consulta.
+    const saved =
+      order?.coupon_id == null
+        ? null
+        : await tx.coupons.findFirst({
+            where: { id: order.coupon_id, loyalty_reward_id: { not: null } },
+            select: { code: true, loyalty_reward_id: true },
+          });
+    const reward: OpenOrderCoupon | null = saved
+      ? { id: order.coupon_id, code: saved.code, state: order.state }
+      : null;
+    const kept = reward ?? keepCoupon;
 
     const quote = await this.quote(tx, orderId, order?.customer_id ?? null, lines);
-    const coupon = keepCoupon
-      ? await this.quoteCoupon(tx, orderId, order?.customer_id ?? null, lines, quote, keepCoupon)
+    const coupon = kept
+      ? await this.quoteCoupon(tx, orderId, order?.customer_id ?? null, lines, quote, kept)
       : undefined;
+    const reward_released = reward != null && !(Number(coupon?.discount) > 0);
+    if (reward_released) {
+      await dropLoyaltyRewardInTx(tx, orderId);
+    } else if (saved) {
+      // Un premio de porcentaje vale más o menos según lo que haya en la cuenta.
+      await tx.loyalty_rewards.updateMany({
+        where: { id: saved.loyalty_reward_id, order_id: orderId, status: { in: ['reserved', 'used'] } },
+        data: { discount_gross: coupon!.discount },
+      });
+    }
     const retax = await this.retax(
       tx,
       lines,
@@ -141,6 +173,7 @@ export class OpenOrderPromotionService {
         Math.max(0, subtotal + retax.tax_amount - retax.discount_amount_base),
       ),
       ...(coupon ? { coupon } : {}),
+      ...(reward_released ? { loyalty_reward_released: true as const } : {}),
     };
   }
 
@@ -225,6 +258,9 @@ export class OpenOrderPromotionService {
           customer_id: customerId ?? undefined,
           items: couponLines.map(({ line, index }) => ({
             product_id: Number(line.product_id),
+            variant_id: line.product_variant_id ?? null,
+            quantity: Number(line.quantity || 0),
+            weight: line.weight == null ? null : Number(line.weight),
             category_id: null,
             category_ids: categoryIds.get(Number(line.product_id)) ?? null,
             line_total: gross[index],
@@ -236,6 +272,7 @@ export class OpenOrderPromotionService {
           orderCouponId: kept.id,
           orderState: kept.state,
           keepInactiveUsedByOrder: true,
+          loyalty: { customer_id: customerId },
         },
       );
       const by_line = couponDiscountByLine(
@@ -249,7 +286,9 @@ export class OpenOrderPromotionService {
         ...(by_line ? { by_line } : {}),
       };
     } catch (error) {
-      if (!(error instanceof VendixHttpException) || !error.errorCode?.startsWith('CPN_')) throw error;
+      if (!(error instanceof VendixHttpException) || !/^(CPN|LOYALTY)_/.test(error.errorCode ?? '')) {
+        throw error;
+      }
       return { ...none, lost: { error_code: error.errorCode, message: error.message } };
     }
   }

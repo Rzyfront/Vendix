@@ -689,10 +689,12 @@ export class ProductsController {
     // Verificado en runtime: la guarda respondía 200 con el mensaje de bloqueo.
     // La excepción sube al AllExceptionsFilter, que traduce
     // PROD_VARIANT_HAS_STOCK_001 a su 409 con el código tipado.
-    await this.productVariantService.removeVariant(variantId);
-    return this.responseService.deleted(
-      'Variante de producto eliminada exitosamente',
-    );
+    const removed = await this.productVariantService.removeVariant(variantId);
+    const message = 'Variante de producto eliminada exitosamente';
+    // Quedan premios de fidelidad ganados con ella: la pantalla lo avisa.
+    return removed?.loyalty_notice
+      ? this.responseService.success({ loyalty_notice: removed.loyalty_notice }, message)
+      : this.responseService.deleted(message);
   }
 
   // Product Images endpoints

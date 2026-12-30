@@ -1,6 +1,7 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 import { VendixHttpException } from 'src/common/errors/vendix-http.exception';
+import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentValidationActionsService } from './payment-validation-actions.service';
 
 jest.mock('../../orders/order-flow/order-flow.service', () => ({
@@ -221,6 +222,33 @@ describe('PaymentValidationActionsService.validate', () => {
       notice_id: 1,
       occurred_at: expect.any(String),
     });
+  });
+
+  it('QUI-1520: verificar una transferencia ya cobrada refresca su orden; un cobro nuevo no lo repite', async () => {
+    const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
+    const collected = build({ payment });
+    // Con el candado puesto se relee dentro de la transacción.
+    jest.spyOn(PaymentMatchingService.prototype, 'loadMatchablePayment').mockResolvedValue(payment);
+    collected.prisma.$queryRaw ??= jest.fn().mockResolvedValue([]);
+    await collected.service.validate('order_payment:10');
+    expect(collected.events.emit).toHaveBeenCalledWith('order.payments_changed', { store_id: 100, order_id: 910 });
+    expect(collected.orderFlow.confirmPayment).not.toHaveBeenCalled();
+
+    const fresh = build();
+    await fresh.service.validate('order_payment:10');
+    expect(fresh.events.emit).not.toHaveBeenCalledWith('order.payments_changed', expect.anything());
+  });
+
+  it('QUI-1520: «No llegó» sobre lo ya cobrado refresca su orden, sin tocar el cobro', async () => {
+    const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
+    const t = build({ payment });
+    jest.spyOn(PaymentMatchingService.prototype, 'loadMatchablePayment').mockResolvedValue(payment);
+    await t.service.reject('order_payment:10', { reason: 'No aparece en el banco' });
+    expect(t.events.emit.mock.calls).toEqual([
+      ['payment_validation.collected_changed', { store_id: 100, payment_ref: 'order_payment:10', status: 'not_arrived' }],
+      ['order.payments_changed', { store_id: 100, order_id: 910 }],
+    ]);
+    expect(t.orderFlow.rejectManualPayment).not.toHaveBeenCalled();
   });
 
   it('si el aviso falla, el pago queda validado igual; si el cobro falla, no se avisa', async () => {
@@ -568,6 +596,13 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     });
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
     expect(state.uses).toHaveLength(0);
+  });
+
+  it('QUI-1488: el pago por QR de un comensal se valida aunque cubra solo su parte de la mesa', async () => {
+    const { service, prisma, orderFlow } = build({ payment: loaded({ at_table: true, awaiting_bank: true }) });
+    prisma.orders.findFirst.mockResolvedValue(orderRow({ grand_total: '150000', remaining_balance: '150000' }));
+    await expect(service.validate('order_payment:10')).resolves.toMatchObject({ status: 'validated' });
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
   });
 
   it('QUI-1360: transferencia mayor que el saldo de una venta a crédito: 409, sin reservar el aviso ni confirmar', async () => {

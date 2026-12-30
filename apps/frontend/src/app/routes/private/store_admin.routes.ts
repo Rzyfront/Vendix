@@ -15,6 +15,8 @@ import { settingsMovedGuard } from '../../private/modules/store/settings/center/
 import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
 import { vexAccessGuard } from '../../core/guards/vex-access.guard';
+import { loyaltyGuard } from '../../core/guards/loyalty.guard';
+import type { LoyaltyComponent } from '../../private/modules/store/marketing/loyalty/loyalty.component';
 import { storeDashboardGuard } from '../../core/guards/store-dashboard.guard'; // QUI-418
 import { HomePanelService } from '../../private/modules/store/dashboard/home-panels/home-panel.service';
 import {
@@ -807,6 +809,15 @@ export const storeAdminRoutes: Routes = [
             ],
           },
           {
+            path: 'loyalty',
+            canActivate: [loyaltyGuard],
+            canDeactivate: [(page: LoyaltyComponent | null) => page?.canLeave() ?? true],
+            loadComponent: () =>
+              import('../../private/modules/store/marketing/loyalty/loyalty.component').then(
+                (c) => c.LoyaltyComponent,
+              ),
+          },
+          {
             path: 'anuncios',
             loadChildren: () =>
               import('../../private/modules/store/marketing/anuncios/anuncios.routes').then(
@@ -1173,6 +1184,13 @@ export const storeAdminRoutes: Routes = [
             loadComponent: () =>
               import('../../private/modules/store/help/video-library/pages/video-watch/video-watch.component').then(
                 (c) => c.VideoWatchComponent,
+              ),
+          },
+          {
+            path: 'learning-routes',
+            loadChildren: () =>
+              import('../../private/modules/store/help/learning-routes/learning-routes.routes').then(
+                (m) => m.LEARNING_ROUTES_STORE_ROUTES,
               ),
           },
         ],

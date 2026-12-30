@@ -61,6 +61,8 @@ export const SYSTEM_AI_APP_KEYS: ReadonlySet<string> = new Set([
   'workflow_wa_agent',
   // QUI-1312 — orden desde los mensajes seleccionados de la Bandeja.
   'crm_chat_order_draft',
+  // QUI-1503 — borrador de respuesta en las rutas de aprendizaje.
+  'learning_answer_draft',
   // QUI-1330 — causa de un movimiento del banco.
   'bank_reconciliation_causes',
   // Marketing and product content.
@@ -70,6 +72,10 @@ export const SYSTEM_AI_APP_KEYS: ReadonlySet<string> = new Set([
   'product_image_enhancer',
   'product_image_generator',
   'product_description_creator',
+  // QUI-1503 — rutas de aprendizaje en Súper Admin: propuesta, imagen y voz.
+  'learning_route_designer',
+  'learning_route_image',
+  'learning_route_voice',
   // Universal importer: classifier (K level) and table extractor (L level).
   'import_classifier',
   'import_document_extract',

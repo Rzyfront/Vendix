@@ -84,6 +84,20 @@ describe('PrintFiscalGateService.resolvePosPrintTarget — order → document', 
     expect(invoiced.orderFindFirst).not.toHaveBeenCalled();
   });
 
+  it('QUI-1528: a sale a coupon left in $0 prints the POS ticket, never as «Pre-cuenta», even in a store that issues', async () => {
+    const { service, orderFindFirst } = build({ canEmit: true });
+    orderFindFirst.mockResolvedValue({
+      state: 'finished',
+      payment_form: '1',
+      grand_total: '0.00',
+      payments: [{ id: 99, state: 'succeeded', amount: '0.00', withheld_amount: '0' }],
+    });
+    const target = await service.resolvePosPrintTarget({
+      storeId: STORE, organizationId: ORG, orderId: ORDER, includePaymentStatus: true,
+    });
+    expect(target).toMatchObject({ formatType: 'pos_sale_ticket', documentId: ORDER, paymentPending: false });
+  });
+
   it('keeps the explicit invoice id path unchanged', async () => {
     const { service, findFirst } = build({});
     const target = await service.resolvePosPrintTarget({ storeId: STORE, organizationId: ORG, invoiceId: 55 });

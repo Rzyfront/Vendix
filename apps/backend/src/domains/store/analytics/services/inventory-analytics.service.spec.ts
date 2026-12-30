@@ -82,6 +82,7 @@ function stockRowsFromProducts(products: readonly StockSource[]) {
 
 describe('InventoryAnalyticsService', () => {
   let service: InventoryAnalyticsService;
+  let costingMethodResolver: { resolveCostingMethod: jest.Mock };
   let prisma: MockStorePrismaService;
   /** stock_levels rows behind withoutScope() (see stockRowsFromProducts). */
   let stockDataset: ReturnType<typeof stockRowsFromProducts>;
@@ -139,7 +140,14 @@ describe('InventoryAnalyticsService', () => {
       is_owner: false,
     } as any);
 
-    service = new InventoryAnalyticsService(prisma as any, {} as any);
+    costingMethodResolver = {
+      resolveCostingMethod: jest.fn().mockResolvedValue('weighted_average'),
+    };
+    service = new InventoryAnalyticsService(
+      prisma as any,
+      {} as any,
+      costingMethodResolver as any,
+    );
   });
 
   afterEach(() => {
@@ -696,6 +704,7 @@ describe('InventoryAnalyticsService', () => {
         location_id: number;
         quantity_remaining: number;
         unit_cost: number;
+        purchase_order_id?: number | null;
       }>;
     }) {
       prisma.products.findMany.mockResolvedValue(options.products);
@@ -722,6 +731,7 @@ describe('InventoryAnalyticsService', () => {
     }
 
     it('regression: total_stock_value, units and cost coverage are IDENTICAL to Valoración for the same store', async () => {
+      costingMethodResolver.resolveCostingMethod.mockResolvedValue('fifo');
       mockSnapshot({
         products: [trackedProduct(1), trackedProduct(2), trackedProduct(3)],
         stockLevels: [
@@ -764,6 +774,7 @@ describe('InventoryAnalyticsService', () => {
     });
 
     it('regression: Valoración rows per warehouse are unchanged by the shared reader (value, unauditable units, average cost, share)', async () => {
+      costingMethodResolver.resolveCostingMethod.mockResolvedValue('fifo');
       mockSnapshot({
         products: [trackedProduct(1), trackedProduct(2), trackedProduct(3)],
         stockLevels: [
@@ -815,6 +826,59 @@ describe('InventoryAnalyticsService', () => {
         average_cost: 6.2,
         total_locations: 2,
       });
+    });
+
+    it.each([
+      ['weighted_average', 102_000],
+      ['fifo', 2_000 + 100 * 1_009.901],
+    ])(
+      'QUI-1497 (%s): units without a layer still count after a transfer creates the first one',
+      async (method, expected) => {
+        costingMethodResolver.resolveCostingMethod.mockResolvedValue(method);
+        mockSnapshot({
+          products: [trackedProduct(1)],
+          stockLevels: [
+            stockRow({ product_id: 1, quantity_on_hand: 101, cost_per_unit: 1_009.901 }),
+          ],
+          layers: [
+            {
+              product_id: 1,
+              product_variant_id: null,
+              location_id: 1,
+              quantity_remaining: 1,
+              unit_cost: 2_000,
+            },
+          ],
+        });
+
+        const summary = await service.getInventorySummary({} as any);
+        const valuation = await service.getInventoryValuation({} as any);
+
+        expect(valuation.totals.total_value).toBeCloseTo(expected, 1);
+        expect(summary.total_stock_value).toBe(valuation.totals.total_value);
+        expect(costingMethodResolver.resolveCostingMethod).toHaveBeenCalledWith(1, 1);
+      },
+    );
+
+    it('QUI-1497: a $0 layer warns about its units unless a purchase brought them at $0', async () => {
+      costingMethodResolver.resolveCostingMethod.mockResolvedValue('fifo');
+      const layer = { product_variant_id: null, location_id: 1, unit_cost: 0 };
+      mockSnapshot({
+        products: [trackedProduct(1), trackedProduct(2)],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 100, cost_per_unit: 2_000 }),
+          stockRow({ product_id: 2, quantity_on_hand: 5, cost_per_unit: 2_000 }),
+        ],
+        layers: [
+          { ...layer, product_id: 1, quantity_remaining: 100, purchase_order_id: null },
+          { ...layer, product_id: 2, quantity_remaining: 5, purchase_order_id: 77 },
+        ],
+      });
+
+      const { totals, coverage } = await service.getInventoryValuation({} as any);
+
+      expect(totals.total_value).toBe(0);
+      expect(coverage.units_without_cost).toBe(100);
     });
 
     it('a product with no reorder_point nor min_stock_level is classified with the store settings threshold', async () => {

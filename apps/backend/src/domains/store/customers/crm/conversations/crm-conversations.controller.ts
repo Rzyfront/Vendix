@@ -11,19 +11,27 @@ import {
   Post,
   Query,
   Sse,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { tmpdir } from 'os';
 import { Observable, interval, map, merge } from 'rxjs';
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { CrmConversationsService } from './crm-conversations.service';
+import { CrmAttachmentUploadInterceptor } from './crm-attachment-upload.interceptor';
+import { CrmAttachmentsService, CrmUploadedFile } from './crm-attachments.service';
+import { CRM_ATTACHMENT_MAX_BYTES } from './crm-message-attachments';
 import {
   AssignCrmConversationDto,
   CreateCrmNoteDto,
   CrmConversationsQueryDto,
   CrmMessagesQueryDto,
   SendCrmMessageDto,
+  UploadCrmAttachmentDto,
 } from './dto/crm-conversations.dto';
 
 /**
@@ -34,7 +42,8 @@ import {
  *   GET   /store/customers/crm/conversations/stream       SSE
  *   GET   /store/customers/crm/conversations/:id          detail + 24 h window
  *   GET   /store/customers/crm/conversations/:id/messages cursor pagination
- *   POST  /store/customers/crm/conversations/:id/messages text or template (202)
+ *   POST  /store/customers/crm/conversations/:id/messages text, file or template (202)
+ *   POST  /store/customers/crm/conversations/:id/attachments photo, video, audio, document or sticker to send
  *   POST  /store/customers/crm/conversations/:id/notes    internal note
  *   POST  /store/customers/crm/conversations/:id/read
  *   POST  /store/customers/crm/conversations/:id/close
@@ -53,6 +62,7 @@ export class CrmConversationsController {
   constructor(
     private readonly service: CrmConversationsService,
     private readonly response: ResponseService,
+    private readonly attachments: CrmAttachmentsService,
   ) {}
 
   @Get()
@@ -117,6 +127,24 @@ export class CrmConversationsController {
       await this.service.send(id, dto),
       'Message queued',
     );
+  }
+
+  /** QUI-1524 · Stores the file; it goes out when its `key` is sent as a message. */
+  @Post(':id/attachments')
+  @Permissions('store:crm_inbox:manage')
+  @UseInterceptors(
+    CrmAttachmentUploadInterceptor,
+    FileInterceptor('file', {
+      dest: tmpdir(),
+      limits: { fileSize: CRM_ATTACHMENT_MAX_BYTES.document, files: 1 },
+    }),
+  )
+  async uploadAttachment(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UploadCrmAttachmentDto,
+    @UploadedFile() file: CrmUploadedFile | undefined,
+  ) {
+    return this.response.created(await this.attachments.upload(id, dto.type, file));
   }
 
   @Post(':id/notes')

@@ -78,10 +78,6 @@ const deliversElsewhere = (who: 'mesero' | 'caja') =>
     ? 'En esta tienda la cocina no entrega este pedido: lo entrega el mesero, desde la cuenta de la mesa o de la estación.'
     : 'En esta tienda la cocina no entrega este pedido: lo entrega la caja, desde el detalle de la orden.';
 
-/** La salida real de un plato sin receta: cocina no lo entrega desde pendiente. */
-const NO_RECIPE_WAY_OUT =
-  'Adjunta la receta con manage_recipe y repite start; si el plato ya está hecho, márcalo ready y después delivered.';
-
 /**
  * K-1/K-2/K-3/K-4/K-5 — Cocina y KDS (paso 8 P0 + paso 13 K-3).
  *
@@ -100,8 +96,8 @@ const NO_RECIPE_WAY_OUT =
  * Invariantes del dominio (vendix-restaurant-ops): el consumo de insumos y el
  * COGS ocurren al disparar, no al pagar; un plato sin receta activa igual se
  * dispara y marca `inventory_consumed_at_fire=true` para que el pago no lo
- * toque (anti-doble-descuento); pasar a `in_preparation` sin receta se
- * rechaza con KITCHEN_TICKET_NO_RECIPE.
+ * toque (anti-doble-descuento); la receta no condiciona el avance de la
+ * comanda (QUI-1521).
  */
 export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
   const { kitchenFireService, stockValidator } = deps;
@@ -866,7 +862,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'kitchen',
       description:
-        'Avanza o devuelve una comanda de cocina. Úsala para «la comanda 77 ya está lista» (start: en preparación; ready: lista; delivered: entregada; revert: estado anterior). No la uses para enviar platos (fire_kitchen_order) ni para anular una comanda, que se hace desde la pantalla de cocina. Requiere llamar antes list_kitchen_tickets y pasar en ticket_status_seen el estado que viste. Un plato sin receta no puede pasar a en preparación: adjúntala con manage_recipe o, si ya está hecho, usa ready y después delivered. Devuelve el estado anterior, la acción y el estado que quedó.',
+        'Avanza o devuelve una comanda de cocina. Úsala para «la comanda 77 ya está lista» (start: en preparación; ready: lista; delivered: entregada; revert: estado anterior). No la uses para enviar platos (fire_kitchen_order) ni para anular una comanda, que se hace desde la pantalla de cocina. Requiere llamar antes list_kitchen_tickets y pasar en ticket_status_seen el estado que viste. Un plato sin receta avanza igual que los demás. Devuelve el estado anterior, la acción y el estado que quedó.',
       parameters: {
         type: 'object',
         properties: {
@@ -936,10 +932,9 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               `El ticket cambió desde que lo leíste (viste ${seen}, ahora está ${ticket.status}). Repite list_kitchen_tickets y usa el estado nuevo.`,
             );
           }
-          // Sin receta el plato no puede pasar por «en preparación»: de pendiente
-          // va directo a «listo», igual que en el tablero de cocina.
+          // Un plato sin receta también puede ir directo de pendiente a «listo».
           const withoutRecipe =
-            ticket.status === 'pending' && ['start', 'ready'].includes(action)
+            ticket.status === 'pending' && action === 'ready'
               ? await dishesWithoutRecipe(ticketId, ticket)
               : [];
           const allowedFrom: Record<string, string[]> = {
@@ -959,12 +954,6 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           if (action === 'delivered') {
             const who = await kitchenFireService.whoDeliversInstead(ticket);
             if (who) return previewError(`Ticket #${ticketId}`, deliversElsewhere(who));
-          }
-          if (action === 'start' && withoutRecipe.length) {
-            return previewError(
-              `Ticket #${ticketId}`,
-              `KITCHEN_TICKET_NO_RECIPE: estos platos no tienen receta activa: ${withoutRecipe.join('; ')}. ${NO_RECIPE_WAY_OUT}`,
-            );
           }
           const dishNames = ((ticket as any).items ?? [])
             .map(
@@ -1066,12 +1055,6 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             return guidedError(
               `El ticket #${ticketId} no existe en esta tienda.`,
               'Lista los tickets activos y elige un ticket_id de la lista.',
-            );
-          }
-          if (info.code === 'KITCHEN_TICKET_NO_RECIPE') {
-            return guidedError(
-              `KITCHEN_TICKET_NO_RECIPE: ${info.message}`,
-              NO_RECIPE_WAY_OUT,
             );
           }
           return guidedError(

@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import {
+  type LoyaltyCouponSale,
+  quoteLoyaltyCoupon,
+} from '../loyalty/rewards/loyalty-coupon.validation';
 import { loadCategoryIdsByProduct } from '../promotions/open-order-promotion.util';
 import {
   CreateCouponDto,
@@ -27,10 +31,17 @@ export interface CouponValidation {
   /**
    * Lo que descuenta en cada ítem recibido (mismo orden de `items`), ya limitado
    * a lo que le deja la promoción; suma `discount_amount`. Ausente = el cupón se
-   * reparte entre toda la venta. Ningún cupón actual lo llena (QUI-1492).
+   * reparte entre toda la venta. Solo lo llena un premio de producto (QUI-1492).
    */
   discount_by_line?: number[];
+  /** Es un premio de fidelidad: quien guarda la venta debe apartarlo. */
+  loyalty_reward_id?: number;
 }
+
+/** Las columnas de fidelidad no salen en las respuestas de cupones: aquí se piden. */
+const WITH_LOYALTY = { loyalty_reward_id: false, max_units: false } as const;
+/** Los premios de fidelidad son personales: no se listan ni se editan como cupones. */
+const STORE_COUPONS = { loyalty_reward_id: null } as const;
 
 @Injectable()
 export class CouponsService {
@@ -158,7 +169,7 @@ export class CouponsService {
       discount_type,
     } = query;
     const skip = (page - 1) * limit;
-    const where: any = {};
+    const where: any = { ...STORE_COUPONS };
 
     if (is_active !== undefined) where.is_active = is_active;
     if (discount_type) where.discount_type = discount_type;
@@ -202,7 +213,7 @@ export class CouponsService {
 
   async findOne(id: number) {
     const coupon = await this.prisma.coupons.findFirst({
-      where: { id },
+      where: { id, ...STORE_COUPONS },
       include: {
         coupon_products: {
           include: { product: { select: { id: true, name: true, sku: true } } },
@@ -341,11 +352,12 @@ export class CouponsService {
       orderId != null
         ? await this.prisma.orders.findFirst({
             where: { id: orderId },
-            select: { id: true, coupon_id: true, state: true },
+            select: { id: true, coupon_id: true, state: true, customer_id: true },
           })
         : null;
-    if (!order) return this.validate(dto);
+    if (!order) return this.validate(dto, { loyalty: { customer_id: dto.customer_id ?? null } });
     return this.validate(dto, {
+      loyalty: { customer_id: dto.customer_id ?? order.customer_id ?? null },
       excludeOrderId: order.id,
       orderCouponId: order.coupon_id ?? null,
       orderState: order.state,
@@ -379,6 +391,11 @@ export class CouponsService {
        * quedó aplicado. Un porcentual se recalcula sobre el subtotal recibido.
        */
       keepInactiveUsedByOrder?: boolean;
+      /**
+       * Sin esto, un premio de fidelidad responde como un código que no existe. Como
+       * función, solo se llama si el código es de un premio.
+       */
+      loyalty?: LoyaltyCouponSale | (() => Promise<LoyaltyCouponSale>);
     } = {},
   ): Promise<CouponValidation> {
     let coupon = await this.prisma.coupons.findFirst({
@@ -387,7 +404,15 @@ export class CouponsService {
         coupon_products: true,
         coupon_categories: true,
       },
+      omit: WITH_LOYALTY,
     });
+    if (coupon?.loyalty_reward_id != null) {
+      return this.validateLoyalty(
+        { ...coupon, loyalty_reward_id: coupon.loyalty_reward_id },
+        dto,
+        opts,
+      );
+    }
 
     let keptInactive = false;
     if (!coupon && opts.keepInactiveUsedByOrder && opts.excludeOrderId != null) {
@@ -397,6 +422,7 @@ export class CouponsService {
           coupon_products: true,
           coupon_categories: true,
         },
+        omit: WITH_LOYALTY,
       });
       const usedByOrder =
         !!inactive &&
@@ -461,6 +487,47 @@ export class CouponsService {
         ? Number(coupon.max_discount_amount)
         : null,
       ...(keptInactive ? { kept_inactive: true as const } : {}),
+    };
+  }
+
+  private async validateLoyalty(
+    coupon: {
+      id: number;
+      store_id: number;
+      code: string;
+      name: string;
+      discount_type: string;
+      discount_value: unknown;
+      max_discount_amount: unknown;
+      max_units: number | null;
+      loyalty_reward_id: number;
+    },
+    dto: ValidateCouponDto,
+    opts: {
+      excludeOrderId?: number;
+      loyalty?: LoyaltyCouponSale | (() => Promise<LoyaltyCouponSale>);
+    },
+  ): Promise<CouponValidation> {
+    if (!opts.loyalty) throw new VendixHttpException(ErrorCodes.CPN_FIND_001);
+    const sale = typeof opts.loyalty === 'function' ? await opts.loyalty() : opts.loyalty;
+    const quote = await quoteLoyaltyCoupon(this.prisma.withoutScope(), coupon, {
+      customer_id: sale.customer_id,
+      items: sale.items ?? dto.items ?? [],
+      subtotal: sale.subtotal ?? dto.cart_subtotal,
+      order_id: opts.excludeOrderId ?? null,
+    });
+    return {
+      valid: true,
+      coupon_id: coupon.id,
+      code: coupon.code,
+      name: coupon.name,
+      discount_type: coupon.discount_type,
+      discount_value: Number(coupon.discount_value),
+      min_purchase_amount: null,
+      max_discount_amount:
+        coupon.max_discount_amount == null ? null : Number(coupon.max_discount_amount),
+      loyalty_reward_id: coupon.loyalty_reward_id,
+      ...quote,
     };
   }
 
@@ -652,9 +719,10 @@ export class CouponsService {
 
   async getStats() {
     const [total, active, usageStats] = await Promise.all([
-      this.prisma.coupons.count(),
-      this.prisma.coupons.count({ where: { is_active: true } }),
+      this.prisma.coupons.count({ where: STORE_COUPONS }),
+      this.prisma.coupons.count({ where: { is_active: true, ...STORE_COUPONS } }),
       this.prisma.coupon_uses.aggregate({
+        where: { coupon: STORE_COUPONS },
         _count: true,
         _sum: { discount_applied: true },
       }),

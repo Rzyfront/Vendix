@@ -804,6 +804,7 @@ const ENTRY_WAITS_FOR: Record<string, readonly string[]> = {
   'expense.cancelled': ['expense.approved'],
   'payroll.paid': ['payroll.approved'],
   'settlement.paid': ['settlement.approved'],
+  'loyalty.credit_reverted': ['loyalty.credit_granted'],
 };
 
 /**
@@ -847,6 +848,17 @@ const AWAITED_ENTRY_NAME: Record<string, string> = {
   'expense.paid': 'el pago del gasto',
   'payroll.approved': 'la causación de la nómina',
   'settlement.approved': 'la causación de la liquidación',
+  'loyalty.credit_granted': 'la entrega del premio en saldo a favor',
+};
+
+/** QUI-1492 — premio en saldo a favor que entró o se retiró. */
+export type LoyaltyCreditEntryData = {
+  reward_id: number;
+  organization_id: number;
+  /** La sede donde se ganó: ahí está el saldo. */
+  store_id: number;
+  amount: number;
+  occurred_at: Date;
 };
 
 type ExpenseRefundData = {
@@ -895,6 +907,20 @@ interface OwnSaleReversal {
   /** Account the note credited: the covered part of the payout debits it. */
   counterpart_code: string | null;
   covering_entry_ids: number[];
+}
+
+/** Money of a platform invoice, in or out. `paid_at` is the day it moved. */
+interface PlatformInvoiceCashMovement {
+  organization_id: number;
+  accounting_entity_id: number;
+  evidence_id: number;
+  transmission_id?: number;
+  document_number: string;
+  amount: number;
+  payment_method: string;
+  paid_at: string;
+  reference?: string | null;
+  user_id?: number | null;
 }
 
 const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
@@ -1162,6 +1188,12 @@ interface PaidAdvance {
   amount: number;
   customer?: { id: number; name?: string; tax_id?: string };
   user_id?: number;
+}
+
+/** Parte de un saldo a favor que venía de un medio de pago. */
+export interface WalletCreditPart {
+  payment_method?: string;
+  amount: number;
 }
 
 /** Ajuste que bajó el saldo de una billetera. */
@@ -5792,6 +5824,7 @@ export class AutoEntryService {
       'payment.received': 'auto_payment',
       [BOOKED_SALE_CORRECTED]: 'auto_payment',
       'platform_invoice.payment_received': 'auto_payment',
+      'platform_invoice.payment_refunded': 'auto_payment',
       'financial_account.payment_revenue': 'auto_payment',
       'financial_account.payment_receivable': 'auto_payment',
       'expense.approved': 'auto_expense',
@@ -5839,6 +5872,8 @@ export class AutoEntryService {
       'customer_advance.carried_in': 'adjustment',
       'credit_surplus.carried_out': 'adjustment',
       'credit_surplus.carried_in': 'adjustment',
+      'loyalty.credit_granted': 'adjustment',
+      'loyalty.credit_reverted': 'adjustment',
       'wallet.carried_out': 'adjustment',
       'wallet.carried_in': 'adjustment',
       'lodging.carried_out': 'adjustment',
@@ -6794,6 +6829,8 @@ export class AutoEntryService {
     customer?: { id: number; name?: string; tax_id?: string };
     /** `invoice_id` is a platform `fiscal_transmissions.id` (see AutoEntryEventData). */
     platform_transmission?: boolean;
+    /** Mapping key of the income when this sale has its own (platform). */
+    revenue_mapping_key?: string;
   }) {
     // r14 H1 — the autorretención (`self`) is NOT a withholding suffered: it
     // never lowers the receivable nor is debited as 1355 in the sale entry. It
@@ -6967,7 +7004,7 @@ export class AutoEntryService {
         store_id: data.store_id,
         invoice_id: data.invoice_id,
         revenue_total: product_revenue,
-        default_mapping_key: 'invoice.validated.revenue',
+        default_mapping_key: data.revenue_mapping_key ?? 'invoice.validated.revenue',
         label: 'Revenue',
         platform_transmission: data.platform_transmission,
       })),
@@ -11500,19 +11537,26 @@ export class AutoEntryService {
    * ancla en medianoche UTC del día calendario (misma convención que
    * `resolveEntryDate`, TZ Bogotá).
    */
-  async onPlatformInvoicePaymentReceived(data: {
-    organization_id: number;
-    accounting_entity_id: number;
-    evidence_id: number;
-    transmission_id?: number;
-    document_number: string;
-    amount: number;
-    payment_method: string;
-    paid_at: string;
-    reference?: string | null;
-    user_id?: number | null;
-  }) {
-    const source_type = 'platform_invoice.payment_received';
+  async onPlatformInvoicePaymentReceived(data: PlatformInvoiceCashMovement) {
+    return this.postPlatformInvoiceCash('platform_invoice.payment_received', data);
+  }
+
+  /**
+   * platform_invoice.payment_refunded: DR Cuentas por Cobrar → CR Caja/Bancos.
+   * El dinero de un cobro ya registrado volvió al cliente: es su espejo, contra
+   * las mismas cuentas. No toca el ingreso ni «Devoluciones»: eso lo reversa la
+   * nota crédito de la factura, que además cierra la CxC que queda abierta acá.
+   * `source_id` = id de la evidencia del cobro (una salida por cobro).
+   */
+  async onPlatformInvoicePaymentRefunded(data: PlatformInvoiceCashMovement) {
+    return this.postPlatformInvoiceCash('platform_invoice.payment_refunded', data);
+  }
+
+  private async postPlatformInvoiceCash(
+    source_type: 'platform_invoice.payment_received' | 'platform_invoice.payment_refunded',
+    data: PlatformInvoiceCashMovement,
+  ) {
+    const is_refund = source_type === 'platform_invoice.payment_refunded';
     const existing = await this.prisma
       .withoutScope()
       .accounting_entries.findFirst({
@@ -11537,26 +11581,26 @@ export class AutoEntryService {
 
     const cash_bank_key = this.resolveCashBankKey(data.payment_method, {
       organization_id: data.organization_id,
-      source_type: 'platform_invoice.payment_received',
+      source_type,
       source_id: data.evidence_id,
     });
     const ref = data.reference ? ` (${data.reference})` : '';
-    const label = `Cobro factura ${data.document_number}${ref}`;
+    const label = `${is_refund ? 'Devolución del cobro' : 'Cobro'} factura ${data.document_number}${ref}`;
 
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         cash_bank_key,
         label,
-        data.amount,
-        0,
+        is_refund ? 0 : data.amount,
+        is_refund ? data.amount : 0,
       ),
       this.resolveAccountLine(
         data.organization_id,
         'payment.received.accounts_receivable',
-        `Recaudo CxC ${label}`,
-        0,
-        data.amount,
+        is_refund ? `CxC ${label}` : `Recaudo CxC ${label}`,
+        is_refund ? data.amount : 0,
+        is_refund ? 0 : data.amount,
       ),
     ]);
 
@@ -19199,15 +19243,26 @@ export class AutoEntryService {
    * Cuenta que recibe el dinero de una recarga. La que la tienda eligió para las
    * recargas manda siempre. Con la de fábrica (Caja), lo que no entró en
    * efectivo va a la cuenta de su medio. Sin medio: la de recargas.
+   *
+   * `returned`: el saldo que deja una cancelación no es una recarga. Vuelve a la
+   * cuenta de su pago, aunque la tienda haya elegido otra para las recargas.
    */
   private async walletTopUpCashKey(data: {
-    wallet_id: number;
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     payment_method?: string;
+    returned?: boolean;
   }): Promise<string> {
     const topup_key = 'wallet.topup.cash_bank';
     const method = data.payment_method?.trim();
+    const notice = {
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      source_type: 'wallet_transaction.credited',
+      source_id: data.wallet_transaction_id,
+    };
+    if (data.returned) return this.resolveCashBankKey(method, notice);
     const canonical = this.normalizePaymentMethodCode(method);
     if (!method || canonical === 'cash' || canonical === 'wallet') {
       return topup_key;
@@ -19218,32 +19273,41 @@ export class AutoEntryService {
       data.store_id,
     );
     if (configured?.origin === 'user') return topup_key;
-    return this.resolveCashBankKey(method, {
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      source_type: 'wallet.credited',
-      source_id: data.wallet_id,
-    });
+    return this.resolveCashBankKey(method, notice);
   }
 
+  /**
+   * QUI-1499 — un asiento por movimiento: `source_id` es `wallet_transactions.id`.
+   * Hasta entonces era `wallets.id` con origen `wallet.credited` / `wallet.debited`,
+   * y solo entraba el primero de cada cliente. El origen es otro para que el número
+   * de un movimiento nunca se confunda con el de una billetera ya contabilizada.
+   */
   async onWalletCredited(data: {
     wallet_id: number;
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
     reference_type: string;
     payment_method?: string;
+    /** Saldo que dejó una cancelación: un débito por cada medio. Suma `amount`. */
+    payment_parts?: WalletCreditPart[];
     user_id?: number;
   }) {
-    const cash_bank_key = await this.walletTopUpCashKey(data);
+    const returned = !!data.payment_parts?.length;
+    const parts: WalletCreditPart[] = returned
+      ? data.payment_parts!
+      : [{ payment_method: data.payment_method, amount: data.amount }];
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        'Caja/Banco (recarga wallet)',
-        data.amount,
-        0,
-        data.store_id,
+      ...parts.map(async ({ payment_method, amount }) =>
+        this.resolveAccountLine(
+          data.organization_id,
+          await this.walletTopUpCashKey({ ...data, payment_method, returned }),
+          returned ? 'Caja/Banco (saldo a favor por cancelación)' : 'Caja/Banco (recarga wallet)',
+          amount,
+          0,
+          data.store_id,
+        ),
       ),
       this.resolveAccountLine(
         data.organization_id,
@@ -19256,20 +19320,116 @@ export class AutoEntryService {
     ]);
 
     return this.createAutoEntry({
-      source_type: 'wallet.credited',
-      source_id: data.wallet_id,
+      source_type: 'wallet_transaction.credited',
+      source_id: data.wallet_transaction_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      description: `Recarga wallet #${data.wallet_id} - ${data.reference_type}`,
+      description: returned
+        ? `Saldo a favor por cancelación - billetera #${data.wallet_id}`
+        : `Recarga wallet #${data.wallet_id} - ${data.reference_type}`,
       lines,
       user_id: data.user_id,
     });
   }
 
+  /**
+   * QUI-1492 — premio de la tarjeta de sellos en saldo a favor: un gasto contra lo que
+   * se le debe al cliente. No entró dinero: Caja y Bancos no se tocan.
+   */
+  async onLoyaltyCreditGranted(data: LoyaltyCreditEntryData) {
+    const lines = await Promise.all([
+      this.loyaltyExpenseLine(data, 'debit', data.amount),
+      this.loyaltyAdvanceLine(data, 'credit', data.amount),
+    ]);
+    return this.createAutoEntry({
+      source_type: 'loyalty.credit_granted',
+      source_id: data.reward_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
+      description: `Premio en saldo a favor #${data.reward_id}`,
+      lines,
+    });
+  }
+
+  /**
+   * QUI-1492 — se devolvió la compra y el premio salió de la billetera: el asiento
+   * inverso, en el mismo libro y con las mismas cuentas. Sin el del premio (la tienda no
+   * lleva este flujo, o su contador lo anuló) no hay nada que deshacer.
+   */
+  async onLoyaltyCreditReverted(data: LoyaltyCreditEntryData) {
+    const granted = { source_type: 'loyalty.credit_granted', source_id: data.reward_id };
+    const accounting_entity_id = await postedOriginEntityId(
+      this.prisma.withoutScope(),
+      data.organization_id,
+      [{ source_type: granted.source_type, ids: [data.reward_id] }],
+    );
+    if (
+      accounting_entity_id == null &&
+      (await this.pendingEntries(data.organization_id, granted)).length === 0
+    ) {
+      this.logger.warn(`Loyalty reward #${data.reward_id}: nothing to reverse, it was never posted`);
+      return null;
+    }
+    const [advance, expense] = await Promise.all([
+      this.postedLedger(data.organization_id, granted, 'credit'),
+      this.postedLedger(data.organization_id, granted, 'debit'),
+    ]);
+    const description = 'Retiro del premio en saldo a favor';
+    const lines = [
+      ...(await this.reversalLines({
+        ledger: advance,
+        amount: data.amount,
+        side: 'debit',
+        description,
+        fallback: (amount) => this.loyaltyAdvanceLine(data, 'debit', amount),
+      })),
+      ...(await this.reversalLines({
+        ledger: expense,
+        amount: data.amount,
+        side: 'credit',
+        description,
+        fallback: (amount) => this.loyaltyExpenseLine(data, 'credit', amount),
+      })),
+    ];
+    return this.createEntryInOrder({
+      source_type: 'loyalty.credit_reverted',
+      source_id: data.reward_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
+      description: `Retiro del premio en saldo a favor #${data.reward_id}`,
+      lines,
+    });
+  }
+
+  private loyaltyExpenseLine(data: LoyaltyCreditEntryData, side: 'debit' | 'credit', amount: number) {
+    return this.resolveAccountLine(
+      data.organization_id,
+      'loyalty.credit_granted.expense',
+      'Premio de la tarjeta de sellos',
+      side === 'debit' ? amount : 0,
+      side === 'credit' ? amount : 0,
+      data.store_id,
+    );
+  }
+
+  private loyaltyAdvanceLine(data: LoyaltyCreditEntryData, side: 'debit' | 'credit', amount: number) {
+    return this.resolveAccountLine(
+      data.organization_id,
+      'wallet.topup.customer_advance',
+      'Saldo a favor del cliente',
+      side === 'debit' ? amount : 0,
+      side === 'credit' ? amount : 0,
+      data.store_id,
+    );
+  }
+
   async onWalletDebited(data: {
     wallet_id: number;
-    /** El movimiento de este ajuste en `wallet_transactions`. */
-    wallet_transaction_id?: number;
+    /** El movimiento de este ajuste en `wallet_transactions`: identifica el asiento. */
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
@@ -19297,8 +19457,8 @@ export class AutoEntryService {
     ]);
 
     const entry = await this.createAutoEntry({
-      source_type: 'wallet.debited',
-      source_id: data.wallet_id,
+      source_type: 'wallet_transaction.debited',
+      source_id: data.wallet_transaction_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Pago con wallet #${data.wallet_id}${data.order_id ? ` - Orden #${data.order_id}` : ''}`,
@@ -19332,8 +19492,8 @@ export class AutoEntryService {
       store_id,
       usage: { wallet_id, amount, wallet_transaction_id: data.wallet_transaction_id },
     });
-    // El asiento de un ajuste lleva el id de la billetera: si es el de un ajuste
-    // anterior, este no se registró y no hay nada que trasladar.
+    // El asiento de un ajuste lleva el id de su movimiento, así que nace después
+    // de él. Uno anterior no es de este ajuste: no hay nada que trasladar.
     if (!spend || entry.created_at < spend.spent_at) return;
     for (const part of spend.parts) {
       await this.carryAdvance({

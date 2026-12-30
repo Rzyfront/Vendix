@@ -17,6 +17,7 @@ describe('recarga de saldo a favor · el asiento usa el medio de pago', () => {
   const post = async (
     payment_method?: string,
     topup: { origin: 'system' | 'user'; code: string } = { origin: 'system', code: '110505' },
+    payment_parts?: Array<{ payment_method?: string; amount: number }>,
   ) => {
     const configured = async (_org: number, key: string) =>
       key === 'wallet.topup.cash_bank'
@@ -38,16 +39,22 @@ describe('recarga de saldo a favor · el asiento usa el medio de pago', () => {
     }) as AccountingEventsListener;
     await listener.handleWalletCredited({
       wallet_id: 21,
+      wallet_transaction_id: 500,
       store_id: 10,
       organization_id: 1,
       amount: 100000,
-      reference_type: 'topup',
+      reference_type: payment_parts ? 'scheduled_order_cancellation' : 'topup',
       payment_method,
+      payment_parts,
     });
-    const [debit, credit] = create.mock.calls[0][0].lines as any[];
-    expect(debit).toMatchObject({ debit_amount: 100000, credit_amount: 0 });
-    expect(credit).toMatchObject({ account_code: '280505', debit_amount: 0, credit_amount: 100000 });
-    return { account: debit.account_code, recordSkip };
+    // QUI-1499: el asiento es de la recarga, no de la billetera.
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({ source_type: 'wallet_transaction.credited', source_id: 500 });
+    const lines = create.mock.calls[0][0].lines as any[];
+    const debits = lines.slice(0, -1).map((line) => [line.account_code, line.debit_amount]);
+    expect(debits.reduce((sum, [, amount]) => sum + amount, 0)).toBe(100000);
+    expect(lines.at(-1)).toMatchObject({ account_code: '280505', debit_amount: 0, credit_amount: 100000 });
+    return { account: debits[0][0], debits, recordSkip, description: create.mock.calls[0][0].description };
   };
 
   it.each([
@@ -68,6 +75,29 @@ describe('recarga de saldo a favor · el asiento usa el medio de pago', () => {
 
   it('respeta la cuenta que la tienda eligió para las recargas', async () => {
     const { account } = await post('bank_transfer', { origin: 'user', code: '111010' });
+    expect(account).toBe('111010');
+  });
+
+  it('el saldo que deja una cancelación vuelve a la cuenta de cada pago, en un solo asiento', async () => {
+    const { debits } = await post(undefined, undefined, [
+      { payment_method: 'bank_transfer', amount: 60000 },
+      { payment_method: 'cash', amount: 40000 },
+    ]);
+    expect(debits).toEqual([['111005', 60000], ['110505', 40000]]);
+  });
+
+  it('una cancelación no usa la cuenta que la tienda eligió para las recargas', async () => {
+    const { debits, description } = await post(undefined, { origin: 'user', code: '111010' }, [
+      { payment_method: 'cash', amount: 70000 },
+      { payment_method: 'bank_transfer', amount: 30000 },
+    ]);
+    expect(debits).toEqual([['110505', 70000], ['111005', 30000]]);
+    // Lo lee el dueño: no es una recarga ni lleva un código técnico.
+    expect(description).toBe('Saldo a favor por cancelación - billetera #21');
+  });
+
+  it('una recarga en efectivo sí usa la cuenta que la tienda eligió', async () => {
+    const { account } = await post('cash', { origin: 'user', code: '111010' });
     expect(account).toBe('111010');
   });
 });

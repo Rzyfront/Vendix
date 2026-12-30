@@ -11,6 +11,7 @@ import {
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { readInsufficientStockItems } from '../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../core/utils/stock-shortage.util';
+import { canConfirmTablePayments } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { resolvePosLayout } from '../../../../../../core/utils/layout-mode.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -253,7 +254,7 @@ export abstract class TableAccountActions {
     ),
   );
 
-  /** QUI-1507 — cocina física: lo elegido que no se prepara y aún no sale en la comanda. */
+  /** QUI-1507 — cocina física e híbrida: lo elegido que no se prepara y aún no sale en la comanda. */
   protected readonly paperPendingIds = computed<ReadonlySet<number>>(
     () => new Set(this.session()?.order?.kitchen_paper_pending_item_ids ?? []),
   );
@@ -349,8 +350,9 @@ export abstract class TableAccountActions {
    */
   readonly addItemsBlockedReason = computed<string | null>(() => {
     if (this.hasFinancialSplit()) return this.splitLockedAddReason;
-    if (this.awaitsTransfer()) return AWAITING_TRANSFER_REASON;
+    // QUI-1488: si solo espera el pago de un comensal, la cuenta sigue abierta y se le agrega.
     const state = this.session()?.order?.state;
+    if (this.awaitsTransfer() && state !== 'draft') return AWAITING_TRANSFER_REASON;
     return this.isAccountSettled() && state != null && state !== 'draft'
       ? ACCOUNT_CHARGED_ADD_REASON
       : null;
@@ -472,6 +474,8 @@ export abstract class TableAccountActions {
     settled: this.isAccountSettled(),
     paidReason: this.accountPaidReason,
     awaitingTransfer: this.awaitsTransfer(),
+    reportsToRegister:
+      this.session()?.order?.has_reported_payments === true && canConfirmTablePayments(this.authFacade),
     pendingBalance: this.pendingBalance(),
     addItemsBlockedReason: this.addItemsBlockedReason(),
     hasCustomer: !!this.customer() || !!this.customerAlias()?.trim(),
@@ -850,6 +854,9 @@ export abstract class TableAccountActions {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.announceAdded(items.length, beforeIds);
+          if (s.loyalty_reward_released) {
+            this.toastService.info('El premio ya no aplica en esta cuenta y volvió a la tarjeta del cliente.');
+          }
           // QUI-1306: flag «Enviar a cocina al agregar productos» (Configuración → Mesas).
           // QUI-1484: manda el servidor; los ajustes de este equipo pueden ser viejos.
           if (
@@ -1113,6 +1120,9 @@ export abstract class TableAccountActions {
       case 'pay':
         this.openPay();
         return;
+      case 'register-payment':
+        this.registerReports();
+        return;
       case 'add-items':
         this.openAddItems();
         return;
@@ -1163,6 +1173,16 @@ export abstract class TableAccountActions {
         this.closeSession();
         return;
     }
+  }
+
+  /** QUI-1519 — registra lo avisado en la mesa; si la tienda no cobra ahí, desde la orden. */
+  protected registerReports(): void {
+    if (this.checkoutEnabled()) {
+      this.openPay();
+      return;
+    }
+    const orderId = this.session()?.order_id;
+    if (orderId) void this.router.navigate(['/admin/orders', orderId], { queryParams: { pagar: 1 } });
   }
 
   /** Detalle de la orden, con regreso a la pantalla desde donde se abrió. */
@@ -1253,6 +1273,9 @@ export abstract class TableAccountActions {
               ? 'Cliente removido de la cuenta'
               : 'Cliente asignado a la cuenta',
           );
+          if (s.loyalty_reward_released) {
+            this.toastService.info('El premio volvió a la tarjeta del cliente anterior.');
+          }
         },
         error: (err: unknown) => {
           this.isAssigningCustomer.set(false);

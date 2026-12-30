@@ -53,6 +53,7 @@ describeDestructiveE2E('Finalizar la orden al validar su pago contra Postgres re
   const settings = new PaymentAssistantSettingsService(
     prisma, {} as any, audit as any, { get: () => undefined } as any,
     new PaymentDisclaimerService(prisma, audit as any, notifications as any),
+    { isGranted: async () => false, planNamesWith: async () => [] } as any,
   );
 
   const asOwner = <T>(fn: () => Promise<T>): Promise<T> =>

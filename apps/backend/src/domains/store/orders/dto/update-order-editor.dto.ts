@@ -28,6 +28,9 @@ import { OrderLineBookingDto } from './order-line-booking.dto';
  * UPDATED (re-agendamiento). Otherwise a fresh `bookings` row is created
  * and linked to the just-persisted `order_items.id`.
  *
+ * Only `booking_id` (no date nor times) keeps the booking as it is and just
+ * links it to the recreated line (QUI-1501).
+ *
  * Either `provider_id` is set (specific staff) or omitted (cashier chose
  * "Sin personal"). The backend never blocks on the absence.
  *

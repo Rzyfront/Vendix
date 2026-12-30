@@ -24,6 +24,9 @@ export type OrderEventType =
    * anterior NO se borra: su llave queda en el payload. Payload: lo de
    * `payment_receipt_uploaded` + `previous_receipt_key`, `previous_uploaded_at`. */
   | 'payment_receipt_replaced'
+  /** QUI-1519: se corrigió un aviso de pago antes de que caja lo registrara. `paymentId`
+   * + `amount` (el nuevo). Payload: `from_amount`, `from_method`, `to_method`. */
+  | 'payment_report_corrected'
   | 'refund_created'
   | 'refund_resolved'
   /** QUI-1397: una devolución de dinero sin producto quedó como descuento. `amount` =
@@ -94,6 +97,11 @@ export type OrderEventType =
   /** Platos enviados a cocina (fire o resend). Payload: `ticket_ids`,
    * `order_item_ids`, `kds_ids`, y `resend: true` (+ `reason`) en reenvíos. */
   | 'kitchen_fired'
+  /** QUI-1512: cambió la nota o «Para llevar» de algo que ya salió en la comanda
+   * física, y sale su hoja de corrección. Payload (`KitchenDetailChanges`):
+   * `lines` (`order_item_id`, `note`, `takeaway`) y `order_note`, con
+   * `before`/`after`: de aquí lee la hoja el antes y el ahora. */
+  | 'kitchen_corrected'
   /** Reservas del pedido liberadas por un camino automático (job de planes
    * abandonados o cancelación automática del pedido por pago fallido).
    * Payload: `booking_ids`, `reason`. Solo esas vuelven con un pago tardío
@@ -156,6 +164,7 @@ export type OrderAuditOrigin =
   | 'order_items_update'
   | 'order_editor'
   | 'order_item_changes'
+  | 'order_notes'
   | 'force_state'
   | 'payment_cancelled';
 

@@ -763,8 +763,73 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
   LOYALTY_NOT_AVAILABLE:
     'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_PROGRAM_NOT_FOUND: 'Esa tarjeta de fidelidad no existe en esta tienda.',
+  LOYALTY_PROGRAM_NOT_OWNER: 'Solo la tienda que creó la tarjeta puede cambiarla.',
+  LOYALTY_PROGRAM_STATE:
+    'La tarjeta de fidelidad cambió de estado. Vuelve a abrir la pantalla.',
+  LOYALTY_STORE_HAS_PROGRAM: 'Esa tienda ya tiene una tarjeta de fidelidad.',
+  LOYALTY_RULES_INVALID: 'Revisa las reglas de la tarjeta de fidelidad.',
+  LOYALTY_STORE_ITEMS_MISSING:
+    'Falta elegir los productos equivalentes de cada tienda.',
+  LOYALTY_SHARE_FORBIDDEN:
+    'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
+  LOYALTY_REWARD_VARIANT_IN_USE:
+    'Esa presentación es un premio de la tarjeta de fidelidad. Cambia el premio primero.',
+  LOYALTY_ADJUST_NOT_ALLOWED: 'No se pudo corregir el avance de esta tarjeta.',
+  LOYALTY_CARD_NOT_FOUND:
+    'Esta tarjeta no está disponible. Actívala de nuevo en la tienda.',
+  LOYALTY_CARD_STORE_LEFT:
+    'Esta tienda ya no tiene esta tarjeta. Los premios ganados se reclaman en las otras sedes de la promoción.',
+  LOYALTY_TERMS_CHANGED:
+    'Las condiciones de la tarjeta cambiaron. Léelas de nuevo y vuelve a activarla.',
+  LOYALTY_ENROLL_BUSY:
+    'Hay muchas activaciones en este momento. Espera un minuto e intenta de nuevo.',
+  LOYALTY_CARD_CUSTOMER_REQUIRED:
+    'Varios clientes tienen ese celular. Elige de quién es la tarjeta.',
+  LOYALTY_WALLET_NOT_AVAILABLE:
+    'Por ahora no se puede guardar en la billetera. Tu tarjeta sigue en este enlace.',
+  LOYALTY_WALLET_FAILED:
+    'No pudimos conectar con la billetera. Tu tarjeta sigue en este enlace; intenta de nuevo en unos minutos.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
+  LOYALTY_ISSUER_NOT_FOUND:
+    'Ese emisor de billetera no existe.',
+  LOYALTY_ISSUER_KEY_INVALID:
+    'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  LOYALTY_ISSUER_CHECK_FAILED:
+    'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  LOYALTY_ISSUER_REVOKED:
+    'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  LOYALTY_ISSUER_ACTIVE_EXISTS:
+    'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  LOYALTY_ISSUER_HAS_PASSES:
+    'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  LOYALTY_ISSUER_CHANGED:
+    'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  LOYALTY_REWARD_NOT_FOUND:
+    'No se encontró ese premio.',
+  LOYALTY_REWARD_TAKEN:
+    'Este premio ya se usó en otra venta.',
+  LOYALTY_REWARD_EXPIRED:
+    'Este premio venció. Quítalo de la venta para poder cobrarla.',
+  LOYALTY_REWARD_VOID:
+    'Este premio ya no vale: se devolvió la compra con la que se ganó.',
+  LOYALTY_REWARD_OTHER_CUSTOMER:
+    'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  LOYALTY_REWARD_NOT_YOURS:
+    'Este premio es de otra persona. Solo puede usarlo el dueño de la tarjeta.',
+  LOYALTY_REWARD_SIGN_IN:
+    'Entra con tu cuenta, o muestra tu tarjeta una vez en la caja, para usar tus premios en línea.',
+  LOYALTY_REWARD_SAME_SALE:
+    'Este premio se ganó con esta misma compra. Se puede usar en la próxima.',
+  LOYALTY_REWARD_STORE:
+    'Este premio no se puede usar en esta sede.',
+  LOYALTY_REWARD_CARD_BLOCKED:
+    'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_STORE_CREDIT:
+    'Este premio es saldo a favor: se usa como medio de pago.',
+  LOYALTY_REWARD_PRODUCT_MISSING:
+    'Agrega a la venta el producto del premio.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -1020,6 +1085,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   KITCHEN_TICKET_NOT_FOUND: 'Ticket de cocina no encontrado.',
   CASH_REGISTER_DISABLE_001:
     'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas en Finanzas › Cajas antes de continuar.',
+  CASH_REGISTER_OPEN_SESSION_001:
+    'La caja tiene un turno abierto. Ciérralo antes de desactivarla.',
+  CASH_REGISTER_CODE_INACTIVE_001:
+    'Ese código es de una caja desactivada. Actívala de nuevo o usa otro código.',
   CASH_SESSION_EXPECTED_STALE_001:
     'El efectivo esperado cambió mientras contabas el arqueo. Revisa el resumen actualizado antes de cerrar la caja.',
   PLATFORM_FISCAL_SCOPE_MISSING:
@@ -1221,6 +1290,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   AI_TOPUP_008: 'No se pudo confirmar el pago de la recarga con el banco.',
   AI_TOPUP_009: 'No se encontró esa recarga de IA.',
   AI_TOPUP_010: 'Otra persona cambió esa recarga de IA al mismo tiempo.',
+  AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
+  AI_TOPUP_012: 'La factura de esa recarga de IA ya no espera esa decisión.',
   DUNNING_001: 'No hay una factura pendiente para reintentar el cobro.',
   FISCAL_NIT_DUPLICATE:
     'Ese NIT ya lo usa otra tienda de la organización. Ante la DIAN un NIT es una sola empresa y las tiendas son sus establecimientos: se configura una sola vez, en la organización.',

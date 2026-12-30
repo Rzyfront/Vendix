@@ -17,7 +17,7 @@ export interface CashSessionTransfers {
 }
 
 /** Lo que el turno cobró fuera de una orden, como lo nombra su movimiento de caja. */
-const MOVEMENT_SOURCES = ['layaway_payment', 'lodging_deposit', 'ar_payment', SERVICE_DEPOSIT_MOVEMENT_SOURCE];
+const MOVEMENT_SOURCES = ['layaway_payment', 'lodging_deposit', 'ar_payment', 'wallet_topup', SERVICE_DEPOSIT_MOVEMENT_SOURCE];
 
 interface Candidate {
   source_type: string;

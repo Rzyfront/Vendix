@@ -185,7 +185,7 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
           <app-empty-state
             mode="error"
             icon="alert-triangle"
-            title="No pudimos abrir la plantilla"
+            [title]="errorTitle()"
             [description]="error()"
             [showActionButton]="false"
             (retry)="retry.emit()"
@@ -287,7 +287,8 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
             @if (activeSidePanel() || keepSideMounted()) {
               <aside
                 #side
-                class="min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 focus-visible:outline-none lg:max-xl:fixed lg:max-xl:bottom-4 lg:max-xl:right-4 lg:max-xl:top-24 lg:max-xl:z-30 lg:max-xl:w-[min(380px,calc(100vw-2rem))] lg:max-xl:shadow-lg xl:sticky xl:top-24 xl:max-h-[calc(100vh-8rem)]"
+                class="min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 focus-visible:outline-none"
+                [class]="sideClass()"
                 [class.flex]="!!activeSidePanel()"
                 [class.hidden]="!activeSidePanel()"
                 [attr.role]="floating() && activeSidePanel() ? 'dialog' : null"
@@ -363,6 +364,14 @@ export class TemplateEditorLayoutComponent {
    * pane keeps its own scroll: back on «Editar» the page is where it was.
    */
   readonly singlePane = input(false);
+  /** QUI-1503 · False when the page saves by itself: no Guardar button. */
+  readonly showSave = input(true);
+  readonly errorTitle = input('No pudimos abrir la plantilla');
+  /**
+   * QUI-1503 · Dock the side panel from 1024 px (single pane only) instead of
+   * floating it until 1280 px: things dragged out of it need the pane in view.
+   */
+  readonly dockSide = input(false);
 
   /**
    * Open side panel id, or null. Controlled by the page: the layout
@@ -382,7 +391,13 @@ export class TemplateEditorLayoutComponent {
   readonly retryVariableCheck = output<void>();
 
   /** True between 1024 and 1279 px, where the side panel floats over the preview. */
-  protected readonly floating = signal(false);
+  protected readonly floating = computed(() => this.midWidth() && !this.dockSide());
+  private readonly midWidth = signal(false);
+  protected readonly sideClass = computed(() =>
+    this.dockSide()
+      ? 'lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)]'
+      : 'lg:max-xl:fixed lg:max-xl:bottom-4 lg:max-xl:right-4 lg:max-xl:top-24 lg:max-xl:z-30 lg:max-xl:w-[min(380px,calc(100vw-2rem))] lg:max-xl:shadow-lg xl:sticky xl:top-24 xl:max-h-[calc(100vh-8rem)]',
+  );
 
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
@@ -449,6 +464,7 @@ export class TemplateEditorLayoutComponent {
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     const pending = this.vexProposalPending();
+    if (!this.showSave()) return this.actions();
     const blocked = pending || !this.canSave() || this.loading() || !!this.error();
     const reason = pending
       ? VEX_PROPOSAL_PENDING_REASON
@@ -474,6 +490,9 @@ export class TemplateEditorLayoutComponent {
   /** The side panel takes a third column only from 1280 px; below, it floats. */
   protected readonly gridClass = computed(() => {
     if (this.singlePane()) {
+      if (this.activeSidePanel() && this.dockSide()) {
+        return 'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_340px]';
+      }
       return this.activeSidePanel() ? 'xl:grid-cols-[minmax(0,1fr)_340px]' : '';
     }
     return this.activeSidePanel()
@@ -542,9 +561,9 @@ export class TemplateEditorLayoutComponent {
   private watchFloating(): void {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const query = window.matchMedia('(min-width: 1024px) and (max-width: 1279.98px)');
-    this.floating.set(!!query?.matches);
+    this.midWidth.set(!!query?.matches);
     if (!query?.addEventListener) return;
-    const onChange = (event: MediaQueryListEvent) => this.floating.set(event.matches);
+    const onChange = (event: MediaQueryListEvent) => this.midWidth.set(event.matches);
     query.addEventListener('change', onChange);
     this.destroyRef.onDestroy(() => query.removeEventListener('change', onChange));
   }

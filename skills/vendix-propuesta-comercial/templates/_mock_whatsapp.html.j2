@@ -1,0 +1,19 @@
+{#- Ejemplo visual: conversación de pedido por WhatsApp con Vendix.
+    Se usa en la hoja «Ejemplos de cómo funcionaría lo nuevo». Los datos salen de
+    d.ejemplo_whatsapp: titulo, estado y mensajes[{de:'cliente'|'bot', texto, hora}]. -#}
+<div class="wa">
+  <div class="wa-top">
+    <div class="wa-avatar">{{ d.cliente.empresa_corta[0] }}</div>
+    <div class="wa-name"><b>{{ d.ejemplo_whatsapp.titulo }}</b><i>{{ d.ejemplo_whatsapp.estado }}</i></div>
+    <div class="wa-dots">⋮</div>
+  </div>
+  <div class="wa-body">
+    <div class="wa-day">HOY</div>
+    {% for m in d.ejemplo_whatsapp.mensajes %}
+    <div class="wa-row {{ 'in' if m.de == 'cliente' else 'out' }}">
+      <div class="wa-bub">{{ m.texto }}<span class="wa-time">{{ m.hora }}{% if m.de == 'bot' %} <em>✓✓</em>{% endif %}</span></div>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="wa-input">Escribe un mensaje…</div>
+</div>

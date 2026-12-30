@@ -5296,7 +5296,11 @@ export class CheckoutComponent implements OnInit {
               // hay nada que cobrar y Wompi no procesa $0. Se confirma como un
               // pedido normal y la tienda lo cierra sin cobro. PR #1683 P2-4:
               // un pedido de $0 con productos (cupón 100 %) sigue como antes.
-              if (isFreeServiceOnlyOrder(response.data.total, cartLines)) {
+              // QUI-1492: si el $0 es por un premio de fidelidad, lo dice el servidor.
+              if (
+                response.data.nothing_to_pay ||
+                isFreeServiceOnlyOrder(response.data.total, cartLines)
+              ) {
                 this.wompiWidgetLoading.set(false);
                 this.completePlacedOrder(
                   response.data,
@@ -5812,6 +5816,12 @@ export class CheckoutComponent implements OnInit {
         );
         this.orderPlaced = true;
         this.rememberGuestAfterOrder();
+        // QUI-1492: un premio dejó el pedido en $0: Addi no tiene nada que financiar.
+        if (data.nothing_to_pay) {
+          this.is_submitting.set(false);
+          this.completePlacedOrder(data, request.shipping_address);
+          return;
+        }
         this.addiOrder = {
           orderId: data.order_id,
           token: (!this.is_authenticated() && data.public_order_token) || null,

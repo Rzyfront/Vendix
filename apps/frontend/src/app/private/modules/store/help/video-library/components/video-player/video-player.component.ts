@@ -32,6 +32,7 @@ import { VideoSourceType } from '../../models/video.model';
           (waiting)="onWaiting()"
           (playing)="onPlaying()"
           (canplay)="onCanPlay()"
+          (error)="onCanPlay()"
           (ended)="onEnded()"
         ></video>
         @if (isBuffering()) {

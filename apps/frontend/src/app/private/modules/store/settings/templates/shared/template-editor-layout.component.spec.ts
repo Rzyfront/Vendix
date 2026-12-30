@@ -32,6 +32,8 @@ import {
       (retryVariableCheck)="checkRetries = checkRetries + 1"
       [vexProposalPending]="proposal()"
       [singlePane]="singlePane()"
+      [showSave]="showSave()"
+      [dockSide]="dockSide()"
       [(mobileView)]="mobileView"
       (save)="saves = saves + 1"
       (actionClicked)="actions.push($event)"
@@ -56,6 +58,8 @@ class HostComponent {
   checkRetries = 0;
   readonly proposal = signal(false);
   readonly singlePane = signal(false);
+  readonly showSave = signal(true);
+  readonly dockSide = signal(false);
   readonly mobileView = signal<TemplateEditorMobileView>('edit');
   readonly panels: TemplateEditorSidePanel[] = [
     { id: 'variables', label: 'Variables', icon: 'code' },
@@ -110,6 +114,26 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     expect(save.disabled).toBeFalse();
     save.click();
     expect(host().saves).toBe(1);
+  });
+
+  it('QUI-1503 · a page that saves by itself hides Guardar and keeps its own buttons', async () => {
+    await setup();
+    host().showSave.set(false);
+    await settle();
+    expect(buttonByText('Guardar')).toBeUndefined();
+    expect(buttonByText('Prueba de impresión')).toBeDefined();
+  });
+
+  it('QUI-1503 · the side panel only docks from 1024 px when the page asks for it', async () => {
+    await setup();
+    host().sidePanel.set('variables');
+    await settle();
+    const side = () => root().querySelector('[data-testid="template-editor-side"]') as HTMLElement;
+    expect(side().className).toContain('lg:max-xl:fixed');
+    host().dockSide.set(true);
+    await settle();
+    expect(side().className).not.toContain('lg:max-xl:fixed');
+    expect(side().className).toContain('lg:sticky');
   });
 
   it('disables Guardar with the reason while variables are invalid', async () => {

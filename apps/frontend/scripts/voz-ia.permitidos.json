@@ -133,5 +133,9 @@
   "apps/backend/src/ai-engine/providers/gemini-speech.provider.ts": {
     "veces": 1,
     "motivo": "Prueba de conexión del proveedor."
+  },
+  "apps/backend/src/domains/superadmin/learning-routes/ai/learning-route-media-jobs.service.ts": {
+    "veces": 1,
+    "motivo": "Rutas de aprendizaje: solo Súper Admin la pide al aplicar una propuesta o con «Generar audio». Se guarda y las tiendas la oyen sin volver a crearla."
   }
 }

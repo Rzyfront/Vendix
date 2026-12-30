@@ -26,6 +26,8 @@ import {
 import { ReceiptViewerComponent } from '../../../payment-center/components/receipt-viewer/receipt-viewer.component';
 import { TablePaymentModalComponent } from '../../../restaurant-ops/tables/components/table-payment-modal/table-payment-modal.component';
 import type { PaymentPendingView } from '../../../restaurant-ops/tables/interfaces/table.interface';
+import { ReportPaymentLauncherComponent } from '../../../reported-payments/components/report-payment-launcher.component';
+import { reportOf, reportedByLabel, reportsOfOrder } from '../../../reported-payments/reported-payments.model';
 import {
   PAYMENT_CONFIRM_BY_CASHIER,
   canConfirmTablePayments,
@@ -61,7 +63,6 @@ import {
 } from './order-item-row-summary.util';
 import {
   isOrderRefundableNow,
-  PRE_DELIVERY_REFUND_STATES,
   refundUnavailableMessage,
 } from './order-refund-availability.util';
 import {
@@ -86,6 +87,11 @@ import {
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
+import {
+  OrderPaymentSealComponent,
+  OrderPaymentSealsReader,
+} from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
+import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
 import { agreedPaymentLabel, orderChatOrigin } from './order-chat-origin.util';
 import {
   canCorrectOrderSeller,
@@ -105,7 +111,7 @@ import {
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { REPLACE_ORDER_PARAM } from '../../../pos/utils/credit-sale-replacement.util';
-import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer } from 'rxjs';
 import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
@@ -224,6 +230,7 @@ import {
 } from '../../utils/cancel-credit-note.util';
 import {
   SETTLED_PAYMENT_STATES_FE,
+  confirmedAtTable,
   type WithholdingDisplayLine,
   buildWithholdingDisplayLines,
   summarizeOrderSettlement,
@@ -253,6 +260,7 @@ import {
   awaitsStation,
   kitchenLineLabel,
 } from '../../../restaurant-ops/kds/utils/order-item-service-state.util';
+import { printableKitchenTicketIds } from '../../../restaurant-ops/kds/utils/printable-tickets.util';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { ResendDishModalComponent } from '../../../restaurant-ops/kds/components/resend-dish-modal/resend-dish-modal.component';
 import { PosShippingOption } from '../../../pos/models/shipping.model';
@@ -1502,6 +1510,7 @@ export function orderEventLabel(
     if (count === 0) return base;
     return `${base} — ${count} ${count === 1 ? 'plato' : 'platos'}`;
   }
+  if (evt.event_type === 'kitchen_corrected') return 'Comanda corregida';
   if (evt.event_type === 'item_ready') {
     // QUI-1366: primer paso de la entrega por KDS, de la estación al mesero.
     const station = evt.payload?.['station_name'];
@@ -1526,6 +1535,19 @@ export function orderEventLabel(
     const reason = evt.payload?.['reason'];
     const named = typeof product === 'string' && product ? `${base} — ${product}` : base;
     return typeof reason === 'string' && reason ? `${named}: ${reason}` : named;
+  }
+  if (evt.event_type === 'payment_report_corrected') {
+    const from_method = evt.payload?.['from_method'];
+    const to_method = evt.payload?.['to_method'];
+    const from_amount = evt.payload?.['from_amount'];
+    const before = `${typeof from_method === 'string' ? `${from_method} ` : ''}${formatAmount(Number(from_amount) || 0)}`;
+    const after = `${typeof to_method === 'string' ? `${to_method} ` : ''}${formatAmount(evt.amount)}`;
+    return `Aviso de pago corregido: de ${before} a ${after}`;
+  }
+  if (evt.event_type === 'payment_cancelled' && evt.payload?.['reported'] === true) {
+    return evt.payload['registered_as_payment_id'] != null
+      ? 'Aviso de pago registrado por caja'
+      : 'Aviso de pago anulado: caja registró la cuenta de otra forma';
   }
   if (evt.event_type === 'credit_debt_reduced') {
     return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
@@ -1680,7 +1702,9 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     ItemCancellationModalComponent,
     DeliveredItemCancellationComponent,
     OrderPaymentModalComponent,
+    ReportPaymentLauncherComponent,
     OrderCouponSectionComponent,
+    OrderPaymentSealComponent,
     CreditInvoiceModalComponent,
     CustomerHolderCompletionModalComponent,
     OrderItemsEditModalComponent,
@@ -1727,6 +1751,27 @@ export class OrderDetailsPageComponent {
   private vexiHosts = inject(VexiUiHostRegistry);
   orderId: string | null = null;
   order = signal<Order | null>(null);
+
+  // QUI-1520 — sello de Vendix de esta orden; se vuelve a leer con cada relectura.
+  private readonly sealsReader = inject(OrderPaymentSealsReader);
+  private readonly paymentSeals = toSignal(
+    toObservable(this.order).pipe(switchMap((order) => this.sealsReader.read(order ? [order] : []))),
+    { initialValue: new Map<number, OrderPaymentSeal>() as ReadonlyMap<number, OrderPaymentSeal> },
+  );
+  readonly paymentSeal = computed(() => this.paymentSeals().get(Number(this.order()?.id)) ?? null);
+  /** Fondo y borde de la franja y del «Resumen de pago»; vacío sin sello. */
+  readonly paymentSealTint = computed(() => {
+    const seal = this.paymentSeal();
+    if (!seal) return '';
+    return seal.status === 'validated' ? 'bg-success/10 border-success/25' : 'bg-warning/10 border-warning/25';
+  });
+  /** El mismo tinte por encima del fondo propio de `app-card` (clases literales para Tailwind). */
+  readonly paymentSealCardTint = computed(() => {
+    const seal = this.paymentSeal();
+    if (!seal) return '';
+    return seal.status === 'validated' ? '!bg-success/10 !border-success/25' : '!bg-warning/10 !border-warning/25';
+  });
+  readonly progressOpen = signal(false);
 
   // Tarjeta "Experiencia de compra" (solo lectura).
   readonly orderReview = computed(() => this.order()?.order_review ?? null);
@@ -2399,27 +2444,13 @@ export class OrderDetailsPageComponent {
   );
   showRefundModal = signal(false);
 
-  /** QUI-1397 — «Devolver solo dinero» y «Dejar como descuento». */
+  /** QUI-1397 — «Dejar como descuento» lo que una devolución quedó debiendo. */
   readonly showMoneyRefundModal = signal(false);
   readonly moneyRefundDebt = signal<MoneyRefundDebt | null>(null);
   /** Devoluciones que dejaron deuda, por id de reembolso. Las calcula el servidor. */
   readonly moneyRefundDebts = signal<ReadonlyMap<number, MoneyRefundOptions['debts'][number]>>(
     new Map(),
   );
-  readonly canRefundMoney = computed(() => {
-    const order = this.order();
-    return (
-      !!order &&
-      !order.active_financial_split_id &&
-      (PRE_DELIVERY_REFUND_STATES.includes(order.state) ||
-        order.state === 'delivered' ||
-        order.state === 'finished') &&
-      (order.payments ?? []).some((payment) =>
-        ['succeeded', 'captured', 'partially_refunded'].includes(payment.state),
-      ) &&
-      this.hasNamedPermission('store:orders:order_flow:create')
-    );
-  });
   /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
   printingRefundId = signal<number | null>(null);
   showPaymentReceiptModal = signal(false);
@@ -2499,7 +2530,7 @@ export class OrderDetailsPageComponent {
    */
   readonly pendingKitchenItems = computed<OrderItem[]>(() => {
     const waiting = new Set(this.unfiredKitchenItems().map((it) => it.id));
-    // QUI-1507 — cocina física: también lo que solo va en la comanda.
+    // QUI-1507 — cocina física e híbrida: también lo que solo va en la comanda.
     for (const id of this.order()?.kitchen_paper_pending_item_ids ?? []) waiting.add(id);
     return (this.order()?.order_items ?? []).filter((it) => waiting.has(it.id));
   });
@@ -2709,7 +2740,8 @@ export class OrderDetailsPageComponent {
     computed<OrderPendingPaymentPreset | null>(() => {
       if (!this.isManualPayPending() || this.isCodPending()) return null;
       const pending = this.order()?.payments?.find((payment) => {
-        if (payment.state !== 'pending') return false;
+        // QUI-1519: un aviso que no llegó al banco no propone su método.
+        if (payment.state !== 'pending' || reportOf(payment)?.rejected) return false;
         const system = payment.store_payment_method?.system_payment_method as
           | { type?: string; processing_mode?: string }
           | null
@@ -2742,18 +2774,14 @@ export class OrderDetailsPageComponent {
     if (this.isCreditOrder()) return this.paymentMethods();
     if (!this.isCodPending() && !this.isManualPayPending())
       return this.paymentMethods();
-    const base = this.codActualMethods();
-    const originalId =
-      this.manualPendingPaymentPreset()?.store_payment_method_id;
-    if (
-      originalId == null ||
-      base.some((method) => Number(method.id) === originalId)
-    )
-      return base;
-    const original = this.paymentMethods().find(
-      (method) => Number(method.id) === originalId,
-    );
-    return original ? [...base, original] : base;
+    // QUI-1519: también los métodos avisados, para registrarlos tal cual.
+    const wanted = new Set([
+      this.manualPendingPaymentPreset()?.store_payment_method_id,
+      ...reportsOfOrder(this.order()?.payments).map((report) => report.store_payment_method_id),
+    ]);
+    const base = new Set(this.codActualMethods());
+    const added = this.paymentMethods().filter((method) => !base.has(method) && wanted.has(Number(method.id)));
+    return [...base, ...added];
   });
   readonly canCreateFinancialSplit = computed(() => {
     return (
@@ -3034,6 +3062,15 @@ export class OrderDetailsPageComponent {
             ? ('current' as const)
             : ('upcoming' as const),
     }));
+  });
+
+  /** «Entregada · 3 de 4»: lo que se lee con el progreso contraído. */
+  readonly progressSummary = computed(() => {
+    const steps = this.lifecycleSteps();
+    const index = steps.findIndex((step) => step.status === 'current' || step.status === 'terminal');
+    if (index < 0) return '';
+    const step = steps[index];
+    return step.status === 'terminal' ? step.label : `${step.label} · ${index + 1} de ${steps.length}`;
   });
 
   // ── Channel Config ─────────────────────────────────────────
@@ -3500,18 +3537,6 @@ export class OrderDetailsPageComponent {
     }
 
     const buttons = this.orderButtons(order);
-
-    // QUI-1397 — devolver dinero sin que vuelva el producto, junto al reembolso.
-    if (this.canRefundMoney()) {
-      const refundIndex = buttons.findIndex((button) => button.id === 'refund');
-      buttons.splice(refundIndex < 0 ? buttons.length : refundIndex + 1, 0, {
-        id: 'refund-money',
-        label: 'Devolver solo dinero',
-        icon: 'banknote',
-        variant: 'warning',
-        enabled: true,
-      } as OrderActionConfig);
-    }
 
     // QUI-885 — "Dividir cuenta" explícito: solo cuando la orden NO tiene
     // reparto activo pero sí es elegible. El panel ya no se abre solo.
@@ -4322,6 +4347,7 @@ export class OrderDetailsPageComponent {
           this.backRoute.set('/admin/orders');
           const back: Record<string, string> = {};
           for (const key of qp.keys) {
+            if (key === 'pagar') continue;
             const value = qp.get(key);
             if (value != null) back[key] = value;
           }
@@ -4329,6 +4355,7 @@ export class OrderDetailsPageComponent {
             Object.keys(back).length > 0 ? back : undefined,
           );
         }
+        this.payOnLoad = qp.get('pagar') === '1';
         if (this.orderId) {
           // Carril B - B3: abre el SSE del detalle filtrado por esta orden.
           // Idempotente: si navegamos a otra orden, connect() cierra la
@@ -4545,6 +4572,11 @@ export class OrderDetailsPageComponent {
 
           // B.2 — NC/ND de la factura para las cards (GET :id/notes).
           this.loadInvoiceNotes();
+
+          if (this.payOnLoad) {
+            this.payOnLoad = false;
+            if (this.canRegisterUnpaidPayment()) this.openPayModal();
+          }
         },
         error: (err) => {
           console.error('Error loading order data:', err);
@@ -4675,9 +4707,6 @@ export class OrderDetailsPageComponent {
       case 'refund':
         this.openRefundModal();
         break;
-      case 'refund-money':
-        this.openMoneyRefund();
-        break;
       case 'manual-ship':
         this.handleManualShip();
         break;
@@ -4705,6 +4734,19 @@ export class OrderDetailsPageComponent {
   }
 
   // ── Flow Actions ───────────────────────────────────────────
+
+  /** QUI-1519 — se llegó desde un aviso de pago (`?pagar=1`): se abre el cobro una vez. */
+  private payOnLoad = false;
+
+  /** «Avisó Ana» en un pago que caja aún no registra. */
+  protected reportedBy(payment: Payment): string | null {
+    const report = reportOf(payment);
+    return report && reportedByLabel(report);
+  }
+
+  protected reportRejected(payment: Payment): boolean {
+    return reportOf(payment)?.rejected === true;
+  }
 
   openPayModal(): void {
     if (this.order()?.active_financial_split_id) {
@@ -6870,7 +6912,8 @@ export class OrderDetailsPageComponent {
       payment.state === 'pending' &&
       payment.financial_account_id == null &&
       !this.splitLocked() &&
-      isManualPaymentMethod(method)
+      (isManualPaymentMethod(method) || reportOf(payment) !== null) &&
+      !confirmedAtTable(payment)
     );
   }
 
@@ -6914,10 +6957,16 @@ export class OrderDetailsPageComponent {
       .confirmPayment(session.id, paymentId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (result) => {
           this.isConfirmingTablePayment.set(false);
           this.closeTablePaymentConfirm();
-          this.toastService.success('Pago confirmado');
+          if (result?.awaiting_transfer) {
+            this.toastService.info(
+              'Transferencia por verificar en Pagos. La cuenta sigue pendiente y la mesa queda abierta.',
+            );
+          } else {
+            this.toastService.success('Pago confirmado');
+          }
           this.refreshOrder();
         },
         error: (err: unknown) => {
@@ -8519,6 +8568,20 @@ export class OrderDetailsPageComponent {
   readonly noteEditorItem = signal<OrderItem | null>(null);
   readonly noteEditorText = signal('');
   readonly noteSaving = signal(false);
+  /** QUI-1512 — el mismo editor sirve para la nota general de la orden. */
+  readonly noteEditorForOrder = signal(false);
+  readonly orderNotesMaxLength = 500;
+  readonly noteEditorMaxLength = computed(() =>
+    this.noteEditorForOrder() ? this.orderNotesMaxLength : this.itemNotesMaxLength,
+  );
+  readonly canEditOrderNotes = computed(() => {
+    const state = this.order()?.state;
+    return !!state && state !== 'cancelled' && state !== 'refunded';
+  });
+  /** Sin nota todavía: en un restaurante se ofrece agregarla para la comanda. */
+  readonly canAddOrderNote = computed(
+    () => this.isRestaurant() && this.canEditOrderNotes() && !this.cleanOrderNotes(),
+  );
 
   // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
   readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
@@ -8594,10 +8657,19 @@ export class OrderDetailsPageComponent {
 
   openItemNoteEditor(item: OrderItem): void {
     if (!this.canEditItemNotes(item)) return;
+    this.noteEditorForOrder.set(false);
     this.noteEditorItem.set(item);
     // QUI-1152: se edita el texto de la persona; la reserva guardada en la nota
     // la conserva el servidor.
     this.noteEditorText.set(bookingNoteText(item.notes) ?? '');
+    this.noteEditorOpen.set(true);
+  }
+
+  openOrderNoteEditor(): void {
+    if (!this.canEditOrderNotes()) return;
+    this.noteEditorForOrder.set(true);
+    this.noteEditorItem.set(null);
+    this.noteEditorText.set(this.cleanOrderNotes());
     this.noteEditorOpen.set(true);
   }
 
@@ -8611,22 +8683,53 @@ export class OrderDetailsPageComponent {
     this.noteEditorItem.set(null);
   }
 
+  /**
+   * QUI-1512 — con la orden ya entregada o cerrada no sale hoja de corrección. Con
+   * pantalla, cocina aún la ve si el plato sigue en el tablero. `null` = nota general.
+   */
+  private kitchenMissesNote(item: OrderItem | null): boolean {
+    const order = this.order();
+    if (!order || !['shipped', 'delivered', 'finished'].includes(order.state)) return false;
+    const states = (item ? [item] : (order.order_items ?? []))
+      .filter((line) => line.cancelled_at == null)
+      .map((line) => this.kitchenStateFor(line)?.status)
+      .filter((status): status is string => !!status);
+    // QUI-1518 — en híbrida también puede haber salido una hoja sin platos.
+    const hadSheet = states.length > 0 || (!item && !!order.kitchen_paper_ticket_ids?.length);
+    if (this.kitchenTicketPrint.isPhysicalKitchen()) return hadSheet;
+    return (
+      hadSheet &&
+      !states.some((status) => ['pending', 'in_preparation', 'ready'].includes(status))
+    );
+  }
+
   saveItemNote(): void {
     if (this.noteSaving()) return;
     const item = this.noteEditorItem();
     const orderId = this.order()?.id;
-    if (!item || !orderId) return;
-    const text = this.noteEditorText().trim();
+    const forOrder = this.noteEditorForOrder();
+    if (!orderId || (!item && !forOrder)) return;
+    const text = this.noteEditorText().trim() || null;
     this.noteSaving.set(true);
-    this.ordersFlowService
-      .updateItemNotes(orderId, item.id, text === '' ? null : text)
+    (forOrder
+      ? this.ordersFlowService.updateOrderNotes(orderId, text)
+      : this.ordersFlowService.updateItemNotes(orderId, item!.id, text)
+    )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (result) => {
+          // La comanda que ya estaba en papel se corrige (QUI-1512).
+          this.kitchenTicketPrint.printCorrection(result?.correction_document_ids);
           this.noteSaving.set(false);
           this.noteEditorOpen.set(false);
           this.noteEditorItem.set(null);
-          this.toastService.success('Nota actualizada');
+          if (this.kitchenMissesNote(item)) {
+            this.toastService.warning(
+              'Nota guardada, pero cocina no recibe este cambio: la orden ya se entregó o se cerró.',
+            );
+          } else {
+            this.toastService.success('Nota actualizada');
+          }
           this.refreshOrder();
         },
         error: (err: unknown) => {
@@ -8700,22 +8803,13 @@ export class OrderDetailsPageComponent {
   }
 
   /** Ids distintos de tickets de cocina no cancelados de la orden. */
-  readonly printableTicketIds = computed<number[]>(() => {
-    const ids = new Set<number>();
-    for (const it of this.order()?.order_items ?? []) {
-      for (const row of it.kitchen_ticket_items ?? []) {
-        if (
-          row.status === 'cancelled' ||
-          row.kitchen_ticket?.status === 'cancelled'
-        )
-          continue;
-        ids.add(row.kitchen_ticket_id);
-      }
-    }
-    // QUI-1507 — física imprime la primera: los platos van antes.
-    for (const id of this.order()?.kitchen_paper_ticket_ids ?? []) ids.add(id);
-    return Array.from(ids);
-  });
+  readonly printableTicketIds = computed<number[]>(() =>
+    printableKitchenTicketIds(
+      this.order()?.order_items ?? [],
+      this.order()?.kitchen_paper_ticket_ids,
+      this.kitchenTicketPrint.isHybridKitchen(),
+    ),
+  );
 
   /** Boton "Imprimir comanda" (cocina fisica o hibrida, QUI-1301). */
   printKitchenTickets(): void {
@@ -9056,6 +9150,7 @@ export class OrderDetailsPageComponent {
       packageStock,
       hasDetails:
         attributes.length > 0 ||
+        !!item.is_takeaway ||
         !!note ||
         bookingPills.length > 0 ||
         !!item.price_override ||

@@ -12,6 +12,7 @@ import {
   table_status_enum,
 } from '@prisma/client';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
+import { isReportedPayment, reportedMark } from '../reported-payments/reported-payment.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -57,6 +58,8 @@ import {
 } from '../taxes/utils/final-price.util';
 import {
   resolvePaymentReceivedSaleFields,
+  saleShareMatches,
+  withOverpaidSale,
   withRecognizedSale,
 } from '../payments/utils/payment-sale-share.util';
 import {
@@ -104,7 +107,12 @@ import {
   resolveFullTaxRowsByProductId,
 } from '../orders/utils/catalog-line-pricing.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { isAwaitingBank } from '../payment-validation/awaited-transfer.util';
+import {
+  isAwaitingBank,
+  isRejectedAwaitedTransfer,
+  withAwaitedTablePayment,
+} from '../payment-validation/awaited-transfer.util';
+import { resolveTransferVerification } from '../payment-validation/transfer-verification.settings';
 import {
   LINE_FIRED_OR_DELIVERED_TEXT,
   tableLineRemoveBlock,
@@ -180,6 +188,26 @@ import {
 // (compartidos con las cuentas de estaciones de servicio y con
 // `OrderItemChangesService`, QUI-650).
 
+/** Lo que quedó tras confirmar un pago de la mesa. */
+export type TablePaymentConfirmation =
+  | { state: 'succeeded'; payment_id: number; effects_pending?: true }
+  /** QUI-1488 — transferencia que sigue sin cobrarse hasta verificarla en Pagos. */
+  | { state: 'pending'; payment_id: number; awaiting_transfer: true };
+
+/** QUI-1488 — Pagos comprobó en el banco un pago por QR que esperaba. */
+export interface BankVerifiedConfirmation {
+  /** El asistente, sin persona: `guard` vuelve a comprobar todo con la orden bloqueada. */
+  automatic?: { guard: (tx: Prisma.TransactionClient) => Promise<void> };
+  /** Lo que queda anotado en la misma transacción del cobro. No puede lanzar. */
+  onConfirmed?: (tx: Prisma.TransactionClient) => Promise<void>;
+}
+
+/** Lo que el cajero anotó en «Registrar Pago» sobre la transferencia del comensal. */
+export interface ReceivedTransferDetails {
+  bank_account_id?: number | null;
+  payment_reference?: string | null;
+}
+
 /**
  * Public shape returned by `openSession` and `findOne`.
  */
@@ -246,6 +274,8 @@ export interface TableSessionView {
     kitchen_paper_ticket_ids?: number[];
     /** QUI-1488 — la cuenta espera que Pagos verifique su transferencia (booleano, sin montos). */
     awaiting_transfer: boolean;
+    /** QUI-1519 — hay pagos avisados que caja no ha registrado. Ausente para cocina. */
+    has_reported_payments?: boolean;
     /** QUI-1440 — lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
     delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
@@ -995,7 +1025,7 @@ export class TableSessionsService {
     dto: AddItemsToTableSessionDto,
     // QUI-1277: the diner's QR is an online channel (`allow_online` applies).
     options: { channel?: 'ecommerce' } = {},
-  ): Promise<TableSessionView> {
+  ): Promise<TableSessionView & { loyalty_reward_released?: true }> {
     // requireStoreContext (not requireContext) so anonymous QR diners
     // (@OptionalAuth, no user_id) can self-order via EcommerceTablesService.
     // userId is not consumed in this method, and the POS controller path is
@@ -1126,6 +1156,7 @@ export class TableSessionsService {
     let kdsDeliveryTicketIds: number[] = [];
     // QUI-1458 — ajustes que leyó ese envío: la entrega automática los reutiliza.
     let storeSettings: unknown;
+    let rewardReleased = false as boolean; // cambia dentro de la transacción
     const createdItemIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
@@ -1474,6 +1505,7 @@ export class TableSessionsService {
       const repriced = this.openOrderPromotion
         ? await this.openOrderPromotion.repriceInTx(tx, session.order_id)
         : null;
+      rewardReleased = repriced?.loyalty_reward_released === true;
       const discount = repriced?.discount_amount ?? 0;
       // Filtra cancelados: el seam compartido (`OrderFlowService.cancelOrderItem`)
       // marca `cancelled_at` y NO pone `total_price`/`tax_amount_item` a cero
@@ -1628,6 +1660,8 @@ export class TableSessionsService {
         storeSettings !== undefined && {
           auto_fire_on_add: restaurant?.tables_auto_fire_on_add === true,
         }),
+      ...(options.channel !== 'ecommerce' &&
+        rewardReleased && { loyalty_reward_released: true as const }),
     };
   }
 
@@ -1700,7 +1734,11 @@ export class TableSessionsService {
     /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
     units: { quantity?: number; expectedQuantity?: number } = {},
   ): Promise<
-    TableSessionView & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: true }
+    TableSessionView & {
+      kitchen_correction_document_ids?: string[];
+      item_cancel_stale?: true;
+      loyalty_reward_released?: true;
+    }
   > {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
@@ -1761,6 +1799,7 @@ export class TableSessionsService {
     // conservan las comandas de corrección (QUI-1333): al caller de mesa le
     // interesa la vista de la sesión, que recargamos para que vea el
     // `cancelled_at` nuevo.
+    const hadReward = await this.hasLoyaltyReward(session.order_id);
     const cancelled = await this.orderFlowService.cancelOrderItem(
       session.order_id,
       orderItemId,
@@ -1785,12 +1824,23 @@ export class TableSessionsService {
         : undefined;
     // y petición vieja (doble clic u otro equipo): no se canceló nada.
     const stale = !!cancelled && 'item_cancel_stale' in cancelled;
-    if (!correctionIds?.length && !stale) return view;
+    // QUI-1492 — al quitar el producto del premio, el cliente lo recupera: se dice.
+    const released = hadReward && !(await this.hasLoyaltyReward(session.order_id));
+    if (!correctionIds?.length && !stale && !released) return view;
     return {
       ...view,
       ...(correctionIds?.length ? { kitchen_correction_document_ids: correctionIds } : {}),
       ...(stale ? { item_cancel_stale: true as const } : {}),
+      ...(released ? { loyalty_reward_released: true as const } : {}),
     };
+  }
+
+  private async hasLoyaltyReward(orderId: number): Promise<boolean> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: { coupon: { select: { loyalty_reward_id: true } } },
+    });
+    return order?.coupon?.loyalty_reward_id != null;
   }
 
   /**
@@ -3238,6 +3288,8 @@ export class TableSessionsService {
    * celular y nadie confirmó ya no se van a recibir. Se anulan con el cobro, para
    * que ni él ni caja los sigan esperando. No mueven saldo, caja ni asientos: un
    * pago pendiente nunca los tuvo. Los pagos en línea los cierra su pasarela.
+   * La transferencia que espera al banco no se anula (QUI-1488): el dinero puede
+   * llegar, y en Pagos se verifica o se rechaza.
    */
   private async cancelDinerPendingPayments(
     client: Prisma.TransactionClient,
@@ -3250,17 +3302,23 @@ export class TableSessionsService {
           order_id: orderId,
           state: 'pending',
           financial_account_id: null,
-          store_payment_method: {
-            system_payment_method: { type: { in: [...STAFF_CONFIRMED_METHODS] } },
-          },
         },
-        select: { id: true, amount: true, gateway_response: true },
+        select: {
+          id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true,
+          store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
+        },
       })
-    ).filter(
-      (payment) =>
-        (payment.gateway_response as { table_session_id?: number } | null)
-          ?.table_session_id != null,
-    );
+    ).filter((payment) => {
+      if (isAwaitingBank(payment)) return false;
+      // QUI-1519: también los avisos, con cualquier método.
+      if (isReportedPayment(payment)) return true;
+      const type = payment.store_payment_method?.system_payment_method?.type;
+      return (
+        !!type &&
+        STAFF_CONFIRMED_METHODS.has(type) &&
+        (payment.gateway_response as { table_session_id?: number } | null)?.table_session_id != null
+      );
+    });
     if (!pending.length) return 0;
 
     const order = await client.orders.findUnique({
@@ -3968,11 +4026,14 @@ export class TableSessionsService {
         forStaff ? withCreditReceivable(this.prisma, order) : null,
         this.signLineImages(signImages ? (order?.order_items ?? []) : []),
         forStaff ? readDeliveredCancelGate(this.prisma, order) : null,
-        // QUI-1507 — cocina física: lo elegido que va en la comanda sin prepararse.
-        // Sin una línea viva que no pase por cocina no hay nada que leer.
+        // QUI-1507 — lo elegido que va en la comanda sin prepararse. Sin una línea
+        // viva que no se cocine no hay nada que leer.
         forStaff &&
         order.order_items.some(
-          (it) => it.product_id != null && !it.cancelled_at && !it.kitchen_ticket_items?.length,
+          (it) =>
+            it.product_id != null &&
+            !it.cancelled_at &&
+            !it.kitchen_ticket_items?.some((row) => !row.is_delivery_only),
         )
           ? loadKitchenPaperView(this.prisma, order.store_id, order.id, settings)
           : null,
@@ -4076,6 +4137,9 @@ export class TableSessionsService {
             ...(!creditOrder
               ? {}
               : {
+                  has_reported_payments: (order.payments ?? []).some(
+                    (payment) => isReportedPayment(payment) && !isAwaitingBank(payment),
+                  ),
                   balance_due: tableOrderBalanceDue(
                     creditOrder,
                     order.payments,
@@ -4440,7 +4504,7 @@ export class TableSessionsService {
   async assignCustomer(
     sessionId: number,
     customerId: number | null,
-  ): Promise<TableSessionView> {
+  ): Promise<TableSessionView & { loyalty_reward_released?: true }> {
     const { storeId } = this.requireContext();
 
     // findOne is store-scoped (StorePrismaService), so a session from
@@ -4465,21 +4529,46 @@ export class TableSessionsService {
       }
     }
 
+    const priorCustomerId = session.order?.customer?.id ?? null;
+    const hadReward =
+      priorCustomerId !== customerId && (await this.hasLoyaltyReward(session.order_id));
+
     // Tenant-guarded write: updateMany with the store filter so a cross
     // store order can never be mutated.
-    await this.prisma.orders.updateMany({
+    const write = {
       where: { id: session.order_id, store_id: storeId },
       // ADR-9 (CP-POLLO-ARABE-727 A.3): alias↔cliente mutuamente excluyentes
       // (CHECK orders_customer_xor_alias). Al fijar customer_id (o al
       // desasociarlo) garantizamos que customer_alias quede NULL; el CHECK
       // respondería 500 si ambos se poblaran en la misma fila.
       data: { customer_id: customerId, customer_alias: null, updated_at: new Date() },
-    });
+    };
+    if (hadReward) {
+      // QUI-1492 — el premio es del cliente anterior: al recotizar con el nuevo vuelve a
+      // su tarjeta. Una cuenta dividida ya repartió ese descuento y no se recotiza.
+      await this.prisma.$transaction(
+        async (tx: any) => {
+          await tx.$queryRaw`
+            SELECT id FROM orders WHERE id = ${session.order_id} AND store_id = ${storeId} FOR UPDATE
+          `;
+          await tx.orders.updateMany(write);
+          const order = await tx.orders.findFirst({
+            where: { id: session.order_id },
+            select: { active_financial_split_id: true },
+          });
+          if (order?.active_financial_split_id == null) {
+            await this.repriceAccountInTx(tx, session.order_id);
+          }
+        },
+        { timeout: 20_000, maxWait: 5_000 },
+      );
+    } else {
+      await this.prisma.orders.updateMany(write);
+    }
 
     // Plan order-truth-and-invoice-tz (Step 6) — sólo se registra si el
     // cliente vinculado realmente cambió (asignar el mismo cliente dos veces
     // o desasignar una mesa ya anónima no es un cambio).
-    const priorCustomerId = session.order?.customer?.id ?? null;
     if (priorCustomerId !== customerId) {
       await this.orderHistory.record(this.prisma, {
         orderId: session.order_id,
@@ -4497,7 +4586,10 @@ export class TableSessionsService {
       }: session=${sessionId} order=${session.order_id}`,
     );
 
-    return this.findOne(sessionId);
+    const view = await this.findOne(sessionId);
+    if (!hadReward || (await this.hasLoyaltyReward(session.order_id))) return view;
+    this.announceAccountItemsChanged(storeId, session.order_id);
+    return { ...view, loyalty_reward_released: true as const };
   }
 
   // --------------------------------------------------- C3 — staff payments
@@ -4562,6 +4654,11 @@ export class TableSessionsService {
       amount: p.amount,
       currency: p.currency,
       state: p.state,
+      awaiting_bank: isAwaitingBank(p),
+      bank_rejected: isRejectedAwaitedTransfer(p),
+      reported: isReportedPayment(p)
+        ? { source: reportedMark(p)?.source, by_name: reportedMark(p)?.by_name ?? null }
+        : null,
       created_at: p.created_at,
       paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,
@@ -4619,16 +4716,13 @@ export class TableSessionsService {
    * until the full amount is covered. Session/table closure happens
    * separately (today via `applyPosPaymentToTableSession` when the last
    * payment drives the POS close-out, or via `closeSession`).
+   *
+   * QUI-1488 — with «Esperar la confirmación», a bank transfer is not money
+   * yet: the row stays `pending`, marked as awaiting the bank, and nothing of
+   * the above runs until Pagos verifies it ({@link confirmBankVerifiedPayment}).
    */
-  async confirmPayment(
-    sessionId: number,
-    paymentId: number,
-  ): Promise<{
-    state: 'succeeded';
-    payment_id: number;
-    effects_pending?: true;
-  }> {
-    const { storeId, userId } = this.requireContext();
+  async confirmPayment(sessionId: number, paymentId: number): Promise<TablePaymentConfirmation> {
+    const { userId } = this.requireContext();
 
     // Gate único de caja: con caja activa, quien cobra necesita SU sesión
     // abierta ANTES de confirmar el pago (cualquier método).
@@ -4639,6 +4733,60 @@ export class TableSessionsService {
     if (session.closed_at) {
       throw new VendixHttpException(ErrorCodes.TABLE_SESSION_CLOSED);
     }
+    return this.confirmSessionPayment(session, paymentId);
+  }
+
+  /**
+   * QUI-1488 — the transfer of a diner reached the bank: same confirmation as
+   * the staff one, also for part of the check. A table closed meanwhile does
+   * not block it: the money is already in the store's account.
+   */
+  async confirmBankVerifiedPayment(
+    orderId: number,
+    paymentId: number,
+    bank: BankVerifiedConfirmation,
+  ): Promise<TablePaymentConfirmation> {
+    if (!bank.automatic) {
+      await this.cashRegisterSessionsService.assertSessionForSales(this.requireContext().userId);
+    }
+    return this.confirmSessionPayment(await this.latestSessionOfOrder(orderId), paymentId, bank);
+  }
+
+  /**
+   * QUI-1488 — «Registrar Pago» en el detalle de la orden, con la transferencia que
+   * pidió el comensal: la misma confirmación de la mesa, que espera al banco. Quien
+   * llama ya revisó el permiso y la caja.
+   */
+  async confirmDinerTransfer(
+    orderId: number,
+    paymentId: number,
+    received: ReceivedTransferDetails,
+  ): Promise<TablePaymentConfirmation> {
+    return this.confirmSessionPayment(await this.latestSessionOfOrder(orderId), paymentId, undefined, received);
+  }
+
+  /** La cuenta abierta de la orden o, si ya se cerró, la última. */
+  private async latestSessionOfOrder(orderId: number): Promise<{ id: number; order_id: number }> {
+    const { storeId } = this.requireStoreContext();
+    const session = await this.prisma.table_sessions.findFirst({
+      where: { order_id: orderId, store_id: storeId },
+      orderBy: [{ closed_at: { sort: 'desc', nulls: 'first' } }, { id: 'desc' }],
+      select: { id: true, order_id: true },
+    });
+    if (!session) throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
+    return session;
+  }
+
+  private async confirmSessionPayment(
+    session: { id: number; order_id: number },
+    paymentId: number,
+    bank?: BankVerifiedConfirmation,
+    received?: ReceivedTransferDetails,
+  ): Promise<TablePaymentConfirmation> {
+    const { storeId } = this.requireStoreContext();
+    const sessionId = session.id;
+    /** Nadie: lo verificó el asistente. */
+    const userId = bank?.automatic ? undefined : RequestContextService.getUserId();
 
     // 2. Resolve + authorize the payment row INSIDE the transaction so
     //    the CAS + balance update are atomic. Serializable only for
@@ -4704,7 +4852,8 @@ export class TableSessionsService {
         payment.store_payment_method?.system_payment_method?.type ?? null;
       // 3. Manual-only gate. Wompi/webhook payments are finalized by the
       //    gateway; staff must not re-confirm them.
-      if (!methodType || !STAFF_CONFIRMED_METHODS.has(methodType)) {
+      const reported = isReportedPayment(payment);
+      if (!methodType || !(STAFF_CONFIRMED_METHODS.has(methodType) || reported)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_METHOD_DISABLED_001,
           `El método de pago (${methodType ?? 'desconocido'}) no puede ser confirmado por staff. Use el webhook del procesador.`,
@@ -4716,6 +4865,20 @@ export class TableSessionsService {
         throw new VendixHttpException(
           ErrorCodes.POS_TABLE_SESSION_ALREADY_CHARGED,
           'Este pago se anuló porque la cuenta ya se cobró de otra forma.',
+        );
+      }
+
+      // Bajo el bloqueo: otro equipo pudo confirmarla o rechazarla en Pagos.
+      if (bank && !isAwaitingBank(payment) && (!reported || isRejectedAwaitedTransfer(payment))) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      if (!bank && isAwaitingBank(payment)) {
+        return { state: 'awaiting' as const, payment_id: payment.id, noop: true, orderId: payment.orders.id };
+      }
+      if (!bank && isRejectedAwaitedTransfer(payment)) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
+          'En Pagos marcaron que esta transferencia no llegó. Pide un comprobante nuevo o cobra con «Cobrar».',
         );
       }
 
@@ -4754,16 +4917,33 @@ export class TableSessionsService {
         },
       });
       const settledPayments = checkPayments.filter((row) => row.state !== 'pending');
-      // QUI-1488: la cuenta ya espera otra transferencia; con este pago se cobraría dos veces.
-      assertNoTransferAwaited(checkPayments.filter((row) => row.id !== payment.id));
       const balanceDue = tableOrderBalanceDue(
         await withCreditReceivable(tx, payment.orders),
         settledPayments,
       );
-      if (Number(payment.amount) > balanceDue + 0.01) {
+      // QUI-1488: lo que ya espera al banco está comprometido. Otro comensal paga su
+      // parte; si con este pago se pasa de la cuenta, se cobraría dos veces.
+      const awaited = checkPayments.filter((row) => row.id !== payment.id && isAwaitingBank(row));
+      const awaitedAmount = awaited.reduce((sum, row) => sum + Number(row.amount), 0);
+      if (!bank && Number(payment.amount) > balanceDue - awaitedAmount + 0.01) {
+        assertNoTransferAwaited(awaited);
+      }
+      // QUI-1488 — una persona vio en el banco una transferencia mayor que lo que hoy se debe
+      // (bajó la cuenta, o también se pagó en línea): el dinero ya entró. Se registra completa
+      // y el sobrante queda por devolver, igual que un pago en línea de más. A crédito no.
+      const exceeds = Number(payment.amount) > balanceDue + 0.01;
+      const surplus =
+        exceeds && bank && !bank.automatic && payment.orders.payment_form !== '2'
+          ? Math.round((Number(payment.amount) - Math.max(balanceDue, 0)) * 100) / 100
+          : 0;
+      if (exceeds && !surplus) {
         if (balanceDue <= 0.01) rejectTableAlreadyCharged();
         rejectTableBalanceChanged(
-          `Este pago es de ${formatTableMoney(Number(payment.amount))} y a la cuenta solo le falta ${formatTableMoney(balanceDue)}. Cobra ese saldo con «Cobrar».`,
+          `Este pago es de ${formatTableMoney(Number(payment.amount))} y a la cuenta solo le falta ${formatTableMoney(balanceDue)}. ${
+            bank
+              ? 'Si el dinero ya llegó, no lo rechaces ni lo cobres otra vez: revisa la cuenta antes de registrarlo.'
+              : 'Cobra ese saldo con «Cobrar».'
+          }`,
           balanceDue,
         );
       }
@@ -4793,6 +4973,31 @@ export class TableSessionsService {
           );
         }
       }
+      // QUI-1488 — «Esperar la confirmación»: se recibió el aviso, no la plata.
+      const waitsForBank =
+        !bank &&
+        methodType === 'bank_transfer' &&
+        resolveTransferVerification((await this.settingsService.getSettings()).transfer_verification).on_charge ===
+          'wait';
+      if (waitsForBank) {
+        const marked = await tx.payments.updateMany({
+          where: { id: payment.id, state: 'pending' },
+          data: {
+            gateway_response: withAwaitedTablePayment(payment.gateway_response, sessionId, new Date()),
+            collected_by_user_id: userId ?? null,
+            ...(received?.bank_account_id != null ? { bank_account_id: received.bank_account_id } : {}),
+            ...(received?.payment_reference ? { gateway_reference: received.payment_reference } : {}),
+            updated_at: new Date(),
+          },
+        });
+        return {
+          state: 'awaiting' as const,
+          payment_id: payment.id,
+          noop: marked.count !== 1,
+          orderId: payment.orders.id,
+        };
+      }
+      if (bank?.automatic) await bank.automatic.guard(tx);
       // 5. Transition (compare-and-set) + movement + balance update. Two
       //    simultaneous confirmations both read `pending` above; only the one
       //    whose conditional update matches may create the movement and bump
@@ -4803,10 +5008,12 @@ export class TableSessionsService {
           state: 'succeeded',
           paid_at: new Date(),
           updated_at: new Date(),
-          collected_by_user_id: userId ?? null,
+          // Lo verificó el asistente: sigue siendo de quien lo confirmó en la mesa.
+          ...(bank?.automatic ? {} : { collected_by_user_id: userId ?? null }),
         },
       });
       if (claimed.count !== 1) {
+        if (bank) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
         this.logger.log(
           `[confirmPayment] payment ${paymentId} was confirmed concurrently; idempotent skip.`,
         );
@@ -4820,7 +5027,8 @@ export class TableSessionsService {
       }
       await this.recordStaffCashMovement({
         storeId,
-        userId,
+        userId: userId ?? payment.collected_by_user_id,
+        optional: !!bank?.automatic,
         orderId: payment.orders.id,
         paymentId: payment.id,
         amount: Number(payment.amount),
@@ -4839,6 +5047,7 @@ export class TableSessionsService {
         paymentId: payment.id,
         amount: Number(payment.amount),
       });
+      await bank?.onConfirmed?.(tx);
 
       // 6. Emit canonical `payment.received`. Shape mirrors the POS fresh-sale
       //    emit (payments.service.ts L1179) so the auto-entry listener + the
@@ -4846,26 +5055,45 @@ export class TableSessionsService {
       //    Cuenta dividida: cada pago lleva SU porción de subtotal / impuesto /
       //    flete / propina (el último, el remanente exacto). Con los totales
       //    de la orden el asiento DR pago / CR orden no cuadraba.
-      const sale_fields = await resolvePaymentReceivedSaleFields(tx, {
-        order_id: order.id,
-        payment_id: payment.id,
-        amount: Number(payment.amount),
-      });
+      const owedPart = Math.round((Number(payment.amount) - surplus) * 100) / 100;
+      const sale_fields =
+        owedPart > 0
+          ? await resolvePaymentReceivedSaleFields(tx, {
+              order_id: order.id,
+              payment_id: payment.id,
+              amount: owedPart,
+            })
+          : null;
+      // Con sobrante solo se asienta lo que se debía, y solo si la porción cuadra.
+      const booked = sale_fields && (!surplus || saleShareMatches(sale_fields, owedPart)) ? owedPart : 0;
+      const response = surplus
+        ? {
+            ...((payment.gateway_response ?? {}) as Prisma.JsonObject),
+            reconciliation_required: true,
+            reconciliation_reason: 'table_overpaid',
+          }
+        : payment.gateway_response;
       // The check stays open and may still grow: keep what THIS payment
       // recognized, so the balance only recognizes what is missing.
       await tx.payments.update({
         where: { id: payment.id },
         data: {
-          gateway_response: withRecognizedSale(payment.gateway_response, sale_fields),
+          gateway_response:
+            !booked || !sale_fields
+              ? (response as Prisma.InputJsonObject)
+              : surplus
+                ? withOverpaidSale(response, sale_fields, surplus)
+                : withRecognizedSale(response, sale_fields),
         },
       });
-      this.eventEmitter.emit('payment.received', {
+      if (booked && sale_fields) this.eventEmitter.emit('payment.received', {
         payment_id: payment.id,
         store_id: storeId,
         organization_id: order?.stores?.organization_id,
         order_id: order?.id,
         order_number: order?.order_number,
-        amount: Number(payment.amount),
+        amount: booked,
+        ...(surplus ? { received_amount: Number(payment.amount) } : {}),
         ...sale_fields,
         // Desglose por tipo sólo con descuento de orden proyectado.
         tax_breakdown: sale_fields.tax_breakdown ?? [],
@@ -4879,6 +5107,7 @@ export class TableSessionsService {
         customer: order?.customer_id
           ? { id: Number(order.customer_id) }
           : undefined,
+        ...(bank ? { bank_verified: true } : {}),
       });
 
       return {
@@ -4888,6 +5117,8 @@ export class TableSessionsService {
         orderNumber: order?.order_number ?? '',
         orderId: order.id,
         amount: Number(payment.amount),
+        surplus,
+        unbooked: Math.round((Number(payment.amount) - booked) * 100) / 100,
         methodType,
         newTotalPaid: orderTotalPaid,
         shouldProject:
@@ -4904,6 +5135,14 @@ export class TableSessionsService {
       }
       throw error;
     });
+
+    if (result.state === 'awaiting') {
+      if (!result.noop) {
+        this.eventEmitter.emit('payment.awaiting_transfer', { store_id: storeId, payment_id: result.payment_id });
+        this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: result.orderId });
+      }
+      return { state: 'pending', payment_id: result.payment_id, awaiting_transfer: true };
+    }
 
     // The payment and order balance are committed before B.1 opens its own
     // transaction. A succeeded retry repairs a missed projection; B.1 keeps
@@ -4952,7 +5191,7 @@ export class TableSessionsService {
             {
               kind: 'table_settlement',
               payment_ids: [result.payment_id],
-              user_id: userId,
+              user_id: userId ?? null,
               error: (error as Error)?.message ?? String(error),
             },
           );
@@ -4999,10 +5238,16 @@ export class TableSessionsService {
       await this.notificationsService.createAndBroadcast(
         storeId,
         'table_payment_confirmed',
-        'Pago confirmado',
-        `Pago de mesa #${sessionId} confirmado por staff`,
+        result.surplus ? 'Transferencia de más en una mesa' : 'Pago confirmado',
+        result.surplus
+          ? `Llegó una transferencia de ${formatTableMoney(result.amount ?? 0)} en la orden ${result.orderNumber || `#${result.orderId}`} y sobran ${formatTableMoney(result.surplus)}. Revisa los pagos y devuelve lo que sobra. En contabilidad faltan ${formatTableMoney(result.unbooked ?? 0)} por registrar.`
+          : bank
+            ? `Pago de mesa #${sessionId} verificado en el banco`
+            : `Pago de mesa #${sessionId} confirmado por staff`,
         {
-          route: `/admin/restaurant-ops/tables/session/${sessionId}`,
+          route: result.surplus
+            ? `/admin/orders/sales/${result.orderId}`
+            : `/admin/restaurant-ops/tables/session/${sessionId}`,
           table_session_id: sessionId,
           order_id: result.orderId,
           payment_id: result.payment_id,
@@ -5011,7 +5256,7 @@ export class TableSessionsService {
       );
 
       this.logger.log(
-        `[confirmPayment] payment ${result.payment_id} confirmed by staff ${userId} on session ${sessionId}`,
+        `[confirmPayment] payment ${result.payment_id} confirmed by ${bank ? 'bank verification' : `staff ${userId}`} on session ${sessionId}`,
       );
     }
 
@@ -5103,10 +5348,13 @@ export class TableSessionsService {
    * (the arqueo still counts only cash), unless `track_non_cash_payments` is
    * off: then `recordSaleMovement` keeps only cash (QUI-893). This helper runs in the payment tx
    * before the payment update; failures escape so both writes roll back.
+   * `optional` (QUI-1488): verified with nobody at the till; the movement goes to
+   * the open session of whoever took the payment, if there still is one.
    */
   private async recordStaffCashMovement(args: {
     storeId: number;
-    userId: number;
+    userId?: number | null;
+    optional?: boolean;
     orderId: number;
     paymentId: number;
     amount: number;
@@ -5121,10 +5369,11 @@ export class TableSessionsService {
     if (!crSettings?.enabled) return;
 
     // 2. Open cash session for THIS staff user (store-scoped via context).
-    const session = await this.cashRegisterSessionsService.getActiveSession(
-      userId,
-    );
-    if (!session) {
+    const session = userId
+      ? await this.cashRegisterSessionsService.getActiveSession(userId)
+      : null;
+    if (!session || !userId) {
+      if (args.optional) return;
       throw new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001);
     }
 

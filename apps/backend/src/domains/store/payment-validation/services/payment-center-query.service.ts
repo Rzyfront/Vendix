@@ -24,7 +24,7 @@ import { bankNoticesSince } from './bank-connection.util';
 import { LISTED_BEFORE_VERIFICATION, paymentSourceSql } from './payment-source.sql';
 import { noticeBankAgrees } from './payment-scoring';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
-import { DISCLAIMER_PENDING } from '../auto/payment-auto-rules';
+import { DISCLAIMER_PENDING, PLAN_NOT_INCLUDED } from '../auto/payment-auto-rules';
 import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentCenterQueryDto } from '../dto/payment-center-query.dto';
 
@@ -47,6 +47,7 @@ const ORIGIN_TYPE: Record<PaymentListSource, string> = {
   service_deposit: 'booking',
   ar_payment: 'accounts_receivable',
   route_stop: 'dispatch_route',
+  wallet_topup: 'customer',
 };
 
 export interface PaymentCenterItem {
@@ -629,7 +630,8 @@ export class PaymentCenterQueryService {
   private async explainAuto(ref: string) {
     try {
       const decision = await this.auto.explain(ref);
-      return decision && !(await this.disclaimer.isAccepted()) ? DISCLAIMER_PENDING : decision;
+      if (!decision || decision === PLAN_NOT_INCLUDED) return decision;
+      return !(await this.disclaimer.isAccepted()) ? DISCLAIMER_PENDING : decision;
     } catch (error) {
       this.logger.warn(`[detail] ${ref}: sin motivo de validación automática: ${(error as Error).message}`);
       return null;

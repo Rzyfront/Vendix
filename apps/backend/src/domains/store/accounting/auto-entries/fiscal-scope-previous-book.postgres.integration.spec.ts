@@ -271,7 +271,7 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
     ) => {
       const before = left;
       left += type === 'credit' ? amount : -amount;
-      await db.wallet_transactions.create({
+      return db.wallet_transactions.create({
         data: {
           wallet_id: wallet.id,
           type,
@@ -285,12 +285,13 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       });
     };
     const topUp = async (amount: number) => {
-      await move('credit', amount, 'topup');
+      const movement = await move('credit', amount, 'topup');
       await as(
         shop,
         () =>
           service.onWalletCredited({
             wallet_id: wallet.id,
+            wallet_transaction_id: movement.id,
             organization_id: shop.organization_id,
             store_id: shop.store_id,
             amount,

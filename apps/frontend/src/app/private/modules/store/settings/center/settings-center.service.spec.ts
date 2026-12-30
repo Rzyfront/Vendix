@@ -29,6 +29,7 @@ interface Person {
   permissions?: string[];
   industries?: string[];
   storePanel?: Record<string, boolean>;
+  kitchenMode?: 'physical' | 'virtual' | 'hybrid';
   /** De quién es la identidad fiscal; por defecto, de la tienda. */
   fiscalScope?: 'STORE' | 'ORGANIZATION';
   /** Lo que ocultó en «Mi panel». */
@@ -58,9 +59,13 @@ const SUPERVISOR = on(
 const ACCOUNTANT = on('invoicing', 'accounting', 'taxes', 'payroll', 'reports');
 
 function setUp(person: Person): { center: SettingsCenterService; menuFilter: MenuFilterService } {
-  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {}, fiscalScope = 'STORE', hidden } = person;
+  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {}, fiscalScope = 'STORE', hidden, kitchenMode } = person;
   const isOwner = role === 'owner';
-  const settings = { general: { industries }, panel_ui: { STORE_ADMIN: storePanel } };
+  const settings = {
+    general: { industries },
+    panel_ui: { STORE_ADMIN: storePanel },
+    ...(kitchenMode ? { restaurant: { kitchen_mode: kitchenMode } } : {}),
+  };
   const areas = ['invoicing', 'accounting', 'payroll'];
   const visible = Object.keys(isOwner ? ADMIN : panel).filter((key) => isOwner || panel[key]);
   TestBed.resetTestingModule();
@@ -369,6 +374,27 @@ describe('Acceso a Configuración por rol', () => {
     expect(service).toEqual(jasmine.arrayContaining(['reservas', 'equipo-servicio']));
     expect(service).not.toContain('despachos');
     expect(await industry('restaurant', 'retail')).toContain('despachos');
+  });
+
+  it('QUI-1514 · qué incluir en la comanda está en «Cocina» si se imprime; en Virtual no (QUI-1518)', async () => {
+    const kitchen = async (kitchenMode?: Person['kitchenMode'], industries = ['restaurant']) =>
+      groupIds(await accessOf({ role: 'owner', industries, kitchenMode }));
+
+    const physical = await kitchen('physical');
+    expect(physical).toEqual(jasmine.arrayContaining(['cocina', 'comanda-en-papel']));
+    expect(physical).not.toContain('pantallas-cocina');
+    expect(await kitchen('hybrid')).toEqual(jasmine.arrayContaining(['comanda-en-papel', 'pantallas-cocina']));
+    for (const mode of [undefined, 'virtual'] as const) {
+      const withScreen = await kitchen(mode);
+      expect(withScreen).withContext(`${mode}`).toContain('pantallas-cocina');
+      expect(withScreen).withContext(`${mode}`).not.toContain('comanda-en-papel');
+    }
+    expect(await kitchen('physical', ['retail'])).not.toContain('comanda-en-papel');
+
+    const manager = (permissions: string[]) =>
+      accessOf({ role: 'manager', panel: MANAGER, industries: ['restaurant'], kitchenMode: 'physical', permissions });
+    expect(groupIds(await manager([]))).not.toContain('comanda-en-papel');
+    expect(entryIds(await manager(['store:settings:update']))).toContain('comanda-sin-preparar');
   });
 
   it('la tarjeta de Industria nombra las industrias activas', async () => {

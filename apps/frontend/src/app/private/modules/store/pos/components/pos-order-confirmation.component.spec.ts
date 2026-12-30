@@ -121,6 +121,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockKitchenPrint: {
     canPrintTickets: () => boolean;
     isPhysicalKitchen: () => boolean;
+    isHybridKitchen: () => boolean;
     printTickets: jasmine.Spy;
   };
 
@@ -149,6 +150,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     mockKitchenPrint = {
       canPrintTickets: computed(() => kitchenModeSignal() !== 'virtual'),
       isPhysicalKitchen: computed(() => kitchenModeSignal() === 'physical'),
+      isHybridKitchen: computed(() => kitchenModeSignal() === 'hybrid'),
       printTickets: jasmine.createSpy('printTickets').and.resolveTo(undefined),
     };
 
@@ -657,6 +659,51 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       .allArgs()
       .map((args: unknown[]) => String(args[0]));
     expect(successMsgs.some((m) => m.includes('aceptada por la DIAN'))).toBe(false);
+  });
+
+  it('QUI-1528: una venta que un cupón deja en $0 imprime su ticket POS aunque no lleve factura', async () => {
+    activeFiscalAreasSignal.set(['invoicing']);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      ...sampleOrder,
+      payment: { method: 'Efectivo', amount: 0 },
+      grand_total: 0,
+      subtotal: 12000,
+      discount_amount: 12000,
+      tax_amount: 0,
+      items: [{ id: 1, name: 'Salchipapa', quantity: 1, unit_price: 12000, total_price: 12000, tax_amount: 0 }],
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.awaitingFiscalPrint()).toBe(true);
+
+    component.onFiscalStatus({
+      order_id: 1001,
+      state: 'not_applicable',
+      reason: 'nothing_to_invoice',
+      message: 'Esta venta no tiene valor a facturar.',
+      invoice_id: null,
+      invoice_number: null,
+      invoice_status: null,
+      cufe: null,
+      pdf_url: null,
+      blockers: [],
+      retry: null,
+      contingency_deadline: null,
+      invoice_data_token: null,
+    });
+    await fixture.whenStable();
+
+    expect(component.awaitingFiscalPrint()).toBe(false);
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    const [ticket, options] = mockTicketService.printTicket.calls.mostRecent().args;
+    expect(options.trigger).toBe('automatic');
+    expect(ticket).toEqual(jasmine.objectContaining({ orderId: 1001, discount: 12000, total: 0 }));
+    expect(component.fiscalFallbackNotice()).toBeNull();
+    expect(mockToastService.warning).not.toHaveBeenCalled();
+
+    component.printReceipt();
+    expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
   });
 
   it('settings legacy ON no auto-imprimen cuando el gate central está OFF', async () => {
@@ -1990,6 +2037,16 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
         expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7, 8]);
       });
     }
+
+    it('QUI-1518: en híbrida no imprime lo que solo está «Por entregar» en el KDS; sí la hoja de papel', async () => {
+      kitchenModeSignal.set('hybrid');
+      getOrder.and.returnValue(
+        of({ ...orderWith(row(7), row(8, { is_delivery_only: true })), kitchen_paper_ticket_ids: [9] }),
+      );
+      await open();
+      button()!.clicked.emit();
+      expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7, 9]);
+    });
 
     it('no sale (ni consulta la orden) con cocina digital ni en otra industria', async () => {
       kitchenModeSignal.set('virtual');

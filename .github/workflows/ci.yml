@@ -295,7 +295,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.guard == 'true'
-    timeout-minutes: 8
+    # «Generar Prisma Client» suele tardar ~1 min; el 30-dic tardó casi 6 y cortó el trabajo.
+    timeout-minutes: 12
     env:
       NODE_OPTIONS: --max-old-space-size=6144
     steps:
@@ -351,7 +352,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.importador == 'true'
-    timeout-minutes: 10
+    # «Generar Prisma Client» suele tardar ~1 min; el 30-dic tardó casi 6 y cortó el trabajo.
+    timeout-minutes: 15
     # Redis real (u2-05): el spec de locks del runner import-apply corre sus
     # scripts Lua (todo o nada, renovación, compare-and-delete) contra Redis,
     # no solo contra la emulación en memoria. DB 15, vacía al terminar.

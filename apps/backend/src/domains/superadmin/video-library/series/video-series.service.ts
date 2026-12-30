@@ -51,6 +51,8 @@ export class VideoSeriesService {
   async findAll(query: VideoSeriesQueryDto) {
     const { page = 1, limit = 20, status, search } = query;
     const where: Record<string, unknown> = {
+      // Las rutas por diapositivas (QUI-1503) se editan en superadmin/learning-routes.
+      kind: 'videos',
       ...(status && { status }),
       ...(search && {
         OR: [
@@ -80,7 +82,7 @@ export class VideoSeriesService {
       where: { id },
       include: ITEMS_INCLUDE,
     });
-    if (!series) this.notFound();
+    if (!series || series.kind === 'slides') this.notFound();
     return series;
   }
 
@@ -116,7 +118,7 @@ export class VideoSeriesService {
     const existing = await this.prisma.video_series.findUnique({
       where: { id },
     });
-    if (!existing) this.notFound();
+    if (!existing || existing.kind === 'slides') this.notFound();
     if (dto.items) await this.assertItems(dto.items);
 
     const slug =
@@ -164,7 +166,7 @@ export class VideoSeriesService {
       where: { id },
       include: { items: { select: { id: true } } },
     });
-    if (!series) this.notFound();
+    if (!series || series.kind === 'slides') this.notFound();
     if (!series.items?.length) {
       throw new VendixHttpException(
         ErrorCodes.SYS_VALIDATION_001,
@@ -181,7 +183,7 @@ export class VideoSeriesService {
 
   async unpublish(id: number) {
     const series = await this.prisma.video_series.findUnique({ where: { id } });
-    if (!series) this.notFound();
+    if (!series || series.kind === 'slides') this.notFound();
     const updated = await this.prisma.video_series.update({
       where: { id },
       data: { status: 'DRAFT', updated_at: new Date() },
@@ -192,7 +194,7 @@ export class VideoSeriesService {
 
   async remove(id: number) {
     const series = await this.prisma.video_series.findUnique({ where: { id } });
-    if (!series) this.notFound();
+    if (!series || series.kind === 'slides') this.notFound();
     await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.video_series_items.deleteMany({ where: { series_id: id } });
       await tx.video_series.delete({ where: { id } });

@@ -6,6 +6,10 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { couponDiscountByLine } from '../../coupons/coupon-line-discount.util';
 import type { CouponsService } from '../../coupons/coupons.service';
+import {
+  claimLoyaltyRewardInTx,
+  releaseLoyaltyRewardInTx,
+} from '../../loyalty/rewards/loyalty-reward-claim.util';
 import type { PromotionEngineService } from '../../promotions/promotion-engine/promotion-engine.service';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
 import { syncOrderPromotionUsage } from '../../promotions/promotion-usage.util';
@@ -376,6 +380,7 @@ export async function executeApplyOrderCoupon(
     codePromotionId != null ? primaryExistingCouponId : null;
   let couponDiscount = 0;
   let couponByLine: number[] | null = null;
+  let isLoyaltyReward = false;
   let validatedCouponCode: string | null = null;
 
   if (nextCouponCode) {
@@ -397,6 +402,9 @@ export async function executeApplyOrderCoupon(
       .filter(({ item }) => item.product_id);
     const cartItems = couponLines.map(({ item, idx }) => ({
       product_id: item.product_id as number,
+      variant_id: item.product_variant_id ?? null,
+      quantity: Number(item.quantity || 0),
+      weight: item.weight == null ? null : Number(item.weight),
       category_id: null,
       category_ids: categoryMap.get(Number(item.product_id)) ?? null,
       line_total: lineGross[idx],
@@ -416,9 +424,11 @@ export async function executeApplyOrderCoupon(
         orderCouponId: primaryExistingCouponId,
         orderState: existingOrder.state,
         keepInactiveUsedByOrder: !couponChanged,
+        loyalty: { customer_id: existingOrder.customer_id ?? null },
       },
     );
     couponId = validation.coupon_id;
+    isLoyaltyReward = validation.loyalty_reward_id != null;
     validatedCouponCode = (validation.code ?? nextCouponCode).toUpperCase();
     couponDiscount = roundMoney(
       Math.min(validation.discount_amount || 0, remainingSubtotal),
@@ -474,6 +484,19 @@ export async function executeApplyOrderCoupon(
     });
     if (claim.count === 0) {
       throw new VendixHttpException(ErrorCodes.ORD_EDIT_STATE_CHANGED_001);
+    }
+
+    // QUI-1492 — mientras la orden tenga el cupón de un premio, el premio es de ella.
+    if (isLoyaltyReward && couponId) {
+      await claimLoyaltyRewardInTx(tx, {
+        coupon_id: couponId,
+        order_id: orderId,
+        user_id: userId || null,
+        discount_gross: couponDiscount,
+        settled: false,
+      });
+    } else if (couponChanged && priorCouponIds.length > 0) {
+      await releaseLoyaltyRewardInTx(tx, { order_id: orderId });
     }
 
     for (let i = 0; i < activeItems.length; i++) {

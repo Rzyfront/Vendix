@@ -18,6 +18,7 @@ import {
   WompiCheckoutCallbacks,
   WompiCheckoutService,
 } from '../../../../../../core/services/wompi-checkout.service';
+import { StoreSubscriptionService } from '../../services/store-subscription.service';
 import { ModalComponent } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
@@ -147,6 +148,7 @@ describe('AiTopupModalComponent', () => {
         provideRouter([]),
         { provide: AiTopupService, useValue: service },
         { provide: WompiCheckoutService, useValue: wompi },
+        { provide: StoreSubscriptionService, useValue: { getBillingProfile: () => NEVER } },
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` },
@@ -409,20 +411,56 @@ describe('AiTopupModalComponent', () => {
     expect(fixture.debugElement.query(By.directive(ModalComponent)).componentInstance.showCloseButton()).toBeFalse();
   });
 
-  it('warns that both could be charged before leaving a payment the bank is working on', () => {
+  it('QUI-1475: while the bank works on a payment there is no way to pay another, only to ask again', () => {
+    for (const payment_method of ['checkout', 'card'] as const) {
+      summary.topups = [topup('pending', { payment_method })];
+      const modal = create();
+      expect(modal.step()).toBe('pending');
+      expect(text()).toContain('Podrás hacer otra recarga cuando el banco apruebe o rechace este pago');
+      expect(text()).toContain('3 días como máximo');
+      expect(text()).not.toContain('ntentar de nuevo');
+      expect(payButton()).toBeUndefined();
+
+      service.confirm.and.returnValue(answer(topup('pending', { payment_method })));
+      modal.checkAgain();
+      fixture.detectChanges();
+      expect(modal.step()).toBe('pending');
+      expect(text()).toContain('Tu banco sigue procesando el pago');
+      expect(service.abandon).not.toHaveBeenCalled();
+
+      service.confirm.and.returnValue(answer(topup('failed', { payment_method })));
+      modal.checkAgain();
+      fixture.detectChanges();
+      expect(modal.step()).toBe('failed');
+      expect(text()).not.toContain('sigue procesando');
+      fixture.destroy();
+    }
+  });
+
+  it('QUI-1475: choosing another size when the bank already has the payment shows its status', () => {
+    const modal = create();
+    const window = buyInWindow();
+    service.confirm.and.returnValue(answer(unfinished()));
+    window.onPending!({ status: '' });
+    service.abandon.and.returnValue(answer(topup('pending', { payment_method: 'checkout' })));
+    modal.leavePayment();
+
+    expect(service.abandon).toHaveBeenCalledOnceWith(7);
+    expect(modal.step()).toBe('pending');
+  });
+
+  it('QUI-1475: a payment the bank never answered frees the store and says what happens if it is approved', () => {
+    const expired = topup('failed', { payment_method: 'checkout', failure_reason: 'bank_timeout' });
     summary.topups = [topup('pending', { payment_method: 'checkout' })];
     const modal = create();
-    expect(modal.step()).toBe('pending');
-
-    modal.confirmingLeave.set(true);
+    service.confirm.and.returnValue(answer(expired));
+    modal.checkAgain();
     fixture.detectChanges();
-    expect(text()).toContain('te cobraría los dos');
-    expect(service.abandon).not.toHaveBeenCalled();
 
-    service.abandon.and.returnValue(answer(topup('failed', { payment_method: 'checkout' })));
+    expect(text()).toContain('Tu banco no respondió a tiempo');
+    expect(text()).toContain('sus tokens se suman solos');
     summary.topups = [];
-    modal.leavePayment();
-    expect(service.abandon).toHaveBeenCalledOnceWith(7, true);
+    modal.chooseAgain();
     expect(modal.step()).toBe('offer');
   });
 
@@ -566,6 +604,68 @@ describe('AiTopupModalComponent', () => {
     modal.buy();
 
     expect(service.purchase.calls.argsFor(1)[0]).not.toBe(service.purchase.calls.argsFor(0)[0]);
+  });
+
+  describe('billing data for the invoice (QUI-1502)', () => {
+    const profile = {
+      legal_name: 'Empresa de Prueba SAS',
+      tax_id: '900123456',
+      document_type: '31',
+      person_type: '1',
+      email: 'facturas@example.com',
+      address: { address_line1: 'Calle 1 # 2-3', city: 'Riohacha', municipality_code: '44001' },
+    };
+    const fillAndPay = (modal: AiTopupModalComponent) => {
+      spyOn(modal.billingForm()!, 'submit').and.returnValue(profile);
+      modal.saveBillingAndPay();
+      fixture.detectChanges();
+    };
+
+    it('asks for the missing data before charging, and pays with it', () => {
+      summary.billing_data_required = true;
+      service.purchase.and.returnValue(answer(topup('paid')));
+      const modal = create();
+      choose('card');
+      modal.buy();
+      fixture.detectChanges();
+
+      expect(modal.step()).toBe('billing');
+      expect(text()).toContain('Datos para tu factura');
+      expect(service.purchase).not.toHaveBeenCalled();
+
+      modal.saveBillingAndPay();
+      expect(service.purchase).not.toHaveBeenCalled();
+
+      fillAndPay(modal);
+      expect(service.purchase.calls.argsFor(0)[3]).toEqual(profile);
+      expect(modal.step()).toBe('paid');
+    });
+
+    it('if the server finds data missing it charged nothing and asks for it', () => {
+      service.purchase.and.returnValue(
+        throwError(() => ({ status: 412, error: { error_code: 'SUBSCRIPTION_FISCAL_001' } })),
+      );
+      const modal = create();
+      choose('card');
+      modal.buy();
+      fixture.detectChanges();
+
+      expect(service.purchase.calls.argsFor(0)[3]).toBeUndefined();
+      expect(modal.step()).toBe('billing');
+      expect(modal.errorMessage()).toBeTruthy();
+      modal.backToOffer();
+      expect(modal.step()).toBe('offer');
+      expect(modal.errorMessage()).toBeNull();
+    });
+
+    it('with the data complete nothing extra is asked', () => {
+      summary.billing_data_required = false;
+      service.purchase.and.returnValue(answer(topup('paid')));
+      const modal = create();
+      choose('card');
+      modal.buy();
+      expect(modal.step()).toBe('paid');
+    });
   });
 
   it('with every size turned off it says so', () => {

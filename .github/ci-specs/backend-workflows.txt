@@ -134,6 +134,9 @@ src/common/workflows/contract/workflow-validator.spec.ts
 src/domains/api-v1/api-v1-support-documents.controller.spec.ts
 src/domains/ecommerce/account/account-order-stream.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
+src/domains/ecommerce/loyalty/ecommerce-loyalty.service.spec.ts
+src/domains/ecommerce/loyalty/loyalty-limits.service.spec.ts
+src/domains/ecommerce/loyalty/loyalty-site.service.spec.ts
 src/domains/ecommerce/payment-requests/payment-requests-public.service.spec.ts
 src/domains/ecommerce/shared/order-progress-stream.util.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
@@ -152,6 +155,7 @@ src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
 src/domains/organization/invoicing/dian-config/dian-config.service.certificate-once.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
 src/domains/organization/payroll/org-payroll.service.spec.ts
+src/domains/organization/reports/inventory/org-inventory-reports.service.spec.ts
 src/domains/organization/settings/fiscal-scope-events.listener.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
@@ -161,6 +165,7 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/public/subscriptions/public-plans.service.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
+src/domains/store/access-gate/access-gate.controller.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
 src/domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
@@ -171,7 +176,9 @@ src/domains/store/accounting/auto-entries/auto-entry.document-date.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.entry-order.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.loyalty-credit.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.payroll-subaccount-drain.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.platform-invoice-payment.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.previous-book-advances.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-restocked.spec.ts
@@ -213,10 +220,12 @@ src/domains/store/ai-chat/ai-chat.conversation-title.spec.ts
 src/domains/store/ai-chat/ai-chat.voice-quota.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
+src/domains/store/analytics/analytics-metrics.contract.spec.ts
 src/domains/store/analytics/analytics.controller.expenses-summary-export.spec.ts
 src/domains/store/analytics/analytics.controller.report-exports.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
+src/domains/store/analytics/services/inventory-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
 src/domains/store/analytics/services/purchases-analytics.service.spec.ts
 src/domains/store/analytics/services/sale-reversals/cash-session-attribution.spec.ts
@@ -227,8 +236,10 @@ src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
 src/domains/store/analytics/utils/reversal-reason.util.spec.ts
 src/domains/store/brands/brands.service.spec.ts
 src/domains/store/bulk-import/bulk-import.module.spec.ts
+src/domains/store/bulk-import/handlers/products-bulk-import.handler.kitchen.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
+src/domains/store/cash-registers/cash-registers.service.spec.ts
 src/domains/store/cash-registers/sessions/cash-session-reversals.util.spec.ts
 src/domains/store/cash-registers/sessions/session-reversals.service.spec.ts
 src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.ts
@@ -295,6 +306,7 @@ src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
+src/domains/store/hospitality/reservations/check-out/check-out.service.spec.ts
 src/domains/store/hospitality/reservations/room-charges/room-charges.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
@@ -338,6 +350,7 @@ src/domains/store/invoicing/dian-config/same-organization-nit.util.spec.ts
 src/domains/store/invoicing/establishments/fiscal-establishments.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
+src/domains/store/invoicing/invoice-data-requests/invoice-data-requests.service.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.order-refund-race.spec.ts
@@ -350,6 +363,7 @@ src/domains/store/invoicing/invoicing.service.spec.ts
 src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
 src/domains/store/invoicing/one-shot-emission.service.spec.ts
 src/domains/store/invoicing/pos/pos-fiscal-emission.service.spec.ts
+src/domains/store/invoicing/pos/pos-sale-completed.listener.spec.ts
 src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
@@ -367,6 +381,7 @@ src/domains/store/kitchen-fire/addon-return.spec.ts
 src/domains/store/kitchen-fire/auto-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kds-deliverable-types.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
+src/domains/store/kitchen-fire/kitchen-detail-correction.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
@@ -382,7 +397,15 @@ src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/cards/card-link.rules.spec.ts
+src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
+src/domains/store/loyalty/passes/google/google-wallet.spec.ts
+src/domains/store/loyalty/passes/issuer-key.spec.ts
+src/domains/store/loyalty/passes/pass-images.service.spec.ts
+src/domains/store/loyalty/programs/program-rules.spec.ts
+src/domains/store/loyalty/rewards/loyalty-reward.rules.spec.ts
+src/domains/store/loyalty/rules/loyalty-rules.spec.ts
 src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
 src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
@@ -390,6 +413,7 @@ src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
 src/domains/store/memberships/memberships.renew-tax.spec.ts
 src/domains/store/menus/menus.service.spec.ts
 src/domains/store/notifications/notification-bell-stream.filter.spec.ts
+src/domains/store/notifications/notifications-events.listener.spec.ts
 src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
@@ -414,6 +438,7 @@ src/domains/store/orders/order-flow/order-flow.service.financial-split-settle.sp
 src/domains/store/orders/order-flow/order-flow.service.spec.ts
 src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
 src/domains/store/orders/order-flow/order-flow.undelivered-write-off.spec.ts
+src/domains/store/orders/order-flow/scheduled-order-retention/scheduled-order-retention.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-dish.spec.ts
@@ -486,6 +511,7 @@ src/domains/store/payment-validation/inbound/email-signature-verifier.service.sp
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
 src/domains/store/payment-validation/insights/payment-insights.spec.ts
+src/domains/store/payment-validation/services/order-payment-seal.service.spec.ts
 src/domains/store/payment-validation/services/payment-assistant-settings.service.spec.ts
 src/domains/store/payment-validation/services/payment-assistant-test.service.spec.ts
 src/domains/store/payment-validation/services/payment-bank-guide.service.spec.ts
@@ -507,11 +533,13 @@ src/domains/store/payments/payment-gateway.service.spec.ts
 src/domains/store/payments/payment-validator.service.spec.ts
 src/domains/store/payments/payments.module.processors.spec.ts
 src/domains/store/payments/payments.service.credit-replacement.spec.ts
+src/domains/store/payments/payments.service.draft-options.spec.ts
 src/domains/store/payments/payments.service.find-all.spec.ts
 src/domains/store/payments/payments.service.promo-gross-price.spec.ts
 src/domains/store/payments/payments.service.promo-line-discount.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
+src/domains/store/payments/payments.service.zero-total-pos.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
 src/domains/store/payments/services/addi-payments.service.spec.ts
 src/domains/store/payments/services/bank-accounts.service.spec.ts
@@ -589,6 +617,8 @@ src/domains/store/promotions/promotion-engine/promotion-engine.service.spec.ts
 src/domains/store/promotions/promotion-usage.util.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
+src/domains/store/reported-payments/reported-payment.util.spec.ts
+src/domains/store/reported-payments/reported-payments.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
 src/domains/store/reservations/booking-order-paid.util.spec.ts
 src/domains/store/reservations/order-line-bookings.service.spec.ts
@@ -599,6 +629,7 @@ src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
+src/domains/store/service-reminders/service-reminders.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/served-line.util.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
@@ -612,6 +643,7 @@ src/domains/store/subscriptions/services/agent-quota.service.spec.ts
 src/domains/store/subscriptions/services/ai-pool-detail.service.spec.ts
 src/domains/store/subscriptions/services/ai-pool.redis.spec.ts
 src/domains/store/subscriptions/services/ai-pool.service.spec.ts
+src/domains/store/subscriptions/services/ai-topup-invoice-queue.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup-offers.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup-plan-advice.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup.service.spec.ts
@@ -744,6 +776,9 @@ src/domains/store/workflows/workflows.controllers.spec.ts
 src/domains/superadmin/ai-engine/ai-api-keys.service.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.service.spec.ts
+src/domains/superadmin/subscriptions/fiscal/ai-topup-invoicing.service.spec.ts
+src/domains/superadmin/subscriptions/fiscal/platform-invoice-fiscal-phase2.spec.ts
+src/domains/superadmin/subscriptions/fiscal/platform-invoice-payments.service.spec.ts
 src/domains/superadmin/subscriptions/services/active-subscriptions.service.spec.ts
 src/domains/superadmin/subscriptions/services/ai-pool-rates-admin.service.spec.ts
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts

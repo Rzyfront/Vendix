@@ -43,7 +43,17 @@ import {
 import { refusedByGateway } from '../../store/payments/connectors/payment-gateways';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
+import { ReportedPaymentsService } from '../../store/reported-payments/reported-payments.service';
+import { ReportPaymentDto } from '../../store/reported-payments/dto/report-payment.dto';
+import {
+  findRepeatedReport,
+  isReportableMethod,
+  isReportedPayment,
+  needsReceipt,
+  reportedMark,
+} from '../../store/reported-payments/reported-payment.util';
 import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
+import { awaitingBankAmount, isAwaitingBank, isRejectedAwaitedTransfer } from '../../store/payment-validation/awaited-transfer.util';
 import { S3Service } from '@common/services/s3.service';
 import {
   resolveTip,
@@ -244,6 +254,8 @@ export interface BillView {
   total_paid: number;
   /** Outstanding amount the diner still owes (see `dinerBalanceDue`). */
   balance_due: number;
+  /** QUI-1488 — lo que se puede pagar ya: el saldo sin lo que se verifica en el banco. */
+  payable_amount: number;
   /**
    * QUI-1351 — manual payments still waiting for the cash register, so the diner
    * can attach the receipt after reloading the page. Never the file itself.
@@ -266,10 +278,19 @@ export interface DinerPendingPayment {
   amount: number;
   method_type: string;
   has_receipt: boolean;
+  /** QUI-1488 — el personal ya lo confirmó; falta que llegue al banco. */
+  awaiting_bank: boolean;
+  /** QUI-1488 — en Pagos marcaron que no llegó: hace falta otro comprobante u otro método. */
+  bank_rejected: boolean;
+  store_payment_method_id: number | null;
+  method_name: string | null;
+  reference: string | null;
+  /** QUI-1519 — lo avisó el comensal y caja no lo ha registrado: lo puede corregir. */
+  editable: boolean;
 }
 
 /** QUI-1351 — métodos que confirma el personal y admiten comprobante. */
-const MANUAL_TABLE_METHODS = ['cash', 'bank_transfer', 'card'] as const;
+const MANUAL_TABLE_METHODS = ['cash', 'bank_transfer', 'card', 'voucher', 'paypal'] as const;
 
 /** Intentos de subir comprobante por cuenta de mesa y ventana de tiempo. */
 const DINER_RECEIPT_MAX_ATTEMPTS = 10;
@@ -294,6 +315,8 @@ const DINER_PAID_SELECT = {
       withheld_amount: true,
       paid_at: true,
       gateway_response: true,
+      receipt_uploaded_at: true,
+      store_payment_method_id: true,
     },
   },
 } satisfies Prisma.ordersSelect;
@@ -358,6 +381,28 @@ function dinerBalanceDue(
     return creditOrderBalanceDue(order, order.payments);
   }
   return Math.max(Math.round((grandTotal - dinerPaidAmount(order)) * 100) / 100, 0);
+}
+
+/**
+ * QUI-1488 — lo que ya espera al banco está comprometido: pagarlo otra vez le
+ * cobraría dos veces al comensal. QUI-1519: lo avisado con comprobante, igual.
+ */
+function dinerPayable(payments: Parameters<typeof awaitingBankAmount>[0], balanceDue: number) {
+  const awaited = awaitingBankAmount(payments);
+  const reported = payments
+    .filter(
+      (payment) =>
+        isReportedPayment(payment) &&
+        !isAwaitingBank(payment) &&
+        !isRejectedAwaitedTransfer(payment) &&
+        payment.receipt_uploaded_at,
+    )
+    .reduce((sum, payment) => sum + Number(payment.amount), 0);
+  return {
+    awaited,
+    reported,
+    payable: Math.max(Math.round((balanceDue - awaited - reported) * 100) / 100, 0),
+  };
 }
 
 /**
@@ -450,6 +495,7 @@ export class EcommerceTablesService {
     private readonly webhookHandler: WebhookHandlerService,
     private readonly receiptUploads: PaymentReceiptUploadService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly reportedPayments: ReportedPaymentsService,
   ) {}
 
   // ------------------------------------------------------------- settings
@@ -630,7 +676,10 @@ export class EcommerceTablesService {
     }
     // Visita terminada: quien ocupa la mesa ahora es otro grupo.
     if (activeSession && !session_closed && !session_moved) {
-      customer = await this.resolveOrderCustomer(activeSession.order_id);
+      customer =
+        (await this.resolveOrderCustomer(activeSession.order_id)) ??
+        // Sin cliente en la orden, pero alguien ya activó su tarjeta en esta mesa.
+        (await this.unconfirmedCard(activeSession.order_id));
     }
 
     // F1 (roku-shop-checkout-tarifa-detalle-orden) — `resolve` es
@@ -643,7 +692,8 @@ export class EcommerceTablesService {
     if (customer) {
       const viewerId = RequestContextService.getUserId();
       if (viewerId !== customer.id) {
-        customer = { id: customer.id, name: this.firstNameOf(customer.name) };
+        const typed = await this.unconfirmedCard(activeSession!.order_id, customer.id);
+        customer = { id: customer.id, name: this.firstNameOf((typed ?? customer).name) };
       }
     }
 
@@ -817,6 +867,41 @@ export class EcommerceTablesService {
       id: order.customer_id,
       name: await this.resolveCustomerName(order.customer_id),
     };
+  }
+
+  /**
+   * QUI-1492 §13.2 — alguien activó la tarjeta de fidelidad en esta mesa con el
+   * celular de un cliente, y nadie ha confirmado que sea él. En la mesa se ve el
+   * nombre que esa persona escribió (o «Cliente» si eliminó la tarjeta), nunca el
+   * guardado. La orden puede seguir sin cliente: se ve igual que con un celular nuevo,
+   * para no decir si ya era de alguien. Con `customer_id`, solo su tarjeta cuenta.
+   */
+  private async unconfirmedCard(
+    order_id: number,
+    customer_id?: number,
+  ): Promise<{ id: number; name: string } | null> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        loyalty_card_orders: {
+          where: {
+            card: {
+              confirmed_at: null,
+              ...(customer_id !== undefined && { account: { customer_id } }),
+            },
+          },
+          orderBy: { card_id: 'desc' },
+          select: {
+            card: { select: { holder_name: true, account: { select: { customer_id: true } } } },
+          },
+          take: 1,
+        },
+      },
+    });
+    const card = order?.loyalty_card_orders?.[0]?.card;
+    return card
+      ? { id: card.account.customer_id, name: card.holder_name ?? 'Cliente' }
+      : null;
   }
 
   // --------------------------------------------------------- add order items
@@ -1291,6 +1376,7 @@ export class EcommerceTablesService {
       grand_total: Number(order?.grand_total ?? 0),
       total_paid: totalPaid,
       balance_due: balanceDue,
+      payable_amount: dinerPayable(orderRow?.payments ?? [], balanceDue).payable,
       pending_payments: await this.listDinerPendingPayments(session.order_id, balanceDue),
       suggested_tip: suggestedTip,
       currency: orderRow?.currency ?? 'COP',
@@ -1493,7 +1579,7 @@ export class EcommerceTablesService {
    *     `TABLE_INVALID_STATUS` carrying a descriptive message.
    *
    * Method dispatch:
-   *   - `cash` / `bank_transfer` → `payments` row with `state='pending'`
+   *   - manual methods → a reported payment (QUI-1519): `payments` row with `state='pending'`
    *     (no cash register movement, no accounting entry, no session
    *     close). The staff notification carries the reference so the
    *     mesero can reconcile manually. Pushes `payment.pending` onto
@@ -1516,6 +1602,8 @@ export class EcommerceTablesService {
       name: string;
       icon?: string;
       requires_reference?: boolean;
+      /** Sin comprobante no se puede avisar el pago. */
+      requires_receipt?: boolean;
     }>
   > {
     const { store_id } = await this.resolveActiveSessionByToken(token);
@@ -1527,8 +1615,11 @@ export class EcommerceTablesService {
     const methods = await this.storePaymentMethodsService.getEnabledForStore();
 
     return methods
-      .filter((m: any) =>
-        ['cash', 'bank_transfer', 'wompi', 'wallet'].includes(m.system_payment_method?.type),
+      // `payTable` cobra en línea con Wompi y recibe avisos de los demás.
+      .filter(
+        (m: any) =>
+          m.state === 'enabled' &&
+          (m.system_payment_method?.type === 'wompi' || isReportableMethod(m.system_payment_method)),
       )
       .map((m: any) => ({
         id: m.id,
@@ -1538,6 +1629,8 @@ export class EcommerceTablesService {
         requires_reference:
           m.system_payment_method.type === 'bank_transfer' ||
           m.system_payment_method.type === 'wompi',
+        requires_receipt:
+          m.system_payment_method.type !== 'wompi' && needsReceipt('diner', m.system_payment_method.type),
       }));
   }
 
@@ -1545,6 +1638,7 @@ export class EcommerceTablesService {
     token: string,
     dto: PayTableDto,
     userId?: number,
+    file?: Express.Multer.File,
   ): Promise<PayTableResult> {
     const { store_id, table, session } =
       await this.resolveActiveSessionByToken(token);
@@ -1592,6 +1686,10 @@ export class EcommerceTablesService {
     // Cuenta dividida: la orden principal es informativa; se cobra por cuenta.
     assertNoActiveFinancialSplit(order);
 
+    // La red repitió el envío: ese aviso ya quedó, no es un pago de más.
+    const repeated = findRepeatedReport(order.payments, { ...dto, store_payment_method_id: storeMethod.id });
+    if (repeated) return { payment_id: repeated.id, state: 'pending' };
+
     // Outstanding balance, same as getBill. `remaining_balance` stays 0 on an
     // unpaid draft tab, so only a credit order uses it.
     const currencyCode = order.currency ?? 'COP';
@@ -1600,10 +1698,12 @@ export class EcommerceTablesService {
       Number(order.grand_total),
     );
 
+    const { awaited, reported, payable } = dinerPayable(order.payments ?? [], balanceDue);
+
     // Default to the full outstanding balance when the diner does not pass
     // an explicit amount (full-bill pay). A client-supplied amount is
     // accepted only up to the outstanding balance (guarded below).
-    const amount = dto.amount ?? balanceDue;
+    const amount = dto.amount ?? payable;
 
     // Anti-overpayment guard — reject with 4xx BEFORE creating any `payments`
     // row so the diner can never register more than what is owed. A one-cent
@@ -1613,6 +1713,26 @@ export class EcommerceTablesService {
         ErrorCodes.PAY_INVALID_AMOUNT_001,
         'La cuenta de la mesa ya está saldada; no hay saldo pendiente por pagar.',
         { balance_due: balanceDue, currency: currencyCode },
+      );
+    }
+    if (awaited > 0 && (payable <= 0 || amount > payable + 0.001)) {
+      const verifying = `Ya estamos verificando en el banco ${this.formatMoney(awaited, currencyCode)} de esta cuenta.`;
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
+        payable > 0
+          ? `${verifying} Solo falta pagar ${this.formatMoney(payable, currencyCode)}.`
+          : `${verifying} No tienes que pagar otra vez.`,
+        { balance_due: payable, currency: currencyCode },
+      );
+    }
+    if (reported > 0 && (payable <= 0 || amount > payable + 0.001)) {
+      const told = `Ya avisaste ${this.formatMoney(reported, currencyCode)} de esta cuenta.`;
+      throw new VendixHttpException(
+        ErrorCodes.REPORTED_PAYMENT_NOT_ALLOWED_001,
+        payable > 0
+          ? `${told} Solo falta pagar ${this.formatMoney(payable, currencyCode)}.`
+          : `${told} Si algo cambió, corrige el aviso.`,
+        { balance_due: payable, currency: currencyCode },
       );
     }
     if (amount <= 0) {
@@ -1634,11 +1754,42 @@ export class EcommerceTablesService {
     // payment row and ask the mesero to reconcile. We deliberately
     // do NOT close the session and do NOT touch cash registers /
     // accounting; the staff will reconcile in their own flow.
+    const isCreditOrder = order.payment_form === '2';
+    if (!isCreditOrder && isReportableMethod(storeMethod.system_payment_method)) {
+      if (file) await this.assertDinerReceiptAttempts(store_id, session.id);
+      const suggestedTip = methodType === 'cash' ? null : suggestedTipFor(order, amount);
+      const { payment_id } = await this.reportedPayments.report(
+        session.order_id,
+        {
+          store_payment_method_id: storeMethod.id,
+          amount,
+          payment_reference: dto.payment_reference,
+          idempotency_key: dto.idempotency_key,
+        },
+        file,
+        {
+          source: 'diner',
+          name: null,
+          extra: {
+            diner_user_id: userId ?? null,
+            // QUI-1449 — puede transferir el «Total con propina»: el asistente lo tiene en cuenta.
+            ...(suggestedTip ? { suggested_tip: suggestedTip.amount } : {}),
+          },
+        },
+      );
+      return { payment_id, state: 'pending' };
+    }
+
+    // Venta a crédito: el pago es un abono y lo sigue registrando caja, sin aviso.
     if (methodType === 'cash' || methodType === 'bank_transfer') {
       // QUI-1449 — el comensal ve «Total con propina» y puede transferir ese
       // valor, aunque el pago se registre sin ella. La validación automática lo
       // usa para no tomar ese dinero como el de otro cliente.
       const suggestedTip = methodType === 'bank_transfer' ? suggestedTipFor(order, amount) : null;
+      if (file) {
+        await this.assertDinerReceiptAttempts(store_id, session.id);
+        this.receiptUploads.assertReceiptFile(file, { diner: true });
+      }
       const payment = await this.prisma.payments.create({
         data: {
           order_id: session.order_id,
@@ -1659,6 +1810,13 @@ export class EcommerceTablesService {
           },
         },
       });
+
+      if (file) {
+        // El pago ya quedó pedido: si el archivo falla, lo puede enviar después.
+        await this.receiptUploads
+          .uploadForDiner(session.order_id, payment.id, file)
+          .catch((error: Error) => this.logger.warn(`Receipt of diner payment ${payment.id} not saved: ${error?.message}`));
+      }
 
       // Post-commit diner SSE — keeps the banner in sync without
       // forcing a refetch.
@@ -1771,7 +1929,7 @@ export class EcommerceTablesService {
           wompiLookup(this.wompiClientFactory, `store-${store_id}`, accounts, startedAt),
         pendingOnline.filter((p) => p.id !== reusable?.id),
         amount,
-        balanceDue,
+        payable,
         currencyCode,
       );
       let reference: string;
@@ -1883,6 +2041,36 @@ export class EcommerceTablesService {
     return { payment_id: payment.id, has_receipt: true };
   }
 
+  /** QUI-1519 — el comensal corrige su aviso mientras caja no lo registre. */
+  async correctReportedPayment(
+    token: string,
+    paymentId: number,
+    dto: ReportPaymentDto,
+    file?: Express.Multer.File,
+  ): Promise<{ payment_id: number }> {
+    const { store_id, session } = await this.resolveCheckoutSession(token);
+    if (file) await this.assertDinerReceiptAttempts(store_id, session.id);
+    await this.reportedPayments.correct(session.order_id, paymentId, dto, file, 'diner');
+    return { payment_id: paymentId };
+  }
+
+  async withdrawReportedPayment(token: string, paymentId: number): Promise<{ payment_id: number }> {
+    const { session } = await this.resolveCheckoutSession(token);
+    await this.reportedPayments.withdraw(session.order_id, paymentId, 'diner');
+    return { payment_id: paymentId };
+  }
+
+  private async resolveCheckoutSession(token: string) {
+    const resolved = await this.resolveActiveSessionByToken(token);
+    if (!(await this.getQrSettings()).enable_table_checkout) {
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_INVALID_STATUS,
+        'El cobro desde la mesa está deshabilitado. Pídele al mesero que procese el pago.',
+      );
+    }
+    return resolved;
+  }
+
   /** Los que ya no caben en lo que falta por pagar no se podrían confirmar: no se esperan. */
   private async listDinerPendingPayments(
     orderId: number,
@@ -1901,9 +2089,14 @@ export class EcommerceTablesService {
       select: {
         id: true,
         amount: true,
+        state: true,
+        gateway_response: true,
+        receipt_uploaded_at: true,
         receipt_s3_key: true,
+        gateway_reference: true,
+        store_payment_method_id: true,
         store_payment_method: {
-          select: { system_payment_method: { select: { type: true } } },
+          select: { display_name: true, system_payment_method: { select: { type: true, display_name: true } } },
         },
       },
     });
@@ -1912,6 +2105,15 @@ export class EcommerceTablesService {
       amount: Number(row.amount),
       method_type: row.store_payment_method?.system_payment_method?.type ?? '',
       has_receipt: !!row.receipt_s3_key,
+      awaiting_bank: isAwaitingBank(row),
+      bank_rejected: isRejectedAwaitedTransfer(row),
+      store_payment_method_id: row.store_payment_method_id ?? null,
+      method_name:
+        row.store_payment_method?.display_name ||
+        row.store_payment_method?.system_payment_method?.display_name ||
+        null,
+      reference: row.gateway_reference ?? null,
+      editable: isReportedPayment(row) && reportedMark(row)?.source === 'diner' && !isAwaitingBank(row),
     }));
   }
 

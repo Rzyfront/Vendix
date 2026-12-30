@@ -1,12 +1,14 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Logger,
   MessageEvent,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
   Req,
@@ -23,6 +25,7 @@ import { Observable, Subject, defer, from, interval, merge } from 'rxjs';
 import { filter, map } from 'rxjs/operators';
 import { EcommerceTablesService } from './ecommerce-tables.service';
 import { NotificationsSseService } from '../../store/notifications/notifications-sse.service';
+import { ReportPaymentDto } from '../../store/reported-payments/dto/report-payment.dto';
 import { ReceiptTooLargeInterceptor } from '../../store/payment-validation/controllers/receipt-too-large.interceptor';
 import { DINER_RECEIPT_MAX_BYTES } from '../../store/payment-validation/services/payment-receipt-upload.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -531,7 +534,7 @@ export class EcommerceTablesController {
    * C2 — Diner initiates payment of the open session's bill. Honors the
    * `restaurant.enable_table_checkout` gate (see `EcommerceTablesService.
    * payTable`); flows:
-   *   - `cash` / `bank_transfer` → returns `{ payment_id, state:
+   *   - manual methods (receipt in `file`, except cash) → returns `{ payment_id, state:
    *     'pending' }` + pushes `payment.pending` onto the diner stream.
    *   - `wompi` → returns the same shape but adds `next: 'wompi_widget'`
    *     and the `wompi_data` payload the storefront renders.
@@ -543,12 +546,17 @@ export class EcommerceTablesController {
    */
   @Post(':token/pay')
   @OptionalAuth()
+  @UseInterceptors(
+    new ReceiptTooLargeInterceptor(ErrorCodes.PAYVAL_RECEIPT_DINER_TOO_LARGE),
+    FileInterceptor('file', { limits: { fileSize: DINER_RECEIPT_MAX_BYTES, files: 1 } }),
+  )
   async pay(
     @Param('token') token: string,
     @Body() dto: PayTableDto,
+    @UploadedFile() file?: Express.Multer.File,
   ) {
     const userId = RequestContextService.getUserId() ?? undefined;
-    const data = await this.service.payTable(token, dto, userId);
+    const data = await this.service.payTable(token, dto, userId, file);
     return { success: true, data };
   }
 
@@ -568,6 +576,33 @@ export class EcommerceTablesController {
     @UploadedFile() file?: Express.Multer.File,
   ) {
     const data = await this.service.uploadPaymentReceipt(token, paymentId, file);
+    return { success: true, data };
+  }
+
+  /** QUI-1519 — el comensal corrige o retira su aviso mientras caja no lo registre. */
+  @Patch(':token/payments/:paymentId')
+  @OptionalAuth()
+  @UseInterceptors(
+    new ReceiptTooLargeInterceptor(ErrorCodes.PAYVAL_RECEIPT_DINER_TOO_LARGE),
+    FileInterceptor('file', { limits: { fileSize: DINER_RECEIPT_MAX_BYTES, files: 1 } }),
+  )
+  async correctPayment(
+    @Param('token') token: string,
+    @Param('paymentId', ParseIntPipe) paymentId: number,
+    @Body() dto: ReportPaymentDto,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    const data = await this.service.correctReportedPayment(token, paymentId, dto, file);
+    return { success: true, data };
+  }
+
+  @Delete(':token/payments/:paymentId')
+  @OptionalAuth()
+  async withdrawPayment(
+    @Param('token') token: string,
+    @Param('paymentId', ParseIntPipe) paymentId: number,
+  ) {
+    const data = await this.service.withdrawReportedPayment(token, paymentId);
     return { success: true, data };
   }
 
@@ -639,6 +674,8 @@ export class EcommerceTablesController {
    *     `guest_count_changed`, `payment.pending`, `payment.confirmed`,
    *     `session_paid`, `session_closed`) whose `data.table_session_id` (or `data.session_id`)
    *     equals the bound session.
+   *   - `order.list_updated` events with reason `payment` whose `data.order_id`
+   *     equals the bound order; the diner gets a bare `bill_updated`.
    *   - `session_opened` events whose `data.table_id` equals the bound
    *     table — accepted even when `binding.session_id` is `null`
    *     (pre-session window), so a comensal in `menu_only` / `mark_occupied`
@@ -665,6 +702,11 @@ export class EcommerceTablesController {
     if (type === 'bill.requested') {
       const data = ev.data as { table_session_id?: number } | undefined;
       return data?.table_session_id === binding.session_id;
+    }
+    if (type === 'order.list_updated') {
+      // QUI-1488 — cambió un pago de su cuenta (confirmado en la mesa, rechazado en Pagos…).
+      const data = ev.data as { order_id?: number; reason?: string } | undefined;
+      return data?.reason === 'payment' && data.order_id != null && data.order_id === binding.order_id;
     }
     if (type === 'session_opened') {
       // Table-scoped event: the comensal's table is the one transitioning.
@@ -741,6 +783,11 @@ export class EcommerceTablesController {
         body: (ev.body as string) ?? '',
         ts: Date.now(),
       };
+    }
+
+    if (type === 'order.list_updated') {
+      // Solo avisa que la vuelva a leer: sin ids ni valores.
+      return { type: 'bill_updated', ts: Date.now() };
     }
 
     if (type === 'session_opened') {

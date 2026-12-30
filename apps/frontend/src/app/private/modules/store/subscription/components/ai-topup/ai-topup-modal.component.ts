@@ -9,6 +9,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -27,7 +28,10 @@ import {
 } from '../../../../../../core/services/wompi-checkout.service';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ApiResponse } from '../../interfaces/store-subscription.interface';
+import type { BillingProfile } from '../../services/store-subscription.service';
 import {
+  AI_TOPUP_BILLING_DATA_ERRORS,
+  AI_TOPUP_BANK_TIMEOUT_REASON,
   AI_TOPUP_CARD_REVOKED_REASON,
   AI_TOPUP_NO_CARD_ERROR,
   AI_TOPUP_NEVER_PAID_REASON,
@@ -44,11 +48,14 @@ import {
   formatAiTokens,
   newAiTopupIdempotencyKey,
 } from '../../services/ai-topup.service';
+import { BillingProfileFormComponent } from '../billing-profile-form/billing-profile-form.component';
 import { AiTopupHistoryComponent } from './ai-topup-history.component';
 
 const CONFIRM_POLL_MS = 4000;
 const CONFIRM_POLL_MAX = 8;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const BANK_TIMEOUT_MESSAGE =
+  'Tu banco no respondió a tiempo y ya puedes recargar otra vez. Si aprueba ese pago después, sus tokens se suman solos.';
 
 const CYCLE_LABELS: Record<string, string> = {
   monthly: 'al mes',
@@ -73,6 +80,7 @@ type Step =
   | 'unverified'
   | 'failed'
   | 'no_card'
+  | 'billing'
   | 'history';
 
 let nextModalId = 0;
@@ -97,6 +105,7 @@ let nextModalId = 0;
     IconComponent,
     CurrencyPipe,
     AiTopupHistoryComponent,
+    BillingProfileFormComponent,
   ],
   template: `
     <app-modal
@@ -115,6 +124,24 @@ let nextModalId = 0;
         @switch (step()) {
           @case ('history') {
             <app-ai-topup-history></app-ai-topup-history>
+          }
+          @case ('billing') {
+            <div class="flex flex-col gap-1">
+              <h3 class="text-base font-bold text-text-primary">Datos para tu factura</h3>
+              <p class="text-sm text-text-secondary">
+                Con estos datos emitimos la factura electrónica de tu recarga. Quedan
+                guardados para las próximas.
+              </p>
+            </div>
+            @if (errorMessage(); as message) {
+              <p
+                class="rounded-lg border border-border bg-amber-50 p-3 text-sm text-text-primary"
+                role="alert"
+              >
+                {{ message }}
+              </p>
+            }
+            <app-billing-profile-form [draft]="billingProfile()"></app-billing-profile-form>
           }
           @case ('paid') {
             <div class="flex flex-col items-center text-center gap-3 py-4" role="status">
@@ -138,20 +165,16 @@ let nextModalId = 0;
               <h3 class="text-lg font-bold text-text-primary">Pago en confirmación</h3>
               <p class="text-sm text-text-secondary max-w-xs">
                 Tu banco aún no confirma el pago de {{ resultTokens() }} tokens por
-                {{ result()?.amount | currency: 0 }}. Se suman apenas se confirme; no
-                vuelvas a comprar mientras tanto.
+                {{ result()?.amount | currency: 0 }}. Se suman apenas se confirme.
               </p>
-              @if (result()?.payment_method === 'checkout') {
-                @if (confirmingLeave()) {
-                  <p class="text-sm font-semibold text-text-primary max-w-xs" role="alert">
-                    Si tu banco aprueba este pago más tarde, te cobraría los dos y
-                    recibirías los tokens de los dos. ¿Intentar de nuevo?
-                  </p>
-                } @else {
-                  <p class="text-xs text-text-secondary max-w-xs">
-                    ¿No terminaste el pago en tu banco? Puedes intentar de nuevo.
-                  </p>
-                }
+              <p class="text-xs text-text-secondary max-w-xs">
+                Podrás hacer otra recarga cuando el banco apruebe o rechace este pago. Si no
+                responde, se libera en 3 días como máximo.
+              </p>
+              @if (stillWaiting()) {
+                <p class="text-sm font-semibold text-text-primary max-w-xs">
+                  Tu banco sigue procesando el pago.
+                </p>
               }
               @if (errorMessage(); as message) {
                 <p class="text-sm text-red-600 max-w-xs" role="alert">{{ message }}</p>
@@ -398,6 +421,16 @@ let nextModalId = 0;
             <app-button variant="ghost" (clicked)="goToPaymentMethod()">Ir a mi tarjeta</app-button>
             <app-button variant="primary" (clicked)="payAnotherWay()">Pagar con PSE o Nequi</app-button>
           }
+          @case ('billing') {
+            <app-button variant="ghost" (clicked)="backToOffer()">Volver</app-button>
+            <app-button
+              variant="primary"
+              [disabled]="!billingForm()?.ready()"
+              (clicked)="saveBillingAndPay()"
+            >
+              Guardar y pagar {{ selected()?.price | currency: 0 }}
+            </app-button>
+          }
           @case ('failed') {
             <app-button variant="ghost" [disabled]="busy()" (clicked)="close()">Cerrar</app-button>
             @if (retryable()) {
@@ -419,20 +452,10 @@ let nextModalId = 0;
             </app-button>
           }
           @case ('pending') {
-            @if (result()?.payment_method === 'checkout') {
-              @if (confirmingLeave()) {
-                <app-button variant="ghost" [loading]="busy()" [disabled]="busy()" (clicked)="leavePayment()">
-                  Sí, intentar de nuevo
-                </app-button>
-              } @else {
-                <app-button variant="ghost" (clicked)="confirmingLeave.set(true)">
-                  Intentar de nuevo
-                </app-button>
-              }
-            }
-            <app-button variant="primary" [disabled]="busy()" (clicked)="close()">
-              {{ confirmingLeave() ? 'Esperar al banco' : 'Entendido' }}
+            <app-button variant="ghost" [loading]="busy()" [disabled]="busy()" (clicked)="checkAgain()">
+              Consultar de nuevo
             </app-button>
+            <app-button variant="primary" [disabled]="busy()" (clicked)="close()">Entendido</app-button>
           }
           @case ('paid') {
             <app-button variant="primary" (clicked)="close()">Entendido</app-button>
@@ -490,10 +513,14 @@ export class AiTopupModalComponent {
   readonly errorMessage = signal<string | null>(null);
   /** The answer never arrived: the same purchase can be sent again safely. */
   readonly retryable = signal(false);
-  /** Leaving a payment the bank may still approve is asked twice. */
-  readonly confirmingLeave = signal(false);
+  /** The person asked by hand and the bank is still working on it. */
+  readonly stillWaiting = signal(false);
   /** The no_card step was reached because Wompi revoked the saved card. */
   readonly cardRevoked = signal(false);
+  /** Its invoice needs data the store has not given yet. */
+  private readonly billingRequired = signal(false);
+  readonly billingProfile = signal<BillingProfile | null>(null);
+  readonly billingForm = viewChild(BillingProfileFormComponent);
 
   /** A charge is on its way: the modal stays open until it is answered. */
   readonly charging = computed(() => this.step() === 'processing' && this.busy());
@@ -572,12 +599,22 @@ export class AiTopupModalComponent {
     const offer = this.selected();
     const method = this.method();
     if (this.busy() || !offer || !method) return;
+    if (this.billingRequired() && !this.billingProfile()) {
+      this.errorMessage.set(null);
+      this.step.set('billing');
+      return;
+    }
     this.step.set('processing');
     this.errorMessage.set(null);
     this.retryable.set(false);
     this.topups.setUnanswered(this.idempotencyKey);
     this.ask(
-      this.topups.purchase(this.idempotencyKey, offer, method),
+      this.topups.purchase(
+        this.idempotencyKey,
+        offer,
+        method,
+        this.billingProfile() ?? undefined,
+      ),
       (topup) => {
         // The store may already have another payment going on: show that one
         // instead of opening a window for something the person did not pick.
@@ -593,6 +630,18 @@ export class AiTopupModalComponent {
       },
       (err) => this.onPurchaseError(err),
     );
+  }
+
+  backToOffer(): void {
+    this.errorMessage.set(null);
+    this.step.set('offer');
+  }
+
+  saveBillingAndPay(): void {
+    const profile = this.billingForm()?.submit();
+    if (!profile) return;
+    this.billingProfile.set(profile);
+    this.buy();
   }
 
   /** Same purchase, same key: if it had gone through, it is not charged again. */
@@ -616,25 +665,29 @@ export class AiTopupModalComponent {
     );
   }
 
-  /** Asks again about a payment Wompi could not confirm; opens nothing. */
+  /** Asks again about a payment not confirmed yet; opens nothing. */
   checkAgain(): void {
     const topup = this.result();
     if (!topup || this.busy()) return;
     this.errorMessage.set(null);
+    this.stillWaiting.set(false);
     this.ask(
       this.topups.confirm(topup.id),
-      (current) => this.applyResult(current),
+      (current) => {
+        this.applyResult(current);
+        this.stillWaiting.set(this.step() === 'pending');
+      },
       (err) => this.errorMessage.set(extractApiErrorMessage(err)),
     );
   }
 
-  /** Leaves a window payment to choose again. */
+  /** Leaves a payment nobody started to choose again; one in the bank stays. */
   leavePayment(): void {
     const topup = this.result();
     if (!topup || this.busy()) return;
     this.errorMessage.set(null);
     this.ask(
-      this.topups.abandon(topup.id, this.confirmingLeave()),
+      this.topups.abandon(topup.id),
       (current) => {
         if (current.state === 'failed') {
           this.topups.setUnanswered(null);
@@ -712,6 +765,12 @@ export class AiTopupModalComponent {
       return;
     }
     const message = extractApiErrorMessage(err);
+    if (AI_TOPUP_BILLING_DATA_ERRORS.includes(code)) {
+      this.billingRequired.set(true);
+      this.errorMessage.set(message);
+      this.step.set('billing');
+      return;
+    }
     if (AI_TOPUP_OFFER_CHANGED_ERRORS.includes(code)) {
       // The new terms have to be read and chosen again before paying.
       this.selectedCode.set(null);
@@ -764,7 +823,7 @@ export class AiTopupModalComponent {
     if (topup.state === 'pending') this.topups.setUnanswered(topup.idempotency_key, topup.id);
     else this.topups.setUnanswered(null);
     this.result.set(topup);
-    this.confirmingLeave.set(false);
+    this.stillWaiting.set(false);
     this.errorMessage.set(null);
     this.retryable.set(false);
     if (topup.state === 'pending') {
@@ -788,6 +847,8 @@ export class AiTopupModalComponent {
     } else {
       if (topup.state === 'reversed') {
         this.errorMessage.set('Ese pago fue devuelto y sus tokens ya no cuentan.');
+      } else if (topup.failure_reason === AI_TOPUP_BANK_TIMEOUT_REASON) {
+        this.errorMessage.set(BANK_TIMEOUT_MESSAGE);
       }
       this.step.set('failed');
     }
@@ -839,7 +900,9 @@ export class AiTopupModalComponent {
     this.busy.set(false);
     this.result.set(null);
     this.cardRevoked.set(false);
-    this.confirmingLeave.set(false);
+    this.billingRequired.set(false);
+    this.billingProfile.set(null);
+    this.stillWaiting.set(false);
     this.step.set(this.initialView());
 
     const returned = this.topupId();
@@ -871,6 +934,7 @@ export class AiTopupModalComponent {
           this.balance.set(balance);
           this.offers.set(offers);
           this.savedCard.set(saved_card);
+          this.billingRequired.set(res.data.billing_data_required === true);
           if (!offers.some((o) => o.code === this.selectedCode())) this.selectedCode.set(null);
           if (this.method() === 'card' && !saved_card) this.method.set(null);
           if (this.step() !== 'offer') return;
@@ -909,6 +973,8 @@ export class AiTopupModalComponent {
         this.topups.setUnanswered(null);
         if (topup.failure_reason === AI_TOPUP_NEVER_PAID_REASON) {
           this.errorMessage.set('Tu pago anterior no se completó. No se sumaron tokens.');
+        } else if (topup.failure_reason === AI_TOPUP_BANK_TIMEOUT_REASON) {
+          this.errorMessage.set(BANK_TIMEOUT_MESSAGE);
         } else if (!AI_TOPUP_NOT_REJECTED_REASONS.includes(topup.failure_reason ?? '')) {
           this.errorMessage.set('Tu pago anterior no fue aprobado. No se sumaron tokens.');
         }

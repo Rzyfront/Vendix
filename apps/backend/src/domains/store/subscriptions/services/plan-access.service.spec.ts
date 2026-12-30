@@ -6,6 +6,7 @@ describe('PlanAccessService', () => {
     ai_workflow_nodes_enabled: boolean | null;
     vex_editor_enabled: boolean | null;
     auto_accounting_enabled: boolean | null;
+    auto_payment_validation_enabled: boolean | null;
   };
   // QUI-680b + QUI-1092: plan switches (PlanSwitchesService output).
   const SWITCHES: Record<string, Sw> = {
@@ -14,24 +15,28 @@ describe('PlanAccessService', () => {
       ai_workflow_nodes_enabled: false,
       vex_editor_enabled: true,
       auto_accounting_enabled: true,
+      auto_payment_validation_enabled: true,
     },
     'empresarial-pro-monthly': {
       electronic_emission_enabled: true,
       ai_workflow_nodes_enabled: false,
       vex_editor_enabled: false,
       auto_accounting_enabled: false,
+      auto_payment_validation_enabled: false,
     },
     'ia-business': {
       electronic_emission_enabled: true,
       ai_workflow_nodes_enabled: true,
       vex_editor_enabled: true,
       auto_accounting_enabled: true,
+      auto_payment_validation_enabled: true,
     },
     starter: {
       electronic_emission_enabled: null,
       ai_workflow_nodes_enabled: null,
       vex_editor_enabled: null,
       auto_accounting_enabled: null,
+      auto_payment_validation_enabled: null,
     },
   };
   const NONE: Sw = {
@@ -39,6 +44,7 @@ describe('PlanAccessService', () => {
     ai_workflow_nodes_enabled: null,
     vex_editor_enabled: null,
     auto_accounting_enabled: null,
+    auto_payment_validation_enabled: null,
   };
   const EMISSION_OFFERS = [
     { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', price: 89900, currency: 'COP', cycle: 'monthly' },
@@ -53,6 +59,7 @@ describe('PlanAccessService', () => {
     ai_workflow_nodes_enabled: AI_OFFERS,
     vex_editor_enabled: [],
     auto_accounting_enabled: [],
+    auto_payment_validation_enabled: [],
   };
 
   const build = (opts: {
@@ -200,6 +207,7 @@ describe('PlanAccessService', () => {
       ai_workflow_nodes_enabled: false,
       vex_editor_enabled: true,
       auto_accounting_enabled: true,
+      auto_payment_validation_enabled: true,
     });
     const withUndefined = build({
       planByStore: { 1: 'vendix-impulsa', 2: 'starter' },
@@ -210,6 +218,7 @@ describe('PlanAccessService', () => {
       ai_workflow_nodes_enabled: null,
       vex_editor_enabled: true,
       auto_accounting_enabled: true,
+      auto_payment_validation_enabled: true,
     });
     await expect(build({ orgStores: [] }).svc.organizationState(9)).resolves.toMatchObject({
       blocked: [],

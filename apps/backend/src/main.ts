@@ -475,6 +475,9 @@ async function bootstrapApi(role: VendixProcessRole) {
       'x-store-id',
       'Idempotency-Key',
       'idempotency-key',
+      // QUI-1492: enlace de la tarjeta de fidelidad y teléfono que la activa.
+      'X-Loyalty-Card',
+      'X-Loyalty-Device',
     ],
     // `exposedHeaders` es lo único que permite al JS del navegador LEER una
     // cabecera de respuesta cross-origin: sin listarla aquí, fetch/XHR la

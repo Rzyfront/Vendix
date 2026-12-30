@@ -148,6 +148,9 @@ export class SubscriptionAdminService {
     if (typeof d.auto_accounting_enabled === 'boolean') {
       payload['auto_accounting_enabled'] = d.auto_accounting_enabled;
     }
+    if (typeof d.auto_payment_validation_enabled === 'boolean') {
+      payload['auto_payment_validation_enabled'] = d.auto_payment_validation_enabled;
+    }
     // QUI-1093: empty = `null` (unlimited); never coerced to 0.
     if (d.max_concurrent_sessions !== undefined) {
       const sessions = Number(d.max_concurrent_sessions);
@@ -298,6 +301,7 @@ export class SubscriptionAdminService {
       // QUI-1092: column defaults when an old payload omits them.
       vex_editor_enabled: raw.vex_editor_enabled !== false,
       auto_accounting_enabled: raw.auto_accounting_enabled === true,
+      auto_payment_validation_enabled: raw.auto_payment_validation_enabled === true,
       max_concurrent_sessions:
         typeof raw.max_concurrent_sessions === 'number' && raw.max_concurrent_sessions > 0
           ? raw.max_concurrent_sessions

@@ -924,7 +924,10 @@ export class ScheduledOrdersService {
         : null;
     const pending_delivery_count = pending_delivery?.orderItemIds.length ?? 0;
     // QUI-1507 — lo que solo va en papel ofrece el envío, pero no cambia el estado.
-    const pending_paper_count = pending_delivery?.paperItemIds?.length ?? 0;
+    // En híbrida un producto puede ir a la pantalla y al papel: cuenta una vez.
+    const pending_paper_count = (pending_delivery?.paperItemIds ?? []).filter(
+      (id) => !pending_delivery!.orderItemIds.includes(id),
+    ).length;
     return row
       ? {
           ...shapeScheduledOrderLines(row),

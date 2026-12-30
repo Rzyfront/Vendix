@@ -27,7 +27,7 @@ import {
   ToastService,
 } from '../../../../../../../shared/components';
 import type { AddressPayload } from '../../../../../../../shared/components';
-import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PaymentMethodsCatalogService } from '../../../../../../../shared/services/payment-methods-catalog.service';
 import type { PaymentMethod } from '../../../../../../../shared/models/payment-method.model';
 import { customerDisplayName } from '../../../../../../../shared/utils/customer-display-name.util';
@@ -42,7 +42,7 @@ import { PosCustomerSelectorComponent } from '../../../../pos/components/pos-cus
 import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
 import { PosVariantSelectorComponent } from '../../../../pos/components/pos-variant-selector/pos-variant-selector.component';
 import { PosShippingStepComponent } from '../../../../pos/components/pos-checkout-shell/steps/pos-shipping-step.component';
-import type { CartState } from '../../../../pos/models/cart.model';
+import type { CartItem, CartState } from '../../../../pos/models/cart.model';
 import type { PosCustomer } from '../../../../pos/models/customer.model';
 import type { PosShippingMethod } from '../../../../pos/models/shipping.model';
 import { POS_CART_ISOLATED, PosCartService } from '../../../../pos/services/pos-cart.service';
@@ -58,6 +58,7 @@ import {
   customerTierPrompt,
   followUpRestorePrompt,
 } from '../../../../pos/utils/customer-tier-prompt.util';
+import { formatSaleQuantity, isSaleUnitLine } from '../../../../pos/utils/line-units.util';
 import type { PriceTier } from '../../../../price-tiers/interfaces';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { KitchenTicketPrintService } from '../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
@@ -76,6 +77,17 @@ import {
   splitProfileName,
   timeLabel,
 } from '../crm-inbox.utils';
+import { ChatOrderBookingComponent } from './chat-order-booking.component';
+import {
+  ChatBookingForm,
+  ChatOrderTarget,
+  bookingIssue,
+  bookingPhrases,
+  bookingRequest,
+  bookingWhen,
+  emptyBooking,
+  readBooking,
+} from './chat-order-booking.utils';
 import { ChatOrderCartService, ChatOrderPricedLine } from './chat-order-cart.service';
 import { ChatOrderLineComponent } from './chat-order-line.component';
 import {
@@ -92,14 +104,36 @@ import {
   withProduct,
 } from './chat-order-lines.utils';
 import { ChatOrderPaymentsComponent } from './chat-order-payments.component';
-import type { ChatOrderAiStatus, ChatOrderDraft, ChatOrderRef, CreateChatOrderResult } from './chat-order.interface';
-import { MAX_ORDER_MESSAGES, isOrderSource, mediaLabel, mediaOf } from './chat-order-messages.utils';
+import type {
+  ChatBookingRef,
+  ChatOrderAiStatus,
+  ChatOrderDraft,
+  ChatOrderRef,
+  CreateChatBookingResult,
+  CreateChatOrderResult,
+} from './chat-order.interface';
+import {
+  MAX_ORDER_MESSAGES,
+  type OrderSources,
+  isOrderSource,
+  mediaLabel,
+  mediaOf,
+  sameSources,
+} from './chat-order-messages.utils';
 
 const ALREADY_EXISTS = 'CRM_INBOX_007';
 const DUPLICATE_ORDER = 'CRM_CHAT_ORDER_002';
+const SIMILAR_BOOKING = 'CRM_CHAT_BOOKING_002';
 const OUT_OF_HOURS = 'CRM_CHAT_ORDER_005';
+/** Same limit as the alias of the register. */
+const MAX_ALIAS = 100;
+const MAX_NOTE = 500;
+/** Room left in the note for «Teléfono de contacto». */
+const PHONE_NOTE = 60;
 
 type DeliveryMode = 'pickup' | 'delivery';
+/** Blocks of the window; each one is `#chat-order-<section>` on screen. */
+type OrderSection = 'messages' | 'booking' | 'products' | 'customer' | 'delivery' | 'payment';
 
 /**
  * QUI-1312 · Order proposed from the messages the person selected. The reading
@@ -121,6 +155,7 @@ type DeliveryMode = 'pickup' | 'delivery';
     ModalComponent,
     SelectorComponent,
     CurrencyPipe,
+    ChatOrderBookingComponent,
     ChatOrderLineComponent,
     ChatOrderPaymentsComponent,
     ContactMatchModalComponent,
@@ -138,6 +173,7 @@ type DeliveryMode = 'pickup' | 'delivery';
     ChatOrderCartService,
   ],
   templateUrl: './chat-order-modal.component.html',
+  styleUrl: './chat-order-modal.component.scss',
 })
 export class ChatOrderModalComponent implements OnInit {
   private readonly inbox = inject(CrmInboxService);
@@ -154,6 +190,7 @@ export class ChatOrderModalComponent implements OnInit {
   private readonly orders = inject(StoreOrdersService);
   private readonly kitchenPrint = inject(KitchenTicketPrintService);
   private readonly toast = inject(ToastService);
+  private readonly money = inject(CurrencyFormatService);
   private readonly injector = inject(Injector);
 
   readonly conversation = input.required<CrmConversation>();
@@ -163,15 +200,19 @@ export class ChatOrderModalComponent implements OnInit {
   readonly canCreateCustomer = input(false);
 
   readonly closed = output<void>();
-  readonly created = output<CreateChatOrderResult>();
+  readonly created = output<CreateChatOrderResult | CreateChatBookingResult>();
   readonly customerChanged = output<CrmConversation>();
 
   // ── Messages ──────────────────────────────────────────────────────────────
   /** Kept apart: a refresh of the chat never drops a chosen message. */
   private readonly known = signal<ReadonlyMap<number, CrmMessage>>(new Map());
   protected readonly selectedIds = signal<number[]>([]);
+  /** Chosen messages with the text they have now. */
+  private readonly selectedSources = computed<OrderSources>(
+    () => new Map(this.selectedIds().map((id) => [id, this.known().get(id)?.body ?? ''])),
+  );
   /** Messages the proposal on screen was made with. */
-  private readonly readIds = signal<number[]>([]);
+  private readonly readSources = signal<OrderSources>(new Map());
   /**
    * Messages the order comes from: the ones read plus the ones the AI could not
    * read, because the person may have completed the order from them.
@@ -192,15 +233,20 @@ export class ChatOrderModalComponent implements OnInit {
     ),
   );
   protected readonly selectionChanged = computed(
-    () => [...this.selectedIds()].sort().join() !== [...this.readIds()].sort().join(),
+    () => !sameSources(this.selectedSources(), this.readSources()),
   );
   /** Messages of the last reading, also when the AI could not read them. */
-  private readonly triedIds = signal<number[]>([]);
-  /** Messages were added or removed and the order was not made again with them. */
+  private readonly triedSources = signal<OrderSources>(new Map());
+  /** Messages were added, removed or edited and the order was not made again with them. */
   private readonly unreadChange = computed(
     () =>
-      this.selectionChanged() &&
-      [...this.selectedIds()].sort().join() !== [...this.triedIds()].sort().join(),
+      this.selectionChanged() && !sameSources(this.selectedSources(), this.triedSources()),
+  );
+  /** QUI-1517: the customer edited a chosen message after it was read. */
+  protected readonly editedSinceRead = computed(() =>
+    [...this.selectedSources()].some(
+      ([id, text]) => this.triedSources().has(id) && this.triedSources().get(id) !== text,
+    ),
   );
   protected readonly canAddMessage = computed(() => this.selectedIds().length < MAX_ORDER_MESSAGES);
 
@@ -232,6 +278,93 @@ export class ChatOrderModalComponent implements OnInit {
       return `${types.map(mediaLabel).join(' y ')}${at}`;
     }),
   );
+
+  // ── Reservation (QUI-1516) ────────────────────────────────────────────────
+  protected readonly target = signal<ChatOrderTarget>('order');
+  private targetTouched = false;
+  protected readonly targets: Array<{ value: ChatOrderTarget; label: string }> = [
+    { value: 'order', label: 'Orden' },
+    { value: 'booking', label: 'Reserva' },
+    { value: 'both', label: 'Las dos' },
+  ];
+  protected readonly wantsOrder = computed(() => this.target() !== 'booking');
+  protected readonly wantsBooking = computed(() => this.target() !== 'order');
+  protected readonly booking = signal<ChatBookingForm>(emptyBooking());
+  /** The agenda says the hour on screen is not free. */
+  protected readonly bookingBusy = signal(false);
+  /** The reservation was created and the order was not: only the order is missing. */
+  protected readonly bookingDone = signal<CreateChatBookingResult | null>(null);
+  private readonly pendingBooking = computed(() => this.wantsBooking() && !this.bookingDone());
+  /** Services of the store that are booked; null when there is nothing to offer. */
+  protected readonly bookingOptions = computed(() => {
+    const options = this.draft()?.booking_options;
+    return options?.services.length ? options : null;
+  });
+  protected readonly bookingToday = computed(() => this.draft()?.today ?? '');
+  protected readonly bookingPhrase = computed(() => this.draft()?.reservation?.phrase ?? null);
+  /** Data of the reservation written in other messages. */
+  protected readonly bookingPhrases = computed(() => bookingPhrases(this.draft()?.reservation));
+  /** The server found similar reservations: only the person decides to make another one. */
+  protected readonly similarBookings = signal<ChatBookingRef[] | null>(null);
+  protected readonly existingBookings = computed(
+    () => this.similarBookings() ?? this.draft()?.existing_bookings ?? [],
+  );
+  protected readonly similarText = computed(() => {
+    const said = this.similarBookings()
+      ? 'Ya hay una reserva parecida'
+      : 'De esta conversación ya salió una reserva';
+    const found = this.existingBookings().map(
+      (booking) => `${booking.booking_number} (${bookingWhen(booking)})`,
+    );
+    return `${[said, found.join('; ')].filter(Boolean).join(': ')}.`;
+  });
+  /** Reservations sent whose answer never came: one of them may have been created. */
+  private readonly unansweredBookings = new Set<string>();
+  /**
+   * What the messages say and the reservation has no field for: it is written
+   * in its note. With an order too, the payment and the note are of the order.
+   */
+  protected readonly bookingExtras = computed(() => {
+    const contact = this.contactPhone()?.trim();
+    const { address = null, city = null } = this.draft()?.delivery ?? {};
+    const place = address && city && !clean(address).includes(clean(city)) ? `${address}, ${city}` : address;
+    const alone = !this.wantsOrder();
+    const payment = alone ? this.agreedText() : null;
+    const note = alone ? this.orderNote().trim() : '';
+    return [
+      contact && !samePhone(this.customer()?.phone, contact) ? `Teléfono de contacto: ${contact}` : null,
+      place && (alone || this.booking().scheduled?.service_location_type === 'home') ? `Dirección: ${place}` : null,
+      payment ? `Pago acordado: ${payment}` : null,
+      note && !clean(this.booking().note).includes(clean(note)) ? note : null,
+    ].filter((text): text is string => !!text);
+  });
+  /** The messages ask for a reservation this window cannot create. */
+  protected readonly bookingUnavailable = computed(() => {
+    const draft = this.draft();
+    if (!draft?.reservation || this.bookingOptions()) return null;
+    return draft.booking_options
+      ? 'La tienda todavía no tiene servicios que se reserven: crea uno en Productos para agendarla.'
+      : 'No tienes permiso para crear reservas.';
+  });
+  protected readonly bookingService = computed(
+    () => this.bookingOptions()?.services.find(({ id }) => id === this.booking().product_id) ?? null,
+  );
+  /** Number of each section, as they are on screen. */
+  protected readonly numbers = computed(() => {
+    const booking = this.pendingBooking() ? 1 : 0;
+    const order = this.wantsOrder() ? 1 : 0;
+    return {
+      booking: 1,
+      products: booking + 1,
+      customer: booking + order + 1,
+      delivery: booking + 3,
+      payment: booking + 4,
+    };
+  });
+  protected readonly actionLabel = computed(() => {
+    if (!this.pendingBooking()) return 'Crear orden';
+    return this.wantsOrder() ? 'Crear orden y reserva' : 'Crear reserva';
+  });
 
   // ── Products ──────────────────────────────────────────────────────────────
   protected readonly lines = signal<ChatOrderLine[]>([]);
@@ -280,9 +413,36 @@ export class ChatOrderModalComponent implements OnInit {
   private readonly tierAsked = new Set<string>();
   protected readonly noun = computed(() => contactNoun(this.conversation()));
   protected readonly customerName = computed(() => customerDisplayName(this.customer(), 'Cliente'));
+  /** Name or reference instead of a customer: one or the other, as at the register. */
+  protected readonly aliasMode = signal(false);
+  protected readonly alias = signal('');
+  /** Written or removed by the person: another reading never brings it back. */
+  private aliasTouched = false;
+  protected readonly canUseAlias = computed(
+    () => this.settings.pos()?.allow_alias_sales === true,
+  );
+  /** A reservation is always of a registered customer. */
+  protected readonly usingAlias = computed(() => this.aliasMode() && !this.wantsBooking());
+  protected readonly orderAlias = computed(() => (this.usingAlias() ? this.alias().trim() : ''));
+  /** Phone of the chat for a delivery whose order has no customer with one. */
+  private readonly chatPhone = computed(() => contactPrefill(this.conversation()).phone || null);
+  /** Phone the messages give to be called (QUI-1516); null while there is none. */
+  protected readonly contactPhone = signal<string | null>(null);
+  private contactPhoneTouched = false;
+  /** The order says it when neither its customer nor its address has that phone. */
+  protected readonly phoneNote = computed(() => {
+    const said = this.contactPhone()?.trim();
+    if (!said) return null;
+    const carried =
+      this.wantsOrder() && this.delivery() === 'delivery'
+        ? this.step()?.address()?.phone_number
+        : this.customer()?.phone;
+    return samePhone(carried, said) ? null : `Teléfono de contacto: ${said}`;
+  });
   /** Same rule the server applies to an order of the POS. */
   protected readonly customerRequired = computed(
     () =>
+      this.wantsBooking() ||
       this.delivery() === 'delivery' ||
       ((this.settings.checkout()?.require_customer_data ?? true) &&
         this.settings.pos()?.allow_anonymous_sales !== true),
@@ -294,6 +454,8 @@ export class ChatOrderModalComponent implements OnInit {
   /** Kept mounted once used: going to «Recoger» and back keeps the address. */
   protected readonly deliveryUsed = signal(false);
   private readonly shippingMethods = signal<PosShippingMethod[] | null>(null);
+  protected readonly shippingFailed = signal(false);
+  protected readonly loadingShipping = signal(false);
   protected readonly homeMethods = computed(() =>
     (this.shippingMethods() ?? []).filter((method) => method.type !== 'pickup'),
   );
@@ -356,12 +518,36 @@ export class ChatOrderModalComponent implements OnInit {
       ? []
       : (this.draft()?.payments ?? []).filter((payment) => payment.store_payment_method_id === null);
   });
+  /** Payment the messages or the person chose; never the default one. */
+  private readonly agreedText = computed(() => {
+    const said = this.draft()?.payments ?? [];
+    const rows =
+      this.settledPayments() !== null
+        ? this.paymentRows().map((row) => ({ ...row, method: '' }))
+        : said.map(({ store_payment_method_id, amount, method }) => ({
+            method_id: store_payment_method_id,
+            amount,
+            method,
+          }));
+    return rows
+      .map(({ method_id, amount, method }) => {
+        const name = this.paymentOptions().find(({ value }) => value === method_id)?.label ?? method;
+        return name && amount !== null ? `${name} ${this.money.format(amount)}` : name;
+      })
+      .filter(Boolean)
+      .join(' y ');
+  });
   protected readonly paymentPhrases = computed(() => [
     ...new Set((this.draft()?.payments ?? []).map((payment) => payment.phrase).filter(Boolean)),
   ]);
 
   // ── Order ─────────────────────────────────────────────────────────────────
   protected readonly orderNote = signal('');
+  protected readonly noteLimit = computed(() => (this.phoneNote() ? MAX_NOTE - PHONE_NOTE : MAX_NOTE));
+  /** What the order keeps: the note on screen and the phone to call. */
+  private readonly fullNote = computed(() =>
+    [this.orderNote(), this.phoneNote()].filter(Boolean).join('\n'),
+  );
   private readonly noteTouched = signal(false);
   /** Note of the messages the one on screen already answers to. */
   private readonly settledNote = signal<string | null>(null);
@@ -383,6 +569,7 @@ export class ChatOrderModalComponent implements OnInit {
     () => this.delivery() === 'delivery' && !(this.step()?.canConfirm() ?? false),
   );
   protected readonly total = computed(() => this.cart.total() + this.shippingCost());
+  protected readonly summaryOpen = signal(false);
   protected readonly creating = signal(false);
   /** Closing in the middle would hide whether the order was created. */
   protected readonly canClose = () => !this.creating();
@@ -396,6 +583,85 @@ export class ChatOrderModalComponent implements OnInit {
   private readonly unanswered = new Set<string>();
   /** One id per opening: a double click or a retry never creates two orders. */
   private readonly requestId = newClientRequestId();
+
+  // ── What is missing ───────────────────────────────────────────────────────
+  private readonly messagesIssue = computed(() => {
+    if (!this.unreadChange()) return null;
+    if (!this.selectedIds().length) return 'Elige al menos un mensaje del cliente.';
+    const reason = this.editedSinceRead() ? 'El cliente editó un mensaje' : 'Cambiaste los mensajes';
+    return `${reason}: toca «Volver a armar» antes de crear la ${this.wantsOrder() ? 'orden' : 'reserva'}.`;
+  });
+  private readonly productsIssue = computed(() => {
+    const lines = this.lines();
+    if (!lines.length) return 'Agrega al menos un producto.';
+    const dropped = lines.find((line) => line.dropped === 'ask');
+    if (dropped) {
+      const name = this.cart.product(dropped.product_id)?.name || dropped.product_text;
+      return `Los mensajes ya no piden «${name}»: quítalo o déjalo.`;
+    }
+    return (
+      lines.map((line) => this.priced().get(line.key)?.issue).find((value) => !!value)?.text ?? null
+    );
+  });
+  private readonly bookingMissing = computed(() =>
+    bookingIssue(this.booking(), this.bookingService(), this.bookingToday(), this.bookingBusy()),
+  );
+  private readonly customerIssue = computed(() => {
+    if (this.pendingBooking()) {
+      return this.customer() ? null : 'La reserva necesita un cliente: elige o créalo.';
+    }
+    if (!this.customerRequired() || this.customer() || this.orderAlias()) return null;
+    if (this.aliasMode()) return 'Escribe el nombre o referencia de quien recibe.';
+    return this.canUseAlias()
+      ? 'Elige o crea el cliente, o usa un alias.'
+      : 'Elige o crea el cliente de la orden.';
+  });
+  private readonly deliveryIssue = computed(() => {
+    if (this.delivery() !== 'delivery') return null;
+    if (this.shippingFailed()) return 'No se pudieron cargar los métodos de domicilio: vuelve a intentarlo.';
+    if (!this.methodsLoaded()) return 'Espera a que carguen los métodos de domicilio.';
+    const step = this.step();
+    if (!step || !this.homeMethods().length) {
+      return 'La tienda no tiene métodos de domicilio activos.';
+    }
+    if (step.quoteResolving()) return 'Espera a que termine el cálculo del envío.';
+    if (step.canConfirm()) return null;
+    const failure = step.quoteFailure();
+    if (failure === 'unlocated') return 'Marca la dirección en el mapa para calcular el envío.';
+    if (failure === 'no_rate') return 'No hay tarifa de envío para esa dirección: revísala o cambia el método.';
+    if (failure === 'error') return 'No se pudo calcular el envío: vuelve a intentarlo.';
+    const address = step.address();
+    if (!address?.address_line1) return 'Escribe la dirección del domicilio.';
+    if (!address.city || !address.state_province) return 'Elige el departamento y la ciudad del domicilio.';
+    if (!address.phone_number?.trim()) return 'Escribe el teléfono de quien recibe.';
+    return 'Completa los datos del domicilio.';
+  });
+  private readonly paymentIssue = computed(() => paymentsIssue(this.paymentRows(), this.total()));
+  /** First thing missing, in the order of the screen: while there is one nothing can be created. */
+  protected readonly issue = computed<{ section: OrderSection; text: string } | null>(() => {
+    const order = this.wantsOrder();
+    const found: Array<[OrderSection, string | null]> = [
+      ['messages', this.messagesIssue()],
+      ['booking', this.pendingBooking() ? this.bookingMissing() : null],
+      ['products', order ? this.productsIssue() : null],
+      ['customer', this.customerIssue()],
+      ['delivery', order ? this.deliveryIssue() : null],
+      ['payment', order ? this.paymentIssue() : null],
+    ];
+    const first = found.find(([, text]) => text !== null);
+    return first ? { section: first[0], text: first[1]! } : null;
+  });
+  protected readonly ready = computed<Record<Exclude<OrderSection, 'messages'>, boolean>>(() => ({
+    booking: !this.bookingMissing(),
+    products: !this.productsIssue(),
+    customer: !!this.customer() || !!this.orderAlias(),
+    delivery: !this.deliveryIssue(),
+    payment: !this.paymentIssue() && this.paymentRows().every((row) => row.method_id !== null),
+  }));
+  /** Something is still arriving: neither ready to create nor missing anything. */
+  protected readonly waiting = computed(
+    () => this.loading() || this.customerLoading() || this.tierLoading(),
+  );
   private seq = 0;
   private destroyed = false;
 
@@ -406,19 +672,13 @@ export class ChatOrderModalComponent implements OnInit {
     });
     effect(() => {
       const messages = this.messages();
-      untracked(() =>
-        this.known.update((map) => {
-          const next = new Map(map);
-          for (const message of messages) next.set(message.id, message);
-          return next;
-        }),
-      );
+      untracked(() => this.remember(messages));
     });
     // The cart follows whatever is on screen; it is synchronous and local.
     effect(() => {
       const lines = this.lines();
       const customer = this.customer();
-      const note = this.orderNote();
+      const note = this.fullNote();
       untracked(() => this.rebuild(lines, customer, note));
     });
     // Customer of the conversation, also when it is linked while this is open.
@@ -448,7 +708,8 @@ export class ChatOrderModalComponent implements OnInit {
       const step = this.step();
       const text = this.draft()?.delivery.address ?? null;
       const customer = this.customer()?.id ?? null;
-      if (!step || this.customerLoading() || (!text && !untracked(this.handAddress))) return;
+      const fallbackPhone = !customer ? (untracked(this.contactPhone) || this.chatPhone()) : null;
+      if (!step || this.customerLoading() || (!text && !untracked(this.handAddress) && !fallbackPhone)) return;
       if (!step.selectedShippingMethod() || !step.methodsLoaded()) return;
       step.addressScope();
       const timer = setTimeout(() => this.placeAddress(step, text, customer));
@@ -462,8 +723,18 @@ export class ChatOrderModalComponent implements OnInit {
   }
 
   // ── Reading ───────────────────────────────────────────────────────────────
+  private remember(messages: CrmMessage[]): void {
+    this.known.update((map) => {
+      const next = new Map(map);
+      for (const message of messages) next.set(message.id, message);
+      return next;
+    });
+  }
+
   private async start(): Promise<void> {
     if (this.destroyed) return;
+    // The first reading needs their text, and the effect has not run yet.
+    this.remember(this.messages());
     this.selectedIds.set([...this.initialIds()].slice(0, MAX_ORDER_MESSAGES));
     void this.loadMethods();
     void this.loadShipping();
@@ -475,6 +746,8 @@ export class ChatOrderModalComponent implements OnInit {
   protected async read(): Promise<void> {
     const ids = this.selectedIds();
     if (!ids.length) return;
+    // Taken before asking: an edit that arrives meanwhile may not be read.
+    const sources = this.selectedSources();
     const seq = ++this.seq;
     this.loading.set(true);
     this.addingMessages.set(false);
@@ -486,7 +759,7 @@ export class ChatOrderModalComponent implements OnInit {
       this.toast.error(parseApiError(error).userMessage);
     }
     if (seq !== this.seq) return;
-    this.triedIds.set(ids);
+    this.triedSources.set(sources);
     if (!draft) {
       // The window opens anyway: the order can be filled by hand.
       this.draft.update((current) => current ?? emptyDraft(this.conversation().id));
@@ -526,17 +799,62 @@ export class ChatOrderModalComponent implements OnInit {
     this.draft.set(draft);
     this.keptAfter.set(null);
     if (!failed) this.readOnce = true;
-    this.readIds.set(ids);
+    this.readSources.set(sources);
     this.usedIds.set(ids);
     this.duplicates.set(null);
+    this.similarBookings.set(null);
     if (!this.noteTouched()) {
       this.orderNote.set(draft.order_note ?? '');
       this.settledNote.set(draft.order_note);
     }
+    if (!this.contactPhoneTouched) this.contactPhone.set(draft.customer.phone);
+    this.applyReservation(draft);
     if (!this.deliveryTouched) this.applyDelivery(draft.delivery.type === 'delivery' ? 'delivery' : 'pickup');
     this.applyPayments();
     this.loading.set(false);
     this.offerTier();
+  }
+
+  /** What the messages ask for, until the person chooses what to create. */
+  private applyReservation(draft: ChatOrderDraft): void {
+    // Half of it is already created: what is missing does not change.
+    if (this.bookingDone()) return;
+    this.booking.update((form) => readBooking(form, draft.reservation));
+    if (!draft.booking_options?.services.length) {
+      this.target.set('order');
+    } else if (!this.targetTouched) {
+      this.target.set(!draft.reservation ? 'order' : draft.lines.length ? 'both' : 'booking');
+    }
+    // Who writes gave a name and is not a customer yet: it is the alias of the order.
+    const name = draft.customer.name?.trim();
+    if (
+      name &&
+      this.target() === 'order' &&
+      this.canUseAlias() &&
+      !this.customerTouched &&
+      !this.aliasTouched &&
+      !this.customer() &&
+      !this.conversation().customer
+    ) {
+      this.alias.set(name.slice(0, MAX_ALIAS));
+      this.aliasMode.set(true);
+    }
+  }
+
+  protected chooseTarget(target: ChatOrderTarget): void {
+    this.targetTouched = true;
+    this.target.set(target);
+  }
+
+  protected setBooking(form: ChatBookingForm): void {
+    this.booking.set(form);
+    this.similarBookings.set(null);
+  }
+
+  /** The calendar also lets choose the customer. */
+  protected useBookingCustomer(id: number): void {
+    this.customerTouched = true;
+    void this.loadCustomer(id);
   }
 
   private keepUnread(ids: number[]): void {
@@ -649,7 +967,50 @@ export class ChatOrderModalComponent implements OnInit {
   protected pickCustomer(customer: PosCustomer | null): void {
     this.customerTouched = true;
     this.searchingCustomer.set(false);
+    this.setCustomer(customer);
+  }
+
+  /** «Usar un alias»: the order has a name and no registered customer. */
+  protected startAlias(): void {
+    const name = this.draft()?.customer.name || this.conversation().contact_name || '';
+    this.customerTouched = true;
+    this.searchingCustomer.set(false);
+    this.customer.set(null);
+    this.alias.update((current) => current || name.trim().slice(0, MAX_ALIAS));
+    this.aliasMode.set(true);
+  }
+
+  /** Corrected phone: the delivery that already had the one before takes it too. */
+  protected setContactPhone(value: string): void {
+    const phone = value.trim();
+    const before = this.contactPhone();
+    if (phone === (before ?? '')) return;
+    this.contactPhoneTouched = true;
+    this.contactPhone.set(phone);
+    const step = this.step();
+    const address = step?.address();
+    if (!phone || !before || !step || !address || !samePhone(address.phone_number, before)) return;
+    const corrected: AddressPayload = { ...address, phone_number: phone };
+    this.handAddress.update((hand) => hand && { ...hand, address: corrected, saved: false });
+    step.prefillTypedAddress(corrected);
+  }
+
+  protected setAlias(value: string): void {
+    this.aliasTouched = true;
+    this.alias.set(value);
+  }
+
+  protected stopAlias(): void {
+    this.aliasTouched = true;
+    this.aliasMode.set(false);
+    const id = this.conversation().customer?.id;
+    if (id) void this.loadCustomer(id);
+  }
+
+  private setCustomer(customer: PosCustomer | null): void {
+    if (customer) this.aliasMode.set(false);
     this.customer.set(customer);
+    this.similarBookings.set(null);
   }
 
   protected openCreate(): void {
@@ -659,7 +1020,7 @@ export class ChatOrderModalComponent implements OnInit {
       ...contactPrefill(this.conversation()),
       ...(read?.name ? splitProfileName(read.name) : {}),
       ...(read?.document ? { document_number: read.document } : {}),
-      ...(read?.phone ? { phone: read.phone } : {}),
+      ...(this.contactPhone() ? { phone: this.contactPhone()! } : {}),
       ...(read?.email ? { email: read.email } : {}),
     });
     this.createOpen.set(true);
@@ -732,7 +1093,7 @@ export class ChatOrderModalComponent implements OnInit {
     const customer = await firstValueFrom(this.posCustomers.fetchCustomerById(id));
     if (this.destroyed) return;
     this.customerLoading.set(false);
-    if (customer) this.customer.set(customer);
+    if (customer) this.setCustomer(customer);
     else this.toast.error('No pudimos cargar el cliente. Búscalo para la orden.');
   }
 
@@ -755,7 +1116,7 @@ export class ChatOrderModalComponent implements OnInit {
   /** Same question as the register, once per product, when both are ready. */
   private offerTier(): void {
     if (this.loading() || this.tierLoading()) return;
-    this.rebuild(this.lines(), this.customer(), this.orderNote());
+    this.rebuild(this.lines(), this.customer(), this.fullNote());
     const prompt = customerTierPrompt({
       items: this.cart.tierItems().filter(({ id }) => !this.tierAsked.has(id)),
       previousTier: this.previousTier,
@@ -820,9 +1181,9 @@ export class ChatOrderModalComponent implements OnInit {
   }
 
   // ── Delivery ──────────────────────────────────────────────────────────────
-  protected readonly deliveryOptions: Array<{ mode: DeliveryMode; label: string; icon: string }> = [
-    { mode: 'pickup', label: 'Recoger en tienda', icon: 'store' },
-    { mode: 'delivery', label: 'Domicilio', icon: 'truck' },
+  protected readonly deliveryOptions: Array<{ mode: DeliveryMode; label: string; hint: string; icon: string }> = [
+    { mode: 'pickup', label: 'Recoger en tienda', hint: 'El cliente pasa por el pedido', icon: 'store' },
+    { mode: 'delivery', label: 'Domicilio', hint: 'Se envía a la dirección del cliente', icon: 'truck' },
   ];
 
   protected chooseDelivery(mode: DeliveryMode): void {
@@ -857,7 +1218,7 @@ export class ChatOrderModalComponent implements OnInit {
       address,
       saved: step.addressId() !== null,
       customer: customer?.id ?? null,
-      phone: customer?.phone ?? null,
+      phone: customer ? (customer.phone ?? null) : this.chatPhone(),
     });
   }
 
@@ -883,7 +1244,8 @@ export class ChatOrderModalComponent implements OnInit {
       // It is the address of this order, also with another customer. A saved
       // one belongs to its customer, unless it is the one of the messages.
       if (line && (!hand.saved || sameText(line, text ?? ''))) {
-        const phone = this.customer()?.phone || null;
+        const receiver = this.customer();
+        const phone = this.contactPhone() || (receiver ? receiver.phone || null : this.chatPhone());
         const own = hand.address.phone_number;
         const address: AddressPayload = {
           ...hand.address,
@@ -895,7 +1257,25 @@ export class ChatOrderModalComponent implements OnInit {
       }
       this.handAddress.set(null);
     }
-    if (!text) return;
+    if (!text) {
+      // Without an address in the messages, a delivery with alias still starts with the chat phone.
+      const phone = !customer ? (this.contactPhone() || this.chatPhone()) : null;
+      if (phone && !step.address() && !step.addressByHand()) {
+        const only = step.addressScope()?.single_municipality ?? null;
+        step.prefillTypedAddress({
+          address_line1: null,
+          address_line2: null,
+          city: only?.city ?? null,
+          state_province: only?.state_province ?? null,
+          country_code: only?.country_code || 'CO',
+          postal_code: null,
+          phone_number: phone,
+          latitude: null,
+          longitude: null,
+        });
+      }
+      return;
+    }
     const read = this.draft();
     const said = read?.delivery.city ?? null;
     const before = this.placed();
@@ -921,17 +1301,29 @@ export class ChatOrderModalComponent implements OnInit {
       state_province: scope?.state_province ?? null,
       country_code: scope?.country_code || 'CO',
       postal_code: null,
-      phone_number: this.customer()?.phone || read?.customer.phone || null,
+      phone_number:
+        this.contactPhone() ||
+        this.customer()?.phone ||
+        (this.customer() ? null : this.chatPhone()),
       latitude: null,
       longitude: null,
     });
   }
 
-  private async loadShipping(): Promise<void> {
+  protected async loadShipping(): Promise<void> {
+    if (this.loadingShipping()) return;
+    this.loadingShipping.set(true);
     try {
-      this.shippingMethods.set(await firstValueFrom(this.shipping.getShippingMethods()));
+      const methods = await firstValueFrom(this.shipping.getShippingMethods());
+      if (this.destroyed) return;
+      this.shippingFailed.set(false);
+      this.shippingMethods.set(methods);
     } catch {
+      if (this.destroyed) return;
+      this.shippingFailed.set(true);
       this.shippingMethods.set([]);
+    } finally {
+      if (!this.destroyed) this.loadingShipping.set(false);
     }
   }
 
@@ -985,57 +1377,34 @@ export class ChatOrderModalComponent implements OnInit {
     this.orderNote.set(note ?? '');
   }
 
-  /** First thing missing, in the order of the screen. */
-  private firstIssue(): { section: string; text: string } | null {
-    if (this.unreadChange()) {
-      return {
-        section: 'messages',
-        text: this.selectedIds().length
-          ? 'Cambiaste los mensajes: toca «Volver a armar» antes de crear la orden.'
-          : 'Elige al menos un mensaje del cliente.',
-      };
-    }
-    if (!this.lines().length) {
-      return { section: 'products', text: 'Agrega al menos un producto.' };
-    }
-    const dropped = this.lines().find((line) => line.dropped === 'ask');
-    if (dropped) {
-      const name = this.cart.product(dropped.product_id)?.name || dropped.product_text;
-      return { section: 'products', text: `Los mensajes ya no piden «${name}»: quítalo o déjalo.` };
-    }
-    const issue = this.lines()
-      .map((line) => this.priced().get(line.key)?.issue)
-      .find((value) => !!value);
-    if (issue) return { section: 'products', text: issue.text };
-    if (this.customerRequired() && !this.customer()) {
-      return { section: 'customer', text: 'Elige o crea el cliente de la orden.' };
-    }
-    if (this.delivery() === 'delivery') {
+  /** Takes the person to what is missing; only then the address shows its errors. */
+  protected showIssue(): void {
+    const issue = this.issue();
+    if (!issue) return;
+    if (issue.section === 'delivery') {
       const step = this.step();
-      if (!step || !this.homeMethods().length) {
-        return { section: 'delivery', text: 'La tienda no tiene métodos de domicilio activos.' };
-      }
-      if (step.quoteResolving()) {
-        return { section: 'delivery', text: 'Espera a que termine el cálculo del envío.' };
-      }
-      if (!step.canConfirm()) {
-        step.showAddressErrors.set(true);
-        step.flashValidation();
-        return { section: 'delivery', text: 'Completa la entrega a domicilio.' };
-      }
+      step?.showAddressErrors.set(true);
+      step?.flashValidation();
     }
-    const payment = paymentsIssue(this.paymentRows(), this.total());
-    return payment ? { section: 'payment', text: payment } : null;
+    document
+      .getElementById(`chat-order-${issue.section}`)
+      ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
-  protected async create(confirmDuplicate = false): Promise<void> {
-    if (this.creating() || this.loading() || this.customerLoading() || this.tierLoading()) return;
-    const issue = this.firstIssue();
+  /** Quantity of the summary, in the unit the cart shows. */
+  protected quantityOf(item: CartItem): string {
+    return item.is_weight_product || isSaleUnitLine(item)
+      ? formatSaleQuantity(item)
+      : `x${item.quantity}`;
+  }
+
+  /** `confirmed`: what the person wants to create again although there is one like it. */
+  protected async create(confirmed?: 'order' | 'booking'): Promise<void> {
+    if (this.creating() || this.waiting()) return;
+    const issue = this.issue();
     if (issue) {
       this.toast.warning(issue.text);
-      document
-        .getElementById(`chat-order-${issue.section}`)
-        ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      this.showIssue();
       return;
     }
     const userId = this.storeContext.getUserId();
@@ -1043,6 +1412,80 @@ export class ChatOrderModalComponent implements OnInit {
       this.toast.error('Usuario no identificado.');
       return;
     }
+    if (this.pendingBooking()) {
+      const booking = await this.createBooking(confirmed === 'booking');
+      if (!booking || this.destroyed) return;
+      if (!this.wantsOrder()) {
+        this.created.emit(booking);
+        return;
+      }
+    }
+    await this.createOrder(userId, confirmed === 'order');
+  }
+
+  /** Null when it was not created; the reason is already on screen. */
+  private async createBooking(confirmDuplicate: boolean): Promise<CreateChatBookingResult | null> {
+    const service = this.bookingService();
+    const customer = this.customer();
+    if (!service || !customer) return null;
+    const request = {
+      ...bookingRequest(this.booking(), service, this.bookingExtras()),
+      customer_id: Number(customer.id),
+    };
+    const content = JSON.stringify(request);
+    this.creating.set(true);
+    try {
+      const booking = await firstValueFrom(
+        this.inbox.createBooking(this.conversation().id, {
+          ...request,
+          message_ids: this.usedIds().length ? this.usedIds() : this.selectedIds(),
+          client_request_id: this.requestId,
+          ...(confirmDuplicate ? { confirm_duplicate: true } : {}),
+        }),
+      );
+      this.bookingDone.set(booking);
+      const at = bookingWhen(booking);
+      // An answer that was lost: what the person corrected afterwards is not in it.
+      const outdated =
+        booking.replayed && [...this.unansweredBookings].some((sent) => sent !== content);
+      if (outdated) {
+        this.toast.warning(
+          `La reserva ${booking.booking_number} ya se había creado para ${at}, sin tus últimos cambios. Revísala en Reservas.`,
+        );
+      } else {
+        this.toast.success(
+          booking.replayed
+            ? `Esta reserva ya se había creado: ${booking.booking_number} (${at})`
+            : `Reserva ${booking.booking_number} creada para ${at}`,
+        );
+      }
+      return booking;
+    } catch (error) {
+      const { errorCode, details, userMessage } = parseApiError(error);
+      if (errorCode === SIMILAR_BOOKING) {
+        const found = (details as { bookings?: ChatBookingRef[] } | null)?.bookings;
+        this.similarBookings.set(Array.isArray(found) ? found : []);
+        this.toast.warning('Ya hay una reserva parecida. Confirma si quieres crear otra.');
+        this.showNotice('chat-order-similar-booking');
+      } else {
+        const status = Number((error as { status?: unknown } | null)?.status) || 0;
+        if (status < 400 || status >= 500) this.unansweredBookings.add(content);
+        this.toast.error(userMessage);
+      }
+      return null;
+    } finally {
+      this.creating.set(false);
+    }
+  }
+
+  /** With the reservation already made, leaving is the same as having created it. */
+  protected close(): void {
+    const booking = this.bookingDone();
+    if (booking) this.created.emit(booking);
+    else this.closed.emit();
+  }
+
+  private async createOrder(userId: number, confirmDuplicate: boolean): Promise<void> {
     const isDelivery = this.delivery() === 'delivery';
     const context = isDelivery ? (this.step()?.buildShippingContext() ?? null) : null;
     const rows = this.paymentRows();
@@ -1061,7 +1504,13 @@ export class ChatOrderModalComponent implements OnInit {
     // Nobody serves it at a table: the kitchen packs it and hands it over from its screen.
     const takeaway = !isDelivery && this.restaurant.isRestaurantMode();
     const sale = {
-      ...this.payments.buildDraftPayload(this.cart.state(), userId, undefined, context, takeaway),
+      ...this.payments.buildDraftPayload(
+        this.cart.state(),
+        userId,
+        this.orderAlias() || undefined,
+        context,
+        takeaway,
+      ),
       ...(isDelivery ? {} : { delivery_type: 'pickup' }),
     };
     const content = JSON.stringify([sale, agreed]);
@@ -1145,7 +1594,7 @@ export class ChatOrderModalComponent implements OnInit {
     // QUI-1507: a printed kitchen ticket may also list products that are not prepared.
     if (
       !retry &&
-      !this.kitchenPrint.printsOnlyNew() &&
+      !this.kitchenPrint.listsUnprepared() &&
       !this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')
     ) {
       return;
@@ -1268,6 +1717,12 @@ function sameShipment(a: CartState, b: CartState): boolean {
       );
     })
   );
+}
+
+/** Same number, with or without the country code. */
+function samePhone(a: string | null | undefined, b: string | null | undefined): boolean {
+  const [one, other] = [a, b].map((value) => (value ?? '').replace(/\D/g, '').slice(-10));
+  return one !== '' && one === other;
 }
 
 function saidPayments(draft: ChatOrderDraft | null): string {

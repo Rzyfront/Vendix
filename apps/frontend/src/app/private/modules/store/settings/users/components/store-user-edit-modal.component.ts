@@ -29,6 +29,7 @@ import {
 } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { Actions, ofType } from '@ngrx/effects';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   InputComponent,
@@ -525,6 +526,7 @@ interface RoleScopeGroup {
                     [hiddenByStore]="hiddenByStore()"
                     [searchable]="true"
                     [appsEnabled]="appsEnabled()"
+                    [loyaltyAvailable]="loyaltyAvailable()"
                     [readOnly]="!canManageUsers()"
                     (valueChange)="onEditorValueChange($event)"
                   />
@@ -925,6 +927,7 @@ export class StoreUserEditModalComponent implements OnChanges {
     return getModulesHiddenByIndustries(this.authFacade.userIndustries());
   });
 
+  protected readonly loyaltyAvailable = inject(AccessGateService).loyaltyAvailable;
   protected readonly appsEnabled = computed(
     () => this.authFacade.storeSettings()?.apps?.enabled === true,
   );

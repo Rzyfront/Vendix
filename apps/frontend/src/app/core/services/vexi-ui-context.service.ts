@@ -60,7 +60,7 @@ export class VexiUiContextService {
       const diagnosis = this.menuFilter.diagnoseModule(entry.key);
       if (diagnosis.visible) {
         visible_modules.push(entry.key);
-      } else {
+      } else if (!diagnosis.unlisted) {
         hidden_modules.push({
           key: entry.key,
           blocked_by: diagnosis.blockedBy ?? 'unknown',

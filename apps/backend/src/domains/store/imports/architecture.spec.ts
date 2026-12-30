@@ -397,6 +397,8 @@ const TRANSACTIONAL: Record<string, string> = {
     SALES_DOC,
   'domains/store/layaway/layaway.controller.ts#LayawayController.modifyInstallments':
     SALES_DOC,
+  'domains/store/loyalty/sales/loyalty-sales.controller.ts#LoyaltySalesController.preview':
+    CART,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.create':
     BOM_DOC,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.replaceItems':
@@ -614,6 +616,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.send':
     SINGLE_RECORD,
+  'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.uploadAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/pipeline/crm-pipeline.controller.ts#CrmPipelineController.uploadAttachment':
@@ -670,6 +674,14 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/invoicing/resolutions/resolutions.controller.ts#ResolutionsController.update':
     SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.create':
+    SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.estimate':
+    READ_ONLY,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.share':
+    SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.update':
+    SINGLE_RECORD,
   'domains/store/manufacturing/plants/manufacturing-plants.controller.ts#ManufacturingPlantsController.create':
     SINGLE_RECORD,
   'domains/store/manufacturing/plants/manufacturing-plants.controller.ts#ManufacturingPlantsController.update':
@@ -689,6 +701,14 @@ const NOT_BULK: Record<string, string> = {
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.addAttachment':
     MEDIA_OR_ATTACHMENT,
   'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.uploadReceipt':
+    PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.correctPayment':
+    PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.pay':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.correct':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.report':
     PAYMENT_PROOF,
   'domains/store/payment-validation/controllers/payment-notice-sources.controller.ts#PaymentNoticeSourcesController.update':
     SINGLE_RECORD,
@@ -832,6 +852,14 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
+  'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.propose':
+    SINGLE_RECORD,
+  'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.requestMedia':
+    SELECTION_ACTION,
+  'domains/superadmin/learning-routes/learning-routes-admin.controller.ts#LearningRoutesAdminController.saveDraft':
+    SINGLE_RECORD,
+  'domains/superadmin/learning-routes/learning-routes-admin.controller.ts#LearningRoutesAdminController.uploadImage':
+    MEDIA_OR_ATTACHMENT,
   'domains/superadmin/notification-sounds/notification-sounds.controller.ts#NotificationSoundsController.create':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/official-fiscal/reference-documents.controller.ts#ReferenceDocumentsController.create':
@@ -893,6 +921,8 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'upload/upload.controller.ts#UploadController.uploadFile':
     MEDIA_OR_ATTACHMENT,
+  'domains/video-library/learning-routes/learning-routes.controller.ts#LearningRoutesController.answerExam':
+    SINGLE_RECORD,
 };
 
 // ---------------------------------------------------------------------------

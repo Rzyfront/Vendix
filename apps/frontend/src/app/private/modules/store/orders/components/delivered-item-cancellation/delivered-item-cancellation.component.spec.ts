@@ -166,6 +166,13 @@ describe('DeliveredItemCancellationComponent (QUI-1440)', () => {
       req.flush({ data: {} });
     });
 
+    it('QUI-1492: si era el premio de la tarjeta, dice que falta su producto', () => {
+      const code = 'LOYALTY_REWARD_PRODUCT_MISSING';
+      open({ subtotal: 60000, tax: 0, tip: 0, new_total: 60000,
+        coupon: { code: 'PREMIO', discount: 0, lost: { error_code: code, message: '' } } });
+      expect(component.couponLoss()?.reason).toBe('lo que queda no trae el producto del premio');
+    });
+
     it('si el servidor lo descubre al confirmar, no cancela y pregunta', () => {
       component.submit(result);
       const first = request();

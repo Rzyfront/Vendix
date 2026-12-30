@@ -109,6 +109,14 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
               </div>
               <div>
                 <h2 class="text-sm font-medium text-text-secondary mb-1">
+                  Validación automática de pagos con IA
+                </h2>
+                <p class="text-text-primary" data-testid="plan-switch-auto-payment-validation">
+                  {{ plan()!.auto_payment_validation_enabled ? 'Incluida' : 'No incluida' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">
                   Usuarios conectados a la vez
                 </h2>
                 <p class="text-text-primary">{{ concurrentSessionsLabel() }}</p>

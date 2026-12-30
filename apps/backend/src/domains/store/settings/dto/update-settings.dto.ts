@@ -41,6 +41,7 @@ import {
   BankReconciliationSettingsDto,
   PaymentVoiceSettingsDto,
   TransferVerificationSettingsDto,
+  ReportedPaymentsSettingsDto,
   CrmSettingsDto,
 } from './settings-schemas.dto';
 import { VOICE_MODES, type VoiceMode } from '../interfaces/store-settings.interface';
@@ -341,6 +342,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => TransferVerificationSettingsDto)
   transfer_verification?: TransferVerificationSettingsDto;
+
+  @ApiProperty({ type: ReportedPaymentsSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ReportedPaymentsSettingsDto)
+  reported_payments?: ReportedPaymentsSettingsDto;
 
   @ApiProperty({ type: ProductOptionsSettingsDto, required: false })
   @IsOptional()

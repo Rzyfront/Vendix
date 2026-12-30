@@ -633,6 +633,14 @@ async function walletMovementEntityId(
       })) ?? null
     );
   }
+  if (reference_type === 'loyalty_reward' && reference_id != null) {
+    // El premio y su retiro están en el mismo libro.
+    return (
+      (await postedOriginEntityId(db, organization_id, [
+        { source_type: 'loyalty.credit_granted', ids: [reference_id] },
+      ])) ?? null
+    );
+  }
   return null;
 }
 

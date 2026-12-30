@@ -81,7 +81,7 @@ interface Figure {
         } @else {
           <p data-testid="campaign-reply-rule">
             «Contestaron» cuenta a quienes escribieron por este mismo canal dentro de los 7 días siguientes a recibirla. Si
-            recibieron dos campañas, cuenta para la última. Pedir la baja («BAJA», «STOP») no cuenta como respuesta{{
+            recibieron dos campañas, cuenta para la última. Pedir la baja («BAJA», «PARAR», «SALIR», «STOP») no cuenta como respuesta{{
               campaign().channel === 'email' ? ', ni los correos automáticos como «fuera de la oficina»' : ''
             }}.
           </p>
