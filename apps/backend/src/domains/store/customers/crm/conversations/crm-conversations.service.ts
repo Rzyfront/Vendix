@@ -1057,11 +1057,15 @@ export class CrmConversationsService {
       media.map(async (item) => {
         const value = (item ?? {}) as Record<string, unknown>;
         const key = typeof value.s3_key === 'string' ? value.s3_key : null;
+        const thumbKey = typeof value.thumb_key === 'string' ? value.thumb_key : null;
         return {
           type: value.type ?? null,
           mime: value.mime ?? null,
           filename: value.filename ?? null,
           url: key ? ((await this.s3.signUrl(key)) ?? null) : null,
+          // QUI-1524: null in older messages and in files without a thumbnail.
+          thumb_url: thumbKey ? ((await this.s3.signUrl(thumbKey)) ?? null) : null,
+          size_bytes: typeof value.size_bytes === 'number' ? value.size_bytes : null,
           error: value.error ?? null,
         };
       }),
