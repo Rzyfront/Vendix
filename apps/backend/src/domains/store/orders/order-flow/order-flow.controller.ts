@@ -367,7 +367,7 @@ export class OrderFlowController {
     @Param('orderId', ParseIntPipe) orderId: number,
     @Body() dto: UpdateOrderNotesDto,
   ) {
-    const result = await this.orderFlowService.updateOrderNotes(orderId, dto.notes ?? null);
+    const result = await this.orderFlowService.updateOrderNotes(orderId, dto.notes);
     return this.responseService.success(result, 'Order notes updated successfully');
   }
 

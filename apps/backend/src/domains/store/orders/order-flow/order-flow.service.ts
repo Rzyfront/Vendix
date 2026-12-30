@@ -8306,20 +8306,27 @@ export class OrderFlowService {
   }
 
   /**
-   * QUI-1512 — nota general de la orden, desde el detalle. Igual que la nota de
-   * un ítem: se puede cambiar en cualquier estado y no toca nada más.
+   * QUI-1512 — nota general de la orden, desde el detalle. No toca nada más. Se
+   * puede cambiar salvo en una orden cancelada o reembolsada, igual que en
+   * pantalla; `undefined` = no se pidió ningún cambio.
    */
   async updateOrderNotes(
     orderId: number,
-    notes: string | null,
+    notes: string | null | undefined,
   ): Promise<{ id: number; notes: string | null; correction_document_ids?: string[] }> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
-      select: { id: true, store_id: true, notes: true },
+      select: { id: true, store_id: true, notes: true, state: true },
     });
     if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     const before = order.notes?.trim() || null;
-    const after = notes?.trim() || null;
+    const after = notes === undefined ? before : notes?.trim() || null;
+    if (order.state === 'cancelled' || order.state === 'refunded') {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_EDIT_INVALID_STATE_001,
+        'No se puede cambiar la nota de una orden cancelada o reembolsada',
+      );
+    }
     if (before === after) return { id: orderId, notes: after };
 
     const corrections = await this.prisma.$transaction(async (tx) => {
@@ -8340,6 +8347,10 @@ export class OrderFlowService {
         order_note: { before, after },
       });
     });
+    // Las pantallas de cocina abiertas muestran esta nota en cada ticket.
+    for (const ticketId of (await this.kitchenFireService?.activeTicketIdsOfOrder(orderId)) ?? []) {
+      await this.kitchenFireService?.emitTicketUpdatedEvent(ticketId);
+    }
     return { id: orderId, notes: after, ...this.printNoteCorrections(orderId, corrections) };
   }
 

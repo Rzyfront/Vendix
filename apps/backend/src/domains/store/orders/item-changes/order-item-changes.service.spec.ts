@@ -629,6 +629,7 @@ describe('OrderItemChangesService (QUI-650)', () => {
       ctx.db.order_items.updateMany = jest.fn().mockResolvedValue({ count: 1 });
       ctx.db.kitchen_ticket_items = { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn() };
       ctx.kitchen.emitTicketUpdatedEvent = jest.fn().mockResolvedValue(undefined);
+      ctx.kitchen.activeTicketIdsOfOrder = jest.fn().mockResolvedValue([90, 91]);
       ctx.history = {
         snapshot: jest.fn().mockResolvedValue(null),
         recordChanges: jest.fn().mockResolvedValue(undefined),
@@ -697,6 +698,17 @@ describe('OrderItemChangesService (QUI-650)', () => {
       const { ctx } = setup();
       await applyV(ctx, { order_notes: 'todo sin sal' });
       expect(ctx.db.orders.update.mock.calls[0][0].data).toMatchObject({ notes: 'todo sin sal' });
+    });
+
+    it('la nota de la orden llega a las pantallas de cocina abiertas; una de línea no las recorre', async () => {
+      const { ctx } = setup();
+      await applyV(ctx, { order_notes: 'alergia al maní' });
+      expect(ctx.kitchen.activeTicketIdsOfOrder).toHaveBeenCalledWith(ORDER_ID);
+      expect(ctx.kitchen.emitTicketUpdatedEvent.mock.calls).toEqual([[90], [91]]);
+
+      const line = setup().ctx;
+      await applyV(line, dto);
+      expect(line.kitchen.activeTicketIdsOfOrder).not.toHaveBeenCalled();
     });
 
     it('un producto nuevo nace con su nota y «Para llevar»', async () => {

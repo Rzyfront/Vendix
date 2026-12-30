@@ -6375,6 +6375,27 @@ export class KitchenFireService {
   }
 
   /**
+   * QUI-1512 — tickets de la orden que siguen en pantalla. La nota general va en
+   * todos: al cambiarla se reenvía cada uno con `emitTicketUpdatedEvent`. Llamar
+   * tras el commit; nunca lanza.
+   */
+  async activeTicketIdsOfOrder(orderId: number): Promise<number[]> {
+    try {
+      const tickets = await this.prisma.kitchen_tickets.findMany({
+        where: { order_id: orderId, status: { in: ['pending', 'in_preparation', 'ready'] } },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      return tickets.map((ticket) => ticket.id);
+    } catch (err) {
+      this.logger.warn(
+        `No se pudieron leer los tickets en pantalla de la orden ${orderId}: ${(err as Error).message}`,
+      );
+      return [];
+    }
+  }
+
+  /**
    * QUI-1366 — al cerrar la mesa o la atención ya no hay mesero que entregue: la
    * estación recupera «Entregar» en lo que dejó listo. Ese dato
    * (`served_in_place`) viaja en el ticket, así que se reenvían los que aún

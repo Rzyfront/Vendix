@@ -103,11 +103,11 @@ describe('Vendix Print — reglas de destino', () => {
     });
 
     describe('QUI-1512 — cambió una nota o «Para llevar»', () => {
-      const changed = (payload: any) => {
+      const changed = (payload: any, barStatus = 'in_preparation') => {
         t.db.tables.kitchen_tickets = [];
         ticket(TICKET, [
           { ...item(1, null), order_item_id: 101 },
-          { ...item(2, BARRA), order_item_id: 102 },
+          { ...item(2, BARRA, barStatus), order_item_id: 102 },
         ]);
         t.db.add('order_events', {
           id: 7, store_id: STORE, order_id: 50, event_type: 'kitchen_corrected', payload,
@@ -128,6 +128,22 @@ describe('Vendix Print — reglas de destino', () => {
           ['70:correction:details:7:11', 'Cocina'],
           ['70:correction:details:7:12', 'Barra'],
         ]);
+      });
+
+      // El plato queda entregado al enviarse, pero cocina apenas lo prepara.
+      it.each([
+        ['con «Entregas automáticas», también a las de platos ya entregados', true, ['11', '12']],
+        ['sin ellas, un área con todo entregado no la recibe', false, ['11']],
+      ])('nota de la orden %s', async (_label, auto_delivery, areas) => {
+        t.db.tables.store_settings = [{
+          id: 1, store_id: STORE, settings: { restaurant: { kitchen_mode: 'physical', auto_delivery } },
+        }];
+        t.db.add('stores', { id: STORE, store_id: STORE, industries: ['restaurant'] });
+        await changed(
+          { lines: [], order_note: { before: null, after: 'alergia al maní' } },
+          'delivered',
+        );
+        expect(sent().map(([id]) => id)).toEqual(areas.map((a) => `70:correction:details:7:${a}`));
       });
     });
 

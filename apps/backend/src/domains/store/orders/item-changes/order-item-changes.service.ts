@@ -809,10 +809,18 @@ export class OrderItemChangesService {
     if (paperCorrections.some((c) => c.central)) {
       requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
-    // Las pantallas de cocina abiertas muestran la nota y la marca nuevas.
-    for (const ticketId of new Set<number>(
-      plan.details.lines.flatMap((d) => plan.ticketsByLine.get(d.order_item_id) ?? []),
-    )) {
+    // Las pantallas de cocina abiertas muestran la nota y la marca nuevas. La nota de
+    // la orden va en todos sus tickets; los recién enviados ya nacen con ella.
+    const justSent = new Set<number>([...(fireResult?.ticketIds ?? []), ...kdsDeliveryTicketIds]);
+    const withOrderNote = plan.details.order_note
+      ? (await this.kitchenFireService.activeTicketIdsOfOrder(orderId)).filter(
+          (id) => !justSent.has(id),
+        )
+      : [];
+    for (const ticketId of new Set<number>([
+      ...plan.details.lines.flatMap((d) => plan.ticketsByLine.get(d.order_item_id) ?? []),
+      ...withOrderNote,
+    ])) {
       await this.kitchenFireService.emitTicketUpdatedEvent(ticketId);
     }
     await this.kitchenFireService.emitDeliveryTicketsAfterCommit(

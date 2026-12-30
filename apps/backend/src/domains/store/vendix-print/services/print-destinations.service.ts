@@ -473,6 +473,11 @@ export class PrintDestinationsService {
       });
       if (!changes) throw notFound();
       const changed = new Set(changes.lines.map((line) => line.order_item_id));
+      // Misma regla que la cola: con «Entregas automáticas» el plato queda entregado
+      // al enviarse, pero va en el papel.
+      const showsDelivered =
+        changes.order_note != null &&
+        (await loadAutoDeliveryStore(this.prisma, ticket.store_id)) != null;
       const items = [
         ...(
           await this.prisma.kitchen_tickets.findMany({
@@ -481,7 +486,14 @@ export class PrintDestinationsService {
           })
         ).flatMap((t) => t.items),
         ...kitchenPaperItems(paper?.sends ?? []),
-      ].filter((i) => (changes.order_note && isLive(i)) || changed.has(i.order_item_id));
+      ].filter(
+        (i) =>
+          changed.has(i.order_item_id) ||
+          (changes.order_note &&
+            (showsDelivered
+              ? isLive(i) || i.status === 'delivered'
+              : isLive(i) && !i.order_item?.delivered_at)),
+      );
       const areas = new Set<number>(items.map((i) => kitchenItemStationId(i, ticket.kds_id)));
       sheets = [...(areas.size > 0 ? areas : [ticket.kds_id])]
         .sort((a, b) => a - b)
