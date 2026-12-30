@@ -7866,6 +7866,11 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
   },
+  LOYALTY_REWARD_VARIANT_IN_USE: {
+    code: 'LOYALTY_REWARD_VARIANT_IN_USE',
+    httpStatus: 409,
+    devMessage: 'Esa presentación es un premio de la tarjeta de fidelidad. Cambia el premio primero.',
+  },
   LOYALTY_CARD_NOT_FOUND: {
     code: 'LOYALTY_CARD_NOT_FOUND',
     httpStatus: 404,

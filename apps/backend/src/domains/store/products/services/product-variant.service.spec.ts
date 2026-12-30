@@ -772,6 +772,8 @@ describe('ProductVariantService', () => {
       const tx = {
         product_variants: { update: jest.fn(), delete: jest.fn().mockResolvedValue({ id: 7 }) },
         product_images: { delete: jest.fn().mockResolvedValue({}), count: jest.fn().mockResolvedValue(uses) },
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        $executeRaw: jest.fn().mockResolvedValue(0),
       };
       const unscoped = {
         $transaction: jest.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),

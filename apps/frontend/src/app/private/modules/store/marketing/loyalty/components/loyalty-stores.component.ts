@@ -74,13 +74,17 @@ interface Choice {
             <li class="flex flex-wrap items-center gap-2 py-3" data-testid="loyalty-shared-store">
               <div class="min-w-0 flex-1">
                 <p class="truncate text-sm font-semibold text-text-primary">{{ store.name }}</p>
-                @if (store.reward_product; as reward) {
+                @if (!store.is_active) {
+                  <p class="text-xs text-text-secondary">Tienda desactivada</p>
+                } @else if (store.reward_product; as reward) {
                   <p class="text-xs text-text-secondary">
                     Premio: {{ reward.name }}{{ reward.available ? '' : ' (ya no se vende)' }}
                   </p>
+                } @else if (editor.program()?.rules?.reward_type === 'product') {
+                  <p class="text-xs text-text-secondary">Falta escoger el premio en esta tienda</p>
                 }
               </div>
-              @if (needsItems()) {
+              @if (needsItems() && store.is_active) {
                 <app-button
                   variant="ghost"
                   size="sm"

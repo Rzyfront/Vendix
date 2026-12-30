@@ -50,6 +50,7 @@ export interface LoyaltyItem extends LoyaltyNamed {
 export interface LoyaltyProgramStore {
   store_id: number;
   name: string;
+  is_active: boolean;
   is_owner: boolean;
   reward_product: (LoyaltyItem & { variant_id: number | null }) | null;
   earn_products: LoyaltyItem[];

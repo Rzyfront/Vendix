@@ -47,11 +47,11 @@ const PROGRAM: LoyaltyProgram = {
   rules: RULES, reward_label: 'Hamburguesa gratis',
   reward_product: { id: 5, name: 'Hamburguesa', available: true, variant_name: null }, earn_products: [],
   earn_categories: [], conditions: ['Sumas 1 sello.'], missing: null, counts: { cards: 4, half_way: 3, live_rewards: 2 },
-  stores: [{ store_id: 1, name: 'La Brasa', is_owner: true, reward_product: null, earn_products: [] }],
+  stores: [{ store_id: 1, name: 'La Brasa', is_active: true, is_owner: true, reward_product: null, earn_products: [] }],
 };
 const DRAFT: LoyaltyProgram = { ...PROGRAM, status: 'draft', counts: { cards: 0, half_way: 0, live_rewards: 0 } };
 const BRANCH = {
-  store_id: 2, name: 'Sede Norte', is_owner: false, earn_products: [],
+  store_id: 2, name: 'Sede Norte', is_active: true, is_owner: false, earn_products: [],
   reward_product: { id: 50, name: 'Hamburguesa Norte', available: true, variant_id: null },
 };
 const SETTINGS: LoyaltySettings = {
@@ -350,6 +350,19 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     edit();
     await stores.confirm();
     expect(dialog.confirm).not.toHaveBeenCalled();
+  });
+
+  it('una tienda desactivada se reconoce y solo se puede quitar', async () => {
+    await mount({ ...PROGRAM, stores: [...PROGRAM.stores, { ...BRANCH, is_active: false }] });
+    expect(find('loyalty-shared-store')!.textContent).toContain('Tienda desactivada');
+    expect(el.querySelector('button[aria-label="Cambiar productos de Sede Norte"]')).toBeNull();
+    expect(el.querySelector('button[aria-label="Quitar Sede Norte"]')).not.toBeNull();
+  });
+
+  it('un valor negativo se avisa antes de guardar', async () => {
+    await mount();
+    editor.form.patchValue({ min_purchase: -1 });
+    expect(editor.problem()).toBe('Los valores no pueden ser negativos.');
   });
 
   it('apagar en la tienda dice cuántos premios quedan; al cancelar el interruptor vuelve', async () => {

@@ -81,6 +81,8 @@ export const sameDesign = (a: LoyaltyDesign, b: LoyaltyDesign): boolean =>
 
 /** What must be fixed before saving, even a draft. */
 export function invalidRule(rules: LoyaltyRules): string | null {
+  const amounts = [rules.min_purchase, rules.amount_per_stamp, rules.reward_value, rules.reward_max_discount];
+  if (amounts.some((value) => (value ?? 0) < 0)) return 'Los valores no pueden ser negativos.';
   if (rules.welcome_stamps > rules.stamps_required - 2) {
     return 'El sello de regalo debe dejar al menos dos compras por hacer.';
   }

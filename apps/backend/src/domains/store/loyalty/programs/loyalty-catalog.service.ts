@@ -106,9 +106,14 @@ export class LoyaltyCatalogService {
     return granted.includes(LOYALTY_MANAGE_PERMISSION);
   }
 
-  async assertManages(actor: LoyaltyActor, store_id: number): Promise<void> {
+  /** Una sede desactivada solo se acepta para quitarla. */
+  async assertManages(actor: LoyaltyActor, store_id: number, allow_inactive = false): Promise<void> {
     const store = await this.db.stores.findFirst({
-      where: { id: store_id, organization_id: actor.organization_id, is_active: true },
+      where: {
+        id: store_id,
+        organization_id: actor.organization_id,
+        ...(allow_inactive ? {} : { is_active: true }),
+      },
       select: { id: true },
     });
     if (!store || !(await this.canManage(actor, store_id))) {

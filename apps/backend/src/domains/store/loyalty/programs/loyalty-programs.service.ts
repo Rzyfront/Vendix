@@ -24,6 +24,7 @@ import {
   sameRules,
   unreadableDesign,
 } from './program-rules';
+import { FINISHED_CARD_REWARD } from './reward-variant.guard';
 
 type Tx = Prisma.TransactionClient;
 
@@ -231,7 +232,7 @@ export class LoyaltyProgramsService {
         : null,
       db.loyalty_program_stores.findMany({
         where: { program_id: program.id, active: true },
-        select: { store_id: true, joined_at: true, store: { select: { name: true } } },
+        select: { store_id: true, joined_at: true, store: { select: { name: true, is_active: true } } },
         orderBy: { joined_at: 'asc' },
       }),
       this.counts(program.id, now),
@@ -285,6 +286,7 @@ export class LoyaltyProgramsService {
         return {
           store_id: row.store_id,
           name: row.store.name,
+          is_active: row.store.is_active,
           is_owner: row.store_id === program.owner_store_id,
           reward_product: own ? { ...option(own.product_id)!, variant_id: own.variant_id } : null,
           earn_products: items.filter((item) => item.role === 'earn').map((item) => option(item.product_id)!),
@@ -535,7 +537,7 @@ export class LoyaltyProgramsService {
       }),
       this.db.loyalty_accounts.groupBy({
         by: ['cycle_version_id'],
-        where: { program_id: program.id, status: 'active' },
+        where: { program_id: program.id, status: 'active', rewards: { none: FINISHED_CARD_REWARD } },
         _count: { _all: true },
       }),
     ]);
@@ -606,7 +608,7 @@ export class LoyaltyProgramsService {
     if (store_id === actor.store_id) {
       throw failure('LOYALTY_PROGRAM_STATE', 'La tienda que creó la tarjeta no se puede quitar.');
     }
-    await this.catalog.assertManages(actor, store_id);
+    await this.catalog.assertManages(actor, store_id, true);
     await this.change(actor, program_id, now, async (tx) => {
       const { count } = await tx.loyalty_program_stores.updateMany({
         where: { program_id, store_id, active: true },
@@ -690,7 +692,8 @@ export class LoyaltyProgramsService {
 
   /**
    * Los productos de las otras sedes pasan a la versión nueva si esa parte no cambió;
-   * si cambió, cada sede necesita escoger los suyos.
+   * si cambió, cada sede necesita escoger los suyos. A una desactivada no se le piden:
+   * los escoge si vuelve.
    */
   private async carryStoreItems(
     tx: Tx,
@@ -700,11 +703,19 @@ export class LoyaltyProgramsService {
   ): Promise<void> {
     const shared = await tx.loyalty_program_stores.findMany({
       where: { program_id: program.id, active: true, store_id: { not: program.owner_store_id } },
-      select: { store_id: true, store: { select: { name: true } } },
+      select: { store_id: true, store: { select: { name: true, is_active: true } } },
     });
     const keeps = { reward: sameReward(before, after), earn: sameEarnItems(before, after) };
     for (const { store_id, store } of shared) {
       const old = program.current_version!.store_items.filter((item) => item.store_id === store_id);
+      if (!store.is_active) {
+        await tx.loyalty_program_store_items.createMany({
+          data: old
+            .filter(({ role }) => (role === 'reward' ? keeps.reward : keeps.earn))
+            .map(({ role, product_id, variant_id }) => ({ version_id, store_id, role, product_id, variant_id })),
+        });
+        continue;
+      }
       const chosen = equivalents.find((item) => item.store_id === store_id);
       const kept = {
         reward: old.find((item) => item.role === 'reward'),

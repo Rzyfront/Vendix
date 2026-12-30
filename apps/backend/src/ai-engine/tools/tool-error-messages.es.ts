@@ -773,6 +773,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Falta elegir los productos equivalentes de cada tienda.',
   LOYALTY_SHARE_FORBIDDEN:
     'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
+  LOYALTY_REWARD_VARIANT_IN_USE:
+    'Esa presentación es un premio de la tarjeta de fidelidad. Cambia el premio primero.',
   LOYALTY_CARD_NOT_FOUND: 'Esa tarjeta no existe en el programa de esta tienda.',
   LOYALTY_ADJUST_NOT_ALLOWED: 'No se pudo corregir el avance de esta tarjeta.',
   LOYALTY_ENCRYPTION_KEY_MISSING:

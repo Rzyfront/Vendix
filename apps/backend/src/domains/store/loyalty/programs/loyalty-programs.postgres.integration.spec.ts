@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Client } from 'pg';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { ProductVariantService } from '../../products/services/product-variant.service';
 import { LoyaltyCustomersService } from '../cards/loyalty-customers.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import type { LoyaltyActor } from '../settings/loyalty-actor';
@@ -32,6 +33,7 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
   const customers = new LoyaltyCustomersService(prisma, programs, ledger, audit as never);
   const qr = { generateDataUrl: jest.fn().mockResolvedValue('data:image/png;base64,AA==') };
   const options = new LoyaltyStoreSettingsService(prisma, settings, audit as never, qr as never);
+  const variants = new ProductVariantService(prisma as never, {} as never, {} as never, {} as never, {} as never);
   const run = Date.now();
   let db: Client;
   let organization_id: number;
@@ -371,6 +373,82 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     await programs.update(actor, program.id, { rules: other }, NOW);
     await newCard(program.id, store_id);
     expect(await older()).toMatchObject({ [before]: 0, [after]: 1 });
+  });
+
+  const newVariant = async (product_id: number, name: string) =>
+    (await prisma.product_variants.create({ data: { product_id, name, sku: `v-${run}-${++next}` } })).id;
+
+  it('la presentación que es premio no se borra mientras alguien la pueda ganar; después sí', async () => {
+    const shop = await newShop();
+    const { actor, store_id } = shop;
+    const reward_variant_id = await newVariant(shop.rules.reward_product_id!, 'Grande');
+    const rules = { ...shop.rules, reward_variant_id };
+    const draft = await programs.create(actor, { design: DESIGN, rules }, NOW);
+    const remove = () => variants.removeVariant(reward_variant_id);
+    const inUse = (text: string) => ({ errorCode: 'LOYALTY_REWARD_VARIANT_IN_USE', message: expect.stringContaining(text) });
+    await expect(remove()).rejects.toMatchObject(inUse('«Grande» es el premio de tu tarjeta'));
+    await programs.activate(actor, draft.id, true, NOW);
+    const card = await newCard(draft.id, store_id);
+    await adjust(actor, card, 2);
+
+    // Otro premio para las nuevas: la empezada todavía gana la de antes.
+    await programs.update(actor, draft.id, { rules: { ...rules, reward_variant_id: null } }, NOW);
+    await expect(remove()).rejects.toMatchObject(inUse('Hay 1 tarjeta de fidelidad en curso'));
+    expect(await prisma.loyalty_program_versions.count({ where: { reward_variant_id } })).toBe(1);
+
+    for (const stamps of [3, 3]) await adjust(actor, card, stamps);
+    await expect(remove()).resolves.toMatchObject({ id: reward_variant_id });
+    expect(await prisma.loyalty_program_versions.count({ where: { program_id: draft.id } })).toBe(2);
+    expect((await customers.detail(actor, card, NOW)).rewards).toBe(1);
+  });
+
+  it('con el programa terminado la presentación se puede borrar', async () => {
+    const shop = await newShop();
+    const reward_variant_id = await newVariant(shop.rules.reward_product_id!, 'Grande');
+    const draft = await programs.create(shop.actor, { design: DESIGN, rules: { ...shop.rules, reward_variant_id } }, NOW);
+    await programs.activate(shop.actor, draft.id, true, NOW);
+    await newCard(draft.id, shop.store_id);
+    await prisma.loyalty_programs.update({ where: { id: draft.id }, data: { ends_at: new Date(Date.now() - DAY) } });
+    await expect(variants.removeVariant(reward_variant_id)).resolves.toMatchObject({ id: reward_variant_id });
+  });
+
+  it('la presentación equivalente de otra sede tampoco se borra hasta que la sede deja la tarjeta', async () => {
+    const { actor, program } = await activeShop();
+    const branch = await newStore('Sede Norte');
+    await allow(actor.user_id, branch);
+    const reward_product_id = await newProduct(branch, 'Hamburguesa Norte');
+    const reward_variant_id = await newVariant(reward_product_id, 'Doble');
+    await programs.share(
+      actor, program.id, { store_id: branch, reward_product_id, reward_variant_id, earn_product_ids: [] }, NOW,
+    );
+    await expect(variants.removeVariant(reward_variant_id)).rejects.toMatchObject({
+      message: expect.stringContaining('«Doble» es el premio de la tarjeta de fidelidad que comparte tu tienda'),
+    });
+    await programs.unshare(actor, program.id, branch, NOW);
+    await expect(variants.removeVariant(reward_variant_id)).resolves.toMatchObject({ id: reward_variant_id });
+  });
+
+  it('una sede desactivada no frena el cambio de premio y se puede quitar', async () => {
+    const { actor, store_id, rules, program } = await activeShop();
+    const branch = await newStore('Sede Cerrada');
+    await allow(actor.user_id, branch);
+    const equal = await newProduct(branch, 'Hamburguesa Norte');
+    const input = { store_id: branch, reward_product_id: equal, reward_variant_id: null, earn_product_ids: [] };
+    await programs.share(actor, program.id, input, NOW);
+    await prisma.stores.update({ where: { id: branch }, data: { is_active: false } });
+
+    // Con el mismo premio conserva su producto; con otro, queda por escoger.
+    expect(await programs.update(actor, program.id, { rules: { ...rules, stamps_required: 9 } }, NOW)).toMatchObject({
+      stores: [{ is_active: true }, { is_active: false, reward_product: { id: equal } }],
+    });
+    const other = { ...rules, reward_product_id: await newProduct(store_id, 'Perro') };
+    expect(await programs.update(actor, program.id, { rules: other }, NOW)).toMatchObject({
+      stores: [{}, { store_id: branch, reward_product: null }],
+    });
+    await expect(programs.share(actor, program.id, input, NOW)).rejects.toEqual(code('LOYALTY_SHARE_FORBIDDEN'));
+    const stranger = { ...actor, user_id: await newUser('Otra') };
+    await expect(programs.unshare(stranger, program.id, branch, NOW)).rejects.toEqual(code('LOYALTY_SHARE_FORBIDDEN'));
+    expect((await programs.unshare(actor, program.id, branch, NOW)).stores).toHaveLength(1);
   });
 
   it('un producto se busca por su número, solo en su tienda', async () => {

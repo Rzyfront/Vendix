@@ -21,6 +21,7 @@ import { S3Service } from '@common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { operationIsGoverned } from '../../workflows/gates/approval-gate';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
+import { releaseRewardVariants } from '../../loyalty/programs/reward-variant.guard';
 import { assertBarcodeUnique } from './barcode-uniqueness.util';
 import {
   assertOptimisticPriceGuard,
@@ -815,6 +816,7 @@ export class ProductVariantService {
     const unscopedPrisma = this.prisma.withoutScope() as any;
 
     const removed = await unscopedPrisma.$transaction(async (prisma: any) => {
+      await releaseRewardVariants(prisma, [existingVariant]);
       await this.cleanupVariantForeignKeys(prisma, variantId);
 
       // Limpiar imagen de variante

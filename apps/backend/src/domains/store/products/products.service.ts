@@ -105,6 +105,7 @@ import {
   assertVariantRemovalAllowed,
   VariantRemovalCandidate,
 } from './services/variant-removal-guard.util';
+import { releaseRewardVariants } from '../loyalty/programs/reward-variant.guard';
 import {
   findReservedInventoryChanges,
   RESERVED_INVENTORY_CHANGE_MESSAGE,
@@ -6552,6 +6553,7 @@ export class ProductsService {
                   variantsToDelete.length === allExistingVariants.length,
                 removalMode: sanitizedDto.variant_removal_stock_mode,
               });
+              await releaseRewardVariants(prisma, variantsToDelete);
 
               const allVariantsDeleting =
                 variantsToDelete.length === allExistingVariants.length;
