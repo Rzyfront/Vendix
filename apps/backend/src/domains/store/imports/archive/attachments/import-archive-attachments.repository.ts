@@ -47,22 +47,33 @@ export class ImportArchiveAttachmentsRepository {
     return tenantWhere({ store_id: owner.store_id }, { ...where, archive_id: owner.archive_id });
   }
 
-  /** The numbers of the set that are one of `keys`, and of how many people each one is. */
+  /**
+   * The numbers of the set that are one of `keys`, and of how many people each
+   * one is. The index has no document of whoever came in «CardCode»: there,
+   * each name that no row with a document says is one more person.
+   */
   async numbers(owner: AttachmentsOwner, keys: readonly string[]): Promise<Map<string, AttachmentNumber[]>> {
     const known = new Map<string, AttachmentNumber[]>();
     if (keys.length === 0) return known;
-    const rows = await importScopedQueryRaw<AttachmentNumber[]>(
+    const rows = await importScopedQueryRaw<{ number: string; key: string; document: string | null; name: string[] | null }[]>(
       this.db,
-      importScopedSql`SELECT f.number, f.key, f.parties FROM (
+      importScopedSql`SELECT DISTINCT f.number, f.key, f.document, f.name FROM (
           SELECT e."document_number" AS number,
             UPPER(REGEXP_REPLACE(e."document_number", '[^A-Za-z0-9]', '', 'g')) AS key,
-            COUNT(DISTINCT e."document_hmac")::int AS parties
+            e."document_hmac" AS document, e."name_hmacs" AS name
           FROM "import_archive_entries" e
           WHERE e."archive_id" = ${owner.archive_id} AND ${tenantSql({ store_id: owner.store_id }, 'e')} AND e."document_number" IS NOT NULL
-          GROUP BY e."document_number"
         ) f WHERE f.key = ANY(${[...keys]}::text[])`,
     );
-    for (const row of rows) known.set(row.key, [...(known.get(row.key) ?? []), row]);
+    const nameOf = (row: { name: string[] | null }): string => [...(row.name ?? [])].sort().join(' ');
+    for (const number of new Set(rows.map((row) => row.number))) {
+      const same = rows.filter((row) => row.number === number);
+      const documents = same.filter((row) => row.document !== null);
+      const named = new Set(documents.map(nameOf));
+      const others = new Set(same.filter((row) => row.document === null).map(nameOf).filter((name) => name !== '' && !named.has(name)));
+      const { key } = same[0];
+      known.set(key, [...(known.get(key) ?? []), { number, key, parties: new Set(documents.map((row) => row.document)).size + others.size }]);
+    }
     return known;
   }
 

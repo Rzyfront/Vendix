@@ -11,7 +11,7 @@ import { closeTwoStoreHarness, describeTwoStores, withTwoStores, type HarnessSto
 import { buildHandZip } from '../../extract/tabular/tabular.fixtures-spec';
 import { AGENT_IMPORT_GUARD_KEY } from '../../vex/agent-import.guard';
 import { importArchiveSecret, importDocumentHmac } from '../import-archive-index';
-import { DELETE, OWNER, SALES, SALES_TABLE, archiveQueryWorld, type KeptSheet } from '../import-archive-query.world-spec';
+import { DELETE, OWNER, PAYROLL, SALES, SALES_TABLE, archiveQueryWorld, type KeptSheet } from '../import-archive-query.world-spec';
 import { ImportArchiveErasureController } from './import-archive-erasure.controller';
 
 /**
@@ -63,6 +63,25 @@ function stored(w: World, store: HarnessStore): { key: string; text: string; ver
 }
 const saying = (w: World, store: HarnessStore, ...texts: string[]): string[] =>
   stored(w, store).filter(({ text }) => texts.some((t) => text.includes(t))).map(({ key }) => key);
+
+/** Puts those files in a set as somebody does from the screen: name and content. */
+async function attach(w: World, set: number, files: Record<string, string>): Promise<any> {
+  const zip = buildHandZip(Object.entries(files).map(([name, text]) => ({ name, data: Buffer.from(`%PDF-1.4\n${text}\n%%EOF`) })));
+  const { data } = (await post(w, `/${set}/attachments/upload`, { file_name: 'a.zip', size_bytes: zip.length })).body;
+  w.bucket.presignedPut(decodeURIComponent(new URL(data.upload_url).pathname.slice(1)), data.headers, zip);
+  return (await post(w, `/${set}/attachments`, { upload_id: data.upload_id }).expect(200)).body.data;
+}
+/** S3 fails there once the rows began to be written again: before, there is nothing half-way. */
+function cut(w: World, command: string): void {
+  let writing = false;
+  w.hooks.before = (name, input) => {
+    if (!String(input.Key ?? input.Prefix).includes('/tables/')) return;
+    writing ||= name === 'PutObjectCommand';
+    if (writing && name === command) throw new Error('S3 down');
+  };
+}
+const sales = (...lines: string[][]): KeptSheet => ({ table: SALES_TABLE, result: out, lines });
+const receipts = (...lines: string[][]): KeptSheet => ({ result: () => null, table: { unsupported_kind: 'historical_receipts' }, lines });
 
 const FOUR: KeptSheet = {
   table: SALES_TABLE,
@@ -232,9 +251,7 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
   it.each(['PutObjectCommand', 'ListObjectVersionsCommand'])('un corte de S3 (%s) a la mitad se termina al repetir', async (command) => {
     await within(async (w, h) => {
       await w.keep(h.a, [FOUR]);
-      w.hooks.before = (name, input) => {
-        if (name === command && String(input.Key ?? input.Prefix).includes('/tables/')) throw new Error('S3 down');
-      };
+      cut(w, command);
       await erase(w).expect(503);
       w.hooks.before = undefined;
       await erase(w).expect(200);
@@ -275,6 +292,147 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
       expect(left.map((a) => a.file_name)).toEqual(['FV-1031.pdf', 'contrato.pdf']);
       expect(saying(w, h.a, '%PDF')).toHaveLength(2);
       expect(saying(w, h.a, 'FV-1032', '52123456')).toEqual([]);
+    });
+  });
+
+  // ─── Corrección 1: lo de otros sigue y nada queda a medias ──────────────
+
+  it.each([
+    ['Cédula empleado', [['Factura', 'NIT cliente', 'Cliente', 'Total', 'Empleado', 'Cédula empleado'], ['FV-1', '79555666', 'Pedro Ruiz', '100', 'Laura Gómez', '52123456'], ['FV-2', '', 'Marta Díaz', '200', 'Laura Gómez', '52123456']]],
+    ['Mensajero', [['DocNum', 'CardCode', 'CardName', 'DocTotal', 'Mensajero'], ['1', 'C79555666', 'Pedro Ruiz', '100', 'Laura Gómez 52123456'], ['2', 'C41222333', 'Marta Díaz', '200', 'Laura Gómez 52123456']]],
+  ])('quien atendió no se lleva las ventas de los demás clientes (%s)', async (_column, lines) => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(...lines)]);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 2, names: [], sets: [{ archive_id: sets[0], rows: 0, mentions: 2 }] });
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 2 });
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+      expect(await found(w, sets[0], { state: 'erased' })).toEqual([]);
+      const rows = (await post(w, `/${sets[0]}/entries`, {})).body.data;
+      expect(rows.map((e: any) => e.third_party)).toEqual(['Pedro Ruiz', 'Marta Díaz']);
+    });
+  });
+
+  it('en una nómina el empleado sí es de quien es la fila', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ result: () => null, table: { unsupported_kind: 'historical_payroll' }, lines: [['Empleado', 'Cédula empleado', 'Sueldo'], ['Laura Gómez', '52123456', '1300000'], ['Pedro Ruiz', '79555666', '1500000']] }]);
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 1, mentions: 0, names: ['Laura Gómez'] });
+      expect(await found(w, sets[0], { state: 'erased' })).toEqual([2]);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
+    });
+  });
+
+  it('quien no puede ver nómina no lee de quién es ni de qué conjunto, y se borra igual', async () => {
+    await within(async (w, h) => {
+      await w.keep(h.a, [{ result: () => null, table: { unsupported_kind: 'historical_payroll', is_payroll: true }, lines: [['Empleado', 'Cédula empleado', 'Sueldo'], ['Laura Gómez', '52123456', '1300000']] }]);
+      w.as(h.a, DELETER.filter((permission) => !PAYROLL.includes(permission)));
+      const seen = (await preview(w).expect(200)).body.data;
+      expect(seen).toMatchObject({ rows: 1, names: [], sets: [{ archive_id: null, import_number: null, rows: 1 }] });
+      expect(JSON.stringify(seen)).not.toMatch(/n[óo]mina|empleado|Laura/i);
+      await erase(w).expect(200);
+      expect(saying(w, h.a, 'Laura', '52123456')).toEqual([]);
+    });
+  });
+
+  it('el mismo PDF con dos nombres no impide el borrado', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [FOUR]);
+      expect(await attach(w, sets[0], { 'FV-1032.pdf': 'Laura', 'Factura FV-1032.pdf': 'Laura' })).toMatchObject({ linked: 2 });
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 2, attachments: 2, originals: 1 });
+      expect(saying(w, h.a, 'Laura', '52123456', '52.123.456', '%PDF')).toEqual([]);
+      expect(await h.tx.import_archive_attachments.count({ where: { store_id: h.a.store_id } })).toBe(0);
+    });
+  });
+
+  it('el original solo se toca con lo demás confirmado, y si se corta ahí se termina después', async () => {
+    await within(async (w, h) => {
+      const { sources, sets } = await w.keep(h.a, [FOUR]);
+      const [{ archive_key }] = await h.tx.import_sources.findMany({ where: { id: sources[0] } });
+      const transaction = jest.spyOn((w.people as any).repo, 'erase').mockRejectedValueOnce(new Error('Postgres down'));
+      await erase(w).expect(503);
+      expect(w.bucket.liveKeys()).toContain(archive_key);
+      expect(await found(w, sets[0], { document: LAURA })).toEqual([3, 5]);
+      transaction.mockRestore();
+
+      w.hooks.before = (name, input) => {
+        if (name === 'ListObjectVersionsCommand' && String(input.Prefix) === archive_key) throw new Error('S3 down');
+      };
+      await erase(w).expect(503);
+      w.hooks.before = undefined;
+      expect(w.bucket.liveKeys()).toContain(archive_key);
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ unfinished: [{ archive_id: sets[0] }] });
+      await erase(w).expect(200);
+      expect(w.bucket.versionsOf(archive_key!)).toEqual([]);
+      expect(saying(w, h.a, 'Laura', '52123456', '52.123.456')).toEqual([]);
+      expect((await preview(w)).body.data).toMatchObject({ rows: 0, unfinished: [] });
+    });
+  });
+
+  it.each(['PutObjectCommand', 'ListObjectVersionsCommand'])('tras un corte (%s) la vista previa dice que falta terminar', async (command) => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [FOUR]);
+      cut(w, command);
+      await erase(w).expect(503);
+      w.hooks.before = undefined;
+      expect((await preview(w).expect(200)).body.data).toMatchObject({ rows: 0, unfinished: [{ archive_id: sets[0] }] });
+      await erase(w).expect(200);
+      expect((await preview(w).expect(200)).body.data.unfinished).toEqual([]);
+    });
+  });
+
+  it('el PDF de su factura subido en la hoja de productos también se va; el de otra importación se avisa', async () => {
+    await within(async (w, h) => {
+      const bills = sales(SALES, ['FV-1', '2025-01-02', '52123456', 'Laura Gómez', '100', 'Ana'], ['FV-2', '2025-01-02', '79555666', 'Pedro Ruiz', '100', 'Ana']);
+      const items = sales(['Factura', 'Producto', 'Cantidad'], ['FV-1', 'Mesa', '1'], ['FV-2', 'Silla', '2']);
+      const { sets } = await w.keep(h.a, [bills, items]);
+      const { sets: later } = await w.keep(h.a, [items]);
+      await attach(w, sets[1], { 'FV-1.pdf': 'factura de Laura', 'FV-2.pdf': 'factura de Pedro' });
+      await attach(w, later[0], { 'FV-1.pdf': 'otra factura' });
+      const expected = { rows: 1, attachments: 1, kept: [{ archive_id: later[0], file_name: 'FV-1.pdf' }] };
+      expect((await preview(w).expect(200)).body.data).toMatchObject(expected);
+      expect((await erase(w).expect(200)).body.data).toMatchObject(expected);
+      expect(saying(w, h.a, 'factura de Laura')).toEqual([]);
+      expect(saying(w, h.a, 'factura de Pedro')).toHaveLength(1);
+      expect(saying(w, h.a, 'otra factura')).toHaveLength(1);
+    });
+  });
+
+  it('el comprobante que también es de otra persona no se borra, y lo dice', async () => {
+    await within(async (w, h) => {
+      const lines = [['DocNum', 'CardCode', 'CardName', 'DocTotal'], ['CE-7', 'C52123456', 'Laura Gómez', '100'], ['CE-7', 'C79555666', 'Pedro Ruiz', '200'], ['CE-8', 'C52123456', 'Laura Gómez', '100']];
+      const { sets } = await w.keep(h.a, [receipts(...lines)]);
+      // With two people in it, it is not linked by itself.
+      expect(await attach(w, sets[0], { 'CE-7.pdf': 'los dos', 'CE-8.pdf': 'solo ella' })).toMatchObject({ linked: 1, unlinked: 1 });
+      // One that was linked when it was of one alone.
+      await h.tx.import_archive_attachments.updateMany({ where: { archive_id: sets[0], file_name: 'CE-7.pdf' }, data: { document_number: 'CE-7' } });
+      const expected = { rows: 2, attachments: 1, kept: [{ archive_id: sets[0], file_name: 'CE-7.pdf' }] };
+      expect((await preview(w).expect(200)).body.data).toMatchObject(expected);
+      expect((await erase(w).expect(200)).body.data).toMatchObject(expected);
+      expect(saying(w, h.a, 'los dos')).toHaveLength(1);
+      expect(saying(w, h.a, 'solo ella')).toEqual([]);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
+    });
+  });
+
+  it('la misma cifra como número de factura o código de producto no se toca, y se avisa', async () => {
+    await within(async (w, h) => {
+      const { sources, sets } = await w.keep(h.a, [
+        sales(['Factura', 'Cliente', 'Total'], ['52123456', 'Pedro Ruiz', '100']),
+        { result: () => null, table: { unsupported_kind: 'historical_other' }, lines: [['Codigo', 'Nombre', 'Precio'], ['52123456', 'Mesa roble', '100']] },
+      ]);
+      const expected = { rows: 0, mentions: 0, originals: 0, names: [], same_figure: [{ archive_id: sets[0], rows: 1 }, { archive_id: sets[1], rows: 1 }] };
+      expect((await preview(w).expect(200)).body.data).toMatchObject(expected);
+      expect((await erase(w).expect(200)).body.data).toMatchObject(expected);
+      expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(2);
+      expect(saying(w, h.a, 'Mesa roble')).toHaveLength(2);
+      expect(await h.tx.import_sources.count({ where: { id: { in: sources }, archive_deleted_at: null } })).toBe(2);
+    });
+  });
+
+  it('por partes, cada original y cada documento dicen cuál es, para contarlos una vez', async () => {
+    await within(async (w, h) => {
+      const { sources } = await w.keep(h.a, [FOUR, FOUR]);
+      const { data } = (await preview(w).expect(200)).body;
+      expect(data).toMatchObject({ originals: 2, original_ids: sources, attachment_ids: [] });
     });
   });
 

@@ -67,6 +67,17 @@ export class ImportArchiveContent {
     }
   }
 
+  /** An attempt that was cut left what its objects said before. */
+  async hasOldVersions(set: ImportArchiveSet): Promise<boolean> {
+    let page: { keyMarker?: string; versionIdMarker?: string } = {};
+    for (;;) {
+      const listed = await this.s3.listObjectVersions(importArchiveSetPrefix(set), page);
+      if (listed.versions.some((version) => !version.is_latest)) return true;
+      if (!listed.next_key_marker) return false;
+      page = { keyMarker: listed.next_key_marker, versionIdMarker: listed.next_version_id_marker ?? undefined };
+    }
+  }
+
   private key(set: ImportArchiveSet, chunk: number): string {
     return importArchiveChunkKey(set.run, set.source_id, set.table_key, chunk);
   }

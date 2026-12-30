@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
 import { updateImportSourcesKeepingClock } from '../../cleanup/import-source-clock';
 import type { StagingRunRecord } from '../../staging/staging.types';
+import { attachmentNumberKey } from '../attachments/import-attachment-names';
 import { IMPORT_ARCHIVE_SET_SELECT, type ImportArchiveSet } from '../import-archive-query.service';
 import { IMPORT_ARCHIVE_ORIGINAL_KEY } from '../import-archive.repository';
 
@@ -23,14 +24,26 @@ export interface SetErasure {
   rows: readonly number[];
   /** Rows of somebody else that only named the person. */
   mentions: readonly number[];
-  /** Of those, the ones whose number says the document. */
+  /** Of those, the ones whose number was one of the cells erased. */
   unnumbered: readonly number[];
+  /** Of those, the ones whose name in the index was the one of the person. */
+  unnamed: readonly number[];
   /** Their document in the index goes when it is one of these. */
   hmacs: readonly string[];
-  /** Attachments whose own name says who they are of. */
+  /** Of any set of the import: the PDF of an invoice may be next to its products. */
   attachments: readonly number[];
   name: string | null;
   columns: { name: string }[] | null;
+  /** Its original has the person too, and goes once this is confirmed. */
+  original: boolean;
+}
+
+/** An attachment linked to a number of the person. */
+export interface NumberedAttachment {
+  id: number;
+  archive_id: number;
+  file_name: string;
+  document_number: string;
 }
 
 @Injectable()
@@ -107,18 +120,66 @@ export class ImportArchiveErasureRepository {
     });
   }
 
-  /** Attachments linked to a number of those rows. */
-  async attachmentsOf(set: ImportArchiveSet, rows: readonly number[]): Promise<number[]> {
-    const store = { store_id: set.run.store_id };
-    const found = await importScopedQueryRaw<{ id: number }[]>(
+  /** Attachments of the whole store with one of those numbers, however it is written. */
+  async numberedAttachments(storeId: number, numbers: readonly string[]): Promise<NumberedAttachment[]> {
+    const keys = [...new Set(numbers.map(attachmentNumberKey))].filter((key) => key !== '');
+    if (keys.length === 0) return [];
+    return importScopedQueryRaw(
       this.db,
-      importScopedSql`SELECT t."id" FROM "import_archive_attachments" t
-        WHERE t."archive_id" = ${set.id} AND ${tenantSql(store, 't')} AND t."deleted_at" IS NULL AND t."document_number" IN (
-          SELECT m."document_number" FROM "import_archive_entries" m
-          WHERE m."archive_id" = ${set.id} AND ${tenantSql(store, 'm')} AND m."row_number" = ANY(${[...rows]}::int[])
-        )`,
+      importScopedSql`SELECT t."id", t."archive_id", t."file_name", t."document_number" FROM "import_archive_attachments" t
+        WHERE ${tenantSql({ store_id: storeId }, 't')} AND t."deleted_at" IS NULL AND t."document_number" IS NOT NULL
+          AND UPPER(REGEXP_REPLACE(t."document_number", '[^A-Za-z0-9]', '', 'g')) = ANY(${keys}::text[])
+        ORDER BY t."id"`,
     );
-    return found.map((row) => row.id);
+  }
+
+  async setsOf(storeId: number, ids: readonly number[]): Promise<ImportArchiveSet[]> {
+    return (await this.db.import_archives.findMany({
+      where: tenantWhere({ store_id: storeId }, { id: { in: [...ids] } }),
+      select: IMPORT_ARCHIVE_SET_SELECT,
+    })) as ImportArchiveSet[];
+  }
+
+  /** Rows of a set with those numbers, still with their data. */
+  async withNumbers(set: ImportArchiveSet, numbers: readonly string[]): Promise<(IndexedRow & { number: string })[]> {
+    const rows = await this.db.import_archive_entries.findMany({
+      where: tenantWhere({ store_id: set.run.store_id }, { archive_id: set.id, document_number: { in: [...numbers] }, state: { not: 'erased' } }),
+      select: { row_number: true, chunk: true, document_number: true },
+    });
+    return rows.map(({ document_number, ...row }) => ({ ...row, number: document_number! }));
+  }
+
+  /** What a deletion that was cut left: attachments that nobody sees any more, and an original that had to go. */
+  async leftovers(set: ImportArchiveSet): Promise<{ attachments: number; original: boolean }> {
+    const store = { store_id: set.run.store_id };
+    const [attachments, original] = await Promise.all([
+      this.db.import_archive_attachments.count({ where: tenantWhere(store, { archive_id: set.id, deleted_at: { not: null } }) }),
+      this.db.import_sources.count({
+        where: tenantWhere(store, { id: set.source_id, archive_erase_requested_at: { not: null }, archived_at: { not: null }, archive_deleted_at: null }),
+      }),
+    ]);
+    return { attachments, original: original > 0 };
+  }
+
+  /** One id for each original, also when a retry has the copy of its parent; and whether some of it was never read. */
+  async originalOf(set: ImportArchiveSet): Promise<{ id: number; unread: boolean }> {
+    const store = { store_id: set.run.store_id };
+    const source = await this.db.import_sources.findFirst({ where: tenantWhere(store, { id: set.source_id }), select: { archive_key: true } });
+    const [first, unread] = await Promise.all([
+      source?.archive_key
+        ? this.db.import_sources.findFirst({ where: tenantWhere(store, { archive_key: source.archive_key }), select: { id: true }, orderBy: { id: 'asc' } })
+        : null,
+      this.db.import_archives.count({ where: tenantWhere(store, { source_id: set.source_id, table_key: IMPORT_ARCHIVE_ORIGINAL_KEY }) }),
+    ]);
+    return { id: first?.id ?? set.source_id, unread: unread > 0 };
+  }
+
+  /** An Excel made while its objects were being written again is of another content. */
+  async touch(set: ImportArchiveSet): Promise<void> {
+    await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`UPDATE "import_archives" a SET "updated_at" = clock_timestamp() WHERE a."id" = ${set.id} AND ${tenantSql({ store_id: set.run.store_id }, 'a')}`,
+    );
   }
 
   /**
@@ -131,14 +192,19 @@ export class ImportArchiveErasureRepository {
    */
   erase(set: ImportArchiveSet, erasure: SetErasure): Promise<void> {
     const store = { store_id: set.run.store_id };
-    const { rows, mentions, unnumbered, hmacs, attachments, name, columns } = erasure;
+    const { rows, mentions, unnumbered, unnamed, hmacs, attachments, name, columns, original } = erasure;
     return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
       // The same lock as whoever writes the states of its rows.
       await importScopedQueryRaw(tx, importScopedSql`SELECT a."id" FROM "import_archives" a WHERE a."id" = ${set.id} AND ${tenantSql(store, 'a')} FOR UPDATE`);
-      await tx.import_archive_attachments.updateMany({
-        where: tenantWhere(store, { archive_id: set.id, id: { in: [...attachments] }, deleted_at: null }),
-        data: { deleted_at: new Date(), document_number: null, file_name: IMPORT_ERASED_FILE },
-      });
+      // Each one with a name of its own: the same PDF may be there twice, with two names.
+      await importScopedExecuteRaw(
+        tx,
+        importScopedSql`UPDATE "import_archive_attachments" t
+          SET "deleted_at" = now(), "document_number" = NULL, "file_name" = ${IMPORT_ERASED_FILE}::text || '-' || t."id"
+          WHERE ${tenantSql(store, 't')} AND t."id" = ANY(${[...attachments]}::int[]) AND t."deleted_at" IS NULL`,
+      );
+      // S3 cannot go back, so the original waits for this to be confirmed; the mark says that it is still to go.
+      if (original) await updateImportSourcesKeepingClock(tx, { store_id: store.store_id, id: set.source_id }, { archive_erase_requested_at: new Date() });
       await importScopedExecuteRaw(
         tx,
         importScopedSql`UPDATE "import_archive_entries" e
@@ -151,7 +217,8 @@ export class ImportArchiveErasureRepository {
           tx,
           importScopedSql`UPDATE "import_archive_entries" e
             SET "document_hmac" = CASE WHEN e."document_hmac" = ANY(${[...hmacs]}::text[]) THEN NULL ELSE e."document_hmac" END,
-              "document_number" = CASE WHEN e."row_number" = ANY(${[...unnumbered]}::int[]) THEN NULL ELSE e."document_number" END, "updated_at" = now()
+              "document_number" = CASE WHEN e."row_number" = ANY(${[...unnumbered]}::int[]) THEN NULL ELSE e."document_number" END,
+              "name_hmacs" = CASE WHEN e."row_number" = ANY(${[...unnamed]}::int[]) THEN NULL ELSE e."name_hmacs" END, "updated_at" = now()
             WHERE e."archive_id" = ${set.id} AND ${tenantSql(store, 'e')} AND e."row_number" = ANY(${[...mentions]}::int[])`,
         );
       }

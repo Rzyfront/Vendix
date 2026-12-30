@@ -27,11 +27,25 @@ const DOCUMENT_TEXT = 'Escribe el documento completo de la persona, con todos su
 const SECRET_TEXT = 'No podemos buscar a una persona en este momento. Ya avisamos a soporte.';
 const UNAVAILABLE_TEXT = 'No pudimos terminar. Lo que ya se borró queda borrado: repite la solicitud para completarla.';
 
+const HIDDEN_LABEL = 'Datos que no tienes permiso para ver';
+
 export interface ImportPersonSetImpact {
-  archive_id: number;
+  /** `null`, as its import: the person who asks may not open that set. */
+  archive_id: number | null;
   label: string;
-  import_number: number;
+  import_number: number | null;
   rows: number;
+  /** Rows of somebody else that name them. */
+  mentions: number;
+}
+
+/** A document that may be theirs and stays: somebody has to look at it. */
+export interface ImportPersonKeptAttachment {
+  id: number;
+  archive_id: number | null;
+  label: string;
+  import_number: number | null;
+  file_name: string | null;
 }
 
 /** What a request finds (`preview`) or erased, of the sets it got to. */
@@ -49,10 +63,21 @@ export interface ImportPersonImpact {
   /** Rows without a document and with one of the `names` of the request: none without them. */
   same_name: number;
   attachments: number;
+  /** Which ones: a request by parts may find the same one twice. */
+  attachment_ids: number[];
+  /** Linked to a number that is also of somebody else, or of another import: they are not deleted. */
+  kept: ImportPersonKeptAttachment[];
   /** Original files that have to be deleted whole. */
   originals: number;
+  original_ids: number[];
+  /** Of those, the ones that could not be read whole: what is only there goes too. */
+  unread_original_ids: number[];
   sets: ImportPersonSetImpact[];
-  /** How the person is called in those rows. */
+  /** Rows with that same figure as the number of a voucher or the code of something: they are not touched. */
+  same_figure: ImportPersonSetImpact[];
+  /** What an attempt that was cut left: deleting again ends it. */
+  unfinished: ImportPersonSetImpact[];
+  /** How the person is called in the rows that are theirs. */
   names: string[];
   /** Sets with their document in the title: all of it may be about them. */
   about: ImportPersonSetImpact[];
@@ -71,13 +96,25 @@ interface Found {
   invoice: Set<number>;
   named: Set<number>;
   mentions: Map<number, number[]>;
+  /** What the cells erased of each mention said. */
+  said: Map<number, string[]>;
+  /** Mentions whose name in the index is the one of the person. */
+  unnamed: Set<number>;
+  /** Mentions of a row that says nobody's name. */
+  nameless: Set<number>;
+  figures: Set<number>;
   /** Rows already erased whose content an attempt that was cut left. */
   left: Set<number>;
   /** Objects to write again. */
   chunks: Set<number>;
   names: Map<string, string>;
+  /** How the other system calls them: «CLI-1045». */
+  codes: Set<string>;
   hmacs: Set<string>;
-  attachments: number[];
+  /** Of any set of the import. */
+  attachments: { id: number; archive_id: number }[];
+  kept: { id: number; file_name: string; set: ImportArchiveSet }[];
+  unfinished: boolean;
   about: boolean;
   /** The file itself is called like them. */
   file: boolean;
@@ -93,6 +130,8 @@ interface Found {
  * - The index does not know everybody (`document_hmac` is empty when the
  *   document came in «CardCode» or «Recibí de»), so every object of the store
  *   is also looked into, and the answer says how many rows each way found.
+ * - A row goes only when the person is its third party. Where they sold, carried
+ *   or signed it, only that data goes; in doubt nothing goes, and it is said.
  * - Rows are never taken out: they stay empty, with «Dato eliminado a solicitud».
  * - The original cannot be edited, so it is deleted; while its import has not
  *   kept every row, that set waits (deleting it would lose everybody else's).
@@ -127,12 +166,12 @@ export class ImportPersonErasureService {
     if (!dto.after) await this.archive.recordStore(IMPORT_ARCHIVE_AUDIT_ACTIONS.person_searched, {});
     return this.walk(dto.after ?? 0, async (set, impact) => {
       const found = await this.find(set, person);
-      if (!isTouched(found)) return;
+      if (found.unfinished) impact.unfinished.push(impactOf(impact, set, found));
+      if (!isTouched(found)) return this.add(impact, set, found);
       const state = await this.stateOf(set);
-      if (state === 'waiting') return void impact.blocked.push(impactOf(set, rowsOf(found).size));
-      add(impact, set, found);
-      if (state === 'ready' && !impact.seen.has(set.source_id)) impact.originals += 1;
-      impact.seen.add(set.source_id);
+      if (state === 'waiting') return void impact.blocked.push(impactOf(impact, set, found));
+      await this.add(impact, set, found);
+      if (state === 'ready') await this.countOriginal(impact, set);
     });
   }
 
@@ -149,12 +188,13 @@ export class ImportPersonErasureService {
         return await this.walk(dto.after ?? 0, async (set, impact) => {
           const found = await this.find(set, person);
           if (isTouched(found)) {
-            if ((await this.stateOf(set)) === 'waiting') return void impact.blocked.push(impactOf(set, rowsOf(found).size));
+            if ((await this.stateOf(set)) === 'waiting') return void impact.blocked.push(impactOf(impact, set, found));
             touched = true;
-            impact.originals += await this.eraseFrom(set, person, found);
+            if (await this.eraseFrom(set, person, found)) await this.countOriginal(impact, set);
           }
-          await this.finish(set);
-          add(impact, set, found);
+          touched ||= found.unfinished;
+          if (!(await this.finish(set))) impact.unfinished.push(impactOf(impact, set, found));
+          await this.add(impact, set, found);
         });
       } catch (error) {
         throw this.unavailable(error);
@@ -171,14 +211,22 @@ export class ImportPersonErasureService {
     const store_id = this.access.context().store_id as number;
     const until = Date.now() + this.budgetMs;
     const impact: Walked = {
-      rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, originals: 0,
-      sets: [], names: [], about: [], blocked: [], next: null, unseen: null, seen: new Set(),
+      rows: 0, by_index: 0, by_content: 0, same_invoice: 0, mentions: 0, same_name: 0, attachments: 0, attachment_ids: [], kept: [],
+      originals: 0, original_ids: [], unread_original_ids: [], sets: [], same_figure: [], unfinished: [], names: [], about: [], blocked: [],
+      next: null, unseen: null, open: new Map(),
     };
-    const answer = ({ seen: _seen, ...rest }: Walked): ImportPersonImpact => rest;
+    const answer = ({ open: _open, ...rest }: Walked): ImportPersonImpact => ({
+      ...rest,
+      attachments: rest.attachment_ids.length,
+      originals: rest.original_ids.length,
+      // Theirs after all, in the set where their rows are.
+      kept: rest.kept.filter((file) => !rest.attachment_ids.includes(file.id)),
+    });
     let last = after;
     try {
       for (;;) {
         const sets = await this.repo.sets(store_id, last, SETS_PER_READ);
+        await this.mayOpen(impact, sets);
         for (const set of sets) {
           await look(set, impact);
           last = set.id;
@@ -194,6 +242,43 @@ export class ImportPersonErasureService {
     }
   }
 
+  private async mayOpen(impact: Walked, sets: readonly ImportArchiveSet[]): Promise<void> {
+    const unknown = sets.filter((set) => !impact.open.has(set.id));
+    if (unknown.length === 0) return;
+    const open = await this.archive.openable(unknown);
+    for (const set of unknown) impact.open.set(set.id, open.has(set.id));
+  }
+
+  private async countOriginal(impact: Walked, set: ImportArchiveSet): Promise<void> {
+    const { id, unread } = await this.repo.originalOf(set);
+    if (impact.original_ids.includes(id)) return;
+    impact.original_ids.push(id);
+    if (unread) impact.unread_original_ids.push(id);
+  }
+
+  private async add(impact: Walked, set: ImportArchiveSet, found: Found): Promise<void> {
+    await this.mayOpen(impact, found.kept.map((file) => file.set));
+    const rows = rowsOf(found).size;
+    impact.rows += rows;
+    impact.by_index += found.index.size;
+    impact.by_content += found.content.size;
+    impact.same_invoice += found.invoice.size;
+    impact.same_name += found.named.size;
+    impact.mentions += found.mentions.size;
+    impact.attachment_ids = [...new Set([...impact.attachment_ids, ...found.attachments.map((file) => file.id)])];
+    for (const { id, file_name, set: where } of found.kept) {
+      if (impact.kept.some((file) => file.id === id)) continue;
+      const { archive_id, label, import_number } = impactOf(impact, where);
+      impact.kept.push({ id, archive_id, label, import_number, file_name: archive_id === null ? null : file_name });
+    }
+    if (rows > 0 || found.mentions.size > 0 || found.attachments.length > 0) impact.sets.push(impactOf(impact, set, found));
+    if (found.about) impact.about.push(impactOf(impact, set, found));
+    if (found.figures.size > 0) impact.same_figure.push({ ...impactOf(impact, set), rows: found.figures.size });
+    if (!impact.open.get(set.id)) return;
+    const known = new Set(impact.names.map(importNameKey));
+    for (const [key, name] of found.names) if (!known.has(key) && impact.names.length < MAX_NAMES) impact.names.push(name);
+  }
+
   /** Whether the import kept everything: only then its original may go. */
   private async stateOf(set: ImportArchiveSet): Promise<'none' | 'waiting' | 'ready'> {
     const run = await this.repo.run(set);
@@ -205,15 +290,18 @@ export class ImportPersonErasureService {
   // ─── Finding ────────────────────────────────────────────────────────────
 
   private async find(set: ImportArchiveSet, person: Person): Promise<Found> {
-    const [chunks, indexed, erased, names] = await Promise.all([
+    const [chunks, indexed, erased, names, leftovers, versions] = await Promise.all([
       this.repo.chunks(set),
       this.repo.byDocument(set, person.hmacs),
       this.repo.erased(set),
       this.files.names(attachmentsOwner(set)),
+      this.repo.leftovers(set),
+      this.content.hasOldVersions(set),
     ]);
     const found: Found = {
-      index: new Set(), content: new Set(), invoice: new Set(), named: new Set(), mentions: new Map(), left: new Set(), chunks: new Set(),
-      names: new Map(), hmacs: new Set(person.hmacs), attachments: [], about: false,
+      index: new Set(), content: new Set(), invoice: new Set(), named: new Set(), mentions: new Map(), said: new Map(), unnamed: new Set(),
+      nameless: new Set(), figures: new Set(), left: new Set(), chunks: new Set(), names: new Map(), codes: new Set(), hmacs: new Set(person.hmacs),
+      attachments: [], kept: [], unfinished: leftovers.attachments > 0 || leftovers.original || versions, about: false,
       file: person.document.isIn(set.source.file_name),
     };
     if (found.file) found.about = true;
@@ -245,6 +333,9 @@ export class ImportPersonErasureService {
         const key = importNameKey(name);
         if (seen?.role === 'mention') {
           found.mentions.set(n, seen.cells);
+          found.said.set(n, seen.cells.map((at) => (c[at] ?? '').trim()));
+          if (name && rows.nameOf(c.map((cell, at) => (seen.cells.includes(at) ? '' : cell))) !== name) found.unnamed.add(n);
+          if (rows.isOfNobodyElse(c, new Set())) found.nameless.add(n);
           for (const at of seen.cells) {
             const hmac = importDocumentHmac(person.secret, set.run.store_id, c[at] ?? '');
             if (hmac) found.hmacs.add(hmac);
@@ -252,75 +343,126 @@ export class ImportPersonErasureService {
         } else if (seen || inIndex.has(n)) {
           (inIndex.has(n) ? found.index : found.content).add(n);
           if (name && isWholeName(key)) found.names.set(key, name);
+          for (const code of rows.codesOf(c)) found.codes.add(code);
         } else if (person.names.has(key) && !rows.namesAnother(c)) found.named.add(n);
-        else continue;
+        else {
+          if (rows.isSameFigure(c, r)) found.figures.add(n);
+          continue;
+        }
         found.chunks.add(chunk);
       }
     });
-    await this.findInvoices(set, person, found);
-    const owned = rowsOf(found);
-    const linked = owned.size > 0 ? await this.repo.attachmentsOf(set, [...owned]) : [];
-    // «52123456.pdf»: unless that is the number of the invoice of somebody else.
-    const called = names.filter((file) => person.document.isIn(file.file_name) && !person.document.isIn(file.document_number)).map((file) => file.id);
-    found.attachments = [...new Set([...linked, ...called])];
+    found.unfinished ||= found.left.size > 0;
+    const shared = await this.findInvoices(set, person, found);
+    await this.findAttachments(set, person, found, shared);
+    // «52123456.pdf»: unless that is the number of an invoice, or the file is of the one of somebody else.
+    for (const file of names) {
+      if (!person.document.isIn(file.file_name) || person.document.isIn(file.document_number) || found.attachments.some(({ id }) => id === file.id)) continue;
+      if (file.document_number === null && !AN_INVOICE.test(file.file_name)) found.attachments.push({ id: file.id, archive_id: set.id });
+      else if (!found.kept.some(({ id }) => id === file.id)) found.kept.push({ id: file.id, file_name: file.file_name, set });
+    }
     return found;
   }
 
   /**
-   * The other lines of an invoice of the person, which only have its number.
-   * Not when somebody else is in it too (a voucher with several third parties).
+   * The PDFs of their invoices, in every set of the import: the one with the
+   * products has the number and not the person, and once these rows are empty
+   * nothing would relate them. One with a number that is also of somebody else,
+   * or that is in another import, stays and is said.
    */
-  private async findInvoices(set: ImportArchiveSet, person: Person, found: Found): Promise<void> {
-    const mine = rowsOf(found);
-    if (mine.size === 0) return;
-    const others = await this.repo.sameNumber(set, [...mine]);
-    if (others.length === 0) return;
+  private async findAttachments(set: ImportArchiveSet, person: Person, found: Found, shared: ReadonlySet<string>): Promise<void> {
+    const owned = rowsOf(found);
+    const looked = [...owned, ...found.nameless];
+    if (looked.length === 0) return;
+    const numbers = await this.repo.numbersOf(set, looked);
+    const own = new Set(numbers.filter((row) => owned.has(row.row_number)).map((row) => row.document_number).filter((n): n is string => n !== null && !shared.has(n)));
+    const files = await this.repo.numberedAttachments(set.run.store_id, numbers.map((row) => row.document_number).filter((n): n is string => n !== null));
+    if (files.length === 0) return;
+    const sets = new Map((await this.repo.setsOf(set.run.store_id, [...new Set(files.map((file) => file.archive_id))])).map((one) => [one.id, one]));
+    for (const [archive_id, where] of sets) {
+      const here = files.filter((file) => file.archive_id === archive_id);
+      const sure = where.run.id === set.run.id ? here.filter((file) => own.has(file.document_number)) : [];
+      const others = archive_id === set.id || sure.length === 0 ? new Set<string>() : await this.numbersOfOthers(where, person, found, await this.repo.withNumbers(where, [...new Set(sure.map((file) => file.document_number))]));
+      for (const file of here) {
+        if (sure.includes(file) && !others.has(file.document_number)) found.attachments.push({ id: file.id, archive_id });
+        else found.kept.push({ id: file.id, file_name: file.file_name, set: where });
+      }
+    }
+  }
+
+  /** Of those rows, the numbers that somebody else is in too. */
+  private async numbersOfOthers(set: ImportArchiveSet, person: Person, found: Found, rows: readonly { row_number: number; chunk: number | null; number: string }[]): Promise<Set<string>> {
     const names = new Set([...found.names.keys(), ...person.names]);
-    const shared = new Set<string>();
-    const byChunk = new Map<number, typeof others>();
-    for (const row of others) byChunk.set(row.chunk!, [...(byChunk.get(row.chunk!) ?? []), row]);
-    await atOnce([...byChunk], async ([chunk, rows]) => {
-      const text = await this.content.text(set, chunk);
-      if (text === null) return rows.forEach((row) => shared.add(row.number));
+    const others = new Set<string>();
+    const byChunk = new Map<number | null, (typeof rows)[number][]>();
+    for (const row of rows) byChunk.set(row.chunk, [...(byChunk.get(row.chunk) ?? []), row]);
+    await atOnce([...byChunk], async ([chunk, mine]) => {
+      const text = chunk === null ? null : await this.content.text(set, chunk);
+      if (text === null) return mine.forEach((row) => others.add(row.number));
       const { head, lines } = this.content.parse(text);
       const reader = new ImportPersonRows(head.columns, person.document);
-      const cells = new Map(lines.map((line) => [line.n, line.c]));
-      for (const row of rows) if (!reader.isOfNobodyElse(cells.get(row.row_number) ?? [], names)) shared.add(row.number);
+      const cells = new Map(lines.map((line) => [line.n, line]));
+      for (const row of mine) {
+        const line = cells.get(row.row_number);
+        if (reader.find(line?.c ?? [], line?.r)?.role !== 'party' && !reader.isOfNobodyElse(line?.c ?? [], names, found.codes)) others.add(row.number);
+      }
     });
+    return others;
+  }
+
+  /**
+   * The other lines of an invoice of the person, which only have its number.
+   * Not when somebody else is in it too (a voucher with several third parties):
+   * it answers those numbers.
+   */
+  private async findInvoices(set: ImportArchiveSet, person: Person, found: Found): Promise<Set<string>> {
+    const mine = rowsOf(found);
+    if (mine.size === 0) return new Set();
+    const others = await this.repo.sameNumber(set, [...mine]);
+    const shared = await this.numbersOfOthers(set, person, found, others);
     for (const row of others) {
       if (shared.has(row.number)) continue;
       found.invoice.add(row.row_number);
       found.mentions.delete(row.row_number);
       found.named.delete(row.row_number);
+      found.figures.delete(row.row_number);
       found.chunks.add(row.chunk!);
     }
+    return shared;
   }
 
   // ─── Erasing ────────────────────────────────────────────────────────────
 
-  /** Answers how many originals were deleted. */
-  private async eraseFrom(set: ImportArchiveSet, person: Person, found: Found): Promise<number> {
+  /** Answers whether its original was deleted. */
+  private async eraseFrom(set: ImportArchiveSet, person: Person, found: Found): Promise<boolean> {
     const run = await this.repo.run(set);
-    // First of all: once the rows are empty, nothing would say that it has to go.
     const original = (await this.originals.erasable(run, set.source_id)) === 'ready';
-    if (original) await this.originals.erase(run, set.source_id);
     const mentions = [...found.mentions.keys()];
     const numbers = mentions.length > 0 ? await this.repo.numbersOf(set, mentions) : [];
     const columns = columnNames(set.columns);
     await this.repo.erase(set, {
       rows: [...rowsOf(found)],
       mentions,
-      unnumbered: numbers.filter((row) => person.document.isIn(row.document_number)).map((row) => row.row_number),
+      // The invoice of somebody else keeps its number, even when it is the same figure.
+      unnumbered: numbers.filter((row) => row.document_number !== null && found.said.get(row.row_number)?.includes(row.document_number)).map((row) => row.row_number),
+      unnamed: [...found.unnamed],
       hmacs: [...found.hmacs],
-      attachments: found.attachments,
+      attachments: found.attachments.map((file) => file.id),
       name: person.document.isIn(set.name) ? IMPORT_ERASED_TEXT : null,
       columns: columns.some((name) => person.document.isIn(name)) ? withoutPerson(columns, person.document).map((name) => ({ name })) : null,
+      original,
     });
+    // Only now: a transaction that fails must leave everything as it was.
+    if (original) await this.originals.erase(run, set.source_id);
     const blank = new Set([...rowsOf(found), ...found.left]);
     await atOnce([...found.chunks], async (chunk) => {
       const text = await this.content.text(set, chunk);
       if (text !== null) await this.content.write(set, chunk, cleaned(this.content.parse(text), person.document, blank, found.mentions));
     });
+    await this.repo.touch(set);
+    for (const archive_id of new Set(found.attachments.map((file) => file.archive_id))) {
+      await this.attachments.purgeCondemned({ ...attachmentsOwner(set), archive_id });
+    }
     // The last one: with it, a new attempt knows that this set is not done.
     if (found.file) await this.repo.renameOriginal(set, IMPORT_ERASED_TEXT);
     await this.archive.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.person_erased, {
@@ -333,13 +475,18 @@ export class ImportPersonErasureService {
       attachments: found.attachments.length,
       original_deleted: original,
     });
-    return original ? 1 : 0;
+    return original;
   }
 
-  /** Also in a set without the person: an attempt that was cut may have left this. */
-  private async finish(set: ImportArchiveSet): Promise<void> {
+  /** Also in a set without the person: an attempt that was cut may have left this. `false`: its original still has to wait. */
+  private async finish(set: ImportArchiveSet): Promise<boolean> {
     await this.content.forgetOldVersions(set);
     await this.attachments.purgeCondemned(attachmentsOwner(set));
+    if (!(await this.repo.leftovers(set)).original) return true;
+    const run = await this.repo.run(set);
+    if ((await this.originals.erasable(run, set.source_id)) !== 'ready') return false;
+    await this.originals.erase(run, set.source_id);
+    return true;
   }
 
   private async forgetCopies(owner: { store_id: number; organization_id: number }): Promise<void> {
@@ -382,7 +529,11 @@ interface Person {
   names: ReadonlySet<string>;
 }
 
-type Walked = ImportPersonImpact & { seen: Set<number> };
+/** `open`: whether who asks may open each set. */
+type Walked = ImportPersonImpact & { open: Map<number, boolean> };
+
+/** «Factura 52123456.pdf», «FV-52123456.pdf»: the number of an invoice, not the document of a person. */
+const AN_INVOICE = /^\s*(facturas?|fact|fac|fv|fe|fve|fev|fc|nc|nd|rm|oc|pos|recibo|comprobante|pedido|orden|remision)(\s*(no|nro|num)\.?)?[\s._#-]*\d[\d.,]*\s*(\(\d+\))?\.[a-z]+$/i;
 
 /** Rows that are left empty. */
 const rowsOf = (found: Found): Set<number> => new Set([...found.index, ...found.content, ...found.invoice, ...found.named]);
@@ -391,24 +542,13 @@ const rowsOf = (found: Found): Set<number> => new Set([...found.index, ...found.
 const isTouched = (found: Found): boolean =>
   rowsOf(found).size > 0 || found.mentions.size > 0 || found.left.size > 0 || found.attachments.length > 0 || found.about;
 
-const impactOf = (set: ImportArchiveSet, rows: number): ImportPersonSetImpact => ({
-  archive_id: set.id, label: importArchiveLabel(set.kind), import_number: set.run.number, rows,
+const impactOf = (impact: Walked, set: ImportArchiveSet, found?: Found): ImportPersonSetImpact => ({
+  ...(impact.open.get(set.id)
+    ? { archive_id: set.id, label: importArchiveLabel(set.kind), import_number: set.run.number }
+    : { archive_id: null, label: HIDDEN_LABEL, import_number: null }),
+  rows: found ? rowsOf(found).size : 0,
+  mentions: found?.mentions.size ?? 0,
 });
-
-function add(impact: Walked, set: ImportArchiveSet, found: Found): void {
-  const rows = rowsOf(found).size;
-  impact.rows += rows;
-  impact.by_index += found.index.size;
-  impact.by_content += found.content.size;
-  impact.same_invoice += found.invoice.size;
-  impact.same_name += found.named.size;
-  impact.mentions += found.mentions.size;
-  impact.attachments += found.attachments.length;
-  if (rows > 0 || found.mentions.size > 0 || found.attachments.length > 0) impact.sets.push(impactOf(set, rows));
-  if (found.about) impact.about.push(impactOf(set, rows));
-  const known = new Set(impact.names.map(importNameKey));
-  for (const [key, name] of found.names) if (!known.has(key) && impact.names.length < MAX_NAMES) impact.names.push(name);
-}
 
 /** The title of the sheet or the names of its columns say the document. */
 function isAbout({ columns, name, head }: ArchiveChunk['head'], document: ImportPersonDocument): boolean {

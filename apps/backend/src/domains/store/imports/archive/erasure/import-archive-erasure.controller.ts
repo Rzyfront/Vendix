@@ -4,6 +4,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { IMPORT_PERMISSIONS } from '../../contracts/imports-contract';
+import { SkipSubscriptionGate } from '../../../subscriptions/decorators/skip-subscription-gate.decorator';
 import { AgentImportGuard } from '../../vex/agent-import.guard';
 import { ImportArchiveSetDeleteDto, ImportPersonEraseDto, ImportPersonPreviewDto } from '../dto/import-archive-erasure.dto';
 import { ImportArchiveSetErasureService } from './import-archive-set-erasure.service';
@@ -22,6 +23,7 @@ export class ImportArchiveErasureController {
   @ApiOperation({ summary: 'Qué tiene la tienda de una persona, por su documento; no cambia nada' })
   @Post('erasure/preview')
   @HttpCode(200)
+  @SkipSubscriptionGate()
   @AgentImportGuard('importer_only')
   @Permissions(IMPORT_PERMISSIONS.archive_delete)
   async preview(@Body() dto: ImportPersonPreviewDto) {

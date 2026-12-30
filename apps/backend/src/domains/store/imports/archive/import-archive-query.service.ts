@@ -446,6 +446,12 @@ export class ImportArchiveQueryService {
     return set;
   }
 
+  /** Which of these sets the person may open: of the others, a request that goes through the whole store says no more than how much there is (u6-14). */
+  async openable(sets: readonly ImportArchiveSet[]): Promise<Set<number>> {
+    const missing = await this.missingPermissions(sets);
+    return new Set(sets.filter((set) => this.access.canOpen(set.run) && !missing.get(set.id)?.length).map((set) => set.id));
+  }
+
   /** A set of the store in the context, for a job: whoever asked for it was checked when they did. */
   async find(id: number): Promise<ImportArchiveSet | null> {
     if (id <= 0) return null;
