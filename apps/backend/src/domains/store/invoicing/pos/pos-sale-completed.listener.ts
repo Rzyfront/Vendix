@@ -90,7 +90,8 @@ export class PosSaleCompletedListener {
         },
         async () => {
           // QUI-1160: una venta sin valor (servicio «Sin costo») no genera
-          // factura electrónica. El cupón del 100 % sí: trae subtotal y descuento.
+          // factura electrónica. El cupón del 100 % no se descarta aquí (trae subtotal y
+          // descuento), pero QUI-1161 rechaza la factura si todo queda en $0.
           if (await this.isValuelessSale(event.order_id)) return null;
           let result: Awaited<
             ReturnType<PosFiscalEmissionService['emitForOrder']>

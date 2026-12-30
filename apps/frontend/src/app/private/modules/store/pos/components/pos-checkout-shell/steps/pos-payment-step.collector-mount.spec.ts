@@ -287,6 +287,15 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
       expect(open({ inputs: { tableId: 4 } }).cta().label).toBe('Finalizar venta');
     });
 
+    it('una reserva que queda en $0 no dice «cobrar»; con valor, sí', () => {
+      const inputs = { reservationContext: { hasBooking: true } };
+      expect(open({ inputs }).cta()).toEqual(
+        jasmine.objectContaining({ label: 'Reservar y finalizar', disabled: false }),
+      );
+      const partial = { subtotal: 20000, taxAmount: 0, discountAmount: 12000, total: 8000 };
+      expect(open({ inputs, summary: partial }).cta().label).toMatch(/^Reservar y cobrar .*8\.000/);
+    });
+
     it('cupón parcial, domicilio, mesa con cuenta u orden guardada: el cobro de siempre', () => {
       const partial = { subtotal: 20000, taxAmount: 0, discountAmount: 12000, total: 8000 };
       expect(open({ summary: partial }).cta().label).toContain('8.000');

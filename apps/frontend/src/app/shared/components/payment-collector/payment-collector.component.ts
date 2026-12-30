@@ -619,6 +619,10 @@ export class PaymentCollectorComponent implements OnInit {
     () =>
       (this.allowNoCharge() && this.effectiveTotal() <= 0) || this.zeroPaymentMethod() !== null,
   );
+  /** Short name of the no-charge step: «Sin costo» is only for a sale without value. */
+  readonly noChargeTitle = computed<string>(() =>
+    this.zeroPaymentMethod() ? 'Descuento total' : 'Sin costo',
+  );
   /** What the cashier reads instead of the payment methods. */
   readonly noChargeMessage = computed<string>(() =>
     this.zeroPaymentMethod()
@@ -636,7 +640,7 @@ export class PaymentCollectorComponent implements OnInit {
     this.noChargeActive() ? 0 : this.modoOffset() + 1,
   );
   readonly subSteps = computed<StepsLineItem[]>(() => {
-    if (this.noChargeActive()) return [{ label: 'Sin costo' }];
+    if (this.noChargeActive()) return [{ label: this.noChargeTitle() }];
     const modo: StepsLineItem[] = this.hasModoStep() ? [{ label: 'Forma de pago' }] : [];
     if (this.mode() === 'credito') return [...modo, { label: 'Plan de crédito' }];
     return [...modo, { label: 'Método' }, { label: 'Monto' }];

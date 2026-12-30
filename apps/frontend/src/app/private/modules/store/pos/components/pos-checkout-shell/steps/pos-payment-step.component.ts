@@ -983,6 +983,9 @@ export class PosPaymentStepComponent implements OnInit {
       return { label: 'Crear venta a crédito', disabled: disabledByState, hint, kind: 'credit' };
     }
     if (reservation) {
+      if (c?.noChargeActive()) {
+        return { label: 'Reservar y finalizar', disabled: disabledByState, hint, kind: 'reserve' };
+      }
       return partial
         ? { label: `Reservar y cobrar anticipo ${fmt(paid)}`, disabled: disabledByState, hint, kind: 'reserve-deposit' }
         : { label: `Reservar y cobrar ${fmt(total)}`, disabled: disabledByState, hint, kind: 'reserve' };

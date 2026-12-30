@@ -1630,7 +1630,8 @@ export class CheckoutService {
     }
 
     // QUI-1160: un pedido sin valor (servicio «Sin costo») no genera factura
-    // electrónica. El cupón del 100 % sí: trae subtotal y descuento.
+    // electrónica. El cupón del 100 % no se descarta aquí (trae subtotal y
+    // descuento), pero QUI-1161 rechaza la factura si todo queda en $0.
     const order_amounts = await this.store_prisma.orders.findFirst({
       where: { id: orderId },
       select: {
