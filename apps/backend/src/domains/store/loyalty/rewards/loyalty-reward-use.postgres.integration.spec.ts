@@ -1197,7 +1197,7 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     });
     await db.loyalty_program_items.create({ data: { version_id: w.version_id, product_id: w.burger.id } });
     const { coupon_code } = await prepare(w.shop, await newReward(w));
-    const sales = new LoyaltySalesService(globalPrisma, loyalty, new LoyaltyLedgerService(globalPrisma, loyalty, quiet()));
+    const sales = new LoyaltySalesService(globalPrisma, loyalty, new LoyaltyLedgerService(globalPrisma, loyalty, quiet(), { announce: jest.fn() } as never));
     const stamps = async (quantity: number, code?: string) =>
       (
         await sales.preview(w.shop.store_id, {
