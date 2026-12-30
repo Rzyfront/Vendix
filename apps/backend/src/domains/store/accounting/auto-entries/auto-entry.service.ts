@@ -8174,6 +8174,9 @@ export class AutoEntryService {
    *
    * QUI-1382: an adjustment note returns part of the purchase, so its entry is
    * the same one with debits and credits swapped.
+   *
+   * QUI-1421: with `purchase_order_id` the reception already booked inventory,
+   * VAT and supplier, so only the withholding is left to post.
    */
   async onSupportDocumentAccepted(data: {
     invoice_id: number;
@@ -8191,8 +8194,10 @@ export class AutoEntryService {
     /** Expense account chosen on the document; empty uses the mapping. */
     expense_account_code?: string | null;
     tax_breakdown?: TaxBreakdownItem[];
-    /** Part of the note that lowers a payable already written off. */
+    /** Part of the document that lowers a payable already written off. */
     written_off_amount?: number;
+    /** Purchase this document comes from, booked when it is received. */
+    purchase_order_id?: number;
   }) {
     // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
     data = {
@@ -8234,7 +8239,20 @@ export class AutoEntryService {
     const withholding = has_breakdown
       ? breakdown_total
       : Math.max(0, Number(data.withholding_amount || 0));
-    const net_payable = Math.max(0, Number(data.total || 0) - withholding);
+    const on_purchase = !!data.purchase_order_id && !data.is_adjustment_note;
+    if (on_purchase && withholding <= 0) {
+      await this.markInvoiceRecognizedElsewhere(
+        data.invoice_id,
+        data.organization_id,
+      );
+      return null;
+    }
+    // What the supplier is owed for the document; for a purchase, what the
+    // withholding takes out of the debt the reception booked.
+    const net_payable = on_purchase
+      ? withholding
+      : Math.max(0, Number(data.total || 0) - withholding);
+    const payable_side = on_purchase ? debit : credit;
     // The write-off already took this part out of the supplier payable and into
     // income: the note takes it back from that income, not from the payable again.
     const written_off = Math.min(
@@ -8243,25 +8261,29 @@ export class AutoEntryService {
     );
     const accounts_payable = roundCents(net_payable - written_off);
     const lines: (AutoEntryLine | null)[] = await Promise.all([
-      this.resolveEntityOrMappingLine({
-        org_id: data.organization_id,
-        entity_account_code: data.expense_account_code,
-        accounting_entity_id: data.accounting_entity_id,
-        rule: VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
-        mapping_key: 'support_document.accepted.expense',
-        description: 'Support Document Purchase/Expense',
-        debit_amount: expense_debit,
-        credit_amount: expense_credit,
-        store_id: data.store_id,
-        source_id: data.invoice_id,
-      }),
+      ...(on_purchase
+        ? []
+        : [
+            this.resolveEntityOrMappingLine({
+              org_id: data.organization_id,
+              entity_account_code: data.expense_account_code,
+              accounting_entity_id: data.accounting_entity_id,
+              rule: VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+              mapping_key: 'support_document.accepted.expense',
+              description: 'Support Document Purchase/Expense',
+              debit_amount: expense_debit,
+              credit_amount: expense_credit,
+              store_id: data.store_id,
+              source_id: data.invoice_id,
+            }),
+          ]),
       ...(accounts_payable > 0 || written_off === 0
         ? [
             this.resolveAccountLine(
               data.organization_id,
               'support_document.accepted.accounts_payable',
               'Accounts Payable',
-              ...credit(accounts_payable),
+              ...payable_side(accounts_payable),
               data.store_id,
             ),
           ]
@@ -8274,13 +8296,13 @@ export class AutoEntryService {
           data.organization_id,
           'ap.write_off.other_income',
           'Otros Ingresos (reversa castigo CxP)',
-          ...credit(written_off),
+          ...payable_side(written_off),
           data.store_id,
         ),
       );
     }
 
-    if (deductible_vat > 0) {
+    if (deductible_vat > 0 && !on_purchase) {
       lines.push(
         await this.resolveAccountLine(
           data.organization_id,
