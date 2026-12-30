@@ -1075,7 +1075,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const run = table?.run ?? (await this.runOf(tx, { id: snapshot.run_id, store_id: snapshot.store_id }));
     const prefixes = new Set((await this.stock.holding(tx, run)).map((r) => r.prefix));
     // Of one account: the others that are pending have no difference to write down.
-    const account = prefixes.size > 1 ? await this.differenceAccount(tx, run) : null;
+    const account = prefixes.size > 1 ? await this.differenceAccount(tx, run, { answer, table_id: table?.table_id ?? null }) : null;
     for (const prefix of prefixes) {
       if (account && prefix !== account) continue;
       const difference = acceptedStockDifference(answer, prefix);
@@ -1083,12 +1083,17 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     }
   }
 
-  /** Account of the accepted difference, when it is of only one: its answer is just the amount. */
-  private async differenceAccount(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>): Promise<string | null> {
+  /**
+   * Account of the accepted difference, when it is of only one: its answer is
+   * just the amount. Of the sheet that closes; with every row of it left out
+   * there is no sheet in hand, and its answer tells it.
+   */
+  private async differenceAccount(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>, card_of: { answer: string; table_id: bigint | null }): Promise<string | null> {
     const [card] = await query<{ account: string | null }>(
       db,
       importScopedSql`SELECT d."suggested" #>> '{details,account}' AS account FROM "import_decisions" d
         WHERE d."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'd')} AND d."kind" = 'stock_difference' AND d."status" = 'resolved'
+          AND ${card_of.table_id === null ? Prisma.sql`d."chosen" ->> 'value' = ${card_of.answer}` : Prisma.sql`d."table_id" = ${card_of.table_id}`}
         ORDER BY d."id" DESC LIMIT 1`,
     );
     return card?.account ?? null;

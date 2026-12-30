@@ -1707,6 +1707,11 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       for (const { id: _id, item_id: _item, ...effect } of await db().import_run_effects.findMany({ where: { item_id: id } })) {
         await db().import_run_effects.create({ data: { ...effect, item_id: second.id, value_before: more } });
       }
+      // A sheet left out afterwards had said yes to the difference of the other account.
+      const { id: _own, ...left } = await tableOf(child, 0);
+      const { id: other_id } = await db().import_tables.create({ data: { ...filled(left), table_key: 'x:s8', status: 'skipped' } });
+      const [{ id: _card, ...said }] = await db().import_decisions.findMany({ where: { run_id: child.run_id, kind: 'stock_difference' } });
+      await db().import_decisions.create({ data: { ...filled(said), table_id: other_id, suggested: { ...said.suggested, details: { ...said.suggested?.details, account: '1298' } } } });
       await execute(store, child);
       expect([...new Set((await errorsOf(child)).map((e) => e.code))]).toEqual(asks);
       const accepted = async (item_id: bigint) => (await db().import_run_effects.findMany({ where: { item_id } })).map((e: any) => (e.value_after === null ? null : Number(e.value_after)));
