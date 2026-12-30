@@ -1341,7 +1341,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       },
       {
         id: 'manufactura',
-        label: 'Manufactura',
+        label: 'Producción',
         hosted: true,
         namesSection: true,
         menu: '/admin/manufacturing/settings',
@@ -1349,7 +1349,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Manufactura › Planta'],
         settings: [
           {
-            id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica',
+            id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica manufactura',
             labels: [
               'Plantas de producción', 'Bodegas por defecto', 'Bodega de insumos', 'Bodega de producto terminado',
               'Costeo y lotes', 'Método de costeo', 'Exigir lote en el producto terminado',

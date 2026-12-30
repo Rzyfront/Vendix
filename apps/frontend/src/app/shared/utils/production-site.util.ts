@@ -1,5 +1,5 @@
 /**
- * Dónde se produce cada producto: `kitchen` = Cocina (Producción),
+ * Dónde se produce cada producto: `kitchen` = Cocina,
  * `plant` = Planta. Espejo de `production-site.util.ts` del backend.
  */
 export type ProductionSite = 'kitchen' | 'plant';
@@ -43,7 +43,7 @@ export function productionSiteOptions(
 ): Array<{ value: ProductionSite; label: string }> {
   return [
     ...(has(industries, 'restaurant')
-      ? [{ value: 'kitchen' as const, label: 'Cocina (Producción)' }]
+      ? [{ value: 'kitchen' as const, label: 'Cocina' }]
       : []),
     { value: 'plant' as const, label: 'Planta' },
   ];
@@ -52,7 +52,7 @@ export function productionSiteOptions(
 /**
  * QUI-1001 — qué API y pantalla de producción sirven a la tienda.
  *
- * Producción (`store/production-orders/*`, `/admin/restaurant-ops/production`)
+ * Producción (`store/production-orders/*`, `/admin/manufacturing/orders`)
  * es de restaurante y su guard de industria (`restaurant_ops_production`) es de
  * enforcement duro: una tienda solo manufactura recibe 403. Planta tiene su
  * propia API (`store/manufacturing/orders/*`, guard `manufacturing_orders`) y
@@ -76,7 +76,7 @@ export function productionOrderDetailRoute(
   scope: ProductionScope | null,
   id: number,
 ): [string, number] | null {
-  if (scope === 'restaurant') return ['/admin/restaurant-ops/production/orders', id];
+  if (scope === 'restaurant') return ['/admin/manufacturing/kitchen/orders', id];
   if (scope === 'manufacturing') return ['/admin/manufacturing/orders', id];
   return null;
 }

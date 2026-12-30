@@ -176,12 +176,20 @@ export const panelEntryKey = (item: MenuItem): string | undefined => item.orderK
 export const panelOfMenu = (items: readonly MenuItem[]): HideablePanel =>
   items.some((item) => item.hideKey) ? 'ORG_ADMIN' : 'STORE_ADMIN';
 
+/** QUI-1532: whoever had hidden the «Producción» of Restaurante keeps its orders hidden where they live now. */
+function withProductionInItsModule(children: Record<string, unknown>): Record<string, unknown> {
+  const restaurant = children['restaurant_ops'];
+  if (!Array.isArray(restaurant) || !restaurant.includes('restaurant_ops_production')) return children;
+  const own = children['manufacturing'];
+  return { ...children, manufacturing: [...(Array.isArray(own) ? own : []), 'manufacturing_orders'] };
+}
+
 /** What the person hid from their own menu (`user_settings.config`), always complete and without keys that no longer exist. */
 export function savedPanelHidden(config: unknown, panel: HideablePanel): PanelOrder {
   const saved = asRecord(asRecord(asRecord(config)?.[PANEL_HIDDEN_KEY])?.[panel]);
   const nodes = HIDEABLE_PANEL_NODES[panel];
   const known = (value: unknown, keys: readonly string[]) => (Array.isArray(value) ? keys.filter((key) => value.includes(key)) : []);
-  const children = asRecord(saved?.['submodules']) ?? {};
+  const children = withProductionInItsModule(asRecord(saved?.['submodules']) ?? {});
   return {
     modules: known(saved?.['modules'], nodes.map((node) => node.key)),
     submodules: Object.fromEntries(

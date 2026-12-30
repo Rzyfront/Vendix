@@ -6483,10 +6483,12 @@ export class ProductCreatePageComponent {
       // Solo viaja donde el formulario lo muestra (tiendas con manufactura).
       ...(this.showProductionSite() && {
         production_site: formValue.production_site || null,
-        production_plant_id:
-          formValue.production_site === 'plant' && formValue.production_plant_id
+        // Fuera de Planta no viaja: la planta la da Producción › Plantas (QUI-1532).
+        ...(formValue.production_site === 'plant' && {
+          production_plant_id: formValue.production_plant_id
             ? Number(formValue.production_plant_id)
             : null,
+        }),
       }),
       // Appointment redesign phase 2 — propagar el flag al DTO
       // enviado al backend. Default `false` para preservar UX legacy.
@@ -6851,7 +6853,7 @@ export class ProductCreatePageComponent {
    * convención que `goToPurchase`).
    */
   goToProduction(): void {
-    this.router.navigate(['/admin/restaurant-ops/production']);
+    this.router.navigate(['/admin/manufacturing/orders']);
   }
 
   closeAdjustmentModal(): void {

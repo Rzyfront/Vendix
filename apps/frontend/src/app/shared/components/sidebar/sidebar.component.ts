@@ -114,6 +114,13 @@ export interface MenuItem {
    * industria, plan y su precondición de ajustes). Gana sobre `panelUiKey`.
    */
   panelUiAnyOf?: string[];
+  /** QUI-1532: the keys of `panelUiAnyOf` are one thing for the person: a single switch writes them all. */
+  panelUiOneSwitch?: boolean;
+  /**
+   * QUI-1532: key that decides instead of `panelUiKey` in a store whose
+   * industries do not have that one. Where they do, `panelUiKey` rules alone.
+   */
+  panelUiIndustryFallback?: string;
   /**
    * Restricts this menu item to organizations operating under the given scope.
    * - 'STORE': only visible when the org operates per-store.

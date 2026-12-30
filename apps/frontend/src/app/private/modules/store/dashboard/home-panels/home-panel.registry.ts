@@ -143,7 +143,7 @@ export const HOME_PANEL_REGISTRY: Readonly<
     description: 'Órdenes de producción del día y su avance.',
     moduleKeys: ['restaurant_ops_production'],
     permissions: ['store:production_orders:read'],
-    route: '/admin/restaurant-ops/production/day',
+    route: '/admin/manufacturing/kitchen/day',
     loadComponent: () =>
       import(
         '../../restaurant-ops/production/components/production-day-list/production-day-list.component'

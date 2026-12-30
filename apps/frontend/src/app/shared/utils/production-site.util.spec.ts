@@ -59,7 +59,7 @@ describe('production-site.util — QUI-1001 scope de producción por industria',
 
   it('el detalle va a Producción en restaurante y a Planta en manufactura', () => {
     expect(productionOrderDetailRoute('restaurant', 7)).toEqual([
-      '/admin/restaurant-ops/production/orders',
+      '/admin/manufacturing/kitchen/orders',
       7,
     ]);
     expect(productionOrderDetailRoute('manufacturing', 7)).toEqual(['/admin/manufacturing/orders', 7]);

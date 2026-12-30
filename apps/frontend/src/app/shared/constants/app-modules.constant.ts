@@ -487,20 +487,15 @@ export const APP_MODULES: {
     // visible only when the store's industry includes `restaurant`.
     {
       key: 'restaurant_ops',
-      label: 'Operaciones de Restaurante',
+      label: 'Restaurante',
       description:
-        'Recetas, producci\u00f3n, comandas (KDS), mesas y cartas',
+        'Recetas, comandas (KDS), mesas y cartas',
       isParent: true,
       children: [
         {
           key: 'restaurant_ops_recipes',
           label: 'Recetas',
           description: 'Recetas (BOM) y sub-recetas de la tienda',
-        },
-        {
-          key: 'restaurant_ops_production',
-          label: 'Producci\u00f3n',
-          description: '\u00d3rdenes de producci\u00f3n y stock en lote',
         },
         {
           key: 'restaurant_ops_kds',
@@ -520,28 +515,33 @@ export const APP_MODULES: {
       ],
     },
 
-    // Manufactura (MVP). Parent module hidden by `INDUSTRY_HIDDEN_MODULES`
-    // for every industry except `manufacturing`.
+    // Producción (QUI-1532): manufacturing and restaurants. Each key keeps the
+    // industries it had; `restaurant_ops_production` opens the same orders.
     {
       key: 'manufacturing',
-      label: 'Manufactura',
-      description: 'F\u00f3rmulas, \u00f3rdenes de producci\u00f3n y configuraci\u00f3n de planta',
+      label: 'Producción',
+      description: 'Órdenes de producción, fórmulas y plantas',
       isParent: true,
       children: [
-        {
-          key: 'manufacturing_formulas',
-          label: 'F\u00f3rmulas',
-          description: 'F\u00f3rmulas de fabricaci\u00f3n con merma y costo te\u00f3rico',
-        },
         {
           key: 'manufacturing_orders',
           label: '\u00d3rdenes de producci\u00f3n',
           description: 'Planeaci\u00f3n, lanzamiento y cierre de la producci\u00f3n',
         },
         {
+          key: 'restaurant_ops_production',
+          label: 'Producción de cocina',
+          description: 'Órdenes de producción del restaurante y stock en lote',
+        },
+        {
+          key: 'manufacturing_formulas',
+          label: 'F\u00f3rmulas',
+          description: 'F\u00f3rmulas de fabricaci\u00f3n con merma y costo te\u00f3rico',
+        },
+        {
           key: 'manufacturing_settings',
-          label: 'Planta',
-          description: 'Bodegas, m\u00e9todo de costeo y lotes de producci\u00f3n',
+          label: 'Plantas',
+          description: 'Dónde se produce: personas, productos, bodegas y costeo',
         },
       ],
     },

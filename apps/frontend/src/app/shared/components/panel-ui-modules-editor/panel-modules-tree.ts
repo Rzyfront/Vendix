@@ -22,6 +22,8 @@ export interface PanelModuleNode {
   goesWith?: string;
   /** A key of another entry without which this one never shows, whatever its own says. */
   needs?: { key: string; label: string };
+  /** Entry that shows this one in a store whose industries lack its own key. */
+  industryFallback?: { key: string; label: string };
   children: readonly PanelModuleNode[];
 }
 
@@ -47,7 +49,7 @@ function storeTree(catalog: readonly PanelCatalogEntry[]): readonly PanelModuleN
   const owners = new Map<string, PanelCatalogEntry>();
   for (const entry of entries) {
     for (const key of entry.panelKeys) {
-      if (!owners.has(key) || entry.key === key) owners.set(key, entry);
+      if (!owners.has(key) || entry.key === key || entry.oneSwitch) owners.set(key, entry);
     }
   }
 
@@ -71,12 +73,15 @@ function storeTree(catalog: readonly PanelCatalogEntry[]): readonly PanelModuleN
       needs: entry.sectionKey
         ? { key: entry.sectionKey, label: owners.get(entry.sectionKey)?.label ?? entry.sectionKey }
         : undefined,
+      industryFallback: entry.industryFallback
+        ? { key: entry.industryFallback, label: owners.get(entry.industryFallback)?.label ?? entry.industryFallback }
+        : undefined,
     };
     if (isModule) {
       return { ...base, owns: owned, children: entry.children.map((child) => toNode(child, false)) };
     }
     // «Agenda» gathers two modules: each one keeps its switch inside.
-    if (owned.length > 1) {
+    if (owned.length > 1 && !entry.oneSwitch) {
       return {
         ...base,
         owns: [],
@@ -97,6 +102,20 @@ function storeTree(catalog: readonly PanelCatalogEntry[]): readonly PanelModuleN
     };
   };
   return catalog.map((module) => toNode(module, true));
+}
+
+/** In a store whose industries lack the key of an entry, it goes with the one that shows it there. */
+export function withIndustryFallback(
+  nodes: readonly PanelModuleNode[],
+  isClosed: (key: string) => boolean,
+): readonly PanelModuleNode[] {
+  return nodes.map((node) => {
+    const { industryFallback: fallback } = node;
+    const children = withIndustryFallback(node.children, isClosed);
+    return fallback && !isClosed(fallback.key) && node.owns.length && node.owns.every(isClosed)
+      ? { ...node, children, shownBy: [fallback.key], owns: [], goesWith: fallback.label }
+      : { ...node, children };
+  });
 }
 
 function organizationTree(): readonly PanelModuleNode[] {

@@ -49,7 +49,7 @@ describe('QUI-1001 — pedidos programados según la industria (rutas)', () => {
     );
     expect(dayRoutes[1].canMatch).toBeUndefined();
     expect(dayRoutes[1].data?.['apiScope']).toBeUndefined();
-    expect(dayRoutes[1].data?.['detailBase']).toBe('/admin/restaurant-ops/production/orders');
+    expect(dayRoutes[1].data?.['detailBase']).toBe('/admin/manufacturing/kitchen/orders');
   });
 
   it('solo manufactura cae en la variante de Planta (sin 403 de Producción)', () => {
@@ -86,7 +86,7 @@ describe('QUI-1001 — ScheduleDetailModalComponent', () => {
   it('goToProduction: restaurante sigue yendo a Producción', () => {
     for (const industries of [['restaurant'], ['restaurant', 'manufacturing']]) {
       const { router } = goTo(industries);
-      expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/production/orders', 42]);
+      expect(router.navigate).toHaveBeenCalledWith(['/admin/manufacturing/kitchen/orders', 42]);
     }
   });
 
