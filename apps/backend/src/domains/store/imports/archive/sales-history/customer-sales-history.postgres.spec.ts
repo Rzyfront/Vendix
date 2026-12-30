@@ -590,11 +590,17 @@ describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
     };
     const EXPECTED = [['FV-1', '2025-03-01', '300.0000', ['Café', 'Té'], null], ['FV-2', '2025-02-01', '50.0000', ['Pan'], null]];
 
-    it.each(['unsupported:historical_sales', 'unsupported:inventory_movements'])('la factura devuelta muestra lo que se vendió, con «Devoluciones» elegida como %s', async (answer) => {
+    // Without its price nobody is asked about it: on its own it already was of past sales.
+    const PRICED = [...SOLD, 'Precio unitario'];
+    it.each<[string, string, string[], Record<string, string>]>([
+      ['sin preguntar', 'historical_sales', SOLD, {}],
+      ['elegida como ventas', 'historical_sales', PRICED, { Devoluciones: 'unsupported:historical_sales' }],
+      ['elegida como movimientos', 'inventory_movements', PRICED, { Devoluciones: 'unsupported:inventory_movements' }],
+    ])('la factura devuelta muestra lo que se vendió, con «Devoluciones» %s', async (_, kind, headers, answers) => {
       await within(async (w, h) => {
         const laura = await customer(h, h.a, '52123456');
-        const { kinds } = await keepWorkbook(w, h, [FACTURAS, DETALLE, ['Devoluciones', [SOLD, ['FV-1', 'TE', 'Té', '-1', '-200']]]], { Devoluciones: answer });
-        expect(kinds).toEqual(['historical_sales', 'historical_sales', answer.split(':')[1]]);
+        const { kinds } = await keepWorkbook(w, h, [FACTURAS, DETALLE, ['Devoluciones', [headers, ['FV-1', 'TE', 'Té', '-1', '-200', '200'].slice(0, headers.length)]]], answers);
+        expect(kinds).toEqual(['historical_sales', 'historical_sales', kind]);
         expect(await names(w, laura)).toEqual(EXPECTED);
       });
     });

@@ -147,7 +147,7 @@ interface Sale {
 
 /** A row with what the one above it says for it. */
 interface PlacedRow {
-  row: SaleRow;
+  row: ReadRow;
   day: string | null;
   theirs: boolean | null;
   customer: string | null;
@@ -720,7 +720,7 @@ export class CustomerSalesHistoryService {
    * («Consumidor final», without a document). Apart from them, only a name
    * tells: `theirs` is `null` when nothing does.
    */
-  private placed(rows: readonly SaleRow[], sets: readonly SalesSet[]): PlacedRow[] {
+  private placed(rows: readonly ReadRow[], sets: readonly SalesSet[]): PlacedRow[] {
     const byPlace = new Map<string, PlacedRow>();
     const names = rows.flatMap((row) => (row.theirs && row.customer !== null ? [row.customer] : []));
     return [...rows]
