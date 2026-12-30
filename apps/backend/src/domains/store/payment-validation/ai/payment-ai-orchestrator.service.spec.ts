@@ -150,7 +150,9 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
     }),
     candidatesForPayment: jest.fn().mockResolvedValue({ assistant_enabled: true, candidates: [] }),
     isPendingValidation: jest.fn().mockResolvedValue(true),
+    receiptAlerts: jest.fn().mockResolvedValue(new Map()),
   };
+  const events: any = { emit: jest.fn() };
   const receipts: any = {
     load: jest.fn().mockResolvedValue({
       source_type: 'order_payment', source_id: 10, uploaded_at: new Date('2026-12-01T09:00:00Z'),
@@ -175,9 +177,9 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   const extractor: any = { extract: jest.fn() };
   const service = new PaymentAiOrchestratorService(
     prisma, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices,
-    new ReceiptReadService(prisma, matching, pool, vision), classifier, extractor,
+    new ReceiptReadService(prisma, matching, pool, vision), classifier, extractor, events,
   );
-  return { service, prisma, analyses, ledgerRows, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor };
+  return { service, prisma, analyses, ledgerRows, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor, events };
 }
 
 /** Las filas del pago; la del archivo (`file:<sha>`) es la lectura compartida. */
@@ -674,6 +676,65 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       const t = build();
       await t.service.analyzePayment('order_payment:10');
       expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('la orden se relee sola (QUI-1520)', () => {
+    const REFRESH = ['order.payments_changed', { store_id: STORE, order_id: 910 }];
+    const alerts = (t: ReturnType<typeof build>, before: string | null, after: string | null) => {
+      const of = (alert: string | null) => new Map(alert ? [['order_payment:10', alert]] : []);
+      t.matching.receiptAlerts.mockResolvedValueOnce(of(before)).mockResolvedValueOnce(of(after));
+    };
+
+    it.each([
+      ['aparece la alerta', null, 'altered'],
+      ['otro análisis la quita', 'altered', null],
+    ])('%s: avisa una vez', async (_name, before, after) => {
+      const t = build();
+      alerts(t, before, after);
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.events.emit.mock.calls).toEqual([REFRESH]);
+    });
+
+    it.each([
+      ['un comprobante limpio', null],
+      ['una alerta que ya estaba', 'reused'],
+    ])('%s: no avisa', async (_name, alert) => {
+      const t = build();
+      alerts(t, alert, alert);
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.events.emit).not.toHaveBeenCalled();
+    });
+
+    it('si el análisis falla después de dejar la alerta, igual avisa', async () => {
+      const t = build();
+      alerts(t, null, 'scheduled');
+      t.matching.candidatesForPayment.mockRejectedValue(new Error('sin base'));
+      await expect(t.service.analyzePayment('order_payment:10')).rejects.toThrow('sin base');
+      expect(t.events.emit.mock.calls).toEqual([REFRESH]);
+    });
+
+    it('si no se puede leer la alerta o el aviso falla, el análisis termina igual', async () => {
+      const t = build();
+      t.matching.receiptAlerts.mockRejectedValue(new Error('sin base'));
+      expect(await t.service.analyzePayment('order_payment:10')).toMatchObject({ status: 'done' });
+      expect(t.events.emit).not.toHaveBeenCalled();
+      const other = build();
+      alerts(other, null, 'altered');
+      other.events.emit.mockImplementation(() => { throw new Error('bus'); });
+      expect(await other.service.analyzePayment('order_payment:10')).toMatchObject({ status: 'done' });
+    });
+
+    it('el otro pago con el mismo archivo también refresca su orden', async () => {
+      const t = build();
+      const loaded = await t.matching.loadMatchablePayment();
+      t.matching.loadMatchablePayment.mockImplementation(async (ref: string) => ({
+        ...loaded, ref, order_id: ref === 'order_payment:9' ? 909 : 910,
+      }));
+      await t.service.analyzePayment('order_payment:9');
+      t.reuse.find.mockResolvedValue({ reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] });
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.events.emit.mock.calls).toEqual([['order.payments_changed', { store_id: STORE, order_id: 909 }]]);
     });
   });
 

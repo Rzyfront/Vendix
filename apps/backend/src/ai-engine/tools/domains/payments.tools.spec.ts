@@ -630,6 +630,9 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       expect(preview.message).toContain('ORD-40');
       expect(preview.message).toContain('order_id 40');
       expect(preview.message).toContain('refund_order');
+      // QUI-1520: el detalle ya no tiene «Devolver solo dinero».
+      expect(preview.message).toContain('«Procesar Reembolso»');
+      expect(preview.message).not.toContain('Devolver solo dinero');
     });
 
     it('QUI-1397: un pago con billetera se manda a su orden, con el saldo de vuelta a la billetera', async () => {
