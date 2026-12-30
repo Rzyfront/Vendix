@@ -57,6 +57,11 @@ describe('Filtro de comentarios y preguntas (QUI-1503)', () => {
     'El documento soporte 100001 no sale.',
     'El documento 10001 no imprime.',
     'Vendí una arroba de papa y otra arroba de yuca.',
+    'La orden ORD2612290001 no abre.',
+    'ORD2612290001',
+    'No puedo cobrar la POS-2026-0001.',
+    'La EC-261229-0001 quedó sin enviar.',
+    'Abrimos 8:00 - 10:30 y 14:00 – 18:30.',
   ])('deja pasar: %s', (text) => {
     expect(problem(text)).toBeNull();
   });
@@ -135,6 +140,15 @@ describe('Filtro de comentarios y preguntas (QUI-1503)', () => {
     ['escríbeme a persona arroba gmail', PROBLEM.email],
     ['tres cero cero, cero cero cero, cero cero, cero cero', PROBLEM.number],
     ['300, 000, 0000', PROBLEM.number],
+    ['300–000–0000', PROBLEM.number],
+    ['300 — 000 — 0000', PROBLEM.number],
+    ['300\u2212000\u22120000', PROBLEM.number],
+    ['300:000:0000', PROBLEM.number],
+    ['300 | 000 | 0000', PROBLEM.number],
+    ['300·000·0000', PROBLEM.number],
+    ['ORD3000000000', PROBLEM.number],
+    ['ORD2613990001', PROBLEM.number],
+    ['EC-261229-0001 300 000 0000', PROBLEM.number],
     ['<b>hola</b>', PROBLEM.html],
     ['<img src=x onerror=alert(1)>', PROBLEM.html],
     ['<script', PROBLEM.html],

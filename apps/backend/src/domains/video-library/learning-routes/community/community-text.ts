@@ -59,6 +59,8 @@ function plain(text: string): string {
   return text
     .normalize('NFKD')
     .replace(/[\p{M}\p{Cf}]/gu, '')
+    // Los guiones que pone Word, y el signo menos, separan igual que el corriente.
+    .replace(/[\p{Pd}\u2212]/gu, '-')
     .toLowerCase();
 }
 
@@ -90,7 +92,7 @@ const LINK = [
 const LONG_NUMBER = /\p{Nd}(?:(?:,|[\s.\-_()/*+]{0,3})\p{Nd}){6,}/u;
 /** Un celular o un fijo dictado por grupos: «300, 000, 0000». Otras listas con comas pasan. */
 const SPACED_PHONE =
-  /(?<!\d[\s,]{0,2})(?:3\d{2}|60\d)[\s.,-]{1,3}\d{3}[\s.,-]{1,3}\d{2}[\s.,-]{0,3}\d{2}(?![\s,]{0,2}\d)/;
+  /(?<!\d[\s,]{0,2})(?:3\d{2}|60\d)[\s.,:|·-]{1,3}\d{3}[\s.,:|·-]{1,3}\d{2}[\s.,:|·-]{0,3}\d{2}(?![\s,]{0,2}\d)/;
 const DOCUMENT = [
   /\b(cc|c\.\s?c\.?|ce|c\.\s?e\.?|cedula|nit|pasaporte|dni|tarjeta de identidad)[^a-z0-9]{0,6}(?:(?:numero|nro|num|no|es|de|la|mi|n|ciudadania|extranjeria)\b[^a-z0-9]{0,4}){0,5}[a-z]{0,3}\d(?:[.\-\s]?\d){4,}/,
   // «documento» también es una factura: pide seis cifras y que no sean plata.
@@ -116,6 +118,9 @@ const PHONE_WORD =
 /** El número de una orden o factura. Con diez cifras ya puede ser un celular. */
 const REFERENCE =
   /\b(?:orden|factura|pedido|remision|cotizacion|recibo)\s+(?:(?:numero|nro|num|no|n)\b[.°º]?\s*)?#?\s?(?:[a-z]{1,4}-?)?\d{1,9}(?![\s.,\-_()/*+]{0,3}\d)/g;
+/** Como marca Vendix una orden: `POS-2026-0001`, `ORD2612290001` o `EC-261229-0001` (año, mes y día). */
+const VENDIX_ORDER =
+  /\b(?:pos-20\d{2}-\d{4,6}|(?:ord|[a-z][a-z0-9]{0,9}-)2\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-?\d{4})(?![\s.,\-_()/*+]{0,3}\d)/g;
 const PESOS = /\s*(?:de\s+)?(?:pesos|cop)\b/.source;
 const MONEY = [
   // «$ 300.123 4567» no es plata; «$ 1.250.000 3 veces» y «$ 35.000 45.000» sí.
@@ -159,7 +164,7 @@ export function communityTextProblem(text: string, author?: CommunityAuthor | nu
     group.replace(/[a-z]+\s*/g, (word) => NUMBER_WORDS[word.trim()]),
   );
   // El documento va antes de quitar la plata: «cc 10.001.000 pesos» sigue siendo una cédula.
-  const rest = withoutMoney(digits).replace(REFERENCE, ' referencia ');
+  const rest = withoutMoney(digits).replace(VENDIX_ORDER, ' referencia ').replace(REFERENCE, ' referencia ');
   if (
     DOCUMENT.some((pattern) => pattern.test(digits)) ||
     LONG_NUMBER.test(rest) ||
