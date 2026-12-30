@@ -10,6 +10,12 @@ export interface FakeRequest {
   body: Json;
 }
 
+interface FakeAnswer {
+  status: number;
+  body?: Json;
+  headers?: Record<string, string>;
+}
+
 /**
  * Google de mentira, por HTTP y en esta máquina: guarda clases y objetos con las reglas
  * de la API (409 si ya existe, 404 si no, `null` borra el campo).
@@ -19,7 +25,7 @@ export class FakeGoogleWallet {
   readonly classes = new Map<string, Json>();
   readonly objects = new Map<string, Json>();
   /** Devuelve una respuesta para fallar; nada, para seguir normal. */
-  onRequest: (request: FakeRequest) => { status: number; body?: Json; headers?: Json } | void = () => undefined;
+  onRequest: (request: FakeRequest) => FakeAnswer | void = () => undefined;
   token_error: Json | null = null;
   tokens = 0;
   urls!: GoogleWalletUrls;
@@ -59,7 +65,7 @@ export class FakeGoogleWallet {
     return this.requests.filter(({ method, path }) => method !== 'GET' && path.startsWith(kind));
   }
 
-  private answer(method: string, url: string, text: string, authorization?: string) {
+  private answer(method: string, url: string, text: string, authorization?: string): FakeAnswer {
     if (url === '/token') {
       this.tokens += 1;
       return this.token_error
@@ -71,7 +77,7 @@ export class FakeGoogleWallet {
     const request = { at: Date.now(), method, path, body: text ? JSON.parse(text) : {} };
     this.requests.push(request);
     const forced = this.onRequest(request);
-    if (forced) return { headers: {}, ...forced };
+    if (forced) return forced;
     if (path.includes('?')) return { status: 200, body: { resources: [] } };
     const [kind, id] = path.split('/');
     const shelf = kind === 'loyaltyClass' ? this.classes : this.objects;

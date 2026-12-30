@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
 import { LoyaltyTurnService } from '../../cards/loyalty-turn.service';
@@ -106,11 +107,11 @@ export class GooglePassService {
 
   /** Google no avisa que la persona la guardó: se mira al minuto. */
   private async lookAgain(pass_id: number): Promise<void> {
-    await this.prisma.$executeRaw`
+    await this.prisma.$executeRaw(Prisma.sql`
       UPDATE loyalty_passes
          SET content_version = content_version + 1,
              next_attempt_at = now() + interval '1 minute',
              updated_at = now()
-       WHERE id = ${pass_id} AND status = 'created' AND synced_version >= content_version`;
+       WHERE id = ${pass_id} AND status = 'created' AND synced_version >= content_version`);
   }
 }
