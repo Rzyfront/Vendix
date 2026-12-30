@@ -46,6 +46,7 @@ import { getDocumentTypeLabel } from '../../../../../../shared/constants/documen
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportRunChipComponent } from '../../../settings/imports/components/import-result-links/import-run-chip.component';
 import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { CrmService } from '../../crm/shared/crm.service';
 import { CustomerCrmMemberships } from '../../crm/shared/crm.interface';
@@ -79,6 +80,7 @@ const SEGMENT_BULK_MAX = 500;
     CrmMembershipChipsComponent,
     SelectorComponent,
     ImportModuleNoticeComponent,
+    ImportRunChipComponent,
   ],
   template: `
     <ng-template #membershipCell let-row>
@@ -104,6 +106,10 @@ const SEGMENT_BULK_MAX = 500;
         (clearAllFilters)="clearFilters()"
         (actionClick)="onActionClick($event)"
       ></app-list-search-bar>
+
+      @if (importRun(); as run) {
+        <app-import-run-chip class="px-2 pt-2 md:px-4" [publicId]="run" (removed)="importRunRemoved.emit()" />
+      }
 
       <app-import-module-notice
         target="customers"
@@ -263,6 +269,10 @@ export class CustomerListComponent implements OnInit {
   readonly initialSearch = input('');
   readonly initialLocation = input<CustomerLocationFilter>({});
   readonly initialCrm = input<CustomerCrmFilter>({});
+
+  /** «Ver lo importado»: importación que filtra la lista; el padre la aplica. */
+  readonly importRun = input('');
+  readonly importRunRemoved = output<void>();
 
   /**
    * Valores vivos de la tienda. Si una lista viene vacia, su filtro no se
@@ -620,6 +630,7 @@ export class CustomerListComponent implements OnInit {
     this.municipalities.set([]);
     this.emitLocationFilter();
     this.crmFilter.emit({});
+    if (this.importRun()) this.importRunRemoved.emit();
   }
 
   private loadMunicipalities(departmentCode: string | null, restoreCity?: string): void {

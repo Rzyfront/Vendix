@@ -35,6 +35,7 @@ import {
   urlId,
   urlText,
 } from '../../../../shared/services/list-url-state.service';
+import { IMPORT_RUN_PARAM, isImportRunId } from '../settings/imports/components/import-result-links/import-run-query';
 import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un cliente y volver. */
@@ -45,6 +46,7 @@ const LIST_URL: ListUrlConfig = {
     city: urlText(),
     segment_id: urlId(),
     tag_id: urlId(),
+    [IMPORT_RUN_PARAM]: { accepts: isImportRunId },
   },
 };
 
@@ -115,6 +117,8 @@ const LIST_URL: ListUrlConfig = {
         [initialCrm]="crmFilter()"
         [segments]="filterOptions().segments"
         [tags]="filterOptions().tags"
+        [importRun]="importRun()"
+        (importRunRemoved)="onImportRunRemoved()"
         (pageChange)="onPageChange($event)"
         (create)="openCreateModal()"
         (edit)="openEditModal($event)"
@@ -204,6 +208,8 @@ export class CustomersComponent {
   private readonly locationFilter = signal<CustomerLocationFilter>(this.initialLocation);
   /** Segmento/etiqueta elegidos; el backend los aplica en la consulta. */
   readonly crmFilter = signal<CustomerCrmFilter>(this.restoredCrm);
+  /** «Ver lo importado»: importación que filtra la lista, o vacío. */
+  readonly importRun = signal((this.restored.values[IMPORT_RUN_PARAM] as string | undefined) ?? '');
   /** Valores vivos de la tienda para los dos filtros nuevos. */
   readonly filterOptions = signal<CustomerFilterOptions>({ tags: [], segments: [] });
 
@@ -478,6 +484,7 @@ export class CustomersComponent {
         search: this.searchQuery(),
         ...this.locationFilter(),
         ...this.crmFilter(),
+        import_run: this.importRun() || undefined,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -513,6 +520,7 @@ export class CustomersComponent {
         city: city ?? null,
         segment_id: segment_id ? String(segment_id) : null,
         tag_id: tag_id ? String(tag_id) : null,
+        [IMPORT_RUN_PARAM]: this.importRun() || null,
       },
     });
     this.loadCustomers();
@@ -526,6 +534,12 @@ export class CustomersComponent {
 
   onCrmFilter(filter: CustomerCrmFilter) {
     this.crmFilter.set(filter);
+    this.page.set(1);
+    this.saveAndLoad();
+  }
+
+  onImportRunRemoved() {
+    this.importRun.set('');
     this.page.set(1);
     this.saveAndLoad();
   }

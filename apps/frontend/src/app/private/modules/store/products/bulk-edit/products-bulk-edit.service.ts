@@ -111,6 +111,9 @@ export function buildBulkSelectionQuery(
   if (filters.state) {
     query.state = filters.state as ProductState;
   }
+  if (filters.import_run) {
+    query.import_run = filters.import_run;
+  }
   const target = query as Record<string, unknown>;
   for (const key of LIST_FILTER_KEYS) {
     if (filters[key].length) target[key] = filters[key];

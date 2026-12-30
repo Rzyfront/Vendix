@@ -54,6 +54,16 @@ describe('product-list-url.util (QUI-1331)', () => {
     }
   });
 
+  it('e2-11: la importación viaja en la URL, vuelve de la ficha y se quita; un valor inventado se ignora', () => {
+    const import_run = '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b';
+    const state = { ...full, filters: { ...full.filters, import_run } };
+    expect(toProductListParams(state)['import_run']).toBe(import_run);
+    expect(readProductListParams(toProductListParams(state))).toEqual(state);
+    expect(readProductListReturnParams(toProductListReturnParams(state))!['import_run']).toBe(import_run);
+    expect(toProductListMergeParams(full)['import_run']).toBeNull();
+    expect(readProductListParams({ import_run: '12' }).filters.import_run).toBeUndefined();
+  });
+
   it('todos los filtros sobreviven la ida y vuelta por la URL', () => {
     expect(readProductListParams(toProductListParams(full))).toEqual(full);
   });

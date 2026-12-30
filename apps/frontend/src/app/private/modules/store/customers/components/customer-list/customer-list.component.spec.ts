@@ -120,6 +120,21 @@ describe('CustomerListComponent · Importar y Carga con plantilla (u5-08)', () =
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
+  it('e2-11: con la importación puesta muestra su chip; quitarlo o «Limpiar» avisa al padre', async () => {
+    const host = await render([]);
+    let removed = 0;
+    fixture.componentInstance.importRunRemoved.subscribe(() => removed++);
+    expect(host.querySelector('app-import-run-chip')).toBeNull();
+    fixture.componentRef.setInput('importRun', '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b');
+    await settle(fixture);
+    const chip = host.querySelector('app-import-run-chip')!;
+    expect(chip.textContent!.trim()).toBe('Importación');
+    chip.querySelector('button')!.click();
+    expect(removed).toBe(1);
+    fixture.componentInstance.clearFilters();
+    expect(removed).toBe(2);
+  });
+
   it('orden: Importar · Carga con plantilla · Cargar con IA · Edición masiva · Agregar a segmento · Nuevo Cliente', async () => {
     await render(FULL);
     expect(menuLabels(await openActionsMenu(fixture))).toEqual([
