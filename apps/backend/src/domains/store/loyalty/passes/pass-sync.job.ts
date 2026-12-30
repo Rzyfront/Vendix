@@ -7,6 +7,7 @@ import { IssuerHealthService, type StoredIssuer } from './issuer-health.service'
 import {
   type IssuerCredentials,
   PassIssuerRevokedError,
+  PassProgramRejectedError,
   type PassToSync,
   safeReason,
   type WalletPlatform,
@@ -14,7 +15,7 @@ import {
 
 export const PASS_SYNC_BATCH = 10;
 export const PASS_SYNC_TIMEOUT_MS = 10_000;
-/** Un lote entero, con todas las llamadas al límite de tiempo, cabe dos veces. */
+/** Un lote entero cabe una vez: hasta 20 s por pase, 10 de turno y 10 de envío. */
 export const PASS_SYNC_LEASE_MINUTES = 5;
 /** Espera después de cada falla (minutos). La última se repite: un pase nunca se abandona. */
 export const PASS_SYNC_BACKOFF_MINUTES = [1, 5, 30, 120, 360];
@@ -23,6 +24,7 @@ const ATTEMPTS_TO_REPORT = PASS_SYNC_BACKOFF_MINUTES.length;
 const CYCLE_BUDGET_MS = 50_000;
 
 const stuckKey = (issuer_id: number) => `loyalty-pass-sync:${issuer_id}`;
+const rejectedKey = (program_id: number) => `loyalty-pass-rejected:${program_id}`;
 
 /** El emisor de un lote; sin `credentials`, dejó de estar activo y sus pases esperan. */
 interface BatchIssuer {
@@ -71,6 +73,7 @@ export class PassSyncJob {
     const platforms = connected.filter((platform) => vendix.enabled && vendix[platform]);
     if (!platforms.length) return 0;
 
+    await this.lookAgain(platforms);
     const passes = await this.claim(platforms);
     const issuers = new Map<number, BatchIssuer>();
     for (const pass of passes) {
@@ -160,6 +163,22 @@ export class PassSyncJob {
            AND p.status <> 'removed'`;
   }
 
+  /**
+   * La billetera no avisa que la persona guardó su tarjeta: a los 10 minutos y al día del
+   * primer toque se vuelve a mirar. No usa `next_attempt_at`: haría esperar a una compra.
+   */
+  private async lookAgain(platforms: WalletPlatform[]): Promise<void> {
+    await this.prisma.$executeRaw(Prisma.sql`
+      UPDATE loyalty_passes p
+         SET content_version = content_version + 1, updated_at = now()
+       WHERE p.platform IN (${Prisma.join(platforms)})
+         AND p.status = 'created' AND p.object_ref IS NOT NULL
+         AND p.synced_version >= p.content_version
+         AND EXISTS (
+           SELECT 1 FROM (VALUES (interval '10 minutes'), (interval '1 day')) AS look(after)
+            WHERE p.created_at + look.after <= now() AND p.updated_at < p.created_at + look.after)`);
+  }
+
   private claim(platforms: WalletPlatform[]): Promise<PassToSync[]> {
     return this.prisma.$queryRaw<PassToSync[]>(Prisma.sql`
       UPDATE loyalty_passes SET
@@ -208,6 +227,17 @@ export class PassSyncJob {
         last_error: null,
       },
     });
+    if (pass.attempts > (claimed ? 1 : 0)) await this.accepted(pass.id);
+  }
+
+  /** Un pase que fallaba ya entró: si la billetera rechazaba a su tienda, se cierra ese aviso. */
+  private async accepted(id: number): Promise<void> {
+    // Vencer un pase no dice nada de la tarjeta de la tienda.
+    const pass = await this.prisma.loyalty_passes.findFirst({
+      where: { id, status: { not: 'voided' } },
+      select: { card: { select: { account: { select: { program_id: true } } } } },
+    });
+    if (pass) await this.health.recovered(rejectedKey(pass.card.account.program_id));
   }
 
   /** Vuelve a la cola sin gastar un intento: la falla no es de este pase. */
@@ -228,9 +258,24 @@ export class PassSyncJob {
         where: { id: pass.id, attempts: pass.attempts },
         data: { last_error: reason, next_attempt_at: new Date(Date.now() + wait * 60_000) },
       });
-      if (pass.attempts !== ATTEMPTS_TO_REPORT) return;
+      const rejected = error instanceof PassProgramRejectedError ? error.program : null;
+      if (!rejected && pass.attempts !== ATTEMPTS_TO_REPORT) return;
       const issuer = await this.health.find(pass.issuer_id);
       if (!issuer) return;
+      if (rejected) {
+        // Esperar no lo arregla: se avisa desde la primera vez, un aviso por programa.
+        await this.health.report(issuer, {
+          dedupeKey: rejectedKey(rejected.id),
+          severity: 'warning',
+          title: `Google Wallet rechazó la tarjeta de «${rejected.store_name}»`,
+          summary:
+            'Sus clientes no pueden guardarla y las guardadas no se actualizan hasta cambiar el nombre o el logo. ' +
+            'Las ventas, los sellos y la tarjeta por enlace siguen igual, y las demás tiendas también.',
+          reason,
+          store: rejected.store_name,
+        });
+        return;
+      }
       await this.health.report(issuer, {
         dedupeKey: stuckKey(issuer.id),
         severity: 'warning',

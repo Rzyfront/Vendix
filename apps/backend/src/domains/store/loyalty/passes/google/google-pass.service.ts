@@ -111,7 +111,7 @@ export class GooglePassService {
     return pass.id;
   }
 
-  /** Google no avisa que la persona la guardó: se mira al minuto. */
+  /** Google no avisa que la persona la guardó: se mira al minuto; `PassSyncJob` mira después. */
   private async lookAgain(pass_id: number): Promise<void> {
     await this.prisma.$executeRaw(Prisma.sql`
       UPDATE loyalty_passes

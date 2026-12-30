@@ -106,6 +106,12 @@ describe('PassImagesService (QUI-1492)', () => {
       expect((await pixel(png, PASS_LOGO_PX / 2, PASS_LOGO_PX / 2)).slice(0, 3)).toEqual([255, 255, 255]);
     });
 
+    it('no dibuja la estrella de un programa que no existe', async () => {
+      expect(await service.read('no-es-un-programa', 'star-0000ff.png')).toBeNull();
+      program = null;
+      expect(await service.read(ID, 'star-0000ff.png')).toBeNull();
+    });
+
     it('no abre ningún otro archivo', async () => {
       for (const file of ['logo.png', '../../logos/logo.webp', 'star-zz.png', 'logo-0123456789abcdef.png/..']) {
         expect(await service.read(ID, file)).toBeNull();

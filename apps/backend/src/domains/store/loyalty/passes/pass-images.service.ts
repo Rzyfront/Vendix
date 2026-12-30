@@ -124,9 +124,9 @@ export class PassImagesService {
   /** Solo los archivos que nombra `publicUrl`. */
   async read(public_id: string, file: string): Promise<Buffer | null> {
     const star = /^star-([0-9a-f]{6})\.png$/.exec(file);
-    if (star) return renderPassStar(`#${star[1]}`);
-    if (!/^logo-[0-9a-f]{16}\.png$/.test(file) || !UUID.test(public_id)) return null;
+    if ((!star && !/^logo-[0-9a-f]{16}\.png$/.test(file)) || !UUID.test(public_id)) return null;
     const program = await this.prisma.loyalty_programs.findUnique({ where: { public_id }, select: PROGRAM });
+    if (program && star) return renderPassStar(`#${star[1]}`);
     const found = program && this.source(program);
     if (!found) return null;
     try {

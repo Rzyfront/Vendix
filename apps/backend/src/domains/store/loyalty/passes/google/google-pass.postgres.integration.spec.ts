@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
 import { Client } from 'pg';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
@@ -64,6 +65,8 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
   let customer_role_id: number;
   let vendix_issuer: number;
   let next = 0;
+  const report = jest.fn();
+  const recover = jest.fn();
 
   beforeAll(async () => {
     assertDisposableDatabase();
@@ -90,6 +93,8 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
 
   beforeEach(async () => {
     google.reset();
+    report.mockReset();
+    recover.mockReset();
     await redis.flushdb();
     await prisma.loyalty_passes.deleteMany({});
     await prisma.loyalty_wallet_issuers.deleteMany({});
@@ -99,7 +104,7 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
     const platform = new GooglePassPlatform(prisma, cards, turns, images as never, client, redis);
     const health = new IssuerHealthService(
       prisma, secrets,
-      { report: jest.fn(), recover: jest.fn() } as never,
+      { report, recover } as never,
       { getPlatformOrganizationId: async () => organization_id } as never,
       [platform],
     );
@@ -213,6 +218,7 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
       },
     });
     await ledger.evaluate({ type: 'order', id });
+    return id;
   };
   /** Pasa el minuto de espera y corre la cola. */
   const drain = async () => {
@@ -347,6 +353,41 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
     expect(onlyObject().loyaltyPoints.balance.string).toBe('2 de 8');
   });
 
+  it('quien tarda en guardarla: se mira otra vez a los 10 minutos y al día, sin repetir ni frenar una compra', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    await drain();
+    /** Como si el primer toque hubiera sido hace `minutes` y desde entonces solo se miró a tiempo. */
+    const later = (minutes: number, looked: number) => prisma.$executeRaw(Prisma.sql`
+      UPDATE loyalty_passes
+         SET created_at = now() - make_interval(mins => ${minutes}::int),
+             updated_at = now() - make_interval(mins => ${minutes - looked}::int)`);
+    const looks = async () => {
+      const before = google.writes('loyaltyObject').length;
+      await queue.handle();
+      await queue.handle();
+      return google.writes('loyaltyObject').length - before;
+    };
+    await later(9, 1);
+    expect(await looks()).toBe(0);
+    await later(11, 1);
+    expect(await looks()).toBe(1);
+    await later(1_439, 11);
+    expect(await looks()).toBe(0);
+    // La espera de la última mirada no es de la cola: la compra sale enseguida.
+    await buy(w, (await linkOf(token)).account.customer_id);
+    expect(await looks()).toBe(1);
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('2 de 8');
+
+    onlyObject().hasUsers = true;
+    await later(1_441, 11);
+    expect(await looks()).toBe(1);
+    expect((await linkOf(token)).passes[0]).toMatchObject({ status: 'installed' });
+    await later(3_000, 11);
+    expect(await looks()).toBe(0);
+  });
+
   it('eliminar la tarjeta vence el pase y borra el nombre, aunque la hubiera quitado del celular', async () => {
     const w = await world();
     const token = await enroll(w);
@@ -384,6 +425,34 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
     const saved = [...google.objects.values()].find(({ classId }) => classId.endsWith(good.program_public_id))!;
     expect(saved.loyaltyPoints.balance.string).toBe('2 de 8');
     expect(await wallet.available(good.store_id)).toBe(true);
+    // Vendix sabe cuál tienda es desde el primer intento, sin tapar el rechazo de otra.
+    const { program_id } = (await linkOf(tokens[0])).account;
+    const dedupeKey = `loyalty-pass-rejected:${program_id}`;
+    expect(report.mock.calls).toEqual([
+      [expect.objectContaining({
+        dedupeKey, title: expect.stringContaining(`«${bad.store_name}»`),
+        details: expect.objectContaining({ Tienda: bad.store_name }),
+      })],
+    ]);
+    expect(recover).not.toHaveBeenCalled();
+
+    for (const saved of google.classes.values()) saved.reviewStatus = 'APPROVED';
+    await drain();
+    expect((await linkOf(tokens[0])).passes[0]).toMatchObject({ attempts: 0, last_error: null });
+    expect(recover.mock.calls).toEqual([[expect.objectContaining({ dedupeKey })]]);
+  });
+
+  it('anular la venta quita el sello también en la billetera', async () => {
+    const w = await world();
+    const token = await enroll(w);
+    await save(w, token);
+    const id = await buy(w, (await linkOf(token)).account.customer_id);
+    await drain();
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('2 de 8');
+    await prisma.orders.update({ where: { id }, data: { state: 'cancelled' } });
+    await ledger.evaluate({ type: 'order', id });
+    await drain();
+    expect(onlyObject().loyaltyPoints.balance.string).toBe('1 de 8');
   });
 
   it('si Google no responde, lo dice, no da enlace y la cola lo intenta después', async () => {

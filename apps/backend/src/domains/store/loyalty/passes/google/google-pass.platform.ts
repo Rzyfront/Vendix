@@ -10,7 +10,7 @@ import { PassImagesService } from '../pass-images.service';
 import {
   type IssuerCredentials,
   type PassPlatform,
-  PassPlatformError,
+  PassProgramRejectedError,
   type PassToSync,
 } from '../pass-platform';
 import {
@@ -140,7 +140,10 @@ export class GooglePassPlatform implements PassPlatform {
       // Google la aprueba sola; al corregirla se vuelve a pedir.
       await this.put('loyaltyClass', id, { ...wanted, reviewStatus: 'UNDER_REVIEW' }, status !== 404, issuer, signal);
     } else if (/^rejected$/i.test(String(body.reviewStatus))) {
-      throw new PassPlatformError('Google rechazó la tarjeta de esta tienda: hay que cambiar su nombre o su logo');
+      throw new PassProgramRejectedError(
+        'Google rechazó la tarjeta de esta tienda: hay que cambiar su nombre o su logo',
+        { id: program.id, store_name: owner.name },
+      );
     }
     await this.redis.set(classKey(id), print, 'EX', CLASS_CHECK_SECONDS).catch(() => undefined);
     return id;
