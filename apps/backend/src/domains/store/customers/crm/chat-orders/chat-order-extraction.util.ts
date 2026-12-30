@@ -2,6 +2,16 @@ import { parseMoneyCell } from '../../../../../common/money-kernel/parse-money-c
 import { normalizeSearchText } from '../../../../../common/utils/search-text.util';
 import { amountsIn } from './chat-order-amount.util';
 import { matchTokens, wordSimilarity } from './chat-order-match.util';
+import {
+  namedDay,
+  namesWeekday,
+  readableDay,
+  readableTime,
+  realDate,
+  saysDate,
+  saysPeople,
+  saysTime,
+} from './chat-order-reservation.util';
 
 /** AI Engine application that reads the messages (`ai_engine_applications.key`). */
 export const CHAT_ORDER_APP_KEY = 'crm_chat_order_draft';
@@ -45,7 +55,29 @@ export interface ExtractedCustomer {
   phone: string | null;
   email: string | null;
   phrase: string | null;
+  /** What was written around the phone: it is usually in another message. */
+  phone_phrase: string | null;
 }
+
+/** QUI-1516 · A reservation the messages ask for, still without service nor table of the store. */
+export interface ExtractedReservation {
+  service: string | null;
+  /** `YYYY-MM-DD` in the calendar of the store. */
+  date: string | null;
+  /** `HH:mm`, 24 hours. */
+  time: string | null;
+  people: number | null;
+  /** Table, room or zone as the customer named it. */
+  place: string | null;
+  note: string | null;
+  phrase: string;
+  /** What was written where each datum comes from. */
+  phrases: ReservationPhrases;
+}
+
+export type ReservationPhrases = Partial<
+  Record<'service' | 'date' | 'time' | 'people' | 'place' | 'note', string>
+>;
 
 export interface ChatOrderExtraction {
   lines: ExtractedLine[];
@@ -57,6 +89,9 @@ export interface ChatOrderExtraction {
   payments: ExtractedPayment[];
   customer: ExtractedCustomer;
   order_note: string | null;
+  /** What was written where the note comes from. */
+  order_note_phrase: string | null;
+  reservation: ExtractedReservation | null;
 }
 
 export function emptyExtraction(): ChatOrderExtraction {
@@ -66,8 +101,10 @@ export function emptyExtraction(): ChatOrderExtraction {
     unconfirmed: [],
     delivery: { type: null, address: null, city: null, phrase: null },
     payments: [],
-    customer: { name: null, document: null, phone: null, email: null, phrase: null },
+    customer: { name: null, document: null, phone: null, email: null, phrase: null, phone_phrase: null },
     order_note: null,
+    order_note_phrase: null,
+    reservation: null,
   };
 }
 
@@ -98,7 +135,10 @@ class Evidence {
   private readonly amounts: Set<number>;
   readonly unconfirmed = new Set<string>();
 
-  constructor(private readonly sources: readonly ChatOrderSource[]) {
+  constructor(
+    private readonly sources: readonly ChatOrderSource[],
+    private readonly calendar?: ChatOrderCalendar,
+  ) {
     this.raw = sources.map((source) => source.text).join('\n');
     this.amounts = new Set(sources.flatMap((source) => amountsIn(source.text)));
     // `normalizeSearchText` reads up to 500 characters per call.
@@ -127,6 +167,53 @@ class Evidence {
 
   hasRaw(value: string): boolean {
     return this.raw.toLowerCase().includes(value.toLowerCase());
+  }
+
+  /** Some message names this day, counted from when it was sent. */
+  saysDate(date: string): boolean {
+    return this.sources.some((source) => this.dated(source, source.text, date));
+  }
+
+  /** The line that names this day, as `fragment`. */
+  dateFragment(date: string): string | null {
+    for (const source of [...this.sources].reverse()) {
+      const line = source.text
+        .split(/\n+/)
+        .reverse()
+        .find((text) => this.dated(source, text, date));
+      if (line) return asText(line);
+    }
+    return null;
+  }
+
+  /** The line with the most words of `text`; the latest one between equals. */
+  closest(text: string): string | null {
+    const wanted = matchTokens(text);
+    let best = { line: '', found: 0 };
+    for (const line of this.sources.flatMap((source) => source.text.split(/\n+/))) {
+      const said = matchTokens(line);
+      const found = wanted.filter((word) =>
+        said.some((other) => wordSimilarity(word, other) > 0),
+      ).length;
+      if (found && found >= best.found) best = { line, found };
+    }
+    return asText(best.line);
+  }
+
+  private dated(source: ChatOrderSource, text: string, date: string): boolean {
+    const sentOn = this.calendar?.dayOf(source.created_at);
+    return saysDate(text, date, sentOn, !namesWeekday(this.raw));
+  }
+
+  /** Every message, for the checks of hours and people. */
+  get text(): string {
+    return this.raw;
+  }
+
+  /** The line of the messages where `matches` finds it; the latest one wins. */
+  fragment(matches: (line: string) => boolean): string | null {
+    const lines = this.sources.flatMap((source) => source.text.split(/\n+/));
+    return asText(lines.reverse().find(matches));
   }
 
   /** The literal phrase, or null when it is not in the messages. */
@@ -276,12 +363,73 @@ function readCustomer(value: unknown, evidence: Evidence): ExtractedCustomer {
   const document = asText(raw.document, 30);
   const phone = asText(raw.phone, 30);
   const email = asText(raw.email, 160);
+  const realPhone = phone && evidence.hasDigits(phone, 7) ? phone : null;
   return {
     name: name && evidence.share(name) === 1 ? name : null,
     document: document && evidence.hasDigits(document, 5) ? document : null,
-    phone: phone && evidence.hasDigits(phone, 7) ? phone : null,
+    phone: realPhone,
     email: email && email.includes('@') && evidence.hasRaw(email) ? email : null,
     phrase: evidence.phrase(raw.phrase),
+    phone_phrase: realPhone
+      ? evidence.fragment((line) => digits(line).includes(digits(realPhone)))
+      : null,
+  };
+}
+
+/**
+ * Without the words of the customer there is no reservation. Each datum that is
+ * not written goes to `unconfirmed` and the person chooses it in the window.
+ */
+function readReservation(value: unknown, evidence: Evidence): ExtractedReservation | null {
+  const raw = asObject(value);
+  const phrase = evidence.phrase(raw.phrase);
+  if (!phrase) return null;
+  const keep = <T>(
+    label: string,
+    said: T | null,
+    written: (value: T) => boolean,
+    readable: (value: T) => string = String,
+  ): T | null => {
+    if (said === null || written(said)) return said;
+    evidence.unconfirmed.add(`Reserva: ${label} ${readable(said)}`);
+    return null;
+  };
+  const time = asText(raw.time, 5);
+  const people = Number(raw.people);
+  const written = (text: string) => evidence.share(text) >= 0.5;
+  const said = {
+    service: keep('servicio', asText(raw.service, 120), (text) => evidence.share(text) > 0),
+    date: keep('fecha', realDate(raw.date), (date) => evidence.saysDate(date), readableDay),
+    time: keep(
+      'hora',
+      time && /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : null,
+      (hour) => saysTime(evidence.text, hour),
+      readableTime,
+    ),
+    people: keep(
+      'personas',
+      Number.isInteger(people) && people > 0 && people <= 999 ? people : null,
+      (count) => saysPeople(evidence.text, count),
+    ),
+    place: keep('lugar', asText(raw.place, 100), written),
+    note: keep('nota', asText(raw.note), written),
+  };
+  const phrases: Record<keyof typeof said, string | null> = {
+    service: said.service && evidence.closest(said.service),
+    date: said.date && evidence.dateFragment(said.date),
+    time: said.time && evidence.fragment((line) => saysTime(line, said.time!)),
+    people: said.people ? evidence.fragment((line) => saysPeople(line, said.people!)) : null,
+    place: said.place && evidence.closest(said.place),
+    note: said.note && evidence.closest(said.note),
+  };
+  // The hour and the people are bare numbers: the words that ask for the
+  // reservation go before any other line that happens to have the same one.
+  if (said.time && saysTime(phrase, said.time)) phrases.time = phrase;
+  if (said.people && saysPeople(phrase, said.people)) phrases.people = phrase;
+  return {
+    ...said,
+    phrase,
+    phrases: Object.fromEntries(Object.entries(phrases).filter(([, text]) => text)),
   };
 }
 
@@ -289,10 +437,12 @@ function readCustomer(value: unknown, evidence: Evidence): ExtractedCustomer {
 export function readExtraction(
   answer: unknown,
   sources: readonly ChatOrderSource[],
+  calendar?: ChatOrderCalendar,
 ): ChatOrderExtraction {
   const raw = asObject(answer);
-  const evidence = new Evidence(sources);
+  const evidence = new Evidence(sources, calendar);
   const note = asText(raw.order_note);
+  const realNote = note && evidence.share(note) > 0 ? note : null;
   const lines = asArray(raw.lines)
     .map((line) => readLine(line, evidence))
     .filter((line): line is ExtractedLine => line !== null);
@@ -310,6 +460,8 @@ export function readExtraction(
         },
       ];
     });
+  // Before `unconfirmed` is copied: it also adds what it could not confirm.
+  const reservation = readReservation(raw.reservation, evidence);
   return {
     lines: lines.slice(0, MAX_ORDER_LINES),
     omitted_lines: lines.slice(MAX_ORDER_LINES).map(({ phrase }) => phrase),
@@ -317,16 +469,29 @@ export function readExtraction(
     delivery: readDelivery(raw.delivery, evidence),
     payments,
     customer: readCustomer(raw.customer, evidence),
-    order_note: note && evidence.share(note) > 0 ? note : null,
+    order_note: realNote,
+    order_note_phrase: realNote && evidence.closest(realNote),
+    reservation,
   };
 }
 
+/** Days of the store: «mañana» is counted from the day the message was sent. */
+export interface ChatOrderCalendar {
+  today: string;
+  dayOf: (date: Date) => string;
+}
+
 /** The user message of the AI call: the texts as data, oldest first. */
-export function buildExtractionInput(sources: readonly ChatOrderSource[]): string {
+export function buildExtractionInput(
+  sources: readonly ChatOrderSource[],
+  calendar?: ChatOrderCalendar,
+): string {
   return JSON.stringify({
+    ...(calendar ? { today: namedDay(calendar.today) } : {}),
     messages: sources.map((source) => ({
       message_id: source.message_id,
       text: source.text,
+      ...(calendar ? { sent_on: namedDay(calendar.dayOf(source.created_at)) } : {}),
     })),
   });
 }

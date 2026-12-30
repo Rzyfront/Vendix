@@ -54,7 +54,7 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(result.delivery.address).toBeNull();
     expect(result.delivery.type).toBeNull();
     expect(result.payments).toEqual([]);
-    expect(result.customer).toEqual({ name: null, document: null, phone: null, email: null, phrase: null });
+    expect(result.customer).toEqual({ name: null, document: null, phone: null, email: null, phrase: null, phone_phrase: null });
   });
 
   it('la nota y la variante de la línea también salen de los mensajes', () => {
@@ -154,6 +154,81 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     const prompt = /\$prompt\$([\s\S]+)\$prompt\$/.exec(migration)![1];
     expect(prompt).toContain('te abono 50 mil');
     expect(seed).toContain(prompt);
+    const reservations = readFileSync(
+      join(__dirname, '../../../../../../prisma/migrations/20270630100000_crm_chat_order_reservation_prompt/migration.sql'),
+      'utf8',
+    );
+    const added = /\$prompt\$([\s\S]+)\$prompt\$/.exec(reservations)![1];
+    expect(added).toContain('llámame al');
+    expect(seed).toContain(prompt + added);
+  });
+
+  describe('QUI-1516 · reserva', () => {
+    const message = 'Quiero una mesa en la terraza para el viernes a las 8:00 p. m. para 4 personas';
+    const said = {
+      service: 'mesa', date: '2026-12-25', time: '20:00', people: 4, place: 'terraza', note: null, phrase: message,
+    };
+
+    it('lee fecha, hora, personas y lugar con su frase', () => {
+      const result = readExtraction({ reservation: said }, sources(message));
+      expect(result.reservation).toEqual({
+        ...said,
+        phrases: { service: message, date: message, time: message, people: message, place: message },
+      });
+      expect(result.unconfirmed).toEqual([]);
+    });
+
+    it('cada dato trae la frase de su mensaje, también si otro nombró otro día', () => {
+      const result = readExtraction(
+        { reservation: { ...said, date: '2027-01-02', people: 6, place: 'mesa 5', phrase: 'Quiero una mesa para el viernes a las 8:00 p. m.' } },
+        sources('Quiero una mesa para el viernes a las 8:00 p. m.', 'mejor el 2 de enero', 'seremos 6', 'en la mesa 5'),
+      );
+      expect(result.unconfirmed).toEqual([]);
+      expect(result.reservation).toMatchObject({
+        date: '2027-01-02',
+        phrases: {
+          date: 'mejor el 2 de enero',
+          time: 'Quiero una mesa para el viernes a las 8:00 p. m.',
+          people: 'seremos 6',
+          place: 'en la mesa 5',
+        },
+      });
+    });
+
+    it('«mañana» se cuenta desde el día en que se envió el mensaje', () => {
+      const text = 'una mesa para mañana';
+      const calendar = { today: '2026-12-24', dayOf: () => '2026-12-23' };
+      const on = (date: string) =>
+        readExtraction({ reservation: { phrase: text, date } }, sources(text), calendar).reservation?.date;
+      expect(on('2026-12-24')).toBe('2026-12-24');
+      expect(on('2026-12-25')).toBeNull();
+    });
+
+    it('sin las palabras del cliente no hay reserva', () => {
+      expect(readExtraction({ reservation: { ...said, phrase: 'reservar un salón' } }, sources(message)).reservation).toBeNull();
+      expect(readExtraction({ reservation: null }, sources(message)).reservation).toBeNull();
+    });
+
+    it('lo que nadie escribió queda vacío y se dice', () => {
+      const result = readExtraction(
+        { reservation: { ...said, date: '2026-12-24', time: '21:00', people: 6 } },
+        sources(message),
+      );
+      expect(result.reservation).toMatchObject({ date: null, time: null, people: null, place: 'terraza' });
+      expect(result.unconfirmed).toEqual([
+        'Reserva: fecha jueves, 24 de diciembre', 'Reserva: hora 9:00 p. m.', 'Reserva: personas 6',
+      ]);
+    });
+
+    it('pedido y reserva en el mismo mensaje se leen los dos', () => {
+      const text = `${message} y dos hamburguesas`;
+      const result = readExtraction(
+        { lines: [{ phrase: 'dos hamburguesas', product: 'hamburguesa', quantity: 2 }], reservation: said },
+        sources(text),
+      );
+      expect(result.lines).toHaveLength(1);
+      expect(result.reservation?.people).toBe(4);
+    });
   });
 
   it('nunca falla con una respuesta rara y corrige cantidades imposibles', () => {

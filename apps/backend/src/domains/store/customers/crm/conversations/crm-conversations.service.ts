@@ -49,7 +49,7 @@ import {
 
 /** QUI-1218 · Business document a message carries (payment link, quotation, order). */
 export interface CrmBusinessRef {
-  business_ref_type: 'payment_request' | 'quotation' | 'order';
+  business_ref_type: 'payment_request' | 'quotation' | 'order' | 'booking';
   business_ref_id: number;
 }
 
