@@ -627,12 +627,12 @@ describe('PrintLayoutComposerService — tirilla 80mm en negro absoluto', () => 
       ],
     };
     const html = composer.compose(def, richData);
-    // Vertical 1.5mm (default de rollo); lateral 4mm = (80 - 72) / 2.
-    expect(html).toMatch(/@page\s*\{[\s\S]*margin:\s*1\.5mm\s+4mm\s+1\.5mm\s+4mm/);
-    expect(html).toMatch(/\.print-container\s*\{[^}]*width:\s*72mm/);
+    // Vertical 1.5mm (default de rollo); lateral 5.5mm = (80 - 72) / 2 + 1.5 del texto.
+    expect(html).toMatch(/@page\s*\{[\s\S]*margin:\s*1\.5mm\s+5\.5mm\s+1\.5mm\s+5\.5mm/);
+    expect(html).toMatch(/\.print-container\s*\{[^}]*width:\s*69mm/);
   });
 
-  it('4. rollo con margin_mm: 0 explícito — el lateral se eleva al piso del cabezal (4mm), el vertical respeta 0', () => {
+  it('4. rollo con margin_mm: 0 explícito — el lateral se eleva al piso del cabezal más el del texto (5,5mm), el vertical respeta 0', () => {
     const def: PrintFormatDefinition = {
       v: 2,
       paper: rollPaper, // margin_mm: 0 explícito — dato que corrige la capa 2, no este código
@@ -642,8 +642,8 @@ describe('PrintLayoutComposerService — tirilla 80mm en negro absoluto', () => 
       ],
     };
     const html = composer.compose(def, richData);
-    expect(html).toMatch(/@page\s*\{[\s\S]*margin:\s*0mm\s+4mm\s+0mm\s+4mm/);
-    expect(html).toMatch(/\.print-container\s*\{[^}]*width:\s*72mm/);
+    expect(html).toMatch(/@page\s*\{[\s\S]*margin:\s*0mm\s+5\.5mm\s+0mm\s+5\.5mm/);
+    expect(html).toMatch(/\.print-container\s*\{[^}]*width:\s*69mm/);
   });
 
   it('5. hoja sin márgenes — sigue dando 10mm (sin regresión en el carril de hoja)', () => {
@@ -1354,12 +1354,23 @@ describe('PrintLayoutComposerService — printable geometry (QUI-950 A3)', () =>
     return m.slice(1).map(Number);
   };
 
-  it('.print-container mide el ancho de contenido: 72 / 48 / 64 (printable override)', () => {
-    expect(containerWidth(build({ format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 1.5 }))).toBe(72);
-    expect(containerWidth(build({ format: 'thermal_58', width_mm: 58, is_roll: true, margin_mm: 1.5 }))).toBe(48);
+  it('.print-container mide el ancho de contenido: 69 / 45 / 61 (printable override)', () => {
+    expect(containerWidth(build({ format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 1.5 }))).toBe(69);
+    expect(containerWidth(build({ format: 'thermal_58', width_mm: 58, is_roll: true, margin_mm: 1.5 }))).toBe(45);
     expect(
       containerWidth(build({ format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 1.5, printable_width_mm: 64 })),
-    ).toBe(72 - 8);
+    ).toBe(69 - 8);
+    // Papel «custom» legado: la misma regla.
+    expect(containerWidth(build({ format: 'custom', width_mm: 76, is_roll: true }))).toBe(76 - 8 - 3);
+  });
+
+  it('QUI-1508: el cierre de caja no recorta ni parte los valores', () => {
+    const html = build({ format: 'thermal_58', width_mm: 58, is_roll: true });
+    const amount = /td\.csr-amt \{([^}]*)\}/.exec(html)![1];
+    expect(amount).toContain('white-space: nowrap');
+    expect(amount).not.toContain('overflow');
+    // Con `fixed`, un valor más ancho que su 40 % se sale del papel.
+    expect(/table\.csr-table \{([^}]*)\}/.exec(html)![1]).toContain('table-layout: auto');
   });
 
   it.each([
@@ -1367,13 +1378,13 @@ describe('PrintLayoutComposerService — printable geometry (QUI-950 A3)', () =>
     ['margin 1.5', { margin_mm: 1.5 }],
     ['sin margen', {}],
     ['landscape', { margin_mm: 0, orientation: 'landscape' }],
-  ])('rollo 80/58 (%s) — márgenes laterales del @page >= 4mm / 5mm', (_n, extra) => {
+  ])('rollo 80/58 (%s) — márgenes laterales del @page >= 5,5mm / 6,5mm', (_n, extra) => {
     const m80 = pageMargins(build({ format: 'thermal_80', width_mm: 80, is_roll: true, ...extra }));
     const m58 = pageMargins(build({ format: 'thermal_58', width_mm: 58, is_roll: true, ...extra }));
-    expect(m80[1]).toBeGreaterThanOrEqual(4);
-    expect(m80[3]).toBeGreaterThanOrEqual(4);
-    expect(m58[1]).toBeGreaterThanOrEqual(5);
-    expect(m58[3]).toBeGreaterThanOrEqual(5);
+    expect(m80[1]).toBeGreaterThanOrEqual(5.5);
+    expect(m80[3]).toBeGreaterThanOrEqual(5.5);
+    expect(m58[1]).toBeGreaterThanOrEqual(6.5);
+    expect(m58[3]).toBeGreaterThanOrEqual(6.5);
   });
 
   it('hoja carta con margin 0 — márgenes >= 5mm', () => {

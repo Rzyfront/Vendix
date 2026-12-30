@@ -7,7 +7,7 @@
  * en hoja. Si nunca toqué el tamaño, mi formato imprime igual que antes.
  *
  * - `sizing: 'exact'` → `<img style="width: <size_mm>mm; height: auto; …">`,
- *   acotado al ancho de contenido del papel (rollo 58 mm → 48 mm).
+ *   acotado al ancho de contenido del papel (rollo 58 mm → 45 mm).
  * - Sin `sizing` → modo anterior (tope 64 px), congelado byte a byte por
  *   `print-output-parity.spec.ts`; aquí solo se comprueba que no se cuela el
  *   ancho exacto.
@@ -87,10 +87,10 @@ describe('QUI-1200 P3 · logo de tamaño real (compositor)', () => {
     });
   });
 
-  it('rollo 58 mm: 80 mm se acota al ancho imprimible (48 mm)', () => {
-    expect(contentWidth('thermal_58')).toBe(48);
+  it('rollo 58 mm: 80 mm se acota al ancho de contenido (45 mm)', () => {
+    expect(contentWidth('thermal_58')).toBe(45);
     const html = composer.compose(definition('thermal_58', { size_mm: 80, sizing: 'exact' }), data);
-    expect(logoImgStyle(html)).toContain('width: 48mm');
+    expect(logoImgStyle(html)).toContain('width: 45mm');
   });
 
   it('sizing exact sin size_mm usa el defecto 14 mm, el mismo que muestra el editor', () => {

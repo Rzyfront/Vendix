@@ -8,7 +8,7 @@ import {
   PrintFormatType,
 } from '../../../../../../../core/models/print-formats.model';
 import { PAPER_GEOMETRY } from '../../../../../../../core/lib/page-geometry';
-import { resolvePrintGeometry } from '../../../../../../../core/lib/print-geometry';
+import { ROLL_TEXT_MARGIN_MM, resolvePrintGeometry } from '../../../../../../../core/lib/print-geometry';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { SelectorComponent, type SelectorOption } from '../../../../../../../shared/components/selector/selector.component';
@@ -226,8 +226,8 @@ function lookupGeometry(format: PrintPaperFormat) {
           </div>
           @if (isRoll()) {
             <p class="text-xs text-text-tertiary mt-1">
-              Mínimo {{ minLateralMm() }} mm a cada lado por el ancho imprimible
-              ({{ geometry().printable_width_mm }} mm).
+              Mínimo {{ minLateralMm() }} mm a cada lado, para que nada se corte
+              en el borde imprimible ({{ geometry().printable_width_mm }} mm).
             </p>
           } @else {
             <p class="text-xs text-text-tertiary mt-1">Mínimo 5 mm por lado.</p>
@@ -399,10 +399,10 @@ export class PrintPaperPanelComponent {
   /** Geometría efectiva (kernel) del borrador: única fuente de mínimos. */
   readonly geometry = computed(() => resolvePrintGeometry(this.definition().paper));
   readonly isRoll = computed(() => this.geometry().is_roll);
-  /** Margen lateral mínimo físico en rollo: (papel − imprimible) / 2. */
+  /** Margen lateral mínimo en rollo: lo no imprimible más el margen del texto. */
   readonly minLateralMm = computed(() => {
     const g = this.geometry();
-    return Math.ceil(((g.paper_width_mm - g.printable_width_mm) / 2) * 100 - 1e-9) / 100;
+    return Math.ceil(((g.paper_width_mm - g.printable_width_mm) / 2 + ROLL_TEXT_MARGIN_MM) * 100 - 1e-9) / 100;
   });
   readonly minMarginMm = computed(() => (this.isRoll() ? 0 : 5));
   readonly defaultMarginMm = computed(() => (this.isRoll() ? 1.5 : 10));
@@ -590,6 +590,7 @@ export class PrintPaperPanelComponent {
           format,
           printableWidthMm: CALIBRATION_MAX_PRINTABLE_MM[format],
           marginMm: 0,
+          edgeToEdge: true,
         },
       });
     } catch {
