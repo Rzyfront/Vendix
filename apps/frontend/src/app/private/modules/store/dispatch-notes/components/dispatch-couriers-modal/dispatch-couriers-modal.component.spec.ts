@@ -1,0 +1,115 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import {
+  DispatchCouriersService,
+  courierNameKey,
+  type DispatchCourier,
+} from '../../services/dispatch-couriers.service';
+import { DispatchCouriersModalComponent } from './dispatch-couriers-modal.component';
+
+describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => {
+  const juan: DispatchCourier = {
+    id: 1, name: 'Juan', uses_count: 86, last_used_at: new Date().toISOString(), similar_to: null,
+  };
+  const juanP: DispatchCourier = {
+    id: 2, name: 'Juan P', uses_count: 1, last_used_at: null, similar_to: { id: 1, name: 'Juan' },
+  };
+  let service: jasmine.SpyObj<DispatchCouriersService>;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  async function open() {
+    const fixture = TestBed.createComponent(DispatchCouriersModalComponent);
+    fixture.componentRef.setInput('isOpen', true);
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    const click = async (label: string, index = 0) => {
+      [...root.querySelectorAll('button')]
+        .filter((b) => b.textContent?.trim() === label)
+        [index].click();
+      await fixture.whenStable();
+    };
+    return { fixture, cmp: fixture.componentInstance, root, click };
+  }
+
+  beforeEach(() => {
+    service = jasmine.createSpyObj('DispatchCouriersService', [
+      'list', 'create', 'rename', 'merge', 'remove',
+    ]);
+    service.list.and.returnValue(of([juan, juanP]));
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
+    TestBed.configureTestingModule({
+      imports: [DispatchCouriersModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: DispatchCouriersService, useValue: service },
+        { provide: ToastService, useValue: toast },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+      ],
+    });
+  });
+
+  it('muestra uso, último despacho y parecidos; solo el parecido se puede unir', async () => {
+    const { root } = await open();
+    const rows = [...root.querySelectorAll('[data-testid="courier-row"]')].map((r) => r.textContent!);
+    expect(rows[0]).toContain('86 despachos · hoy');
+    expect(rows[0]).not.toContain('Unir');
+    expect(rows[1]).toContain('1 despacho · Parecido a Juan');
+    expect(rows[1]).toContain('Unir');
+  });
+
+  it('unir suma el repetido al nombre que queda y recarga', async () => {
+    service.merge.and.returnValue(of(juan));
+    const { click } = await open();
+    await click('Unir');
+    expect(service.merge).toHaveBeenCalledOnceWith(2, 1);
+    expect(service.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('agrega, edita y borra', async () => {
+    service.create.and.returnValue(of(juan));
+    service.rename.and.returnValue(of(juan));
+    service.remove.and.returnValue(of(undefined));
+    const { cmp, click } = await open();
+    await click('Agregar');
+    expect(cmp.canSave()).toBeFalse();
+    cmp.name.setValue(' Ana ');
+    await click('Guardar');
+    expect(service.create).toHaveBeenCalledOnceWith('Ana');
+    expect(cmp.formOpen()).toBeFalse();
+
+    await click('Editar', 1);
+    expect(cmp.name.value).toBe('Juan P');
+    cmp.name.setValue('Juan Pérez');
+    await click('Guardar');
+    expect(service.rename).toHaveBeenCalledOnceWith(2, 'Juan Pérez');
+
+    await click('Editar', 0);
+    await click('Borrar');
+    expect(service.remove).toHaveBeenCalledOnceWith(1);
+  });
+
+  it('un nombre repetido dice por qué y no cierra la ventana', async () => {
+    service.create.and.returnValue(
+      throwError(() => ({
+        error: { success: false, error_code: 'DSP_COURIER_DUP_001', message: 'x' },
+      })),
+    );
+    const { cmp, click } = await open();
+    await click('Agregar');
+    cmp.name.setValue('juan');
+    await click('Guardar');
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(cmp.formOpen()).toBeTrue();
+    expect(cmp.name.value).toBe('juan');
+  });
+
+  it('compara nombres como el servidor', () => {
+    expect(courierNameKey('  JUÁN ')).toBe(courierNameKey('Juan'));
+    expect(courierNameKey('Juan   Pérez')).toBe('juan perez');
+    expect(courierNameKey('Peña')).not.toBe(courierNameKey('Pena'));
+    expect(courierNameKey(null)).toBe('');
+  });
+});

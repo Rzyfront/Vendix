@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -9,7 +10,10 @@ import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-
 import { RepartosService } from '../../../../store-delivery/services/repartos.service';
 import type { Order } from '../../interfaces/order.interface';
 import { StoreOrdersService } from '../../services/store-orders.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
+import type { DispatchBlock } from '../../utils/dispatch-dishes.util';
 import { CourierNameModalComponent } from '../courier-name-modal/courier-name-modal.component';
+import { DispatchBlockedModalComponent } from '../dispatch-blocked-modal/dispatch-blocked-modal.component';
 import {
   DispatchMethod,
   DispatchMethodSelectorModalComponent,
@@ -29,8 +33,15 @@ class SelectorStub {
 class CourierStub {
   readonly isOpen = input(false);
   readonly hint = input('');
+  readonly orderNumber = input('');
+  readonly notice = input('');
   readonly isOpenChange = output<boolean>();
   readonly confirmed = output<string>();
+  readonly closed = output<void>();
+}
+@Component({ selector: 'app-dispatch-blocked-modal', standalone: true, template: '' })
+class BlockedStub {
+  readonly block = input<DispatchBlock | null>(null);
   readonly closed = output<void>();
 }
 @Component({ selector: 'app-generate-dispatch-wizard', standalone: true, template: '' })
@@ -59,6 +70,8 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
   let pool: jasmine.SpyObj<RepartosService>;
   let toast: jasmine.SpyObj<ToastService>;
   let finished: jasmine.Spy;
+  let print: jasmine.SpyObj<DispatchTicketPrintService>;
+  const settings = signal<any>(null);
 
   const order = (over: Partial<Order> = {}): Order =>
     ({
@@ -92,10 +105,14 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     orders = jasmine.createSpyObj('StoreOrdersService', [
       'getOrderById', 'flowShipOrder', 'updateOrderStatus', 'updateOrderShippingAddress', 'createCustomerAddress',
     ]);
-    notes = jasmine.createSpyObj('DispatchNotesService', ['createFromOrder', 'deliver']);
+    notes = jasmine.createSpyObj('DispatchNotesService', ['deliverFromOrder']);
     pool = jasmine.createSpyObj('RepartosService', ['publishToPool']);
     toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
     finished = jasmine.createSpy('finished');
+    print = jasmine.createSpyObj('DispatchTicketPrintService', ['printsOnDispatch', 'printOnDispatch']);
+    print.printsOnDispatch.and.returnValue(true);
+    print.printOnDispatch.and.resolveTo(undefined);
+    settings.set(null);
     TestBed.configureTestingModule({
       imports: [OrderDispatchFlowComponent],
       providers: [
@@ -104,17 +121,21 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
         { provide: DispatchNotesService, useValue: notes },
         { provide: RepartosService, useValue: pool },
         { provide: ToastService, useValue: toast },
-        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null) } },
+        { provide: DispatchTicketPrintService, useValue: print },
+        {
+          provide: StoreSettingsFacade,
+          useValue: { settings, dispatch: () => settings()?.dispatch ?? null },
+        },
         { provide: Router, useValue: { navigate: jasmine.createSpy('navigate') } },
       ],
     }).overrideComponent(OrderDispatchFlowComponent, {
       remove: {
         imports: [
-          CourierNameModalComponent, DispatchMethodSelectorModalComponent,
+          CourierNameModalComponent, DispatchBlockedModalComponent, DispatchMethodSelectorModalComponent,
           GenerateDispatchWizardComponent, ShippingAddressModalComponent,
         ],
       },
-      add: { imports: [SelectorStub, CourierStub, WizardStub, AddressStub] },
+      add: { imports: [SelectorStub, CourierStub, BlockedStub, WizardStub, AddressStub] },
     });
   });
 
@@ -137,35 +158,92 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     expect(pool.publishToPool).not.toHaveBeenCalled();
   });
 
-  it('entrega completa: una confirmación que avisa que la orden finaliza, y una sola remisión', async () => {
-    const created = new Subject<{ id: number }>();
-    notes.createFromOrder.and.returnValue(created as never);
-    notes.deliver.and.returnValue(of({}) as never);
+  it('entrega completa: una confirmación que avisa que la orden finaliza, y una sola operación', async () => {
+    const created = new Subject<{ id: number; already_dispatched: boolean }>();
+    notes.deliverFromOrder.and.returnValue(created as never);
     await open(['direct']);
     const courier = child(CourierStub)!;
     expect(courier.isOpen()).toBeTrue();
     expect(courier.hint()).toContain('finalizada');
-    expect(notes.createFromOrder).not.toHaveBeenCalled();
+    expect(notes.deliverFromOrder).not.toHaveBeenCalled();
     courier.confirmed.emit('Ana');
     courier.confirmed.emit('Ana');
     await settle();
     expect(finished).not.toHaveBeenCalled();
-    created.next({ id: 55 });
+    created.next({ id: 55, already_dispatched: false });
     created.complete();
     await settle();
     await settle();
-    expect(notes.createFromOrder).toHaveBeenCalledTimes(1);
-    expect(notes.deliver).toHaveBeenCalledOnceWith(55, { courier_name: 'Ana' });
+    expect(notes.deliverFromOrder).toHaveBeenCalledOnceWith(12, { courier_name: 'Ana' });
+    expect(print.printOnDispatch).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ orderId: '12', noteId: 55, courierName: 'Ana' }),
+    );
+    expect(toast.success).toHaveBeenCalledOnceWith('Orden #ORD-12 entregada');
     expect(finished).toHaveBeenCalledTimes(1);
   });
 
   it('si el servidor rechaza la entrega dice el motivo y termina', async () => {
-    notes.createFromOrder.and.returnValue(throwError(() => new Error('Sin existencias')));
+    notes.deliverFromOrder.and.returnValue(throwError(() => new Error('Sin existencias')));
     await open(['direct']);
     child(CourierStub)!.confirmed.emit('Ana');
     await settle();
     await settle();
     expect(toast.error).toHaveBeenCalledOnceWith('Sin existencias');
+    expect(finished).toHaveBeenCalledTimes(1);
+  });
+
+  it('si ya estaba despachada (reintento) no imprime otra vez', async () => {
+    notes.deliverFromOrder.and.returnValue(of({ id: 55, already_dispatched: true }) as never);
+    await open(['direct']);
+    child(CourierStub)!.confirmed.emit('Ana');
+    await settle();
+    await settle();
+    expect(print.printOnDispatch).not.toHaveBeenCalled();
+    expect(finished).toHaveBeenCalledTimes(1);
+  });
+
+  it('con método predeterminado no pregunta cómo despachar', async () => {
+    settings.set({ dispatch: { default_method: 'direct' } });
+    await open(['with-note', 'direct', 'to-dispatch']);
+    expect(child(SelectorStub)!.isOpen()).toBeFalse();
+    expect(child(CourierStub)!.isOpen()).toBeTrue();
+    expect(child(CourierStub)!.orderNumber()).toBe('ORD-12');
+  });
+
+  it('si falta cocina dice qué plato y no despacha; al cerrar termina', async () => {
+    settings.set({
+      dispatch: { deliver_dishes_on_dispatch: true },
+      restaurant: { kitchen_mode: 'virtual' },
+    });
+    const item = (id: number, product_name: string, status: string) => ({
+      id, product_name, quantity: 1, kitchen_ticket_items: [{ status }],
+    });
+    notes.deliverFromOrder.and.returnValue(
+      throwError(() => new HttpErrorResponse({
+        status: 422,
+        error: {
+          success: false,
+          error_code: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+          message: 'Falta que la cocina marque listo: Sopa.',
+          details: { dishes: [{ order_item_id: 2, name: 'Sopa', status: 'in_preparation' }] },
+        },
+      })),
+    );
+    await open(['direct'], order({
+      order_items: [item(1, 'Arroz', 'ready'), item(2, 'Sopa', 'in_preparation')] as never,
+    }));
+    child(CourierStub)!.confirmed.emit('Ana');
+    await settle();
+    await settle();
+    expect(child(BlockedStub)!.block()!.dishes).toEqual([
+      { label: '1 × Arroz', status: 'Listo', ready: true },
+      { label: '1 × Sopa', status: 'En preparación', ready: false },
+    ]);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(print.printOnDispatch).not.toHaveBeenCalled();
+    expect(finished).not.toHaveBeenCalled();
+    child(BlockedStub)!.closed.emit();
+    await settle();
     expect(finished).toHaveBeenCalledTimes(1);
   });
 

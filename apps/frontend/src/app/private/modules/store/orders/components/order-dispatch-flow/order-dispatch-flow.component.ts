@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import type { Order } from '../../interfaces/order.interface';
 import { OrderDispatchFlowService } from '../../services/order-dispatch-flow.service';
@@ -20,10 +21,12 @@ import { StoreOrdersService } from '../../services/store-orders.service';
 import {
   canSendOrder,
   isMissingShippingAddress,
+  presetDispatchMethod,
   shipAfterDispatchNote,
   showDispatchError,
 } from '../../utils/order-dispatch.util';
 import { CourierNameModalComponent } from '../courier-name-modal/courier-name-modal.component';
+import { DispatchBlockedModalComponent } from '../dispatch-blocked-modal/dispatch-blocked-modal.component';
 import {
   DispatchMethod,
   DispatchMethodSelectorModalComponent,
@@ -42,6 +45,7 @@ import { ShippingAddressModalComponent } from '../shipping-address-modal/shippin
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CourierNameModalComponent,
+    DispatchBlockedModalComponent,
     DispatchMethodSelectorModalComponent,
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
@@ -59,6 +63,8 @@ import { ShippingAddressModalComponent } from '../shipping-address-modal/shippin
     <app-courier-name-modal
       [isOpen]="flow.showCourierNameModal()"
       (isOpenChange)="flow.showCourierNameModal.set($event)"
+      [orderNumber]="order().order_number"
+      [notice]="flow.deliveryNotice()"
       [hint]="deliveryHint()"
       (confirmed)="flow.onCourierNameConfirmed($event)"
       (closed)="flow.onCourierNameClosed()"
@@ -71,6 +77,11 @@ import { ShippingAddressModalComponent } from '../shipping-address-modal/shippin
       (requestAddress)="flow.onDispatchNeedsAddress()"
       (closed)="flow.showDispatchModal.set(false)"
     ></app-generate-dispatch-wizard>
+
+    <app-dispatch-blocked-modal
+      [block]="flow.dispatchBlock()"
+      (closed)="flow.dispatchBlock.set(null)"
+    ></app-dispatch-blocked-modal>
 
     @if (flow.showShippingAddressModal()) {
       <app-shipping-address-modal
@@ -90,6 +101,7 @@ export class OrderDispatchFlowComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly orders = inject(StoreOrdersService);
+  private readonly settings = inject(StoreSettingsFacade);
 
   /** Fila que se tocó en el listado. */
   readonly order = input.required<Order>();
@@ -178,7 +190,8 @@ export class OrderDispatchFlowComponent implements OnInit {
 
   private dispatch(): void {
     const methods = this.methods();
-    if (methods.length === 1) this.chooseMethod(methods[0]);
+    const preset = presetDispatchMethod(methods, this.settings.dispatch());
+    if (preset) this.chooseMethod(preset);
     else this.flow.dispatchOrder(methods);
   }
 

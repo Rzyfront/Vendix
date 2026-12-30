@@ -8,6 +8,7 @@ import {
   enabledDispatchMethods,
   injectOrderDispatchMethods,
   isMissingShippingAddress,
+  presetDispatchMethod,
 } from './order-dispatch.util';
 
 describe('order-dispatch.util (QUI-1460)', () => {
@@ -19,6 +20,16 @@ describe('order-dispatch.util (QUI-1460)', () => {
     expect(
       enabledDispatchMethods({ enable_dispatch_direct_delivery: false, enable_dispatch_to_pool: false }),
     ).toEqual(['with-note']);
+  });
+
+  it('el método predeterminado se salta la pregunta solo si sigue activo', () => {
+    const all = enabledDispatchMethods(null);
+    expect(presetDispatchMethod(all, null)).toBeNull();
+    expect(presetDispatchMethod(all, { default_method: 'ask' })).toBeNull();
+    expect(presetDispatchMethod(all, { default_method: 'direct' })).toBe('direct');
+    expect(presetDispatchMethod(['with-note', 'to-dispatch'], { default_method: 'direct' })).toBeNull();
+    expect(presetDispatchMethod(['with-note'], { default_method: 'direct' })).toBe('with-note');
+    expect(presetDispatchMethod([], { default_method: 'direct' })).toBeNull();
   });
 
   it('en la fila manda `can_send`, y el estado en vivo la apaga', () => {

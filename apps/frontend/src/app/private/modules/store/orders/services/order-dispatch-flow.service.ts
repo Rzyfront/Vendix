@@ -1,13 +1,25 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { switchMap } from 'rxjs';
+import { firstValueFrom, switchMap } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ToastService } from '../../../../../shared/components/index';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import type { DispatchMethod } from '../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
-import { deliverWholeOrder, enabledDispatchMethods } from '../utils/order-dispatch.util';
+import type { Order } from '../interfaces/order.interface';
+import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
+import {
+  deliverDishesPolicy,
+  dispatchBlockFromError,
+  dispatchDishesNotice,
+  type DispatchBlock,
+} from '../utils/dispatch-dishes.util';
+import {
+  deliverWholeOrder,
+  enabledDispatchMethods,
+  presetDispatchMethod,
+} from '../utils/order-dispatch.util';
 import {
   StoreOrdersService,
   type CreateAddressPayload,
@@ -40,6 +52,7 @@ export class OrderDispatchFlowService {
   private readonly dispatchNotesService = inject(DispatchNotesService);
   private readonly storeOrdersService = inject(StoreOrdersService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
 
   private host: OrderDispatchFlowHost = { orderId: () => null, completed: () => undefined };
 
@@ -66,7 +79,25 @@ export class OrderDispatchFlowService {
       this.showCourierNameModal() ||
       this.showDispatchModal() ||
       this.showShippingAddressModal() ||
+      this.dispatchBlock() !== null ||
       this.dispatching(),
+  );
+  /** «Aún no se puede despachar»: qué platos faltan en cocina. */
+  readonly dispatchBlock = signal<DispatchBlock | null>(null);
+  /** La orden de «Entrega completa»: para el número, el aviso de platos y el tiquete. */
+  private readonly deliveryOrder = signal<Order | null>(null);
+  readonly deliveryOrderNumber = computed(() => this.deliveryOrder()?.order_number ?? '');
+  /** Qué pasará con los platos y el tiquete al confirmar. */
+  readonly deliveryNotice = computed(() => {
+    const order = this.deliveryOrder();
+    return dispatchDishesNotice(
+      order,
+      this.dishesPolicy(),
+      this.dispatchTicketPrint.printsOnDispatch(order),
+    );
+  });
+  private readonly dishesPolicy = computed(() =>
+    deliverDishesPolicy(this.settingsFacade.settings()),
   );
   /** Nombre del domiciliario para "Entrega completa". */
   readonly showCourierNameModal = signal(false);
@@ -82,12 +113,14 @@ export class OrderDispatchFlowService {
 
   /**
    * "Despachar" (solo ventas con envío): abre el selector con los métodos
-   * habilitados (QUI-844). Con uno solo activo se ejecuta directo sin modal.
+   * habilitados (QUI-844). Con uno solo activo, o con el predeterminado de la
+   * tienda, se ejecuta directo sin modal.
    */
   dispatchOrder(enabled: DispatchMethod[] = this.enabledDispatchMethods()): void {
     if (!this.orderId || this.dispatching()) return;
-    if (enabled.length === 1) {
-      this.onDispatchMethodSelected(enabled[0]);
+    const preset = presetDispatchMethod(enabled, this.settingsFacade.dispatch());
+    if (preset) {
+      this.onDispatchMethodSelected(preset);
       return;
     }
     if (enabled.length === 0) {
@@ -119,6 +152,7 @@ export class OrderDispatchFlowService {
         this.openDispatchWizard();
         break;
       case 'direct':
+        this.loadDeliveryOrder();
         this.showCourierNameModal.set(true);
         break;
       case 'to-dispatch':
@@ -153,6 +187,7 @@ export class OrderDispatchFlowService {
         },
         error: (err: any) => {
           this.dispatching.set(false);
+          if (this.showKitchenBlock(err)) return;
           this.toastService.error(
             err?.message || 'No se pudo enviar la orden a despacho',
           );
@@ -171,20 +206,65 @@ export class OrderDispatchFlowService {
     this.showCourierNameModal.set(false);
   }
 
-  /**
-   * "Entrega completa": crea una remisión confirmada SIN ruta y la marca como
-   * entregada (mismos 2 endpoints que order-details). Ante un fallo se avisa y
-   * se aborta.
-   */
+  private fetchOrder(orderId: string): Promise<Order> {
+    return firstValueFrom(this.storeOrdersService.getOrderById(orderId));
+  }
+
+  /** En segundo plano: la ventana abre de una vez y el aviso llega con la orden. */
+  private loadDeliveryOrder(): void {
+    const orderId = this.orderId;
+    const known = this.fullDispatchOrder() as Order | null;
+    this.deliveryOrder.set(known && String(known.id) === orderId ? known : null);
+    if (!orderId || this.deliveryOrder()) return;
+    this.fetchOrder(orderId).then(
+      (order) => {
+        if (this.orderId === orderId) this.deliveryOrder.set(order);
+      },
+      // Sin la orden solo falta el aviso: el servidor decide si se despacha.
+      () => undefined,
+    );
+  }
+
+  /** `true`: la cocina no deja despachar y ya se está mostrando qué falta. */
+  private showKitchenBlock(error: unknown): boolean {
+    const order = this.deliveryOrder() ?? (this.fullDispatchOrder() as Order | null);
+    const block = dispatchBlockFromError(
+      error,
+      order && String(order.id) === this.orderId ? order : null,
+      this.dishesPolicy(),
+    );
+    if (block) this.dispatchBlock.set(block);
+    return block !== null;
+  }
+
+  /** "Entrega completa". Ante un fallo no queda nada a medias: se avisa y se aborta. */
   private async directFullDelivery(courierName: string): Promise<void> {
     const orderId = this.orderId;
     if (!orderId || this.dispatching()) return;
     this.dispatching.set(true);
+    const loaded = this.deliveryOrder();
+    const order = loaded && String(loaded.id) === orderId ? loaded : null;
     try {
-      await deliverWholeOrder(this.dispatchNotesService, Number(orderId), courierName);
-      this.toastService.success('Orden entregada');
+      const note = await deliverWholeOrder(
+        this.dispatchNotesService,
+        Number(orderId),
+        courierName,
+      );
+      this.toastService.success(
+        order?.order_number ? `Orden #${order.order_number} entregada` : 'Orden entregada',
+      );
+      if (!note.already_dispatched) {
+        // Sin esperar: la impresora no detiene ni deshace el despacho.
+        void this.dispatchTicketPrint.printOnDispatch({
+          orderId,
+          noteId: note.id,
+          courierName,
+          order: order ?? (() => this.fetchOrder(orderId)),
+        });
+      }
       this.host.completed();
     } catch (err: any) {
+      if (this.showKitchenBlock(err)) return;
       if (this.host.deliveryFailed) {
         this.host.deliveryFailed(err);
         return;
@@ -202,6 +282,14 @@ export class OrderDispatchFlowService {
   /** Remisión generada desde el wizard: avisa y termina, o sigue el anfitrión. */
   onDispatchGenerated(dispatchNoteId: number): void {
     this.showDispatchModal.set(false);
+    const order = this.fullDispatchOrder() as Order | null;
+    if (order) {
+      void this.dispatchTicketPrint.printOnDispatch({
+        orderId: order.id,
+        noteId: dispatchNoteId,
+        order,
+      });
+    }
     if (this.host.noteGenerated) {
       this.host.noteGenerated(dispatchNoteId);
       return;

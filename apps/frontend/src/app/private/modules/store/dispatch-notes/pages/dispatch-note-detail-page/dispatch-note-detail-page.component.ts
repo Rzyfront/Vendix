@@ -137,6 +137,7 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
           [initialName]="dn.courier_name ?? ''"
           title="Editar domiciliario"
           confirmLabel="Guardar"
+          [savesName]="false"
           [hint]="courierHint()"
           (confirmed)="handleCourierUpdate($event)"
         ></app-courier-name-modal>

@@ -5,7 +5,10 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import type { ToastService } from '../../../../../shared/components/index';
-import type { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
+import type {
+  DeliveredFromOrder,
+  DispatchNotesService,
+} from '../../dispatch-notes/services/dispatch-notes.service';
 import type { DispatchMethod } from '../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import type { Order } from '../interfaces/order.interface';
 import type { StoreOrdersService } from '../services/store-orders.service';
@@ -31,6 +34,18 @@ export function enabledDispatchMethods(
     { method: 'to-dispatch', flag: dispatch?.enable_dispatch_to_pool ?? true },
   ];
   return methods.filter((m) => m.flag).map((m) => m.method);
+}
+
+/**
+ * Con qué método arranca «Despachar» sin preguntar: el único activo o el
+ * predeterminado de la tienda, si sigue activo. `null`: preguntar.
+ */
+export function presetDispatchMethod(
+  enabled: DispatchMethod[],
+  dispatch: { default_method?: DispatchMethod | 'ask' | null } | null | undefined,
+): DispatchMethod | null {
+  if (enabled.length === 1) return enabled[0];
+  return enabled.find((method) => method === dispatch?.default_method) ?? null;
 }
 
 /**
@@ -78,23 +93,17 @@ export function isMissingShippingAddress(order: Order): boolean {
 }
 
 /**
- * «Entrega completa»: remisión confirmada SIN ruta con todo lo pendiente
- * (`items: []`), marcada como entregada en el mismo gesto. El estado final de
- * la orden lo deriva el servidor a partir de la remisión entregada.
+ * «Entrega completa»: platos, remisión SIN ruta con todo lo pendiente y entrega,
+ * en una sola operación del servidor. El estado final de la orden lo deriva él.
  */
-export async function deliverWholeOrder(
+export function deliverWholeOrder(
   dispatchNotes: DispatchNotesService,
   orderId: number,
   courierName: string,
-): Promise<void> {
-  const note = await firstValueFrom(
-    dispatchNotes.createFromOrder(orderId, {
-      target_status: 'confirmed',
-      route_assignment: { mode: 'none' },
-      items: [],
-    }),
+): Promise<DeliveredFromOrder> {
+  return firstValueFrom(
+    dispatchNotes.deliverFromOrder(orderId, { courier_name: courierName }),
   );
-  await firstValueFrom(dispatchNotes.deliver(note.id, { courier_name: courierName }));
 }
 
 /**
