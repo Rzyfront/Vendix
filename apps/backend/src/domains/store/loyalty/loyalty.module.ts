@@ -9,8 +9,6 @@ import { OrderHistoryModule } from '../orders/order-history/order-history.module
 import { LoyaltyCardsController } from './cards/loyalty-cards.controller';
 import { LoyaltyCardsService } from './cards/loyalty-cards.service';
 import { LoyaltyTurnService } from './cards/loyalty-turn.service';
-import { LoyaltySecretsService } from './loyalty-secrets.service';
-import { LoyaltyLedgerService } from './ledger/loyalty-ledger.service';
 import { GooglePassPlatform } from './passes/google/google-pass.platform';
 import { GooglePassService } from './passes/google/google-pass.service';
 import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
@@ -21,6 +19,8 @@ import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalt
 import { LoyaltyEvaluatorJob } from './evaluator/loyalty-evaluator.job';
 import { LoyaltyEvaluatorService } from './evaluator/loyalty-evaluator.service';
 import { LoyaltyBalanceAlert } from './ledger/loyalty-balance.alert';
+import { LoyaltyLedgerService } from './ledger/loyalty-ledger.service';
+import { LoyaltySecretsService } from './loyalty-secrets.service';
 import { LoyaltySalesController } from './sales/loyalty-sales.controller';
 import { LoyaltySalesService } from './sales/loyalty-sales.service';
 import { IssuerHealthService } from './passes/issuer-health.service';

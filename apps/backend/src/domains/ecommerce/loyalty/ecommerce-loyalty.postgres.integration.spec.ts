@@ -28,7 +28,8 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
   const raw = prisma.withoutScope();
   const store_prisma = new StorePrismaService();
   const settings = new LoyaltySettingsService(prisma, { log: jest.fn().mockResolvedValue(undefined) } as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
+  const evaluator = { wake: jest.fn().mockResolvedValue(undefined) };
   const cards = new LoyaltyCardsService(
     prisma,
     settings,
@@ -37,6 +38,7 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     new CustomersService(store_prisma, { emit: jest.fn() } as never),
     new OrderHistoryService(store_prisma),
     new LoyaltyTurnService(noRedis as never),
+    evaluator as never,
   );
   const loyalty = new EcommerceLoyaltyService(
     prisma,
@@ -164,13 +166,14 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
   let cashier_id: number | undefined;
   const cashier = async () => (cashier_id ??= await newCustomer(await newStore(), newPhone()));
 
-  const sell = (store_id: number, customer_id: number | null, amount = 20_000) =>
+  const payment = (amount: number) => ({ amount, state: 'succeeded' as const, paid_at: new Date() });
+  const sell = (store_id: number, customer_id: number | null, { amount = 20_000, paid = true } = {}) =>
     prisma.orders.create({
       data: {
         store_id, customer_id, order_number: `T-${run}-${++next}`, state: 'finished',
         subtotal_amount: amount, grand_total: amount,
         order_items: { create: { product_name: 'Producto', quantity: 1, unit_price: amount, total_price: amount } },
-        payments: { create: { amount, state: 'succeeded', paid_at: new Date() } },
+        ...(paid && { payments: { create: payment(amount) } }),
       },
     });
   const orderToken = async (store_id: number, order_id: number) => {
@@ -269,11 +272,64 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       await enroll(w, phone, {}, owner);
       const own = await sell(w.store_id, owner);
       await ledger.evaluate({ type: 'order', id: own.id });
-      const open = await sell(w.store_id, null);
-      const token = await enroll(w, phone, { source: 'checkout', order_token: await orderToken(w.store_id, open.id) });
+      // La mesa sin pagar: queda a su nombre y suma al pagarse.
+      const open = await sell(w.store_id, null, { paid: false });
+      const token = await enroll(w, phone, { source: 'table_qr', order_token: await orderToken(w.store_id, open.id) });
+      await prisma.payments.create({ data: { order_id: open.id, ...payment(20_000) } });
+      await ledger.evaluate({ type: 'order', id: open.id });
 
       await expect(prisma.orders.findUniqueOrThrow({ where: { id: open.id } })).resolves.toMatchObject({ customer_id: owner });
       expect((await linkOf(token)).account.stamps_balance).toBe(3);
+      await expect(see(w, token)).resolves.toMatchObject({ verified: false, stamps: 2 });
+    });
+
+    it.each([
+      ['activa', false],
+      ['eliminada y vuelta a activar', true],
+    ] as const)('con la tarjeta de antes (%s), una venta ajena ya pagada no cambia ni da sello', async (_, closed) => {
+      const w = await world();
+      const phone = newPhone();
+      const first = await enroll(w, phone);
+      const { account } = await linkOf(first);
+      if (closed) await loyalty.close(site(w.store_id), first);
+      const order = await sell(w.store_id, null);
+      const order_token = await orderToken(w.store_id, order.id);
+      // Sin sesión y con la suya: da igual cómo entre.
+      for (const session of [null, account.customer_id]) {
+        const token = await enroll(w, phone, { source: 'checkout', order_token }, session);
+        const link = await linkOf(token);
+        expect(link.account).toMatchObject({ id: account.id, stamps_balance: 1 });
+        expect(await prisma.loyalty_card_orders.count({ where: { card_id: link.id } })).toBe(0);
+      }
+      await expect(prisma.orders.findUniqueOrThrow({ where: { id: order.id } })).resolves.toMatchObject({ customer_id: null });
+      expect(await raw.order_events.count({ where: { order_id: order.id, event_type: 'customer_changed' } })).toBe(0);
+    });
+
+    it('con la tarjeta de antes, ponerle el cliente tras pagar tampoco da sello al activar otra vez', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const { account } = await linkOf(await enroll(w, phone));
+      const order = await sell(w.store_id, null);
+      await prisma.orders.update({ where: { id: order.id }, data: { customer_id: account.customer_id } });
+      await raw.order_events.create({
+        data: {
+          order_id: order.id, store_id: w.store_id, event_type: 'customer_changed', actor_source: 'system',
+          payload: { from_customer_id: null, to_customer_id: account.customer_id },
+          created_at: new Date(Date.now() + 1_000),
+        },
+      });
+      const token = await enroll(w, phone, { order_token: await orderToken(w.store_id, order.id) });
+      expect((await linkOf(token)).account.stamps_balance).toBe(1);
+    });
+
+    it('su propia compra ya pagada, que ya sumó, se ve también desde ese teléfono', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone);
+      await enroll(w, phone, {}, owner);
+      const order = await sell(w.store_id, owner);
+      const token = await enroll(w, phone, { source: 'checkout', order_token: await orderToken(w.store_id, order.id) });
+      expect((await linkOf(token)).account.stamps_balance).toBe(2);
       await expect(see(w, token)).resolves.toMatchObject({ verified: false, stamps: 2 });
     });
 
@@ -407,6 +463,18 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       const owner = await newCustomer(w.store_id, phone);
       const token = await enroll(w, phone, { marketing_opt_in: true });
       expect(await consentOf(w.store_id, owner)).toEqual(NONE);
+      await confirm(w, token);
+      expect(await consentOf(w.store_id, owner)).toEqual(YES);
+    });
+
+    it('un «sí» en «Mis datos» después de activar sin marcar llega al confirmar en caja', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone);
+      const token = await enroll(w, phone);
+      expect(await consentOf(w.store_id, owner)).toEqual(NO);
+      await loyalty.updatePreferences(site(w.store_id), token, { promotions: true });
+      expect(await consentOf(w.store_id, owner)).toEqual(NO);
       await confirm(w, token);
       expect(await consentOf(w.store_id, owner)).toEqual(YES);
     });

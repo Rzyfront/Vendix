@@ -17,7 +17,9 @@ import {
 import { CustomersService } from '../../customers/customers.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { LIVE_TITULAR_INVOICE_WHERE } from '../../orders/utils/invoice-lock.util';
+import { LoyaltyEvaluatorService } from '../evaluator/loyalty-evaluator.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { readLoyaltySale } from '../ledger/sale-facts.reader';
 import { LoyaltySecretsService } from '../loyalty-secrets.service';
 import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { isCardToken, newCardToken, newScanCode } from './card-codes';
@@ -138,6 +140,7 @@ export class LoyaltyCardsService {
     private readonly customers: CustomersService,
     private readonly history: OrderHistoryService,
     private readonly turns: LoyaltyTurnService,
+    private readonly evaluator: LoyaltyEvaluatorService,
   ) {}
 
   /** El programa que la tienda ofrece hoy, o `null`. No mira los interruptores. */
@@ -166,16 +169,20 @@ export class LoyaltyCardsService {
   /** Da un enlace nuevo a quien activa. `phone` ya viene normalizado. */
   async enroll(input: EnrollInput): Promise<{ card_token: string; status: LinkStatus }> {
     const phone_key = this.secrets.hmac('phone', input.phone);
-    const { card, token } = await this.turns.run(`${input.program.id}:${phone_key}`, () =>
+    const { card, token, born } = await this.turns.run(`${input.program.id}:${phone_key}`, () =>
       this.enrollInTurn(input, phone_key),
     );
     // La tarjeta ya existe: un fallo de los sellos no la quita.
-    try {
-      if (input.order_id) await this.linkOrder(card, input.order_id, input.store_id);
-      await this.ledger.welcome(card.account_id);
-    } catch (error) {
-      this.logger.error(`Tarjeta ${card.id}: activada sin sellos al día: ${(error as Error).message}`);
+    const failed = (error: Error) =>
+      this.logger.error(`Tarjeta ${card.id}: activada sin sellos al día: ${error.message}`);
+    if (input.order_id) {
+      await this.linkOrder(card, input.order_id, input.store_id, born).catch(async (error: Error) => {
+        failed(error);
+        // El barrido no ve una inscripción: si la venta alcanzó a enlazarse, se vuelve a pedir.
+        await this.evaluator.wake(input.store_id, { type: 'order', id: input.order_id! });
+      });
     }
+    await this.ledger.welcome(card.account_id).catch(failed);
     return { card_token: token, status: card.link_status as LinkStatus };
   }
 
@@ -280,7 +287,7 @@ export class LoyaltyCardsService {
         create: { store_id, user_id: holder.customer_id },
         update: {},
       });
-      const account = await this.openAccount(tx, program, store_id, holder, {
+      const { account, born } = await this.openAccount(tx, program, store_id, holder, {
         terms_version: input.terms_version,
         terms_source: input.source,
         terms_accepted_at: new Date(),
@@ -311,13 +318,14 @@ export class LoyaltyCardsService {
         customer_id: holder.customer_id,
         changes: consentAtSignup(input.marketing_opt_in, holder.status, row),
       });
-      return { card, token };
+      return { card, token, born };
     });
   }
 
   /**
    * La tarjeta del cliente en el programa: la que tenía, la que cerró o una nueva.
    * Un desconocido no cambia lo que aceptó el dueño ni le prende los avisos.
+   * `born`: nace aquí; volver a activar una cerrada no cuenta.
    */
   private async openAccount(
     tx: Tx,
@@ -342,7 +350,7 @@ export class LoyaltyCardsService {
       where: { program_id_customer_id: { program_id: program.id, customer_id } },
     });
     if (!existing) {
-      return tx.loyalty_accounts.create({
+      const account = await tx.loyalty_accounts.create({
         data: {
           organization_id: program.organization_id,
           program_id: program.id,
@@ -354,9 +362,10 @@ export class LoyaltyCardsService {
           ...terms,
         },
       });
+      return { account, born: true };
     }
     const closed = existing.status === 'closed';
-    return tx.loyalty_accounts.update({
+    const account = await tx.loyalty_accounts.update({
       where: { id: existing.id },
       data: {
         ...(phone_key && { phone_key }),
@@ -364,6 +373,7 @@ export class LoyaltyCardsService {
         ...(proven && terms),
       },
     });
+    return { account, born: false };
   }
 
   /**
@@ -371,18 +381,29 @@ export class LoyaltyCardsService {
    * nunca reemplaza a otro. Con factura (también en borrador) o cartera abierta no se
    * toca, como al editarla: esa compra no se enlaza ni da sello. `order_id` lo da el
    * servidor, a partir del enlace de la mesa o del pedido.
+   *
+   * Una venta ya pagada solo se toma si la tarjeta nace con ella (`born`): el tiquete
+   * trae ese enlace impreso, y con una tarjeta de antes se juntarían sellos ajenos.
    */
   private async linkOrder(
     card: { id: number; account_id: number },
     order_id: number,
     store_id: number,
+    born: boolean,
   ): Promise<void> {
+    const source = { type: 'order', id: order_id } as const;
     const { customer_id, organization_id } = await this.prisma.loyalty_accounts.findUniqueOrThrow({
       where: { id: card.account_id },
       select: { customer_id: true, organization_id: true },
     });
-    const linked = await this.inStore(store_id, organization_id, () =>
-      this.prisma.$transaction(async (tx: Tx) => {
+    const outcome = await this.inStore(store_id, organization_id, () =>
+      this.prisma.$transaction(async (tx: Tx): Promise<'linked' | 'paid_before' | 'not_own'> => {
+        if (!born) {
+          // Con la orden tomada: un cobro a la vez espera a saber de quién es.
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE`;
+          const sale = await readLoyaltySale(tx, source);
+          if (sale?.paid_at && sale.balance_due <= 0) return 'paid_before';
+        }
         const open_receivables = await tx.accounts_receivable.count({
           where: {
             store_id,
@@ -402,16 +423,18 @@ export class LoyaltyCardsService {
           });
         } else {
           const own = await tx.orders.count({ where: { id: order_id, store_id, customer_id } });
-          if (own === 0) return false;
+          if (own === 0) return 'not_own';
         }
-        await tx.loyalty_card_orders.createMany({
-          data: [{ card_id: card.id, order_id }],
-          skipDuplicates: true,
-        });
-        return true;
+        await tx.loyalty_card_orders.createMany({ data: [{ card_id: card.id, order_id }] });
+        return 'linked';
       }),
     );
-    if (linked) await this.ledger.evaluate({ type: 'order', id: order_id });
+    if (outcome === 'not_own') return;
+    const measured = await this.ledger.evaluate(source);
+    // Si ya sumaba por su cuenta en esta tarjeta, este teléfono también la ve.
+    if (outcome === 'paid_before' && measured?.account_id === card.account_id && measured.stamps > 0) {
+      await this.prisma.loyalty_card_orders.create({ data: { card_id: card.id, order_id } });
+    }
   }
 
   /** Pone el cliente solo si no hay otro ni factura viva, en una misma escritura. */
@@ -688,7 +711,7 @@ export class LoyaltyCardsService {
     if (links === 0 && sales === 0 && from.status === 'active') {
       await tx.loyalty_accounts.update({ where: { id: from.id }, data: closedAccount() });
     }
-    const target = await this.openAccount(
+    const { account } = await this.openAccount(
       tx,
       program as OpenProgram,
       store_id,
@@ -699,7 +722,7 @@ export class LoyaltyCardsService {
         terms_accepted_at: card.created_at,
       },
     );
-    return target.id;
+    return account.id;
   }
 
   /** Al confirmar uno, los demás enlaces que nadie confirmó dejan de abrir. */
@@ -737,7 +760,11 @@ export class LoyaltyCardsService {
     await this.prisma.$transaction(async (tx: Tx) => {
       await tx.loyalty_cards.update({
         where: { id: card.id },
-        data: { marketing_opt_in: change.promotions, notices_enabled: change.notices },
+        data: {
+          marketing_opt_in: change.promotions,
+          ...(change.promotions !== undefined && { marketing_answered_at: new Date() }),
+          notices_enabled: change.notices,
+        },
       });
       if (change.notices !== undefined && seesWholeCard(card.link_status)) {
         await tx.loyalty_accounts.update({

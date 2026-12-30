@@ -4,7 +4,7 @@
 -- escribió y sus respuestas esperan aquí hasta que la caja la confirme.
 --
 -- DATA IMPACT:
---   Tables affected: loyalty_cards (+5 columnas opcionales y una llave a stores).
+--   Tables affected: loyalty_cards (+6 columnas opcionales y una llave a stores).
 --   Expected row changes: ninguna; la tabla nace vacía y nada la usa todavía.
 --   Destructive operations: ninguna.
 --   FK/cascade risk: RESTRICT; no borra en cascada.
@@ -16,6 +16,7 @@ ALTER TABLE "loyalty_cards"
   ADD COLUMN IF NOT EXISTS "store_id" INTEGER,
   ADD COLUMN IF NOT EXISTS "holder_name" VARCHAR(80),
   ADD COLUMN IF NOT EXISTS "marketing_opt_in" BOOLEAN,
+  ADD COLUMN IF NOT EXISTS "marketing_answered_at" TIMESTAMPTZ(6),
   ADD COLUMN IF NOT EXISTS "notices_enabled" BOOLEAN,
   ADD COLUMN IF NOT EXISTS "terms_version" VARCHAR(20);
 
