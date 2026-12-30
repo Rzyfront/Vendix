@@ -998,6 +998,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
   CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
   CRM_CHAT_ORDER_005: 'El punto de venta está fuera del horario de atención.',
+  CRM_CHAT_BOOKING_001: 'El servicio elegido ya no se puede reservar en la tienda.',
+  CRM_CHAT_BOOKING_002: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
@@ -1750,8 +1752,6 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El plato cambió de estado. Actualiza cocina.',
   KITCHEN_TICKET_INVALID_STATE:
     'No se puede realizar esta transición en el estado actual del ticket de cocina.',
-  KITCHEN_TICKET_NO_RECIPE:
-    'Este plato no tiene una receta activa: adjunta una receta antes de iniciar la preparación.',
   KITCHEN_TICKET_CANNOT_REVERT:
     'El ticket está en su estado inicial y no se puede revertir.',
   KITCHEN_TICKET_REVERT_ORDER_FINISHED:

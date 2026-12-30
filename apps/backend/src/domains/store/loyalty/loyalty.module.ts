@@ -1,3 +1,4 @@
+import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
@@ -5,9 +6,17 @@ import { QrService } from '@common/services/qr.service';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { LoyaltyCustomersService } from './cards/loyalty-customers.service';
-import { LoyaltySecretsService } from './loyalty-secrets.service';
 import { LoyaltyController } from './loyalty.controller';
+import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
+import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
+import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalty-evaluate.queue';
+import { LoyaltyEvaluatorJob } from './evaluator/loyalty-evaluator.job';
+import { LoyaltyEvaluatorService } from './evaluator/loyalty-evaluator.service';
+import { LoyaltyBalanceAlert } from './ledger/loyalty-balance.alert';
 import { LoyaltyLedgerService } from './ledger/loyalty-ledger.service';
+import { LoyaltySecretsService } from './loyalty-secrets.service';
+import { LoyaltySalesController } from './sales/loyalty-sales.controller';
+import { LoyaltySalesService } from './sales/loyalty-sales.service';
 import { IssuerHealthService } from './passes/issuer-health.service';
 import { IssuerResolver } from './passes/issuer-resolver.service';
 import { IssuerWatchJob } from './passes/issuer-watch.job';
@@ -24,13 +33,25 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
 
 /** QUI-1492 — tarjeta de fidelidad (`odd/tasks/fidelidad.md`). */
 @Module({
-  imports: [PrismaModule, ResponseModule, S3Module],
-  controllers: [LoyaltyAdminController, LoyaltyController, LoyaltyIssuersController],
+  imports: [
+    PrismaModule,
+    ResponseModule,
+    S3Module,
+    BullModule.registerQueue({ name: LOYALTY_EVALUATE_QUEUE }),
+  ],
+  controllers: [LoyaltyAdminController, LoyaltyController, LoyaltySalesController, LoyaltyIssuersController],
   providers: [
     LoyaltySettingsService,
     LoyaltySecretsService,
     LoyaltyLedgerService,
+    LoyaltyBalanceAlert,
     PlatformOrgService,
+    LoyaltyEvaluateQueue,
+    LoyaltyEvaluateProcessor,
+    LoyaltyEvaluateListener,
+    LoyaltyEvaluatorService,
+    LoyaltyEvaluatorJob,
+    LoyaltySalesService,
     IssuerHealthService,
     IssuerResolver,
     IssuersService,

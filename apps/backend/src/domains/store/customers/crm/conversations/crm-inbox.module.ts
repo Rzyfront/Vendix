@@ -19,9 +19,11 @@ import { QuotationsModule } from '../../../quotations/quotations.module';
 import { CrmChatActionsController } from './crm-chat-actions.controller';
 import { CrmChatActionsService } from './crm-chat-actions.service';
 import { ChatOrdersController } from '../chat-orders/chat-orders.controller';
+import { ChatBookingsService } from '../chat-orders/chat-bookings.service';
 import { ChatOrdersService } from '../chat-orders/chat-orders.service';
 import { PaymentsModule } from '../../../payments/payments.module';
 import { ProductOptionsModule } from '../../../product-options/product-options.module';
+import { ReservationsModule } from '../../../reservations/reservations.module';
 import { SettingsModule } from '../../../settings/settings.module';
 import { CrmChatPaymentListener } from './crm-chat-payment.listener';
 import { AIToolRegistry } from '../../../../../ai-engine/tools/ai-tool-registry';
@@ -48,6 +50,8 @@ import { createQuickReplyTools } from '../../../../../ai-engine/tools/domains/st
     PaymentsModule,
     ProductOptionsModule,
     SettingsModule,
+    // QUI-1516: reservations from the chat.
+    ReservationsModule,
   ],
   controllers: [
     CrmConversationsController,
@@ -65,6 +69,7 @@ import { createQuickReplyTools } from '../../../../../ai-engine/tools/domains/st
     CrmQuickRepliesService,
     CrmChatActionsService,
     ChatOrdersService,
+    ChatBookingsService,
     CrmChatPaymentListener,
     { provide: CRM_EMAIL_REPLY_RECEIVER, useExisting: CrmEmailReplyReceiverService },
     // Default MIME limits (20 MB raw, 10 MB per part), like the document inbox.

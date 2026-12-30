@@ -1781,7 +1781,7 @@ export class ProductsBulkService {
         item.warnings.push({
           code: 'PREPARED_WITHOUT_RECIPE',
           message:
-            'El plato queda sin receta: llegará a la pantalla de cocina y se podrá marcar «Listo», pero no «En preparación» hasta que le crees la receta.',
+            'El plato queda sin receta: se podrá preparar y entregar desde la pantalla de cocina, pero no descontará ingredientes ni costo hasta que le crees la receta.',
           field: 'product_type',
         });
       }
