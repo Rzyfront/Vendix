@@ -1,3 +1,4 @@
+import { PLAN_NOT_INCLUDED } from '../auto/payment-auto-rules';
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentCenterQueryService } from './payment-center-query.service';
 
@@ -342,6 +343,13 @@ describe('PaymentCenterQueryService', () => {
       });
       // Con la automática apagada no se nombra.
       expect((await run(() => service.detail('order_payment:11'))).auto_validation).toBeNull();
+    });
+
+    it('QUI-1522: si el plan no la incluye dice eso, no que falta aceptar el aviso', async () => {
+      raw.$queryRaw.mockResolvedValue([orderRow()]);
+      disclaimer.isAccepted.mockResolvedValue(false);
+      auto.explain.mockResolvedValueOnce(PLAN_NOT_INCLUDED);
+      expect((await run(() => service.detail('order_payment:11'))).auto_validation).toEqual(PLAN_NOT_INCLUDED);
     });
 
     it('404 cuando el pago no es de la tienda', async () => {

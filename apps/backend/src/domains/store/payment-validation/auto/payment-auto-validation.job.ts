@@ -51,7 +51,8 @@ export class PaymentAutoValidationJob {
           { is_super_admin: false, is_owner: false, store_id, organization_id: store?.organization_id ?? undefined },
           async () => {
             if (accepted.has(store_id)) return this.auto.sweepStore();
-            await this.disclaimer.notifyPaused();
+            // Sin la automática en el plan no hay nada que aceptar todavía (QUI-1522).
+            if (await this.auto.planAllows()) await this.disclaimer.notifyPaused();
             return 0;
           },
         );

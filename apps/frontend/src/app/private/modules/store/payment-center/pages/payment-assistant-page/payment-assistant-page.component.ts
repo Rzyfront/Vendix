@@ -46,7 +46,7 @@ import { NoticeSourcesComponent } from '../../components/notice-sources/notice-s
 /**
  * Pestaña «Asistente de validación» (QUI-1197 F3): interruptores generales,
  * correos que avisan con sus cuentas (QUI-1467), ventana, tolerancia, modo (el
- * automático está en pruebas, QUI-1449) e IA. Plan: odd/tasks/qui-1197-pagos-asistente.md.
+ * automático está en pruebas, QUI-1449, depende del plan y exige la IA, QUI-1522) e IA. Plan: odd/tasks/qui-1197-pagos-asistente.md.
  */
 @Component({
   selector: 'app-payment-assistant-page',
@@ -100,7 +100,14 @@ export class PaymentAssistantPageComponent {
   /** On, but the store has not accepted the current disclaimer: it only suggests (QUI-1464). */
   readonly disclaimerPending = computed(() => {
     const s = this.settings();
-    return !!s?.enabled && s.mode === 'auto' && !!this.disclaimer.current()?.pending;
+    return !!s?.enabled && s.mode === 'auto' && s.auto_plan.included && !!this.disclaimer.current()?.pending;
+  });
+  /** Plans that include the automatic validation, as the person reads them (QUI-1522). */
+  readonly autoPlanNames = computed(() => this.settings()?.auto_plan.plans.join(' o ') || 'AI Business');
+  /** The automatic validation always works with AI: while it is chosen, the AI cannot be turned off. */
+  readonly aiLocked = computed(() => {
+    const s = this.settings();
+    return !!s?.enabled && s.mode === 'auto' && s.ai.enabled;
   });
   readonly disclaimerAcceptedText = computed(() => {
     const acceptance = this.disclaimer.current()?.acceptance;
@@ -112,14 +119,19 @@ export class PaymentAssistantPageComponent {
   readonly autoActiveText = computed(() => {
     const s = this.settings();
     if (s?.mode !== 'auto' || !s.auto?.enabled_at) return '';
+    if (!s.auto_plan.included) return 'En pausa: tu plan no la incluye. Tus ajustes se conservan.';
+    if (!s.ai.enabled) return 'En pausa: requiere IA. Enciéndela más abajo, en «Inteligencia artificial».';
+    if (this.aiNoBalance()) return 'En pausa: requiere IA y ahora no hay saldo. Sigue sola cuando vuelva el saldo.';
     if (this.disclaimerPending()) return 'En pausa: falta aceptar el aviso de responsabilidad.';
     const by = s.auto.enabled_by ? ` por ${s.auto.enabled_by}` : '';
     return `Activa desde ${formatPanelDateTime(s.auto.enabled_at, this.timezone())}${by}. Solo valida pagos registrados desde ese momento.`;
   });
   readonly limits = computed(() => this.settings()?.limits ?? null);
-  /** The AI switch only works with the assistant on, the feature available and the validate permission. */
-  readonly aiEditable = computed(() => this.canEdit() && !!this.settings()?.enabled && !!this.settings()?.ai.available);
-  /** Plan without AI balance: the assistant keeps working with rules only. */
+  /** The AI switch only works with the assistant on, the feature available, the validate permission and without the automatic validation. */
+  readonly aiEditable = computed(
+    () => this.canEdit() && !!this.settings()?.enabled && !!this.settings()?.ai.available && !this.aiLocked(),
+  );
+  /** Plan without AI balance: the score keeps working with rules only; the automatic validation waits. */
   readonly aiNoBalance = computed(() => this.aiUsage()?.balance.allowed === false);
   readonly aiPausedUntil = computed(() => {
     const until = this.aiUsage()?.balance.paused_until;
@@ -231,28 +243,9 @@ export class PaymentAssistantPageComponent {
       this.aiCtrl.setValue(!value, { emitEvent: false });
       return;
     }
-    const changes: AssistantSettingsUpdate = { ai_enabled: value };
-    const s = this.settings();
-    // Without AI nobody reads the receipt: while it validates on its own, that is accepting the risk again.
-    if (!value && s?.mode === 'auto') {
-      const ok = await this.dialog.confirm({
-        title: 'Apagar la IA con la validación automática activa (en pruebas)',
-        message:
-          this.autoRiskText({ ...s, ai: { ...s.ai, enabled: false } }, s) +
-          'Al apagarla aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
-        confirmText: 'Apagar y asumir el riesgo',
-        cancelText: 'Cancelar',
-        confirmVariant: 'danger',
-      });
-      if (!ok || this.savingToggle()) {
-        this.aiCtrl.setValue(this.settings()?.ai.enabled ?? true, { emitEvent: false });
-        return;
-      }
-      changes.acknowledge_auto_risk = true;
-    }
     this.savingToggle.set(true);
     try {
-      const saved = await firstValueFrom(this.api.update(changes));
+      const saved = await firstValueFrom(this.api.update({ ai_enabled: value }));
       this.apply(saved, { keepForm: true });
       void this.loadAiUsage();
       this.toast.success(value ? 'IA activada' : 'IA apagada');
@@ -264,7 +257,7 @@ export class PaymentAssistantPageComponent {
     }
   }
 
-  /** «Validación automática» needs the assistant on; going back to «Solo indicador» is always possible. */
+  /** «Validación automática» needs a plan that includes it and the assistant on; going back to «Solo indicador» is always possible. */
   canPickMode(option: AssistantModeOption): boolean {
     const s = this.settings();
     if (!s || !this.canEdit() || this.savingToggle() || !option.available || s.mode === option.value) return false;
@@ -297,7 +290,8 @@ export class PaymentAssistantPageComponent {
       const ok = await this.dialog.confirm({
         title: 'Activar la validación automática (en pruebas)',
         message:
-          this.autoRiskText(s, figures) +
+          this.autoRiskText(figures) +
+          (s.ai.enabled ? '' : 'La IA de validación se enciende con ella y gasta el saldo de IA de tu plan. ') +
           'Aplica a los pagos que se registren desde ahora.<br><br>Al activarla aceptas ese riesgo y este aviso de responsabilidad:<br><br>' +
           disclaimerHtml(disclaimer),
         confirmText: 'Aceptar y activar',
@@ -316,7 +310,10 @@ export class PaymentAssistantPageComponent {
         cap.reset(saved.auto_max_amount);
       }
       this.apply(saved, { keepForm: true });
-      if (auto) void this.disclaimer.load();
+      if (auto) {
+        void this.disclaimer.load();
+        void this.loadAiUsage();
+      }
       this.toast.success(auto ? 'Validación automática activada' : 'Validación automática apagada');
     } catch (error) {
       // The text may have changed while the page was open: read it again before the next try.
@@ -354,11 +351,10 @@ export class PaymentAssistantPageComponent {
   }
 
   /** What the person accepts: the figures that will apply and what can go wrong. */
-  private autoRiskText(s: AssistantSettings, figures: { auto_threshold: number; auto_max_amount: number }): string {
+  private autoRiskText(figures: { auto_threshold: number; auto_max_amount: number }): string {
     return (
       `El asistente dará por recibidas, sin que nadie las revise, las transferencias de hasta ${this.formatMoney(figures.auto_max_amount)} con puntaje de ${figures.auto_threshold} o más. ` +
-      'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura. ' +
-      (s.ai.enabled ? '' : 'Con la IA apagada no se revisa el comprobante. ')
+      'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura. '
     );
   }
 
@@ -413,7 +409,7 @@ export class PaymentAssistantPageComponent {
     if (s?.mode === 'auto' && (figures.auto_max_amount > s.auto_max_amount || figures.auto_threshold < s.auto_threshold)) {
       const ok = await this.dialog.confirm({
         title: 'Cambiar la validación automática (en pruebas)',
-        message: this.autoRiskText(s, figures) + 'Al guardar aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
+        message: this.autoRiskText(figures) + 'Al guardar aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
         confirmText: 'Guardar y asumir el riesgo',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',

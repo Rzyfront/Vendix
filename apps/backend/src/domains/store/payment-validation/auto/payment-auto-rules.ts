@@ -33,7 +33,11 @@ export type AutoReasonCode =
   | 'receipt_unread'
   | 'receipt_waiting'
   | 'below_threshold'
-  | 'disclaimer_pending';
+  | 'disclaimer_pending'
+  | 'plan_not_included'
+  | 'ai_off'
+  | 'ai_unavailable'
+  | 'receipt_missing';
 
 export interface AutoReason {
   code: AutoReasonCode;
@@ -57,6 +61,17 @@ export const DISCLAIMER_PENDING: AutoDecision = Object.freeze({
   ],
 }) as AutoDecision;
 
+/** El plan de la tienda no incluye la automática: solo sugiere y conserva los ajustes (QUI-1522). */
+export const PLAN_NOT_INCLUDED: AutoDecision = Object.freeze({
+  status: 'blocked',
+  reasons: [
+    {
+      code: 'plan_not_included',
+      text: 'La validación automática está en pausa: tu plan no la incluye. Tus ajustes se conservan y una persona valida cada pago.',
+    },
+  ],
+}) as AutoDecision;
+
 /** Aviso candidato, leído de la base (nunca del puntaje). */
 export interface AutoNotice {
   status: string;
@@ -67,7 +82,9 @@ export interface AutoNotice {
 }
 
 export interface AutoFacts {
-  settings: Pick<ResolvedAssistantSettings, 'enabled' | 'mode' | 'auto_enabled_at' | 'auto_threshold' | 'auto_max_amount'>;
+  settings: Pick<ResolvedAssistantSettings, 'enabled' | 'mode' | 'ai_enabled' | 'auto_enabled_at' | 'auto_threshold' | 'auto_max_amount'>;
+  /** La tienda tiene saldo de IA ahora. Sin IA la automática no decide (QUI-1522). */
+  ai_available: boolean;
   payment: { source_type: string; amount: number; registered_at: Date };
   /** Por verificar: pendiente en una orden pendiente de pago, o ya cobrada (QUI-1488); sin rechazo vigente ni aviso ya reservado. */
   still_pending: boolean;
@@ -91,15 +108,15 @@ export interface AutoFacts {
   receipt: ReceiptCheck;
 }
 
-/** `clear`: revisado sin alertas, o no hay nada que revisar. */
+/** `clear`: revisado sin alertas, o con la IA apagada. `missing`: no hay comprobante que revisar. */
 export interface ReceiptCheck {
-  state: 'clear' | 'waiting' | 'unread';
+  state: 'clear' | 'waiting' | 'unread' | 'missing';
   alert: boolean;
   /** Valor leído en el comprobante, solo si no es el del pago. */
   other_amount?: number;
 }
 
-const WAITING_CODES: readonly AutoReasonCode[] = ['no_notice', 'receipt_waiting'];
+const WAITING_CODES: readonly AutoReasonCode[] = ['no_notice', 'receipt_waiting', 'receipt_missing', 'ai_unavailable'];
 
 export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   const { settings, payment, candidates, notice } = facts;
@@ -109,6 +126,12 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   const reasons: AutoReason[] = [];
   const add = (code: AutoReasonCode, text: string) => reasons.push({ code, text });
 
+  // QUI-1522: valida la comparación de datos junto con la IA, nunca solo las reglas.
+  if (!settings.ai_enabled) {
+    add('ai_off', 'La validación automática requiere IA y está apagada: enciéndela en Pagos, en la pestaña del asistente.');
+  } else if (!facts.ai_available) {
+    add('ai_unavailable', 'La validación automática requiere IA y ahora no hay saldo de IA: se intenta de nuevo cuando vuelva, o valídalo a mano.');
+  }
   if (payment.source_type === 'payment_request') {
     add('advance_payment', 'Los anticipos se validan a mano.');
   }
@@ -186,6 +209,9 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   }
   if (facts.receipt.alert || fraud) add('receipt_alert', 'El comprobante tiene una alerta.');
   if (facts.receipt.state === 'waiting') add('receipt_waiting', 'Estamos terminando de leer el comprobante.');
+  if (facts.receipt.state === 'missing') {
+    add('receipt_missing', 'Falta el comprobante: la IA lo revisa antes de validar solo. Súbelo o valida el pago a mano.');
+  }
   if (facts.receipt.state === 'unread') {
     add('receipt_unread', 'No pudimos leer el comprobante para comprobar que no tenga alertas.');
   }
@@ -258,7 +284,7 @@ export function checkReceipt(input: {
   now: number;
 }): ReceiptCheck {
   const { rows, now } = input;
-  if (!input.has_receipt) return { state: 'clear', alert: false };
+  if (!input.has_receipt) return { state: 'missing', alert: false };
   const reads = rows.filter((row) => row.kind === 'receipt_read');
   const analyses = rows.filter((row) => row.kind === 'classification');
   const resultOf = (row?: AnalysisFact) => (row?.result && typeof row.result === 'object' ? (row.result as StoredRead) : {});

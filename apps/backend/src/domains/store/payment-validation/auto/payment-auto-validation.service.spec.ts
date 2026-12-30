@@ -44,18 +44,27 @@ const reaches = (options: any[], row: any) =>
 /** El filtro propio de la consulta: `storeScopedTx` lo envuelve en `AND` con la tienda. */
 const ownFilter = (where: any) => (where.AND?.[1]?.store_id === STORE ? where.AND[0] : where);
 
+/** Lectura y análisis de IA terminados del comprobante, para el aviso 1. */
+const reviewed = () => {
+  const row = { status: 'done', attempts: 1, manual: false, receipt_sha256: 'a', created_at: REGISTERED, updated_at: REGISTERED };
+  return [
+    { ...row, kind: 'classification', notice_id: 1, verdict: 'CONSISTENT', result: null },
+    { ...row, kind: 'receipt_read', notice_id: null, verdict: null, result: { amount: 150_000 } },
+  ];
+};
+
 /** Tienda en memoria: cruce y acciones REALES; solo el confirmador de órdenes es falso. */
 function build() {
   const state = {
     settings: {
-      store_id: STORE, enabled: true, ai_enabled: false, mode: 'auto', auto_enabled_at: ACTIVATED,
+      store_id: STORE, enabled: true, ai_enabled: true, mode: 'auto', auto_enabled_at: ACTIVATED,
       window_before_minutes: 10, window_after_minutes: 4320, pos_window_minutes: 15,
       amount_tolerance_abs: 0, amount_tolerance_pct: 0, auto_threshold: 80, auto_max_amount: 2_000_000,
       destination_accounts: [{ bank_account_id: 3 }],
     } as any,
     payment: {
       id: 10, order_id: 910, state: 'pending', amount: 150_000, created_at: REGISTERED, bank_account_id: 3,
-      receipt_s3_key: null, receipt_uploaded_at: null,
+      receipt_s3_key: 'comprobante.jpg', receipt_uploaded_at: null,
       orders: { id: 910, state: 'pending_payment', channel: 'ecommerce', users: null },
       store_payment_method: { system_payment_method: { type: 'bank_transfer', processing_mode: 'MANUAL' } },
     } as any,
@@ -85,7 +94,10 @@ function build() {
     /** Otras tiendas activas de la organización y todas sus cuentas. */
     otherStores: [] as any[],
     accounts: [{ id: 3, store_id: STORE, account_number: '000001234', bank_name: 'Bancolombia', available_in_all_stores: true, store_assignments: [] }] as any[],
-    analyses: [] as any[],
+    analyses: reviewed() as any[],
+    /** Lo que responden el plan y el saldo de IA de la tienda. */
+    planIncludes: true,
+    aiAllowed: true,
   };
 
   const tables: Record<string, any> = {
@@ -222,7 +234,9 @@ function build() {
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const matching = new PaymentMatchingService(prisma);
   const actions = new PaymentValidationActionsService(prisma, orderFlow as any, {} as any, matching, audit as any);
-  const service = new PaymentAutoValidationService(prisma, matching, actions, notifications as any);
+  const service = new PaymentAutoValidationService(prisma, matching, actions, notifications as any,
+    { isGranted: async (feature: string, id: number) => feature === 'auto_payment_validation' && id === STORE && state.planIncludes } as any,
+    { check: async () => ({ allowed: state.aiAllowed }) } as any);
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.runIsolated({ is_super_admin: false, is_owner: false, store_id: STORE, organization_id: 1 }, fn);
   return { state, hooks, locks, orderFlow, notifications, audit, service, sweep: () => run(() => service.sweepStore()), run };
@@ -507,7 +521,6 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
       kind: 'receipt_read', status: 'done', attempts: 1, notice_id: null, manual: false, verdict: null, receipt_sha256: 'a',
       result: { amount: 150_000, receipt_key: 'viejo.jpg' }, created_at: before, updated_at: before,
     };
-    t.state.settings.ai_enabled = true;
     Object.assign(t.state.payment, { receipt_s3_key: 'nuevo.jpg', receipt_uploaded_at: REGISTERED });
     t.state.analyses = [{ ...read, kind: 'classification', notice_id: 1, verdict: 'CONSISTENT', result: null }, read];
     expect(await t.sweep()).toBe(0);
@@ -548,6 +561,7 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
   // Lo mismo, pero el cambio ocurre entre el barrido y el bloqueo.
   it.each<[string, (s: ReturnType<typeof build>['state']) => void]>([
     ['apagan la opción', (s) => { s.settings.mode = 'indicator'; }],
+    ['apagan la IA', (s) => { s.settings.ai_enabled = false; }],
     ['bajan el tope', (s) => { s.settings.auto_max_amount = 1; }],
     ['el aviso se descarta', (s) => { s.notices[0].status = 'discarded'; }],
     ['llega otro aviso igual', (s) => { s.notices.push({ ...s.notices[0], id: 2 }); }],
@@ -587,6 +601,38 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
+  describe('QUI-1522: valida el sistema junto con la IA y solo si el plan la incluye', () => {
+    it.each<[string, string, (s: ReturnType<typeof build>['state']) => void]>([
+      ['el plan no la incluye', 'plan_not_included', (s) => { s.planIncludes = false; }],
+      ['la IA quedó apagada', 'ai_off', (s) => { s.settings.ai_enabled = false; }],
+      ['no hay saldo de IA', 'ai_unavailable', (s) => { s.aiAllowed = false; }],
+      ['la IA no pudo leer el comprobante', 'receipt_unread', (s) => {
+        s.analyses = [{ ...reviewed()[1], status: 'failed', attempts: 3, result: null }];
+      }],
+      ['no hay comprobante', 'receipt_missing', (s) => { s.payment.receipt_s3_key = null; }],
+    ])('no valida nada si %s; al volver, retoma sola', async (_name, code, change) => {
+      const t = build();
+      const before = { settings: { ...t.state.settings }, payment: { ...t.state.payment }, analyses: t.state.analyses, planIncludes: true, aiAllowed: true };
+      change(t.state);
+      expect(await t.sweep()).toBe(0);
+      expect(t.orderFlow.confirmPayment).not.toHaveBeenCalled();
+      expectUntouched(t);
+      expect((await t.run(() => t.service.explain(REF)))?.reasons.map((reason) => reason.code)).toEqual([code]);
+      // Los ajustes se conservan.
+      expect(t.state.settings).toMatchObject({ mode: 'auto', auto_enabled_at: ACTIVATED });
+
+      Object.assign(t.state, before);
+      expect(await t.sweep()).toBe(1);
+    });
+
+    it('el saldo se acaba entre el barrido y el pago: ese pago ya no se valida', async () => {
+      const t = build();
+      t.state.aiAllowed = false;
+      expect(await t.run(() => t.service.validateOne(REF))).toBe(false);
+      expectUntouched(t);
+    });
+  });
+
   it('con la opción apagada el detalle no explica nada', async () => {
     const t = build();
     t.state.settings.mode = 'indicator';
@@ -600,10 +646,13 @@ describe('PaymentAutoValidationJob', () => {
       { store_id: 1, store: { organization_id: 11 } },
       { store_id: 2, store: { organization_id: 12 } },
       { store_id: 3, store: { organization_id: 13 } },
+      { store_id: 4, store: { organization_id: 14 } },
     ]);
     const paused: unknown[] = [];
     const seen: unknown[] = [];
     const auto = {
+      // El plan de la 4 no la incluye: ni valida ni le pide aceptar nada (QUI-1522).
+      planAllows: jest.fn(async () => RequestContextService.getStoreId() !== 4),
       sweepStore: jest.fn(async () => {
         seen.push([RequestContextService.getStoreId(), RequestContextService.getOrganizationId()]);
         if (seen.length === 1) throw new Error('boom');
@@ -620,7 +669,7 @@ describe('PaymentAutoValidationJob', () => {
     expect(await job.sweep()).toBe(1);
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { enabled: true, mode: 'auto', auto_enabled_at: { not: null } } }));
     // La 3 no ha aceptado el aviso vigente: no valida nada, solo se le avisa (QUI-1464).
-    expect(disclaimer.acceptedStores).toHaveBeenCalledWith([1, 2, 3]);
+    expect(disclaimer.acceptedStores).toHaveBeenCalledWith([1, 2, 3, 4]);
     expect(seen).toEqual([[1, 11], [2, 12]]);
     expect(paused).toEqual([3]);
   });

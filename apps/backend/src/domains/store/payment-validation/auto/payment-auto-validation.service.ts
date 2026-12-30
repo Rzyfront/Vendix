@@ -3,13 +3,15 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { DUPLICATE_SOURCE_REASON } from '../contracts/notice-source.contract';
 import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
 import { isPendingByRecord, lastDigits, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
 import { amountRangeForNotice } from '../services/payment-scoring';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { AmountRange, hasTransferOutsideOrders, PAID_STATES, surelyNotTransfer } from './collected-transfers';
-import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation, rowsOfReceipt } from './payment-auto-rules';
+import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation, PLAN_NOT_INCLUDED, rowsOfReceipt } from './payment-auto-rules';
 import { storeScopedTx } from './store-scoped-tx';
 
 interface Evaluation {
@@ -34,6 +36,10 @@ const COLLECTED_SWEEP_MS = 24 * 60 * 60_000;
  * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
  * delega: confirmar, reservar el aviso y dejar el registro lo hace
  * `PaymentValidationActionsService` con los mismos efectos que validar a mano.
+ *
+ * QUI-1522: solo trabaja si el plan de la tienda la incluye y con IA
+ * disponible. Si falta alguna no valida nada y no cambia los ajustes: el
+ * barrido lo mira otra vez cada minuto y retoma solo cuando vuelve.
  */
 @Injectable()
 export class PaymentAutoValidationService {
@@ -44,13 +50,26 @@ export class PaymentAutoValidationService {
     private readonly matching: PaymentMatchingService,
     private readonly actions: PaymentValidationActionsService,
     private readonly notifications: NotificationsService,
+    private readonly plan: PlanFeatureGateService,
+    private readonly pool: AiPoolService,
   ) {}
+
+  /** ¿El plan de la tienda del contexto incluye la automática? Ante la duda, no. */
+  planAllows(): Promise<boolean> {
+    return this.plan.isGranted('auto_payment_validation', RequestContextService.getStoreId());
+  }
+
+  private async aiAvailable(): Promise<boolean> {
+    const storeId = RequestContextService.getStoreId();
+    return !!storeId && (await this.pool.check(storeId)).allowed;
+  }
 
   /** Por qué un pago «Por validar» no se validó solo. `null` con la opción apagada. */
   async explain(ref: string): Promise<AutoDecision | null> {
     const settings = await this.matching.getSettings();
     if (!settings.enabled || settings.mode !== 'auto') return null;
-    const { decision } = await this.evaluate(this.prisma, this.matching, ref);
+    if (!(await this.planAllows())) return PLAN_NOT_INCLUDED;
+    const { decision } = await this.evaluate(this.prisma, this.matching, ref, await this.aiAvailable());
     return decision.status === 'off' ? null : decision;
   }
 
@@ -59,6 +78,7 @@ export class PaymentAutoValidationService {
     const settings = await this.matching.getSettings();
     const since = settings.auto_enabled_at;
     if (!settings.enabled || settings.mode !== 'auto' || !since) return 0;
+    if (!settings.ai_enabled || !(await this.planAllows()) || !(await this.aiAvailable())) return 0;
     const collectedSince = new Date(Math.max(since.getTime(), Date.now() - COLLECTED_SWEEP_MS));
     const pending = (await this.matching.loadPendingPayments({ from: collectedSince })).filter(
       (payment) => payment.source_type !== 'payment_request' && payment.registered_at.getTime() >= since.getTime(),
@@ -83,7 +103,9 @@ export class PaymentAutoValidationService {
   async validateOne(ref: string): Promise<boolean> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return false;
-    const first = await this.evaluate(this.prisma, this.matching, ref);
+    // El saldo se mira por pago y fuera de la transacción: puede acabarse durante el barrido.
+    const aiAvailable = await this.aiAvailable();
+    const first = await this.evaluate(this.prisma, this.matching, ref, aiAvailable);
     if (first.decision.status !== 'ready' || !first.candidate) return false;
     const noticeId = first.candidate.notice_id;
     let accepted: NoticeCandidate;
@@ -93,7 +115,7 @@ export class PaymentAutoValidationService {
         // o espera a esta validación, o esta ya la encuentra apagada.
         await tx.$queryRaw`SELECT id FROM payment_assistant_settings WHERE store_id = ${storeId} FOR SHARE`;
         const db = storeScopedTx(tx, storeId);
-        const again = await this.evaluate(db, new PaymentMatchingService(db), ref);
+        const again = await this.evaluate(db, new PaymentMatchingService(db), ref, aiAvailable);
         if (again.decision.status !== 'ready' || again.candidate?.notice_id !== noticeId) {
           throw new NoLongerEligible(again.decision.reasons.map((reason) => reason.code).join(','));
         }
@@ -114,7 +136,12 @@ export class PaymentAutoValidationService {
   }
 
   /** Reúne los hechos y decide. `db` es el cliente de la tienda o la transacción acotada a ella. */
-  private async evaluate(db: StorePrismaService, matching: PaymentMatchingService, ref: string): Promise<Evaluation> {
+  private async evaluate(
+    db: StorePrismaService,
+    matching: PaymentMatchingService,
+    ref: string,
+    aiAvailable: boolean,
+  ): Promise<Evaluation> {
     const storeId = RequestContextService.getStoreId() as number;
     const settings = await matching.getSettings();
     const payment = await matching.loadMatchablePayment(ref);
@@ -134,6 +161,7 @@ export class PaymentAutoValidationService {
     const balance = await this.actions.orderBalance(payment, db);
     const decision = decideAutoValidation({
       settings,
+      ai_available: aiAvailable,
       payment,
       still_pending:
         !reserved &&

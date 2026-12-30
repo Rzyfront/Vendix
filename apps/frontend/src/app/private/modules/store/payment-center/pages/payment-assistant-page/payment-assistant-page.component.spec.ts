@@ -50,6 +50,7 @@ const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings
     { key: 'davivienda', name: 'Davivienda', status: 'coming_soon' },
   ],
   ai: { available: true, enabled: false },
+  auto_plan: { included: true, plans: [] },
   mode_options: [
     { value: 'indicator', label: 'Solo indicador', available: true },
     { value: 'auto', label: 'Automático', available: true, testing: true },
@@ -193,14 +194,14 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       expect(api.update).not.toHaveBeenCalled();
     });
 
-    it('says the receipt is not reviewed only while the AI is off', async () => {
-      const note = 'Con la IA apagada no se revisa el comprobante.';
+    it('QUI-1522: says that the AI is turned on with it, only while it is off', async () => {
+      const note = 'La IA de validación se enciende con ella';
       for (const enabled of [false, true]) {
         const fixture = setup(settings({ enabled: true, ai: { available: true, enabled } }));
         await flush();
         dialog.confirm.and.resolveTo(false);
         const option = buttons(fixture)[1];
-        expect((option.textContent ?? '').includes(note)).toBe(!enabled);
+        expect(option.textContent ?? '').toContain('requiere la IA encendida');
         option.click();
         await flush();
         expect((dialog.confirm.calls.mostRecent().args[0].message ?? '').includes(note)).toBe(!enabled);
@@ -288,27 +289,102 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       expect(page.pristine()).toBeFalse();
     });
 
-    it('turning the AI off while it is on asks again; declining keeps the AI on', async () => {
-      const active = settings({ enabled: true, mode: 'auto', ai: { available: true, enabled: true } });
-      const fixture = setup(active);
-      await flush();
-      const page = fixture.componentInstance;
+    describe('always with AI and only in the plans that include it (QUI-1522)', () => {
+      const active = (over: Partial<AssistantSettings> = {}) =>
+        settings({ enabled: true, mode: 'auto', ai: { available: true, enabled: true }, auto: { enabled_at: '2026-12-08T15:04:00.000Z', enabled_by: 'Ana' }, ...over });
+      const textOf = (fixture: ReturnType<typeof setup>) => {
+        fixture.detectChanges();
+        return (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ') ?? '';
+      };
+      const REQUIRES_AI = 'La validación automática requiere IA. Para apagarla, vuelve primero a «Solo indicador».';
 
-      dialog.confirm.and.resolveTo(false);
-      page.aiCtrl.setValue(false);
-      await page.onAiToggle(false);
-      const message = dialog.confirm.calls.mostRecent().args[0].message;
-      expect(message).toContain('Con la IA apagada no se revisa el comprobante.');
-      expect(message).toContain('responsabilidad');
-      expect(api.update).not.toHaveBeenCalled();
-      expect(page.aiCtrl.value).toBeTrue();
+      it('activating leaves the AI on and locked, and says why', async () => {
+        const fixture = setup(settings({ enabled: true }));
+        await flush();
+        const page = fixture.componentInstance;
+        expect(textOf(fixture)).not.toContain(REQUIRES_AI);
+        dialog.confirm.and.resolveTo(true);
+        api.update.and.returnValue(of(active()));
+        await page.selectMode('auto');
+        expect(page.aiCtrl.value).toBeTrue();
+        expect(page.aiCtrl.disabled).toBeTrue();
+        expect(textOf(fixture)).toContain(REQUIRES_AI);
 
-      dialog.confirm.and.resolveTo(true);
-      api.update.and.returnValue(of({ ...active, ai: { available: true, enabled: false } }));
-      page.aiCtrl.setValue(false);
-      await page.onAiToggle(false);
-      expect(api.update).toHaveBeenCalledOnceWith({ ai_enabled: false, acknowledge_auto_risk: true });
-      expect(page.aiCtrl.value).toBeFalse();
+        api.update.calls.reset();
+        await page.onAiToggle(false);
+        expect(api.update).not.toHaveBeenCalled();
+        expect(page.aiCtrl.value).toBeTrue();
+      });
+
+      it('back in «Solo indicador» the AI can be turned off without a question', async () => {
+        const fixture = setup(active());
+        await flush();
+        const page = fixture.componentInstance;
+        api.update.and.returnValue(of(active({ mode: 'indicator', auto: null })));
+        await page.selectMode('indicator');
+        expect(page.aiCtrl.disabled).toBeFalse();
+        api.update.and.returnValue(of(settings({ enabled: true })));
+        await page.onAiToggle(false);
+        expect(api.update.calls.mostRecent().args[0]).toEqual({ ai_enabled: false });
+        expect(dialog.confirm).not.toHaveBeenCalled();
+        expect(page.aiCtrl.value).toBeFalse();
+      });
+
+      it('one turned on before with the AI off is paused and the AI can be turned on', async () => {
+        const fixture = setup(active({ ai: { available: true, enabled: false } }));
+        await flush();
+        const page = fixture.componentInstance;
+        expect(page.autoActiveText()).toContain('En pausa: requiere IA');
+        expect(page.aiCtrl.disabled).toBeFalse();
+        api.update.and.returnValue(of(active()));
+        await page.onAiToggle(true);
+        expect(page.autoActiveText()).toContain('Activa desde');
+        expect(page.aiCtrl.disabled).toBeTrue();
+      });
+
+      it('without AI balance it says it is paused', async () => {
+        aiUsageBlocked = true;
+        const fixture = setup(active());
+        await flush();
+        expect(fixture.componentInstance.autoActiveText()).toContain('no hay saldo');
+        expect(textOf(fixture)).toContain('La validación automática queda en pausa');
+      });
+
+      const locked = (plans: string[]): Partial<AssistantSettings> => ({
+        auto_plan: { included: false, plans },
+        mode_options: [
+          { value: 'indicator', label: 'Solo indicador', available: true },
+          { value: 'auto', label: 'Automático', available: false, testing: true },
+        ],
+      });
+
+      it('a plan without it shows «Automática» locked and where it is available', async () => {
+        for (const [plans, name] of [[[], 'AI Business'], [['Plan Uno', 'Plan Dos'], 'Plan Uno o Plan Dos']] as Array<[string[], string]>) {
+          const fixture = setup(settings({ enabled: true, ...locked(plans) }));
+          await flush();
+          const [indicator, auto] = buttons(fixture);
+          expect(auto.disabled).toBeTrue();
+          expect(indicator.getAttribute('aria-pressed')).toBe('true');
+          expect(textOf(fixture)).toContain(`está disponible en el plan ${name}.`);
+          await fixture.componentInstance.selectMode('auto');
+          expect(dialog.confirm).not.toHaveBeenCalled();
+          expect(api.update).not.toHaveBeenCalled();
+          expect(fixture.componentInstance.aiCtrl.disabled).toBeFalse();
+          TestBed.resetTestingModule();
+        }
+      });
+
+      it('a store that had it and changed plan sees it paused with its settings kept, and can go back', async () => {
+        disclaimer.current.set({ ...DISCLAIMER, pending: true });
+        const fixture = setup(active({ auto_threshold: 91, ...locked([]) }));
+        await flush();
+        const page = fixture.componentInstance;
+        expect(page.autoActiveText()).toContain('En pausa: tu plan no la incluye');
+        expect(textOf(fixture)).toContain('conservamos tus ajustes y vuelve cuando tu plan la incluya');
+        expect(page.form.controls.auto_threshold.value).toBe(91);
+        expect(page.disclaimerPending()).toBeFalse();
+        expect(buttons(fixture)[0].disabled).toBeFalse();
+      });
     });
 
     it('an out-of-range threshold blocks activating, without asking', async () => {

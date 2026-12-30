@@ -12,7 +12,8 @@ const candidate = (over: Record<string, unknown> = {}) =>
   }) as any;
 
 const facts = (over: Partial<AutoFacts> = {}): AutoFacts => ({
-  settings: { enabled: true, mode: 'auto', auto_enabled_at: ACTIVATED, auto_threshold: 80, auto_max_amount: 2_000_000 },
+  settings: { enabled: true, mode: 'auto', ai_enabled: true, auto_enabled_at: ACTIVATED, auto_threshold: 80, auto_max_amount: 2_000_000 },
+  ai_available: true,
   payment: { source_type: 'order_payment', amount: 150_000, registered_at: REGISTERED },
   still_pending: true,
   covers_order: true,
@@ -79,6 +80,7 @@ describe('decideAutoValidation (QUI-1449)', () => {
     ['alerta en el comprobante', 'receipt_alert', { receipt: { state: 'clear', alert: true } }],
     ['candidato en alerta', 'receipt_alert', { candidates: [candidate({ band: 'alert' })] }],
     ['comprobante sin leer', 'receipt_unread', { receipt: { state: 'unread', alert: false } }],
+    ['con la IA apagada (QUI-1522)', 'ai_off', settings({ ai_enabled: false })],
   ])('queda por validar: %s', (_name, code, over) => {
     const decision = decideAutoValidation(facts(over));
     expect(decision.status).toBe('blocked');
@@ -89,6 +91,8 @@ describe('decideAutoValidation (QUI-1449)', () => {
   it.each<[string, string, Partial<AutoFacts>]>([
     ['el aviso no ha llegado', 'no_notice', { candidates: [], notice: null }],
     ['el comprobante se está leyendo', 'receipt_waiting', { receipt: { state: 'waiting', alert: false } }],
+    ['sin saldo de IA (QUI-1522)', 'ai_unavailable', { ai_available: false }],
+    ['sin comprobante que la IA revise (QUI-1522)', 'receipt_missing', { receipt: { state: 'missing', alert: false } }],
   ])('espera: %s', (_name, code, over) => {
     const decision = decideAutoValidation(facts(over));
     expect(decision).toMatchObject({ status: 'waiting', reasons: [{ code }] });
@@ -119,8 +123,8 @@ describe('checkReceipt', () => {
       has_receipt: true, ai_enabled: true, uploaded_at: REGISTERED, payment_amount: 150_000, notice_id: 1, rows, now: NOW, ...over,
     });
 
-  it('sin comprobante o con la IA apagada no espera nada', () => {
-    expect(check([], { has_receipt: false })).toEqual({ state: 'clear', alert: false });
+  it('sin comprobante lo dice, y con la IA apagada no espera nada', () => {
+    expect(check([], { has_receipt: false })).toEqual({ state: 'missing', alert: false });
     expect(check([], { ai_enabled: false })).toEqual({ state: 'clear', alert: false });
   });
 

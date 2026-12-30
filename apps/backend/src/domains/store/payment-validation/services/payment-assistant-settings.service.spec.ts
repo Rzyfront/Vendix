@@ -20,6 +20,7 @@ describe('PaymentAssistantSettingsService', () => {
   let audit: { log: jest.Mock };
   let config: Record<string, string>;
   let sources: any[];
+  let plan: { isGranted: jest.Mock; assertGranted: jest.Mock; planNamesWith: jest.Mock };
 
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.run({ store_id: STORE_ID, organization_id: ORG_ID, user_id: USER_ID, is_super_admin: false, is_owner: true }, fn);
@@ -105,9 +106,14 @@ describe('PaymentAssistantSettingsService', () => {
       EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
       EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
     };
+    plan = {
+      isGranted: jest.fn().mockResolvedValue(true),
+      assertGranted: jest.fn().mockResolvedValue(undefined),
+      planNamesWith: jest.fn().mockResolvedValue(['Plan con IA']),
+    };
     const configService = { get: jest.fn((key: string, def?: string) => config[key] ?? def) };
     service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any,
-      new PaymentDisclaimerService(db as any, audit as any, {} as any));
+      new PaymentDisclaimerService(db as any, audit as any, {} as any), plan as any);
   });
 
   it('QUI-1489: finalizar al validar nace apagada, se guarda sola y al apagarla suelta lo que esperaba', async () => {
@@ -234,7 +240,7 @@ describe('PaymentAssistantSettingsService', () => {
           .mockResolvedValue(row({ mode: 'auto', auto_enabled_at: at, auto_enabled_by_user_id: USER_ID }));
         db.users = { findMany: jest.fn().mockResolvedValue([{ first_name: 'Ana', last_name: 'Prueba' }]) };
         const out: any = await run(() => service.update({ mode: 'auto', ...ACCEPTED }));
-        expect(saved()).toMatchObject({ mode: 'auto', auto_enabled_at: expect.any(Date), auto_enabled_by_user_id: USER_ID });
+        expect(saved()).toMatchObject({ mode: 'auto', ai_enabled: true, auto_enabled_at: expect.any(Date), auto_enabled_by_user_id: USER_ID });
         expect(saved()).not.toHaveProperty('acknowledge_auto_risk');
         expect(saved()).not.toHaveProperty('disclaimer_version');
         // QUI-1464: quién aceptó el aviso, qué versión y con qué texto, en la misma transacción.
@@ -282,7 +288,6 @@ describe('PaymentAssistantSettingsService', () => {
         const wider: Array<[string, Record<string, number | boolean>]> = [
           ['subir el tope', { auto_max_amount: 50_000_000 }],
           ['bajar el umbral', { auto_threshold: 60 }],
-          ['apagar la IA', { ai_enabled: false }],
         ];
 
         it.each(wider)('%s: sin aceptarlo no guarda; al aceptarlo conserva la activación', async (_name, dto) => {
@@ -296,7 +301,7 @@ describe('PaymentAssistantSettingsService', () => {
 
         it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
           ['un límite más estricto', active, { auto_threshold: 90, auto_max_amount: 500_000 }],
-          ['la IA que ya estaba apagada', { ...active, ai_enabled: false }, { ai_enabled: false }],
+          ['encender la IA de una activación anterior', { ...active, ai_enabled: false }, { ai_enabled: true }],
           ['los mismos valores', active, { auto_threshold: 80, auto_max_amount: 2_000_000 }],
           ['subir el tope al apagarla', active, { mode: 'indicator', auto_max_amount: 50_000_000 }],
           ['subir el tope con ella apagada', { ...active, mode: 'indicator' }, { auto_max_amount: 50_000_000 }],
@@ -304,6 +309,51 @@ describe('PaymentAssistantSettingsService', () => {
           settingsDb.findFirst.mockResolvedValue(row(current));
           await run(() => service.update(dto));
           expect(saved()).toMatchObject(dto);
+        });
+      });
+
+      describe('QUI-1522: siempre con IA y solo si el plan la incluye', () => {
+        const active = { mode: 'auto', auto_enabled_at: new Date(), ai_enabled: true };
+
+        it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+          ['con ella activa', active, { ai_enabled: false }],
+          ['aunque se acepte el riesgo', active, { ai_enabled: false, acknowledge_auto_risk: true }],
+          ['en el mismo cambio que la activa', {}, { mode: 'auto', ai_enabled: false, ...ACCEPTED }],
+        ])('no se puede apagar la IA: %s', async (_name, current, dto) => {
+          settingsDb.findFirst.mockResolvedValue(row(current));
+          await expect(run(() => service.update(dto))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_REQUIRES_AI' });
+          expect(settingsDb.upsert).not.toHaveBeenCalled();
+        });
+
+        it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+          ['volviendo a la vez a solo indicador', active, { mode: 'indicator', ai_enabled: false }],
+          ['apagando a la vez el asistente', active, { enabled: false, ai_enabled: false }],
+          ['en solo indicador', { ai_enabled: true }, { ai_enabled: false }],
+        ])('la IA se apaga libremente: %s', async (_name, current, dto) => {
+          settingsDb.findFirst.mockResolvedValue(row(current));
+          await run(() => service.update(dto));
+          expect(saved()).toMatchObject({ ai_enabled: false });
+          expect(plan.assertGranted).not.toHaveBeenCalled();
+        });
+
+        it('sin la capacidad en el plan no se activa ni se guarda nada', async () => {
+          settingsDb.findFirst.mockResolvedValue(row());
+          plan.assertGranted.mockRejectedValue(Object.assign(new Error('x'), { errorCode: 'PLAN_MODULE_NOT_INCLUDED' }));
+          await expect(run(() => service.update({ mode: 'auto', ...ACCEPTED }))).rejects.toMatchObject({
+            errorCode: 'PLAN_MODULE_NOT_INCLUDED',
+          });
+          expect(plan.assertGranted).toHaveBeenCalledWith('auto_payment_validation', STORE_ID);
+          expect(db.$transaction).not.toHaveBeenCalled();
+        });
+
+        it('si el plan deja de incluirla, la pantalla lo dice y los ajustes se conservan', async () => {
+          settingsDb.findFirst.mockResolvedValue(row(active));
+          const included: any = await run(() => service.get());
+          expect(included.auto_plan).toEqual({ included: true, plans: [] });
+          plan.isGranted.mockResolvedValue(false);
+          const out: any = await run(() => service.get());
+          expect(out).toMatchObject({ mode: 'auto', ai: { enabled: true }, auto_plan: { included: false, plans: ['Plan con IA'] } });
+          expect(out.mode_options.map((option: any) => option.available)).toEqual([true, false]);
         });
       });
 

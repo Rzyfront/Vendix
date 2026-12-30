@@ -6,6 +6,7 @@ import { PaymentAssistantSettingsService } from '../services/payment-assistant-s
 import { PaymentMatchingService } from '../services/payment-matching.service';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { PaymentValidationRevertService } from '../services/payment-validation-revert.service';
+import { PAYMENT_AI_LIMITS } from '../payment-validation.types';
 import { PAYMENT_DISCLAIMER, PAYMENT_DISCLAIMER_TEXT } from '../disclaimer/payment-disclaimer';
 import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentAutoValidationService } from './payment-auto-validation.service';
@@ -52,11 +53,14 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
   });
   const matching = new PaymentMatchingService(prisma);
   const actions = new PaymentValidationActionsService(prisma, orderFlow, {} as any, matching, audit as any);
+  /** El plan la incluye y hay saldo de IA (QUI-1522). */
+  const plan = { isGranted: async () => true, assertGranted: async () => undefined, planNamesWith: async () => [] } as any;
+  const pool = { check: async () => ({ allowed: true }) } as any;
   /** Otra instancia, como otro servidor. */
-  const server = () => new PaymentAutoValidationService(prisma, matching, actions, notifications as any);
+  const server = () => new PaymentAutoValidationService(prisma, matching, actions, notifications as any, plan, pool);
   const revert = new PaymentValidationRevertService(prisma, orderFlow, audit as any);
   const disclaimer = new PaymentDisclaimerService(prisma, audit as any, notifications as any);
-  const settings = new PaymentAssistantSettingsService(prisma, {} as any, audit as any, { get: () => undefined } as any, disclaimer);
+  const settings = new PaymentAssistantSettingsService(prisma, {} as any, audit as any, { get: () => undefined } as any, disclaimer, plan);
   const accepted = { acknowledge_auto_risk: true, disclaimer_version: PAYMENT_DISCLAIMER.version };
 
   const asOwner = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -67,6 +71,16 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
 
   /** Un valor distinto por caso: ningún caso le sirve de «cobro igual» a otro. */
   const nextAmount = () => 100_000 + ++sequence * 1_000;
+
+  /** Comprobante ya leído y analizado por la IA (QUI-1522), con el tope de análisis gastado: vale para cualquier aviso. */
+  async function reviewedReceipt(paymentId: number, amount: number) {
+    const done = { store_id: storeId, source_type: 'order_payment', source_id: paymentId, status: 'done', attempts: 1, receipt_sha256: `sha-${paymentId}` };
+    await db.payments.update({ where: { id: paymentId }, data: { receipt_s3_key: `prueba/${paymentId}.jpg` } });
+    await db.payment_ai_analyses.create({ data: { ...done, kind: 'receipt_read', dedup_key: `read:${paymentId}`, result: { amount } } });
+    for (let i = 0; i < PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt; i++) {
+      await db.payment_ai_analyses.create({ data: { ...done, kind: 'classification', dedup_key: `cls:${paymentId}:${i}`, verdict: 'CONSISTENT' } });
+    }
+  }
 
   async function pendingTransfer(amount: number) {
     sequence += 1;
@@ -79,6 +93,7 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
       },
       include: { payments: true },
     });
+    await reviewedReceipt(order.payments[0].id, amount);
     return { orderId: order.id, paymentId: order.payments[0].id, ref: `order_payment:${order.payments[0].id}` };
   }
 
@@ -128,7 +143,7 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     ).id;
     await db.payment_assistant_settings.create({
       data: {
-        store_id: storeId, enabled: true, mode: 'auto', auto_enabled_at: new Date(Date.now() - 3600_000),
+        store_id: storeId, enabled: true, ai_enabled: true, mode: 'auto', auto_enabled_at: new Date(Date.now() - 3600_000),
         destination_accounts: { create: [{ store_id: storeId, bank_account_id: accountId }] },
       },
     });
@@ -532,6 +547,22 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     expect(row.auto_enabled_at!.getTime()).toBeGreaterThan(old.getTime());
     expect([...(await disclaimer.acceptedStores([storeId]))]).toEqual([storeId]);
     expect(await asOwner(() => disclaimer.get())).toMatchObject({ pending: false, acceptance: { accepted_by: 'Dueño Prueba' } });
+  });
+
+  it('QUI-1522: sin comprobante que la IA revise no valida, y activar enciende la IA', async () => {
+    const amount = nextAmount();
+    await bankNotice(amount);
+    const { paymentId, ref } = await pendingTransfer(amount);
+    await db.payments.update({ where: { id: paymentId }, data: { receipt_s3_key: null } });
+    expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    expect((await asOwner(() => server().explain(ref)))?.reasons.map((reason) => reason.code)).toEqual(['receipt_missing']);
+    expect(await paymentState(paymentId)).toBe('pending');
+
+    const where = { store_id: storeId };
+    await db.payment_assistant_settings.update({ where, data: { enabled: true, mode: 'indicator', ai_enabled: false } });
+    await asOwner(() => settings.update({ mode: 'auto', ...accepted }));
+    expect(await db.payment_assistant_settings.findUniqueOrThrow({ where })).toMatchObject({ mode: 'auto', ai_enabled: true });
+    await expect(asOwner(() => settings.update({ ai_enabled: false }))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_REQUIRES_AI' });
   });
 
   it('QUI-1464: activar deja la aceptación guardada; con otra versión no activa ni guarda', async () => {
