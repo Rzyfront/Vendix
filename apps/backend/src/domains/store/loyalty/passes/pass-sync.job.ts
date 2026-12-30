@@ -108,13 +108,16 @@ export class PassSyncJob {
   }
 
   /**
-   * Tarjetas eliminadas cuyo nombre sigue en Google porque su emisor está detenido: la
-   * cola no las puede vencer hasta que vuelva a estar activo. Se avisa a Vendix una vez.
+   * Tarjetas eliminadas cuyo nombre sigue en Google porque su emisor está detenido o
+   * porque Vendix apagó la función: la cola no las puede vencer hasta que todo vuelva a
+   * estar encendido. Se avisa a Vendix una vez.
    */
   async watchErasures(): Promise<void> {
+    const { enabled, google } = await this.settings.platform();
+    const off = !enabled || !google;
     const rows = await this.prisma.$queryRaw<Array<{ id: number; label: string; waiting: number }>>(Prisma.sql`
       SELECT i.id, i.label,
-             (COUNT(p.id) FILTER (WHERE i.status <> 'active'))::int AS waiting
+             (COUNT(p.id) FILTER (WHERE ${off}::boolean OR i.status <> 'active'))::int AS waiting
         FROM loyalty_wallet_issuers i
         LEFT JOIN loyalty_passes p
           ON p.issuer_id = i.id AND p.status = 'voided'
@@ -134,8 +137,9 @@ export class PassSyncJob {
         title: `Hay tarjetas eliminadas que siguen en Google Wallet: «${label}»`,
         summary:
           `${waiting === 1 ? 'Una persona eliminó su tarjeta' : `${waiting} personas eliminaron su tarjeta`} ` +
-          'y su nombre sigue en Google porque este emisor está detenido. ' +
-          'Actívalo en Sistema › Tarjeta de fidelidad para que se borre.',
+          `y su nombre sigue en Google porque ${off ? 'la función está apagada en Vendix' : 'este emisor está detenido'}. ` +
+          'Para que se borre, en Sistema › Tarjeta de fidelidad deben estar encendidas la tarjeta y ' +
+          '«Guardar en Google Wallet», y este emisor activo.',
       });
     }
   }

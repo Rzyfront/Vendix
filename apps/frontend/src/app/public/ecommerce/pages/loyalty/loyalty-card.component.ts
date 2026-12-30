@@ -121,7 +121,7 @@ type Preference = keyof LoyaltyCardView['preferences'];
                   />
                 </button>
                 <p class="mb-4 mt-3 text-center text-xs text-text-secondary">
-                  Se actualiza sola. Google recibe tu nombre y la inicial de tu apellido, la tienda, tus sellos y tus premios.
+                  Se actualiza sola. Google recibe tu primer nombre y una inicial, la tienda, tus sellos y tus premios.
                 </p>
                 @if (walletError()) {
                   <p class="mb-3 text-sm text-error" role="alert">{{ walletError() }}</p>

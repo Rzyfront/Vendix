@@ -728,6 +728,35 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       expect(waiting()).toEqual([]);
     });
 
+    it.each([
+      ['la tarjeta de fidelidad', { enabled: false, google: true }],
+      ['Google Wallet', { enabled: true, google: false }],
+    ])('con %s en apagado también avisa de los borrados en espera, sin llamar a Google', async (_, off) => {
+      const issuer = await activeIssuer();
+      const erased = await newPass(issuer.id);
+      await prisma.loyalty_passes.update({
+        where: { id: erased.id }, data: { status: 'voided', object_ref: 'x.y' },
+      });
+      await settings.updatePlatform(off, null);
+      google.checked.length = 0;
+      await newJob().handle();
+      await watch.run();
+      expect([google.synced, google.checked]).toEqual([[], []]);
+      expect(incidents).toEqual([
+        expect.objectContaining({
+          dedupeKey: `loyalty-pass-erase:${issuer.id}`,
+          summary: expect.stringContaining('la función está apagada en Vendix'),
+        }),
+      ]);
+
+      await switchOn();
+      await newJob().handle();
+      incidents.length = 0;
+      await settings.updatePlatform(off, null);
+      await watch.run();
+      expect(incidents).toEqual([]);
+    });
+
     it('prueba la clave: avisa si falla, detiene el rechazado y sigue con los demás', async () => {
       const [broken, rejected, good] = [await activeIssuer(), await activeIssuer('a'), await activeIssuer('b')];
       google.checked.length = 0;

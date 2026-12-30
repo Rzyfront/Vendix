@@ -16,7 +16,7 @@ export const termsText = (store_name: string, google = false): string[] => [
   `Autorizas a ${store_name} a usar tu nombre y tu celular para crear tu tarjeta, sumar tus sellos y entregarte tus premios.`,
   ...(google
     ? [
-        'Si guardas la tarjeta en Google Wallet, Google recibe tu nombre y la inicial de tu apellido, la tienda, tus sellos y tus premios. Nunca tu celular ni tus compras.',
+        'Si guardas la tarjeta en Google Wallet, Google recibe tu primer nombre y una inicial, la tienda, tus sellos y tus premios. Nunca tu celular ni tus compras.',
       ]
     : []),
   'Declaras que eres mayor de edad o que tienes autorización de tu padre, madre o acudiente.',

@@ -63,7 +63,7 @@ export class GooglePassService {
       });
       await this.lookAgain(pass_id);
       return url;
-    });
+    }, ErrorCodes.LOYALTY_WALLET_FAILED);
   }
 
   private sign(...[issuer, ids]: [Parameters<IssuerHealthService['credentials']>[0], { id: string; classId: string }]) {
