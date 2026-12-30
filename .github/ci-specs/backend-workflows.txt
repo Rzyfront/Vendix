@@ -176,6 +176,7 @@ src/domains/store/accounting/auto-entries/auto-entry.document-date.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.entry-order.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.loyalty-credit.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.payroll-subaccount-drain.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.platform-invoice-payment.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts

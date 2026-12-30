@@ -40,6 +40,7 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
         accepts_entries: true,
       }));
     const base = {
+      platform_settings: { findUnique: jest.fn().mockResolvedValue(null) },
       organizations: {
         findUnique: jest.fn().mockResolvedValue({ is_platform }),
       },
@@ -316,6 +317,22 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
       const keys = (await platform.service.getMappingKeyCatalog(1)).map((e) => e.key);
       expect(keys.some((k) => k.startsWith('saas_'))).toBe(true);
       expect(keys).not.toContain('withholding.self.reteiva_advance');
+    });
+
+    // QUI-1492: la cuenta del premio en saldo a favor solo aparece donde Vendix ofrece la tarjeta.
+    it.each([
+      ['apagada', { enabled: false, all_stores: true }, 1, false],
+      ['para todas las tiendas', { enabled: true, all_stores: true }, 0, true],
+      ['para una tienda de esta organización', { enabled: true, stores: [3] }, 1, true],
+      ['para una tienda de otra organización', { enabled: true, stores: [9] }, 0, false],
+    ])('/keys con la tarjeta de fidelidad %s', async (_name, value, own_stores, listed) => {
+      const { service, base } = build(['retail']);
+      base.platform_settings.findUnique.mockResolvedValue({ value });
+      Object.assign(base.stores, { count: jest.fn().mockResolvedValue(own_stores) });
+      const keys = (await service.getMappingKeyCatalog(1)).map((e) => e.key);
+      expect(keys.includes('loyalty.credit_granted.expense')).toBe(listed);
+      // Nunca cuenta para completar la configuración fiscal.
+      expect(mappingKeysForOrganization(false)).not.toContain('loyalty.credit_granted.expense');
     });
   });
 });

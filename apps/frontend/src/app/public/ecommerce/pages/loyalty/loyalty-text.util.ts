@@ -60,7 +60,9 @@ export function programRules(program: LoyaltyProgramView, money: Money): string[
     ...(earn.cooldown_minutes > 0
       ? [`Entre una compra con sello y la siguiente deben pasar ${waitText(earn.cooldown_minutes)}.`]
       : []),
-    `Cuando completes la tarjeta tienes ${plural(reward.claim_days, 'día', 'días')} para usar tu premio.`,
+    reward.type === 'store_credit'
+      ? 'Cuando completes la tarjeta, tu premio entra a tu saldo a favor en la tienda y no vence.'
+      : `Cuando completes la tarjeta tienes ${plural(reward.claim_days, 'día', 'días')} para usar tu premio.`,
     ...(program.inactivity_months
       ? [`Tus sellos vencen si pasas ${plural(program.inactivity_months, 'mes', 'meses')} sin comprar.`]
       : []),

@@ -49,7 +49,7 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const secrets = new LoyaltySecretsService();
   const settings = new LoyaltySettingsService(prisma, audit as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never, { announce: jest.fn() } as never);
   const turns = new LoyaltyTurnService(redis);
   const cards = new LoyaltyCardsService(
     prisma, settings, secrets, ledger,
