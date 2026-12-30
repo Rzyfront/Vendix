@@ -1781,9 +1781,26 @@ const RECORD_QUALIFIERS: ReadonlySet<string> = new Set(
     ...['pendiente', 'activo', 'activa', 'vigente', 'vencido', 'vencida', 'abierto', 'abierta', 'cerrado', 'cerrada', 'terminado', 'terminada', 'finalizado', 'finalizada'],
     ...['confirmado', 'confirmada', 'cancelado', 'cancelada', 'anulado', 'anulada', 'entregado', 'entregada', 'atendido', 'atendida', 'enviado', 'enviada', 'aprobado', 'aprobada'],
     ...['anterior', 'pasado', 'pasada', 'historico', 'historica', 'historial', 'proximo', 'proxima', 'futuro', 'futura', 'semana', 'dia', 'hoy'],
-    ...['semanal', 'mensual', 'diario', 'diaria', 'habitacion', 'medica', 'cliente', 'plan', 'descuento'],
+    ...['semanal', 'mensual', 'diario', 'diaria', 'habitacion', 'mesa', 'medica', 'cliente', 'plan', 'descuento'],
+    ...['programado', 'programada', 'agendado', 'agendada', 'realizado', 'realizada', 'por', 'atender', 'vencer', 'mis', 'nuestro', 'nuestra', 'control'],
   ].map(stemsOf),
 );
+
+/**
+ * A word that leaves the name of a list of records as it is. A place only as
+ * where they are («Citas sede norte», «Reservas de Bogotá»): «Centro de
+ * Citas», «Reservas del Sur» and «Separes La 14» may be businesses.
+ */
+function fitsRecords(words: readonly string[], at: number): boolean {
+  const word = words[at];
+  const before = words[at - 1] ?? '';
+  if (at === 0 && /^(el|la|los|las)$/.test(word)) return false;
+  if (/^(el|la)$/.test(before) && (isNumber(word) || word === 'mesa')) return false;
+  if (!PLACE_WORDS.has(stemsOf(word))) return isLoose(word) || RECORD_QUALIFIERS.has(stemsOf(word));
+  if (word === 'al') return /^\d/.test(words[at + 1] ?? '');
+  const listed = words.slice(0, at).some((other) => !isLoose(other));
+  return listed && (/^(sede|sucursal|zona)$/.test(word) || /^(de|en|sede|sucursal|zona)$/.test(before));
+}
 
 /**
  * A title IS the name of a list of records («CITAS», «Reservas de enero») when
@@ -1795,7 +1812,7 @@ export function onlyNamesRecords(title: string, says: (text: string) => boolean)
   if (isBusinessName(title)) return false;
   const words = withoutLongPlaces(headerKey(title)).split(' ').filter(Boolean);
   return words.every(
-    (word, at) => isLoose(word) || RECORD_QUALIFIERS.has(stemsOf(word)) || says(word) || !says(words.filter((_word, i) => i !== at).join(' ')),
+    (word, at) => fitsRecords(words, at) || says(word) || !says(words.filter((_word, i) => i !== at).join(' ')),
   );
 }
 
