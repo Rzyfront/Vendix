@@ -12,6 +12,7 @@ import {
   InventorySettings,
 } from '../../../../../core/models/store-settings.interface';
 import { PriceTier, ProductPriceTierOverride } from '../../price-tiers/interfaces';
+import type { PosProductSort } from './pos-product-sort-preference.service';
 import { requiresRegisterScopedLookup } from '../utils/register-stock-gate.util';
 import {
   StockSourcingSuggestionQuery,
@@ -301,6 +302,11 @@ export interface SearchFilters {
    * destacados en la tienda, la grilla queda ordenada por ventas.
    */
   best_selling_first?: boolean;
+  /**
+   * QUI-1527 — orden que aplica el backend a todo lo filtrado. Con
+   * `best_selling_first` ordena solo el resto (orden por defecto).
+   */
+  sort_by?: PosProductSort;
 }
 
 /**
@@ -568,6 +574,10 @@ export class PosProductService {
 
     if (filters.best_selling_first !== undefined) {
       query.best_selling_first = filters.best_selling_first ? 'true' : 'false';
+    }
+
+    if (filters.sort_by) {
+      query.sort_by = filters.sort_by;
     }
 
     const params = this.buildParams(query);
