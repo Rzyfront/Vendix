@@ -19,17 +19,18 @@ export class CommissionEventsListener {
     store_id: number;
     organization_id: number;
     amount: number;
+    /** Lo que entró de verdad, cuando `amount` solo trae la parte contabilizada. */
+    received_amount?: number;
     payment_method: string;
-    source_type?: string;
     /** Repetido tras un reinicio: la comisión puede estar ya calculada. */
     replayed?: boolean;
   }) {
     // Un aviso de cobro sin pago registrado (remisión sin orden) no tiene a qué
     // atar la comisión.
     if (!event.payment_id && !event.financial_account_id) return;
-    // Parada saldada solo con la retención del cliente: no entró dinero, y una
-    // comisión de valor fijo pagaría por un recaudo de $0.
-    if (event.source_type === 'dispatch_route' && !(Number(event.amount) > 0)) return;
+    // No entró dinero (venta cubierta por un cupón, parada saldada solo con la
+    // retención del cliente): una comisión de valor fijo pagaría por un cobro de $0.
+    if (!(Number(event.received_amount ?? event.amount) > 0)) return;
     try {
       const saved = event.replayed
         ? await this.calculator.findForPayment(event.payment_id, event.store_id)

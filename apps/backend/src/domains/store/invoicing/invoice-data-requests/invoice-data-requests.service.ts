@@ -179,6 +179,16 @@ export class InvoiceDataRequestsService {
   }
 
   /**
+   * QUI-1528: same as `createRequest`, but `null` when the order has nothing to
+   * invoice (a coupon covers every line). Its request could only fail with
+   * `INVOICING_CREATE_004` after the customer filled in the form.
+   */
+  async createRequestIfBillable(storeId: number, orderId: number) {
+    if (!(await this.invoicingService.orderHasBillableLines(orderId))) return null;
+    return this.createRequest(storeId, orderId);
+  }
+
+  /**
    * Get request info by token (for the public form).
    * Returns order details so the customer can verify their purchase.
    */

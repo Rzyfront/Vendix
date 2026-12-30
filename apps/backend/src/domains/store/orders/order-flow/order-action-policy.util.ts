@@ -492,8 +492,9 @@ export function isZeroTotalServiceOrder(order: {
 /**
  * QUI-1160 — order with no value at all (a "Sin costo" service): $0 total, $0
  * subtotal and no discount. It produces no electronic invoice. A 100 % coupon
- * is NOT valueless (it carries subtotal and discount) and keeps its invoice,
- * as before. Any amount not loaded counts as value: unknown keeps the invoice.
+ * is NOT valueless (it carries subtotal and discount), but since QUI-1161 it
+ * has no invoice either: `createFromOrder` excludes its $0 lines. Any amount
+ * not loaded counts as value.
  */
 export function isValuelessOrder(order: {
   grand_total?: Prisma.Decimal | number | string | null;

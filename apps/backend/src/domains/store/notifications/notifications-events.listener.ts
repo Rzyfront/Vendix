@@ -514,8 +514,9 @@ export class NotificationsEventsListener {
   @OnEvent('payment.received')
   async handlePaymentReceived(event: PaymentReceivedEvent) {
     const received = event.received_amount ?? event.amount;
-    // Parada saldada solo con la retención del cliente: no entró dinero que avisar.
-    if (event.source_type === 'dispatch_route' && !(Number(received) > 0)) return;
+    // No entró dinero que avisar: venta cubierta por un cupón o parada saldada
+    // solo con la retención del cliente.
+    if (!(Number(received) > 0)) return;
     if (event.replayed && (await this.paymentNoticeSent(event, 'payment_received'))) return;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
