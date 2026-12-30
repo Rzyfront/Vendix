@@ -41,7 +41,7 @@ const EXISTING_CODES: string[] = [
 ];
 
 /** Why an `excluded` row stayed out, when its staging says it. */
-const LEFT_OUT_CODES: string[] = [IMPORT_OUTCOME_CODES.duplicateInFile, ...IMPORT_EXCLUSION_CODES];
+const LEFT_OUT_CODES: string[] = [IMPORT_OUTCOME_CODES.duplicateInFile, IMPORT_OUTCOME_CODES.stockInBatches, IMPORT_OUTCOME_CODES.batchNotChosen, IMPORT_OUTCOME_CODES.batchEmpty, ...IMPORT_EXCLUSION_CODES];
 
 /** A code of a module as it comes; anything that does not look like one is not kept. */
 const safeCode = (code: Prisma.Sql): Prisma.Sql =>

@@ -17,6 +17,7 @@ export function importRevertLayawayText(number: string | null): string {
 export const IMPORT_REVERT_NODE_LABELS: Readonly<Record<ImportRevertNode, string>> = {
   ...IMPORT_TARGET_LABELS,
   inventory_adjustments: 'Inventario cargado',
+  inventory_batches: 'Lotes cargados',
   categories: 'Categorías',
   brands: 'Marcas',
   membership_plans: 'Planes',

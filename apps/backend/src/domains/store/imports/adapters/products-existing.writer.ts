@@ -1103,6 +1103,7 @@ export class ProductsExistingWriter {
     const costOf = (row: ImportChosenRow): number => this.deps.parsers.parseMoney(cellText(cells(row).cost_price)) ?? 0;
     const finalSku = (v: VariantRecord): string => String((patch.variants.find((p) => p.id === v.id)?.data.sku as string | undefined) ?? v.sku);
     const grows = variants.length > 0 || record.product_variants.length > 0;
+    const ofProduct = record.sku ? { product_sku: record.sku } : {};
     for (const [row_id, plan] of patch.byRow) {
       const mine = variants.filter((v) => v.row.id === row_id);
       const row = mine[0]?.row ?? (head?.id === row_id ? head : null);
@@ -1117,12 +1118,13 @@ export class ProductsExistingWriter {
           tracks: tracksOf(own),
           cost: costOf(row) || Number(own?.cost_price ?? 0),
           product_cost: productCost,
+          ...ofProduct,
         }));
       if (patch.reactivates && row_id === [...patch.byRow.keys()][0]) {
         // Its other variants come back with it.
         const named = new Set(variants.flatMap(({ own }) => own?.id ?? []));
         const rest = record.product_variants.filter((v) => !named.has(v.id));
-        owners.push(...rest.map((v) => ({ sku: v.sku, name: v.name ?? record.name, tracks: tracksOf(v), cost: Number(v.cost_price ?? 0), product_cost: productCost })));
+        owners.push(...rest.map((v) => ({ sku: v.sku, name: v.name ?? record.name, tracks: tracksOf(v), cost: Number(v.cost_price ?? 0), product_cost: productCost, ...ofProduct })));
         const sku = text(patch.data.sku) ?? record.sku;
         if (sku) {
           owners.push({
