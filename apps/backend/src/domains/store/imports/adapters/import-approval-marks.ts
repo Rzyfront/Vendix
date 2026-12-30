@@ -123,8 +123,9 @@ export async function countWithdrawTry(db: Client, scope: ImportTenantScope, id:
 /**
  * Tables of an import whose adjustments the person left out and that still
  * have an open request nobody else may use: the load could not close it, or
- * the import was cancelled before its job. It only reads: the try counts when
- * it is made ({@link countWithdrawTry}), so a restart in between spends none.
+ * the import was cancelled before its job. It only reads: a try counts when it
+ * is made ({@link countWithdrawTry}), and one whose turn expired half way counts
+ * when the next one takes the request.
  */
 export async function importTablesToWithdraw(
   db: Client,
