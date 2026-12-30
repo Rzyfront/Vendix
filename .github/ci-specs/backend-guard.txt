@@ -98,6 +98,7 @@ src/domains/store/customers/crm/campaigns/crm-campaign.dispatcher.spec.ts
 src/domains/store/customers/crm/conversations/crm-attachments.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-conversations.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-inbox-templates.service.spec.ts
+src/domains/store/customers/crm/conversations/dto/crm-conversations.dto.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
@@ -234,6 +235,7 @@ src/domains/superadmin/users/users.remove.spec.ts
 src/domains/video-library/learning-routes/community/community-text.spec.ts
 src/domains/video-library/learning-routes/learning-route-content.spec.ts
 src/messaging/advertising-window.spec.ts
+src/messaging/providers/meta-cloud.provider.spec.ts
 src/messaging/queue/crm-outbound.processor.spec.ts
 src/prisma/base/metered-pool.spec.ts
 src/testing/permission-decorator-scan.spec.ts

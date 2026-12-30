@@ -292,21 +292,53 @@ describe('CrmAttachmentsService (QUI-1524)', () => {
       }
     });
 
-    it('animado de muchos cuadros (más de 40 megapíxeles en total): se guarda tal cual', async () => {
-      const { service, stored } = setup();
+    /** Every frame differs from the previous one, or the encoder joins them. */
+    const long = async (side: number, count: number) => {
       const frames = await Promise.all(
-        Array.from({ length: 160 }, (_, i) =>
-          still(512, 512)
+        Array.from({ length: count }, (_, i) =>
+          still(side, side)
             .linear([0, 0, 0, 1], [(i * 97) % 256, (i * 53) % 256, (i % 2) * 255, 0])
             .png({ compressionLevel: 1 })
             .toBuffer(),
         ),
       );
       const content = await sharp(frames, { join: { animated: true } }).webp({ loop: 0, effort: 0 }).toBuffer();
-      const { pages } = await sharp(content).metadata();
-      expect(pages! * 512 * 512).toBeGreaterThan(40_000_000);
+      expect((await sharp(content, { limitInputPixels: false }).metadata()).pages).toBe(count);
+      return content;
+    };
+
+    it('animado de muchos cuadros (más de 40 megapíxeles en total): se guarda tal cual', async () => {
+      const { service, stored } = setup();
+      const content = await long(512, 160);
       const result = await service.upload(7, 'sticker', fileOf('largo.webp', content));
       expect(stored.get(result.key)!.body.equals(content)).toBe(true);
+    });
+
+    it('animado de muchos cuadros que no mide 512: se ajusta y conserva todos', async () => {
+      const { service, stored } = setup();
+      const options = { animated: true, limitInputPixels: false };
+      const result = await service.upload(7, 'sticker', fileOf('largo.webp', await long(500, 170)));
+      expect(await sharp(stored.get(result.key)!.body, options).metadata()).toMatchObject({
+        pages: 170,
+        width: 512,
+        pageHeight: 512,
+      });
+    }, 30_000);
+
+    it('demasiado largo o demasiado grande para ajustarlo: no se convierte y dice por qué', async () => {
+      const { service, stored } = setup();
+      for (const [content, reason] of [
+        [await long(16, 301), 'demasiados cuadros'],
+        [await still(7000, 6000).webp({ effort: 0 }).toBuffer(), 'mide demasiado'],
+      ] as const) {
+        await expect(
+          service.upload(7, 'sticker', fileOf('s.webp', content)),
+        ).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_013',
+          message: expect.stringContaining(reason),
+        });
+      }
+      expect(stored.size).toBe(0);
     });
 
     it('de otra medida: queda de 512 px, con fondo transparente y sin perder el movimiento', async () => {

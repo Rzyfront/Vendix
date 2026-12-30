@@ -997,7 +997,10 @@ describe('CrmConversationsService', () => {
         const audio = { type: 'audio' as const, key: keyOf(STORE_A, 1, 'n.ogg'), filename: 'nota-de-voz.ogg' };
         await expect(
           service.send(1, { body: 'Hola', attachments: [audio], client_request_id: 'req-00001532' }),
-        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        ).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_012',
+          message: expect.stringContaining('Un audio no lleva texto'),
+        });
         expect(outbound.enqueue).not.toHaveBeenCalled();
 
         const message = await service.send(1, { attachments: [audio], client_request_id: 'req-00001533' });

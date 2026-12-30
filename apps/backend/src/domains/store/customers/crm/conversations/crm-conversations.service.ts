@@ -318,7 +318,7 @@ export class CrmConversationsService {
         ErrorCodes.CRM_INBOX_012,
         attachment.type === 'sticker'
           ? 'Un sticker no lleva texto. Envíalo en otro mensaje.'
-          : 'Una nota de voz no lleva texto. Envíalo en otro mensaje.',
+          : 'Un audio no lleva texto. Envíalo en otro mensaje.',
       );
     }
     if (attachment && body && body.length > CRM_CAPTION_MAX_LENGTH) {

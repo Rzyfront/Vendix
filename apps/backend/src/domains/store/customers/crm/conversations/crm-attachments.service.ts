@@ -28,6 +28,12 @@ const IMAGE_MAX_PX = 4096;
 const IMAGE_MAX_INPUT_PIXELS = 40_000_000;
 /** Side of a WhatsApp sticker. */
 const STICKER_PX = 512;
+/**
+ * Fitting a sticker costs by its frames, not by its weight: each one is drawn
+ * at 512 px. 300 are ten seconds at 30 per second.
+ */
+const STICKER_MAX_FRAMES = 300;
+const STICKER_MAX_INPUT_PIXELS = STICKER_MAX_FRAMES * STICKER_PX * STICKER_PX;
 const HEAD_BYTES = 4096;
 
 /** The file `FileInterceptor` left in the temporary folder. */
@@ -164,18 +170,32 @@ export class CrmAttachmentsService {
   private async prepareSticker(file: CrmUploadedFile, original: string) {
     const source = await readFile(file.path);
     const filename = `${fileStem(original) || 'sticker'}.webp`;
-    // `animated` reads every frame: without it only the first one is left.
-    const options = { animated: true, limitInputPixels: IMAGE_MAX_INPUT_PIXELS };
-    // Only the header: the frames of a valid sticker may add up to more pixels.
-    const metadata = await sharp(source, { ...options, limitInputPixels: false })
+    // `animated` reads every frame: without it only the first one is left. The
+    // pixels are checked below, so each excess has its own explanation.
+    const options = { animated: true, limitInputPixels: false };
+    const metadata = await sharp(source, options)
       .metadata()
       .catch(unreadableSticker);
     if (metadata.format !== 'webp') return unreadableSticker();
-    const moves = (metadata.pages ?? 1) > 1;
+    const frames = metadata.pages ?? 1;
+    const moves = frames > 1;
     const maxBytes = moves ? CRM_ATTACHMENT_MAX_BYTES.sticker : CRM_STILL_STICKER_MAX_BYTES;
     const height = metadata.pageHeight ?? metadata.height;
     if (metadata.width === STICKER_PX && height === STICKER_PX && source.length <= maxBytes) {
       return { mime: 'image/webp', filename, body: source };
+    }
+    if (frames > STICKER_MAX_FRAMES) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_013,
+        `El sticker tiene demasiados cuadros (${frames}). Usa uno más corto, de hasta ${STICKER_MAX_FRAMES}.`,
+      );
+    }
+    const framePixels = metadata.width * height;
+    if (framePixels > IMAGE_MAX_INPUT_PIXELS || framePixels * frames > STICKER_MAX_INPUT_PIXELS) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_013,
+        `El sticker mide demasiado (${metadata.width} × ${height}). Redúcelo a 512 × 512 y vuelve a intentarlo.`,
+      );
     }
     for (const quality of [90, 70, 50]) {
       const body = await sharp(source, options)
@@ -183,7 +203,8 @@ export class CrmAttachmentsService {
           fit: 'contain',
           background: { r: 0, g: 0, b: 0, alpha: 0 },
         })
-        .webp({ quality })
+        // Moving: a third less time for nearly the same weight.
+        .webp({ quality, effort: moves ? 2 : 4 })
         .toBuffer()
         .catch(unreadableSticker);
       if (body.length <= maxBytes) return { mime: 'image/webp', filename, body };
