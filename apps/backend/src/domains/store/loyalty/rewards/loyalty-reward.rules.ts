@@ -5,6 +5,12 @@
 
 const round = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
+/** Con qué empieza el código personal de un premio. */
+export const REWARD_CODE_PREFIX = 'PREMIO-';
+
+export const isRewardCode = (code: string): boolean =>
+  code.toUpperCase().startsWith(REWARD_CODE_PREFIX);
+
 /** Lo que falta al cambiar de precio con impuesto a base y volver. */
 const ROUNDING = 0.05;
 

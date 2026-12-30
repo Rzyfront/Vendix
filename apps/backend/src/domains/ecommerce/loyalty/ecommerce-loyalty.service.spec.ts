@@ -23,6 +23,7 @@ function build(switches: Partial<typeof ON> = {}, mode = 'allow', google = false
   };
   const limits = { checkEnroll: jest.fn() };
   const wallet = { available: async () => google, saveUrl: jest.fn().mockResolvedValue('https://pay.example/x') };
+  const rewards = { prepare: jest.fn() };
   const service = new EcommerceLoyaltyService(
     {} as never,
     { switches: async () => ({ ...ON, ...switches }) } as never,
@@ -33,9 +34,10 @@ function build(switches: Partial<typeof ON> = {}, mode = 'allow', google = false
     { isEnforce: () => true } as never,
     {} as never,
     wallet as never,
+    rewards as never,
   );
   service.enroll_floor_ms = 0;
-  return { service, cards, limits, wallet };
+  return { service, cards, limits, wallet, rewards };
 }
 
 describe('EcommerceLoyaltyService (QUI-1492)', () => {
@@ -44,7 +46,7 @@ describe('EcommerceLoyaltyService (QUI-1492)', () => {
     ['la tienda no está en la lista', { allowed: false }],
     ['Vendix bloqueó la tienda', { blocked: true }],
   ])('%s: no se ofrece, no se activa y no se mira ningún enlace', async (_, off) => {
-    const { service, cards, limits, wallet } = build(off);
+    const { service, cards, limits, wallet, rewards } = build(off);
     const token = newCardToken();
     const closed = { errorCode: 'LOYALTY_NOT_AVAILABLE' };
     await expect(service.offer(SITE)).resolves.toBeNull();
@@ -53,7 +55,8 @@ describe('EcommerceLoyaltyService (QUI-1492)', () => {
     await expect(service.updatePreferences(SITE, token, { promotions: false })).rejects.toMatchObject(closed);
     await expect(service.close(SITE, token)).rejects.toMatchObject(closed);
     await expect(service.saveToGoogle(SITE, token)).rejects.toMatchObject(closed);
-    for (const call of [...Object.values(cards), limits.checkEnroll, wallet.saveUrl]) expect(call).not.toHaveBeenCalled();
+    await expect(service.prepareReward(SITE, token, 'premio')).rejects.toMatchObject(closed);
+    for (const call of [...Object.values(cards), limits.checkEnroll, wallet.saveUrl, rewards.prepare]) expect(call).not.toHaveBeenCalled();
   });
 
   it('la tienda la apagó: no recibe clientes nuevos, pero quien ya la tiene se da de baja', async () => {

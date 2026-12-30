@@ -119,6 +119,7 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
       { isEnforce: () => false } as never,
       { signUrl: async () => undefined } as never,
       wallet,
+      {} as never,
     );
     loyalty.enroll_floor_ms = 0;
     vendix_issuer = await activeIssuer(null);

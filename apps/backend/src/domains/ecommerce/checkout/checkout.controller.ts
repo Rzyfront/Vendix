@@ -23,6 +23,9 @@ import { StoreAvailabilityGuard } from './guards/store-availability.guard';
 import { OptionalAuth } from '@common/decorators/optional-auth.decorator';
 import { RequestContextService } from '@common/context/request-context.service';
 
+/** QUI-1492: el enlace de la tarjeta de fidelidad, para que un invitado use su premio. */
+const LOYALTY_CARD = 'x-loyalty-card';
+
 @Controller('ecommerce/checkout')
 @UseGuards(JwtAuthGuard)
 export class CheckoutController {
@@ -76,8 +79,11 @@ export class CheckoutController {
    */
   @Post('coupon-preview')
   @OptionalAuth()
-  async previewCoupon(@Body() dto: CouponPreviewDto) {
-    const data = await this.checkout_service.previewCouponDiscount(dto);
+  async previewCoupon(
+    @Body() dto: CouponPreviewDto,
+    @Headers(LOYALTY_CARD) loyaltyCard?: string,
+  ) {
+    const data = await this.checkout_service.previewCouponDiscount(dto, loyaltyCard);
     return { success: true, data };
   }
 
@@ -151,10 +157,11 @@ export class CheckoutController {
     // A.4 CP-facturacion-fixes: optional per-submit-attempt key (uuid). Retries
     // of the SAME attempt reuse it; a new attempt mints a new one.
     @Headers('idempotency-key') idempotencyKey?: string,
+    @Headers(LOYALTY_CARD) loyaltyCard?: string,
   ) {
     const dto = await this.parseCheckoutBody(body);
     // store_id y user_id se resuelven automáticamente
-    const data = await this.checkout_service.checkout(dto, file, idempotencyKey);
+    const data = await this.checkout_service.checkout(dto, file, idempotencyKey, loyaltyCard);
     return { success: true, data };
   }
 
@@ -280,8 +287,11 @@ export class CheckoutController {
   @OptionalAuth()
   @Post('whatsapp')
   @UseGuards(StoreAvailabilityGuard)
-  async whatsappCheckout(@Body() dto: WhatsappCheckoutDto) {
-    const data = await this.checkout_service.whatsappCheckout(dto);
+  async whatsappCheckout(
+    @Body() dto: WhatsappCheckoutDto,
+    @Headers(LOYALTY_CARD) loyaltyCard?: string,
+  ) {
+    const data = await this.checkout_service.whatsappCheckout(dto, loyaltyCard);
     return { success: true, data };
   }
 }
