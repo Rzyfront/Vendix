@@ -5,14 +5,14 @@ const contentMm = (f: keyof typeof GEOMETRY) =>
   (GEOMETRY[f].width - GEOMETRY[f].margin * 2) / MM;
 
 describe('InvoicePdfBuilder GEOMETRY — ancho imprimible', () => {
-  it('thermal_80 imprime 72 mm de contenido', () => {
-    expect(contentMm('thermal_80')).toBeCloseTo(72, 1);
-    expect(contentMm('thermal_80')).toBeLessThanOrEqual(72.01);
+  it('thermal_80 imprime 69 mm de contenido: 72 menos 1,5 por lado', () => {
+    expect(contentMm('thermal_80')).toBeCloseTo(69, 1);
+    expect(contentMm('thermal_80')).toBeLessThanOrEqual(69.01);
   });
 
-  it('thermal_58 imprime 48 mm de contenido', () => {
-    expect(contentMm('thermal_58')).toBeCloseTo(48, 1);
-    expect(contentMm('thermal_58')).toBeLessThanOrEqual(48.01);
+  it('thermal_58 imprime 45 mm de contenido: 48 menos 1,5 por lado', () => {
+    expect(contentMm('thermal_58')).toBeCloseTo(45, 1);
+    expect(contentMm('thermal_58')).toBeLessThanOrEqual(45.01);
   });
 
   it.each(['letter', 'a4', 'half_letter'] as const)(

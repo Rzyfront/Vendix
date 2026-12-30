@@ -1,4 +1,4 @@
-import { resolvePrintGeometry } from '../print-geometry';
+import { ROLL_TEXT_MARGIN_MM, resolvePrintGeometry } from '../print-geometry';
 
 const FORMATS = ['letter', 'a4', 'half_letter', 'thermal_80', 'thermal_58'];
 const ROLLS = ['thermal_80', 'thermal_58'];
@@ -37,7 +37,8 @@ describe('resolvePrintGeometry matrix', () => {
         if (ROLLS.includes(format)) {
           expect(g.is_roll).toBe(true);
           expect(g.content_width_mm).toBeLessThanOrEqual(g.printable_width_mm);
-          const min = (g.paper_width_mm - g.printable_width_mm) / 2;
+          // QUI-1508: nada queda a menos de 1,5 mm del borde imprimible.
+          const min = (g.paper_width_mm - g.printable_width_mm) / 2 + 1.5;
           expect(m.left).toBeGreaterThanOrEqual(min - 1e-9);
           expect(m.right).toBeGreaterThanOrEqual(min - 1e-9);
           expect(g.page_size).toBe(`${g.paper_width_mm}mm auto`);
@@ -52,34 +53,34 @@ describe('resolvePrintGeometry matrix', () => {
     }
   }
 
-  it('thermal_80 margin 1.5 => content 72', () => {
+  it('thermal_80 margin 1.5 => content 69', () => {
     const g = resolvePrintGeometry({ format: 'thermal_80', margin_mm: 1.5 });
-    expect(g.content_width_mm).toBe(72);
-    expect(g.margins).toEqual({ top: 1.5, right: 4, bottom: 1.5, left: 4 });
+    expect(g.content_width_mm).toBe(69);
+    expect(g.margins).toEqual({ top: 1.5, right: 5.5, bottom: 1.5, left: 5.5 });
   });
 
-  it('thermal_58 margin 0 => content 48', () => {
+  it('thermal_58 margin 0 => content 45', () => {
     const g = resolvePrintGeometry({ format: 'thermal_58', margin_mm: 0 });
-    expect(g.content_width_mm).toBe(48);
+    expect(g.content_width_mm).toBe(45);
     expect(g.margins.top).toBe(0);
   });
 
-  it('thermal_80 printable 64 => content 64', () => {
+  it('thermal_80 printable 64 => content 61', () => {
     const g = resolvePrintGeometry({ format: 'thermal_80', printable_width_mm: 64 });
     expect(g.printable_width_mm).toBe(64);
-    expect(g.content_width_mm).toBe(64);
+    expect(g.content_width_mm).toBe(61);
   });
 
   it('printable 99 is clamped to width - 4', () => {
     const g = resolvePrintGeometry({ format: 'thermal_80', printable_width_mm: 99 });
     expect(g.printable_width_mm).toBe(76);
-    expect(g.content_width_mm).toBe(76);
+    expect(g.content_width_mm).toBe(73);
   });
 
   it('roll ignores landscape', () => {
     const g = resolvePrintGeometry({ format: 'thermal_80', orientation: 'landscape' });
     expect(g.page_size).toBe('80mm auto');
-    expect(g.content_width_mm).toBe(72);
+    expect(g.content_width_mm).toBe(69);
   });
 
   it('thermal with is_roll false is still a roll', () => {
@@ -97,7 +98,7 @@ describe('resolvePrintGeometry matrix', () => {
   it('unknown format with is_roll true => thermal_80', () => {
     const g = resolvePrintGeometry({ format: 'weird', is_roll: true });
     expect(g.format).toBe('thermal_80');
-    expect(g.content_width_mm).toBe(72);
+    expect(g.content_width_mm).toBe(69);
   });
 
   it('unknown format otherwise => domain default (letter sheet)', () => {
@@ -113,7 +114,7 @@ describe('resolvePrintGeometry matrix', () => {
     expect(g.content_width_mm).toBe(287);
   });
 
-  it('asymmetric roll margins: lateral at least half the gap, top/bottom saved', () => {
+  it('asymmetric roll margins: lateral at least half the gap plus the text margin, top/bottom saved', () => {
     const g = resolvePrintGeometry({
       format: 'thermal_80',
       margin_top_mm: 0,
@@ -121,7 +122,21 @@ describe('resolvePrintGeometry matrix', () => {
       margin_bottom_mm: 3,
       margin_left_mm: 1,
     });
-    expect(g.margins).toEqual({ top: 0, right: 12, bottom: 3, left: 4 });
-    expect(g.content_width_mm).toBe(64);
+    expect(g.margins).toEqual({ top: 0, right: 12, bottom: 3, left: 5.5 });
+    expect(g.content_width_mm).toBe(62.5);
+  });
+
+  it('QUI-1508: una plantilla con márgenes propios más anchos conserva los suyos', () => {
+    const g = resolvePrintGeometry({ format: 'thermal_80', margin_left_mm: 6, margin_right_mm: 8 });
+    expect(g.margins).toMatchObject({ left: 6, right: 8 });
+    expect(g.content_width_mm).toBe(66);
+  });
+
+  it.each(ROLLS)('QUI-1508: %s de borde a borde solo para la regla de calibración', (format) => {
+    const g = resolvePrintGeometry({ format, margin_mm: 0, edge_to_edge: true });
+    expect(g.content_width_mm).toBe(g.printable_width_mm);
+    expect(resolvePrintGeometry({ format, margin_mm: 0 }).content_width_mm).toBe(
+      g.printable_width_mm - 2 * ROLL_TEXT_MARGIN_MM,
+    );
   });
 });
