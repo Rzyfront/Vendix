@@ -82,6 +82,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           has_multiple_price_tiers: true,
           product_type: true,
           kds_id: true,
+          kds_delivery: true,
+          paper_delivery: true,
         },
       }),
       this.prisma.product_variants.findMany({

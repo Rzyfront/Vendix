@@ -1785,6 +1785,26 @@ describe('ProductsBulkEditService', () => {
         expect(result.items[0].status).toBe('ok');
       });
 
+      it.each([
+        ['all', 'ok'],
+        ['selected', 'warning'],
+      ])('QUI-1518: «No» al KDS y la comanda «Según la tienda» en %s: %s', async (paper_delivery_mode, status) => {
+        prisma.kds.findFirst.mockResolvedValue({ id: 7 });
+        prisma.stores.findUnique.mockResolvedValue({
+          industries: ['restaurant'],
+          store_settings: { settings: { restaurant: { kitchen_mode: 'hybrid', paper_delivery_mode } } },
+        });
+        prisma.products.findMany.mockResolvedValue([
+          makeProduct({ id: 1, product_type: ProductType.PHYSICAL }),
+        ]);
+
+        const result = await service.preview(
+          makeDto([1], { kds_id: 7, kds_delivery: false } as any),
+        );
+
+        expect(result.items[0].status).toBe(status);
+      });
+
       it('kds_id null no consulta la base (limpiar)', async () => {
         prisma.products.findMany.mockResolvedValue([makeProduct({ id: 1 })]);
 

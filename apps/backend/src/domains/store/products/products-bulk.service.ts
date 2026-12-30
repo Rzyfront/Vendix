@@ -45,8 +45,11 @@ import { Workbook } from 'exceljs';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import {
   INITIAL_QUANTITY_NOT_FOR_PREPARED,
+  PAPER_STORE_SELECT,
   kdsDeliveryCellOf,
   loadKitchenContext,
+  paperByDefaultOf,
+  paperUsesStation,
   parseKdsDeliveryCell,
   resolveKitchenFields,
   type KitchenRow,
@@ -3457,6 +3460,13 @@ export class ProductsBulkService {
       const extraHeaders = ['Cantidad Actual', 'Tiene Imagen'];
       const headers = [...baseHeaders, ...extraHeaders];
 
+      const paperByDefault = paperByDefaultOf(
+        await this.prisma.stores.findUnique({
+          where: { id: storeId },
+          select: PAPER_STORE_SELECT,
+        }),
+      );
+
       const rows: Record<string, any>[] = [];
       const CHUNK_SIZE = 500;
       let cursor: number | undefined = undefined;
@@ -3555,7 +3565,8 @@ export class ProductsBulkService {
           'Estación de cocina':
             p.product_type === 'prepared' ||
             (p.product_type !== 'service' &&
-              (p.kds_delivery !== false || p.paper_delivery === true))
+              (p.kds_delivery !== false ||
+                paperUsesStation(p.paper_delivery, paperByDefault)))
               ? (p.kds?.name ?? '')
               : '',
           // QUI-1278 — vacío = según la tienda; al recargar se conserva.

@@ -10,6 +10,7 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
   const STORE = 1;
   const user = { id: 1 };
   let industries: string[];
+  let settings: any;
   let stations: { id: number; name: string; is_active: boolean }[];
   let db: any[];
   let recipes: any[];
@@ -38,6 +39,7 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
   });
 
   beforeEach(() => {
+    settings = null;
     industries = ['restaurant'];
     stations = [
       { id: 10, name: 'Parrilla', is_active: true },
@@ -67,7 +69,7 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
           async ({ where }: any) => db.find((p) => p.sku === where.sku) ?? null,
         ),
       },
-      stores: { findUnique: jest.fn(async () => ({ industries })) },
+      stores: { findUnique: jest.fn(async () => ({ industries, store_settings: { settings } })) },
       kds: {
         findMany: jest.fn(async () => stations),
         findFirst: jest.fn(async () => stations[0]),
@@ -250,6 +252,28 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
     await load(buffer);
     expect(productsService.update.mock.calls[0][1]).toMatchObject({ kds_id: 10 });
   });
+
+  it.each([
+    ['hybrid', 'all', null, true],
+    ['hybrid', 'all', false, false],
+    ['hybrid', 'selected', null, false],
+    ['virtual', 'all', null, false],
+  ])(
+    'QUI-1518: KDS «No» en %s con la comanda en %s y el producto en %s: ¿usa la estación? %s',
+    async (kitchen_mode, paper_delivery_mode, paper_delivery, applies) => {
+      settings = { restaurant: { kitchen_mode, paper_delivery_mode } };
+      db = [product({ id: 1, name: 'Agua', sku: 'AG-1', product_type: 'physical', kds_delivery: false, paper_delivery })];
+      const buffer = csv(H, 'Agua,AG-1,3000,físico,Parrilla,');
+      expect(codes((await analyze(buffer)).products[0].warnings).includes('KITCHEN_STATION_ONLY_PREPARED')).toBe(!applies);
+      await load(buffer);
+      expect(productsService.update.mock.calls[0][1].kds_id).toBe(applies ? 10 : undefined);
+
+      db[0].kds_id = 10;
+      const wb = XLSX.read(await service.exportCurrentProductsAsTemplate(), { type: 'buffer' });
+      const [row] = XLSX.utils.sheet_to_json<any>(wb.Sheets[wb.SheetNames[0]]);
+      expect(row['Estación de cocina']).toBe(applies ? 'Parrilla' : '');
+    },
+  );
 
   it('«Tipo» vacío o plantilla antigua sin columnas: conserva tipo y estación; nuevo = físico', async () => {
     db = [product({ id: 1, name: 'A', sku: 'A-1', product_type: 'prepared', kds_id: 10 })];

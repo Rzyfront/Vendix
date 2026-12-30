@@ -79,6 +79,11 @@ import {
 import { uomRatio } from '@common/money-kernel/uom-conversion';
 import { Prisma, type products } from '@prisma/client';
 import { formatNumber } from '../documents/templates/template-tokens';
+import {
+  PAPER_STORE_SELECT,
+  paperByDefaultOf,
+  paperUsesStation,
+} from './services/product-kitchen-fields.util';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   findReservedInventoryChanges,
@@ -479,6 +484,7 @@ export class ProductsBulkEditService {
       batch.payload,
       products,
     );
+    const paperByDefault = await this.loadPaperByDefault(batch.payload);
     const derivedFactorProductIds = await this.loadDerivedFactorProductIds(
       batch.payload,
       products.filter((product) => product.state !== ProductState.ARCHIVED),
@@ -913,6 +919,7 @@ export class ProductsBulkEditService {
         batch,
         ingredientCapableStores,
         activeRecipeProductIds,
+        paperByDefault,
         { ...dto.changes, ...adjustPlan?.values },
         changes.length > 0,
         rehearsal.costUnits?.next.name ?? null,
@@ -2764,6 +2771,7 @@ export class ProductsBulkEditService {
     batch: EffectiveChanges,
     ingredientCapableStores: Map<number, boolean>,
     activeRecipeProductIds: Set<number>,
+    paperByDefault: boolean,
     /** Lo pedido, antes de neutralizar, con los ajustes ya calculados. */
     asked: Record<string, any>,
     hasChanges: boolean,
@@ -2907,7 +2915,8 @@ export class ProductsBulkEditService {
       effective.payload.kds_id != null &&
       effectiveProductType !== ProductType.PREPARED &&
       (effectiveProductType === ProductType.SERVICE ||
-        (effectiveKdsDelivery === false && effectivePaperDelivery !== true))
+        (effectiveKdsDelivery === false &&
+          !paperUsesStation(effectivePaperDelivery, paperByDefault)))
     ) {
       warnings.push(KDS_ONLY_PREPARED_MESSAGE);
     }
@@ -2965,6 +2974,23 @@ export class ProductsBulkEditService {
       select: { product_id: true },
     });
     return new Set(recipes.map((recipe) => recipe.product_id));
+  }
+
+  /**
+   * QUI-1518 — ¿«Según la tienda» lleva el producto a la comanda? Solo se
+   * consulta cuando el lote asigna una estación.
+   */
+  private async loadPaperByDefault(
+    payload: Record<string, any>,
+  ): Promise<boolean> {
+    const storeId = RequestContextService.getStoreId();
+    if (payload.kds_id == null || !storeId) return false;
+    return paperByDefaultOf(
+      await this.prisma.stores.findUnique({
+        where: { id: storeId },
+        select: PAPER_STORE_SELECT,
+      }),
+    );
   }
 
   /**
