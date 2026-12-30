@@ -205,7 +205,6 @@ export const IMPORT_APPLY_COPY = {
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',
   newImport: 'Nueva importación',
-  /** The module the records went to; it only opens it. */
   /** «Ver lo importado» (§16.5): the list with only the records of this import. */
   seeImported: { products: 'Ver productos importados', customers: 'Ver clientes importados' },
   importedLabel: 'Ver lo importado',
@@ -213,6 +212,7 @@ export const IMPORT_APPLY_COPY = {
   importedChip: (n: number | null): string => (n === null ? 'Importación' : `Importación #${n}`),
   importedChipRemove: 'Quitar el filtro de la importación',
   createdBy: (n: number): string => `Creado por la importación #${n}`,
+  /** The module the records went to; it only opens it. */
   seeModule: { products: 'Ver mis productos', customers: 'Ver mis clientes', suppliers: 'Ver mis proveedores' },
   retryOf: (n: number): string => `Reintento de la importación #${n}`,
   summaryOnly:

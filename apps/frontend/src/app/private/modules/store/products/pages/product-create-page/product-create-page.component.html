@@ -28,6 +28,9 @@
 </app-sticky-header>
 
 <div class="space-y-4 md:space-y-6 max-w-[1600px] mx-auto">
+  @if (isEditMode()) {
+    <app-import-created-badge entity="products" [entityId]="productId" />
+  }
   @if (isEditMode() && !productLoaded()) {
     <!-- Esqueleto de carga: no renderizamos el form hasta tener la data, para
          evitar el flash de secciones dependientes del tipo (insumo). -->
@@ -38,9 +41,6 @@
       <p class="text-sm text-text-muted">Cargando producto…</p>
     </div>
   } @else {
-  @if (isEditMode()) {
-    <app-import-created-badge entity="products" [entityId]="productId" />
-  }
   @if (lodgingUnitType(); as lodging) {
     <!-- Hotelería (R5): la noche pertenece a un tipo de habitación. -->
     <app-alert-banner variant="info" icon="bed-double" [heading]="'Noche de «' + lodging.name + '»'">

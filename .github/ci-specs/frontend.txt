@@ -476,11 +476,13 @@
 **/products/bulk-edit/bulk-selection-panel.categories.spec.ts
 **/products/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
 **/products/components/product-assignment-modal/product-assignment-modal.component.spec.ts
+**/products/components/product-details/product-details.component.spec.ts
 **/products/components/product-list/product-list.component.spec.ts
 **/products/components/product-reservations/product-reservations.component.spec.ts
 **/products/components/sale-unit-section/*.spec.ts
 **/products/components/tax-excel-modal/tax-excel-modal.component.spec.ts
 **/products/components/tax-quick-create.component.spec.ts
+**/products/pages/product-create-page/product-create-page.import-badge.spec.ts
 **/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts
 **/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts
 **/products/pages/product-create-page/product-create-page.retried-photo.spec.ts
