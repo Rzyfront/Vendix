@@ -535,24 +535,6 @@ export class ImportStagingRepository {
     return Number(rows[0]?.w ?? 0);
   }
 
-  /**
-   * Rows of a run that would load (row cap after the AI read, §12.1): not
-   * excluded and in a table that is not ignored (`skipped`, `deferred`,
-   * `unsupported`) — the same rows `can_confirm` holds to the cap.
-   */
-  async countRunRows(tenant: StagingTenant, runId: number): Promise<number> {
-    const ignored = [...STAGING_IGNORED_TABLE_STATUSES];
-    const rows = await importScopedQueryRaw<{ n: number }[]>(
-      this.client,
-      importScopedSql`
-      SELECT count(*)::int AS n FROM import_staging_rows s
-      JOIN import_tables t ON t.id = s.table_id AND t.run_id = s.run_id
-      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId}
-        AND s.excluded = false AND NOT (t.status = ANY(${ignored}::text[]))`,
-    );
-    return Number(rows[0]?.n ?? 0);
-  }
-
   /** `row_ledger.received` of the tables nobody loads, without bringing a ledger that may weigh several MB. */
   async receivedRows(tenant: StagingTenant, runId: number): Promise<Map<string, number>> {
     const ignored = [...STAGING_IGNORED_TABLE_STATUSES];

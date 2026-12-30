@@ -16,10 +16,12 @@ import { importRowsArchiveKey } from '../archive/import-rows-archive';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { importLoadRowLimit, importRowLimit, IMPORT_ROW_LIMIT_OPTIONS } from '../extract/tabular/tabular-limits';
+import { UNSOLVED_PAGES_MESSAGE } from '../split/import-split-notice';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
+import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { MemoryDb, MemoryStagingRepository, asUser, fakeHandler, fakeRegistry, memoryPrisma } from '../staging/testing/staging-memory.double';
 import { ImportSourceRemoveService } from './import-source-remove.service';
@@ -102,8 +104,11 @@ function build() {
   const { s3, bucket } = bucketOf();
   const audit = { log: jest.fn(async () => undefined) };
   const alerts = { capture: jest.fn() };
-  const service = new ImportSourceRemoveService(prisma, s3, audit as any, alerts as any);
   const access = new ImportRunAccessService(prisma);
+  const staged = { recheckRead: jest.fn(async (_run: any) => undefined), askUndecided: jest.fn(async (_run: any) => undefined) };
+  const cards = new ImportStagingDecisionsService(prisma);
+  const others = new Map<unknown, unknown>([[ImportRunAccessService, access], [ImportStagingWriterService, staged], [ImportStagingDecisionsService, cards]]);
+  const service = new ImportSourceRemoveService(prisma, s3, audit as any, alerts as any, { get: (token: unknown) => others.get(token) } as any);
 
   // The screen: the real view and the real «Analizar».
   const repo = new MemoryStagingRepository(db);
@@ -115,7 +120,7 @@ function build() {
   const view = new ImportRunViewService(prisma, repo as any, registry, decisions, access, new ImportPlanCapabilitiesService(pool as any) as any);
   const queue = { add: jest.fn(async () => undefined) };
   const lifecycle = new ImportRunLifecycleService(prisma, queue as any, access, view, decisions, {} as any, {} as any, {} as any);
-  return { db, prisma, statements, s3, bucket, audit, alerts, service, access, view, lifecycle, queue };
+  return { db, prisma, statements, s3, bucket, audit, alerts, service, access, staged, view, lifecycle, queue };
 }
 type World = ReturnType<typeof build>;
 
@@ -429,6 +434,61 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
       await remove(w, run, scan.id);
       expect(runOf(w, run)).toMatchObject({ status: reason ? 'needs_input' : 'ready', needs_input_reason: reason });
     }
+  });
+
+  /**
+   * u5-59 · Como dueño que siguió sin la IA y después quita un archivo, quiero
+   * que lo leído se compruebe con lo que quedó antes de poder cargarlo, para no
+   * importar una factura con el total de una página que ya no está.
+   */
+  describe('«Seguir sin IA» quedó a medias: sus páginas ya no esperan, pero nadie comprobó lo leído (u5-59)', () => {
+    const halfWay = (reason = 'ai_quota') => {
+      const w = build();
+      const run = seedRun(w, { status: 'needs_input', needs_input_reason: reason });
+      const other = seedSource(w, run, SHA.big);
+      seedTable(w, other, 1);
+      const scan = seedSource(w, run, SHA.small, { lane: 'ai', format_class: 'pdf', pages_pending: [] });
+      seedTable(w, scan, 2, { table_key: 'ai-p1' });
+      return { w, run, other, scan };
+    };
+
+    it.each(['ai_quota', 'ai_consent', 'ai_unavailable'])('esperando por %s: quitar otro archivo la saca de la espera solo después de comprobar', async (reason) => {
+      const { w, run, other, scan } = halfWay(reason);
+      const during: unknown[] = [];
+      w.staged.recheckRead.mockImplementation(async () => void during.push([runOf(w, run).needs_input_reason, sourceIds(w, run)]));
+      const { revision } = await remove(w, run, other.id);
+      expect(during).toEqual([[reason, [scan.id]]]);
+      expect(w.staged.askUndecided).toHaveBeenCalledTimes(1);
+      expect(runOf(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null, revision });
+      expect(runOf(w, run).context[STAGING_EDIT_LEASE_KEY]).toBeUndefined();
+    });
+
+    it('si la comprobación falla, el archivo sigue quitado y la importación sigue esperando; no se puede cargar', async () => {
+      const { w, run, other, scan } = halfWay();
+      w.staged.recheckRead.mockRejectedValue(new Error('db down'));
+      const { revision } = await remove(w, run, other.id);
+      expect(sourceIds(w, run)).toEqual([scan.id]);
+      expect(runOf(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', revision });
+      expect(runOf(w, run).context[STAGING_EDIT_LEASE_KEY]).toBeUndefined();
+      expect((await screen(w, run)).can_confirm).toBe(false);
+    });
+
+    it('lo que la comprobación deja por responder la lleva a «decisiones»', async () => {
+      const { w, run, other } = halfWay();
+      w.staged.askUndecided.mockImplementation(async () => {
+        w.db.insert('import_decisions', { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id: null, kind: 'target', impact: 'high', status: 'open' });
+      });
+      await remove(w, run, other.id);
+      expect(runOf(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    });
+
+    it('en revisión no se vuelve a comprobar nada', async () => {
+      const { w, run, other } = halfWay('decisions');
+      const { revision } = await remove(w, run, other.id);
+      expect(w.staged.recheckRead).not.toHaveBeenCalled();
+      expect(runOf(w, run)).toMatchObject({ status: 'ready', revision: 4 });
+      expect(revision).toBe(4);
+    });
   });
 
   describe('lo que se rechaza no cambia nada', () => {
@@ -865,6 +925,57 @@ describe('u5-27 · quitar un archivo después de un corte imposible', () => {
     expect(runOf(w, run)).toMatchObject({ split_part: 1, error_detail: { row_limit: IMPOSSIBLE } });
   });
 
+  /**
+   * u5-59 · Como dueño con el aviso «Quedaron páginas sin leer», quiero que al
+   * quitar un archivo el aviso se vaya del todo si lo que queda cabe, y siga
+   * igual si todavía hay páginas por leer.
+   */
+  describe('con el aviso «Quedaron páginas sin leer» (u5-59)', () => {
+    const NOTICE = { rows: 60_000, max: 50_000, split_max: 100_000, can_split: null, reason: UNSOLVED_PAGES_MESSAGE };
+    const noticed = (rows: number, scan: Record<string, unknown>) => {
+      const t = notCut([30_000, 0], { error_detail: { row_limit: NOTICE, split_waits: 'unsolved_pages' } });
+      Object.assign(t.w.db.rows('import_sources', { id: t.sources[1].id })[0], { lane: 'ai', format_class: 'pdf', row_count_estimate: null, pages_pending: [], ...scan });
+      loading(t.w, rows);
+      return t;
+    };
+    const FAILED = { pages_failed_ai: [{ page: 2, code: 'timeout' }] };
+
+    it('sin páginas por leer y cabe: se va todo, también por qué esperaba', async () => {
+      const { w, run, sources, card } = noticed(40_000, {});
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run)).toMatchObject({ status: 'ready', split_group_id: null, split_part: null });
+      expect(runOf(w, run).error_detail).toEqual({});
+      expect(cardOf(w, card).status).toBe('obsolete');
+    });
+
+    it.each([
+      ['una página que la IA no pudo leer', FAILED],
+      ['una página que espera a la IA', { pages_pending: [2] }],
+    ])('cabe pero queda %s: el aviso, por qué espera y «parte 1» siguen, con las filas de ahora', async (_what, scan) => {
+      const { w, run, sources, card } = noticed(40_000, scan);
+      await remove(w, run, sources[0].id);
+      const row_limit = { ...NOTICE, rows: 40_000 };
+      expect(runOf(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', split_group_id: GROUP, split_part: 1 });
+      expect(runOf(w, run).error_detail).toEqual({ row_limit, split_waits: 'unsolved_pages' });
+      expect(cardOf(w, card)).toMatchObject({ status: 'open', suggested: { details: row_limit } });
+    });
+
+    it('no cabe y queda una página por leer: siguen los dos', async () => {
+      const { w, run, sources } = noticed(55_000, FAILED);
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run).error_detail).toEqual({ row_limit: { ...NOTICE, rows: 55_000 }, split_waits: 'unsolved_pages' });
+    });
+
+    it('sigue solo por el máximo: ya no dice que faltan páginas ni guarda por qué esperaba', async () => {
+      const { w, run, sources, card } = noticed(55_000, {});
+      await remove(w, run, sources[0].id);
+      const { reason: _reason, ...limit } = NOTICE;
+      expect(runOf(w, run).error_detail).toEqual({ row_limit: { ...limit, rows: 55_000 } });
+      expect(cardOf(w, card).status).toBe('open');
+      expect(JSON.stringify([cardOf(w, card).options, cardOf(w, card).details, runOf(w, run).error_detail])).not.toMatch(/sin leer|unsolved_pages/);
+    });
+  });
+
   it('sin analizar («Dividir» pedido y la cola no respondió): también se quita la marca si cabe, y si no, sigue', async () => {
     for (const [rows, group] of [[30_000, null], [70_000, GROUP]] as const) {
       const { w, run, sources } = notCut([60_000, rows], { status: 'uploaded', needs_input_reason: null, error_detail: null });
@@ -965,6 +1076,49 @@ describeTwoStores('u6-27 · quitar un archivo contra Postgres (llaves reales, do
 
   describe('con 50.000 filas por importación (O5)', () => {
     useImportScope();
+
+    it('u5-59 · quedan 50.100 filas y 200 excluidas: por cargar caben, y el aviso se va del todo; con una página sin leer sigue; la otra tienda queda igual', async () => {
+      await withTwoStores(async (h) => {
+        const theirs = await analyzedRun(h, h.b);
+        const snapshot = async () => JSON.stringify([
+          await h.tx.import_runs.findFirstOrThrow({ where: { id: theirs.run.id } }),
+          await h.tx.import_sources.findMany({ where: { run_id: theirs.run.id }, orderBy: { id: 'asc' } }),
+          await counts(h, theirs.run.id),
+        ], (_k, v) => (typeof v === 'bigint' ? String(v) : v));
+        const before = await snapshot();
+        for (const unread of [false, true]) {
+          const { run, first, second, other } = await analyzedRun(h, h.a);
+          const group = randomUUID();
+          const mine = { store_id: h.a.store_id };
+          await h.tx.import_runs.updateMany({
+            where: { id: run.id, ...mine },
+            data: { split_group_id: group, split_part: 1, error_detail: { row_limit: { rows: 50_102, max: 50_000, split_max: 100_000, can_split: null, reason: UNSOLVED_PAGES_MESSAGE }, split_waits: 'unsolved_pages' } },
+          });
+          await h.tx.import_sources.updateMany({
+            where: { id: second, ...mine },
+            data: { split_group_id: group, storage_status: 'stored', lane: 'ai', format_class: 'pdf', ...(unread ? { pages_failed_ai: [{ page: 2, code: 'timeout' }] } : {}) },
+          });
+          await h.tx.$executeRawUnsafe(
+            `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, data, action, status, excluded, created_at, updated_at)
+             SELECT $1, $2, $3, $4, 'x:' || n, n, '{}'::jsonb, 'create', 'valid', n > 49900, now(), now() FROM generate_series(3, 50100) AS n`,
+            run.id, h.a.store_id, h.a.organization_id, other,
+          );
+          await serviceOf(h).remove((await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id } })) as any, first);
+          const left = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id } });
+          const cards = await h.tx.import_decisions.findMany({ where: { run_id: run.id, kind: 'row_limit' } });
+          if (unread) {
+            expect(left).toMatchObject({ status: 'needs_input', split_group_id: group, split_part: 1 });
+            expect(left.error_detail).toEqual({ row_limit: { rows: 49_900, max: 50_000, split_max: 100_000, can_split: null, reason: UNSOLVED_PAGES_MESSAGE }, split_waits: 'unsolved_pages' });
+            expect(cards.map((c) => c.status)).toEqual(['open']);
+          } else {
+            expect(left).toMatchObject({ status: 'ready', split_group_id: null, split_part: null });
+            expect(left.error_detail).toEqual({});
+            expect(cards.map((c) => c.status)).toEqual(['obsolete']);
+          }
+        }
+        expect(await snapshot()).toBe(before);
+      });
+    });
 
     it('u5-35 · tras un corte imposible quedan 60.000 filas leídas y 40.000 por cargar: sin «parte 1 de 2»; con 50.001 por cargar sigue', async () => {
       await withTwoStores(async (h) => {

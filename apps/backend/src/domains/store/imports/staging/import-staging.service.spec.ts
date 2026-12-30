@@ -9,6 +9,7 @@ import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { isRereadablePage } from '../extract/document/reread-pages';
 import { EXPENSE_DOCUMENT_ERASED_MESSAGE, ExpensesImportTarget } from '../adapters/expenses/expenses.import-target';
 import { anonymousImportColumnMap } from '../cleanup/import-retention.service';
+import { rowsToLoad } from '../split/import-split-notice';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease } from './import-run-access.service';
@@ -2628,7 +2629,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(tables.map((t) => t.id)).toEqual([newId]);
       await expectHttp(asUser(AUTHOR, async () => w.view.table(run.id, tableId)), 404);
       // It weighs once: the row cap counts the 3 rows that would load, the store budget the 4 staged.
-      expect(await w.repo.countRunRows(STORE_A, run.id)).toBe(3);
+      expect(await rowsToLoad(w.prisma as never, run.id)).toBe(3);
       const other = seedRun(w, AUTHOR);
       const live = await w.repo.liveStagingRuns(STORE_A, other.id);
       expect(live.find((l) => l.public_id === run.public_id)?.rows).toBe(4);
@@ -2703,9 +2704,9 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
     await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, rowsOf(w, tableId)[0].row_ref, fresh(w, run).revision, true));
-    expect(await w.repo.countRunRows(STORE_A, run.id)).toBe(2);
+    expect(await rowsToLoad(w.prisma as never, run.id)).toBe(2);
     w.db.rows('import_tables', { id: tableId })[0].status = 'skipped';
-    expect(await w.repo.countRunRows(STORE_A, run.id)).toBe(0);
+    expect(await rowsToLoad(w.prisma as never, run.id)).toBe(0);
   });
 
   it('si Redis falla al encolar «Analizar», el run vuelve a «Listo» con su archivo pendiente (nunca failed)', async () => {
@@ -3712,6 +3713,37 @@ describe('Pendientes de Revisar (u5-31)', () => {
       expect(t.offers()).not.toContain('split');
       for (const said of t.says()) expect(said).toMatchObject({ rows: 100_500, can_split: false, reason: expect.stringMatching(/^Hay 100\.500 filas por cargar/) });
       expect(fresh(t.w, t.run).error_detail).toMatchObject({ split_waits: 'unsolved_pages', sources: [] });
+    });
+
+    it.each([
+      ['la página que falló otra vez sigue sin leer', [{ page: 2, code: 'timeout' }], {}, {}],
+      ['quedan páginas esperando a la IA', [], { pages_pending: [2] }, {}],
+      ['hay un archivo sin analizar', [], {}, { pending: true }],
+    ])('releída y dentro del máximo, pero %s: el aviso, su motivo y «parte 1» siguen (u5-59)', async (_what, failed, source, { pending }: { pending?: boolean }) => {
+      const t = await waiting(49_000, { row_limit, split_waits: 'unsolved_pages', sources: [] });
+      const split_group_id = randomUUID();
+      const file = t.w.db.rows('import_sources', { run_id: t.run.id })[0];
+      Object.assign(fresh(t.w, t.run), { status: 'analyzing', needs_input_reason: null, split_group_id, split_part: 1, ...(pending ? { context: { pending_analysis_sources: [file.id] } } : {}) });
+      Object.assign(file, { pages_failed_ai: failed, split_group_id, ai_batches: [{ pages: [1], status: 'saved' }, { pages: [2], status: failed.length ? 'failed' : 'saved' }], ...source });
+      const detail = structuredClone(fresh(t.w, t.run).error_detail);
+      expect(await asUser(AUTHOR, async () => t.w.writer.closeAiRead(await t.w.access.reload(t.run)))).toBe(true);
+      expect(t.card()).toBe('open');
+      expect(fresh(t.w, t.run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', split_group_id, split_part: 1 });
+      expect(fresh(t.w, t.run).error_detail).toEqual(detail);
+      expect(file.split_group_id).toBe(split_group_id);
+    });
+
+    it('por encima del máximo y con las páginas resueltas, pero con un archivo sin analizar: el aviso lo dice; analizado, deja de decirlo (u5-59)', async () => {
+      const t = await waiting(50_900, { row_limit, split_waits: 'unsolved_pages' });
+      const [file] = t.w.db.rows('import_sources', { run_id: t.run.id });
+      const other = t.w.db.insert('import_sources', { ...file, id: undefined, format_class: 'sheet', lane: 'fast', pages_total: null, pages_failed_ai: [], ai_batches: [] });
+      await t.exclude();
+      for (const said of t.says()) expect(said).toMatchObject({ rows: 50_900, can_split: null, reason: expect.stringMatching(/sin analizar/) });
+      expect(t.offers()).toContain('split');
+      t.w.db.remove('import_sources', { id: other.id });
+      const table = t.w.db.rows('import_tables', { run_id: t.run.id })[0];
+      await asUser(AUTHOR, () => t.w.staging.setRowExcluded(t.run.public_id, table.id, rowsOf(t.w, table.id)[0].row_ref, fresh(t.w, t.run).revision, true));
+      for (const said of t.says()) expect(said).toEqual({ rows: 50_900, max: 50_000, split_max: 100_000, can_split: null });
     });
 
     it('la primera lectura con «Dividir» pedido, sin aviso, se corta al terminar como antes', async () => {
