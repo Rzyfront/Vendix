@@ -102,6 +102,35 @@ describe('Vendix Print — reglas de destino', () => {
       expect(browser_documents).toEqual([]);
     });
 
+    describe('QUI-1512 — cambió una nota o «Para llevar»', () => {
+      const changed = (payload: any) => {
+        t.db.tables.kitchen_tickets = [];
+        ticket(TICKET, [
+          { ...item(1, null), order_item_id: 101 },
+          { ...item(2, BARRA), order_item_id: 102 },
+        ]);
+        t.db.add('order_events', {
+          id: 7, store_id: STORE, order_id: 50, event_type: 'kitchen_corrected', payload,
+        });
+        t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+        t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+        return send({ document_id: '70:correction:details:7' });
+      };
+
+      it('la corrección va solo al área del plato', async () => {
+        await changed({ lines: [{ order_item_id: 102, note: { before: null, after: 'sin hielo' } }] });
+        expect(sent()).toEqual([['70:correction:details:7:12', 'Barra']]);
+      });
+
+      it('la nota de la orden llega a todas las áreas con platos', async () => {
+        await changed({ lines: [], order_note: { before: null, after: 'todo junto' } });
+        expect(sent()).toEqual([
+          ['70:correction:details:7:11', 'Cocina'],
+          ['70:correction:details:7:12', 'Barra'],
+        ]);
+      });
+    });
+
     it('física con regla general: una sola hoja, como hoy', async () => {
       t.route(STORE, 'kitchen_ticket', cocina);
       await send();

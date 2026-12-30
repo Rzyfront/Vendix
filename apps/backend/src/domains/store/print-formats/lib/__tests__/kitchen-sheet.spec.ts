@@ -383,3 +383,29 @@ describe('QUI-1507 · «Para entregar»', () => {
     expect(html).not.toContain('ks-deliver');
   });
 });
+
+describe('QUI-1512 · «Corrección» de nota o «Para llevar»', () => {
+  const corrected = (kitchen: Record<string, unknown> = {}) =>
+    order({
+      kitchen: { area: 'Cocina', time: '8:42 p. m.', place: 'Mesa 12', mark: 'CORRECCIÓN', ...kitchen },
+      items: [
+        { index: 1, quantity: 1, product_name: 'Sopa', kitchen: { changes: ['Nota antes: con sal', 'Nota ahora: sin sal'] } },
+      ],
+    });
+
+  it.each([['80 mm', factory()], ['58 mm', on58(factory())]])('%s: marca, plato, antes y ahora', (_l, definition) => {
+    const html = print(corrected(), definition);
+    for (const text of ['CORRECCIÓN', 'Sopa', 'Nota antes: con sal', 'Nota ahora: sin sal']) {
+      expect(html).toContain(text);
+    }
+    // La nota de la orden no cambió: no se repite.
+    expect(html).not.toContain('Todo junto, por favor');
+  });
+
+  it('nota de la orden: dice la de ahora y la de antes', () => {
+    const html = print(corrected({ order_note: { before: 'todo junto', after: 'por tiempos' } }));
+    expect(html).toContain('NOTA DE LA ORDEN · AHORA');
+    expect(html).toContain('por tiempos');
+    expect(html).toContain('Nota antes: todo junto');
+  });
+});
