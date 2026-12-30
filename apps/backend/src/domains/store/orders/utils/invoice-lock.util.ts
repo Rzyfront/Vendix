@@ -23,6 +23,13 @@ export const LOCKING_INVOICE_WHERE = {
   financial_account_id: null,
 } satisfies Prisma.invoicesWhereInput;
 
+/** La factura viva del titular, también en borrador: ya lleva escrito quién compró. */
+export const LIVE_TITULAR_INVOICE_WHERE = {
+  invoice_type: { in: TITULAR_INVOICE_TYPES },
+  status: { notIn: ['voided', 'cancelled'] },
+  financial_account_id: null,
+} satisfies Prisma.invoicesWhereInput;
+
 type InvoiceRow = {
   invoice_type: string;
   status: string;
@@ -95,12 +102,7 @@ export async function findReopenInvoiceBlock(
   orderId: number,
 ): Promise<'issued' | 'draft' | null> {
   const invoices = await prisma.invoices.findMany({
-    where: {
-      order_id: orderId,
-      invoice_type: { in: TITULAR_INVOICE_TYPES },
-      status: { notIn: ['voided', 'cancelled'] },
-      financial_account_id: null,
-    },
+    where: { order_id: orderId, ...LIVE_TITULAR_INVOICE_WHERE },
     select: { status: true },
   });
   if (invoices.length === 0) return null;

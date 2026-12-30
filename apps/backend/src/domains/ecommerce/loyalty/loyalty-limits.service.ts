@@ -15,6 +15,11 @@ export interface EnrollAttempt {
 
 const MINUTES_10 = 600;
 const HOUR = 3_600;
+/** Contar y poner el vencimiento van juntos: un contador sin vencimiento bloquearía para siempre. */
+const COUNT = `
+local count = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return count`;
 const DEVICE = /^[A-Za-z0-9-]{16,64}$/;
 
 /**
@@ -46,9 +51,7 @@ export class LoyaltyLimitsService {
   /** Sin Redis no se bloquea a nadie: queda el tope general de la ruta. */
   private async allows(key: string, max: number, seconds: number): Promise<boolean> {
     try {
-      const count = await this.redis.incr(key);
-      if (count === 1) await this.redis.expire(key, seconds);
-      return count <= max;
+      return Number(await this.redis.eval(COUNT, 1, key, seconds)) <= max;
     } catch (error) {
       this.logger.warn(`Límite sin contar: ${(error as Error).message}`);
       return true;

@@ -8,6 +8,8 @@ import { ButtonComponent } from '../../../../shared/components/button/button.com
 import { InputComponent } from '../../../../shared/components/input/input.component';
 import { NotFoundRedirectComponent } from '../../../../shared/components/not-found-redirect/not-found-redirect.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
+import { LegalPreviewModalComponent } from '../../components/legal-preview-modal/legal-preview-modal.component';
+import { LegalService, PendingDocument } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
 import { earnText, programRules, rewardText } from './loyalty-text.util';
@@ -16,7 +18,7 @@ import { earnText, programRules, rewardText } from './loyalty-text.util';
 @Component({
   selector: 'app-loyalty-enroll',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, InputComponent, LoyaltyCardFaceComponent, NotFoundRedirectComponent],
+  imports: [FormsModule, ButtonComponent, InputComponent, LegalPreviewModalComponent, LoyaltyCardFaceComponent, NotFoundRedirectComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @switch (state()) {
@@ -69,6 +71,14 @@ import { earnText, programRules, rewardText } from './loyalty-text.util';
                 @for (line of o.terms.text; track line) {
                   <p>{{ line }}</p>
                 }
+                @if (policy()) {
+                  <button
+                    type="button" data-testid="policy" (click)="policyOpen.set(true)"
+                    class="flex min-h-11 items-center self-start font-semibold text-text-primary underline"
+                  >
+                    Ver la política de tratamiento de datos
+                  </button>
+                }
                 <details>
                   <summary class="flex min-h-11 cursor-pointer items-center font-semibold text-text-primary">
                     Condiciones de la promoción
@@ -92,6 +102,11 @@ import { earnText, programRules, rewardText } from './loyalty-text.util';
               </app-button>
             </form>
           </section>
+          @if (policy(); as p) {
+            <app-legal-preview-modal
+              [(isOpen)]="policyOpen" [title]="p.title" [version]="p.version" [content]="p.content"
+            />
+          }
         }
       }
     }
@@ -99,6 +114,7 @@ import { earnText, programRules, rewardText } from './loyalty-text.util';
 })
 export class LoyaltyEnrollComponent {
   private readonly api = inject(LoyaltyPublicService);
+  private readonly legal = inject(LegalService);
   private readonly table = inject(TableContextService);
   private readonly money = inject(CurrencyFormatService);
   private readonly router = inject(Router);
@@ -108,6 +124,9 @@ export class LoyaltyEnrollComponent {
 
   readonly state = signal<'loading' | 'ready' | 'closed' | 'error'>('loading');
   readonly offer = signal<LoyaltyOffer | null>(null);
+  /** La política de la tienda, o la de Vendix si no tiene: la misma del registro. */
+  readonly policy = signal<PendingDocument | null>(null);
+  readonly policyOpen = signal(false);
   readonly name = signal('');
   readonly phone = signal('');
   readonly promotions = signal(false);
@@ -141,8 +160,23 @@ export class LoyaltyEnrollComponent {
         next: (offer) => {
           this.offer.set(offer);
           this.state.set(offer ? 'ready' : 'closed');
+          if (offer && !this.policy()) this.loadPolicy();
         },
         error: () => this.state.set('error'),
+      });
+  }
+
+  /** Si no carga, la tarjeta se puede activar igual: el texto de la autorización ya está a la vista. */
+  private loadPolicy(): void {
+    this.legal
+      .getPendingDocumentsForCustomer()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (documents) =>
+          this.policy.set(
+            documents?.find((row) => row.document_type === 'PRIVACY_POLICY' && row.content) ?? null,
+          ),
+        error: () => this.policy.set(null),
       });
   }
 

@@ -134,6 +134,7 @@ var STORE_NOINDEX_PREFIXES = [
   '/factura',
   '/preconsulta',
   '/pagar',
+  '/fidelidad',
   '/seguimiento-servicio',
   '/pre-registro',
   '/calificar-estadia',

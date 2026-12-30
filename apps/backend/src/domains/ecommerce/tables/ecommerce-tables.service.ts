@@ -660,7 +660,7 @@ export class EcommerceTablesService {
     if (customer) {
       const viewerId = RequestContextService.getUserId();
       if (viewerId !== customer.id) {
-        const typed = await this.unconfirmedCardName(activeSession!.order_id);
+        const typed = await this.unconfirmedCardName(activeSession!.order_id, customer.id);
         customer = { id: customer.id, name: this.firstNameOf(typed ?? customer.name) };
       }
     }
@@ -841,14 +841,17 @@ export class EcommerceTablesService {
    * QUI-1492 §13.2 — la orden quedó a nombre de un cliente porque alguien activó
    * la tarjeta de fidelidad con su celular, y nadie ha confirmado que sea él. En la
    * mesa se ve el nombre que esa persona escribió (o «Cliente» si eliminó la
-   * tarjeta), nunca el guardado.
+   * tarjeta), nunca el guardado. Si la caja cambió el cliente, esa tarjeta ya no cuenta.
    */
-  private async unconfirmedCardName(order_id: number): Promise<string | null> {
+  private async unconfirmedCardName(
+    order_id: number,
+    customer_id: number,
+  ): Promise<string | null> {
     const order = await this.prisma.orders.findFirst({
       where: { id: order_id },
       select: {
         loyalty_card_orders: {
-          where: { card: { confirmed_at: null } },
+          where: { card: { confirmed_at: null, account: { customer_id } } },
           orderBy: { card_id: 'desc' },
           select: { card: { select: { holder_name: true } } },
           take: 1,
