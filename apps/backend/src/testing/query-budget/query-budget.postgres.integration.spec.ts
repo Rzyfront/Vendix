@@ -69,7 +69,8 @@ const BUDGET = {
   'Vista previa de retenciones': 14,
   'Elegir formato de impresión': 16,
   // QUI-1526: +1, la dirección de entrega vigente del pedido (una lectura por id, no por producto).
-  'Imprimir un formato (× 20)': 39,
+  // QUI-1492: +1, si esa venta sumó a una tarjeta de fidelidad (una lectura por índice único; sin cliente no va).
+  'Imprimir un formato (× 20)': 40,
   'Editar un producto': 33,
   'Cobrar en POS (× 1)': 219,
   'Cobrar en POS (× 20)': 542,

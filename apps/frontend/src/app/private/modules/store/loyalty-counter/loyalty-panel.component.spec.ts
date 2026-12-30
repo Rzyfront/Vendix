@@ -23,6 +23,8 @@ describe('LoyaltyPanelComponent (QUI-1492)', () => {
   let fixture: ComponentFixture<LoyaltyPanelComponent>;
 
   const show = async (next: LoyaltyPreview | null, inputs: Record<string, unknown> = {}) => {
+    // El bloque anterior sigue vivo y volvería a preguntar al cambiar el interruptor.
+    fixture?.destroy();
     answer = next;
     fixture = TestBed.createComponent(LoyaltyPanelComponent);
     const all = {

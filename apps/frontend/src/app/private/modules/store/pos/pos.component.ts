@@ -2479,8 +2479,8 @@ export class PosComponent {
   ): void {
     const settled = () => typed?.settled();
     // QUI-1492 — la tarjeta de fidelidad elige al cliente; no es un producto.
-    const loyaltyWindow = this.loyaltyWindow();
-    if (loyaltyWindow && isLoyaltyCardCode(code)) {
+    const loyaltyWindow = isLoyaltyCardCode(code) ? this.loyaltyWindow() : undefined;
+    if (loyaltyWindow) {
       void loyaltyWindow.read(code).finally(settled);
       return;
     }

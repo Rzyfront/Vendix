@@ -3865,7 +3865,7 @@ export class TableSessionsService {
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // QUI-1492 — la mesa muestra y quita el premio aplicado.
-            coupon: { select: { code: true, loyalty_reward_id: true } },
+            coupon_id: true,
             // Customer of the draft order. orders.customer_id is Int?
             // nullable; the Prisma relation is `users`. We remap it to
             // `customer` below.
@@ -4021,7 +4021,7 @@ export class TableSessionsService {
     >();
     const forStaff = !!order && !this.isKitchenRole();
     // QUI-1396 — lecturas independientes entre sí, en un solo viaje.
-    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId, deliveredCancel, kitchenPaper] =
+    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId, deliveredCancel, kitchenPaper, coupon] =
       await Promise.all([
         forStaff
           ? this.resolveLineRatesByProductId(order.order_items)
@@ -4040,6 +4040,13 @@ export class TableSessionsService {
             !it.kitchen_ticket_items?.some((row) => !row.is_delivery_only),
         )
           ? loadKitchenPaperView(this.prisma, order.store_id, order.id, settings)
+          : null,
+        // Sin cupón en la cuenta no hay nada que leer.
+        forStaff && order.coupon_id != null
+          ? this.prisma.coupons.findFirst({
+              where: { id: order.coupon_id },
+              select: { code: true, loyalty_reward_id: true },
+            })
           : null,
       ]);
     if (forStaff) {
@@ -4150,8 +4157,8 @@ export class TableSessionsService {
                   ),
                   // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
                   tip_amount: order.tip_amount,
-                  ...(order.coupon && {
-                    coupon: { code: order.coupon.code, is_reward: order.coupon.loyalty_reward_id != null },
+                  ...(coupon && {
+                    coupon: { code: coupon.code, is_reward: coupon.loyalty_reward_id != null },
                   }),
                 }),
             order_promotions: order.order_promotions,
