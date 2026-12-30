@@ -7,6 +7,7 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, ROLL_TEXT_MARGIN_MM, resolvePrintGeometry } from '../lib/print-geometry';
+import { shippingAddressAlreadyPrinted, shippingKeysInSections } from '../lib/order-shipping-address';
 import { KitchenSheet, kitchenSheetVariables } from '../lib/kitchen-sheet';
 import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
 import { ROUTE_SHEET_TITLE, routeArticlesBlock, routeSheetBlock } from '../lib/route-sheet-html';
@@ -335,6 +336,21 @@ export class PrintLayoutComposerService {
     if (kitchenMark) {
       const barIdx = rendered.findIndex((r) => r.section?.type === 'header');
       rendered.splice(barIdx + 1, 0, { section: { type: 'kitchen_mark' }, html: kitchenMark });
+    }
+
+    // QUI-1526 — datos de envío ADITIVOS, antes de los productos. La presencia
+    // de `document.shipping_address_line1` es la compuerta: solo la publican el
+    // tiquete POS y las facturas; sin envío la salida queda byte-idéntica.
+    const shippingHtml =
+      mode === 'tokenized' ? '' : this.renderOrderShippingSection(data, rendered);
+    if (shippingHtml) {
+      const before = ['items_table', 'totals_summary', 'footer']
+        .map((type) => rendered.findIndex((r) => r.section?.type === type))
+        .find((idx) => idx >= 0);
+      rendered.splice(before ?? rendered.length, 0, {
+        section: { type: 'order_shipping_section' },
+        html: shippingHtml,
+      });
     }
 
     // CP-REFUND-FLOW-REDESIGN paso 9b — sección Reembolsos ADITIVA en la
@@ -2277,6 +2293,56 @@ export class PrintLayoutComposerService {
         </table>
         ${historyLines}
         ${pendingTable}
+      </div>
+    `;
+  }
+
+  /**
+   * QUI-1526 — bloque ENVÍO: a nombre de quién, dirección, ciudad y teléfono.
+   * `rendered` es lo ya compuesto: no se repite lo que dice el bloque del
+   * cliente ni los datos que la tienda puso en una sección. Solo reusa clases
+   * CSS existentes (el texto largo se ajusta al rollo).
+   */
+  private renderOrderShippingSection(
+    data: StandardPrintDataModel,
+    rendered: Array<{ section: any; html: string }>,
+  ): string {
+    const doc = data.document;
+    if (!doc?.shipping_address_line1) return '';
+    const esc = (v?: string): string | undefined => (v ? this.compiler.escapeHtml(v) : undefined);
+    const shipping = {
+      shipping_name: esc(doc.shipping_name),
+      shipping_address_line1: esc(doc.shipping_address_line1),
+      shipping_address_line2: esc(doc.shipping_address_line2),
+      shipping_city: esc(doc.shipping_city),
+      shipping_phone: esc(doc.shipping_phone),
+    };
+    const omitted = new Set(shippingKeysInSections(rendered));
+    // Si el bloque del cliente ya trae la dirección, queda solo el teléfono, y
+    // únicamente cuando ese bloque no lo muestra (la factura de venta de fábrica).
+    const printed = rendered.map((r) => r.html).join('\n');
+    if (shippingAddressAlreadyPrinted(shipping, printed)) {
+      for (const key of ['shipping_address_line1', 'shipping_address_line2', 'shipping_city']) omitted.add(key);
+      if (shipping.shipping_phone && printed.includes(shipping.shipping_phone)) omitted.add('shipping_phone');
+    }
+
+    const row = (key: keyof typeof shipping, label: string): string =>
+      shipping[key] && !omitted.has(key)
+        ? `<div class="field-row" data-element-id="f_${key}" data-section-id="sec_order_shipping" data-token="document.${key}"><span class="field-label">${label}:</span> <span class="field-val">${shipping[key]}</span></div>`
+        : '';
+    const rows = [
+      row('shipping_name', 'Entregar a'),
+      row('shipping_address_line1', 'Dirección'),
+      row('shipping_address_line2', 'Complemento'),
+      row('shipping_city', 'Ciudad'),
+      row('shipping_phone', 'Tel'),
+    ].filter(Boolean);
+    if (rows.length === 0) return '';
+
+    return `
+      <div class="print-section section-order-shipping" data-section-id="sec_order_shipping">
+        <div class="section-label">DATOS DE ENVÍO</div>
+        ${rows.join('\n        ')}
       </div>
     `;
   }

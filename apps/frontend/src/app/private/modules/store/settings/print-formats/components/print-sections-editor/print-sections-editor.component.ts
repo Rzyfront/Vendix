@@ -20,7 +20,7 @@ import {
   catalogFieldsForSectionType,
   defaultFieldsForSectionType,
   mergeSectionFields,
-  withoutUnprintedRnt,
+  withoutUnprintedFields,
   usesKitchenSheet,
 } from '../../services/section-field-catalog';
 import {
@@ -788,7 +788,7 @@ export class PrintSectionsEditorComponent {
   private readonly kitchenSheet = computed(() => usesKitchenSheet(this.facade.draftDefinition()));
 
   availableFields(section: PrintSectionDefinition): Array<{ id: string; key: string; label: string }> {
-    const fields = withoutUnprintedRnt(mergeSectionFields(section.fields as any, section.type), this.facade.editorFormatType());
+    const fields = withoutUnprintedFields(mergeSectionFields(section.fields as any, section.type), this.facade.editorFormatType());
     if (!this.kitchenSheet()) return fields;
     return section.type === 'header' ? [] : fields.filter((field) => field.key !== 'document.notes');
   }
@@ -797,7 +797,7 @@ export class PrintSectionsEditorComponent {
   defaultFields(section: PrintSectionDefinition): Array<{ id: string; key: string; label: string }> {
     if (this.kitchenSheet()) return [];
     const storedIds = new Set((section.fields ?? []).map((f) => f.id));
-    return withoutUnprintedRnt(defaultFieldsForSectionType(section.type), this.facade.editorFormatType()).filter(
+    return withoutUnprintedFields(defaultFieldsForSectionType(section.type), this.facade.editorFormatType()).filter(
       (d) => !storedIds.has(d.id),
     );
   }
