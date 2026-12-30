@@ -4,6 +4,9 @@ jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec')
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import * as ExcelJS from 'exceljs';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { IMPORT_ARCHIVE_JOB_NAME } from '../apply/import-archive-job';
@@ -229,6 +232,95 @@ describeDestructiveE2E('u6-12 · archivos grandes al archivo histórico (Postgre
     note('ventas-csv', { filas: 900_000, mb: +(body.length / 1048576).toFixed(1), leer_s: read.ms / 1000, archivar_s: save.ms / 1000, estados_desde_cero: world.startedOver, rss_mib: { leer: read.rss, archivar: save.rss }, archivo: [archive.status, archive.row_count] });
     expect(archive).toMatchObject({ status: 'complete', row_count: 900_000 });
     expect(await entries(run)).toBe(900_000);
+  });
+
+  /** The caps themselves: a million rows, and the most bytes of each format. The file is served from the disk, as S3 would: this process never holds it. */
+  async function atTheCap(caso: string, name: string, write: (file: string) => Promise<void>, mime: string): Promise<void> {
+    const rows = 1_000_000;
+    const file = path.join(os.tmpdir(), `u612-${process.pid}-${name}`);
+    const { bucket } = world;
+    const send = bucket.send.bind(bucket);
+    try {
+      await write(file);
+      const size = fs.statSync(file).size;
+      const marker = Buffer.from(`disk:${file}`);
+      bucket.send = async (command: unknown) => {
+        const { Key, Range } = (command as { input: { Key?: string; Range?: string } }).input;
+        const stored = Key ? bucket.versionsOf(Key).at(-1)?.body : null;
+        if (!stored?.equals(marker)) return send(command);
+        if (command instanceof HeadObjectCommand) return { ...((await send(command)) as object), ContentLength: size };
+        if (!(command instanceof GetObjectCommand)) return send(command);
+        const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(Range ?? '') ?? [];
+        const end = Math.min(size - 1, to ? Number(to) : size - 1);
+        const start = Number(from ?? 0);
+        const body = fs.createReadStream(file, { start, end });
+        return {
+          Body: Object.assign(body, { transformToByteArray: async () => new Uint8Array(Buffer.concat(await body.toArray())) }),
+          ContentLength: end - start + 1,
+          ...(from ? { ContentRange: `bytes ${start}-${end}/${size}` } : {}),
+        };
+      };
+      const store = await world.store();
+      const run = await world.upload(store, name, marker, mime);
+      await world.db().import_sources.updateMany({ where: { run_id: run.id }, data: { size_bytes: BigInt(size) } });
+      const read = await peak(() => world.analyze(store, run));
+      const save = await peak(() => world.confirm(store, run));
+      const [archive] = await archives(run);
+      note(caso, { filas: rows, mb: +(size / 1048576).toFixed(1), leer_s: read.ms / 1000, archivar_s: save.ms / 1000, estados_desde_cero: world.startedOver, rss_mib: { leer: read.rss, archivar: save.rss }, archivo: [archive?.status, archive?.row_count] });
+      expect(archive).toMatchObject({ status: 'complete', row_count: rows });
+      expect(await entries(run)).toBe(rows);
+    } finally {
+      bucket.send = send;
+      fs.rmSync(file, { force: true });
+    }
+  }
+  /** Sales with `extra` columns whose texts hardly compress. */
+  function* wide(extra: number, chars: number): Generator<(string | number)[]> {
+    yield [...SALES, ...Array.from({ length: extra }, (_, i) => `Dato ${i + 1}`)];
+    let seed = 7;
+    const word = (): string => {
+      let text = '';
+      while (text.length < chars) {
+        seed = (seed * 48_271) % 2_147_483_647;
+        text += seed.toString(36);
+      }
+      return text.slice(0, chars);
+    };
+    for (const row of sales(1_000_000)) yield [...row, ...Array.from({ length: extra }, word)];
+  }
+
+  measure('tope-csv')('1.000.000 de filas y cerca de 500 MB en CSV quedan en el archivo histórico', async () => {
+    const lines = function* (): Generator<string> {
+      for (const row of wide(28, 14)) yield `${row.join(';')}\n`;
+    };
+    await atTheCap('tope-csv', 'ventas.csv', (file) => pipeline(Readable.from(lines()), fs.createWriteStream(file)), 'text/csv');
+  });
+
+  measure('tope-xlsx')('1.000.000 de filas y cerca de 200 MB en Excel quedan en el archivo histórico', async () => {
+    // By hand: ExcelJS keeps in memory what it has not zipped yet.
+    const NS = 'http://schemas.openxmlformats.org';
+    const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const cells = function* (): Generator<string> {
+      yield `${HEAD}<worksheet xmlns="${NS}/spreadsheetml/2006/main"><sheetData>`;
+      let r = 0;
+      for (const row of wide(13, 14)) {
+        r += 1;
+        yield `<row r="${r}">${row.map((v, i) => (typeof v === 'number' ? `<c r="${String.fromCharCode(65 + i)}${r}"><v>${v}</v></c>` : `<c r="${String.fromCharCode(65 + i)}${r}" t="inlineStr"><is><t>${v}</t></is></c>`)).join('')}</row>`;
+      }
+      yield '</sheetData></worksheet>';
+    };
+    const zipped = async (file: string): Promise<void> => {
+      const archive = (jest.requireActual('archiver') as (format: string) => NodeJS.ReadableStream & { append(body: unknown, entry: { name: string }): void; finalize(): Promise<void> })('zip');
+      const written = pipeline(archive, fs.createWriteStream(file));
+      archive.append(`${HEAD}<Types xmlns="${NS}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${XLSX}.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`, { name: '[Content_Types].xml' });
+      archive.append(`${HEAD}<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${NS}/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`, { name: '_rels/.rels' });
+      archive.append(`${HEAD}<workbook xmlns="${NS}/spreadsheetml/2006/main" xmlns:r="${NS}/officeDocument/2006/relationships"><sheets><sheet name="Ventas" sheetId="1" r:id="rId1"/></sheets></workbook>`, { name: 'xl/workbook.xml' });
+      archive.append(`${HEAD}<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${NS}/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`, { name: 'xl/_rels/workbook.xml.rels' });
+      archive.append(Readable.from(cells()), { name: 'xl/worksheets/sheet1.xml' });
+      await archive.finalize();
+      await written;
+    };
+    await atTheCap('tope-xlsx', 'ventas.xlsx', zipped, XLSX);
   });
 
   measure('espera')('otra tienda analiza un Excel mientras se archiva uno grande', async () => {
