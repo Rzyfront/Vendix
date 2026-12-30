@@ -580,6 +580,18 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       await expect(t.service.emitOpenDeliveryTicketsOfOrder(7)).resolves.toBeUndefined();
     });
 
+    it('QUI-1512: la nota de la orden se reenvía a los tickets que siguen en pantalla', async () => {
+      const t = build('ready', [beer(1, 'ready')]);
+      expect(await t.service.activeTicketIdsOfOrder(7)).toEqual([40]);
+      expect(t.prisma.kitchen_tickets.findMany.mock.calls[0][0].where).toEqual({
+        order_id: 7,
+        status: { in: ['pending', 'in_preparation', 'ready'] },
+      });
+      // Un fallo al leerlos no tumba la nota, que ya quedó guardada.
+      t.prisma.kitchen_tickets.findMany.mockRejectedValue(new Error('db'));
+      expect(await t.service.activeTicketIdsOfOrder(7)).toEqual([]);
+    });
+
     it('si la entrega falla, el tablero se entera de que quedó lista', async () => {
       const t = build('pending', [beer(1)]);
       t.deliverOrderItem.mockRejectedValueOnce(new Error('sin existencias'));

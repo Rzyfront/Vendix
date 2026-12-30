@@ -45,6 +45,7 @@ export const ORDER_ITEM_AUDIT_FIELDS = [
   'tax_amount_item',
   'total_price',
   'notes',
+  'is_takeaway',
 ] as const;
 
 type OrderAuditField = (typeof ORDER_AUDIT_FIELDS)[number];
@@ -92,6 +93,7 @@ export const ORDER_AUDIT_SELECT = {
       tax_amount_item: true,
       total_price: true,
       notes: true,
+      is_takeaway: true,
     },
     orderBy: { id: 'asc' as const },
   },

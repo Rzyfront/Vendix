@@ -662,6 +662,8 @@ export interface OrderItem {
   variant_image_url?: string | null;
   /** Nota libre del ítem (máx. 200). La escriben POS/ecommerce. */
   notes?: string | null;
+  /** Se empaca para llevar. */
+  is_takeaway?: boolean;
   /** Adiciones vendidas en la línea; su valor ya está en el precio. */
   order_item_options?: Array<{
     option_name: string;
@@ -1609,6 +1611,8 @@ export type OrderEventType =
   | 'shipping_price_overridden'
   | 'invoice_issued'
   | 'kitchen_fired'
+  // QUI-1512 — comanda ya impresa corregida: payload {lines, order_note}.
+  | 'kitchen_corrected'
   // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).
   | 'bookings_auto_released'
   // Historial de auditoría inmutable: creación (trigger de base), cambio
@@ -2213,11 +2217,16 @@ export interface ItemChangesDto {
     product_variant_id?: number | null;
     quantity: number;
     notes?: string;
+    is_takeaway?: boolean;
   }>;
   update?: Array<{ order_item_id: number; quantity: number }>;
   remove?: Array<{ order_item_id: number; cancellation_type?: ItemCancellationType }>;
   /** Cambia la tarifa de la línea; `null` restaura el precio regular. */
   retier?: Array<{ order_item_id: number; price_tier_id: number | null }>;
+  /** QUI-1512 — nota y «Para llevar» de líneas existentes; lo ausente no se toca. */
+  details?: Array<{ order_item_id: number; notes?: string | null; is_takeaway?: boolean }>;
+  /** Nota general de la orden; `null` la borra. */
+  order_notes?: string | null;
   reason?: string;
   expected_version?: string;
 }
