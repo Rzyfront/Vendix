@@ -2670,6 +2670,7 @@ export class ProductsService {
     limit: number,
     featured_first: boolean,
     totalPromise: Promise<number>,
+    scanCap: number,
     loadSortedRest?: (where: Prisma.productsWhereInput) => Promise<number[]>,
   ): Promise<number[] | null> {
     const [rank, total] = await Promise.all([
@@ -2677,10 +2678,7 @@ export class ProductsService {
       totalPromise,
     ]);
     if (rank.size === 0 && !loadSortedRest) return null;
-    const cap = loadSortedRest
-      ? ProductsService.SORT_SCAN_CAP
-      : ProductsService.BEST_SELLING_SCAN_CAP;
-    if (total > cap) return null;
+    if (total > scanCap) return null;
 
     const inRank = { id: { in: [...rank.keys()] } };
     const prioritized: Prisma.productsWhereInput = featured_first
@@ -3665,6 +3663,12 @@ export class ProductsService {
         limit,
         featuredFirst,
         countPromise,
+        // «Más vendidos» elegido no lee el catálogo: el resto lo pagina la base.
+        chosenSort
+          ? Infinity
+          : sortsRest
+            ? ProductsService.SORT_SCAN_CAP
+            : ProductsService.BEST_SELLING_SCAN_CAP,
         sortsRest && sortBy && isComputedSort(sortBy)
           ? (restWhere) => loadSortedIds(sortBy, restWhere)
           : undefined,

@@ -2079,6 +2079,7 @@ describe('ProductsService', () => {
                   limit,
                   featured,
                   Promise.resolve(catalog.length),
+                  Infinity,
                 )),
               );
             }
@@ -2197,6 +2198,12 @@ describe('ProductsService', () => {
 
       it('más vendidos: primero los que más venden y luego los más recientes', async () => {
         rank = new Map([[2, 0], [5, 1]]);
+        expect(await list({ sort_by: 'best_selling' })).toEqual([2, 5, 6, 4, 3, 1]);
+      });
+
+      it('más vendidos no se pierde en catálogos muy grandes', async () => {
+        rank = new Map([[2, 0], [5, 1]]);
+        mockPrismaService.products.count.mockResolvedValue(20_000);
         expect(await list({ sort_by: 'best_selling' })).toEqual([2, 5, 6, 4, 3, 1]);
       });
 
