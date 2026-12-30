@@ -528,9 +528,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(all('used-message')[0].textContent).toContain('Tres hamburguesas');
       expect(all('read-again').length).toBe(1);
       expect(text('edited-since-read')).toContain('El cliente editó un mensaje');
-      await press('create-order');
-      expect(inbox.createOrder).not.toHaveBeenCalled();
-      expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('El cliente editó un mensaje'));
+      await blocked('El cliente editó un mensaje');
 
       inbox.orderDraft.and.returnValue(of(three()));
       await press('read-again');
