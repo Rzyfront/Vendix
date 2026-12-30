@@ -25,7 +25,7 @@ export const welcomeText = (stamps: number): string =>
 
 /** Los rechazos que el texto general le explica al cajero, dichos a quien compra. Los demás salen de `ERROR_MESSAGES`. */
 const REWARD_ERRORS: Record<string, string> = {
-  LOYALTY_REWARD_TAKEN: 'Este premio ya se usó o está apartado en otro pedido.',
+  LOYALTY_REWARD_TAKEN: 'Este premio ya se usó o está apartado en otro pedido. Si no terminaste de pagarlo, se libera cuando ese pedido se cancele.',
   LOYALTY_REWARD_EXPIRED: 'Este premio venció. Quítalo para seguir con tu pedido.',
   LOYALTY_REWARD_OTHER_CUSTOMER: 'Este premio es de otra persona. Solo puede usarlo el dueño de la tarjeta.',
   LOYALTY_REWARD_SIGN_IN:

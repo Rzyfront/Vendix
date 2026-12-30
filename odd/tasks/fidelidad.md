@@ -113,13 +113,14 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - IVA e INC: la misma regla de los cupones (`coupon-line-discount.util`, `order-discount-tax.util`); se cambia ahí.
 
 **En la tienda en línea** (`public/ecommerce/pages/loyalty/`, `ecommerce/loyalty/`)
-- La franja va en el flujo de la página, entre el encabezado y el contenido: solo en `/`, `/cartas` y `/catalog`, y solo si se abrió por el QR de una mesa o directo a la portada. Cerrarla la quita 30 días en ese teléfono.
+- La franja va en el flujo de la página, entre el encabezado y el contenido: solo en la portada, `/cartas` y el catálogo (`/catalog`, `/products`, `/productos`), y solo si se abrió por el QR de una mesa o directo a la portada. Cerrarla la quita 30 días en ese teléfono.
 - El QR de la tienda no lleva marca y ya está impreso: «directo a la portada» (sin página de origen) es la señal. Quien escribe la dirección también la ve.
-- `GET order-offer` decide si una compra en línea se puede juntar. Al invitado nunca se le dice si su celular ya tenía tarjeta.
+- `GET order-offer` decide si una compra en línea se puede juntar: sigue en pie, es de quien la pide y cumple para dar sello. Al invitado nunca se le dice si su celular ya tenía tarjeta.
 - `GET rewards` da los premios al pagar: con sesión, los de la cuenta; sin ella, los del enlace que recuerda el teléfono, si está confirmado.
 - El premio ocupa el lugar del cupón (`coupon_code`): no se juntan. Si falta su producto se avisa, no se agrega solo.
 - El teléfono recuerda el enlace solo sin sesión, y lo olvida al eliminar la tarjeta o si deja de abrir.
-- Activar otra vez en ese teléfono (por ejemplo, desde un pedido) no cambia el enlace recordado si ya está confirmado: el nuevo nace sin confirmar y no usa premios en línea.
+- Si el teléfono ya guarda una tarjeta de esa promoción, el pedido se junta a esa (`POST card/order`, `has_card` en la oferta) y no se activa otra: la nueva nace sin confirmar y muestra menos sellos. Una compra ya pagada sin los datos de su dueño no suma, igual que al activar.
+- Activar otra vez en ese teléfono no cambia el enlace recordado mientras abra y la promoción siga (o le quede un premio): `worthKeeping`. Al abrir otra tarjeta, la recordada se cambia solo si ya no abre.
 
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
@@ -216,3 +217,4 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T4c. Sin migraciones. «QR de la tienda y de las mesas» y «Al terminar una compra en línea» ya se leen. El QR propio se registra como `own_qr` y la franja como `store_qr`.
 - 2026-12-30 · En la mesa no hay pago en línea del pedido, así que el premio se usa ahí con el mesero o en la caja.
 - 2026-12-30 · T4c, corrección 1. Juntar un pedido guardaba el enlace nuevo encima del confirmado y el invitado perdía sus premios en línea. «Quitar premio» sale siempre que haya uno puesto, y la vista previa del descuento se cancela al cambiar el código o el carrito.
+- 2026-12-30 · T4c, corrección 2. A quien ya tenía la tarjeta en el teléfono se le ofrecía activar otra, y la nueva mostraba menos sellos. Ahora el pedido se junta a la que ya tiene. No se invita con una compra que no da sello, y un premio apartado dice cuándo se libera.

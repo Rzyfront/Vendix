@@ -328,8 +328,8 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       await prisma.orders.update({ where: { id }, data: { channel: 'ecommerce', state: 'processing', ...data } });
       return { order_id: id, order_token: await orderToken(w.store_id, id) };
     };
-    const invite = (w: World, dto: { order_token?: string; order_id?: number }, customer_id: number | null = null) =>
-      loyalty.orderOffer(site(w.store_id, customer_id), dto);
+    const invite = (w: World, dto: { order_token?: string; order_id?: number }, customer_id: number | null = null, token?: string) =>
+      loyalty.orderOffer(site(w.store_id, customer_id), dto, token);
     const OFFERED = expect.objectContaining({ stamps_required: 8, welcome_stamps: 1 });
 
     it('la franja sigue el interruptor de la tienda y no se ofrece a quien entró y ya la tiene', async () => {
@@ -359,6 +359,57 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       await ledger.evaluate({ type: 'order', id: order_id });
       expect(await raw.loyalty_ledger.count({ where: { source_type: 'order', source_id: order_id } })).toBe(1);
       expect((await linkOf(again)).account.stamps_balance).toBe(2);
+    });
+
+    it('con la tarjeta en el teléfono: el pedido se junta a esa y no baja lo que se ve', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const token = await enroll(w, phone);
+      const { account, link_status } = await linkOf(token);
+      expect(link_status).toBe('new');
+      const first = await sell(w.store_id, account.customer_id);
+      await ledger.evaluate({ type: 'order', id: first.id });
+      await expect(see(w, token)).resolves.toMatchObject({ stamps: 2 });
+
+      const { order_id, order_token } = await buyOnline(w, null);
+      await expect(invite(w, { order_token })).resolves.toMatchObject({ has_card: false });
+      await expect(invite(w, { order_token }, null, token)).resolves.toMatchObject({ has_card: true });
+      const join = () => loyalty.joinOrder(site(w.store_id), token, { order_token });
+      await Promise.all([join(), join()]);
+      await pay(order_id);
+      await expect(see(w, token)).resolves.toMatchObject({ stamps: 3 });
+      expect(await raw.loyalty_cards.count({ where: { account_id: account.id } })).toBe(1);
+      await expect(invite(w, { order_token }, null, token)).resolves.toBeNull();
+    });
+
+    it('juntar no toma la compra de otra persona ni una ya pagada sin cliente', async () => {
+      const w = await world();
+      const token = await enroll(w, newPhone());
+      const stranger = await newCustomer(w.store_id, newPhone());
+      const foreign = await buyOnline(w, stranger);
+      const paid = await buyOnline(w, null);
+      await pay(paid.order_id);
+      for (const { order_id, order_token } of [foreign, paid]) {
+        // Responde igual: no dice de quién es el pedido.
+        await expect(loyalty.joinOrder(site(w.store_id), token, { order_token })).resolves.toEqual({ received: true });
+        expect(await raw.loyalty_card_orders.count({ where: { order_id } })).toBe(0);
+      }
+      expect((await orderNow(foreign.order_id)).customer_id).toBe(stranger);
+      await expect(see(w, token)).resolves.toMatchObject({ stamps: 1 });
+    });
+
+    it('no invita con una compra que no da sello', async () => {
+      const w = await world();
+      const { order_id, order_token } = await buyOnline(w, null);
+      await expect(invite(w, { order_token })).resolves.toEqual(OFFERED);
+      const minimum = (min_purchase: number) =>
+        prisma.loyalty_program_versions.update({ where: { id: w.version_id }, data: { min_purchase } });
+      await minimum(20_001);
+      await expect(invite(w, { order_token })).resolves.toBeNull();
+      await pay(order_id);
+      await expect(invite(w, { order_token })).resolves.toBeNull();
+      await minimum(20_000);
+      await expect(invite(w, { order_token })).resolves.toEqual(OFFERED);
     });
 
     it('en la cuenta: solo el dueño del pedido, y desde ahí se junta', async () => {

@@ -50,7 +50,9 @@ export interface AppliedLoyaltyReward {
               <span class="min-w-0">
                 <span class="font-semibold">{{ text(reward) }}</span>
                 @if (reward.reserved) {
-                  <span class="block text-xs text-text-secondary">Está apartado en otro pedido tuyo.</span>
+                  <span class="block text-xs text-text-secondary">
+                    Está apartado en otro pedido tuyo. Si no terminaste de pagarlo, se libera cuando ese pedido se cancele.
+                  </span>
                 }
               </span>
               @if (applied()?.id === reward.id) {

@@ -21,6 +21,8 @@ function build(switches: Partial<typeof ON> = {}, mode = 'allow', google = false
     updatePreferences: jest.fn(),
     openLink: jest.fn(),
     canJoinOrder: jest.fn(),
+    joinOrder: jest.fn(),
+    opensProgram: jest.fn(),
     hasCard: jest.fn(),
     linkRewards: jest.fn(),
     customerRewards: jest.fn(),
@@ -61,6 +63,7 @@ describe('EcommerceLoyaltyService (QUI-1492)', () => {
     await expect(service.card(SITE, token)).rejects.toMatchObject(closed);
     await expect(service.updatePreferences(SITE, token, { promotions: false })).rejects.toMatchObject(closed);
     await expect(service.close(SITE, token)).rejects.toMatchObject(closed);
+    await expect(service.joinOrder(SITE, token, { order_token: 'pedido' })).rejects.toMatchObject(closed);
     await expect(service.saveToGoogle(SITE, token)).rejects.toMatchObject(closed);
     await expect(service.prepareReward(SITE, token, 'premio')).rejects.toMatchObject(closed);
     for (const call of [...Object.values(cards), limits.checkEnroll, wallet.saveUrl, rewards.prepare]) expect(call).not.toHaveBeenCalled();

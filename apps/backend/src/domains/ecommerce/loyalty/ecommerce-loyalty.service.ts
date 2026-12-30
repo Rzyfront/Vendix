@@ -81,16 +81,41 @@ export class EcommerceLoyaltyService {
 
   /**
    * «Junta esta compra en tu tarjeta»: la oferta junto a un pedido, o `null`. Al invitado no
-   * se le dice si su celular ya tenía tarjeta.
+   * se le dice si su celular ya tenía tarjeta; `has_card` solo habla del enlace que su
+   * teléfono ya guarda: la compra se junta a esa y no se activa otra.
    */
-  async orderOffer(site: LoyaltySite, dto: OrderOfferDto) {
+  async orderOffer(site: LoyaltySite, dto: OrderOfferDto, token?: unknown) {
     const { store_id, customer_id } = site;
     const program = await this.offered(store_id);
     if (!program || !(await this.places(store_id)).after_checkout) return null;
     const order_id = await this.orderFrom(site, dto);
-    if (!order_id || !(await this.cards.canJoinOrder(order_id, store_id, customer_id))) return null;
+    if (
+      !order_id ||
+      !(await this.cards.canJoinOrder(order_id, store_id, customer_id, program.current_version))
+    ) {
+      return null;
+    }
     if (customer_id !== null && (await this.cards.hasCard(customer_id, program.id))) return null;
-    return this.programView(program, program.current_version, store_id);
+    const [view, has_card] = await Promise.all([
+      this.programView(program, program.current_version, store_id),
+      customer_id === null && this.cards.opensProgram(token, program.id, store_id),
+    ]);
+    return { ...view, has_card };
+  }
+
+  /** Junta el pedido a la tarjeta de ese enlace. La respuesta no dice si sumó ni de quién es. */
+  async joinOrder(site: LoyaltySite, token: unknown, dto: OrderOfferDto): Promise<{ received: true }> {
+    const card = await this.find(site, token);
+    const program = await this.offered(site.store_id);
+    if (!program) throw new VendixHttpException(ErrorCodes.LOYALTY_NOT_AVAILABLE);
+    const order_id = await this.orderFrom(site, dto);
+    if (
+      order_id &&
+      (await this.cards.canJoinOrder(order_id, site.store_id, site.customer_id, program.current_version))
+    ) {
+      await this.cards.joinOrder(card, order_id, site.store_id);
+    }
+    return { received: true };
   }
 
   /** La respuesta es la misma exista o no el cliente. */

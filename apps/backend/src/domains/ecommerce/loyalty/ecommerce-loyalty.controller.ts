@@ -45,8 +45,15 @@ export class EcommerceLoyaltyController {
 
   @Get('order-offer')
   @Header('Cache-Control', 'no-store')
-  async orderOffer(@Req() req: SiteRequest, @Query() dto: OrderOfferDto) {
-    return { success: true, data: await this.loyalty.orderOffer(await this.sites.resolve(req), dto) };
+  async orderOffer(@Req() req: SiteRequest, @Query() dto: OrderOfferDto, @Headers(CARD) token?: string) {
+    return { success: true, data: await this.loyalty.orderOffer(await this.sites.resolve(req), dto, token) };
+  }
+
+  @Post('card/order')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async joinOrder(@Req() req: SiteRequest, @Body() dto: OrderOfferDto, @Headers(CARD) token?: string) {
+    return { success: true, data: await this.loyalty.joinOrder(await this.sites.resolve(req), token, dto) };
   }
 
   @Get('rewards')

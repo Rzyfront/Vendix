@@ -202,12 +202,24 @@ describe('/fidelidad: activar la tarjeta (QUI-1492)', () => {
     }
   });
 
-  it('juntar un pedido no le quita al teléfono su tarjeta confirmada: sus premios siguen disponibles', async () => {
+  it('si el teléfono ya guarda una tarjeta lo dice y la abre; con su cuenta, no', async () => {
+    for (const signedIn of [false, true]) {
+      rememberCard(TOKEN);
+      const { el } = await render(LoyaltyEnrollComponent, { offer: () => of(OFFER) }, { signedIn });
+      const link = el.querySelector('[data-testid="saved"] a')?.getAttribute('href') ?? null;
+      expect(link).toBe(signedIn ? null : `/fidelidad/${TOKEN}`);
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('activar otra no le quita al teléfono una tarjeta que abre: no baja lo que se ve', async () => {
     const old = 'c'.repeat(43);
     const cases: Array<[string, () => Observable<unknown>, string]> = [
       ['confirmada', () => of({ ...CARD, verified: true }), old],
       ['sin conexión', () => failure('SYS_001', 500), old],
-      ['sin confirmar', () => of(CARD), TOKEN],
+      ['sin confirmar', () => of(CARD), old],
+      ['terminada, con premio', () => of({ ...CARD, ended: true, rewards: [{}] }), old],
+      ['terminada', () => of({ ...CARD, ended: true }), TOKEN],
       ['ya no abre', () => failure('LOYALTY_CARD_NOT_FOUND', 404), TOKEN],
       ['la sede la dejó', () => failure('LOYALTY_CARD_STORE_LEFT'), TOKEN],
     ];
@@ -391,6 +403,13 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     localStorage.clear();
     rememberCard('c'.repeat(43));
     expect(await open(false)).toBe('c'.repeat(43));
+  });
+
+  it('si la que recordaba ya no abre, recuerda la que se abrió', async () => {
+    rememberCard('c'.repeat(43));
+    const card = (token: string) => (token === TOKEN ? of({ ...CARD, verified: true }) : failure('LOYALTY_CARD_NOT_FOUND', 404));
+    await render(LoyaltyCardComponent, { card });
+    expect(rememberedCard()).toBe(TOKEN);
   });
 
   it('eliminar pide confirmar y después el enlace ya no abre', async () => {

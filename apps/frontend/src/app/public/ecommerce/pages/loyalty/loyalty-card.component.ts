@@ -12,7 +12,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../shared/utils/date.util';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { forgetCard, rememberCard, rememberedCard } from './loyalty-phone.util';
-import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward } from './loyalty-public.service';
+import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward, worthKeeping } from './loyalty-public.service';
 import { endText, movementText, programRules, rewardText } from './loyalty-text.util';
 import { isAppleMobile, keepLinkPrivate } from './private-page.util';
 
@@ -294,8 +294,7 @@ export class LoyaltyCardComponent {
         next: (card) => {
           if (this.state() === 'deleted') return;
           if (card.card_token) this.useLink(card.card_token);
-          // El enlace de otra persona no reemplaza al que ya se activó aquí.
-          else if (!this.auth.isAuthenticated() && !rememberedCard()) rememberCard(this.token);
+          else if (!this.auth.isAuthenticated()) this.remember();
           if (this.saving()) return;
           this.show(card);
           this.state.set('ready');
@@ -387,6 +386,22 @@ export class LoyaltyCardComponent {
     this.copied.set(false);
     this.replaced.set(true);
     void this.router.navigate(['/fidelidad', token], { replaceUrl: true });
+  }
+
+  /**
+   * El enlace de otra persona no reemplaza al que ya se activó aquí, salvo que ese ya no
+   * abra: al confirmar una tarjeta en la caja, las otras de la misma persona se anulan.
+   */
+  private remember(): void {
+    const old = rememberedCard();
+    const { token } = this;
+    if (!old) rememberCard(token);
+    if (!old || old === token) return;
+    worthKeeping(this.api, old)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((keeps) => {
+        if (!keeps && rememberedCard() === old) rememberCard(token);
+      });
   }
 
   private show(card: LoyaltyCardView): void {

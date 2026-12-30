@@ -1,13 +1,14 @@
 import { Location } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { provideZonelessChangeDetection, Type } from '@angular/core';
+import { provideZonelessChangeDetection, signal, Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../core/store';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { LoyaltyOfferBannerComponent } from './loyalty-offer-banner.component';
 import { LoyaltyOrderInviteComponent } from './loyalty-order-invite.component';
-import { markOrderUsed, rememberCard } from './loyalty-phone.util';
+import { isOrderUsed, markOrderUsed, rememberCard, rememberedCard } from './loyalty-phone.util';
 import { LoyaltyPublicService } from './loyalty-public.service';
 import { LoyaltyRewardPickerComponent } from './loyalty-reward-picker.component';
 
@@ -22,13 +23,14 @@ const OFFER = {
 const failure = (error_code: string, status = 409) =>
   throwError(() => new HttpErrorResponse({ status, error: { error_code, message: '' } }));
 
-async function render<T>(component: Type<T>, api: object, inputs: Record<string, unknown>, opened = '/') {
+async function render<T>(component: Type<T>, api: object, inputs: Record<string, unknown>, opened = '/', session = signal(false)) {
   TestBed.configureTestingModule({
     imports: [component],
     providers: [
       provideZonelessChangeDetection(),
       provideRouter([]),
       { provide: LoyaltyPublicService, useValue: api },
+      { provide: AuthFacade, useValue: { isAuthenticated: session } },
       { provide: CurrencyFormatService, useValue: { format: (value: number) => `$${value}` } },
     ],
   });
@@ -78,8 +80,10 @@ describe('La tarjeta en la tienda en línea (QUI-1492)', () => {
         await set({ path });
         expect(banner(el)).withContext(path).toBeNull();
       }
-      await set({ path: '/catalog' });
-      expect(banner(el)).not.toBeNull();
+      for (const path of ['/catalog', '/products', '/productos']) {
+        await set({ path });
+        expect(banner(el)).withContext(path).not.toBeNull();
+      }
       expect(offer).toHaveBeenCalledTimes(1);
     });
 
@@ -104,6 +108,16 @@ describe('La tarjeta en la tienda en línea (QUI-1492)', () => {
       expect(offer).not.toHaveBeenCalled();
     });
 
+    it('si entra con su cuenta y ya la tiene, la franja se quita', async () => {
+      const session = signal(false);
+      const offer = () => of({ ...OFFER, on_store_qr: !session() });
+      const { fixture, el } = await render(LoyaltyOfferBannerComponent, { offer }, { path: '/' }, '/', session);
+      expect(banner(el)).not.toBeNull();
+      session.set(true);
+      await fixture.whenStable();
+      expect(banner(el)).toBeNull();
+    });
+
     it('apagada en la tienda o en Vendix: no aparece nada', async () => {
       for (const offer of [() => of({ ...OFFER, on_store_qr: false }), () => failure('LOYALTY_NOT_AVAILABLE', 404)]) {
         const { el } = await render(LoyaltyOfferBannerComponent, { offer }, { path: '/', atTable: true });
@@ -123,8 +137,8 @@ describe('La tarjeta en la tienda en línea (QUI-1492)', () => {
       TestBed.resetTestingModule();
       const account = await render(LoyaltyOrderInviteComponent, { orderOffer }, { orderId: 7 });
       expect(account.el.querySelector('a')?.getAttribute('href')).toBe('/fidelidad?orden=7');
-      expect(orderOffer.calls.allArgs()).toContain([{ order_token: 'pedido-1' }]);
-      expect(orderOffer.calls.mostRecent().args).toEqual([{ order_id: 7 }]);
+      expect(orderOffer.calls.allArgs()).toContain([{ order_token: 'pedido-1' }, null]);
+      expect(orderOffer.calls.mostRecent().args).toEqual([{ order_id: 7 }, null]);
     });
 
     it('si ya se usó ese pedido, no se puede juntar o está apagada: no aparece nada', async () => {
@@ -137,6 +151,54 @@ describe('La tarjeta en la tienda en línea (QUI-1492)', () => {
       const orderOffer = jasmine.createSpy().and.returnValue(of(OFFER));
       await render(LoyaltyOrderInviteComponent, { orderOffer }, { token: 'pedido-1' });
       expect(orderOffer).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('con una tarjeta que el teléfono ya guarda', () => {
+    const HAS_CARD = { ...OFFER, has_card: true };
+    const joinButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('[data-testid="join"] button');
+
+    it('junta el pedido a esa y la abre: no activa otra', async () => {
+      rememberCard(TOKEN);
+      const orderOffer = jasmine.createSpy().and.returnValue(of(HAS_CARD));
+      const joinOrder = jasmine.createSpy().and.returnValue(of({ received: true }));
+      const { fixture, el } = await render(LoyaltyOrderInviteComponent, { orderOffer, joinOrder }, { token: 'pedido-1' });
+      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      expect(orderOffer).toHaveBeenCalledOnceWith({ order_token: 'pedido-1' }, TOKEN);
+      expect(el.querySelector('a')).toBeNull();
+      expect(el.textContent).not.toContain('de regalo');
+      joinButton(el)!.click();
+      await fixture.whenStable();
+      expect(joinOrder).toHaveBeenCalledOnceWith({ order_token: 'pedido-1' }, TOKEN);
+      expect(navigate).toHaveBeenCalledOnceWith(['/fidelidad', TOKEN]);
+      expect(rememberedCard()).toBe(TOKEN);
+      expect(isOrderUsed('pedido-1')).toBeTrue();
+    });
+
+    it('si falla lo dice y deja reintentar; si ya no abre, ofrece activar', async () => {
+      rememberCard(TOKEN);
+      let code = 'SYS_001';
+      const orderOffer = (_: object, token: string | null) => of({ ...OFFER, has_card: token !== null });
+      const { fixture, el } = await render(
+        LoyaltyOrderInviteComponent, { orderOffer, joinOrder: () => failure(code) }, { token: 'pedido-1' },
+      );
+      joinButton(el)!.click();
+      await fixture.whenStable();
+      expect(el.querySelector('[role="alert"]')).not.toBeNull();
+      expect(isOrderUsed('pedido-1')).toBeFalse();
+      code = 'LOYALTY_CARD_NOT_FOUND';
+      joinButton(el)!.click();
+      await fixture.whenStable();
+      expect(joinButton(el)).toBeNull();
+      expect(el.querySelector('a')?.getAttribute('href')).toBe('/fidelidad?pedido=pedido-1');
+      expect(rememberedCard()).toBeNull();
+    });
+
+    it('con su cuenta no usa la del teléfono: puede ser de otra persona', async () => {
+      rememberCard(TOKEN);
+      const orderOffer = jasmine.createSpy().and.returnValue(of(OFFER));
+      await render(LoyaltyOrderInviteComponent, { orderOffer }, { orderId: 7 }, '/', signal(true));
+      expect(orderOffer).toHaveBeenCalledOnceWith({ order_id: 7 }, null);
     });
   });
 

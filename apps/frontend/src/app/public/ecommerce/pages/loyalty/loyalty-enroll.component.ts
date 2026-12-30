@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
-import { catchError, map, Observable, of, switchMap, tap } from 'rxjs';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { map, Observable, of, switchMap, tap } from 'rxjs';
 import { AuthFacade } from '../../../../core/store';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { TableContextService } from '../../../../private/modules/ecommerce/services/table-context.service';
@@ -14,14 +14,14 @@ import { LegalPreviewModalComponent } from '../../components/legal-preview-modal
 import { LegalService, PendingDocument } from '../../services/legal.service';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { closeOffer, markOrderUsed, rememberCard, rememberedCard } from './loyalty-phone.util';
-import { LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
+import { LoyaltyOffer, LoyaltyPublicService, worthKeeping } from './loyalty-public.service';
 import { earnText, endText, programRules, rewardText, welcomeText } from './loyalty-text.util';
 
 /** QUI-1492 · `/fidelidad`: la oferta de la tienda y el alta con nombre y celular. */
 @Component({
   selector: 'app-loyalty-enroll',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, InputComponent, LegalPreviewModalComponent, LoyaltyCardFaceComponent, NotFoundRedirectComponent],
+  imports: [FormsModule, ButtonComponent, InputComponent, LegalPreviewModalComponent, LoyaltyCardFaceComponent, NotFoundRedirectComponent, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @switch (state()) {
@@ -53,6 +53,13 @@ import { earnText, endText, programRules, rewardText, welcomeText } from './loya
                 <p class="mt-1 text-sm" data-testid="end">{{ text }}</p>
               }
             </app-loyalty-card-face>
+
+            @if (saved(); as token) {
+              <p class="rounded-2xl border border-border bg-surface p-4 text-sm" data-testid="saved">
+                Este teléfono ya guarda una tarjeta. Si es tuya, no necesitas activar otra.
+                <a class="flex min-h-11 items-center font-semibold underline" [routerLink]="['/fidelidad', token]">Ver mi tarjeta</a>
+              </p>
+            }
 
             <form class="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4" (ngSubmit)="submit()">
               <app-input
@@ -153,6 +160,9 @@ export class LoyaltyEnrollComponent {
   readonly errors = signal<{ name?: string; phone?: string }>({});
   readonly message = signal('');
   readonly sending = signal(false);
+
+  /** La tarjeta que ya guarda este teléfono, sin haber entrado con una cuenta. */
+  readonly saved = computed(() => (this.auth.isAuthenticated() ? null : rememberedCard()));
 
   protected readonly welcome = welcomeText;
   private readonly format = (value: number) => this.money.format(value);
@@ -269,19 +279,12 @@ export class LoyaltyEnrollComponent {
 
   /**
    * Si el teléfono sigue con lo que recordaba. Con su cuenta no guarda nada: la tarjeta es de
-   * la cuenta. Un enlace ya confirmado usa premios en línea y el nuevo todavía no: solo se
-   * cambia si el anterior no está confirmado o ya no abre. Si no se pudo saber, se queda.
+   * la cuenta. Una tarjeta que abre no se cambia: la nueva nace sin confirmar y puede mostrar
+   * menos sellos, y el servidor no dice cuál de las dos muestra más.
    */
   private keepsOldCard(): Observable<boolean> {
     if (this.auth.isAuthenticated()) return of(true);
     const old = rememberedCard();
-    if (!old) return of(false);
-    return this.api.card(old).pipe(
-      map(({ verified }) => verified),
-      catchError((error: unknown) => {
-        const { errorCode } = parseApiError(error);
-        return of(errorCode !== 'LOYALTY_CARD_NOT_FOUND' && errorCode !== 'LOYALTY_CARD_STORE_LEFT');
-      }),
-    );
+    return old ? worthKeeping(this.api, old) : of(false);
   }
 }

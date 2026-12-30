@@ -2,6 +2,8 @@ import { Location } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, DOCUMENT, effect, inject, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
+import { Subscription } from 'rxjs';
+import { AuthFacade } from '../../../../core/store';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { closeOffer, isOfferClosed, rememberedCard } from './loyalty-phone.util';
@@ -9,7 +11,7 @@ import { LoyaltyOffer, LoyaltyPublicService } from './loyalty-public.service';
 import { rewardText, welcomeText } from './loyalty-text.util';
 
 /** Donde la persona está mirando. Nunca en el carrito, el pago, un pedido ni su cuenta. */
-const BROWSING = ['/', '/cartas', '/catalog'];
+const BROWSING = ['/', '/cartas', '/catalog', '/products', '/productos'];
 /** El QR de la tienda abre su dirección a secas. */
 const STORE_QR_OPENS = ['/', '/cartas'];
 
@@ -66,7 +68,10 @@ export class LoyaltyOfferBannerComponent {
     STORE_QR_OPENS.includes(inject(Location).path().split(/[?#]/)[0] || '/');
 
   private readonly closed = signal(false);
-  private asked = false;
+  private readonly auth = inject(AuthFacade);
+  private request?: Subscription;
+  /** Con qué sesión se preguntó: a quien entra con su cuenta y ya la tiene no se le ofrece. */
+  private asked_as: boolean | null = null;
   readonly offer = signal<LoyaltyOffer | null>(null);
 
   private readonly wanted = computed(
@@ -90,7 +95,8 @@ export class LoyaltyOfferBannerComponent {
 
   constructor() {
     effect(() => {
-      if (this.wanted()) untracked(() => this.ask());
+      const signed_in = this.auth.isAuthenticated();
+      if (this.wanted()) untracked(() => this.ask(signed_in));
     });
   }
 
@@ -99,11 +105,13 @@ export class LoyaltyOfferBannerComponent {
     this.closed.set(true);
   }
 
-  /** Una vez por visita. Si falla o está apagada, no aparece nada. */
-  private ask(): void {
-    if (this.asked) return;
-    this.asked = true;
-    this.api
+  /** Una vez por visita, y otra si entra o sale de su cuenta. Si falla o está apagada, no aparece nada. */
+  private ask(signed_in: boolean): void {
+    if (this.asked_as === signed_in) return;
+    this.asked_as = signed_in;
+    this.request?.unsubscribe();
+    this.offer.set(null);
+    this.request = this.api
       .offer()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({ next: (offer) => this.offer.set(offer), error: () => this.offer.set(null) });

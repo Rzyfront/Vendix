@@ -116,6 +116,9 @@ export interface EnrollInput {
   session_customer_id?: number | null;
 }
 
+/** La orden que se junta, y lo que hace falta para reconocer a quien está en su mesa. */
+type LinkInput = Pick<EnrollInput, 'store_id' | 'at_table' | 'first_name'> & { order_id: number };
+
 /** El avance y los premios que este enlace puede mostrar. */
 export interface CardProgress {
   version: LoyaltyVersion;
@@ -315,7 +318,7 @@ export class LoyaltyCardsService {
    */
   private async tableGuest(
     db: Pick<Tx, 'orders'>,
-    { at_table, order_id, store_id, first_name }: EnrollInput,
+    { at_table, order_id, store_id, first_name }: Pick<EnrollInput, 'at_table' | 'order_id' | 'store_id' | 'first_name'>,
   ): Promise<{ id: number; same_name: boolean } | null> {
     if (!at_table || !order_id) return null;
     const order = await db.orders.findFirst({
@@ -488,7 +491,7 @@ export class LoyaltyCardsService {
    */
   private async linkOrder(
     card: { id: number; account_id: number; link_status: string },
-    input: EnrollInput & { order_id: number },
+    input: LinkInput,
     born: boolean,
   ): Promise<void> {
     const { order_id, store_id } = input;
@@ -526,7 +529,11 @@ export class LoyaltyCardsService {
                 : await this.takeOrder(tx, order_id, store_id, customer_id);
           if (!allowed) return 'not_own';
         }
-        await tx.loyalty_card_orders.createMany({ data: [{ card_id: card.id, order_id }] });
+        // Dos toques seguidos la juntan una sola vez.
+        await tx.loyalty_card_orders.createMany({
+          data: [{ card_id: card.id, order_id }],
+          skipDuplicates: true,
+        });
         return 'linked';
       }),
     );
@@ -534,15 +541,49 @@ export class LoyaltyCardsService {
     const measured = await this.ledger.evaluate(source);
     // Si ya sumaba por su cuenta en esta tarjeta, este teléfono también la ve.
     if (outcome === 'paid_before' && measured?.account_id === card.account_id && measured.stamps > 0) {
-      await this.prisma.loyalty_card_orders.create({ data: { card_id: card.id, order_id } });
+      await this.prisma.loyalty_card_orders.createMany({
+        data: [{ card_id: card.id, order_id }],
+        skipDuplicates: true,
+      });
     }
   }
 
   /**
-   * Si una compra en línea se puede juntar a una tarjeta: sigue en pie, no está en la de
-   * nadie y no es de otro cliente que el que entró con su cuenta (`null`: nadie entró).
+   * Junta una compra a una tarjeta que ya existe, con las reglas de `linkOrder`: una ya
+   * pagada sin los datos de su dueño no suma. No dice si sumó.
    */
-  async canJoinOrder(order_id: number, store_id: number, customer_id: number | null): Promise<boolean> {
+  async joinOrder({ id, account_id, link_status }: LoyaltyCard, order_id: number, store_id: number): Promise<void> {
+    try {
+      await this.linkOrder({ id, account_id, link_status }, { order_id, store_id, first_name: '' }, false);
+    } catch (error) {
+      // Si alcanzó a enlazarse, sus sellos se vuelven a pedir.
+      await this.evaluator.wake(store_id, { type: 'order', id: order_id });
+      throw error;
+    }
+  }
+
+  /** Si ese enlace abre una tarjeta de ese programa en esta tienda. */
+  async opensProgram(token: unknown, program_id: number, store_id: number): Promise<boolean> {
+    const card = await this.lookup(token);
+    return (
+      card !== null &&
+      card.link_status !== 'revoked' &&
+      card.account.program_id === program_id &&
+      this.worksIn(card, store_id)
+    );
+  }
+
+  /**
+   * Si una compra en línea se puede juntar a una tarjeta: sigue en pie, cumple para dar
+   * sello, no está en la de nadie y no es de otro cliente que el que entró con su cuenta
+   * (`null`: nadie entró).
+   */
+  async canJoinOrder(
+    order_id: number,
+    store_id: number,
+    customer_id: number | null,
+    version: LoyaltyVersion,
+  ): Promise<boolean> {
     const order = await this.prisma.orders.findFirst({
       where: {
         id: order_id,
@@ -555,7 +596,8 @@ export class LoyaltyCardsService {
       select: { customer_id: true },
     });
     if (!order) return false;
-    return order.customer_id !== null || this.isFree(this.prisma, order_id, store_id);
+    if (order.customer_id === null && !(await this.isFree(this.prisma, order_id, store_id))) return false;
+    return this.ledger.qualifies({ type: 'order', id: order_id }, version);
   }
 
   /** Quien entró con su cuenta ya tiene la tarjeta de ese programa. */

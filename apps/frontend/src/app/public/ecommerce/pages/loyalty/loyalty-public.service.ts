@@ -1,7 +1,8 @@
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, map } from 'rxjs';
+import { catchError, map, Observable, of } from 'rxjs';
 import { environment } from '../../../../../environments/environment';
+import { parseApiError } from '../../../../core/utils/parse-api-error';
 
 export interface LoyaltyReward {
   type: 'product' | 'percent' | 'fixed' | 'store_credit';
@@ -39,6 +40,11 @@ export interface LoyaltyOffer extends LoyaltyProgramView {
   terms: { version: string; text: string[] };
   /** La franja al abrir la tienda o la mesa. */
   on_store_qr: boolean;
+}
+
+/** La oferta junto a un pedido. `has_card`: el teléfono ya guarda una tarjeta de esta promoción. */
+export interface LoyaltyOrderOffer extends LoyaltyProgramView {
+  has_card: boolean;
 }
 
 export type LoyaltyOnlineReward = LoyaltyReward & { id: string; expires_at: string | null; reserved: boolean };
@@ -106,6 +112,20 @@ function deviceId(): string | null {
   }
 }
 
+/**
+ * Si el teléfono debe seguir recordando esa tarjeta: abre y la promoción sigue, o le queda
+ * un premio. Si no se pudo saber, sí.
+ */
+export function worthKeeping(api: Pick<LoyaltyPublicService, 'card'>, token: string): Observable<boolean> {
+  return api.card(token).pipe(
+    map(({ ended, rewards }) => !ended || rewards.length > 0),
+    catchError((error: unknown) => {
+      const { errorCode } = parseApiError(error);
+      return of(errorCode !== 'LOYALTY_CARD_NOT_FOUND' && errorCode !== 'LOYALTY_CARD_STORE_LEFT');
+    }),
+  );
+}
+
 /** QUI-1492 · Tarjeta del cliente. El enlace viaja en un encabezado, nunca en la dirección de la API. */
 @Injectable({ providedIn: 'root' })
 export class LoyaltyPublicService {
@@ -116,10 +136,23 @@ export class LoyaltyPublicService {
     return this.data(this.http.get<{ data: LoyaltyOffer | null }>(`${this.url}/offer`));
   }
 
-  /** La oferta junto a un pedido, o `null` si esa compra no se puede juntar. */
-  orderOffer(order: LoyaltyOrderRef): Observable<LoyaltyProgramView | null> {
+  /**
+   * La oferta junto a un pedido, o `null` si esa compra no se puede juntar. `token`: la
+   * tarjeta que recuerda el teléfono.
+   */
+  orderOffer(order: LoyaltyOrderRef, token: string | null): Observable<LoyaltyOrderOffer | null> {
     return this.data(
-      this.http.get<{ data: LoyaltyProgramView | null }>(`${this.url}/order-offer`, { params: { ...order } }),
+      this.http.get<{ data: LoyaltyOrderOffer | null }>(`${this.url}/order-offer`, {
+        params: { ...order },
+        ...(token && this.with(token)),
+      }),
+    );
+  }
+
+  /** Junta el pedido a la tarjeta que ya tiene. */
+  joinOrder(order: LoyaltyOrderRef, token: string): Observable<{ received: true }> {
+    return this.data(
+      this.http.post<{ data: { received: true } }>(`${this.url}/card/order`, order, this.with(token)),
     );
   }
 
