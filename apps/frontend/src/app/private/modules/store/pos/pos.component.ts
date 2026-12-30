@@ -2556,7 +2556,10 @@ export class PosComponent {
   }
 
   onLoyaltyCardRequested(): void {
-    this.onCustomerModalClosed();
+    // Sin `onCustomerModalClosed`: devolvería el foco al buscador y la pistola escribiría allá.
+    this.showCustomerModal.set(false);
+    this.editingCustomer.set(null);
+    this.openInQueueMode.set(false);
     this.loyaltyWindow()?.open();
   }
 

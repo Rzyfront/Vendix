@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, ElementRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 
@@ -17,6 +17,8 @@ import { LoyaltyCounterService } from './loyalty-counter.service';
 import { isLoyaltyCardCode } from './loyalty-counter.util';
 
 type Step = 'scan' | 'enroll' | 'confirm' | 'link';
+
+const FOCUS_MS = 100;
 
 const TITLES: Record<Step, string> = {
   scan: 'Tarjeta de fidelidad',
@@ -55,7 +57,7 @@ const TITLES: Record<Step, string> = {
           @case ('scan') {
             <form class="space-y-3" (submit)="$event.preventDefault(); readTyped()">
               <p class="text-sm text-text-secondary">Lee el QR de la tarjeta con la pistola o con la cámara.</p>
-              <app-input label="Código de la tarjeta" placeholder="VXF…" [formControl]="code" [error]="error()" />
+              <app-input #codeField label="Código de la tarjeta" placeholder="VXF…" [formControl]="code" [error]="error()" />
               <div class="flex flex-wrap gap-2">
                 <app-button type="submit" size="lg" [loading]="working()" [disabled]="working()">Buscar</app-button>
                 <app-button variant="outline" size="lg" [disabled]="working()" (clicked)="cameraOpen.set(true)">
@@ -203,12 +205,17 @@ export class LoyaltyCardWindowComponent {
     marketing_opt_in: new FormControl(false, { nonNullable: true }),
   });
 
+  private readonly codeField = viewChild('codeField', { read: ElementRef });
   private reading = '';
 
   open(): void {
     this.go('scan');
     this.code.reset();
     this.isOpen.set(true);
+    // La pistola escribe en este campo. En pantallas táctiles no: abriría el teclado.
+    if (matchMedia('(pointer: fine)').matches) {
+      setTimeout(() => this.codeField()?.nativeElement.querySelector('input')?.focus(), FOCUS_MS);
+    }
   }
 
   /** Lo que leyó la pistola o la cámara. La ventana solo se abre si hay algo que preguntar. */
