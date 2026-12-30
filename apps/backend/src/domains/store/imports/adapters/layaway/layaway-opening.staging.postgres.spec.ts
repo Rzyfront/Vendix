@@ -147,12 +147,14 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
   });
 
   describe('el inventario que aparta un plan del mismo archivo', () => {
-    async function loaded() {
+    /** `known`: the store already had the product, so nothing else of the file ties its stock to the plan. */
+    async function loaded(known = false) {
       const store = await booked();
       const juan = await w.customer(store);
       const sku = `TV-${w.uid()}`;
+      if (known) await w.product(store, { sku, track_inventory: true });
       const run = await w.preview(store, [
-        { target: 'products', rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000 }] },
+        ...(known ? [] : [{ target: 'products' as const, rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000 }] }]),
         { target: 'inventory_adjustments', movement: 'initial_stock', rows: [{ sku, quantity: 1, unit_cost: 100_000 }] },
         plans({ party_tax_id: juan.document_number, product_sku: sku }),
       ]);
@@ -180,7 +182,7 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
       expect(await now()).toEqual([1, 1, 'active']);
     });
 
-    it.each([
+    it.each(([
       ['tiene un abono', async (store: WorldStore, plan: any) => {
         const { layaways } = (w.registry.require('layaway_opening') as any).deps;
         await w.inStore(store, () => layaways.makePayment(plan.id, { amount: 10_000 }));
@@ -192,8 +194,8 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
         const { id: reconciliation_id } = await w.db().bank_reconciliations.create({ data: { bank_account_id: bank.id, period_start: new Date('2026-12-01'), period_end: new Date('2026-12-31'), opening_balance: 0, statement_balance: 0 } });
         await w.db().bank_reconciliation_adjustments.create({ data: { reconciliation_id, concept: 'comision', status: 'approved', amount: 1, accounting_entry_id } });
       }],
-    ])('si el plan no se puede deshacer porque %s, su inventario tampoco sale, y la vista previa lo anuncia igual', async (_what, hold) => {
-      const { store, run, plan, now } = await loaded();
+    ] as [string, (store: WorldStore, plan: any) => Promise<unknown>][]).flatMap(([what, hold]) => [false, true].map((known) => [what, known ? 'que ya existía' : 'del mismo archivo', known, hold] as const)))('si el plan no se puede deshacer porque %s, el inventario de su producto %s tampoco sale, y la vista previa lo anuncia igual', async (_what, _where, known, hold) => {
+      const { store, run, plan, now } = await loaded(known);
       await hold(store, plan);
       const { preview } = await w.undoPreview(store, run);
       await w.undo(store, run).catch(() => undefined);
