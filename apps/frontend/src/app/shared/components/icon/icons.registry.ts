@@ -285,6 +285,7 @@ import {
   NotebookPen,
   Table,
   Utensils,
+  Coffee,
   OctagonX,
   // Lucide icons used as Lucide names (added by full audit):
   ArrowDown,
@@ -779,6 +780,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'notebook-pen': NotebookPen,
   'table': Table,
   'utensils': Utensils,
+  coffee: Coffee,
   'x-octagon': OctagonX,
 
   // Lucide icons used by app code (full-audit registration):

@@ -651,6 +651,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/marketing/coupons',
       },
       {
+        // Solo se ve si Vendix la ofrece a la tienda (`loyaltyAvailable`).
+        label: 'Fidelidad',
+        orderKey: 'marketing_loyalty',
+        icon: 'circle',
+        route: '/admin/marketing/loyalty',
+      },
+      {
         label: 'Anuncios',
         orderKey: 'marketing_anuncios',
         icon: 'image',

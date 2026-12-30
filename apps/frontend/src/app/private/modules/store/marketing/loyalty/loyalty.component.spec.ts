@@ -1,0 +1,305 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { DialogService, ToastService } from '../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { LoyaltyConfigureComponent } from './components/loyalty-configure.component';
+import { LoyaltyDesignComponent } from './components/loyalty-design.component';
+import { LoyaltyOfferComponent } from './components/loyalty-offer.component';
+import { LoyaltyStoresComponent } from './components/loyalty-stores.component';
+import { LoyaltyComponent } from './loyalty.component';
+import type { LoyaltyEditorStore } from './services/loyalty-editor.store';
+import { LoyaltyPosterService } from './services/loyalty-poster.service';
+import {
+  LoyaltyService,
+  type LoyaltyOverview,
+  type LoyaltyProgram,
+  type LoyaltyRules,
+  type LoyaltySettings,
+} from './services/loyalty.service';
+import { By } from '@angular/platform-browser';
+
+const RULES: LoyaltyRules = {
+  earn_mode: 'purchase', min_purchase: 15000, amount_per_stamp: null, max_stamps_per_sale: 1, stamps_required: 8,
+  welcome_stamps: 1, cooldown_minutes: 240, inactivity_months: null, reward_type: 'product', reward_product_id: 5,
+  reward_variant_id: null, reward_value: null, reward_max_discount: null, claim_days: 30, on_complete: 'restart',
+  terms_text: null, earn_product_ids: [], earn_category_ids: [],
+};
+const DESIGN = {
+  name: 'Tarjeta', card_title: null, bg_color: '#A5301E', fg_color: '#FFFFFF', accent_color: '#FFFFFF', icon: 'star',
+};
+const STORE = { id: 1, name: 'La Brasa', timezone: 'America/Bogota', logo_url: null, brand_color: null };
+const PROGRAM: LoyaltyProgram = {
+  id: 9, status: 'active', version: 1, is_owner: true, owner_store_name: 'La Brasa', ends_on: null, design: DESIGN,
+  rules: RULES, reward_label: 'Hamburguesa gratis',
+  reward_product: { id: 5, name: 'Hamburguesa', available: true, variant_name: null }, earn_products: [],
+  earn_categories: [], conditions: ['Sumas 1 sello.'], missing: null, counts: { cards: 4, half_way: 3, live_rewards: 2 },
+  stores: [{ store_id: 1, name: 'La Brasa', is_owner: true, reward_product: null, earn_products: [] }],
+};
+const DRAFT: LoyaltyProgram = { ...PROGRAM, status: 'draft', counts: { cards: 0, half_way: 0, live_rewards: 0 } };
+const BRANCH = {
+  store_id: 2, name: 'Sede Norte', is_owner: false, earn_products: [],
+  reward_product: { id: 50, name: 'Hamburguesa Norte', available: true, variant_id: null },
+};
+const SETTINGS: LoyaltySettings = {
+  enabled: true, offer_on_store_qr: true, offer_after_checkout: true, offer_own_qr: true, redeem_requires_card: false,
+  own_qr: {
+    url: 'https://uno.example.com/fidelidad', generated_at: '2027-07-01T15:00:00Z',
+    current_url: 'https://uno.example.com/fidelidad', outdated: false,
+  },
+};
+const ESTIMATE = {
+  reward_cost: 9000, cost_basis: 'cost' as const, sales_per_reward: 210000, sales_basis: 'history' as const, percent: 4.3,
+};
+
+describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
+  let api: jasmine.SpyObj<LoyaltyService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let poster: jasmine.SpyObj<LoyaltyPosterService>;
+  let fixture: ComponentFixture<LoyaltyComponent>;
+  let page: LoyaltyComponent;
+  let editor: LoyaltyEditorStore;
+  let el: HTMLElement;
+
+  async function mount(
+    program: LoyaltyProgram | null = PROGRAM,
+    { settings = SETTINGS, permissions = ['store:loyalty:read', 'store:loyalty:manage'] } = {},
+  ) {
+    const overview: LoyaltyOverview = {
+      store: STORE, program, previous: null,
+      example: { design: DESIGN, rules: { ...RULES, reward_product_id: null } },
+    };
+    api = jasmine.createSpyObj<LoyaltyService>('LoyaltyService', [
+      'overview', 'settings', 'saveSettings', 'ownQr', 'create', 'update', 'estimate', 'activate', 'pause', 'end',
+      'candidates', 'share', 'unshare', 'products', 'categories', 'cards',
+    ]);
+    api.overview.and.returnValue(of(overview));
+    api.settings.and.returnValue(of(settings));
+    api.estimate.and.returnValue(of(ESTIMATE));
+    api.products.and.returnValue(of([]));
+    api.categories.and.returnValue(of([]));
+    api.cards.and.returnValue(of({ cards: [], total: 0 }));
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning', 'info']);
+    poster = jasmine.createSpyObj<LoyaltyPosterService>('LoyaltyPosterService', ['print']);
+    poster.print.and.resolveTo();
+    TestBed.configureTestingModule({
+      imports: [LoyaltyComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: LoyaltyService, useValue: api },
+        { provide: DialogService, useValue: dialog },
+        { provide: ToastService, useValue: toast },
+        { provide: LoyaltyPosterService, useValue: poster },
+        { provide: AuthFacade, useValue: { hasPermission: (name: string) => permissions.includes(name) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            format: (value: number) => `$${value}`, currencyDecimals: signal(0), currencySymbol: signal('$'),
+            currencyCode: signal('COP'), loadCurrency: async () => undefined,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(LoyaltyComponent);
+    page = fixture.componentInstance;
+    editor = page['editor'];
+    el = fixture.nativeElement;
+    await fixture.whenStable();
+  }
+  const find = (id: string) => el.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const child = <T>(type: new (...args: never[]) => T): T =>
+    fixture.debugElement.query(By.directive(type)).componentInstance as T;
+
+  it('la primera vez abre con el ejemplo, sin activar, y dice qué falta', async () => {
+    await mount(null, { settings: { ...SETTINGS, enabled: false } });
+    expect(page.badge().text).toBe('Sin activar');
+    expect(find('loyalty-estimate')!.textContent).toContain('Escoge el producto que se gana.');
+    page.run('activate');
+    expect(toast.warning).toHaveBeenCalledOnceWith('Escoge el producto que se gana.');
+    expect(page.activating()).toBeFalse();
+    expect(el.textContent).not.toMatch(/apple/i);
+  });
+
+  it('la vista previa cambia al instante, sin guardar', async () => {
+    await mount();
+    editor.form.patchValue({ stamps_required: 12, bg_color: '#1F2937' });
+    await fixture.whenStable();
+    const card = find('loyalty-preview')!;
+    expect(card.textContent).toContain('3 de 12');
+    expect(card.style.backgroundColor).toBe('rgb(31, 41, 55)');
+    expect(api.update).not.toHaveBeenCalled();
+    expect(page.actions().find(({ id }) => id === 'save')!.disabled).toBeFalse();
+  });
+
+  it('un color que no se lee no se guarda, y la propuesta lo arregla', async () => {
+    await mount();
+    editor.form.patchValue({ fg_color: '#B04030' });
+    await fixture.whenStable();
+    expect(find('loyalty-contrast-fg_color')).not.toBeNull();
+    expect(await editor.save()).toBeFalse();
+    expect(api.update).not.toHaveBeenCalled();
+    const [warning] = child(LoyaltyDesignComponent).warnings();
+    child(LoyaltyDesignComponent).use(warning.key, warning.proposal!);
+    await fixture.whenStable();
+    expect(find('loyalty-contrast-fg_color')).toBeNull();
+    expect(editor.problem()).toBeNull();
+  });
+
+  it('muestra el costo antes de activar y pide aceptar el uso de la marca', async () => {
+    await mount(DRAFT);
+    api.activate.and.returnValue(of(PROGRAM));
+    await new Promise((done) => setTimeout(done, 450));
+    await fixture.whenStable();
+    page.run('activate');
+    expect(page.activating()).toBeTrue();
+    expect(page.cost()).toBe('Cada premio cuesta unos $9000 por cada $210000 vendidos (4,3 %).');
+    expect(page.canActivate()).toBeFalse();
+    page.brand.set(true);
+    await page.activate();
+    expect(api.activate).toHaveBeenCalledOnceWith(9, true);
+    expect(page.activating()).toBeFalse();
+    expect(page.badge().text).toBe('Activa');
+  });
+
+  it('cambiar reglas avisa que las tarjetas empezadas no cambian; el diseño no pregunta', async () => {
+    await mount();
+    api.update.and.returnValue(of({ ...PROGRAM, version: 2, rules: { ...RULES, stamps_required: 10 } }));
+    dialog.confirm.and.resolveTo(false);
+    editor.form.patchValue({ stamps_required: 10 });
+    expect(await editor.save()).toBeFalse();
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('terminan con las reglas de hoy');
+    expect(api.update).not.toHaveBeenCalled();
+    dialog.confirm.and.resolveTo(true);
+    expect(await editor.save()).toBeTrue();
+    expect(editor.dirty()).toBeFalse();
+
+    dialog.confirm.calls.reset();
+    editor.form.patchValue({ card_title: 'Club' });
+    await editor.save();
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(Object.keys(api.update.calls.mostRecent().args[1])).toEqual(['design']);
+  });
+
+  it('pasar de «Termina» a «Empieza otra» avisa que las completas no se reabren', async () => {
+    await mount({ ...PROGRAM, rules: { ...RULES, on_complete: 'stop' } });
+    dialog.confirm.and.resolveTo(false);
+    editor.form.patchValue({ on_complete: 'restart' });
+    await editor.save();
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('no se vuelven a abrir');
+  });
+
+  it('terminar muestra las tarjetas a medias y los premios, y exige una fecha desde hoy', async () => {
+    await mount();
+    const configure = child(LoyaltyConfigureComponent);
+    api.end.and.returnValue(of({ ...PROGRAM, ends_on: '2099-12-31' }));
+    configure.openEnd();
+    expect(configure.endSummary()).toBe('Hay 3 tarjetas a medias. Hay 2 premios sin reclamar.');
+    await configure.confirmEnd();
+    configure.endControl.setValue('2020-01-01');
+    await configure.confirmEnd();
+    expect(api.end).not.toHaveBeenCalled();
+    configure.endControl.setValue('2099-12-31');
+    await configure.confirmEnd();
+    expect(api.end).toHaveBeenCalledOnceWith(9, '2099-12-31');
+    await fixture.whenStable();
+    expect(el.textContent).toContain('Termina el 31/12/2099');
+  });
+
+  it('apagar en la tienda dice cuántos premios quedan; al cancelar el interruptor vuelve', async () => {
+    await mount();
+    dialog.confirm.and.resolveTo(false);
+    await editor.setOption('enabled', false);
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('Hay 2 premios sin reclamar');
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(editor.settings()!.enabled).toBeTrue();
+  });
+
+  it('si no se pudo guardar dónde se ofrece, el interruptor vuelve a su lugar', async () => {
+    await mount();
+    api.saveSettings.and.returnValue(throwError(() => new Error('red')));
+    await editor.setOption('offer_after_checkout', false);
+    expect(api.saveSettings).toHaveBeenCalledOnceWith({ offer_after_checkout: false });
+    expect(editor.settings()!.offer_after_checkout).toBeTrue();
+    expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('avisa si cambió la dirección del QR y, al imprimir uno nuevo, el aviso se va', async () => {
+    const own_qr = { ...SETTINGS.own_qr, current_url: 'https://dos.example.com/fidelidad', outdated: true };
+    await mount(PROGRAM, { settings: { ...SETTINGS, own_qr } });
+    expect(find('loyalty-qr')!.textContent).toContain('Vuelve a imprimir el QR');
+    api.ownQr.and.returnValue(of({ url: own_qr.current_url, image: 'data:,' }));
+    await child(LoyaltyOfferComponent).print('half_letter');
+    expect(poster.print.calls.mostRecent().args[1]).toBe('half_letter');
+    await fixture.whenStable();
+    expect(find('loyalty-qr')!.textContent).not.toContain('Vuelve a imprimir el QR');
+  });
+
+  it('agregar una sede exige escoger su producto equivalente', async () => {
+    await mount();
+    const stores = child(LoyaltyStoresComponent);
+    api.share.and.returnValue(of({ ...PROGRAM, stores: [...PROGRAM.stores, BRANCH] }));
+    await stores.add({ store_id: 2, name: 'Sede Norte' });
+    expect(api.share).not.toHaveBeenCalled();
+    expect(stores.complete()).toBeFalse();
+    stores.choice.update((choice) => choice && { ...choice, reward: { product_id: 50, variant_id: null, name: 'X' } });
+    await stores.confirm();
+    expect(api.share).toHaveBeenCalledOnceWith(9, {
+      store_id: 2, reward_product_id: 50, reward_variant_id: null, earn_product_ids: [],
+    });
+    await fixture.whenStable();
+    expect(find('loyalty-shared-store')!.textContent).toContain('Sede Norte');
+  });
+
+  it('al cambiar el premio pide el de cada sede y sigue guardando con la respuesta', async () => {
+    await mount({ ...PROGRAM, stores: [...PROGRAM.stores, BRANCH] });
+    dialog.confirm.and.resolveTo(true);
+    const missing = {
+      status: 400, error: { error_code: 'LOYALTY_STORE_ITEMS_MISSING', message: 'x', details: { store_ids: [2] } },
+    };
+    api.update.and.returnValues(throwError(() => missing), of({ ...PROGRAM, version: 2 }));
+    editor.form.patchValue({ reward_product_id: 6 });
+    const saving = editor.save();
+    const stores = child(LoyaltyStoresComponent);
+    await new Promise((done) => setTimeout(done));
+    await fixture.whenStable();
+    expect(stores.choice()?.while_saving).toBeTrue();
+    stores.choice.update((choice) => choice && { ...choice, reward: { product_id: 51, variant_id: null, name: 'Y' } });
+    await stores.confirm();
+    expect(await saving).toBeTrue();
+    expect(api.update.calls.mostRecent().args[1].equivalents).toEqual([
+      { store_id: 2, reward_product_id: 51, reward_variant_id: null, earn_product_ids: [] },
+    ]);
+  });
+
+  it('una sede que la comparte ve las condiciones y no puede cambiarlas', async () => {
+    await mount({ ...PROGRAM, is_owner: false, owner_store_name: 'Sede Centro' });
+    expect(el.textContent).toContain('La tarjeta es de Sede Centro');
+    expect(el.textContent).toContain('Sumas 1 sello.');
+    expect(el.querySelector('app-loyalty-rules')).toBeNull();
+    expect(page.actions()).toEqual([]);
+    expect(api.estimate).not.toHaveBeenCalled();
+  });
+
+  it('sin permiso de configurar solo queda Clientes', async () => {
+    await mount(PROGRAM, { permissions: ['store:loyalty:read'] });
+    expect(page.tabs().map(({ id }) => id)).toEqual(['cards']);
+    expect(el.querySelector('app-loyalty-configure')).toBeNull();
+    expect(el.querySelector('app-loyalty-cards')).not.toBeNull();
+  });
+
+  it('todo control tiene nombre para quien usa lector de pantalla', async () => {
+    await mount();
+    const nameless = [...el.querySelectorAll<HTMLElement>('button, input, select, textarea')].filter((control) => {
+      const id = control.id && el.querySelector(`label[for="${control.id}"]`)?.textContent;
+      return !(
+        control.getAttribute('aria-label') || control.getAttribute('aria-labelledby') || control.textContent?.trim() ||
+        id || control.closest('label')?.textContent?.trim() || control.title
+      );
+    });
+    expect(nameless.map((control) => control.outerHTML.slice(0, 160))).toEqual([]);
+  });
+});

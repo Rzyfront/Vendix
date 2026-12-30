@@ -1,0 +1,324 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import {
+  AlertBannerComponent,
+  ButtonComponent,
+  ModalComponent,
+} from '../../../../../../shared/components';
+import { LoyaltyEditorStore } from '../services/loyalty-editor.store';
+import {
+  LoyaltyService,
+  type LoyaltyCandidate,
+  type LoyaltyNamed,
+  type LoyaltyProgramStore,
+  type LoyaltyRules,
+} from '../services/loyalty.service';
+import { LoyaltyItemsPickerComponent } from './loyalty-items-picker.component';
+import { LoyaltyRewardPickerComponent, type LoyaltyRewardPick } from './loyalty-reward-picker.component';
+
+const BLOCKED: Record<NonNullable<LoyaltyCandidate['blocked']>, string> = {
+  has_program: 'Ya tiene su propia tarjeta',
+  no_permission: 'No tienes permiso para configurar la fidelidad de esa tienda',
+  not_available: 'La fidelidad todavía no está disponible en esa tienda',
+};
+
+interface Choice {
+  store_id: number;
+  name: string;
+  rules: LoyaltyRules;
+  /** The one asked while saving new rules. */
+  while_saving: boolean;
+  reward: LoyaltyRewardPick;
+  reward_name: string | null;
+  earn: number[];
+  earn_known: LoyaltyNamed[];
+}
+
+/** The stores that share the card and the products each one uses in its place. */
+@Component({
+  selector: 'app-loyalty-stores',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    AlertBannerComponent,
+    ButtonComponent,
+    LoyaltyItemsPickerComponent,
+    LoyaltyRewardPickerComponent,
+    ModalComponent,
+  ],
+  template: `
+    @if (shareable()) {
+      <section
+        class="rounded-2xl border border-border bg-surface p-4 md:p-6"
+        aria-labelledby="loyalty-shared"
+      >
+        <h2 id="loyalty-shared" class="text-base font-bold text-text-primary">Otras tiendas</h2>
+        <p class="mt-1 text-xs text-text-secondary">
+          El cliente usa la misma tarjeta y reclama su premio en cualquiera de ellas.
+        </p>
+        <ul class="mt-2 divide-y divide-border">
+          @for (store of shared(); track store.store_id) {
+            <li class="flex flex-wrap items-center gap-2 py-3" data-testid="loyalty-shared-store">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-sm font-semibold text-text-primary">{{ store.name }}</p>
+                @if (store.reward_product; as reward) {
+                  <p class="text-xs text-text-secondary">
+                    Premio: {{ reward.name }}{{ reward.available ? '' : ' (ya no se vende)' }}
+                  </p>
+                }
+              </div>
+              @if (needsItems()) {
+                <app-button
+                  variant="ghost"
+                  size="sm"
+                  [ariaLabel]="'Cambiar productos de ' + store.name"
+                  (clicked)="edit(store)"
+                >
+                  Cambiar productos
+                </app-button>
+              }
+              <app-button
+                variant="ghost"
+                size="sm"
+                [ariaLabel]="'Quitar ' + store.name"
+                (clicked)="editor.unshare(store.store_id, store.name)"
+              >
+                Quitar
+              </app-button>
+            </li>
+          }
+        </ul>
+        <app-button variant="outline" size="sm" (clicked)="openList()">Agregar tienda</app-button>
+      </section>
+    }
+
+    <app-modal [(isOpen)]="listOpen" title="Agregar tienda" size="md">
+      @if (error()) {
+        <app-alert-banner variant="danger" tone="token" icon="alert-triangle">
+          {{ error() }}
+          <app-button bannerActions variant="outline" size="sm" (clicked)="loadCandidates()">
+            Reintentar
+          </app-button>
+        </app-alert-banner>
+      } @else if (candidates(); as list) {
+        <ul class="divide-y divide-border">
+          @for (store of list; track store.store_id) {
+            <li class="flex items-center gap-3 py-3">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-sm font-semibold text-text-primary">{{ store.name }}</p>
+                @if (store.blocked) {
+                  <p class="text-xs text-text-secondary">{{ blocked[store.blocked] }}</p>
+                }
+              </div>
+              @if (!store.blocked) {
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [ariaLabel]="'Agregar ' + store.name"
+                  [disabled]="editor.busy()"
+                  (clicked)="add(store)"
+                >
+                  Agregar
+                </app-button>
+              }
+            </li>
+          } @empty {
+            <li class="py-3 text-sm text-text-secondary">No hay más tiendas para agregar.</li>
+          }
+        </ul>
+      } @else {
+        <p class="text-sm text-text-secondary" role="status">Cargando…</p>
+      }
+    </app-modal>
+
+    <app-modal
+      [isOpen]="choice() !== null"
+      (isOpenChange)="$event || cancel()"
+      [title]="'Productos en ' + (choice()?.name ?? '')"
+      size="md"
+      [fullScreenOnMobile]="true"
+    >
+      @if (choice(); as current) {
+        <div class="space-y-4">
+          <p class="text-sm text-text-secondary">
+            Cada tienda tiene sus propios productos. Escoge los que valen lo mismo en
+            {{ current.name }}.
+          </p>
+          @if (current.rules.reward_type === 'product') {
+            <fieldset class="space-y-3">
+              <legend class="mb-2 text-sm font-bold text-text-primary">Premio</legend>
+              <app-loyalty-reward-picker
+                [storeId]="current.store_id"
+                [productId]="current.reward.product_id"
+                [variantId]="current.reward.variant_id"
+                [productName]="current.reward_name"
+                (picked)="patch({ reward: $event })"
+              />
+            </fieldset>
+          }
+          @if (current.rules.earn_mode === 'product') {
+            <app-loyalty-items-picker
+              label="Productos que suman sello"
+              [storeId]="current.store_id"
+              [value]="current.earn"
+              [known]="current.earn_known"
+              (picked)="patch({ earn: $event })"
+            />
+          }
+        </div>
+      }
+      <div slot="footer" class="flex justify-end gap-2">
+        <app-button variant="outline" (clicked)="cancel()">Cancelar</app-button>
+        <app-button [disabled]="!complete()" [loading]="sharing()" (clicked)="confirm()">
+          Guardar
+        </app-button>
+      </div>
+    </app-modal>
+  `,
+})
+export class LoyaltyStoresComponent {
+  protected readonly editor = inject(LoyaltyEditorStore);
+  private readonly api = inject(LoyaltyService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  protected readonly blocked = BLOCKED;
+  protected readonly listOpen = signal(false);
+  protected readonly candidates = signal<LoyaltyCandidate[] | null>(null);
+  protected readonly error = signal('');
+  protected readonly sharing = signal(false);
+  readonly choice = signal<Choice | null>(null);
+
+  protected readonly shareable = computed(() => this.editor.editable() && !this.editor.isDraft());
+  protected readonly shared = computed(
+    () => this.editor.program()?.stores.filter((store) => !store.is_owner) ?? [],
+  );
+  protected readonly needsItems = computed(() => {
+    const rules = this.editor.program()?.rules;
+    return rules?.reward_type === 'product' || rules?.earn_mode === 'product';
+  });
+  readonly complete = computed(() => {
+    const choice = this.choice();
+    return (
+      choice !== null &&
+      (choice.rules.reward_type !== 'product' || choice.reward.product_id !== null) &&
+      (choice.rules.earn_mode !== 'product' || choice.earn.length > 0)
+    );
+  });
+
+  constructor() {
+    // Saving new rules stops here until the store has its products.
+    effect(() => {
+      const request = this.editor.equivalentsRequest();
+      if (!request) return;
+      const store = untracked(this.shared).find((row) => row.store_id === request.store_id);
+      this.open(request.store_id, request.name, request.rules, true, store);
+    });
+  }
+
+  protected openList(): void {
+    this.listOpen.set(true);
+    this.loadCandidates();
+  }
+
+  protected loadCandidates(): void {
+    const program = this.editor.program();
+    if (!program) return;
+    this.error.set('');
+    this.candidates.set(null);
+    this.api
+      .candidates(program.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (stores) => this.candidates.set(stores),
+        error: (error: unknown) => this.error.set(parseApiError(error).userMessage),
+      });
+  }
+
+  /** The products of the store are asked for only when the rules use them. */
+  async add({ store_id, name }: Pick<LoyaltyCandidate, 'store_id' | 'name'>): Promise<void> {
+    const program = this.editor.program();
+    if (!program) return;
+    if (this.needsItems()) {
+      this.listOpen.set(false);
+      this.open(store_id, name, program.rules, false);
+      return;
+    }
+    const done = await this.editor.share({
+      store_id,
+      reward_product_id: null,
+      reward_variant_id: null,
+      earn_product_ids: [],
+    });
+    if (done) this.listOpen.set(false);
+  }
+
+  protected edit(store: LoyaltyProgramStore): void {
+    const program = this.editor.program();
+    if (program) this.open(store.store_id, store.name, program.rules, false, store);
+  }
+
+  protected patch(change: Partial<Choice>): void {
+    this.choice.update((choice) => choice && { ...choice, ...change });
+  }
+
+  async confirm(): Promise<void> {
+    const choice = this.choice();
+    if (!choice || !this.complete() || this.sharing()) return;
+    const by_product = choice.rules.reward_type === 'product';
+    const equivalents = {
+      store_id: choice.store_id,
+      reward_product_id: by_product ? choice.reward.product_id : null,
+      reward_variant_id: by_product ? choice.reward.variant_id : null,
+      earn_product_ids: choice.rules.earn_mode === 'product' ? choice.earn : [],
+    };
+    if (choice.while_saving) {
+      this.choice.set(null);
+      this.editor.resolveEquivalents(equivalents);
+      return;
+    }
+    this.sharing.set(true);
+    if (await this.editor.share(equivalents)) this.choice.set(null);
+    this.sharing.set(false);
+  }
+
+  cancel(): void {
+    const while_saving = this.choice()?.while_saving;
+    this.choice.set(null);
+    if (while_saving) this.editor.resolveEquivalents(null);
+  }
+
+  private open(
+    store_id: number,
+    name: string,
+    rules: LoyaltyRules,
+    while_saving: boolean,
+    saved?: LoyaltyProgramStore,
+  ): void {
+    const reward = saved?.reward_product ?? null;
+    this.choice.set({
+      store_id,
+      name,
+      rules,
+      while_saving,
+      reward: {
+        product_id: reward?.id ?? null,
+        variant_id: reward?.variant_id ?? null,
+        name: reward?.name ?? null,
+      },
+      reward_name: reward?.name ?? null,
+      earn: saved?.earn_products.map(({ id }) => id) ?? [],
+      earn_known: saved?.earn_products ?? [],
+    });
+  }
+}

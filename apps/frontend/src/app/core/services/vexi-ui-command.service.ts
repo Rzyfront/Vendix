@@ -184,8 +184,9 @@ export class VexiUiCommandService {
   // ── Módulos ─────────────────────────────────────────────────────────────
 
   private listModules(onlyVisible: boolean): string {
-    const modules = STORE_MODULE_CATALOG.map((entry) => {
+    const modules = STORE_MODULE_CATALOG.flatMap((entry) => {
       const diagnosis = this.menuFilter.diagnoseModule(entry.key);
+      if (diagnosis.unlisted) return [];
       return {
         key: entry.key,
         label: entry.label,
@@ -205,6 +206,7 @@ export class VexiUiCommandService {
     if (!entry) return this.unknownModule(rawKey);
 
     const diagnosis = this.menuFilter.diagnoseModule(entry.key);
+    if (diagnosis.unlisted) return this.unknownModule(rawKey);
 
     return JSON.stringify({
       key: entry.key,
@@ -1061,7 +1063,7 @@ export class VexiUiCommandService {
 
     for (const entry of STORE_MODULE_CATALOG) {
       const diagnosis = this.menuFilter.diagnoseModule(entry.key);
-      if (diagnosis.visible) continue;
+      if (diagnosis.visible || diagnosis.unlisted) continue;
       total += 1;
       if (entries.length < HIDDEN_SAMPLE) {
         entries.push({

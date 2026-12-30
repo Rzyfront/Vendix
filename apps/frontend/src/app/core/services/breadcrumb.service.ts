@@ -1291,6 +1291,12 @@ export class BreadcrumbService {
       icon: 'ticket',
     },
     {
+      path: '/admin/marketing/loyalty',
+      title: 'Fidelidad',
+      parent: 'Marketing',
+      icon: 'award',
+    },
+    {
       path: '/admin/marketing/anuncios',
       title: 'Anuncios',
       parent: 'Marketing',
