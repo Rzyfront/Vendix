@@ -4,6 +4,7 @@ jest.mock('bullmq', () => jest.requireActual('../../apply/import-apply.fakes-spe
 import { DefaultChartOfAccountsSeederService } from '../../../../../common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '../../../../../common/services/fiscal-scope.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../../testing/destructive-e2e.guard';
+import { LocationsService } from '../../../inventory/locations/locations.service';
 import { InventoryCostingModule } from '../../../inventory/shared/inventory-costing.module';
 import { ImportWorld, type WorldSheet, type WorldStore } from '../../apply/import-apply.load.fakes-spec';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
@@ -170,6 +171,46 @@ describeDestructiveE2E('u6-07 · bodegas en la revisión, la carga y el deshacer
     expect([(await w.rows(run)).map((row) => row.action), await w.codes(run)]).toEqual([['error'], [['inactive_in_store']]]);
   });
 
+  it('tampoco si la reconoce por el nombre, traiga el archivo otro código o ninguno', async () => {
+    const store = await booked();
+    await w.db().inventory_locations.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Norte', code: 'N1', type: 'warehouse', is_active: false } });
+    const run = await w.preview(store, [places({ name: 'norte' })]);
+    expect([(await w.rows(run)).map((row) => row.action), await w.codes(run)]).toEqual([['error'], [expect.arrayContaining(['inactive_in_store'])]]);
+    const other = await w.preview(store, [places({ code: 'X9', name: 'Norte' })]);
+    expect([(await w.rows(other)).map((row) => row.action), await w.codes(other)]).toEqual([['error'], [['inactive_in_store']]]);
+    expect(await added(store)).toHaveLength(1);
+  });
+
+  it.each([
+    ['la apagó después de volver a importarla', true],
+    ['la activó y la apagó a mano', false],
+  ])('tras un deshacer, si una persona %s, nadie la vuelve a encender', async (_how, again) => {
+    const store = await booked();
+    await w.undo(store, await loaded(store, await w.preview(store, [places(THREE[0])])));
+    const [{ id }] = await added(store);
+    const service = new LocationsService(w.prisma);
+    if (again) await loaded(store, await w.preview(store, [places(THREE[0])]));
+    else await w.inStore(store, () => service.update(id, { is_active: true } as never));
+    expect((await added(store)).map((l) => l.is_active)).toEqual([true]);
+    // Awaited inside: a query of Prisma only runs when somebody waits for it.
+    await w.inStore(store, async () => await service.remove(id));
+    const run = await w.preview(store, [places(THREE[0])]);
+    expect([(await w.rows(run)).map((row) => row.action), await w.codes(run)]).toEqual([['error'], [['inactive_in_store']]]);
+  });
+
+  it('una caja que ya existía y se le asignó después de reimportarla la protege en el segundo deshacer', async () => {
+    const store = await booked();
+    const sku = `P-${w.uid()}`;
+    const register = await w.db().cash_registers.create({ data: { store_id: store.store_id, name: 'Caja 1', code: `C-${w.uid()}` } });
+    await w.undo(store, await loaded(store, await w.preview(store, [places(...THREE), products(sku), stock([sku, 'S1', 5])])));
+    const run = await loaded(store, await w.preview(store, [places(...THREE)]));
+    const [north] = await added(store);
+    await w.db().cash_registers.update({ where: { id: register.id }, data: { location_id: north.id } });
+    expect(await w.undo(store, run)).toBe('partially_reverted');
+    // What the first undo already judged (the stock of S1) keeps nothing.
+    expect((await added(store)).map((l) => [l.code, l.is_active])).toEqual([['N1', true], ['S1', false], ['C1', false]]);
+  });
+
   describe('tarjeta «Crear esta bodega» (§5.3.2)', () => {
     const asked = async () => {
       const store = await booked();
@@ -195,6 +236,29 @@ describeDestructiveE2E('u6-07 · bodegas en la revisión, la carga y el deshacer
 
       expect(await w.undo(store, run)).toBe('reverted');
       expect((await added(store)).map((l) => l.is_active)).toEqual([false]);
+    });
+
+    it('la que un deshacer apagó vuelve con su mismo código', async () => {
+      const { store, run } = await asked();
+      await w.answer(store, run, 'location', 'create');
+      await loaded(store, run);
+      const [made] = await added(store);
+      await w.undo(store, run);
+
+      const sku = `P-${w.uid()}`;
+      const again = await w.preview(store, [products(sku), stock([sku, 'Nueva', 4])]);
+      await w.answer(store, again, 'location', 'create');
+      await loaded(store, again);
+      expect((await added(store)).map((l) => [l.id, l.code, l.is_active])).toEqual([[made.id, 'NUEVA', true]]);
+      expect(await stockOf(store, sku)).toEqual({ NUEVA: 4 });
+    });
+
+    it('una fila que resta de una bodega que no existe dice por qué no entra, y no se pregunta por crearla', async () => {
+      const store = await booked();
+      const product = await w.product(store, { track_inventory: true });
+      const run = await w.preview(store, [{ target: 'inventory_adjustments', movement: 'stock_adjustment', rows: [{ sku: product.sku, location: 'Nueva', quantity: -5 }] }]);
+      expect(await cardOf(run)).toBeNull();
+      expect([(await w.rows(run)).map((row) => row.action), await w.codes(run)]).toEqual([['error'], [['not_found', 'negative_stock']]]);
     });
 
     it('con «No crearla» su fila no entra y las demás sí', async () => {

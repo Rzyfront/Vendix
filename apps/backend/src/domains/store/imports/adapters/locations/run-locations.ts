@@ -35,6 +35,8 @@ export interface FileLocations {
   created: ReadonlySet<number>;
   /** Turned off by a person: nobody creates another one next to them. */
   off: { name: string; code: string }[];
+  /** Turned off by the undo of an import: a new one with its name is that one again. */
+  undone: { name: string; code: string }[];
 }
 
 /** Stand-in for the id a warehouse will have, the same in every reading of the run. */
@@ -94,18 +96,20 @@ export async function readFileLocations(
     })),
     created: new Set(stored.filter((l) => l.by_run).map((l) => Number(l.id))),
     off: stored.filter((l) => !l.is_active && !l.undone).map(({ name, code }) => ({ name, code })),
+    undone: stored.filter((l) => !l.is_active && l.undone).map(({ name, code }) => ({ name, code })),
   };
 }
 
 /**
- * Turned off by the undo of an import. `already_reverted`: the undo found it
+ * Turned off by the undo of an import, and nobody touched it since: no import
+ * brought it back, no person edited it. `already_reverted`: the undo found it
  * off, so a person did it.
  */
 export function undoneLocationSql(storeId: number, alias: 'l'): Prisma.Sql {
-  return Prisma.sql`EXISTS (SELECT 1 FROM "import_run_items" gone
-    WHERE gone."entity" = 'locations' AND gone."entity_id" = ${Prisma.raw(`${alias}."id"`)} AND ${tenantSql({ store_id: storeId }, 'gone')}
-      AND gone."action" = 'created' AND gone."revert_status" = 'reverted'
-      AND gone."revert_reason" IS DISTINCT FROM 'already_reverted')`;
+  const own = Prisma.sql`own."entity" = 'locations' AND own."entity_id" = ${Prisma.raw(`${alias}."id"`)} AND ${tenantSql({ store_id: storeId }, 'own')} AND own."action" = 'created'`;
+  return Prisma.sql`COALESCE((SELECT own."revert_status" = 'reverted' AND own."revert_reason" IS DISTINCT FROM 'already_reverted'
+      AND (${Prisma.raw(`${alias}."updated_at"`)} AT TIME ZONE 'UTC') <= own."reverted_at"
+    FROM "import_run_items" own WHERE ${own} ORDER BY own."id" DESC LIMIT 1), false)`;
 }
 
 /** Code for a warehouse the file only names: the one of its name, or the next one nobody has. */

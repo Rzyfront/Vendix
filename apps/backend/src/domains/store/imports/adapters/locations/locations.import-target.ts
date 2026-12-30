@@ -68,9 +68,10 @@ const ADDRESS: AddressCells = {
 };
 
 /**
- * A warehouse an undo turned off and a later import brought back: what
- * happened before that undo was already judged by it (all of it was of the
- * import, or given back), so it is no reason to keep the warehouse now.
+ * A warehouse an undo turned off and a later import brought back: what the
+ * first import wrote in it was given back by that undo, so it is no reason to
+ * keep the warehouse now. Only what an import writes: a till or a kitchen
+ * screen may be older than the undo and assigned after it.
  */
 const sinceLastUndo = (column: string): string =>
   `NOT EXISTS (SELECT 1 FROM "import_run_items" gone
@@ -87,7 +88,9 @@ const dependent = (
   table,
   column,
   tenant,
-  where: [extra.where, sinceLastUndo(column)].filter(Boolean).join(' AND '),
+  ...(extra.source_module_column || extra.own_items
+    ? { where: [extra.where, sinceLastUndo(column)].filter(Boolean).join(' AND ') }
+    : {}),
 });
 
 /**
@@ -146,8 +149,16 @@ interface StoredLocation {
 
 const text = (value: unknown): string | null => (isEmptyValue(value) ? null : String(value).trim());
 
-const inactiveMessage = (code: string): string =>
-  `La bodega con el código «${code}» está inactiva. Actívala en Inventario → Bodegas o escribe otro código`;
+const inactiveError = (by: 'code' | 'name', { name, code }: StoredLocation): ImportExistingVerdict => ({
+  kind: 'error',
+  issue: rowError(
+    by,
+    'inactive_in_store',
+    by === 'code'
+      ? `La bodega con el código «${code}» está inactiva. Actívala en Inventario → Bodegas o escribe otro código`
+      : `Ya tienes la bodega «${name}» (${code}), pero está inactiva. Actívala en Inventario → Bodegas o escribe otro nombre`,
+  ),
+});
 
 /** A code that another connection took between the check and the write. */
 const isTakenCode = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'P2002';
@@ -298,7 +309,8 @@ export class LocationsImportTarget implements ImportTargetHandler, ImportExistin
     const name = text(data.name);
     const sameCode = stored.filter((l) => code !== null && textKey(l.code) === textKey(code));
     const byCode = sameCode.find((l) => l.is_active) ?? sameCode.find((l) => !l.undone) ?? sameCode[0];
-    const homonyms = stored.filter((l) => l.is_active && name !== null && nameKey(l.name) === nameKey(name));
+    const sameName = stored.filter((l) => name !== null && nameKey(l.name) === nameKey(name));
+    const homonyms = sameName.filter((l) => l.is_active);
     const byName = homonyms.find((l) => l.id === byCode?.id) ?? homonyms[0];
     const linked = (by: 'code' | 'name', location: StoredLocation, value: string): ImportExistingVerdict => ({
       kind: 'skip',
@@ -319,8 +331,10 @@ export class LocationsImportTarget implements ImportTargetHandler, ImportExistin
     }
     if (byCode?.is_active && !(derived && byName)) return linked('code', byCode, code as string);
     if (byName && (derived || !byCode || byCode.undone)) return linked('name', byName, name as string);
-    if (byCode && !byCode.undone) return { kind: 'error', issue: rowError('code', 'inactive_in_store', inactiveMessage(byCode.code)) };
-    return null;
+    if (byCode && !byCode.undone) return inactiveError('code', byCode);
+    // The one an undo left off is brought back, also next to another one with its name.
+    const off = byCode && sameName.includes(byCode) ? undefined : sameName.find((l) => !l.undone);
+    return off ? inactiveError('name', off) : null;
   }
 
   /** Same name in the file: the verdict of one depends on the other. */

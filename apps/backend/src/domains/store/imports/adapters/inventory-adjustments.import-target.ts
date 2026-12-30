@@ -1342,6 +1342,16 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const place = await this.resolvePlace(db, catalog, parsed, scope.decisions?.location);
       if ('issue' in place) {
         result.issues.push(place.issue);
+        // «Crear esta bodega» does not help a row that takes from it: it starts empty.
+        const coming = movement === 'stock_adjustment' && place.issue.field === 'location' && parsed.location
+          ? this.fileLocation({ ...catalog, creates: true }, parsed.location)
+          : undefined;
+        if (coming && product && !('error' in product)) {
+          const key = stockKey(product, coming.id);
+          const after = (running.get(key) ?? 0) + parsed.quantity;
+          if (after < 0) result.issues.push(issue('quantity', 'negative_stock', `La bodega «${parsed.location}» no existe: no tiene unidades para restar`));
+          else running.set(key, after);
+        }
         continue;
       }
       const { product: at, location: loc } = place;
@@ -2400,7 +2410,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const items: PreparedRunItem[] = [];
     for (const name of names) {
       const used = loads.filter(({ location }) => looseKey(location) === looseKey(name)).map(({ row }) => row);
-      const code = freeLocationCode(name, taken);
+      // The one an undo turned off comes back as it was.
+      const code = namedLocation(catalog.file?.undone ?? [], name)?.code ?? freeLocationCode(name, taken);
       const [result] = await target.applyPage(
         [{ ...used[0], existing_id: null, action: 'create', status: 'valid', issues: [], data: { name, code } }],
         ctx,
