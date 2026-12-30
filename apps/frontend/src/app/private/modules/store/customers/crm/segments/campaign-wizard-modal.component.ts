@@ -62,6 +62,7 @@ type WizardStep = 'content' | 'review' | 'scheduled' | 'saved';
 
 const CHANNELS: CampaignChannel[] = ['whatsapp', 'sms', 'email'];
 const SMS_MAX = 1000;
+const BODY_LIMIT: Record<CampaignChannel, number> = { whatsapp: 5000, sms: SMS_MAX, email: 5000 };
 
 /** Dotted tokens a campaign knows (customer, promotion, store and extra data) with their labels. */
 const CAMPAIGN_TOKENS = WA_TEMPLATE_TOKENS.filter((t) =>
@@ -944,7 +945,7 @@ export class CampaignWizardModalComponent {
   }
 
   private bodyLimit(): number {
-    return this.channel() === 'sms' ? SMS_MAX : 5000;
+    return BODY_LIMIT[this.channel()];
   }
 
   protected insertPlaceholder(placeholder: string): void {

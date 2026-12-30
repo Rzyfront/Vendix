@@ -27,6 +27,27 @@ export const PROVIDER_BY_CAMPAIGN_CHANNEL: Record<CampaignChannel, string> = {
 };
 
 /**
+ * What each channel does differently in a campaign. Complete on purpose: a new
+ * channel does not compile until someone decides every one of these.
+ */
+export interface CampaignChannelTraits {
+  /** Approved Meta template (variables, switch, each customer's data) instead of a written text. */
+  meta_template: boolean;
+  /** Subject, library template with its switch and unsubscribe footer. */
+  mail: boolean;
+  /** Counts against the monthly SMS cap of the store. */
+  sms_cap: boolean;
+  /** Writing «BAJA» in the chat of the channel is an opt-out. */
+  keyword_opt_out: boolean;
+}
+
+export const CAMPAIGN_CHANNEL_TRAITS: Record<CampaignChannel, CampaignChannelTraits> = {
+  whatsapp: { meta_template: true, mail: false, sms_cap: false, keyword_opt_out: true },
+  sms: { meta_template: false, mail: false, sms_cap: true, keyword_opt_out: false },
+  email: { meta_template: false, mail: true, sms_cap: false, keyword_opt_out: false },
+};
+
+/**
  * Closed catalog of per-recipient placeholders for body, subject and template
  * variables. Any other `{…}` token is rejected, never sent literally.
  */
@@ -93,14 +114,14 @@ export function buildAudience(
   };
   const seen = new Set<string>();
   for (const row of rows) {
-    const consent = consentOf(row, channel);
+    const consent = CONSENT_OF[channel](row);
     if (!hasMarketingConsent(channel, consent)) {
       audience.excluded_no_consent += 1;
       if (consent === 'opted_out') audience.excluded_opted_out += 1;
       else audience.excluded_unknown += 1;
       continue;
     }
-    const address = addressOf(row, channel, defaultCountryCode);
+    const address = ADDRESS_OF[channel](row, defaultCountryCode);
     if (!address) {
       audience.excluded_no_address += 1;
       continue;
@@ -143,32 +164,45 @@ export function mergeSegmentRecipients(
   return [...byId.values()].sort((a, b) => Number(a.id) - Number(b.id));
 }
 
+const notOptedOut = (consent: string | null | undefined) => consent !== 'opted_out';
+
+const MARKETING_CONSENT: Record<
+  CampaignChannel,
+  (consent: string | null | undefined) => boolean
+> = {
+  // QUI-1217 decision 7C: `unknown` follows UNKNOWN_CONSENT_COUNTS_AS.
+  whatsapp: consentGranted,
+  sms: notOptedOut,
+  email: notOptedOut,
+};
+
 export function hasMarketingConsent(
   channel: CampaignChannel,
   consent: string | null | undefined,
 ): boolean {
-  // QUI-1217 decision 7C: `unknown` follows UNKNOWN_CONSENT_COUNTS_AS.
-  if (channel === 'whatsapp') return consentGranted(consent);
-  return consent !== 'opted_out';
+  return MARKETING_CONSENT[channel](consent);
 }
 
-function consentOf(row: SegmentRecipientRow, channel: CampaignChannel): string {
-  if (channel === 'whatsapp') return row.whatsapp_consent;
-  if (channel === 'sms') return row.sms_consent;
-  return row.email_consent;
-}
+const CONSENT_OF: Record<CampaignChannel, (row: SegmentRecipientRow) => string> = {
+  whatsapp: (row) => row.whatsapp_consent,
+  sms: (row) => row.sms_consent,
+  email: (row) => row.email_consent,
+};
 
-function addressOf(
-  row: SegmentRecipientRow,
-  channel: CampaignChannel,
-  defaultCountryCode: string,
-): string | null {
-  if (channel === 'email') {
+const phoneOf = (row: SegmentRecipientRow, defaultCountryCode: string) =>
+  normalizeE164(row.phone, defaultCountryCode);
+
+const ADDRESS_OF: Record<
+  CampaignChannel,
+  (row: SegmentRecipientRow, defaultCountryCode: string) => string | null
+> = {
+  whatsapp: phoneOf,
+  sms: phoneOf,
+  email: (row) => {
     const email = row.email?.trim().toLowerCase();
     return email && EMAIL_PATTERN.test(email) ? email : null;
-  }
-  return normalizeE164(row.phone, defaultCountryCode);
-}
+  },
+};
 
 /** Unknown placeholders in `text`, e.g. `{password}`. */
 export function unknownPlaceholders(text: string | null | undefined): string[] {
@@ -233,6 +267,43 @@ export interface CampaignContent {
   body?: string | null;
 }
 
+/** Raw cost in USD of each channel, before rounding. */
+const COST_OF: Record<
+  CampaignChannel,
+  (
+    audience: CampaignRecipient[],
+    content: CampaignContent,
+    storeName: string,
+    config: CostConfig,
+  ) => number
+> = {
+  whatsapp: (audience, _content, _storeName, config) => {
+    const table = config.whatsapp_price_table ?? {};
+    return audience.reduce(
+      (total, recipient) =>
+        total + pricePerSegment(recipient.address, table, WHATSAPP_FALLBACK_PRICE_USD),
+      0,
+    );
+  },
+  sms: (audience, content, storeName, config) => {
+    const table = config.sms_price_table ?? {};
+    return audience.reduce((total, recipient) => {
+      const text = renderPlaceholders(content.body ?? '', recipient, storeName);
+      return (
+        total +
+        estimateSmsCost(recipient.address, text, table, SMS_FALLBACK_PRICE_PER_SEGMENT_USD).cost
+      );
+    }, 0);
+  },
+  email: (audience, _content, _storeName, config) => {
+    const price =
+      config.email_price_usd && config.email_price_usd > 0
+        ? config.email_price_usd
+        : EMAIL_DEFAULT_PRICE_USD;
+    return audience.length * price;
+  },
+};
+
 /**
  * Estimated cost in USD of sending `content` to every eligible recipient,
  * rounded up to the 4 decimals of the SMS spend counter. SMS uses the same
@@ -245,24 +316,6 @@ export function estimateCampaignCost(
   storeName: string,
   config: CostConfig,
 ): number {
-  let total = 0;
-  if (content.channel === 'sms') {
-    const table = config.sms_price_table ?? {};
-    for (const recipient of audience) {
-      const text = renderPlaceholders(content.body ?? '', recipient, storeName);
-      total += estimateSmsCost(recipient.address, text, table, SMS_FALLBACK_PRICE_PER_SEGMENT_USD).cost;
-    }
-  } else if (content.channel === 'whatsapp') {
-    const table = config.whatsapp_price_table ?? {};
-    for (const recipient of audience) {
-      total += pricePerSegment(recipient.address, table, WHATSAPP_FALLBACK_PRICE_USD);
-    }
-  } else {
-    const price =
-      config.email_price_usd && config.email_price_usd > 0
-        ? config.email_price_usd
-        : EMAIL_DEFAULT_PRICE_USD;
-    total = audience.length * price;
-  }
+  const total = COST_OF[content.channel](audience, content, storeName, config);
   return Math.ceil(Number((total * 10_000).toFixed(6))) / 10_000;
 }

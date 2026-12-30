@@ -27,6 +27,7 @@ import {
 } from '../templates/whatsapp-templates';
 import { waTemplateStoredFiles } from '../../../template-flows/carousel-media';
 import {
+  CAMPAIGN_CHANNEL_TRAITS,
   CampaignAudience,
   CampaignChannel,
   PROVIDER_BY_CAMPAIGN_CHANNEL,
@@ -1295,7 +1296,9 @@ export class CrmCampaignsService {
           ...row,
           // With a template the row only keeps its name: the email the customer
           // got is the stored one, for whoever may open that chat.
-          email_templated: campaign.channel === 'email' && !!(template_key || email_template_id),
+          email_templated:
+            CAMPAIGN_CHANNEL_TRAITS[campaign.channel as CampaignChannel]?.mail &&
+            !!(template_key || email_template_id),
           email_preview: open && !content_protected && storage_status === 'stored' && !!html_s3_key,
           template_variables: sentVariables(template_variables),
           failure_reason:
@@ -1389,7 +1392,7 @@ export class CrmCampaignsService {
         ...cost,
         max_recipients: max,
         exceeds_max_recipients: rows.length > max,
-        template_verified: content.channel === 'whatsapp' ? templateVerified : null,
+        template_verified: CAMPAIGN_CHANNEL_TRAITS[content.channel].meta_template ? templateVerified : null,
         sample: await this.sample(storeId, content, audience, storeName),
       },
     };
@@ -1416,14 +1419,14 @@ export class CrmCampaignsService {
         email_price_usd: prices.email_price_usd.value,
       },
     );
-    const spendRemaining =
-      content.channel === 'sms' ? await this.smsRemaining(storeId, now) : null;
+    const { sms_cap } = CAMPAIGN_CHANNEL_TRAITS[content.channel];
+    const spendRemaining = sms_cap ? await this.smsRemaining(storeId, now) : null;
     return {
       estimated_cost: estimatedCost,
       currency: 'USD',
       spend_remaining: spendRemaining,
       exceeds_spend_limit:
-        content.channel === 'sms' &&
+        sms_cap &&
         !this.messaging.isDryRun() &&
         (spendRemaining === null || estimatedCost > spendRemaining + COST_TOLERANCE),
     };
@@ -1459,8 +1462,9 @@ export class CrmCampaignsService {
   ): Promise<CampaignSample | null> {
     const first = audience.eligible[0];
     if (!first) return null;
+    const { meta_template, mail } = CAMPAIGN_CHANNEL_TRAITS[content.channel];
     const tokens =
-      content.channel === 'whatsapp'
+      meta_template
         ? await campaignRecipientTokens(this.tokens, storeId, {
             couponId: content.coupon_id ?? null,
             segmentIds: content.segment_ids,
@@ -1476,8 +1480,8 @@ export class CrmCampaignsService {
         .map((part) => part?.trim())
         .filter(Boolean)
         .join(' '),
-      subject: content.channel === 'email' ? render(content.subject) : null,
-      body: content.channel === 'whatsapp' ? null : render(content.body),
+      subject: mail ? render(content.subject) : null,
+      body: meta_template ? null : render(content.body),
       template_variables: content.template_name
         ? content.template_variables.map((value) => renderPlaceholders(value, first, storeName, tokens))
         : [],
@@ -1550,7 +1554,7 @@ export class CrmCampaignsService {
       return null;
     }
     const template =
-      dto.channel === 'email'
+      CAMPAIGN_CHANNEL_TRAITS[dto.channel].mail
         ? await this.prisma.email_templates.findFirst({
             where: { id: dto.email_template_id, kind: 'library', is_active: true },
             select: { id: true, name: true, subject: true },
@@ -1581,10 +1585,10 @@ export class CrmCampaignsService {
     content: CampaignContent,
   ): Promise<number | null> {
     if (dto.coupon_id === undefined || dto.coupon_id === null) return null;
-    const templated =
-      content.channel === 'whatsapp'
-        ? dto.whatsapp_template_enabled === true
-        : content.channel === 'email' && !!dto.email_template_enabled;
+    const { meta_template, mail } = CAMPAIGN_CHANNEL_TRAITS[content.channel];
+    const templated = meta_template
+      ? dto.whatsapp_template_enabled === true
+      : mail && !!dto.email_template_enabled;
     if (!templated) return null;
     const coupon = await this.prisma.coupons.findFirst({
       // Un premio de fidelidad es de un solo cliente: no va en una campaña.
@@ -1637,7 +1641,7 @@ export class CrmCampaignsService {
     dto: CrmCampaignContentDto,
     template: { name: string; subject: string } | null = null,
   ): CampaignContent {
-    const isWhatsapp = dto.channel === 'whatsapp';
+    const { meta_template: isWhatsapp, mail } = CAMPAIGN_CHANNEL_TRAITS[dto.channel];
     const segmentIds = dto.segment_ids?.length
       ? [...new Set(dto.segment_ids)]
       : dto.segment_id
@@ -1663,7 +1667,7 @@ export class CrmCampaignsService {
       template_language: isWhatsapp ? (dto.template?.language ?? null) : null,
       template_variables: isWhatsapp ? (dto.template?.variables ?? []) : [],
       body: isWhatsapp ? null : dto.body?.trim() || null,
-      subject: dto.channel === 'email' ? dto.subject?.trim() || null : null,
+      subject: mail ? dto.subject?.trim() || null : null,
       coupon_id: dto.coupon_id ?? null,
     };
   }
@@ -1685,18 +1689,35 @@ export class CrmCampaignsService {
       );
     }
 
-    if (content.channel === 'sms') {
+    return this.contentRules[content.channel](content, invalid);
+  }
+
+  /** What each channel asks of its content, once the placeholders were checked. */
+  private readonly contentRules: Record<
+    CampaignChannel,
+    (
+      content: CampaignContent,
+      invalid: (detail: string) => VendixHttpException,
+    ) => Promise<boolean>
+  > = {
+    whatsapp: (content, invalid) => this.validateWhatsappTemplate(content, invalid),
+    sms: async (content, invalid) => {
       if (!content.body) throw invalid('Un SMS necesita texto.');
       if (content.body.length > 1000) throw invalid('El SMS no puede superar 1000 caracteres.');
       return false;
-    }
-    if (content.channel === 'email') {
+    },
+    email: async (content, invalid) => {
       if (!content.subject || !content.body) {
         throw invalid('Un correo necesita asunto y texto.');
       }
       return false;
-    }
+    },
+  };
 
+  private async validateWhatsappTemplate(
+    content: CampaignContent,
+    invalid: (detail: string) => VendixHttpException,
+  ): Promise<boolean> {
     if (!content.template_name || !content.template_language) {
       throw invalid('Las campañas de WhatsApp solo se envían con una plantilla aprobada.');
     }
@@ -1846,7 +1867,11 @@ export class CrmCampaignsService {
 
   /** `null` for a template Vendix does not keep yet (typed by name): sent by name. */
   private async whatsappTemplateId(content: CampaignContent): Promise<number | null> {
-    if (content.channel !== 'whatsapp' || !content.template_name || !content.template_language) {
+    if (
+      !CAMPAIGN_CHANNEL_TRAITS[content.channel].meta_template ||
+      !content.template_name ||
+      !content.template_language
+    ) {
       return null;
     }
     const template = pickCampaignTemplate(
@@ -1885,7 +1910,10 @@ export class CrmCampaignsService {
    * WhatsApp» off it would never send anything, so it is not saved.
    */
   private assertWhatsappSwitch(content: CampaignContent, dto: CrmCampaignContentDto): void {
-    if (content.channel === 'whatsapp' && dto.whatsapp_template_enabled !== true) {
+    if (
+      CAMPAIGN_CHANNEL_TRAITS[content.channel].meta_template &&
+      dto.whatsapp_template_enabled !== true
+    ) {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, WHATSAPP_SWITCH_OFF);
     }
   }
@@ -1895,8 +1923,9 @@ export class CrmCampaignsService {
    * deleted or switched off used to fail only after the confirmation (QUI-1482).
    */
   async assertTemplateSendable(id: number, channel: CampaignChannel): Promise<void> {
-    if (channel === 'whatsapp') return this.assertWhatsappSwitchOn(id);
-    if (channel !== 'email') return;
+    const { meta_template, mail } = CAMPAIGN_CHANNEL_TRAITS[channel];
+    if (meta_template) return this.assertWhatsappSwitchOn(id);
+    if (!mail) return;
     const assigned = await this.prisma.template_assignments.findFirst({
       where: { scope: 'campaign', scope_ref: String(id), channel: 'email' },
       select: { enabled: true },

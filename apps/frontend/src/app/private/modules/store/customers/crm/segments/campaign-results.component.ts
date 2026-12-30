@@ -15,7 +15,7 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignRecipient, CampaignResult, CrmCampaignDetail } from '../shared/crm-segments.interface';
 import { formatDateTime } from '../shared/crm.utils';
 import { CampaignContentComponent } from './campaign-content.component';
-import { CAMPAIGN_RECIPIENT_META, customerName } from './segments.utils';
+import { CAMPAIGN_CHANNEL_COPY, CAMPAIGN_RECIPIENT_META, customerName } from './segments.utils';
 
 interface Figure {
   /** `null`: every recipient. */
@@ -229,6 +229,7 @@ export class CampaignResultsComponent {
     const { channel, metrics, recipients_total } = this.campaign();
     const rate = (value: number) =>
       metrics.sent > 0 && value > 0 ? `${Math.round((value / metrics.sent) * 100)} %` : undefined;
+    const copy = CAMPAIGN_CHANNEL_COPY[channel];
     const replied = metrics.replied ?? 0;
     const rows: Figure[] = [
       { result: null, label: 'Destinatarios', value: recipients_total },
@@ -236,7 +237,7 @@ export class CampaignResultsComponent {
       { result: 'delivered', label: 'Entregados', value: metrics.delivered, rate: rate(metrics.delivered) },
       {
         result: 'read',
-        label: channel === 'email' ? 'Aperturas' : 'Leídos',
+        label: copy.read.figure,
         value: metrics.read,
         rate: rate(metrics.read),
       },
@@ -250,7 +251,8 @@ export class CampaignResultsComponent {
         // «En proceso» goes away when it ends, unless the person is looking at it.
         (row.result !== 'pending' || row.value > 0 || this.result() === 'pending') &&
         // An SMS tells neither reads nor answers: a 0 would read as a real figure.
-        ((row.result !== 'read' && row.result !== 'replied') || channel !== 'sms' || row.value > 0),
+        (row.result !== 'read' || copy.reads || row.value > 0) &&
+        (row.result !== 'replied' || copy.replies || row.value > 0),
     );
   });
 
@@ -291,7 +293,9 @@ export class CampaignResultsComponent {
   protected status(row: CampaignRecipient) {
     // An unknown state never breaks the list: it reads as its raw value.
     const meta = CAMPAIGN_RECIPIENT_META[row.status] ?? { label: row.status, variant: 'neutral' as const };
-    return row.status === 'read' && this.campaign().channel === 'email' ? { ...meta, label: 'Abierto' } : meta;
+    return row.status === 'read'
+      ? { ...meta, label: CAMPAIGN_CHANNEL_COPY[this.campaign().channel].read.badge }
+      : meta;
   }
 
   /** When it reached the state it shows. */

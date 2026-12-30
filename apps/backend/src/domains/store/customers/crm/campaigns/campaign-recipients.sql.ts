@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { OPT_OUT_KEYWORDS, OPT_OUT_MAX_LENGTH } from '../../../../../messaging/utils/opt-out-keywords.util';
 import { OPT_OUT_ORIGIN_KEYS } from '../contact-link/link-conversation';
 import { EMAIL_AUTO_REPLY_ORIGIN_KEY } from '../inbound/crm-email-reply.types';
+import { CAMPAIGN_CHANNEL_TRAITS, type CampaignChannel } from './crm-campaign-audience';
 
 /** Days after receiving a campaign in which a message of the customer answers it. */
 export const CAMPAIGN_REPLY_DAYS = 7;
@@ -36,7 +37,7 @@ export interface RecipientResultRow {
 }
 
 const LEFT = Prisma.sql`('sent', 'delivered', 'read')`;
-const CONSENT_COLUMN: Record<string, Prisma.Sql> = {
+const CONSENT_COLUMN: Record<CampaignChannel, Prisma.Sql> = {
   whatsapp: Prisma.sql`su."whatsapp_consent"`,
   sms: Prisma.sql`su."sms_consent"`,
   email: Prisma.sql`su."email_consent"`,
@@ -76,7 +77,7 @@ const isAnswer = (alias: Prisma.Sql) => Prisma.sql`(
  * Raw SQL: the store is filtered here, the scope of Prisma does not apply.
  */
 function recipientsCte(storeId: number, campaignId: number, channel: string): Prisma.Sql {
-  const consent = CONSENT_COLUMN[channel] ?? CONSENT_COLUMN.whatsapp;
+  const consent = CONSENT_COLUMN[channel as CampaignChannel] ?? CONSENT_COLUMN.whatsapp;
   return Prisma.sql`WITH mine AS (
     SELECT m."id", m."conversation_id", m."status"::text AS "status", c."customer_id",
       ${arrival(Prisma.sql`m`)} AS "since"
@@ -128,7 +129,7 @@ function recipientsCte(storeId: number, campaignId: number, channel: string): Pr
     LEFT JOIN LATERAL (
       SELECT MIN(COALESCE(i."sent_at", i."created_at")) AS "at"
       FROM "crm_messages" i
-      WHERE ${channel === 'whatsapp' ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
+      WHERE ${CAMPAIGN_CHANNEL_TRAITS[channel as CampaignChannel]?.keyword_opt_out ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
         AND w."status" IN ${LEFT}
         AND i."conversation_id" = w."conversation_id" AND i."direction"::text = 'inbound'
         AND ${asksToStop(Prisma.sql`i`)}

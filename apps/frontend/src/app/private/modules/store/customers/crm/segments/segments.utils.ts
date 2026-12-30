@@ -388,6 +388,53 @@ export const CAMPAIGN_CHANNEL_ICONS: Record<CampaignChannel, string> = {
   email: 'mail',
 };
 
+/**
+ * What each channel tells and how it reads on screen. Complete on purpose: a
+ * new channel does not compile until someone writes every one of these.
+ */
+export interface CampaignChannelCopy {
+  /** What a customer lacks when the channel cannot reach them. */
+  contact: string;
+  /** Where the cost of the send comes from. */
+  costNote: string;
+  /** Says who read it. */
+  reads: boolean;
+  /** Says who answered. */
+  replies: boolean;
+  read: { figure: string; badge: string; one: string; many: string };
+  follow: { unread: string; readNoReply: string };
+}
+
+const READ_COPY: Pick<CampaignChannelCopy, 'read' | 'follow'> = {
+  read: { figure: 'Leídos', badge: 'Leído', one: 'leído', many: 'leídos' },
+  follow: { unread: 'No la leyeron', readNoReply: 'La leyeron y no contestaron' },
+};
+
+export const CAMPAIGN_CHANNEL_COPY: Record<CampaignChannel, CampaignChannelCopy> = {
+  whatsapp: {
+    contact: 'teléfono',
+    costNote: 'Cobro de Meta por mensaje (USD)',
+    reads: true,
+    replies: true,
+    ...READ_COPY,
+  },
+  sms: {
+    contact: 'teléfono',
+    costNote: 'Sin tope de SMS definido',
+    reads: false,
+    replies: false,
+    ...READ_COPY,
+  },
+  email: {
+    contact: 'correo',
+    costNote: 'Valor en dólares (USD)',
+    reads: true,
+    replies: true,
+    read: { figure: 'Aperturas', badge: 'Abierto', one: 'apertura', many: 'aperturas' },
+    follow: { unread: 'No lo abrieron', readNoReply: 'Lo abrieron y no contestaron' },
+  },
+};
+
 export const CAMPAIGN_STATUS_META: Record<
   CampaignStatus,
   { label: string; variant: 'neutral' | 'info' | 'warning' | 'success' | 'error' }

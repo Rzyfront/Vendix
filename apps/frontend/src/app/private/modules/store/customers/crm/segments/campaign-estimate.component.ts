@@ -2,7 +2,7 @@ import { Component, computed, input, model, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CampaignEstimate } from '../shared/crm-segments.interface';
 import { CampaignSendWindowComponent } from './campaign-send-window.component';
-import { estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.utils';
+import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.utils';
 
 /**
  * What the person confirms before a campaign goes out (QUI-1482): recipients,
@@ -47,12 +47,8 @@ import { estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.
           <p class="text-xs text-[var(--color-text-secondary)]">
             @if (est.channel === 'sms' && est.spend_remaining !== null) {
               Saldo del tope de SMS: {{ usd(est.spend_remaining) }}
-            } @else if (est.channel === 'sms') {
-              Sin tope de SMS definido
-            } @else if (est.channel === 'whatsapp') {
-              Cobro de Meta por mensaje (USD)
             } @else {
-              Valor en dólares (USD)
+              {{ copy().costNote }}
             }
           </p>
         </div>
@@ -63,7 +59,7 @@ import { estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.
         @if (est.excluded_unknown) {
           <li>Sin permiso registrado: <strong>{{ est.excluded_unknown }}</strong></li>
         }
-        <li>Sin {{ est.channel === 'email' ? 'correo' : 'teléfono' }}: <strong>{{ est.excluded_no_address }}</strong></li>
+        <li>Sin {{ copy().contact }}: <strong>{{ est.excluded_no_address }}</strong></li>
         @if (est.excluded_duplicate) {
           <li>Con el mismo contacto que otro cliente: <strong>{{ est.excluded_duplicate }}</strong></li>
         }
@@ -151,6 +147,7 @@ export class CampaignEstimateComponent {
   readonly costChanged = input(false);
   readonly confirmed = model(false);
 
+  protected readonly copy = computed(() => CAMPAIGN_CHANNEL_COPY[this.estimate().channel]);
   protected readonly usd = formatUsd;
   protected readonly templateNote = SCHEDULED_TEMPLATE_NOTE;
   protected readonly blocker = computed(() => estimateBlocker(this.estimate()));

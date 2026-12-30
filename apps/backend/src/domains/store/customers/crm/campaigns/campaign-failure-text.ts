@@ -5,6 +5,7 @@ import {
 } from '../../../../../email/outbound-log/delivery-reason';
 import { WHATSAPP_UNCONFIRMED, whatsappFailureText } from '../conversations/whatsapp-failure-text';
 import { isUnconfirmedProviderError } from './campaign-retry';
+import type { CampaignChannel } from './crm-campaign-audience';
 
 /** QUI-1482 · Why a campaign never started, by the reason its audit row keeps. */
 const CAMPAIGN_FAILURES: Record<string, string> = {
@@ -68,14 +69,36 @@ const MESSAGE_FAILURES: Record<string, string> = {
 };
 const UNCONFIRMED = 'El proveedor no confirmó si lo recibió. No se reenvió para no repetirlo.';
 
+interface FailureRow {
+  error_code: string | null;
+  error_message?: string | null;
+  status_reason_code?: string | null;
+}
+
+/** SMS and email share their codes; only the invalid address reads differently. */
+const providerFailure =
+  (invalidRecipient: string) =>
+  (row: FailureRow): string => {
+    const code = row.error_code ?? '';
+    if (code === 'INVALID_RECIPIENT') return invalidRecipient;
+    return MESSAGE_FAILURES[code] ?? UNCONFIRMED;
+  };
+
+const FAILURE_OF: Record<CampaignChannel, (row: FailureRow) => string> = {
+  whatsapp: (row) =>
+    whatsappFailureText({
+      status: 'failed',
+      error_code: row.error_code,
+      error_message: row.error_message ?? null,
+    }) || UNCONFIRMED,
+  sms: providerFailure('El número de teléfono no es válido o no recibe SMS.'),
+  email: providerFailure('La dirección de correo no es válida.'),
+};
+
 /** Plain reason of one recipient whose message failed or bounced (QUI-1482). */
 export function campaignMessageFailureText(
   channel: string,
-  row: {
-    error_code: string | null;
-    error_message?: string | null;
-    status_reason_code?: string | null;
-  },
+  row: FailureRow,
 ): string {
   if (isUnconfirmedProviderError(row)) return UNCONFIRMED;
   for (const code of [row.status_reason_code, row.error_code]) {
@@ -86,20 +109,7 @@ export function campaignMessageFailureText(
   const code = row.error_code ?? '';
   // These two mean the same on every channel.
   if (code === 'CAMPAIGN_CANCELLED' || code === 'ENQUEUE_FAILED') return MESSAGE_FAILURES[code];
-  if (channel === 'whatsapp') {
-    const text = whatsappFailureText({
-      status: 'failed',
-      error_code: row.error_code,
-      error_message: row.error_message ?? null,
-    });
-    return text || UNCONFIRMED;
-  }
-  if (code === 'INVALID_RECIPIENT') {
-    return channel === 'email'
-      ? 'La dirección de correo no es válida.'
-      : 'El número de teléfono no es válido o no recibe SMS.';
-  }
-  return MESSAGE_FAILURES[code] ?? UNCONFIRMED;
+  return (FAILURE_OF[channel as CampaignChannel] ?? FAILURE_OF.sms)(row);
 }
 
 /**

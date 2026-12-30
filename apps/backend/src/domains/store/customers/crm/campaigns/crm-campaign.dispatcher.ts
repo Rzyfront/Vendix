@@ -26,6 +26,7 @@ import {
   waTemplateSendBlocker,
 } from '../templates/whatsapp-templates';
 import {
+  CAMPAIGN_CHANNEL_TRAITS,
   CAMPAIGN_TOKENS,
   CampaignChannel,
   CampaignRecipient,
@@ -403,7 +404,7 @@ export class CrmCampaignDispatcher {
       },
     });
     let parts: CampaignTemplateParts | null = null;
-    if (content.channel === 'whatsapp') {
+    if (CAMPAIGN_CHANNEL_TRAITS[content.channel].meta_template) {
       const optedOut = await applyPendingOptOuts(
         this.prisma,
         campaign.store_id,
@@ -510,7 +511,7 @@ export class CrmCampaignDispatcher {
       });
       return 0;
     }
-    if (content.channel === 'whatsapp') {
+    if (CAMPAIGN_CHANNEL_TRAITS[content.channel].keyword_opt_out) {
       // A «BAJA» that only lives in the messages of an already linked chat:
       // `unknown` counts as a «sí» (decision 7C), so it is applied here.
       const optedOut = await applyPendingOptOuts(
@@ -533,7 +534,8 @@ export class CrmCampaignDispatcher {
     }
 
     const channel = content.channel;
-    if (channel === 'email') {
+    const { meta_template, mail } = CAMPAIGN_CHANNEL_TRAITS[channel];
+    if (mail) {
       try {
         // Without CRM_UNSUBSCRIBE_SECRET in production no email may leave.
         this.unsubscribe.token({ store_id: campaign.store_id, customer_id: 1, channel: 'email' });
@@ -544,7 +546,7 @@ export class CrmCampaignDispatcher {
     }
     const storeTokens = await this.storeTokens(campaign.store_id, campaign.coupon_id);
     let parts: CampaignTemplateParts | null = null;
-    if (channel === 'whatsapp' && content.template_name) {
+    if (meta_template && content.template_name) {
       const loaded = await this.templateParts(campaign, content);
       if (typeof loaded === 'string') {
         await this.fail(campaign, TEMPLATE_PART_FAILURES[loaded]);
@@ -557,7 +559,7 @@ export class CrmCampaignDispatcher {
     // template that is gone fails the campaign instead of sending its name.
     // QUI-1198 r4 H10: the library template is recorded on each inbox row.
     let emailTemplate: { id: number; name: string | null } | null = null;
-    if (channel === 'email') {
+    if (mail) {
       const assignment = await this.prisma.template_assignments.findFirst({
         where: {
           store_id: campaign.store_id,
@@ -585,10 +587,9 @@ export class CrmCampaignDispatcher {
         emailTemplate = usable;
       }
     }
-    const recipientTokens =
-      channel === 'whatsapp'
-        ? await this.recipientTokens(campaign, audience.eligible)
-        : new Map<number, Record<string, string>>();
+    const recipientTokens = meta_template
+      ? await this.recipientTokens(campaign, audience.eligible)
+      : new Map<number, Record<string, string>>();
     for (const recipient of audience.eligible) {
       const own = recipientTokens.get(recipient.customer_id);
       await this.messageFor(campaign, content, channel, recipient, store_name, now, {
@@ -734,14 +735,14 @@ export class CrmCampaignDispatcher {
     // too: the worker replaces body and HTML when it renders the template,
     // and if the template can no longer be rendered as such the plain message
     // still never leaves without its unsubscribe link.
-    const body =
-      channel === 'email'
-        ? this.unsubscribe.appendFooter(render(content.body) ?? '', {
-            store_id: campaign.store_id,
-            customer_id: recipient.customer_id,
-            channel: 'email',
-          })
-        : render(content.body);
+    const { mail } = CAMPAIGN_CHANNEL_TRAITS[channel];
+    const body = mail
+      ? this.unsubscribe.appendFooter(render(content.body) ?? '', {
+          store_id: campaign.store_id,
+          customer_id: recipient.customer_id,
+          channel: 'email',
+        })
+      : render(content.body);
 
     const message = await this.prisma.crm_messages.create({
       data: {
@@ -756,11 +757,11 @@ export class CrmCampaignDispatcher {
         template_variables: content.template_name
           ? this.templateVariables(content, recipient, storeName, storeTokens, extra.parts ?? null)
           : Prisma.DbNull,
-        subject: channel === 'email' ? render(content.subject) : null,
+        subject: mail ? render(content.subject) : null,
         provider: PROVIDER_BY_CAMPAIGN_CHANNEL[channel],
         sent_by_user_id: campaign.created_by_user_id,
         campaign_id: campaign.id,
-        ...(channel === 'email' && extra.emailTemplate
+        ...(mail && extra.emailTemplate
           ? {
               email_template_id: extra.emailTemplate.id,
               template_key: extra.emailTemplate.name?.slice(0, 120) ?? null,

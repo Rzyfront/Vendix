@@ -12,6 +12,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { chatAccess } from '../conversations/crm-inbox-viewer';
 import { resolveCrmViewer } from '../shared/crm-access';
 import {
+  CAMPAIGN_CHANNEL_TRAITS,
   buildAudience,
   type CampaignAudience,
   type CampaignChannel,
@@ -43,7 +44,13 @@ export interface CampaignRetryEvent {
 }
 
 const EXPORT_BATCH = 2000;
-const CHANNEL_LABELS: Record<string, string> = { whatsapp: 'WhatsApp', sms: 'SMS', email: 'Correo' };
+const CHANNEL_LABELS: Record<CampaignChannel, string> = { whatsapp: 'WhatsApp', sms: 'SMS', email: 'Correo' };
+/** What the report says where Vendix cannot count answers. */
+const NO_REPLIES: Record<CampaignChannel, string | null> = {
+  whatsapp: null,
+  sms: 'Vendix no recibe respuestas por SMS',
+  email: null,
+};
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Programada',
   sending: 'Enviando',
@@ -270,7 +277,7 @@ export class CrmCampaignHistoryService {
           ],
           rows: [
             ['Campaña', send.name],
-            ['Canal', CHANNEL_LABELS[send.channel] ?? send.channel],
+            ['Canal', CHANNEL_LABELS[send.channel as CampaignChannel] ?? send.channel],
             ['Segmentos', send.segments.map((segment) => segment.name).join(', ')],
             ['Estado', STATUS_LABELS[send.status] ?? send.status],
             ['Fecha del envío', sendDate(send).toLocaleString('es-CO', { timeZone: tz })],
@@ -280,7 +287,7 @@ export class CrmCampaignHistoryService {
             ['Enviados', send.recipients_sent],
             ['Entregados', send.recipients_delivered],
             ['Leídos', send.recipients_read],
-            ['Contestaron', send.channel === 'sms' ? 'Vendix no recibe respuestas por SMS' : send.metrics.replied],
+            ['Contestaron', NO_REPLIES[send.channel as CampaignChannel] ?? send.metrics.replied],
             ['Fallidos', send.recipients_failed],
             ['Se dieron de baja', send.metrics.opted_out],
             ['En proceso', send.recipients_pending],
@@ -459,7 +466,7 @@ export class CrmCampaignHistoryService {
         ...cost,
         max_recipients: this.campaigns.maxRecipients(),
         exceeds_max_recipients: reachable.length > this.campaigns.maxRecipients(),
-        template_verified: channel === 'whatsapp' ? true : null,
+        template_verified: CAMPAIGN_CHANNEL_TRAITS[channel].meta_template ? true : null,
         sample: null,
       },
     };

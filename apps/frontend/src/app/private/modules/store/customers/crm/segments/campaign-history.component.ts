@@ -24,6 +24,7 @@ import {
 } from '../shared/crm-segments.interface';
 import { formatColombiaDateTime, formatDateTime } from '../shared/crm.utils';
 import {
+  CAMPAIGN_CHANNEL_COPY,
   CAMPAIGN_CHANNEL_ICONS,
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_STATUS_META,
@@ -317,9 +318,8 @@ export class CampaignHistoryComponent {
   }
 
   private readLabel(row: CrmCampaign): string {
-    const one = row.recipients_read === 1;
-    if (row.channel === 'email') return one ? 'apertura' : 'aperturas';
-    return one ? 'leído' : 'leídos';
+    const { one, many } = CAMPAIGN_CHANNEL_COPY[row.channel].read;
+    return row.recipients_read === 1 ? one : many;
   }
 
   protected figures(row: CrmCampaign): Array<{ label: string; value: string | number; bad?: boolean }> {
@@ -333,9 +333,9 @@ export class CampaignHistoryComponent {
       { label: row.recipients_total === 1 ? 'destinatario' : 'destinatarios', value: row.recipients_total },
       { label: row.recipients_sent === 1 ? 'enviado' : 'enviados', value: row.recipients_sent },
       { label: row.recipients_delivered === 1 ? 'entregado' : 'entregados', value: row.recipients_delivered ?? 0 },
-      ...(row.channel === 'sms'
-        ? []
-        : [{ label: this.readLabel(row), value: row.recipients_read ?? 0 }]),
+      ...(CAMPAIGN_CHANNEL_COPY[row.channel].reads
+        ? [{ label: this.readLabel(row), value: row.recipients_read ?? 0 }]
+        : []),
       { label: row.recipients_failed === 1 ? 'fallido' : 'fallidos', value: row.recipients_failed, bad: row.recipients_failed > 0 },
       ...(row.recipients_pending ? [{ label: 'en proceso', value: row.recipients_pending }] : []),
       cost,

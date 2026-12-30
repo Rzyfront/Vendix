@@ -7,6 +7,7 @@ import { GlobalPrismaService } from '../../prisma/services/global-prisma.service
 import { RequestContextService } from '../../common/context/request-context.service';
 import { MessagingService } from '../messaging.service';
 import {
+  MessagingChannel,
   MessagingMediaType,
   OutboundMessage,
   OutboundCarouselCard,
@@ -27,7 +28,12 @@ import { optedOutWhileWaiting } from '../../domains/store/customers/crm/contact-
 import { CrmInboxEventsService } from '../events/crm-inbox-events.service';
 import { CampaignEmailRendererRegistry } from './campaign-email-renderer.registry';
 
-const SENDABLE_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
+/** Complete on purpose: a new channel must say whether this queue delivers it. */
+const SENDABLE_CHANNELS: Record<MessagingChannel, boolean> = {
+  whatsapp: true,
+  sms: true,
+  email: true,
+};
 /** The links of a message that waited longer than this are signed again. */
 const FRESH_LINKS_MS = 30 * 60 * 1000;
 const MEDIA_URL_TTL_SECONDS = 60 * 60;
@@ -86,9 +92,7 @@ export class CrmOutboundProcessor extends WorkerHost {
       !message ||
       (message.status !== 'queued' && message.status !== 'sending') ||
       message.direction !== 'outbound' ||
-      !SENDABLE_CHANNELS.includes(
-        message.channel as (typeof SENDABLE_CHANNELS)[number],
-      )
+      !SENDABLE_CHANNELS[message.channel as MessagingChannel]
     ) {
       this.logger.warn(
         `Skipping crm-outbound job for message ${messageId}: ${message ? `${message.direction}/${message.channel}/${message.status}` : 'not found'}`,
