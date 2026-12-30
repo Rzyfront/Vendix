@@ -29,6 +29,7 @@ import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/i
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../../../../../shared/utils/date.util';
 import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
+import { ImportResultLinksComponent } from '../../../components/import-result-links/import-result-links.component';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
 import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
 import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
@@ -91,6 +92,7 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
     ButtonComponent,
     IconComponent,
     ImportOriginalFileComponent,
+    ImportResultLinksComponent,
     ImportVexComponent,
     RouterLink,
   ],
@@ -241,6 +243,8 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                 }}</app-button>
               }
             </div>
+
+            <app-import-result-links [run]="run" />
 
             @if (canDownloadErrors() || canDownloadImported()) {
               <div class="flex flex-wrap gap-x-2 gap-y-1">

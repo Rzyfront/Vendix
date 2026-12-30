@@ -59,6 +59,7 @@ import {
 // su fuente es `table.component.ts`, que además es donde vive la semántica
 // tri-estado que este panel replica para la página visible.
 import type { RowSelectionState } from '../../../../../shared/components/table/table.component';
+import { ImportRunChipComponent } from '../../settings/imports/components/import-result-links/import-run-chip.component';
 import { Product, ProductState } from '../interfaces';
 import { BulkCatalogFiltersComponent } from './bulk-catalog-filters.component';
 import {
@@ -110,6 +111,7 @@ export const BULK_SELECTION_STATE_OPTIONS: SelectorOption[] = [
     ButtonComponent,
     CardComponent,
     IconComponent,
+    ImportRunChipComponent,
     InputsearchComponent,
     MultiSelectorComponent,
     PaginationComponent,
@@ -384,6 +386,11 @@ export class BulkSelectionPanelComponent {
         .map(Number),
       without_category: values.includes(WITHOUT_CATEGORY_VALUE),
     });
+  }
+
+  /** Quita el chip «Importación #N»; los demás filtros siguen. */
+  onImportRunRemoved(): void {
+    this.filters.set({ ...this.filters(), import_run: '' });
   }
 
   onClearFilters(): void {

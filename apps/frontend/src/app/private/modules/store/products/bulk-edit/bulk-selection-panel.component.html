@@ -77,6 +77,10 @@
         />
       }
 
+      @if (filters().import_run; as run) {
+        <app-import-run-chip [publicId]="run" (removed)="onImportRunRemoved()" />
+      }
+
       <!-- QUI-1410 — el resto de filtros y las etiquetas de lo activo. -->
       <app-bulk-catalog-filters
         [filters]="filters()"

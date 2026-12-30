@@ -187,3 +187,22 @@ describe('ProductQueryDto — filtros booleanos de query (QUI-742, ValidationPip
     });
   });
 });
+
+/** e2-11 — «Ver productos importados» manda `?import_run=` a la lista. */
+describe('ProductQueryDto.import_run (ValidationPipe real)', () => {
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transformOptions: { enableImplicitConversion: true },
+  });
+  const transform = (payload: Record<string, unknown>) =>
+    pipe.transform(payload, { type: 'query', metatype: ProductQueryDto });
+
+  it('acepta el id público de una importación y rechaza lo que no lo es', async () => {
+    const import_run = '3f0c2b54-8a51-4c0e-9d7e-5a1b0c9d2e11';
+    expect((await transform({ import_run })).import_run).toBe(import_run);
+    expect((await transform({})).import_run).toBeUndefined();
+    await expect(transform({ import_run: '12' })).rejects.toMatchObject({ status: 400 });
+  });
+});

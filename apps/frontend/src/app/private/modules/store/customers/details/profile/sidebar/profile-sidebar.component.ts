@@ -51,6 +51,7 @@ import {
   safeAdUrl,
 } from '../../../crm/shared/crm.utils';
 import type { CreateCustomerRequest } from '../../../models/customer.model';
+import { ImportCreatedBadgeComponent } from '../../../../settings/imports/components/import-created-badge/import-created-badge.component';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { getTaxRegimeLabel } from './customer-fiscal-labels';
 import { CustomerProfileSideGroupComponent } from './profile-side-group.component';
@@ -93,6 +94,7 @@ const EDIT_BUTTON =
     CustomerLocationsComponent,
     CustomerModalComponent,
     CustomerProfileSideGroupComponent,
+    ImportCreatedBadgeComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
@@ -101,6 +103,8 @@ const EDIT_BUTTON =
       <div class="flex justify-center py-8"><app-spinner></app-spinner></div>
     } @else if (store.customer(); as customer) {
       <div class="flex flex-col">
+        <app-import-created-badge class="px-1" entity="customers" [entityId]="customer.id" />
+
         <!-- Datos fiscales y facturación -->
         <app-customer-profile-side-group
           title="Datos fiscales y facturación"

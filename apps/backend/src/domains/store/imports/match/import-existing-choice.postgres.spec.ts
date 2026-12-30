@@ -20,6 +20,7 @@ import { ImportArchiveRepository } from '../archive/import-archive.repository';
 import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
 import { versionedS3 } from '../archive/import-archive.world-spec';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
+import { type ImportRunEntity, importRunEntitiesWhere } from '../common/import-run-entities.filter';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
@@ -312,6 +313,10 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   };
   const stockOf = async (product_id: number, product_variant_id: number | null = null): Promise<number> =>
     (await db().stock_levels.findMany({ where: { product_id, product_variant_id } })).reduce((sum: number, l: any) => sum + Number(l.quantity_on_hand), 0);
+
+  /** «Ver lo importado»: the filter of the list over what the real load wrote (e2-11). */
+  const imported = (store: SpecStore, p: Preview, entity: ImportRunEntity = 'products') =>
+    importRunEntitiesWhere(db(), store.store_id, p.run.public_id, entity);
 
   /** Everything the person sees of the records, without dates. */
   const photo = async (table: 'products' | 'users' | 'suppliers', ids: number[]): Promise<any[]> => {
@@ -832,6 +837,8 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
 
     const { counters } = await load(a, p);
     expect(counters).toMatchObject({ updated: 2, skipped: 1, errors: 0 });
+    // SKU and «Cantidad» only: the two counted, and not the one that already had it.
+    expect(await imported(a, p)).toEqual({ id: { gte: more.id, lte: less.id } });
     expect([await stockOf(more.id), await stockOf(less.id), await stockOf(same.id)]).toEqual([12, 3, 7]);
     const entries = await entriesOf(a, p, 2);
     expect(entries).toHaveLength(2);
@@ -896,7 +903,9 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
     const price = async () => Number((await db().products.findUnique({ where: { id: old.id } })).base_price);
     expect([await price(), await stockOf(old.id)]).toEqual([1_500, 12]);
+    expect(await imported(a, p)).toEqual({ id: { in: [old.id] } });
     expect(await undo(a, p)).toBe('reverted');
+    expect(await imported(a, p)).toEqual({ id: { in: [] } });
     expect([await price(), await stockOf(old.id)]).toEqual([1_000, 7]);
   });
 
@@ -2392,6 +2401,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     const check = app.get(ImportStockEntryCheck, { strict: false });
     expect(await inStore(a, async () => check.preview(await runOf(p)))).toMatchObject({ entries_count: 1, total: '3000.00', counts: { surplus: { entries_count: 1 } } });
     expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    expect(await imported(a, p)).toEqual({ id: { in: [parent.id] } });
     const [now, xl] = await variantsOf(parent.id);
     expect([now.id, Number(now.price_override), await stockOf(parent.id, now.id)]).toEqual([s.id, 1_200, 9]);
     expect([xl.attributes, Number(xl.price_override), await stockOf(parent.id, xl.id)]).toEqual([{ Talla: 'XL' }, 1_300, 6]);
@@ -2411,7 +2421,11 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     ]);
     await chooseAll(a, p, 'update');
     expect((await rowsOf(a, p)).map((r) => changed(r).base_price)).toEqual(shown);
-    expect((await load(a, p)).counters).toMatchObject({ errors: 0 });
+    const { counters, items } = await load(a, p);
+    expect(counters).toMatchObject({ errors: 0 });
+    // Only prices of sizes: no item of the product, and it is still in «Ver lo importado».
+    expect(items.map((i) => i.entity)).not.toContain('products');
+    expect(await imported(a, p)).toEqual({ id: { in: [parent.id] } });
     const price = async () => (await variantsOf(parent.id)).map((v) => (v.price_override === null ? null : Number(v.price_override)));
     expect(await price()).toEqual([m === 1_000 ? null : m, s]);
     expect(Number((await db().products.findUnique({ where: { id: parent.id } })).base_price)).toBe(1_000);
@@ -2549,6 +2563,8 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(JSON.stringify(linked)).not.toContain(away.phone);
     expect(JSON.stringify(linked)).not.toContain(away.last_name);
     expect((await load(a, p)).counters).toMatchObject({ created: 0, updated: 1, errors: 0 });
+    expect(await imported(a, p, 'customers')).toEqual({ id: { in: [away.id] } });
+    expect(await imported(b, p, 'customers')).toEqual({ id: { in: [] } });
     const [now] = await photo('users', [away.id]);
     expect(now.store_users.map((l: any) => l.store_id).sort()).toEqual([a.store_id, b.store_id].sort());
     expect({ ...now, store_users: null }).toEqual({ ...before[0], store_users: null });

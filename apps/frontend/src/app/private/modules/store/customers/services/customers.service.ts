@@ -234,6 +234,9 @@ export class CustomersService {
         if (filters?.segment_id) {
             params = params.set('segment_ids', String(filters.segment_id));
         }
+        if (filters?.import_run) {
+            params = params.set('import_run', filters.import_run);
+        }
 
         return this.http.get<PaginatedResponse<Customer>>(this.apiUrl, { params });
     }

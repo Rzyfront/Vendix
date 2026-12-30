@@ -85,6 +85,12 @@ export interface ImportActiveLock {
   public_id?: string;
 }
 
+/** The import that created a record («Creado por la importación #12»). */
+export interface ImportOrigin {
+  public_id: string;
+  number: number;
+}
+
 /** HTTP client of the screen «Historial» (ODD §14.7, §14.11). */
 @Injectable({ providedIn: 'root' })
 export class ImportHistoryApi {
@@ -108,6 +114,15 @@ export class ImportHistoryApi {
     return this.http
       .get<{ data: ImportActiveLock[] }>(`${environment.apiUrl}/store/imports/history`, {
         params: { active: 'true' },
+      })
+      .pipe(map((res) => res.data));
+  }
+
+  /** The import that created this product or customer; `null` when none did (needs `store:imports:read`). */
+  origin(entity: 'products' | 'customers', entityId: number): Observable<ImportOrigin | null> {
+    return this.http
+      .get<{ data: ImportOrigin | null }>(`${environment.apiUrl}/store/imports/origin`, {
+        params: { entity, entity_id: entityId },
       })
       .pipe(map((res) => res.data));
   }

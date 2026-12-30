@@ -178,6 +178,14 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
   // ─── Listo ────────────────────────────────────────────────────────────────
 
+  it('«Ver productos importados» sale en Listo con el filtro de esta importación (e2-11)', async () => {
+    permissions = [...permissions, 'store:products:read', 'store:customers:read'];
+    await open(done());
+    const links = Array.from(el().querySelectorAll('app-import-result-links a'));
+    expect(links.map(clean)).toEqual(['Ver productos importados']);
+    expect(links[0].getAttribute('href')).toBe('/admin/products?usage_nature=all&import_run=imp_test_1');
+  });
+
   // Como dueño, quiero leer en el resultado que falta inventario en mi
   // contabilidad y qué hacer, para no enterarme al cerrar el mes.
   describe('Inventario que falta o que espera (u5-33)', () => {
