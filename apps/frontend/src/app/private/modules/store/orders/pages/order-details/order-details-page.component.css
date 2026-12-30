@@ -539,6 +539,11 @@ span {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
   }
+
+  /* Con un número impar de tarjetas, la última no deja un hueco al lado. */
+  .shipping-history-grid > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
 }
 
 /* ── Ítems de la Orden (items-orden-stitch) ─────────────────────────────
@@ -1408,16 +1413,14 @@ app-tooltip.od-action-tip {
   /* Ítems y, tras ellos por orden del DOM, Gestión de envío, Plan de
      cuotas y Despacho/Remisiones (como develop: antes del progreso). */
   .od-o-items { order: -5; }
-  .od-o-progress { order: -4; }
-  /* Como en develop: tras el progreso y ANTES de Acciones y Resumen va el
-     bloque contiguo de la columna derecha (experiencia, factura electrónica,
+  /* QUI-1520: Acciones y Resumen de pago van al frente. */
+  .od-o-actions { order: -4; }
+  .od-o-payment { order: -3; }
+  /* Bloque contiguo de la columna derecha (experiencia, factura electrónica,
      envío, entrega, cancelación, reembolso, aviso FE→NC e historial de
-     reembolsos). Mismo order que el progreso: el DOM conserva su secuencia de
-     develop, así el aviso FE→NC y los reembolsos quedan en su posición
-     relativa de siempre. */
-  .od-o-flow { order: -4; }
-  .od-o-actions { order: -3; }
-  .od-o-payment { order: -2; }
+     reembolsos), en su secuencia del DOM. */
+  .od-o-flow { order: -2; }
+  /* Progreso (contraído), vendedor e historial. */
   .od-o-history { order: -1; }
 
   /* Progreso, Acciones y Resumen: mismo título que Stitch (gris, versalitas). */

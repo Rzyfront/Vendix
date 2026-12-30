@@ -41,8 +41,24 @@ export interface OrderAppliedCouponView {
       [class.p-2.5]="compact()"
       [class.p-3]="!compact()"
     >
+      @if (collapsible()) {
+        <button
+          type="button"
+          class="flex w-full items-center gap-1.5 rounded text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          [attr.aria-expanded]="open()"
+          data-testid="order-coupon-toggle"
+          (click)="expanded.set(!expanded())"
+        >
+          <app-icon name="ticket" [size]="14" class="text-primary flex-shrink-0"></app-icon>
+          <span class="min-w-0 truncate font-semibold text-text-primary">Cupón o código promocional</span>
+          <span class="ml-auto flex-shrink-0 text-text-secondary">{{ appliedCoupon()?.code || 'Ninguno' }}</span>
+          <app-icon [name]="open() ? 'chevron-up' : 'chevron-down'" [size]="14" class="flex-shrink-0 text-text-secondary"></app-icon>
+        </button>
+      }
+
+      @if (open()) {
       <div class="flex items-center justify-between gap-2 mb-2">
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1.5" [class.sr-only]="collapsible()">
           <app-icon
             name="ticket"
             [size]="14"
@@ -55,7 +71,7 @@ export interface OrderAppliedCouponView {
         @if (appliedCoupon() && !showReplaceInput()) {
           <button
             type="button"
-            class="text-[11px] font-medium text-primary hover:underline disabled:opacity-50"
+            class="ml-auto text-[11px] font-medium text-primary hover:underline disabled:opacity-50"
             [disabled]="isLoading() || disabled()"
             (click)="openReplace()"
           >
@@ -166,6 +182,8 @@ export interface OrderAppliedCouponView {
         </div>
       }
 
+      }
+
       @if (errorMessage(); as err) {
         <p class="mt-1.5 text-xs font-medium text-error" role="alert">
           {{ err }}
@@ -182,6 +200,12 @@ export class OrderCouponSectionComponent {
   readonly compact = input<boolean>(false);
   /** `false` cuando la pantalla ya muestra el valor del cupón en su resumen. */
   readonly showAmount = input<boolean>(true);
+
+  /** `true` = una sola línea que se abre al tocarla (detalle de la orden, QUI-1520). */
+  readonly collapsible = input<boolean>(false);
+  readonly expanded = signal(false);
+  /** Un error del cupón la deja abierta: hay que corregir el código. */
+  readonly open = computed(() => !this.collapsible() || this.expanded() || !!this.errorMessage());
 
   readonly applyCoupon = output<string>();
   readonly removeCoupon = output<void>();
@@ -268,6 +292,7 @@ export class OrderCouponSectionComponent {
       untracked(() => {
         this.couponCode.set('');
         this.showReplaceInput.set(false);
+        this.expanded.set(false);
       });
     });
   }

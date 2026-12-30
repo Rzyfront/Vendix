@@ -318,6 +318,7 @@
 **/orders/bulk/orders-bulk-print.service.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
+**/orders/components/order-coupon-section/order-coupon-section.collapsible.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
 **/orders/components/order-dispatch-flow/order-dispatch-flow.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
@@ -346,6 +347,7 @@
 **/orders/pages/order-details/order-details-page.kitchen-live.spec.ts
 **/orders/pages/order-details/order-details-page.partial-cancel.spec.ts
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
+**/orders/pages/order-details/order-details-page.payment-seal.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
 **/orders/pages/order-details/order-details-page.shipping-quote.spec.ts
@@ -400,6 +402,7 @@
 **/payment-center/components/held-notices/held-notices.component.spec.ts
 **/payment-center/components/notice-sources/notice-sources.component.spec.ts
 **/payment-center/components/order-auto-finish-note/order-auto-finish-note.component.spec.ts
+**/payment-center/components/order-payment-seal/order-payment-seal.component.spec.ts
 **/payment-center/components/payment-disclaimer/payment-disclaimer.component.spec.ts
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts

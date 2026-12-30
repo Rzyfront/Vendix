@@ -308,8 +308,12 @@
         </div>
       }
       <!-- Order summary strip: channel + delivery + credit (ultra-thin) -->
-      <div class="od-strip bg-surface border border-border rounded-lg px-3 py-1 mb-2">
-        <div class="od-strip-row flex items-center gap-2.5 text-[11px]">
+      <div
+        class="od-strip flex flex-wrap items-center gap-x-3 gap-y-1.5 border rounded-lg px-3 py-1 mb-2"
+        [ngClass]="paymentSealTint() || 'bg-surface border-border'"
+        data-testid="order-summary-strip"
+      >
+        <div class="od-strip-row flex min-w-0 basis-full sm:basis-0 grow items-center gap-2.5 text-[11px]">
           <span
             class="od-strip-label text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
             >Resumen de compra</span
@@ -474,14 +478,17 @@
             </div>
           }
         </div>
+        @if (paymentSeal(); as seal) {
+          <app-order-payment-seal class="shrink-0" [seal]="seal" data-testid="order-strip-seal" />
+        }
       </div>
 
       <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
            cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
            Cliente → Estación/Mesa y notas/Citas/Pedido programado → Ítems →
            Gestión de envío, Plan de cuotas y Despacho/Remisiones (también
-           .od-o-items, tras Ítems por orden del DOM) → Progreso → Acciones →
-           Resumen → Historial → resto. -->
+           .od-o-items, tras Ítems por orden del DOM) → Acciones → Resumen de
+           pago → bloque de flujo → Progreso, vendedor e Historial → resto. -->
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-3 lg:gap-5">
         <!-- ═══ COLUMNA IZQUIERDA ═══ -->
         <div class="od-col flex flex-col gap-3">
@@ -2071,6 +2078,29 @@
             </app-card>
           }
 
+          <!-- 4. PROGRESO DE LA ORDEN (QUI-1520: contraído, junto a vendedor e historial) -->
+          <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" data-testid="order-progress-card">
+            <h2 class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider">
+              <button
+                type="button"
+                class="oi-focus flex w-full items-center gap-2 rounded text-left uppercase tracking-wider"
+                [attr.aria-expanded]="progressOpen()"
+                aria-controls="order-progress-steps"
+                data-testid="order-progress-toggle"
+                (click)="progressOpen.set(!progressOpen())"
+              >
+                <app-icon [name]="progressOpen() ? 'chevron-down' : 'chevron-right'" [size]="16" class="shrink-0 text-text-secondary" />
+                <span class="shrink-0">Progreso de la Orden</span>
+                <span class="ml-auto min-w-0 truncate text-xs font-medium normal-case tracking-normal text-text-secondary" data-testid="order-progress-summary">{{ progressSummary() }}</span>
+              </button>
+            </h2>
+            <div id="order-progress-steps">
+              @if (progressOpen()) {
+                <app-timeline class="mt-3 block" [steps]="lifecycle_steps_timeline()" [collapsible]="false" />
+              }
+            </div>
+          </app-card>
+
           <!-- QUI-1284 — Vendedor y quién cobró, datos separados. -->
           @if (sellerName() || collectorNames().length > 0 || canCorrectSeller()) {
             <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" data-testid="order-seller-card">
@@ -2575,676 +2605,6 @@
         <div class="od-col flex flex-col gap-3 lg:pt-0 pt-1">
           <!-- Gestión de envío consolidada en la card "Gestión de Envío" (columna izquierda). -->
 
-          <!-- 4. PROGRESO DE LA ORDEN -->
-          <app-card class="od-o-progress" shadow="sm" [responsivePadding]="true">
-            <h2
-              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
-            >
-              Progreso de la Orden
-            </h2>
-
-            <app-timeline
-              [steps]="lifecycle_steps_timeline()"
-              [collapsible]="true"
-              expand_label="Ver progreso completo"
-              collapse_label="Ocultar progreso"
-            />
-          </app-card>
-
-          <!-- EXPERIENCIA DE COMPRA (solo lectura; solo si el cliente ya calificó) -->
-          @if (orderReview(); as review) {
-          <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
-            <h2
-              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
-            >
-              Experiencia de compra
-            </h2>
-              <div class="flex flex-col gap-2">
-                <div
-                  class="flex items-center gap-0.5"
-                  role="img"
-                  [attr.aria-label]="review.rating + ' de 5 estrellas'"
-                >
-                  @for (n of reviewStars; track n) {
-                    <app-icon
-                      name="star"
-                      [size]="16"
-                      [class]="n <= review.rating ? 'text-warning fill-warning' : 'text-gray-300'"
-                    />
-                  }
-                </div>
-                @if (reviewQuickTagLabel()) {
-                  <p class="text-sm font-medium text-gray-900">
-                    {{ reviewQuickTagLabel() }}
-                  </p>
-                }
-                @if (review.comment) {
-                  <p class="text-sm text-gray-700 whitespace-pre-line">
-                    {{ review.comment }}
-                  </p>
-                }
-                <p class="text-xs text-gray-500">
-                  {{ reviewDateLabel() }}
-                  @if (reviewSourceLabel()) {
-                    · {{ reviewSourceLabel() }}
-                  }
-                </p>
-              </div>
-          </app-card>
-          }
-
-          <!-- 5. FACTURA ELECTRÓNICA -->
-          <!-- Acceso rápido a la factura de esta orden con la misma capacidad
-               que el módulo de Facturación: los chips de abajo salen de
-               `fiscalStatusCells()`, la misma función pura que pinta el modal
-               reutilizado (`vendix-invoice-detail`, montado más abajo), y
-               "Ver detalle" abre ESE modal — nunca una reimplementación. Sólo
-               para quien está emitiendo en producción ante la DIAN, o para una
-               orden con factura YA ACEPTADA (número y CUFE son registro fiscal
-               y no se esconden). Dentro de una tienda en producción la tarjeta
-               muestra la factura en cualquier estado —rechazada, pendiente o
-               en contingencia—, que es cuando más falta hace entrar a mirarla.
-               Set de pruebas, habilitación en trámite o tienda sin
-               configuración DIAN y sin factura aceptada: la tarjeta no
-               existe. -->
-          @if (showElectronicInvoiceCard()) {
-            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
-              <h2
-                class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
-              >
-                Factura Electrónica
-              </h2>
-              @if (invoiceLocked()) {
-                <!-- Píldora corta; la instrucción (nota crédito) va al tooltip. -->
-                <div class="mb-2" role="status">
-                  <app-tooltip [content]="invoiceLockedMessage" color="default" size="sm">
-                    <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="invoice-locked-pill">
-                      <app-badge variant="neutral" size="sm">
-                        <span class="oi-badge-text font-semibold"><app-icon name="lock" [size]="12" />{{ creditInvoiceLabel() ?? 'Facturada' }}</span>
-                      </app-badge>
-                    </span>
-                  </app-tooltip>
-                </div>
-              }
-              <!-- Orden dividida: resumen + una tarjeta por cuenta. Orden
-                   simple: una tarjeta. Cada tarjeta es `app-invoice-status-card`
-                   (número, estado, total, cliente, fecha y sólo íconos con
-                   tooltip); CUFE y chips fiscales viven en el modal de detalle. -->
-              @if (invoiceSplitSummary(); as summary) {
-                <p class="mb-2 text-xs font-semibold text-text-secondary">
-                  {{ summary.invoiced }}/{{ summary.total }} cuentas facturadas ·
-                  {{ summary.amount | currency }}
-                </p>
-              }
-              <div class="space-y-2">
-                @for (card of invoiceCards(); track card.emitKey) {
-                  <app-invoice-status-card
-                    [data]="card.data"
-                    [notes]="card.notes"
-                    [emitMode]="card.emitMode"
-                    [emitting]="cardEmitting(card)"
-                    [errorMessage]="cardError(card)"
-                    [canCreditNote]="card.canCreditNote"
-                    [pdfLoading]="card.data.invoiceId !== null && pdfBusyId() === card.data.invoiceId"
-                    [printing]="card.data.invoiceId !== null && printBusyId() === card.data.invoiceId"
-                    (viewDetail)="openCardDetail(card)"
-                    (downloadPdf)="downloadCardPdf(card)"
-                    (print)="printCard(card)"
-                    (creditNote)="openCardDetail(card)"
-                    (emitRequested)="emitFromCard(card)"
-                    (viewNote)="openNoteDetail($event)"
-                  />
-                }
-              </div>
-            </app-card>
-          }
-
-          <!-- Modal de detalle de factura reutilizado tal cual del módulo de
-               Facturación: se autohidrata al abrir (`loadInvoice({id})` +
-               `loadDianEvents`) sobre el stub de arriba, así que las 18
-               acciones del módulo (validar, enviar, reintentar, anular, nota
-               crédito/débito, copiar CUFE, QR, PDF, XML, eventos RADIAN…) son
-               las MISMAS del módulo, no una copia. Depende del feature NgRx
-               `invoicing` que la ruta `orders/:id` provee
-               (`store_admin.routes.ts`). -->
-          @defer (when showInvoiceDetailModal()) {
-            @if (showInvoiceDetailModal()) {
-              <vendix-invoice-detail
-                [isOpen]="showInvoiceDetailModal()"
-                [invoice]="detailInvoice()"
-                (isOpenChange)="onInvoiceDetailModalChange($event)"
-              />
-            }
-          }
-
-          <!-- 6. FLOW METADATA CARDS -->
-
-          <!-- Shipping Info Card -->
-          @if (
-            flowMetadata().tracking_number ||
-            flowMetadata().carrier ||
-            flowMetadata().shipping_notes
-          ) {
-            <div
-              class="od-o-flow bg-blue-50 rounded-xl border border-blue-200 p-4 shadow-sm"
-            >
-              <h3
-                class="text-xs font-bold text-blue-800 uppercase tracking-wider mb-3 flex items-center gap-2"
-              >
-                <app-icon
-                  name="truck"
-                  size="14"
-                  class="text-blue-600"
-                ></app-icon>
-                Información de Envío
-              </h3>
-              <div class="space-y-2 text-sm">
-                @if (flowMetadata().tracking_number) {
-                  <div class="flex items-center gap-2">
-                    <span class="text-blue-600 font-medium">Rastreo:</span>
-                    <span class="text-blue-900 font-mono">{{
-                      flowMetadata().tracking_number
-                    }}</span>
-                  </div>
-                }
-                @if (flowMetadata().carrier) {
-                  <div class="flex items-center gap-2">
-                    <span class="text-blue-600 font-medium"
-                      >Transportista:</span
-                    >
-                    <span class="text-blue-900">{{
-                      flowMetadata().carrier
-                    }}</span>
-                  </div>
-                }
-                @if (flowMetadata().shipping_notes) {
-                  <div class="text-blue-700 text-xs mt-2">
-                    {{ flowMetadata().shipping_notes }}
-                  </div>
-                }
-              </div>
-            </div>
-          }
-
-          <!-- Delivery Info Card -->
-          @if (flowMetadata().delivered_to || flowMetadata().delivery_notes) {
-            <div
-              class="od-o-flow bg-green-50 rounded-xl border border-green-200 p-4 shadow-sm"
-            >
-              <h3
-                class="text-xs font-bold text-green-800 uppercase tracking-wider mb-3 flex items-center gap-2"
-              >
-                <app-icon
-                  name="package"
-                  size="14"
-                  class="text-green-600"
-                ></app-icon>
-                Información de Entrega
-              </h3>
-              <div class="space-y-2 text-sm">
-                @if (flowMetadata().delivered_to) {
-                  <div class="flex items-center gap-2">
-                    <span class="text-green-600 font-medium"
-                      >Recibido por:</span
-                    >
-                    <span class="text-green-900">{{
-                      flowMetadata().delivered_to
-                    }}</span>
-                  </div>
-                }
-                @if (flowMetadata().delivery_notes) {
-                  <div class="text-green-700 text-xs mt-2">
-                    {{ flowMetadata().delivery_notes }}
-                  </div>
-                }
-              </div>
-            </div>
-          }
-
-          <!-- Cancellation Info Card -->
-          @if (
-            orderData.state === "cancelled" &&
-            flowMetadata().cancellation_reason
-          ) {
-            <div
-              class="od-o-flow bg-red-50 rounded-xl border border-red-200 p-4 shadow-sm"
-            >
-              <h3
-                class="text-xs font-bold text-red-800 uppercase tracking-wider mb-3 flex items-center gap-2"
-              >
-                <app-icon
-                  name="x-circle"
-                  size="14"
-                  class="text-red-600"
-                ></app-icon>
-                Orden Cancelada
-              </h3>
-              <p class="text-sm text-red-700">
-                {{ flowMetadata().cancellation_reason }}
-              </p>
-            </div>
-          }
-
-          <!-- Refund Info Card -->
-          @if (
-            orderData.state === "refunded" &&
-            (flowMetadata().refund_reason || flowMetadata().refund_amount)
-          ) {
-            <div
-              class="od-o-flow bg-orange-50 rounded-xl border border-orange-200 p-4 shadow-sm"
-              data-testid="refund-info-card"
-            >
-              <h3
-                class="text-xs font-bold text-orange-800 uppercase tracking-wider mb-3 flex items-center gap-2"
-              >
-                <app-icon
-                  name="rotate-ccw"
-                  size="14"
-                  class="text-orange-600"
-                ></app-icon>
-                Reembolso Procesado
-              </h3>
-              <div class="space-y-2 text-sm">
-                @if (flowMetadata().refund_amount) {
-                  <div class="flex items-center gap-2">
-                    <span class="text-orange-600 font-medium">Monto:</span>
-                    <span class="text-orange-900 font-bold">{{
-                      flowMetadata().refund_amount | currency
-                    }}</span>
-                  </div>
-                }
-                @if (flowMetadata().refund_reason) {
-                  <p class="text-orange-700">
-                    {{ flowMetadata().refund_reason }}
-                  </p>
-                }
-              </div>
-            </div>
-          }
-
-          <!-- CP-REFUND-FLOW-REDESIGN paso 8 — aviso obligatorio FE→NC
-               (paso 7): con FE aceptada y reembolso sin NC que lo cubra, se
-               avisa e invita con 1 clic a emitir la nota (flujo B.3, nunca
-               automática). -->
-          @if (feNotice(); as notice) {
-            <div
-              role="alert"
-              class="od-o-flow bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm flex items-start gap-3"
-              data-testid="fe-nc-notice"
-            >
-              <app-icon
-                name="alert-triangle"
-                size="18"
-                class="text-amber-600 mt-0.5 flex-shrink-0"
-              ></app-icon>
-              <div class="flex-1 min-w-0">
-                <p class="text-sm font-bold text-amber-900">
-                  Factura electrónica emitida — falta la nota crédito
-                </p>
-                <p class="text-xs text-amber-800 mt-1">
-                  {{ notice.message }}
-                </p>
-                <div class="mt-3">
-                  <app-button
-                    variant="primary"
-                    size="sm"
-                    [disabled]="refundNoteState() !== null"
-                    (clicked)="startFeNoticeNote()"
-                  >
-                    <app-icon slot="icon" name="file-text" size="14"></app-icon>
-                    Emitir nota crédito
-                  </app-button>
-                </div>
-              </div>
-            </div>
-          }
-
-          <!-- QUI-1383: lo que volvió de una entrega parcial ya facturada. -->
-          @if (showsUndeliveredReturns) {
-            <app-undelivered-returns
-              class="od-o-flow"
-              [orderId]="order()?.id ?? null"
-              [refreshKey]="order()"
-              (changed)="onUndeliveredReturnChanged()"
-            />
-          }
-
-          <!-- QUI-1402 — qué se decidió con cada producto devuelto -->
-          <app-order-return-decisions
-            [orderId]="orderData.id"
-            [tick]="returnDecisionsTick()"
-            [canAct]="canDecideReturns()"
-            (changed)="loadData()"
-          />
-
-          <!-- Refund History (for partial refunds or detailed view) -->
-          @if (orderRefunds() && orderRefunds().length > 0) {
-            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true" data-testid="refund-history-card">
-              <h2
-                class="text-xs font-bold text-gray-900 uppercase tracking-wider mb-3 flex items-center gap-2"
-              >
-                <app-icon
-                  name="rotate-ccw"
-                  size="14"
-                  class="text-orange-600"
-                ></app-icon>
-                Historial de Reembolsos
-              </h2>
-              <div class="space-y-2">
-                @for (refund of orderRefunds(); track refund.id) {
-                  <div
-                    class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
-                  >
-                    <div class="flex items-center justify-between mb-1">
-                      <span class="text-sm font-bold text-gray-900">{{
-                        refund.amount | currency
-                      }}</span>
-                      <span
-                        class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
-                        [ngClass]="{
-                          'bg-green-500/20 text-green-600':
-                            refund.state === 'completed',
-                          'bg-yellow-500/20 text-yellow-600':
-                            refund.state === 'processing',
-                          'bg-gray-500/20 text-gray-400':
-                            refund.state !== 'completed' &&
-                            refund.state !== 'processing',
-                        }"
-                      >
-                        {{ refundStateLabel(refund.state) }}
-                      </span>
-                    </div>
-                    @if (refundInterest(refund); as interest) {
-                      <p class="text-xs text-text-secondary mb-1 tabular-nums" data-testid="refund-interest">{{ interest }}</p>
-                    }
-                    @if (refund.order_effect && refund.state === 'completed') {
-                      <app-badge
-                        [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"
-                        size="sm"
-                        data-testid="refund-order-effect"
-                      >
-                        {{ refund.order_effect === 'discount' ? 'Quedó como descuento' : refundedOwedSettled() ? 'Quedó debiendo y ya está al día' : 'Quedó debiendo' }}
-                      </app-badge>
-                    }
-                    @if (moneyRefundDebts().get(refund.id); as debt) {
-                      <div class="mt-2">
-                        @if (debt.blocked_reason) {
-                          <app-tooltip [content]="debt.blocked_reason" color="default" size="sm">
-                            <span
-                              tabindex="0"
-                              class="oi-focus inline-block rounded-xl"
-                              [attr.aria-label]="'Dejar como descuento: ' + debt.blocked_reason"
-                            >
-                              <app-button variant="outline" size="xsm" [disabled]="true">Dejar como descuento</app-button>
-                            </span>
-                          </app-tooltip>
-                        } @else {
-                          <app-button
-                            variant="outline"
-                            size="xsm"
-                            data-testid="refund-as-discount"
-                            (clicked)="openMoneyRefund(debt)"
-                          >
-                            Dejar como descuento
-                          </app-button>
-                        }
-                      </div>
-                    }
-                    @if (
-                      refund.state === "requested" ||
-                      refund.state === "pending_approval" ||
-                      refund.state === "processing"
-                    ) {
-                      <button
-                        type="button"
-                        class="oi-focus mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
-                        [attr.aria-label]="'Resolver manualmente el reembolso de ' + (refund.amount | currency)"
-                        (click)="openResolveRefundModal(refund)"
-                      >
-                        Resolver manualmente
-                      </button>
-                    }
-                    @if (canRetryGatewayRefund(refund)) {
-                      <button
-                        type="button"
-                        class="oi-focus mt-2 ml-2 px-3 py-1.5 text-xs font-semibold rounded-md border border-border text-text-primary disabled:opacity-50"
-                        [disabled]="isProcessingAction()"
-                        [attr.aria-label]="'Pedir otra vez a la pasarela la devolución de ' + (refund.amount | currency)"
-                        data-testid="refund-retry-gateway"
-                        (click)="confirmRetryGatewayRefund(refund)"
-                      >
-                        {{ isProcessingAction() ? "Pidiendo..." : "Pedir otra vez a la pasarela" }}
-                      </button>
-                    }
-                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required && !refund.gateway_response?.gateway_reversed) {
-                      <p
-                        class="mt-2 mb-1 text-xs font-semibold text-warning"
-                        role="status"
-                        data-testid="refund-manual-payout"
-                      >
-                        @if (refund.gateway_response?.customer_credit) {
-                          Este dinero se había abonado con el saldo a favor del cliente. Devuélveselo y luego pulsa «Resolver manualmente».
-                        } @else {
-                          La pasarela no devolvió este dinero{{ refund.gateway_response?.message ? " (" + refund.gateway_response?.message + ")" : "" }}. {{ canRetryGatewayRefund(refund) ? "Pídeselo otra vez, o devuélvelo" : "Devuélvelo" }} a mano al cliente y luego pulsa «Resolver manualmente».
-                        }
-                      </p>
-                    }
-                    @if (refund.state === "processing" && refund.gateway_response?.awaiting_gateway) {
-                      <p
-                        class="mt-2 mb-1 text-xs font-semibold text-warning"
-                        role="status"
-                        data-testid="refund-awaiting-gateway"
-                      >
-                        @if (canRetryGatewayRefund(refund)) {
-                          La pasarela todavía no confirma esta devolución. No la devuelvas aún por otro medio: pulsa «Pedir otra vez a la pasarela» para consultarla. Si ya devolvió, no la paga dos veces.
-                        } @else {
-                          La pasarela todavía no confirma esta devolución. No la pidas otra vez: revisa el pago en la pasarela y, según lo que veas allí, pulsa «Resolver manualmente». Los productos vuelven al inventario solo si la marcas como completada.
-                        }
-                        @if (refund.gateway_response?.late_void_until; as waitUntil) {
-                          Podrás {{ owesCancelledSale(refund) ? "" : "marcarla como «Fallido» o " }}completarla por otro medio desde: {{ storeDateTime(waitUntil) }}.
-                        }
-                      </p>
-                    }
-                    @if (refund.state === "processing" && refund.gateway_response?.gateway_reversed) {
-                      <p
-                        class="mt-2 mb-1 text-xs font-semibold text-warning"
-                        role="status"
-                        data-testid="refund-gateway-reversed"
-                      >
-                        La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada{{ refund.gateway_response?.stock_pending ? ': ahí vuelven los productos al inventario' : '' }}.
-                      </p>
-                    }
-                    @if (refund.gateway_response?.gateway_reversed && refund.state === "failed") {
-                      <p
-                        class="mt-2 mb-1 text-xs font-semibold text-warning"
-                        role="alert"
-                        data-testid="refund-failed-gateway-reversed"
-                      >
-                        Wompi avisó que sí devolvió este dinero. No lo devuelvas otra vez por otro medio.
-                      </p>
-                    }
-                    @if (
-                      refund.gateway_response?.gateway_reversed &&
-                      refund.state === "completed" &&
-                      refund.refund_method !== "gateway" &&
-                      refund.refund_method !== "original_payment"
-                    ) {
-                      <p
-                        class="mt-2 mb-1 text-xs font-semibold text-warning"
-                        role="alert"
-                        data-testid="refund-paid-twice"
-                      >
-                        Wompi también devolvió este pago: el cliente pudo recibir el dinero dos veces. Revísalo con el cliente.
-                      </p>
-                    }
-                    @if (refund.state === "completed" && refund.gateway_response?.stock_pending) {
-                      <p
-                        class="mt-2 mb-1 text-xs font-semibold text-warning"
-                        role="status"
-                        data-testid="refund-stock-pending"
-                      >
-                        El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.
-                      </p>
-                    }
-                    @if (refund.reason) {
-                      <p class="text-xs text-gray-500 mb-1">
-                        {{ refund.reason }}
-                      </p>
-                    }
-                    @if (canPrintRefundTicket(refund)) {
-                      <div class="mt-2 flex flex-wrap items-center gap-2">
-                        <app-button
-                          variant="outline"
-                          size="xsm"
-                          [disabled]="printingRefundId() !== null"
-                          (clicked)="printRefundTicket(refund)"
-                        >
-                          <app-icon
-                            slot="icon"
-                            [name]="printingRefundId() === refund.id ? 'loader-2' : 'printer'"
-                            [size]="13"
-                            [spin]="printingRefundId() === refund.id"
-                          />
-                          {{ printingRefundId() === refund.id ? 'Generando…' : 'Imprimir tiquete' }}
-                        </app-button>
-                      </div>
-                    }
-                    <!-- B.3 — sugerencia de NC con el detalle del reembolso.
-                         1 clic crea la nota; emitirla siempre pregunta. -->
-                    @if (refundNoteCandidateIds().has(refund.id)) {
-                      <div class="mt-2 rounded-lg border border-[var(--color-success)]/40 bg-[var(--color-success)]/10 p-2.5">
-                        @if (refundNoteState()?.refundId === refund.id) {
-                          @if (refundNoteState()?.stage === 'creating') {
-                            <p class="text-xs font-semibold text-text-primary">
-                              Creando nota crédito con el detalle del reembolso…
-                            </p>
-                          } @else if (refundNoteState()?.stage === 'mapping') {
-                            <div class="space-y-3" role="group" aria-label="Seleccionar origen de líneas de la nota crédito">
-                              <p class="text-xs font-semibold text-text-primary">
-                                Seleccione la línea de la factura aceptada que corresponde a cada elemento del reembolso.
-                                No se enviarán precios ni impuestos desde esta pantalla.
-                              </p>
-                              @for (item of refundNoteState()?.mapping?.refund_item_candidates ?? []; track item.refund_item_id) {
-                                <div>
-                                  <label class="mb-1 block text-xs font-medium text-text-secondary" [for]="'refund-source-' + item.refund_item_id">
-                                    {{ item.description }} — origen de factura requerido
-                                  </label>
-                                  <app-selector
-                                    [id]="'refund-source-' + item.refund_item_id"
-                                    [options]="refundMappingOptions(item.source_candidates)"
-                                    [value]="refundSourceChoices()[item.refund_item_id]"
-                                    (valueChange)="setRefundSourceChoice(item.refund_item_id, $event)"
-                                    [required]="true"
-                                    [label]="'Origen para ' + item.description"
-                                    placeholder="Seleccione una línea de la factura"
-                                  />
-                                </div>
-                              }
-                              @if ((refundNoteState()?.mapping?.shipping_source_candidates?.length ?? 0) > 1) {
-                                <div>
-                                  <label class="mb-1 block text-xs font-medium text-text-secondary" for="refund-shipping-source">
-                                    Envío — origen de factura requerido
-                                  </label>
-                                  <app-selector
-                                    id="refund-shipping-source"
-                                    [options]="refundMappingOptions(refundNoteState()!.mapping!.shipping_source_candidates)"
-                                    [value]="refundShippingChoice()"
-                                    (valueChange)="setRefundShippingChoice($event)"
-                                    [required]="true"
-                                    label="Origen de factura para el envío"
-                                    placeholder="Seleccione una línea de envío"
-                                  />
-                                </div>
-                              }
-                              <p class="text-[11px] text-text-secondary" role="status">
-                                La nota conservará los valores fiscales de la factura original; la selección solo identifica sus líneas.
-                              </p>
-                              <div class="flex flex-wrap gap-2">
-                                <app-button variant="ghost" size="sm" (clicked)="dismissRefundNote()">Cancelar</app-button>
-                                <app-button variant="primary" size="sm" [disabled]="!refundMappingReady()" (clicked)="retryRefundNoteWithSources()">
-                                  Crear nota con estas fuentes
-                                </app-button>
-                              </div>
-                            </div>
-                          } @else if (refundNoteState()?.stage === 'issuing') {
-                            <p class="text-xs font-semibold text-text-primary">
-                              Emitiendo {{ refundNoteState()?.noteNumber }} a la DIAN…
-                            </p>
-                          } @else {
-                            @if (refundNoteState()?.noteId) {
-                              <p class="text-xs font-semibold text-text-primary">
-                                {{ refundNoteState()?.noteNumber }} creada en borrador por {{ refundNoteState()?.noteTotal | currency }}
-                              </p>
-                              <p class="mt-0.5 text-[11px] text-text-secondary">
-                                ¿Desea emitirla ahora? Se valida y se envía a la DIAN de una vez.
-                              </p>
-                            } @else {
-                              <p class="text-xs font-semibold text-text-primary">
-                                No se pudo crear la nota crédito.
-                              </p>
-                            }
-                            @if (refundNoteState()?.error) {
-                              <p class="mt-1 text-[11px] font-semibold text-error">
-                                {{ refundNoteState()?.error }}
-                              </p>
-                            }
-                            <div class="mt-2 flex flex-wrap gap-2">
-                              <app-button
-                                variant="ghost"
-                                size="sm"
-                                (clicked)="dismissRefundNote()"
-                              >
-                                Después
-                              </app-button>
-                              @if (refundNoteState()?.noteId) {
-                                <app-button
-                                  variant="primary"
-                                  size="sm"
-                                  (clicked)="issueRefundNote()"
-                                >
-                                  Emitir ahora
-                                </app-button>
-                              } @else {
-                                <app-button
-                                  variant="primary"
-                                  size="sm"
-                                  (clicked)="retryRefundNote(refund)"
-                                  data-testid="refund-note-retry"
-                                >
-                                  Reintentar
-                                </app-button>
-                              }
-                            </div>
-                          }
-                        } @else {
-                          <p class="text-xs text-text-primary">
-                            ¿Emitir la <strong>nota crédito</strong> de este
-                            reembolso ({{ refund.amount | currency }}) con su mismo detalle?
-                          </p>
-                          <app-button
-                            variant="outline"
-                            size="sm"
-                            [disabled]="refundNoteState() !== null"
-                            (clicked)="startRefundNote(refund)"
-                          >
-                            <app-icon slot="icon" name="receipt" [size]="14" />
-                            Emitir nota crédito
-                          </app-button>
-                        }
-                      </div>
-                    }
-                    <div
-                      class="flex items-center justify-between text-[10px] text-gray-400"
-                    >
-                      <span>{{ refund.refund_items.length || 0 }} item(s)</span>
-                      <span>{{ formatDate(refund.created_at) }}</span>
-                    </div>
-                  </div>
-                }
-              </div>
-            </app-card>
-          }
-
           <!-- 6. ACCIONES DE FLUJO -->
           <app-card class="od-o-actions" shadow="sm" [responsivePadding]="true">
             <h2
@@ -3394,11 +2754,10 @@
 
             @if (canFastTrack()) {
               <div class="mt-4 pt-4 border-t border-border">
-                <!-- Ayuda larga y motivo de bloqueo en tooltip accesible
-                     (antes: párrafo de tres frases y `title` solo con ratón). -->
-                <div class="flex items-start gap-3 p-3 bg-amber-50 rounded-xl border border-amber-200">
+                <!-- QUI-1520 — una sola línea; qué hace (o por qué está bloqueado) va en el tooltip. -->
+                <div class="flex items-center gap-2 px-3 py-2 bg-amber-50 rounded-xl border border-amber-200">
                   <label
-                    class="flex flex-1 items-start gap-3"
+                    class="flex min-w-0 flex-1 items-center gap-2"
                     [class.cursor-pointer]="!fastTrackSplitBlocked()"
                     [class.opacity-60]="fastTrackSplitBlocked()"
                   >
@@ -3407,15 +2766,11 @@
                       [checked]="fastTrackEnabled() && !fastTrackSplitBlocked()"
                       [disabled]="fastTrackSplitBlocked()"
                       (change)="fastTrackEnabled.set($any($event.target).checked)"
-                      class="mt-0.5"
                     />
-                    <span>
-                      <span class="block text-sm font-bold text-amber-800">Procesar orden completa</span>
-                      <span class="block text-xs text-text-secondary mt-0.5">Pago, despacho, entrega y cierre en cadena.</span>
-                    </span>
+                    <span class="truncate text-sm font-bold text-amber-800">Procesar orden completa</span>
                   </label>
                   <app-tooltip
-                    [content]="fastTrackSplitBlocked() ? splitLockedReason : 'Cada paso queda en el historial. Si alguno falla, la orden queda en el último paso completado y puedes reintentar.'"
+                    [content]="fastTrackSplitBlocked() ? splitLockedReason : 'Pago, despacho, entrega y cierre en cadena. Cada paso queda en el historial. Si alguno falla, la orden queda en el último paso completado y puedes reintentar.'"
                     color="default"
                     size="sm"
                     position="left"
@@ -3448,12 +2803,27 @@
           </app-card>
 
           <!-- 8. RESUMEN DE PAGO -->
-          <app-card class="od-o-payment" shadow="sm" [responsivePadding]="true">
+          <app-card
+            class="od-o-payment"
+            shadow="sm"
+            [responsivePadding]="true"
+            [customClasses]="paymentSealCardTint()"
+          >
             <h2
               class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
               Resumen de Pago
             </h2>
+            <!-- QUI-1520 — sello de Vendix: validado o posible estafa. Sin sello, como siempre. -->
+            @if (paymentSeal(); as seal) {
+              <div class="mb-3 space-y-1.5" data-testid="payment-status-seal">
+                <span class="block text-xs font-bold text-text-secondary uppercase">Estado del Pago</span>
+                <app-order-payment-seal [seal]="seal" />
+                @if (seal.status === 'validated' && seal.validated_at) {
+                  <p class="text-xs text-text-secondary">Validado automáticamente el {{ formatDate(seal.validated_at) }}</p>
+                }
+              </div>
+            }
 
             @if (orderData.state === 'cancelled') {
               <div class="space-y-2.5">
@@ -3582,6 +2952,7 @@
                     [isLoading]="isApplyingCoupon()"
                     [errorMessage]="couponError()"
                     [showAmount]="false"
+                    [collapsible]="true"
                     (applyCoupon)="onApplyOrderCoupon($event)"
                     (removeCoupon)="onRemoveOrderCoupon()"
                   />
@@ -4266,6 +3637,660 @@
               </app-button>
             </div>
           </app-card>
+
+          <!-- EXPERIENCIA DE COMPRA (solo lectura; solo si el cliente ya calificó) -->
+          @if (orderReview(); as review) {
+          <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
+            <h2
+              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
+            >
+              Experiencia de compra
+            </h2>
+              <div class="flex flex-col gap-2">
+                <div
+                  class="flex items-center gap-0.5"
+                  role="img"
+                  [attr.aria-label]="review.rating + ' de 5 estrellas'"
+                >
+                  @for (n of reviewStars; track n) {
+                    <app-icon
+                      name="star"
+                      [size]="16"
+                      [class]="n <= review.rating ? 'text-warning fill-warning' : 'text-gray-300'"
+                    />
+                  }
+                </div>
+                @if (reviewQuickTagLabel()) {
+                  <p class="text-sm font-medium text-gray-900">
+                    {{ reviewQuickTagLabel() }}
+                  </p>
+                }
+                @if (review.comment) {
+                  <p class="text-sm text-gray-700 whitespace-pre-line">
+                    {{ review.comment }}
+                  </p>
+                }
+                <p class="text-xs text-gray-500">
+                  {{ reviewDateLabel() }}
+                  @if (reviewSourceLabel()) {
+                    · {{ reviewSourceLabel() }}
+                  }
+                </p>
+              </div>
+          </app-card>
+          }
+
+          <!-- 5. FACTURA ELECTRÓNICA -->
+          <!-- Acceso rápido a la factura de esta orden con la misma capacidad
+               que el módulo de Facturación: los chips de abajo salen de
+               `fiscalStatusCells()`, la misma función pura que pinta el modal
+               reutilizado (`vendix-invoice-detail`, montado más abajo), y
+               "Ver detalle" abre ESE modal — nunca una reimplementación. Sólo
+               para quien está emitiendo en producción ante la DIAN, o para una
+               orden con factura YA ACEPTADA (número y CUFE son registro fiscal
+               y no se esconden). Dentro de una tienda en producción la tarjeta
+               muestra la factura en cualquier estado —rechazada, pendiente o
+               en contingencia—, que es cuando más falta hace entrar a mirarla.
+               Set de pruebas, habilitación en trámite o tienda sin
+               configuración DIAN y sin factura aceptada: la tarjeta no
+               existe. -->
+          @if (showElectronicInvoiceCard()) {
+            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
+              <h2
+                class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
+              >
+                Factura Electrónica
+              </h2>
+              @if (invoiceLocked()) {
+                <!-- Píldora corta; la instrucción (nota crédito) va al tooltip. -->
+                <div class="mb-2" role="status">
+                  <app-tooltip [content]="invoiceLockedMessage" color="default" size="sm">
+                    <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="invoice-locked-pill">
+                      <app-badge variant="neutral" size="sm">
+                        <span class="oi-badge-text font-semibold"><app-icon name="lock" [size]="12" />{{ creditInvoiceLabel() ?? 'Facturada' }}</span>
+                      </app-badge>
+                    </span>
+                  </app-tooltip>
+                </div>
+              }
+              <!-- Orden dividida: resumen + una tarjeta por cuenta. Orden
+                   simple: una tarjeta. Cada tarjeta es `app-invoice-status-card`
+                   (número, estado, total, cliente, fecha y sólo íconos con
+                   tooltip); CUFE y chips fiscales viven en el modal de detalle. -->
+              @if (invoiceSplitSummary(); as summary) {
+                <p class="mb-2 text-xs font-semibold text-text-secondary">
+                  {{ summary.invoiced }}/{{ summary.total }} cuentas facturadas ·
+                  {{ summary.amount | currency }}
+                </p>
+              }
+              <div class="space-y-2">
+                @for (card of invoiceCards(); track card.emitKey) {
+                  <app-invoice-status-card
+                    [data]="card.data"
+                    [notes]="card.notes"
+                    [emitMode]="card.emitMode"
+                    [emitting]="cardEmitting(card)"
+                    [errorMessage]="cardError(card)"
+                    [canCreditNote]="card.canCreditNote"
+                    [pdfLoading]="card.data.invoiceId !== null && pdfBusyId() === card.data.invoiceId"
+                    [printing]="card.data.invoiceId !== null && printBusyId() === card.data.invoiceId"
+                    (viewDetail)="openCardDetail(card)"
+                    (downloadPdf)="downloadCardPdf(card)"
+                    (print)="printCard(card)"
+                    (creditNote)="openCardDetail(card)"
+                    (emitRequested)="emitFromCard(card)"
+                    (viewNote)="openNoteDetail($event)"
+                  />
+                }
+              </div>
+            </app-card>
+          }
+
+          <!-- Modal de detalle de factura reutilizado tal cual del módulo de
+               Facturación: se autohidrata al abrir (`loadInvoice({id})` +
+               `loadDianEvents`) sobre el stub de arriba, así que las 18
+               acciones del módulo (validar, enviar, reintentar, anular, nota
+               crédito/débito, copiar CUFE, QR, PDF, XML, eventos RADIAN…) son
+               las MISMAS del módulo, no una copia. Depende del feature NgRx
+               `invoicing` que la ruta `orders/:id` provee
+               (`store_admin.routes.ts`). -->
+          @defer (when showInvoiceDetailModal()) {
+            @if (showInvoiceDetailModal()) {
+              <vendix-invoice-detail
+                [isOpen]="showInvoiceDetailModal()"
+                [invoice]="detailInvoice()"
+                (isOpenChange)="onInvoiceDetailModalChange($event)"
+              />
+            }
+          }
+
+          <!-- 6. FLOW METADATA CARDS -->
+
+          <!-- Shipping Info Card -->
+          @if (
+            flowMetadata().tracking_number ||
+            flowMetadata().carrier ||
+            flowMetadata().shipping_notes
+          ) {
+            <div
+              class="od-o-flow bg-blue-50 rounded-xl border border-blue-200 p-4 shadow-sm"
+            >
+              <h3
+                class="text-xs font-bold text-blue-800 uppercase tracking-wider mb-3 flex items-center gap-2"
+              >
+                <app-icon
+                  name="truck"
+                  size="14"
+                  class="text-blue-600"
+                ></app-icon>
+                Información de Envío
+              </h3>
+              <div class="space-y-2 text-sm">
+                @if (flowMetadata().tracking_number) {
+                  <div class="flex items-center gap-2">
+                    <span class="text-blue-600 font-medium">Rastreo:</span>
+                    <span class="text-blue-900 font-mono">{{
+                      flowMetadata().tracking_number
+                    }}</span>
+                  </div>
+                }
+                @if (flowMetadata().carrier) {
+                  <div class="flex items-center gap-2">
+                    <span class="text-blue-600 font-medium"
+                      >Transportista:</span
+                    >
+                    <span class="text-blue-900">{{
+                      flowMetadata().carrier
+                    }}</span>
+                  </div>
+                }
+                @if (flowMetadata().shipping_notes) {
+                  <div class="text-blue-700 text-xs mt-2">
+                    {{ flowMetadata().shipping_notes }}
+                  </div>
+                }
+              </div>
+            </div>
+          }
+
+          <!-- Delivery Info Card -->
+          @if (flowMetadata().delivered_to || flowMetadata().delivery_notes) {
+            <div
+              class="od-o-flow bg-green-50 rounded-xl border border-green-200 p-4 shadow-sm"
+            >
+              <h3
+                class="text-xs font-bold text-green-800 uppercase tracking-wider mb-3 flex items-center gap-2"
+              >
+                <app-icon
+                  name="package"
+                  size="14"
+                  class="text-green-600"
+                ></app-icon>
+                Información de Entrega
+              </h3>
+              <div class="space-y-2 text-sm">
+                @if (flowMetadata().delivered_to) {
+                  <div class="flex items-center gap-2">
+                    <span class="text-green-600 font-medium"
+                      >Recibido por:</span
+                    >
+                    <span class="text-green-900">{{
+                      flowMetadata().delivered_to
+                    }}</span>
+                  </div>
+                }
+                @if (flowMetadata().delivery_notes) {
+                  <div class="text-green-700 text-xs mt-2">
+                    {{ flowMetadata().delivery_notes }}
+                  </div>
+                }
+              </div>
+            </div>
+          }
+
+          <!-- Cancellation Info Card -->
+          @if (
+            orderData.state === "cancelled" &&
+            flowMetadata().cancellation_reason
+          ) {
+            <div
+              class="od-o-flow bg-red-50 rounded-xl border border-red-200 p-4 shadow-sm"
+            >
+              <h3
+                class="text-xs font-bold text-red-800 uppercase tracking-wider mb-3 flex items-center gap-2"
+              >
+                <app-icon
+                  name="x-circle"
+                  size="14"
+                  class="text-red-600"
+                ></app-icon>
+                Orden Cancelada
+              </h3>
+              <p class="text-sm text-red-700">
+                {{ flowMetadata().cancellation_reason }}
+              </p>
+            </div>
+          }
+
+          <!-- Refund Info Card -->
+          @if (
+            orderData.state === "refunded" &&
+            (flowMetadata().refund_reason || flowMetadata().refund_amount)
+          ) {
+            <div
+              class="od-o-flow bg-orange-50 rounded-xl border border-orange-200 p-4 shadow-sm"
+              data-testid="refund-info-card"
+            >
+              <h3
+                class="text-xs font-bold text-orange-800 uppercase tracking-wider mb-3 flex items-center gap-2"
+              >
+                <app-icon
+                  name="rotate-ccw"
+                  size="14"
+                  class="text-orange-600"
+                ></app-icon>
+                Reembolso Procesado
+              </h3>
+              <div class="space-y-2 text-sm">
+                @if (flowMetadata().refund_amount) {
+                  <div class="flex items-center gap-2">
+                    <span class="text-orange-600 font-medium">Monto:</span>
+                    <span class="text-orange-900 font-bold">{{
+                      flowMetadata().refund_amount | currency
+                    }}</span>
+                  </div>
+                }
+                @if (flowMetadata().refund_reason) {
+                  <p class="text-orange-700">
+                    {{ flowMetadata().refund_reason }}
+                  </p>
+                }
+              </div>
+            </div>
+          }
+
+          <!-- CP-REFUND-FLOW-REDESIGN paso 8 — aviso obligatorio FE→NC
+               (paso 7): con FE aceptada y reembolso sin NC que lo cubra, se
+               avisa e invita con 1 clic a emitir la nota (flujo B.3, nunca
+               automática). -->
+          @if (feNotice(); as notice) {
+            <div
+              role="alert"
+              class="od-o-flow bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm flex items-start gap-3"
+              data-testid="fe-nc-notice"
+            >
+              <app-icon
+                name="alert-triangle"
+                size="18"
+                class="text-amber-600 mt-0.5 flex-shrink-0"
+              ></app-icon>
+              <div class="flex-1 min-w-0">
+                <p class="text-sm font-bold text-amber-900">
+                  Factura electrónica emitida — falta la nota crédito
+                </p>
+                <p class="text-xs text-amber-800 mt-1">
+                  {{ notice.message }}
+                </p>
+                <div class="mt-3">
+                  <app-button
+                    variant="primary"
+                    size="sm"
+                    [disabled]="refundNoteState() !== null"
+                    (clicked)="startFeNoticeNote()"
+                  >
+                    <app-icon slot="icon" name="file-text" size="14"></app-icon>
+                    Emitir nota crédito
+                  </app-button>
+                </div>
+              </div>
+            </div>
+          }
+
+          <!-- QUI-1383: lo que volvió de una entrega parcial ya facturada. -->
+          @if (showsUndeliveredReturns) {
+            <app-undelivered-returns
+              class="od-o-flow"
+              [orderId]="order()?.id ?? null"
+              [refreshKey]="order()"
+              (changed)="onUndeliveredReturnChanged()"
+            />
+          }
+
+          <!-- QUI-1402 — qué se decidió con cada producto devuelto -->
+          <app-order-return-decisions
+            [orderId]="orderData.id"
+            [tick]="returnDecisionsTick()"
+            [canAct]="canDecideReturns()"
+            (changed)="loadData()"
+          />
+
+          <!-- Refund History (for partial refunds or detailed view) -->
+          @if (orderRefunds() && orderRefunds().length > 0) {
+            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true" data-testid="refund-history-card">
+              <h2
+                class="text-xs font-bold text-gray-900 uppercase tracking-wider mb-3 flex items-center gap-2"
+              >
+                <app-icon
+                  name="rotate-ccw"
+                  size="14"
+                  class="text-orange-600"
+                ></app-icon>
+                Historial de Reembolsos
+              </h2>
+              <div class="space-y-2">
+                @for (refund of orderRefunds(); track refund.id) {
+                  <div
+                    class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
+                  >
+                    <div class="flex items-center justify-between mb-1">
+                      <span class="text-sm font-bold text-gray-900">{{
+                        refund.amount | currency
+                      }}</span>
+                      <span
+                        class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
+                        [ngClass]="{
+                          'bg-green-500/20 text-green-600':
+                            refund.state === 'completed',
+                          'bg-yellow-500/20 text-yellow-600':
+                            refund.state === 'processing',
+                          'bg-gray-500/20 text-gray-400':
+                            refund.state !== 'completed' &&
+                            refund.state !== 'processing',
+                        }"
+                      >
+                        {{ refundStateLabel(refund.state) }}
+                      </span>
+                    </div>
+                    @if (refundInterest(refund); as interest) {
+                      <p class="text-xs text-text-secondary mb-1 tabular-nums" data-testid="refund-interest">{{ interest }}</p>
+                    }
+                    @if (refund.order_effect && refund.state === 'completed') {
+                      <app-badge
+                        [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"
+                        size="sm"
+                        data-testid="refund-order-effect"
+                      >
+                        {{ refund.order_effect === 'discount' ? 'Quedó como descuento' : refundedOwedSettled() ? 'Quedó debiendo y ya está al día' : 'Quedó debiendo' }}
+                      </app-badge>
+                    }
+                    @if (moneyRefundDebts().get(refund.id); as debt) {
+                      <div class="mt-2">
+                        @if (debt.blocked_reason) {
+                          <app-tooltip [content]="debt.blocked_reason" color="default" size="sm">
+                            <span
+                              tabindex="0"
+                              class="oi-focus inline-block rounded-xl"
+                              [attr.aria-label]="'Dejar como descuento: ' + debt.blocked_reason"
+                            >
+                              <app-button variant="outline" size="xsm" [disabled]="true">Dejar como descuento</app-button>
+                            </span>
+                          </app-tooltip>
+                        } @else {
+                          <app-button
+                            variant="outline"
+                            size="xsm"
+                            data-testid="refund-as-discount"
+                            (clicked)="openMoneyRefund(debt)"
+                          >
+                            Dejar como descuento
+                          </app-button>
+                        }
+                      </div>
+                    }
+                    @if (
+                      refund.state === "requested" ||
+                      refund.state === "pending_approval" ||
+                      refund.state === "processing"
+                    ) {
+                      <button
+                        type="button"
+                        class="oi-focus mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
+                        [attr.aria-label]="'Resolver manualmente el reembolso de ' + (refund.amount | currency)"
+                        (click)="openResolveRefundModal(refund)"
+                      >
+                        Resolver manualmente
+                      </button>
+                    }
+                    @if (canRetryGatewayRefund(refund)) {
+                      <button
+                        type="button"
+                        class="oi-focus mt-2 ml-2 px-3 py-1.5 text-xs font-semibold rounded-md border border-border text-text-primary disabled:opacity-50"
+                        [disabled]="isProcessingAction()"
+                        [attr.aria-label]="'Pedir otra vez a la pasarela la devolución de ' + (refund.amount | currency)"
+                        data-testid="refund-retry-gateway"
+                        (click)="confirmRetryGatewayRefund(refund)"
+                      >
+                        {{ isProcessingAction() ? "Pidiendo..." : "Pedir otra vez a la pasarela" }}
+                      </button>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required && !refund.gateway_response?.gateway_reversed) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-manual-payout"
+                      >
+                        @if (refund.gateway_response?.customer_credit) {
+                          Este dinero se había abonado con el saldo a favor del cliente. Devuélveselo y luego pulsa «Resolver manualmente».
+                        } @else {
+                          La pasarela no devolvió este dinero{{ refund.gateway_response?.message ? " (" + refund.gateway_response?.message + ")" : "" }}. {{ canRetryGatewayRefund(refund) ? "Pídeselo otra vez, o devuélvelo" : "Devuélvelo" }} a mano al cliente y luego pulsa «Resolver manualmente».
+                        }
+                      </p>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.awaiting_gateway) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-awaiting-gateway"
+                      >
+                        @if (canRetryGatewayRefund(refund)) {
+                          La pasarela todavía no confirma esta devolución. No la devuelvas aún por otro medio: pulsa «Pedir otra vez a la pasarela» para consultarla. Si ya devolvió, no la paga dos veces.
+                        } @else {
+                          La pasarela todavía no confirma esta devolución. No la pidas otra vez: revisa el pago en la pasarela y, según lo que veas allí, pulsa «Resolver manualmente». Los productos vuelven al inventario solo si la marcas como completada.
+                        }
+                        @if (refund.gateway_response?.late_void_until; as waitUntil) {
+                          Podrás {{ owesCancelledSale(refund) ? "" : "marcarla como «Fallido» o " }}completarla por otro medio desde: {{ storeDateTime(waitUntil) }}.
+                        }
+                      </p>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.gateway_reversed) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-gateway-reversed"
+                      >
+                        La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada{{ refund.gateway_response?.stock_pending ? ': ahí vuelven los productos al inventario' : '' }}.
+                      </p>
+                    }
+                    @if (refund.gateway_response?.gateway_reversed && refund.state === "failed") {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-failed-gateway-reversed"
+                      >
+                        Wompi avisó que sí devolvió este dinero. No lo devuelvas otra vez por otro medio.
+                      </p>
+                    }
+                    @if (
+                      refund.gateway_response?.gateway_reversed &&
+                      refund.state === "completed" &&
+                      refund.refund_method !== "gateway" &&
+                      refund.refund_method !== "original_payment"
+                    ) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-paid-twice"
+                      >
+                        Wompi también devolvió este pago: el cliente pudo recibir el dinero dos veces. Revísalo con el cliente.
+                      </p>
+                    }
+                    @if (refund.state === "completed" && refund.gateway_response?.stock_pending) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-stock-pending"
+                      >
+                        El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.
+                      </p>
+                    }
+                    @if (refund.reason) {
+                      <p class="text-xs text-gray-500 mb-1">
+                        {{ refund.reason }}
+                      </p>
+                    }
+                    @if (canPrintRefundTicket(refund)) {
+                      <div class="mt-2 flex flex-wrap items-center gap-2">
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [disabled]="printingRefundId() !== null"
+                          (clicked)="printRefundTicket(refund)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="printingRefundId() === refund.id ? 'loader-2' : 'printer'"
+                            [size]="13"
+                            [spin]="printingRefundId() === refund.id"
+                          />
+                          {{ printingRefundId() === refund.id ? 'Generando…' : 'Imprimir tiquete' }}
+                        </app-button>
+                      </div>
+                    }
+                    <!-- B.3 — sugerencia de NC con el detalle del reembolso.
+                         1 clic crea la nota; emitirla siempre pregunta. -->
+                    @if (refundNoteCandidateIds().has(refund.id)) {
+                      <div class="mt-2 rounded-lg border border-[var(--color-success)]/40 bg-[var(--color-success)]/10 p-2.5">
+                        @if (refundNoteState()?.refundId === refund.id) {
+                          @if (refundNoteState()?.stage === 'creating') {
+                            <p class="text-xs font-semibold text-text-primary">
+                              Creando nota crédito con el detalle del reembolso…
+                            </p>
+                          } @else if (refundNoteState()?.stage === 'mapping') {
+                            <div class="space-y-3" role="group" aria-label="Seleccionar origen de líneas de la nota crédito">
+                              <p class="text-xs font-semibold text-text-primary">
+                                Seleccione la línea de la factura aceptada que corresponde a cada elemento del reembolso.
+                                No se enviarán precios ni impuestos desde esta pantalla.
+                              </p>
+                              @for (item of refundNoteState()?.mapping?.refund_item_candidates ?? []; track item.refund_item_id) {
+                                <div>
+                                  <label class="mb-1 block text-xs font-medium text-text-secondary" [for]="'refund-source-' + item.refund_item_id">
+                                    {{ item.description }} — origen de factura requerido
+                                  </label>
+                                  <app-selector
+                                    [id]="'refund-source-' + item.refund_item_id"
+                                    [options]="refundMappingOptions(item.source_candidates)"
+                                    [value]="refundSourceChoices()[item.refund_item_id]"
+                                    (valueChange)="setRefundSourceChoice(item.refund_item_id, $event)"
+                                    [required]="true"
+                                    [label]="'Origen para ' + item.description"
+                                    placeholder="Seleccione una línea de la factura"
+                                  />
+                                </div>
+                              }
+                              @if ((refundNoteState()?.mapping?.shipping_source_candidates?.length ?? 0) > 1) {
+                                <div>
+                                  <label class="mb-1 block text-xs font-medium text-text-secondary" for="refund-shipping-source">
+                                    Envío — origen de factura requerido
+                                  </label>
+                                  <app-selector
+                                    id="refund-shipping-source"
+                                    [options]="refundMappingOptions(refundNoteState()!.mapping!.shipping_source_candidates)"
+                                    [value]="refundShippingChoice()"
+                                    (valueChange)="setRefundShippingChoice($event)"
+                                    [required]="true"
+                                    label="Origen de factura para el envío"
+                                    placeholder="Seleccione una línea de envío"
+                                  />
+                                </div>
+                              }
+                              <p class="text-[11px] text-text-secondary" role="status">
+                                La nota conservará los valores fiscales de la factura original; la selección solo identifica sus líneas.
+                              </p>
+                              <div class="flex flex-wrap gap-2">
+                                <app-button variant="ghost" size="sm" (clicked)="dismissRefundNote()">Cancelar</app-button>
+                                <app-button variant="primary" size="sm" [disabled]="!refundMappingReady()" (clicked)="retryRefundNoteWithSources()">
+                                  Crear nota con estas fuentes
+                                </app-button>
+                              </div>
+                            </div>
+                          } @else if (refundNoteState()?.stage === 'issuing') {
+                            <p class="text-xs font-semibold text-text-primary">
+                              Emitiendo {{ refundNoteState()?.noteNumber }} a la DIAN…
+                            </p>
+                          } @else {
+                            @if (refundNoteState()?.noteId) {
+                              <p class="text-xs font-semibold text-text-primary">
+                                {{ refundNoteState()?.noteNumber }} creada en borrador por {{ refundNoteState()?.noteTotal | currency }}
+                              </p>
+                              <p class="mt-0.5 text-[11px] text-text-secondary">
+                                ¿Desea emitirla ahora? Se valida y se envía a la DIAN de una vez.
+                              </p>
+                            } @else {
+                              <p class="text-xs font-semibold text-text-primary">
+                                No se pudo crear la nota crédito.
+                              </p>
+                            }
+                            @if (refundNoteState()?.error) {
+                              <p class="mt-1 text-[11px] font-semibold text-error">
+                                {{ refundNoteState()?.error }}
+                              </p>
+                            }
+                            <div class="mt-2 flex flex-wrap gap-2">
+                              <app-button
+                                variant="ghost"
+                                size="sm"
+                                (clicked)="dismissRefundNote()"
+                              >
+                                Después
+                              </app-button>
+                              @if (refundNoteState()?.noteId) {
+                                <app-button
+                                  variant="primary"
+                                  size="sm"
+                                  (clicked)="issueRefundNote()"
+                                >
+                                  Emitir ahora
+                                </app-button>
+                              } @else {
+                                <app-button
+                                  variant="primary"
+                                  size="sm"
+                                  (clicked)="retryRefundNote(refund)"
+                                  data-testid="refund-note-retry"
+                                >
+                                  Reintentar
+                                </app-button>
+                              }
+                            </div>
+                          }
+                        } @else {
+                          <p class="text-xs text-text-primary">
+                            ¿Emitir la <strong>nota crédito</strong> de este
+                            reembolso ({{ refund.amount | currency }}) con su mismo detalle?
+                          </p>
+                          <app-button
+                            variant="outline"
+                            size="sm"
+                            [disabled]="refundNoteState() !== null"
+                            (clicked)="startRefundNote(refund)"
+                          >
+                            <app-icon slot="icon" name="receipt" [size]="14" />
+                            Emitir nota crédito
+                          </app-button>
+                        }
+                      </div>
+                    }
+                    <div
+                      class="flex items-center justify-between text-[10px] text-gray-400"
+                    >
+                      <span>{{ refund.refund_items.length || 0 }} item(s)</span>
+                      <span>{{ formatDate(refund.created_at) }}</span>
+                    </div>
+                  </div>
+                }
+              </div>
+            </app-card>
+          }
         </div>
       </div>
     </div>

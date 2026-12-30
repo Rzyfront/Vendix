@@ -61,7 +61,6 @@ import {
 } from './order-item-row-summary.util';
 import {
   isOrderRefundableNow,
-  PRE_DELIVERY_REFUND_STATES,
   refundUnavailableMessage,
 } from './order-refund-availability.util';
 import {
@@ -86,6 +85,11 @@ import {
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
+import {
+  OrderPaymentSealComponent,
+  OrderPaymentSealsReader,
+} from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
+import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
 import { agreedPaymentLabel, orderChatOrigin } from './order-chat-origin.util';
 import {
   canCorrectOrderSeller,
@@ -105,7 +109,7 @@ import {
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { REPLACE_ORDER_PARAM } from '../../../pos/utils/credit-sale-replacement.util';
-import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer } from 'rxjs';
 import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
@@ -1683,6 +1687,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     DeliveredItemCancellationComponent,
     OrderPaymentModalComponent,
     OrderCouponSectionComponent,
+    OrderPaymentSealComponent,
     CreditInvoiceModalComponent,
     CustomerHolderCompletionModalComponent,
     OrderItemsEditModalComponent,
@@ -1729,6 +1734,27 @@ export class OrderDetailsPageComponent {
   private vexiHosts = inject(VexiUiHostRegistry);
   orderId: string | null = null;
   order = signal<Order | null>(null);
+
+  // QUI-1520 — sello de Vendix de esta orden; se vuelve a leer con cada relectura.
+  private readonly sealsReader = inject(OrderPaymentSealsReader);
+  private readonly paymentSeals = toSignal(
+    toObservable(this.order).pipe(switchMap((order) => this.sealsReader.read(order ? [order] : []))),
+    { initialValue: new Map<number, OrderPaymentSeal>() as ReadonlyMap<number, OrderPaymentSeal> },
+  );
+  readonly paymentSeal = computed(() => this.paymentSeals().get(Number(this.order()?.id)) ?? null);
+  /** Fondo y borde de la franja y del «Resumen de pago»; vacío sin sello. */
+  readonly paymentSealTint = computed(() => {
+    const seal = this.paymentSeal();
+    if (!seal) return '';
+    return seal.status === 'validated' ? 'bg-success/10 border-success/25' : 'bg-warning/10 border-warning/25';
+  });
+  /** El mismo tinte por encima del fondo propio de `app-card` (clases literales para Tailwind). */
+  readonly paymentSealCardTint = computed(() => {
+    const seal = this.paymentSeal();
+    if (!seal) return '';
+    return seal.status === 'validated' ? '!bg-success/10 !border-success/25' : '!bg-warning/10 !border-warning/25';
+  });
+  readonly progressOpen = signal(false);
 
   // Tarjeta "Experiencia de compra" (solo lectura).
   readonly orderReview = computed(() => this.order()?.order_review ?? null);
@@ -2401,27 +2427,13 @@ export class OrderDetailsPageComponent {
   );
   showRefundModal = signal(false);
 
-  /** QUI-1397 — «Devolver solo dinero» y «Dejar como descuento». */
+  /** QUI-1397 — «Dejar como descuento» lo que una devolución quedó debiendo. */
   readonly showMoneyRefundModal = signal(false);
   readonly moneyRefundDebt = signal<MoneyRefundDebt | null>(null);
   /** Devoluciones que dejaron deuda, por id de reembolso. Las calcula el servidor. */
   readonly moneyRefundDebts = signal<ReadonlyMap<number, MoneyRefundOptions['debts'][number]>>(
     new Map(),
   );
-  readonly canRefundMoney = computed(() => {
-    const order = this.order();
-    return (
-      !!order &&
-      !order.active_financial_split_id &&
-      (PRE_DELIVERY_REFUND_STATES.includes(order.state) ||
-        order.state === 'delivered' ||
-        order.state === 'finished') &&
-      (order.payments ?? []).some((payment) =>
-        ['succeeded', 'captured', 'partially_refunded'].includes(payment.state),
-      ) &&
-      this.hasNamedPermission('store:orders:order_flow:create')
-    );
-  });
   /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
   printingRefundId = signal<number | null>(null);
   showPaymentReceiptModal = signal(false);
@@ -3038,6 +3050,15 @@ export class OrderDetailsPageComponent {
     }));
   });
 
+  /** «Entregada · 3 de 4»: lo que se lee con el progreso contraído. */
+  readonly progressSummary = computed(() => {
+    const steps = this.lifecycleSteps();
+    const index = steps.findIndex((step) => step.status === 'current' || step.status === 'terminal');
+    if (index < 0) return '';
+    const step = steps[index];
+    return step.status === 'terminal' ? step.label : `${step.label} · ${index + 1} de ${steps.length}`;
+  });
+
   // ── Channel Config ─────────────────────────────────────────
 
   readonly channelConfig = computed(() => {
@@ -3502,18 +3523,6 @@ export class OrderDetailsPageComponent {
     }
 
     const buttons = this.orderButtons(order);
-
-    // QUI-1397 — devolver dinero sin que vuelva el producto, junto al reembolso.
-    if (this.canRefundMoney()) {
-      const refundIndex = buttons.findIndex((button) => button.id === 'refund');
-      buttons.splice(refundIndex < 0 ? buttons.length : refundIndex + 1, 0, {
-        id: 'refund-money',
-        label: 'Devolver solo dinero',
-        icon: 'banknote',
-        variant: 'warning',
-        enabled: true,
-      } as OrderActionConfig);
-    }
 
     // QUI-885 — "Dividir cuenta" explícito: solo cuando la orden NO tiene
     // reparto activo pero sí es elegible. El panel ya no se abre solo.
@@ -4676,9 +4685,6 @@ export class OrderDetailsPageComponent {
         break;
       case 'refund':
         this.openRefundModal();
-        break;
-      case 'refund-money':
-        this.openMoneyRefund();
         break;
       case 'manual-ship':
         this.handleManualShip();
