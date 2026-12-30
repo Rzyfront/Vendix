@@ -6,14 +6,16 @@ import { type PriorContact, startOfLocalWeek } from '../../accounts-receivable/u
 import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import { seesWholeCard } from '../cards/card-link.rules';
+import { storeReward, VERSION } from '../cards/loyalty-cards.service';
 import { dayText, rewardText } from '../passes/google/google-pass.content';
 import { IssuerHealthService } from '../passes/issuer-health.service';
 import { PassIssuerRevokedError, PassNoticeUnknownError, safeReason, type WalletPlatform } from '../passes/pass-platform';
 import { PassSyncJob } from '../passes/pass-sync.job';
+import { readLoyaltyReward, rewardInStore } from '../rewards/loyalty-reward-claim.util';
 import type { LoyaltyPlatform } from '../settings/loyalty-platform';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyNoticeMessages, type MessageTarget } from './loyalty-notice-messages.service';
-import { lastPurchaseAt, LoyaltyNoticePlanner, noticeStore, type NoticeStore, rewardStore } from './loyalty-notice-planner.service';
+import { isStoreRunning, lastPurchaseAt, LoyaltyNoticePlanner, noticeStore, type NoticeStore, rewardStore } from './loyalty-notice-planner.service';
 import {
   frequencyTurn,
   googleTurn,
@@ -41,14 +43,12 @@ const DAY = 86_400_000;
 const VISIBLE_DAYS = 7;
 
 const NOTICE = {
-  reward: { include: { product: { select: { name: true } } } },
+  reward: true,
   benefit: { include: { campaign: { select: { status: true } } } },
   account: {
     include: {
       program: { select: { status: true, ends_at: true } },
-      cycle_version: {
-        include: { reward_product: { select: { name: true } }, reward_variant: { select: { name: true } } },
-      },
+      cycle_version: { include: VERSION },
       customer: { select: { id: true, first_name: true, phone: true, email: true } },
       cards: {
         where: { link_status: { not: 'revoked' } },
@@ -251,7 +251,7 @@ export class LoyaltyNoticesJob {
       return {
         notice: { ...notice, attempts: notice.attempts + 1 },
         store,
-        text: this.text(notice, store),
+        text: await this.text(tx, notice, store),
         until: ends_at && ends_at < visible ? ends_at : visible,
         way,
       };
@@ -291,6 +291,8 @@ export class LoyaltyNoticesJob {
       last_purchase: kind === 'away' ? await lastPurchaseAt(tx, account.id) : null,
     });
     if (over) return skip(over);
+    // La sede de un premio ya se escogió entre las que lo entregan (`rewardStore`).
+    if (!notice.reward && !(await isStoreRunning(tx, account.program_id, store.id))) return skip('store_left');
     const cards = account.cards.filter((card) => seesWholeCard(card.link_status));
     if (!cards.length) return skip('unconfirmed_link');
 
@@ -381,31 +383,18 @@ export class LoyaltyNoticesJob {
     return undefined;
   }
 
-  private text(notice: Notice, store: NoticeStore): NoticeText {
-    const { account, reward } = notice;
+  private async text(tx: Tx, notice: Notice, store: NoticeStore): Promise<NoticeText> {
+    const { account } = notice;
+    const reward = notice.reward_id === null ? null : await readLoyaltyReward(tx, notice.reward_id);
     const version = account.cycle_version;
     return noticeText({
       kind: notice.kind as NoticeKind,
       store: store.name,
-      reward: reward
-        ? rewardText(
-            {
-              type: reward.reward_type,
-              name: reward.product_name ?? reward.product?.name ?? null,
-              value: numberOf(reward.reward_value),
-              max_discount: numberOf(reward.max_discount),
-            },
-            store.currency,
-          )
-        : rewardText(
-            {
-              type: version.reward_type,
-              name: [version.reward_product?.name, version.reward_variant?.name].filter(Boolean).join(' · ') || null,
-              value: numberOf(version.reward_value),
-              max_discount: numberOf(version.reward_max_discount),
-            },
-            store.currency,
-          ),
+      // Cada sede cumple con su producto: el aviso promete el de la sede que nombra.
+      reward: rewardText(
+        reward ? await rewardInStore(tx, reward, store.id) : storeReward(version, store.id),
+        store.currency,
+      ),
       credited: reward?.reward_type === 'store_credit',
       until: reward?.expires_at ? dayText(reward.expires_at, store.timezone) : null,
       stamps: account.stamps_balance,
@@ -524,8 +513,6 @@ export class LoyaltyNoticesJob {
     return new Date(this.clock().getTime() + minutes * 60_000);
   }
 }
-
-const numberOf = (value: Prisma.Decimal | null): number | null => (value === null ? null : Number(value));
 
 function wroteThisWeek(prior: PriorContact[], channel: string | null | undefined, now: Date, timezone: string): boolean {
   const week = startOfLocalWeek(now, timezone);

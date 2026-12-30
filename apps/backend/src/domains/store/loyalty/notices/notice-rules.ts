@@ -48,7 +48,7 @@ const STALE_MS: Record<NoticeClass, number> = { service: 5 * DAY, commercial: 10
 
 export interface NoticeMoment {
   kind: NoticeKind;
-  /** Cuándo se programó. */
+  /** Cuándo se programó o, si se dejó para una fecha futura, esa fecha. */
   created_at: Date;
   /** Fin del premio o del beneficio del que habla. */
   ends_at: Date | null;

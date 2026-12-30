@@ -61,6 +61,17 @@ export const rewardStore = (open: number[]) => Prisma.sql`(
    ORDER BY s.store_id = r.earned_store_id DESC, s.store_id = p.owner_store_id DESC, s.store_id
    LIMIT 1)`;
 
+/** La sede sigue abierta y sumando sellos en la tarjeta. */
+export async function isStoreRunning(
+  prisma: Pick<Prisma.TransactionClient, 'loyalty_program_stores'>,
+  program_id: number,
+  store_id: number,
+): Promise<boolean> {
+  return (await prisma.loyalty_program_stores.count({
+    where: { program_id, store_id, active: true, store: { is_active: true } },
+  })) > 0;
+}
+
 /** Última compra pagada de la tarjeta `a`, también las que no dieron sello. */
 const LAST_PURCHASE = Prisma.sql`GREATEST(a.last_earned_at, (
   SELECT max(e.paid_at) FROM loyalty_evaluations e
@@ -165,7 +176,9 @@ export class LoyaltyNoticePlanner {
         FROM loyalty_benefits b
         JOIN loyalty_benefit_accounts ba ON ba.benefit_id = b.id AND ba.status = 'active'
         JOIN loyalty_accounts a ON a.id = ba.account_id AND a.status = 'active' AND a.notices_enabled
-       WHERE b.id = ${benefit_id}::int`, now);
+        JOIN loyalty_program_stores s ON s.program_id = a.program_id AND s.store_id = b.store_id AND s.active
+        JOIN stores st ON st.id = s.store_id AND st.is_active
+       WHERE b.id = ${benefit_id}::int`, now, at && at > now ? at : now);
   }
 
   /** Tarjetas de un programa en curso, en la sede de su última compra. */
@@ -175,6 +188,7 @@ export class LoyaltyNoticePlanner {
              NULL::int AS benefit_id, NULL::int AS campaign_id, ${dedupe_key} AS dedupe_key,
              NULL::timestamptz AS not_before
         FROM loyalty_program_stores s
+        JOIN stores st ON st.id = s.store_id AND st.is_active
         JOIN loyalty_programs p ON p.id = s.program_id AND p.status = 'active'
          AND (p.ends_at IS NULL OR p.ends_at > ${now})
         JOIN loyalty_accounts a ON a.program_id = p.id AND a.status = 'active' AND a.notices_enabled
@@ -185,13 +199,14 @@ export class LoyaltyNoticePlanner {
        WHERE s.store_id = ${store_id}::int AND s.active AND ${where}`;
   }
 
-  private plan(kind: NoticeKind, due: Prisma.Sql, now: Date): Promise<number> {
+  /** `since`: desde cuándo corre el plazo para salir (`created_at`); el de una fecha futura, desde ese día. */
+  private plan(kind: NoticeKind, due: Prisma.Sql, now: Date, since = now): Promise<number> {
     return this.prisma.$executeRaw(Prisma.sql`
       INSERT INTO loyalty_notices
         (organization_id, store_id, account_id, kind, class, channel, campaign_id, reward_id, benefit_id,
          dedupe_key, not_before, created_at, updated_at)
       SELECT d.organization_id, d.store_id, d.account_id, ${kind}, ${noticeClass(kind)}, 'card', d.campaign_id,
-             d.reward_id, d.benefit_id, d.dedupe_key, d.not_before, ${now}, ${now}
+             d.reward_id, d.benefit_id, d.dedupe_key, d.not_before, ${since}, ${now}
         FROM (${due}) d
        WHERE NOT EXISTS (SELECT 1 FROM loyalty_notices n WHERE n.dedupe_key = d.dedupe_key)
       ON CONFLICT (dedupe_key) DO NOTHING`);

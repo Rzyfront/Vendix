@@ -13,7 +13,7 @@ import { LoyaltyCardsService } from '../cards/loyalty-cards.service';
 import { LoyaltyTurnService } from '../cards/loyalty-turn.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { LoyaltySecretsService } from '../loyalty-secrets.service';
-import { googleObjectId } from '../passes/google/google-pass.content';
+import { googleObjectId, rewardText } from '../passes/google/google-pass.content';
 import { GooglePassPlatform } from '../passes/google/google-pass.platform';
 import { GoogleWalletClient } from '../passes/google/google-wallet.client';
 import { FakeGoogleWallet } from '../passes/google/google-wallet.fakes-spec';
@@ -768,6 +768,138 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     const sent = await all();
     expect(sent.map(({ reward_id }) => reward_id)).toEqual([ready.reward_id, expiring.id]);
     expect(sent.map((notice) => [notice.store_id, notice.status])).toEqual([[sur.store_id, 'sent'], [sur.store_id, 'sent']]);
+  });
+
+  /** Dos sedes y un premio en producto: la dueña da hamburguesa y la otra, su limonada. */
+  const productWorld = async () => {
+    const sur = await world();
+    const norte = await branch(sur);
+    const product = async (store_id: number, name: string, sku: string) =>
+      prisma.products.create({
+        data: {
+          store_id, name, slug: `p-${run}-${++next}`, base_price: 5_000, state: 'active',
+          product_variants: { create: { sku: `${sku}-${next}` } },
+        },
+        include: { product_variants: true },
+      });
+    const burger = await product(sur.store_id, 'Hamburguesa', 'HAM');
+    const lemonade = await product(norte.store_id, 'Limonada', 'LIM');
+    await prisma.loyalty_program_versions.update({
+      where: { id: sur.version_id },
+      data: {
+        reward_type: 'product', reward_value: null,
+        reward_product_id: burger.id, reward_variant_id: burger.product_variants[0].id,
+      },
+    });
+    await prisma.loyalty_program_store_items.create({
+      data: { version_id: sur.version_id, store_id: norte.store_id, role: 'reward', product_id: lemonade.id },
+    });
+    /** Lo que se guarda al ganarlo en esa sede. */
+    const won = (product: typeof burger, variant = false) => ({
+      reward_type: 'product', reward_value: null, product_id: product.id, product_name: product.name, fallback_value: 5_000,
+      variant_id: variant ? product.product_variants[0].id : null,
+    });
+    return { sur, norte, burger, lemonade, won };
+  };
+
+  it('con varias sedes, cada aviso promete el producto de la sede que nombra', async () => {
+    const { sur, norte, burger, lemonade, won } = await productWorld();
+    // Una presentación sin nombre se dice por su SKU, como en la tarjeta.
+    const burger_name = `Hamburguesa · ${burger.product_variants[0].sku}`;
+    for (const [w, name, mine] of [[sur, burger_name, won(burger, true)], [norte, 'Limonada', won(lemonade)]] as const) {
+      const near = await card(w);
+      await schedule('one_left', w, near);
+      const away = await card(w, { stamps: 1, last: new Date(now.getTime() - 31 * DAY) });
+      await schedule('away', w, away);
+      const winner = await card(w, { stamps: 0 });
+      await rewardNotice('reward_ready', w, winner, mine);
+      await job.handle();
+      expect(rang(near)).toMatchObject([{ header: 'Te falta 1 sello', body: `Uno más en ${w.name} y ganas: ${name} gratis.` }]);
+      expect(rang(away)).toMatchObject([{ header: `Te esperamos en ${w.name}`, body: `Llevas 1 de 3 sellos para ganar: ${name} gratis.` }]);
+      expect(rang(winner)).toMatchObject([
+        { header: 'Tu premio está listo', body: expect.stringContaining(`${name} gratis en ${w.name}.`) },
+      ]);
+    }
+  });
+
+  it('si otra sede entrega el premio ganado, el aviso dice lo que esa sede da en la caja', async () => {
+    const { sur, norte, burger, lemonade, won } = await productWorld();
+    const leave = (store_id: number, active: boolean) =>
+      prisma.loyalty_program_stores.updateMany({ where: { store_id }, data: { active, left_at: active ? null : now } });
+
+    // Ganado en la dueña, lo entrega la otra: su equivalente.
+    const first = await card(sur, { stamps: 0 });
+    await rewardNotice('reward_ready', sur, first, won(burger, true));
+    await leave(sur.store_id, false);
+    await job.handle();
+    expect(rang(first)).toMatchObject([{ body: expect.stringContaining(`Limonada gratis en ${norte.name}.`) }]);
+
+    // Al revés no hay equivalente: la caja descuenta lo que valía al ganarlo.
+    await leave(sur.store_id, true);
+    const second = await card(norte, { stamps: 0 });
+    await rewardNotice('reward_expiring', norte, second, won(lemonade));
+    await leave(norte.store_id, false);
+    await job.handle();
+    expect(rang(second)).toMatchObject([
+      { body: `${rewardText({ type: 'fixed', name: null, value: 5_000, max_discount: null }, 'COP')}. Úsalo en ${sur.name}.` },
+    ]);
+  });
+
+  it.each([
+    ['se retiró de la tarjeta', (store_id: number) =>
+      prisma.loyalty_program_stores.updateMany({ where: { store_id }, data: { active: false, left_at: now } })],
+    ['está desactivada', (store_id: number) => prisma.stores.updateMany({ where: { id: store_id }, data: { is_active: false } })],
+  ])('no invita a sumar sellos en una sede que %s', async (_, leave) => {
+    const norte = await branch(await world());
+    const benefit = await prisma.loyalty_benefits.create({
+      data: {
+        program_id: norte.program_id, store_id: norte.store_id, kind: 'double_stamp', multiplier: 2, message: 'Sellos dobles',
+        starts_at: at(WEDNESDAY, '00:00'), accounts: { create: { account_id: (await card(norte, { stamps: 0 })).account_id } },
+      },
+    });
+    // Anotados antes de que la sede saliera.
+    await schedule('one_left', norte, await card(norte));
+    await schedule('away', norte, await card(norte, { stamps: 1, last: new Date(now.getTime() - 31 * DAY) }));
+    await leave(norte.store_id);
+    // Y después no se anota ninguno más.
+    await card(norte);
+    await card(norte, { stamps: 1, last: new Date(now.getTime() - 31 * DAY) });
+    await job.planCommercial();
+    expect(await planner.announceBenefit(benefit.id, null, now)).toBe(0);
+    await job.handle();
+    expect((await all()).map(({ status, skip_reason }) => [status, skip_reason])).toEqual([
+      ['skipped', 'store_left'], ['skipped', 'store_left'],
+    ]);
+    expect(google.requests.filter(({ path }) => path.endsWith('/addMessage'))).toHaveLength(0);
+  });
+
+  it('un beneficio anunciado para dentro de dos semanas sale ese día; si no pudo, vence diez días después', async () => {
+    const w = await world();
+    const [c, late] = [await card(w), await card(w)];
+    const launch = new Date(now.getTime() + 14 * DAY);
+    const announce = async (account_id: number) => {
+      const { id } = await prisma.loyalty_benefits.create({
+        data: {
+          program_id: w.program_id, store_id: w.store_id, kind: 'double_stamp', multiplier: 2, message: 'Sellos dobles',
+          starts_at: launch, accounts: { create: { account_id } },
+        },
+      });
+      expect(await planner.announceBenefit(id, launch, now)).toBe(1);
+    };
+    await announce(c.account_id);
+    await job.handle();
+    expect(rang(c)).toHaveLength(0);
+    now = launch;
+    await job.handle();
+    expect(rang(c)).toMatchObject([{ body: 'Sellos dobles' }]);
+
+    now = new Date(launch.getTime() - 14 * DAY);
+    await announce(late.account_id);
+    now = new Date(launch.getTime() + 11 * DAY);
+    await job.handle();
+    expect(await prisma.loyalty_notices.findFirstOrThrow({ where: { account_id: late.account_id } })).toMatchObject({
+      status: 'skipped', skip_reason: 'too_late',
+    });
   });
 
   it('el saldo a favor se anuncia en la sede que lo dio, aunque ya no esté en la tarjeta', async () => {
