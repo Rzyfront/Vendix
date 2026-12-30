@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { CreateLocationDto } from './dto/create-location.dto';
@@ -14,7 +15,14 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 export class LocationsService {
   constructor(private prisma: StorePrismaService) {}
 
-  async create(createLocationDto: CreateLocationDto) {
+  /**
+   * `tx`: transaction of the caller (the importer writes the warehouse and its
+   * undo record together); without it, the service opens its own.
+   */
+  async create(
+    createLocationDto: CreateLocationDto,
+    { tx: callerTx }: { tx?: Prisma.TransactionClient } = {},
+  ) {
     const context = RequestContextService.getContext();
     if (!context?.organization_id) {
       throw new VendixHttpException(ErrorCodes.INV_CONTEXT_001);
@@ -22,7 +30,7 @@ export class LocationsService {
 
     const { address, ...locationData } = createLocationDto;
 
-    return this.prisma.$transaction(async (tx) => {
+    const write = async (tx: Prisma.TransactionClient) => {
       let newAddress: any = null;
 
       if (address) {
@@ -54,7 +62,13 @@ export class LocationsService {
           addresses: true,
         },
       });
-    });
+    };
+
+    return callerTx
+      ? write(callerTx)
+      : this.prisma.$transaction((tx) =>
+          write(tx as unknown as Prisma.TransactionClient),
+        );
   }
 
   async findAll(query: LocationQueryDto) {
