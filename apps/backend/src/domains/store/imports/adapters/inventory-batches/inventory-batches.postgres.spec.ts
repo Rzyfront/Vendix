@@ -245,8 +245,20 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
       const run = await w.preview(store, [
         batches({ ...own, batch: 'L1', quantity: '10 kg' }, { ...own, batch: 'L2', quantity: '2,5 kg' }),
         stock({ ...own, quantity: stocked }),
-        { target: 'products', rows: [{ name: 'Queso', sku, base_price: 32_000, cost_price: 21_000, _unit: 'kg' }] },
+        {
+          target: 'products',
+          rows: [
+            { name: 'Queso', sku, base_price: 32_000, cost_price: 21_000, stock_quantity: '', _unit: 'kg' },
+            // Its decimals are what makes the review ask how the products of the list are sold.
+            { name: 'Jamón', sku: `J-${w.uid()}`, base_price: 40_000, cost_price: 30_000, stock_quantity: '2,5', _unit: 'kg' },
+          ],
+        },
       ]);
+      const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' } });
+      const column_map = table.column_map.map((entry: any) =>
+        entry.field === '_unit' ? { ...entry, header: 'Unidad', field: null } : entry.field === 'stock_quantity' ? { ...entry, movement: 'initial_stock' } : entry);
+      await w.db().import_tables.update({ where: { id: table.id }, data: { column_map } });
+      await w.answer(store, run, 'movement', 'initial_stock');
       const measure = (await w.db().import_decisions.findMany({ where: { run_id: run.id, kind: 'format', status: 'open' } })).find((d: any) => d.suggested?.column === 'measure');
       await w.answer(store, run, 'format', measure.options[0].value);
       return { store, sku, run };
