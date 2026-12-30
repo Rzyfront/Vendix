@@ -765,6 +765,8 @@ export interface ProductQueryDto {
    * directamente por ventas.
    */
   best_selling_first?: boolean;
+  /** «Ver lo importado»: `public_id` de la importación que los cargó. */
+  import_run?: string;
 }
 
 // Respuestas paginadas

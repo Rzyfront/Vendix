@@ -79,6 +79,8 @@ export interface WalletsPlan {
   total: Decimal;
   /** What they add to each customer, for the sheets that load after this one. */
   added: Map<string, Decimal>;
+  /** What its rows say of each customer it knows, also when the table cannot load yet: {@link WalletsPlanInput.in_file}. */
+  brings: Map<string, Decimal>;
 }
 
 /** What of accounting is switched off in the store, for {@link flowOffMessage}. */
@@ -121,6 +123,19 @@ export interface WalletsPlanInput {
   broken_accounts: readonly { label: string; configured_code: string | null }[];
   /** Load only: rows the preview left out. */
   kept_out?: ReadonlySet<number>;
+  /** Load only: rows of the advances of a booking that did not enter the agenda (u6-38). */
+  without_booking?: ReadonlySet<number>;
+  /**
+   * Only the table of the advances of the bookings: what the sheets of balances
+   * the person brought say of each customer ({@link WalletsPlan.brings}).
+   * The advance may already be in that balance.
+   */
+  in_file?: ReadonlyMap<string, Decimal>;
+  /**
+   * Only that table: the customer the booking of each row found, unless the
+   * person corrected who it is; `null` = they are not in the store any more.
+   */
+  booked?: ReadonlyMap<number, PortfolioParty | null>;
   /** Load only: the customers the card listed when the person answered it. */
   answered_repeats?: AnsweredRepeats;
 }
@@ -135,6 +150,8 @@ const issue = (field: string | undefined, code: string, message: string, severit
   message,
   severity,
 });
+/** Without the «-» the writer of customers keeps as the last name of who has none. */
+const storedName = (party: PortfolioParty): string => (party.names.find((n) => n.trim()) ?? '').replace(/\s+-$/, '').trim();
 const leftOut = (issues: ImportRowIssue[]): WalletOutcome => ({ action: 'skip', issues, credit: null });
 const list = (names: readonly string[], max = 5): string => `${names.slice(0, max).join(', ')}${names.length > max ? ` y ${names.length - max} más` : ''}`;
 const MAX_LISTED = 500;
@@ -171,6 +188,7 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
   /** The answer covers customers the person did not see when they gave it. */
   let unseen: ImportTargetCard | null = null;
   let added = new Map<string, Decimal>();
+  let brings = new Map<string, Decimal>();
   const finish = (): WalletsPlan => {
     const total = [...rows.values()].reduce((sum, r) => (r.action === 'create' && r.credit ? sum.plus(r.credit.amount) : sum), ZERO);
     if (table_errors.length > 0) {
@@ -193,6 +211,7 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
       table_errors,
       total,
       added,
+      brings,
     };
   };
   if (input.accounting_excluded) {
@@ -220,6 +239,10 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
       rows.set(row.id, leftOut([issue(undefined, 'excluded_by_decision', 'No se carga: quedó por fuera al revisar la importación.', 'warning')]));
       continue;
     }
+    if (input.without_booking?.has(row.id)) {
+      rows.set(row.id, leftOut([issue(undefined, 'booking_not_loaded', 'No se carga: su cita no entró en la agenda.', 'warning')]));
+      continue;
+    }
     const data = row.data ?? {};
     const issues: ImportRowIssue[] = [];
     const amount = amountOf(data.balance, issues);
@@ -230,12 +253,13 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
     const tax_id = text(data.party_tax_id);
     const name = text(data.party_name);
     if (partyTaxIdTooLong(tax_id)) issues.push(issue('party_tax_id', 'invalid_document', `${PARTY_TAX_ID_TOO_LONG[0].toUpperCase()}${PARTY_TAX_ID_TOO_LONG.slice(1)}: corrígelo o deja la celda vacía.`));
-    const found = matchParty(tax_id, name, byDigits, byName);
+    const known_party = input.booked?.get(row.id);
+    const found = known_party === undefined ? matchParty(tax_id, name, byDigits, byName) : known_party ? [known_party] : [];
     if (!tax_id && !name) issues.push(issue('party_tax_id', 'required', 'Falta el cliente: escribe su documento o su nombre.'));
     else if (found.length > 1) {
       issues.push(issue('party_name', 'party_ambiguous', tax_id
         ? `Hay ${found.length} clientes con ese dato: revisa en Clientes cuál es y corrige el documento del otro.`
-        : `Hay ${found.length} clientes con ese dato: escribe el documento.`));
+        : `Hay ${found.length} clientes con ese dato: escribe el documento.${input.booked ? ' Si no tiene, agrégaselo en Clientes.' : ''}`));
     } else if (found.length === 0 && !issues.some((i) => i.severity === 'error')) {
       const key = partyTaxId(tax_id).digits || partyNameKey(name ?? '');
       const known = missing.get(key) ?? { label: name ?? (tax_id as string), rows: [] };
@@ -249,7 +273,8 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
       issues,
       credit: amount.isZero() ? null : {
         customer_id: party?.id ?? null,
-        customer_name: name ?? party?.names.find((n) => n.trim()) ?? '',
+        // The cell of an advance may say how to reach who booked: the entry takes the name of the customer.
+        customer_name: (input.booked && party && storedName(party)) || (name ?? party?.names.find((n) => n.trim()) ?? ''),
         customer_tax_id: party?.tax_id ?? tax_id,
         amount,
       },
@@ -258,32 +283,56 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
 
   if (missing.size > 0) cards.push(missingPartiesCard(missing, rows, decisions.relation, PARTY, 'saldos', leftOut));
 
-  openedBefore(input, rows, cards, (card) => { unseen = card; });
+  brings = broughtBy(rows, partyKeys);
+  openedBefore(input, rows, cards, partyKeys, (card) => { unseen = card; });
   added = runningBalances(input, rows, partyKeys);
   return finish();
 }
 
+function broughtBy(rows: ReadonlyMap<number, WalletOutcome>, partyKeys: ReadonlyMap<number, string>): Map<string, Decimal> {
+  const out = new Map<string, Decimal>();
+  for (const [id, { action, credit }] of rows) {
+    const key = partyKeys.get(id);
+    if (key !== undefined && credit && action !== 'skip') out.set(key, (out.get(key) ?? ZERO).plus(credit.amount));
+  }
+  return out;
+}
+
 /**
- * Customers another import already gave an opening balance: it may be the same
- * file twice, so only a typed answer adds it again (PERLA-O6 e.5).
+ * Customers another import already gave an opening balance, or that the sheet
+ * of balances of this same file also brings when the row is the advance of a
+ * booking (u6-38): it may be the same money twice, so only a typed answer adds
+ * it again (PERLA-O6 e.5).
  */
-function openedBefore(input: WalletsPlanInput, rows: Map<number, WalletOutcome>, cards: ImportTargetCard[], mark: (card: ImportTargetCard) => void): void {
+function openedBefore(input: WalletsPlanInput, rows: Map<number, WalletOutcome>, cards: ImportTargetCard[], partyKeys: ReadonlyMap<number, string>, mark: (card: ImportTargetCard) => void): void {
   const wallets = new Map(input.wallets.map((w) => [w.customer_id, w]));
   const refOf = new Map(input.rows.map((row) => [row.id, row.row_ref]));
   const again = [...rows].flatMap(([id, outcome]) => {
-    const opened = outcome.credit?.customer_id == null || outcome.action !== 'create' ? null : wallets.get(outcome.credit.customer_id)?.opened ?? null;
-    return opened ? [{ id, opened, credit: outcome.credit as WalletCredit }] : [];
+    if (outcome.action !== 'create' || !outcome.credit) return [];
+    const opened = outcome.credit.customer_id === null ? null : wallets.get(outcome.credit.customer_id)?.opened ?? null;
+    const sheet = input.in_file?.get(partyKeys.get(id) ?? '') ?? null;
+    return opened || sheet ? [{ id, opened, sheet, credit: outcome.credit }] : [];
   });
   if (again.length === 0) return;
-  const keys = [...new Set(again.map((a) => markOf([refOf.get(a.id) ?? '', a.credit.customer_id as number, a.credit.amount.toFixed(2), a.opened.amount.toFixed(2)])))].sort();
+  // Without the customer for the ones of this file: one it creates has no number until it loads.
+  const keys = [...new Set(again.flatMap(({ id, credit, opened, sheet }) => [
+    ...(opened ? [markOf([refOf.get(id) ?? '', credit.customer_id as number, credit.amount.toFixed(2), opened.amount.toFixed(2)])] : []),
+    ...(sheet ? [markOf([refOf.get(id) ?? '', 'file', credit.amount.toFixed(2), sheet.toFixed(2)])] : []),
+  ]))].sort();
   const one = again.length === 1;
+  const stored = again.filter((a) => a.opened);
+  const twice = again.filter((a) => a.sheet);
+  const says = [
+    ...(stored.length === 0 ? [] : [`${stored.length === 1 ? '1 cliente ya tiene' : `${stored.length} saldos son de clientes que ya tienen`} un saldo a favor de apertura: ${list([...new Set(stored.map(({ credit, opened }) => `${credit.customer_name}, $${formatAmount(opened!.amount)} de la importación #${opened!.run_number}`))], 3)}. Puede ser el mismo archivo otra vez: cargarlo${stored.length === 1 ? '' : 's'} suma los dos`]),
+    ...(twice.length === 0 ? [] : [`${twice.length === 1 ? 'El anticipo de 1 cita es de un cliente que también viene' : `Los anticipos de ${twice.length} citas son de clientes que también vienen`} en tu hoja de Saldos a favor: ${list([...new Set(twice.map(({ credit, sheet }) => `${credit.customer_name}, $${formatAmount(credit.amount)} de su cita y $${formatAmount(sheet!)} en la hoja`))], 3)}. Puede ser el mismo dinero: cargarlo${twice.length === 1 ? '' : 's'} suma los dos`]),
+  ];
   const card: ImportTargetCard = {
     kind: 'opening_double_count',
     impact: 'high',
-    message: `${one ? '1 cliente ya tiene' : `${again.length} saldos son de clientes que ya tienen`} un saldo a favor de apertura: ${list([...new Set(again.map(({ credit, opened }) => `${credit.customer_name}, $${formatAmount(opened.amount)} de la importación #${opened.run_number}`))], 3)}. Puede ser el mismo archivo otra vez: cargarlo${one ? '' : 's'} suma los dos`,
+    message: says.join('. '),
     options: [
-      { value: OPENING_VALUES.exclude, label: one ? 'No cargar ese saldo' : 'No cargar esos saldos', description: 'Lo que ya tienen queda como está; el resto de la tabla se carga.' },
-      { value: OPENING_VALUES.load_anyway, label: 'Sumarlo al que tienen', description: `Entiendo que ${one ? 'ese cliente queda' : 'esos clientes quedan'} con los dos saldos a favor.` },
+      { value: OPENING_VALUES.exclude, label: one ? 'No cargar ese saldo' : 'No cargar esos saldos', description: stored.length > 0 ? 'Lo que ya tienen queda como está; el resto de la tabla se carga.' : 'Queda solo lo que trae tu hoja de Saldos a favor; el resto de la tabla se carga.' },
+      { value: OPENING_VALUES.load_anyway, label: stored.length > 0 ? 'Sumarlo al que tienen' : 'Sumarlo al de la hoja', description: `Entiendo que ${one ? 'ese cliente queda' : 'esos clientes quedan'} con los dos saldos a favor.` },
     ],
     details: { accounts: keys.slice(0, MAX_LISTED), count: keys.length, wallets: again.length },
     subject: markOf(keys),
@@ -293,8 +342,9 @@ function openedBefore(input: WalletsPlanInput, rows: Map<number, WalletOutcome>,
   const changed = !!seen && seen.mark !== card.subject && (keys.some((k) => !seen.keys.includes(k)) || seen.count > seen.keys.length);
   if (changed) mark(card);
   if (changed || input.decisions.opening_double_count !== OPENING_VALUES.exclude) return;
-  for (const { id, credit, opened } of again) {
-    rows.set(id, leftOut([issue(undefined, 'excluded_by_decision', `No se carga: «${credit.customer_name}» ya tiene $${formatAmount(opened.amount)} de la importación #${opened.run_number} y elegiste no sumarlo.`, 'warning')]));
+  for (const { id, credit, opened, sheet } of again) {
+    const why = opened ? `ya tiene $${formatAmount(opened.amount)} de la importación #${opened.run_number}` : `ya trae $${formatAmount(sheet!)} en tu hoja de Saldos a favor`;
+    rows.set(id, leftOut([issue(undefined, 'excluded_by_decision', `No se carga: «${credit.customer_name}» ${why} y elegiste no sumarlo.`, 'warning')]));
   }
 }
 

@@ -1,6 +1,7 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
+import { IMPORT_STATUS_BADGE_LABELS } from '../../constants/copy/common';
 import type { ImportScreenInfo } from '../../state/import-run-screen';
 import { onImportScreen } from '../../pages/run/review/review.testing';
 import { ImportsHeaderComponent } from './imports-header.component';
@@ -70,6 +71,38 @@ describe('ImportsHeader (u5-53)', () => {
     await onImportScreen(1440, 900, () => expect(now.getBoundingClientRect().width).toBe(0));
     at(1);
     expect(flat(now)).toBe('Paso 2 de 4 · Revisar');
+  });
+
+  it('en el teléfono (360 y 390 px) el estado se lee completo y nada se sale (u5-55)', async () => {
+    document.body.appendChild(el());
+    fixture.componentRef.setInput('tabs', [
+      { id: 'new', label: 'Nueva importación', shortLabel: 'Nueva', icon: 'plus', route: '/new' },
+      { id: 'history', label: 'Historial', icon: 'history', route: '/history' },
+      { id: 'archive', label: 'Datos del sistema anterior', shortLabel: 'Anteriores', icon: 'archive', route: '/archive' },
+    ]);
+    const labels = [...Object.values(IMPORT_STATUS_BADGE_LABELS.needs_input), ...Object.values(IMPORT_STATUS_BADGE_LABELS.status)];
+    for (const label of labels) {
+      fixture.componentRef.setInput('badge', { variant: 'warning', icon: 'alert-triangle', label });
+      at(1, true);
+      for (const width of [360, 390]) {
+        await onImportScreen(width, 844, () => {
+          const row = el().querySelector<HTMLElement>('.header-row')!;
+          const status = el().querySelector<HTMLElement>('[data-testid="run-status-phone"] span')!;
+          const box = status.getBoundingClientRect();
+          expect(flat(status)).toBe(label);
+          expect(box.width).withContext(`${width} ${label}`).toBeGreaterThan(20);
+          expect(status.scrollWidth).withContext(`${width} ${label}`).toBeLessThanOrEqual(status.clientWidth + 1);
+          expect(box.right).withContext(`${width} ${label}`).toBeLessThanOrEqual(el().querySelector('nav')!.getBoundingClientRect().left);
+          expect(box.bottom).withContext(`${width} ${label}`).toBeLessThanOrEqual(row.getBoundingClientRect().bottom);
+          expect(row.scrollWidth).withContext(`${width} ${label}`).toBeLessThanOrEqual(row.clientWidth);
+          expect(el().querySelector('[data-testid="run-status"]')!.getBoundingClientRect().width).toBe(0);
+        });
+      }
+    }
+    await onImportScreen(1024, 800, () => {
+      expect(el().querySelector('[data-testid="run-status"]')!.getBoundingClientRect().width).toBeGreaterThan(0);
+      expect(el().querySelector('[data-testid="run-status-phone"]')!.getBoundingClientRect().width).toBe(0);
+    });
   });
 
   it('las dos secciones se recorren con flechas, Inicio y Fin, y la flecha atrás avisa', () => {

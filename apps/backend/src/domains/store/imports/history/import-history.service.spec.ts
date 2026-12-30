@@ -12,6 +12,7 @@ import { IMPORT_LEGACY_LOCK_TYPES } from '../contracts/imports-contract';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { asUser } from '../staging/testing/staging-memory.double';
 import { QueryImportHistoryDto } from './dto/query-import-history.dto';
+import { QueryImportOriginDto } from './dto/query-import-origin.dto';
 import { ImportHistoryController } from './import-history.controller';
 import {
   BULK_UPLOAD_TYPE_TARGETS,
@@ -77,6 +78,7 @@ const PUBLIC = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, 
 function world() {
   const runs: Row[] = [];
   const logs: Row[] = [];
+  const items: Row[] = [];
   const reads: { model: string; args: Row }[] = [];
   /** Like `StorePrismaService`: the store of the context is added to every read. */
   const delegate = (model: string, rows: Row[]) => {
@@ -104,6 +106,13 @@ function world() {
   const prisma: Row = {
     import_runs: delegate('import_runs', runs),
     bulk_upload_logs: delegate('bulk_upload_logs', logs),
+    import_run_items: {
+      findFirst: jest.fn(async (args: Row) => {
+        const found = (await delegate('import_run_items', items).findMany({ where: args.where })) as Row[];
+        expect(args.orderBy).toEqual({ id: 'desc' });
+        return found.sort((x, y) => y.id - x.id)[0] ?? null;
+      }),
+    },
     store_settings: { findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })) },
   };
   const pool = { getStatus: jest.fn(async () => ({ windows: [{ key: 'month', tokens_cap: 10_000, tokens_used: 0 }] })) };
@@ -155,12 +164,26 @@ function world() {
     logs.push(row);
     return row;
   };
+  /** What `source` did with one record. */
+  const item = (source: Row, over: Row = {}) =>
+    items.push({
+      id: items.length + 1,
+      store_id: source.store_id,
+      run: source,
+      entity: 'products',
+      entity_id: 77,
+      action: 'created',
+      revert_status: 'pending',
+      ...over,
+    });
   const as = (permissions: string[], user_id = ANA, store = STORE_A) => ({
+    origin: (entity: 'products' | 'customers', id: number) =>
+      asUser({ ...store, user_id, permissions }, () => service.originOf(entity, id)),
     list: (query: Partial<QueryImportHistoryDto> = {}) =>
       asUser({ ...store, user_id, permissions }, () => service.list(query as QueryImportHistoryDto)),
     active: () => asUser({ ...store, user_id, permissions }, () => service.active()),
   });
-  return { service, run, log, as, reads, prisma, pool };
+  return { service, run, log, item, as, reads, prisma, pool };
 }
 
 const USE = 'store:imports:use';
@@ -546,6 +569,34 @@ describe('ImportHistoryService (u5-05)', () => {
     });
   });
 
+  describe('origen de un registro: «Creado por la importación #12» (e2-11)', () => {
+    it('la importación que lo creó, de quien sea, con solo su id público y su número', async () => {
+      const w = world();
+      w.item(w.run({ number: 12, user_id: LUIS }));
+      expect(await w.as([READ]).origin('products', 77)).toEqual({ public_id: PUBLIC(1), number: 12 });
+    });
+
+    it('ni lo que solo actualizó, ni lo deshecho, ni el mismo id de otro tipo', async () => {
+      const w = world();
+      const run = w.run({ number: 12 });
+      w.item(run, { action: 'updated' });
+      w.item(run, { entity_id: 78, revert_status: 'reverted' });
+      w.item(run, { entity_id: 79, revert_status: 'blocked' });
+      expect(await w.as([READ]).origin('products', 77)).toBeNull();
+      expect(await w.as([READ]).origin('products', 78)).toBeNull();
+      expect(await w.as([READ]).origin('customers', 79)).toBeNull();
+      // No se pudo deshacer: el producto sigue siendo de esa importación.
+      expect(await w.as([READ]).origin('products', 79)).toMatchObject({ number: 12 });
+    });
+
+    it('lo de otra tienda no existe, y sin store:imports:read es 403', async () => {
+      const w = world();
+      w.item(w.run({ number: 12 }));
+      expect(await w.as([READ], ANA, STORE_B).origin('products', 77)).toBeNull();
+      await forbidden(w.as([USE, LEGACY]).origin('products', 77));
+    });
+  });
+
   it('todo tipo de carga vieja tiene su módulo', () => {
     expect(Object.keys(BULK_UPLOAD_TYPE_TARGETS).sort()).toEqual([...BULK_UPLOAD_TYPES].sort());
   });
@@ -583,6 +634,25 @@ describe('ImportHistoryController (u5-05)', () => {
     expect(await controller.list({ active: 'true' })).toEqual({ data: [{ lock_type: 'products', status: 'applying' }] });
     expect(history.list).not.toHaveBeenCalled();
     expect(await controller.list({ active: 'false' })).toEqual({ meta: { stats: { imports: 0 } } });
+  });
+
+  it('GET store/imports/origin, solo con store:imports:read y su consulta validada', async () => {
+    expect(Reflect.getMetadata(PATH_METADATA, ImportHistoryController.prototype.origin)).toBe('origin');
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, ImportHistoryController.prototype.origin)).toEqual([READ]);
+    const errors = (raw: Row) =>
+      validateSync(plainToInstance(QueryImportOriginDto, raw, { enableImplicitConversion: true }), {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }).map((e) => e.property);
+    expect(errors({ entity: 'products', entity_id: '77' })).toEqual([]);
+    expect(errors({ entity: 'customers', entity_id: '1', store_id: '2' })).toEqual(['store_id']);
+    expect(errors({ entity: 'suppliers', entity_id: '2147483648' }).sort()).toEqual(['entity', 'entity_id']);
+    expect(errors({}).sort()).toEqual(['entity', 'entity_id']);
+
+    const history = { originOf: jest.fn(async () => null) };
+    const controller = new ImportHistoryController(history as any, { success: (data: unknown) => ({ data }) } as any);
+    expect(await controller.origin({ entity: 'products', entity_id: 77 })).toEqual({ data: null });
+    expect(history.originOf).toHaveBeenCalledWith('products', 77);
   });
 
   it('la consulta se valida: ni tienda ajena, ni páginas sin tope, ni filtros inventados', () => {

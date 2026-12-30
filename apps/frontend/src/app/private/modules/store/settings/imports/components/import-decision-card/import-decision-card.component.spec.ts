@@ -116,6 +116,49 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(answers).toEqual([{ value: '1', typed: 'cargar' }]);
   });
 
+  // Como dueño de una quesería, en Revisar, quiero ver cómo entran 12,375 kg
+  // antes de confirmar, para no cargar un inventario ni un costo equivocados.
+  describe('productos que se venden por peso (u5-55)', () => {
+    const example = {
+      name: 'Queso costeño', quantity: 12.375, unit: 'kg', stock_quantity: 12375, stock_unit: 'g',
+      price: 32000, price_unit: 'kg', cost: 21000, stock_cost: 21, stock_value: 259875, exact: true,
+    };
+    const card = (examples: object[]): Partial<ImportDecisionView> => ({
+      kind: 'format', column: 'measure', impact: 'high',
+      options: [
+        { value: 'measure:kg/', label: 'Sí, se venden por peso', description: 'Queso costeño: 12,375 kg entran como 12.375 g.' },
+        { value: 'unit', label: 'No, se venden por unidad' },
+      ],
+      details: { message: '1 producto trae una cantidad con decimales. ¿Se vende por peso?', rows: 1, examples },
+    });
+    const value = (el: HTMLElement, row: string): string =>
+      el.querySelector(`[data-testid="measure-example"] [data-row="${row}"] dd`)!.textContent!.replace(/\s+/g, ' ').trim();
+
+    it('se ve la conversión, con precio, costo y valor, y se confirma con el botón', () => {
+      const el = show(card([example]));
+      expect(el.querySelector('h3')!.textContent).toContain('¿Se vende por peso?');
+      expect(value(el, 'quantity')).toBe('12,375 kg = 12.375 g');
+      expect(value(el, 'price')).toBe('$32.000 / kg');
+      expect(value(el, 'cost')).toBe('$21.000 / kg');
+      expect(value(el, 'stock_cost')).toBe('$21 / g');
+      expect(value(el, 'value')).toBe('$259.875');
+      expect(el.querySelector('[data-testid="measure-inexact"]')).toBeNull();
+      expect(el.querySelectorAll('input:checked').length).toBe(0);
+      el.querySelector<HTMLInputElement>('input[value="measure:kg/"]')!.click();
+      expect(answers).toEqual([]);
+      fixture.detectChanges();
+      button(el, 'Guardar decisión').click();
+      expect(answers).toEqual([{ value: 'measure:kg/' }]);
+    });
+
+    it('si el costo no da exacto lo dice; sin costo no inventa uno', () => {
+      expect(show(card([{ ...example, exact: false }])).querySelector('[data-testid="measure-inexact"]')!.textContent).toContain('no da exacto');
+      TestBed.resetTestingModule();
+      const el = show(card([{ ...example, cost: null, stock_cost: null, stock_value: null }]));
+      expect(el.querySelector('[data-row="cost"], [data-row="stock_cost"], [data-row="value"]')).toBeNull();
+    });
+  });
+
   it('solo lectura: no se puede guardar', () => {
     const el = show({ kind: 'location', impact: 'high', options: many(2) });
     fixture.componentRef.setInput('readOnly', true);

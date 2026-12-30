@@ -180,7 +180,7 @@ export class ImportRelationsMapComponent {
 
   readonly nodes = computed(() => importMapNodes(this.tables(), this.relations()));
   readonly listed = computed(() => (this.linksOnly() ? this.nodes().filter((node) => node.table_id === null) : this.nodes()));
-  readonly shown = computed(() => this.nodes().length > 1 && (!this.linksOnly() || this.relations().length > 0 || !this.readOnly()));
+  readonly shown = computed(() => this.nodes().length > 1 && (!this.linksOnly() || this.relations().length > 0));
   readonly title = computed(() => (this.linksOnly() ? this.copy.linksTitle : this.copy.title));
   readonly edges = computed(() =>
     this.relations().flatMap((relation, index) => {

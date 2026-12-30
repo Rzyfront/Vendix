@@ -749,6 +749,8 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
         [`Se creará la categoría «Ropa ${sku}».`],
         [],
       ]);
+      // El nombre va aparte del texto: con él la pantalla junta los avisos del mismo registro.
+      expect(validations[0].issues.find((i) => i.code === 'will_create_reference')).toMatchObject({ field: 'category_names', reference: `Ropa ${sku}` });
       const loaded = await w.load('create', rows);
       expect(loaded.items.filter((i) => (i.entity as string) === 'categories')).toHaveLength(1);
     }));

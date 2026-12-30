@@ -139,7 +139,7 @@ export class ImportDuplicateFileCheck {
     run: DuplicateCheckRun,
     sources: readonly DuplicateCheckSource[],
   ): Promise<Map<number, ImportDuplicateOf>> {
-    // «Reintentar filas con error» brings the file of its parent on purpose.
+    // «Corregir ahora» brings the file of its parent on purpose.
     const own = sources.filter(
       (s) => !(run.parent_run_id != null && s.storage_status === 'deleted' && !s.s3_key),
     );

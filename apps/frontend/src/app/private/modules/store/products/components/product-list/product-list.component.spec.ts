@@ -92,6 +92,43 @@ describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
   };
   const lastQuery = () => emitted[emitted.length - 1];
 
+  // e2-11 · Como dueño, quiero ver solo lo que trajo una importación y volver a
+  // ver todo con un toque.
+  describe('«Ver lo importado»', () => {
+    const RUN = '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b';
+    const chip = () => root.querySelector('app-import-run-chip');
+    beforeEach(() => {
+      fixture.componentRef.setInput('urlState', { search: '', filters: { import_run: RUN }, page: 1, limit: 10 });
+      fixture.detectChanges();
+    });
+
+    it('la lista filtrada muestra el chip y no se cree vacía', () => {
+      expect((chip() as unknown as { publicId: string }).publicId).toBe(RUN);
+      expect(component.hasFilters).toBeTrue();
+    });
+
+    it('otro filtro se suma: la importación sigue', () => {
+      tap('Postres');
+      expect(lastQuery()).toEqual(jasmine.objectContaining({ category_id: 7, import_run: RUN }));
+      expect(chip()).not.toBeNull();
+    });
+
+    it('quitar el chip deja los demás filtros', () => {
+      tap('Postres');
+      chip()!.dispatchEvent(new CustomEvent('removed'));
+      fixture.detectChanges();
+      expect(chip()).toBeNull();
+      expect(lastQuery().import_run).toBeUndefined();
+      expect(lastQuery().category_id).toBe(7);
+    });
+
+    it('«Limpiar» también la quita', () => {
+      component.clearFilters();
+      fixture.detectChanges();
+      expect(chip()).toBeNull();
+    });
+  });
+
   it('pone la fila sin padding, directamente en la tarjeta', () => {
     const row = root.querySelector('app-scrollable-tabs')!;
     expect(row.parentElement!.tagName).toBe('APP-CARD');

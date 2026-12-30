@@ -23,6 +23,6 @@ export class BookingsImportTargetsRegistrar implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.registry.register(new BookingsOpeningImportTarget(this.prisma, this.reservations, this.businessHours));
+    this.registry.register(new BookingsOpeningImportTarget(this.prisma, this.reservations, this.businessHours, this.registry));
   }
 }

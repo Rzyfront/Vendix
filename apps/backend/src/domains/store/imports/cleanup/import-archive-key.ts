@@ -29,7 +29,7 @@ export function importSourceArchiveKey(run: ArchiveRun, sourceId: number): strin
 }
 
 /**
- * Whether `run` made the copy at `key`. A «Reintentar filas con error» child
+ * Whether `run` made the copy at `key`. A «Corregir ahora» child
  * holds its parent's key: it never owns it, so it never deletes it.
  */
 export function ownsImportArchiveKey(run: ArchiveRun, key: string): boolean {

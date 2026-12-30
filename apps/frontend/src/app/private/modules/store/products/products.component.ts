@@ -581,7 +581,13 @@ export class ProductsComponent {
       }
 
       if (Object.keys(rest).length) {
-        this.onFilter(rest as Partial<ProductQueryDto>);
+        // La importación que se está viendo no es un filtro de Vexi: su chip
+        // sigue en pantalla, así que sigue filtrando.
+        const { import_run } = this.currentFilters;
+        this.onFilter({
+          ...(rest as Partial<ProductQueryDto>),
+          ...(import_run && { import_run }),
+        });
         applied.push(Object.keys(rest).join(', '));
       }
 

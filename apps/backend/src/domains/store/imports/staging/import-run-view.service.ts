@@ -136,8 +136,10 @@ import {
   stockHistoryMessage,
   importPendingAnalysis,
   isStagingTableReplaced,
+  withNewReference,
   type StagingLayoutOp,
   type StagingRowRecord,
+  isAdvancesTable,
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
@@ -944,26 +946,7 @@ export class ImportRunViewService {
   async columns(run: StagingRunRecord, tableId: bigint): Promise<StagingColumnsView> {
     const table = await this.table(run.id, tableId);
     const columns = await this.columnsOf(run, table);
-    const layout = compileLayout(readLayoutOps(table.layout_ops));
-    const sampleRows = (await this.prisma.import_staging_rows.findMany({
-      where: { run_id: run.id, table_id: tableId, excluded: false },
-      orderBy: { row_number: 'asc' },
-      take: 50,
-    })) as StagingRowRecord[];
-    const samples = new Map<string, string[]>();
-    const readings = fieldReadings(this.fieldsOf(table));
-    for (const row of sampleRows) {
-      const raw = readRaw(row.raw);
-      const values = layoutRow(row.row_ref, raw, layout);
-      if (!values) continue;
-      const written = writtenTexts(raw, layout);
-      for (const column of columns) {
-        const list = samples.get(column.ref) ?? [];
-        const v = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
-        if (v && list.length < 3) list.push(v);
-        samples.set(column.ref, list);
-      }
-    }
+    const samples = await this.samplesOf(run, table, columns);
     const fields = this.fieldsOf(table);
     const mapped = new Set(columns.map((c) => c.field).filter(Boolean));
     const covered = this.headerCovered(table);
@@ -997,6 +980,31 @@ export class ImportRunViewService {
       layout_ops: readLayoutOps(table.layout_ops),
       structural: await this.isStructural(run.id, table),
     };
+  }
+
+  /** The first texts of each column, by its ref. */
+  async samplesOf(run: StagingRunRecord, table: StagingTableRecord, columns: readonly StagingColumn[], each = 3): Promise<Map<string, string[]>> {
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const sampleRows = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: table.id, excluded: false },
+      orderBy: { row_number: 'asc' },
+      take: 50,
+    })) as StagingRowRecord[];
+    const samples = new Map<string, string[]>();
+    const readings = fieldReadings(this.fieldsOf(table));
+    for (const row of sampleRows) {
+      const raw = readRaw(row.raw);
+      const values = layoutRow(row.row_ref, raw, layout);
+      if (!values) continue;
+      const written = writtenTexts(raw, layout);
+      for (const column of columns) {
+        const list = samples.get(column.ref) ?? [];
+        const v = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
+        if (v && list.length < each) list.push(v);
+        samples.set(column.ref, list);
+      }
+    }
+    return samples;
   }
 
   /**
@@ -1281,10 +1289,10 @@ export class ImportRunViewService {
     return asks || loads ? 'load' : 'save_only';
   }
 
-  /** `max_rows` of the scope over the rows of the tables that load (§16.1). */
+  /** `max_rows` of the scope over the rows of the tables that load (§16.1). The advances of the bookings are not rows of the file (u6-38). */
   loadRowLimit(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportRowLimit | undefined {
     let rows = 0;
-    for (const table of tables.filter((t) => this.isIncluded(t))) {
+    for (const table of tables.filter((t) => this.isIncluded(t) && !isAdvancesTable(t))) {
       const c = counts.get(table.id.toString());
       rows += (c?.total ?? 0) - (c?.excluded ?? 0);
     }
@@ -1340,6 +1348,8 @@ export class ImportRunViewService {
       });
     for (const table of tables) {
       if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
+      // The bookings load without the balances they bring: the load leaves this table out and says why (u6-38).
+      if (isAdvancesTable(table)) continue;
       const target = table.target_key;
       // «Cargar» never writes it: «Registrar en Documentos recibidos» asks for its own permission (u3-18).
       if (target === 'received_documents_xml') continue;
@@ -1474,6 +1484,8 @@ export class ImportRunViewService {
   // ─── Pieces ─────────────────────────────────────────────────────────────
 
   private extractedBy(table: StagingTableRecord, source: StagingSourceRecord | undefined): ImportExtractedBy {
+    // Its rows come from the file: they are left out, not deleted.
+    if (isAdvancesTable(table)) return 'sheet';
     if (table.is_manual) return 'manual';
     if (table.table_key.startsWith('ai-')) return 'ai';
     const format = source?.format_class ?? '';
@@ -2085,7 +2097,7 @@ export class ImportRunViewService {
     const written = writtenTexts(raw, layout);
     const readings = fieldReadings(this.fieldsOf(table));
     const stored = Array.isArray(row.errors) ? (row.errors as ImportMatchIssue[]) : [];
-    const issues: ImportRowIssue[] = stored.map(({ match: _match, late: _late, ...issue }: ImportMatchIssue & { late?: unknown }) => taxIssueForReader(issue));
+    const issues: ImportRowIssue[] = stored.map(({ match: _match, late: _late, ...issue }: ImportMatchIssue & { late?: unknown }) => withNewReference(taxIssueForReader(issue)));
     const data = record(row.data);
     const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
     // The doubts of the reading (AI page still cut, value not recovered, a

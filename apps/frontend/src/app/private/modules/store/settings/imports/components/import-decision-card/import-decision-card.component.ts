@@ -28,6 +28,7 @@ import {
   IMPORT_APPROVAL_HINTS,
   IMPORT_REVIEW_COPY,
   importAutoEntriesAnswer,
+  importIsMeasureDecision,
   importLastingText,
   importNeedsTyped,
   importOptionLabel,
@@ -35,6 +36,7 @@ import {
 } from '../../constants/copy/review';
 import { type ImportAdvances, ImportAdvancesTableComponent } from './advances-table.component';
 import { type ImportDoubleCountLeaf, ImportDoubleCountTableComponent } from './double-count-table.component';
+import { type ImportMeasureExample, ImportMeasureExamplesComponent } from './measure-examples.component';
 import { type ImportStockLoad, ImportStockLoadsPickerComponent } from './stock-loads-picker.component';
 
 export interface ImportDecisionAnswer {
@@ -74,6 +76,7 @@ let nextId = 0;
     IconComponent,
     ImportAdvancesTableComponent,
     ImportDoubleCountTableComponent,
+    ImportMeasureExamplesComponent,
     ImportStockLoadsPickerComponent,
     InputComponent,
     RouterLink,
@@ -115,6 +118,9 @@ let nextId = 0;
       }
       @if (advances(); as amounts) {
         <app-import-advances-table [advances]="amounts" />
+      }
+      @if (measured().length > 0) {
+        <app-import-measure-examples [examples]="measured()" />
       }
 
       @if (asSelector()) {
@@ -409,6 +415,10 @@ export class ImportDecisionCardComponent {
       difference: amount('difference'),
     };
   });
+  /** «12,375 kg = 12.375 g», with its price and its cost: what is confirmed by answering that they are sold by weight. */
+  readonly measured = computed(() =>
+    importIsMeasureDecision(this.decision()) ? (this.listOf('examples') as ImportMeasureExample[]) : [],
+  );
   /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick, nor does not being allowed to revert. */
   readonly stockLoads = computed(() => {
     // Whether this person may void entries (`journal-entries.plan.ts`); a card saved before it was sent does not say.

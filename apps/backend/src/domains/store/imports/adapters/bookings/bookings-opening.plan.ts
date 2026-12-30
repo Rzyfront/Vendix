@@ -2,7 +2,7 @@ import { addDaysToDateString, bookingEndDateFor, bookingMinuteSpan, coversSpan, 
 import type { FieldSpec, ImportDecisionKind, ImportRowIssue, ImportStagingRow } from '../../contracts/imports-contract';
 import { documentKey, nameKey, phoneKey } from '../../match/import-existing.core';
 import { cellText, parseNumberCell } from '../../normalize/value-parsers';
-import { BOOKING_SERVICE_CARD, importDecisionKey, type ImportTargetCard } from '../../staging/staging.types';
+import { BOOKING_SERVICE_CARD, importDecisionKey, type AdvanceRoute, type ImportTargetCard } from '../../staging/staging.types';
 import { formatAmount } from '../accounting/opening-balances.plan';
 
 /**
@@ -165,6 +165,10 @@ export interface BookingCustomer {
   /** `null`: a row of this same import, which loads before. */
   id: number | null;
   names: readonly string[];
+  /** As the store writes the name; `names` are only to compare. */
+  label?: string;
+  /** Of a row of this import: the name the sheets of balances know them by. */
+  party_name?: string;
   document: string | null;
   phone: string | null;
   email: string | null;
@@ -254,6 +258,8 @@ export class ServiceDirectory {
 }
 
 export interface BookingsCatalog {
+  /** Preview only; without it, `apart`. */
+  advances?: (row_ref: string) => AdvanceRoute;
   services: ServiceDirectory;
   /** Services other sheets of this import bring ({@link nameKey}); preview only. */
   coming_services: ReadonlySet<string>;
@@ -277,6 +283,8 @@ export interface PlannedBooking {
   product_id: number | null;
   provider_id: number | null;
   customer_id: number | null;
+  /** Of the store, or of this same import; `null` when it is only a contact. */
+  customer: BookingCustomer | null;
   /** Who books, when it is not a customer. */
   contact: { name: string | null; phone: string | null; email: string | null } | null;
   date: string;
@@ -299,9 +307,13 @@ export interface BookingOutcome {
   booking: PlannedBooking | null;
   /** What it brings paid in advance, also when the booking does not enter. */
   advance: number;
+  /** Where that money goes, when the booking enters. */
+  route?: AdvanceRoute;
 }
 
 export interface BookingsPlan {
+  /** Its rows, in the order they were decided. */
+  sheet: readonly ImportStagingRow[];
   rows: Map<number, BookingOutcome>;
   cards: ImportTargetCard[];
 }
@@ -415,6 +427,19 @@ export function readStatus(raw: unknown): { status: 'pending' | 'confirmed'; unk
 /** A reason that also says the money it brought, so it is not lost in silence. */
 export const withAdvance = (message: string, advance: number): string =>
   advance > 0 ? `${message}${/[.!?]$/.test(message) ? '' : '.'} Traía un anticipo de $${formatAmount(advance)}: cárgalo como «Saldos a favor».` : message;
+
+/** What a booking that enters says of the money it brings. */
+function advanceMessage(advance: number, route: AdvanceRoute, is_customer: boolean): string {
+  const what = `El anticipo de $${formatAmount(advance)}`;
+  if (route === 'table') return `${what} va en «Saldos a favor», en esta misma importación: revísalo en esa tabla.`;
+  if (route === 'stuck') return `${what} todavía no puede cargar: corrígelo en la tabla «Saldos a favor».`;
+  if (route === 'left') return `${what} no se carga: así lo elegiste en la tabla «Saldos a favor».`;
+  if (route === 'denied') return `${what} no entra: no tienes permiso para cargar saldos a favor. La cita sí entra; pídele a quien tenga el permiso que cargue el anticipo como «Saldos a favor».`;
+  const how = is_customer
+    ? 'cárgalo como «Saldos a favor» para que el cliente lo pueda usar.'
+    : 'es un saldo a favor, y quien reserva no es cliente. Primero créalo en Clientes y luego cárgalo como «Saldos a favor».';
+  return `${what} no entra con la cita: ${how}`;
+}
 
 // ─── Services ───────────────────────────────────────────────────────────────
 
@@ -553,7 +578,7 @@ function oddHours(entry: AgendaEntry, service: BookableService | null, provider:
 // ─── Plan ───────────────────────────────────────────────────────────────────
 
 /** Decides one row over the agenda as it is now; it does not add it. */
-export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>, catalog: BookingsCatalog, answers: Readonly<Partial<Record<string, string>>>): BookingOutcome {
+export function decideBooking(row: Pick<ImportStagingRow, 'row_ref' | 'row_number' | 'data'>, catalog: BookingsCatalog, answers: Readonly<Partial<Record<string, string>>>): BookingOutcome {
   const data = row.data ?? {};
   const issues: ImportRowIssue[] = [];
   const advance = Math.max(0, data.advance === null || data.advance === undefined ? 0 : typeof data.advance === 'number' ? data.advance : parseNumberCell(cellText(data.advance)) ?? 0);
@@ -679,18 +704,20 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
   if (clash?.severity === 'error') return out('error', issue(clash.field, clash.code, clash.message));
   if (clash) issues.push(issue(clash.field, clash.code, clash.message, 'warning'));
   issues.push(...oddHours(entry, service, provider, written_end, catalog));
+  const route = catalog.advances?.(row.row_ref) ?? 'apart';
   if (advance > 0) {
-    const how = customer ? 'cárgalo como «Saldos a favor» para que el cliente lo pueda usar.' : 'es un saldo a favor, y quien reserva no es cliente. Primero créalo en Clientes y luego cárgalo como «Saldos a favor».';
-    issues.push(issue('advance', 'advance_apart', `El anticipo de $${formatAmount(advance)} no entra con la cita: ${how}`, 'warning'));
+    issues.push(issue('advance', `advance_${route}`, advanceMessage(advance, route, customer !== null), 'warning'));
   }
   return {
     action: 'create',
     issues,
     advance,
+    ...(advance > 0 ? { route } : {}),
     booking: {
       product_id: entry.product_id,
       provider_id: entry.provider_id,
       customer_id: customer?.id ?? null,
+      customer,
       contact: customer ? null : { name: name?.slice(0, 200) ?? null, phone: phone?.slice(0, 40) ?? null, email: email?.slice(0, 255) ?? null },
       date,
       start_time: start,
@@ -707,7 +734,8 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
 export function planBookings(rows: readonly ImportStagingRow[], catalog: BookingsCatalog, answers: Readonly<Partial<Record<string, string>>>): BookingsPlan {
   const outcomes = new Map<number, BookingOutcome>();
   const missing = new Map<string, { name: string; rows: number }>();
-  for (const row of [...rows].sort((a, b) => a.row_number - b.row_number || a.id - b.id)) {
+  const sheet = [...rows].sort((a, b) => a.row_number - b.row_number || a.id - b.id);
+  for (const row of sheet) {
     const outcome = decideBooking(row, catalog, answers);
     outcomes.set(row.id, outcome);
     if (outcome.booking) catalog.agenda.add(outcome.booking.entry);
@@ -721,6 +749,7 @@ export function planBookings(rows: readonly ImportStagingRow[], catalog: Booking
   const asked = [...missing.values()].sort((a, b) => b.rows - a.rows);
   const answered = ({ name }: { name: string }) => answers[importDecisionKey('relation', serviceCardColumn(name))] !== undefined;
   return {
+    sheet,
     rows: outcomes,
     cards: [...asked.filter(answered), ...asked.filter((name) => !answered(name)).slice(0, MAX_CARDS)]
       .map(({ name, rows: count }) => serviceCard(name, count, catalog.services.named(name).length, catalog.services.all)),

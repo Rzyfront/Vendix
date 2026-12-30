@@ -188,6 +188,8 @@ export class ImportReportsService {
             row.reverts.push(item.revert_status);
             // Items of one row carry the same normalized row: the first value of a column is kept.
             for (const [column, value] of Object.entries(entry.data)) {
+              // What the importer writes for itself («__measure») is of nobody else.
+              if (column.startsWith('__')) continue;
               if (!(column in row.data)) row.data[column] = value;
               if (!bucket.seen.has(column)) {
                 bucket.seen.add(column);

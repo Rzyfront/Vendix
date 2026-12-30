@@ -925,7 +925,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
           AND t."target_key" = ${this.key} AND t."status" = 'failed' AND t."id" < ${BigInt(table_id)} ORDER BY t."id" LIMIT 1`,
       );
       if (failed) {
-        return `Esta hoja no se cargó porque antes falló otra hoja de asientos de esta importación${failed.name ? ` («${failed.name}»)` : ''}: sin ella, el inventario ya no es el que revisaste. Corrige lo que dice esa hoja y usa «Reintentar filas con error» para cargar las dos`;
+        return `Esta hoja no se cargó porque antes falló otra hoja de asientos de esta importación${failed.name ? ` («${failed.name}»)` : ''}: sin ella, el inventario ya no es el que revisaste. Corrige lo que dice esa hoja y usa «Corregir ahora» para cargar las dos`;
       }
     }
     return `${card.message}. ${again}`;

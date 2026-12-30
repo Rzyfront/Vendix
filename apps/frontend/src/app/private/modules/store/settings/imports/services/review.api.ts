@@ -110,6 +110,12 @@ export type ImportRowChange = ImportExistingFieldChange;
 /** What a repeated row matched; without `by`, the record an update changes. */
 export type ImportRowMatch = Partial<Omit<ImportExistingMatch, 'changes'>> & { id?: number; code?: string };
 
+/** A notice of a row, with what it is about apart from its words. */
+export interface ImportReviewIssue extends ImportRowIssue {
+  /** Category or brand the load creates (`will_create_reference`). */
+  reference?: string;
+}
+
 export interface ImportReviewRow {
   row_ref: string;
   row_number: number;
@@ -119,7 +125,7 @@ export interface ImportReviewRow {
   excluded: boolean;
   edited: boolean;
   cells: ImportReviewCell[];
-  issues: ImportRowIssue[];
+  issues: ImportReviewIssue[];
   match?: ImportRowMatch;
   /** Only a repeated row: what the person chose and the answers it accepts. */
   existing_choice?: ImportRowChoice;

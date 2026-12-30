@@ -206,6 +206,8 @@ describe('purchase header', () => {
     const cases: [Pairs[], number[][]][] = [
       [[[['NIT', A], ['NIT cliente', B]], [['NIT', B]]], [[1, 2]]],
       [[[['NIT', B]], [['NIT', A], ['NIT cliente', B]]], [[1, 2]]],
+      [[[['NIT', A], ['Identificación cliente', B]], [['NIT', B]]], [[1, 2]]],
+      [[[['NIT', A], ['Cliente NIT/CC', B]], [['NIT', B]]], [[1, 2]]],
       [[[['NIT', A], ['NIT', B]], [['NIT', B]]], [[1, 2]]],
       [[[['NIT', A]], [['NIT', B]]], [[1], [2]]],
       [[[['NIT', A], ['NIT cliente', B]], [['NIT proveedor', B]]], [[1], [2]]],

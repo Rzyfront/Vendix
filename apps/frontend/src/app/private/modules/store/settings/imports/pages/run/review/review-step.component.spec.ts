@@ -24,6 +24,7 @@ import {
   importRowFixture,
   importRowsFixture,
   importTableFixture,
+  onImportScreen,
   useImportChoices,
 } from './review.testing';
 
@@ -895,19 +896,121 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       expect(text('[data-testid="counters"]')).toBe('1 fila con error quedará por fuera');
     });
 
-    it('lo de crear categoría y marca se dice una sola vez, no en cada fila', async () => {
+    it('lo de crear categoría y marca se dice una sola vez, con el dato del aviso y no con su redacción (u5-55)', async () => {
       const creates = (n: number) =>
         importRowFixture(n, {
           issues: [
-            { code: 'will_create_reference', message: 'Se creará la categoría «Lácteos»', severity: 'warning' },
-            { code: 'will_create_reference', message: 'Se creará la marca «Prueba»', severity: 'warning' },
+            { field: 'category_names', code: 'will_create_reference', message: 'Categoría nueva: Lácteos', reference: 'Lácteos', severity: 'warning' },
+            { field: 'brand_name', code: 'will_create_reference', message: 'Marca nueva: Prueba', reference: 'Prueba', severity: 'warning' },
           ] as ImportReviewRow['issues'],
         });
       server.rows['10'] = [creates(2), creates(3)];
       await open();
-      expect(text('[data-testid="creates"]')).toContain('«Lácteos»');
-      expect(text('[data-testid="creates"]')).toContain('«Prueba»');
-      expect(text('table[role="grid"]')).not.toContain('Se creará');
+      expect(text('[data-testid="creates"]')).toContain('la categoría «Lácteos» y la marca «Prueba»');
+      expect(text('table[role="grid"]')).not.toContain('nueva:');
+    });
+
+    it('una sola pregunta entre varios módulos dice de cuál es; con un solo módulo no hace falta (u5-55)', async () => {
+      const question = importDecisionFixture({ table_id: '11' });
+      await open({ status: 'needs_input', can_confirm: false, tables: [importTableFixture(), customers], decisions: [question] });
+      expect(text('[data-testid="question-of"]')).toBe('Clientes');
+      expect(el().querySelector('button[aria-label="Pregunta siguiente"]')).toBeNull();
+      fixture.destroy();
+      store.reset();
+      await open({ status: 'needs_input', can_confirm: false, decisions: [importDecisionFixture()] });
+      expect(el().querySelector('[data-testid="question-of"]')).toBeNull();
+    });
+
+    it('el panorama cuenta módulos y no hojas; con una sin destino habla de tablas (u5-55)', async () => {
+      const sheet = (table_id: string, patch: object = {}) => importTableFixture({ table_id, locator: `Hoja ${table_id}`, ...patch });
+      for (const [tables, title] of [
+        [[sheet('10'), sheet('11'), sheet('12')], 'Encontré 1 módulo'],
+        [[sheet('10'), sheet('11'), customers], 'Encontré 2 módulos'],
+        [[sheet('10'), sheet('11'), sheet('12', { target: null })], 'Encontré 3 tablas'],
+      ] as const) {
+        await open({ tables: [...tables] });
+        expect(text('h1')).toBe(title);
+        fixture.destroy();
+        store.reset();
+      }
+    });
+
+    it('en la única tabla, al agregar otro archivo o importar otra hoja se sigue en ella, con el camino al panorama (u5-55)', async () => {
+      await open();
+      // Otra hoja, sin salir de la pantalla: queda primera y no le quita el lugar.
+      server.view = { ...server.view, revision: 6, tables: [customers, importTableFixture()] };
+      const refreshed = store.refresh();
+      http.expectOne(RUN).flush(ok(server.view));
+      await refreshed;
+      await answerReads();
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('10');
+      expect(el().querySelector('app-import-panorama')).toBeNull();
+      expect(el().querySelector('[data-testid="to-panorama"]')).not.toBeNull();
+
+      // Otro archivo: la pantalla se cierra mientras se analiza y vuelve a abrirse.
+      fixture.destroy();
+      fixture = TestBed.createComponent(ReviewStepComponent);
+      document.body.appendChild(fixture.nativeElement);
+      fixture.detectChanges();
+      await answerReads();
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('10');
+      expect(text('h1')).toBe('Productos');
+
+      el().querySelector<HTMLButtonElement>('[data-testid="to-panorama"]')!.click();
+      await answerReads();
+      expect(text('h1')).toBe('Encontré 2 módulos');
+      // Desde el panorama no hay tabla que conservar.
+      fixture.destroy();
+      fixture = TestBed.createComponent(ReviewStepComponent);
+      document.body.appendChild(fixture.nativeElement);
+      fixture.detectChanges();
+      await answerReads();
+      expect(text('h1')).toBe('Encontré 2 módulos');
+    });
+
+    it('las hojas para consulta se nombran aparte; una oculta sigue por fuera, y el recuento no cambia (u5-55)', async () => {
+      const kept = (table_id: string, received_rows: number, patch: object = {}) =>
+        importTableFixture({
+          table_id, locator: `Hoja ${table_id}`, target: null, unsupported_kind: 'quotes', destination: 'archive',
+          counts: importCountsFixture({}), received_rows, ...patch,
+        });
+      await open({ tables: [importTableFixture(), kept('20', 1250), kept('21', 40)] });
+      expect(text('[data-summary="left_out"]')).toContain('1.290 se guardan para consulta');
+      expect(text('[data-summary="left_out"]')).not.toContain('fuera de alcance');
+      fixture.destroy();
+      store.reset();
+      await open({ tables: [importTableFixture(), kept('20', 1250), kept('21', 40), kept('22', 7, { unsupported_kind: 'hidden_sheet' })] });
+      expect(text('[data-summary="left_out"]')).toContain('1.297');
+      expect(text('[data-summary="left_out"]')).toContain('1.290 se guardan para consulta · 7 fuera de alcance');
+    });
+
+    it('en el teléfono «Módulo» y «Qué hacer» llevan su rótulo a la vista; en computador no se repite (u5-55)', async () => {
+      await open({ tables: [importTableFixture({ target: 'inventory_adjustments', movement: 'initial_stock' })] });
+      const labels = Array.from(el().querySelectorAll<HTMLElement>('[data-testid="bar-label"]'));
+      expect(labels.map((label) => label.textContent!.trim())).toEqual(['Módulo', 'Qué hacer']);
+      for (const [width, seen] of [[360, true], [390, true], [1280, false]] as const) {
+        await onImportScreen(width, 844, () => {
+          for (const label of labels) expect(label.getBoundingClientRect().height > 0).withContext(`${width} ${label.textContent}`).toBe(seen);
+        });
+      }
+    });
+
+    it('cómo se vende la tabla se pregunta aquí y no en «Columnas» (u5-55)', async () => {
+      await open({
+        status: 'needs_input', can_confirm: false,
+        decisions: [importDecisionFixture({
+          kind: 'format', column: 'measure', impact: 'high',
+          options: [{ value: 'measure:kg/', label: 'Sí, se venden por peso' }, { value: 'unit', label: 'No, se venden por unidad' }],
+          details: { message: '1 producto trae una cantidad con decimales. ¿Se vende por peso?', rows: 1, examples: [] },
+        })],
+      });
+      expect(text('app-import-decision-card h3')).toContain('¿Se vende por peso?');
+      expect(el().querySelector('[data-pending^="columns:"]')).toBeNull();
+      el().querySelector<HTMLInputElement>('input[value="measure:kg/"]')!.click();
+      fixture.detectChanges();
+      byText('Guardar decisión')!.click();
+      const saved = await accept('PATCH', '/decisions/90', { status: 'ready', can_confirm: true, decisions: [] });
+      expect(saved.request.body).toEqual({ revision: 5, value: 'measure:kg/' });
     });
 
     it('preguntas respondidas: resumidas con «Cambiar»; de seis se ven cinco hasta pedir todas', async () => {

@@ -333,6 +333,49 @@ describe('ImportCascadeService · nivel R (reglas)', () => {
     expect(['products', null]).toContain(table(result, 's3').target.key);
   });
 
+  /** La unidad de cada fila va con su cantidad; nunca es una talla ni un tipo de producto (u5-55). */
+  describe('la columna de la unidad en una lista de productos', () => {
+    const list = (title: string, ...units: string[]) => [
+      ['Código', 'Producto', title, 'Cantidad', 'Costo', 'Precio'],
+      ...units.map((unit, i) => [`A${i}`, `Queso ${i}`, unit, '12', '21000', '32000']),
+    ];
+    const columnOf = async (title: string, ...units: string[]) => {
+      const h = harness({ paused: true });
+      const t = table(await h.service.classify({ ...RUN, tables: [sheet('s1', list(title, ...units))] }), 's1');
+      expect(t.target).toMatchObject({ key: 'products', decided_by: 'rule' });
+      return { field: t.column_map.find((c) => c.column === title)?.field ?? null, asked: t.decisions.some((d) => d.kind === 'column' && d.column === title) };
+    };
+
+    it.each(['Unidad de medida', 'Unidad medida', 'Und medida', 'U. de medida', 'Unidad de medida (UM)', 'Tipo de unidad', 'Unidad', 'U.M.', 'Medida'])('«%s» con kg y und: ni campo ni pregunta', async (title) => {
+      expect(await columnOf(title, 'kg', 'und', 'Rollo')).toEqual({ field: null, asked: false });
+    });
+
+    it('«Medida» con el código y el nombre de la unidad tampoco es talla (u5-55)', async () => {
+      expect(await columnOf('Medida', 'Kilogramo (kg)', 'KG - Kilogramo', 'KGM')).toEqual({ field: null, asked: false });
+    });
+
+    it('«Unidad de medida» con los códigos de la DIAN tampoco es talla', async () => {
+      expect((await columnOf('Unidad de medida', '94', 'KGM')).field).toBeNull();
+    });
+
+    it.each([
+      ['Medida', ['40x60', '50x70']],
+      ['Medida', ['M', 'L']],
+      ['Medida', ['S', 'M', 'XL']],
+      ['Medida', ['500 g', '1 kg']],
+      ['Talla', ['M', 'L']],
+    ])('«%s» con %j sigue siendo la talla', async (title, cells) => {
+      expect((await columnOf(title, ...cells)).field).toBe('variant_size');
+    });
+
+    it('«Talla» se lee aunque el archivo traiga «Medida» con la unidad', async () => {
+      const h = harness({ paused: true });
+      const rows = [['Código', 'Producto', 'Talla', 'Medida', 'Precio'], ['A1', 'Camisa', 'M', 'und', '32000'], ['A2', 'Camisa', 'L', 'und', '32000']];
+      const t = table(await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] }), 's1');
+      expect(t.column_map.map((c) => c.field)).toEqual(['sku', 'name', 'variant_size', null, 'base_price']);
+    });
+  });
+
   it('una firma de encabezados sin destino que la explique decide unsupported con una tarjeta para corregirla', async () => {
     const h = harness({ paused: true });
     const rows = [['Centro de costo', 'Responsable'], ['Ventas', 'Juan'], ['Bodega', 'Ana']];
@@ -1170,6 +1213,25 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
     const t = table(result, 's1');
     expect(t.format_ops).toEqual([expect.objectContaining({ op: 'split', column_index: 0, into: ['Producto', 'Talla'] })]);
     expect(t.column_map).toContainEqual(expect.objectContaining({ column: 'Talla (2)', column_index: null, split_of: 0 }));
+  });
+
+  it('«INC» salida de una división no toma la tarifa junto a «Valor IVA» (u5-55)', () => {
+    const spec = {
+      key: 'purchase_orders',
+      fields: [{ key: 'tax_rate', label: 'IVA', type: 'number', required: false, synonyms: ['iva', 'inc'] }],
+      required_groups: [],
+      movements: [],
+      impact: defaultMovementImpact,
+    } as unknown as CascadeTargetSpec;
+    const split = (...others: string[]) => {
+      const map = ['Producto', ...others].map((column, column_index) => ({ column, column_index, field: null, confidence: null, decided_by: 'user' as const }));
+      const op = { op: 'split' as const, column: 'Producto', column_index: 0, pattern: ' inc ', into: ['Producto', 'INC'] };
+      (harness().service as unknown as { addSplitColumn(...args: unknown[]): void }).addSplitColumn(map, op, spec, false, []);
+      return map.find((c) => c.column === 'INC');
+    };
+    expect(split('Valor IVA')).toMatchObject({ field: null, decided_by: 'user' });
+    // Sin una columna del IVA sigue siendo la tarifa.
+    expect(split('Cantidad')).toMatchObject({ field: 'tax_rate', decided_by: 'rule' });
   });
 
   it('con tope 0 no hay llamada y la misma partición elegida a mano da la misma op', async () => {

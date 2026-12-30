@@ -34,6 +34,8 @@ export interface BulkSelectionFilters {
   has_stock: boolean | null;
   is_on_sale: boolean | null;
   has_image: boolean | null;
+  /** «Ver lo importado»: importación que cargó los productos. Vacío = todas. */
+  import_run: string;
 }
 
 export const EMPTY_BULK_SELECTION_FILTERS: BulkSelectionFilters = {
@@ -56,6 +58,7 @@ export const EMPTY_BULK_SELECTION_FILTERS: BulkSelectionFilters = {
   has_stock: null,
   is_on_sale: null,
   has_image: null,
+  import_run: '',
 };
 
 /** Valor de «Sin categoría», «Sin marca»… dentro de su filtro. */
@@ -383,6 +386,7 @@ export function withoutActiveFilter(
 export function hasActiveBulkFilters(filters: BulkSelectionFilters): boolean {
   return (
     Boolean(filters.search.trim()) ||
+    Boolean(filters.import_run) ||
     BULK_FILTER_DEFS.some((def) => filterValues(filters, def).length > 0)
   );
 }

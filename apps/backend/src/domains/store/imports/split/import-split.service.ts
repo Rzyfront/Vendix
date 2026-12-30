@@ -47,14 +47,17 @@ import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/impor
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
+import { quantityDecimals, withQuantityDecimals } from '../staging/quantity-decimals';
 import { readColumnMap } from '../staging/staging-layout';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
   IMPORT_PENDING_ANALYSIS_KEY,
   STAGING_IGNORED_TABLE_STATUSES,
+  ADVANCES_TABLE_WHERE,
   importPendingAnalysis,
   type StagingRunRecord,
 } from '../staging/staging.types';
+import { BOOKINGS_TARGET } from '../staging/import-booking-advances';
 import {
   clearSplitMark,
   hasUnsolvedPages,
@@ -97,9 +100,10 @@ const PENDING_FILE_MESSAGE = 'Analiza primero el archivo que agregaste';
 /**
  * `dependsOn` that only says what loads first, not that a row names the
  * other: products load after suppliers, but only a sheet with a column of the
- * supplier uses them.
+ * supplier uses them. A balance in favour never names a booking: the table of
+ * the advances of the bookings is not cut, each part makes its own (u6-38).
  */
-const ORDER_ONLY: Readonly<Record<string, readonly string[]>> = { products: ['suppliers'] };
+const ORDER_ONLY: Readonly<Record<string, readonly string[]>> = { products: ['suppliers'], wallets_opening: ['bookings_opening'] };
 
 /** What part 2 does not inherit from the context: it names files and an edit of part 1. */
 const OWN_CONTEXT_KEYS: readonly string[] = [
@@ -420,7 +424,10 @@ export class ImportSplitService implements ImportSplitStage {
     if (!run || !importSplitAsked(run)) return { kind: 'not_requested' };
     if (await this.isDivided(run)) {
       // A worker killed after the cut: both parts together say how many there were.
-      const rows = await this.prisma.import_staging_rows.count({ where: { run: { is: { split_group_id: run.split_group_id } } } });
+      const rows = await this.prisma.import_staging_rows.count({
+        where: { run: { is: { split_group_id: run.split_group_id } }, table: { is: { NOT: ADVANCES_TABLE_WHERE } } },
+      });
+      await this.settleAdvances(run);
       return { kind: 'split', row_limit: this.splitLimit(run, rows) };
     }
 
@@ -440,7 +447,7 @@ export class ImportSplitService implements ImportSplitStage {
       }, UNSOLVED_PAGES_DETAIL);
     }
     const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } },
+      where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] }, NOT: ADVANCES_TABLE_WHERE },
       select: {
         id: true,
         source_id: true,
@@ -510,11 +517,15 @@ export class ImportSplitService implements ImportSplitStage {
       });
     }
 
-    const sibling = await this.cut(run, inCut, plan, staged, await this.omittedTwins(run, plan, twins));
+    const sibling = await this.cut(run, inCut, plan, staged, [
+      ...(await this.omittedTwins(run, plan, twins)),
+      ...(await this.advancesOf(run, plan)),
+    ]);
     if (!sibling) return { kind: 'not_requested' };
     this.logger.log(
       `[ImportSplit] run=${run.public_id} split: part1=${plan.part1_rows} part2=${plan.part2_rows} rows → ${sibling.public_id}`,
     );
+    await this.settleAdvances(run);
     return { kind: 'split', row_limit: this.splitLimit(run, staged) };
   }
 
@@ -649,6 +660,59 @@ export class ImportSplitService implements ImportSplitStage {
     return out;
   }
 
+  /**
+   * The advances of the bookings that go to part 2 (u6-38): each one goes with
+   * its booking, with what the person wrote, answered or left out in it. Like
+   * the twins, they are outside every count of the file.
+   */
+  private async advancesOf(run: SplitRun, plan: Extract<ImportSplitPlan, { ok: true }>): Promise<{ table: CutTable; groups: string[] }[]> {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, ...ADVANCES_TABLE_WHERE },
+      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true, atomicity: true, status: true },
+      orderBy: { id: 'asc' },
+    })) as CutTable[];
+    if (!tables.length) return [];
+    const moved = new Map(plan.moves.map((m) => [String(m.table_id), m.whole ? null : new Set(m.groups)]));
+    const rows = await importScopedQueryRaw<{ id: bigint; g: string; from_id: bigint; from_g: string }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT a."table_id" AS id, COALESCE(a."group_key", a."row_ref") AS g,
+          s."table_id" AS from_id, ${CUT_KEY} AS from_g
+        FROM "import_staging_rows" a
+        JOIN "import_staging_rows" s ON s."run_id" = a."run_id" AND s."row_ref" = a."raw" ->> 'booking'
+        WHERE a."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'a')} AND ${tenantSql({ store_id: run.store_id }, 's')}
+          AND a."table_id" = ANY(${tables.map((t) => t.id)}::bigint[])`,
+    );
+    return tables
+      .map((table) => ({
+        table,
+        groups: [
+          ...new Set(
+            rows
+              .filter((r) => {
+                const groups = moved.get(String(r.from_id));
+                return String(r.id) === String(table.id) && groups !== undefined && (groups === null || groups.has(r.from_g));
+              })
+              .map((r) => r.g),
+          ),
+        ],
+      }))
+      .filter((m) => m.groups.length > 0);
+  }
+
+  /** Each part looks again at the advances its bookings bring, and asks about them on its own. */
+  private async settleAdvances(run: SplitRun): Promise<void> {
+    const parts = (await this.prisma.import_runs.findMany({
+      where: { split_group_id: run.split_group_id, store_id: run.store_id },
+      orderBy: { split_part: 'asc' },
+    })) as unknown as StagingRunRecord[];
+    for (const part of parts) {
+      if (!(await this.prisma.import_tables.count({ where: { run_id: part.id, OR: [{ target_key: BOOKINGS_TARGET }, ADVANCES_TABLE_WHERE] } }))) continue;
+      await this.validation.revalidateStockSheets(part, null);
+      // Part 1 is still in its analysis, or in the edit that divides it.
+      if (part.id !== run.id) await this.decisions.settle(part);
+    }
+  }
+
   // ─── POST …/confirm guard ──────────────────────────────────────────────
 
   /**
@@ -693,7 +757,8 @@ export class ImportSplitService implements ImportSplitStage {
     return this.access.edit(run, run.revision, async (bumped) => {
       const before = await this.rowStates(run.id);
       const tables = (await this.prisma.import_tables.findMany({
-        where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } },
+        // The advances of the bookings go with their sheet.
+        where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] }, NOT: ADVANCES_TABLE_WHERE },
         select: { id: true, target_key: true },
         orderBy: { id: 'asc' },
       })) as { id: bigint; target_key: string | null }[];
@@ -918,6 +983,7 @@ export class ImportSplitService implements ImportSplitStage {
     }
     if (!(handler?.dependsOn ?? []).includes(parent)) return false;
     if (!ORDER_ONLY[child.target_key as string]?.includes(parent)) return true;
+    if (parent !== 'suppliers') return false;
     return !columns.length || columns.some((c) => !c.header || isSupplierDataHeader(c.header) || /\bnit\b/i.test(c.header));
   }
 
@@ -1059,6 +1125,15 @@ export class ImportSplitService implements ImportSplitStage {
         })) as Array<Record<string, unknown> & { id: bigint; source_id: number }>;
         const mirrorOf = new Map<string, bigint>();
         for (const t of full) {
+          // Both parts read their quantities as the whole column told (u5-55).
+          const decimals = await quantityDecimals(tx, t as unknown as Parameters<typeof quantityDecimals>[1]);
+          if (decimals) {
+            t.decided_by = withQuantityDecimals(t.decided_by, decimals);
+            await tx.import_tables.updateMany({
+              where: { id: t.id, run_id: run.id, store_id: storeId },
+              data: { decided_by: t.decided_by as Prisma.InputJsonValue },
+            });
+          }
           const mirror = (await tx.import_tables.create({
             data: {
               run_id: sibling.id,
