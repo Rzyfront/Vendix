@@ -52,9 +52,9 @@ describe('Sello de pago de la orden (QUI-1520)', () => {
     expect(el.getAttribute('href')).toBe('/admin/payments/detail/p-71');
   });
 
-  it('un puntaje de cero se muestra; sin aviso del banco no se inventa', () => {
+  it('un puntaje de cero se muestra; sin puntaje no se inventa: dice el motivo', () => {
     expect(text(render({ ...fraud, score: 0 }))).toContain('Puntaje 0/100');
-    expect(text(render({ ...fraud, score: null }))).toBe('Posible estafa · Validar pago');
+    expect(text(render({ ...fraud, score: null }))).toBe('Posible estafa · Validar pago · Comprobante sospechoso');
   });
 
   it('comprobante repetido o transferencia programada: dice el motivo, nunca un puntaje alto', () => {

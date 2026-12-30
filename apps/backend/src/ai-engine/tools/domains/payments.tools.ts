@@ -666,7 +666,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               `Reembolso de pago ${paymentId}`,
               refundChannel.method_type === 'wallet'
                 ? `Este pago se hizo con la billetera del cliente y se devuelve desde su orden ${refundChannel.order_number} para que el saldo vuelva a la billetera: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order con refund_method "store_credit".`
-                : `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order. Si el producto no vuelve, se hace en el detalle de esa orden con «Devolver solo dinero».`,
+                : `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order. Si el producto no vuelve, se hace en el detalle de esa orden con «Procesar Reembolso»: «Devolver el dinero» y, si no es todo, «Una parte».`,
             );
           }
           const result = await paymentsService.getPaymentStatus(

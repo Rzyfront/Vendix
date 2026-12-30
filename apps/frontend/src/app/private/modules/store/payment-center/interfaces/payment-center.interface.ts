@@ -318,7 +318,7 @@ export interface OrderPaymentSeal {
   status: 'validated' | 'possible_fraud';
   /** Payment the seal leads to. */
   payment_ref: string;
-  /** 0-100; null when no bank notice exists to score the payment. */
+  /** 0-100; null without a bank notice to score it, or when the score did not weigh the alert. */
   score: number | null;
   /** Why the receipt is doubted; null on the green seal. */
   alert: 'reused' | 'scheduled' | 'altered' | null;

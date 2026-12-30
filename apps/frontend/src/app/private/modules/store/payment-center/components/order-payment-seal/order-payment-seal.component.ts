@@ -88,14 +88,15 @@ export class OrderPaymentSealComponent {
   readonly label = computed(() => (this.fraud() ? 'Posible estafa · Validar pago' : 'Pagado y validado por Vendix'));
   /**
    * The score only measures how well the payment matches the bank notice: a reused or scheduled receipt
-   * can score 100/100. There the reason is shown instead, so a high number never reads as «trust it».
+   * can score 100/100. There, and when there is no score, the reason is shown instead.
    */
   readonly detail = computed(() => {
     const { score, alert } = this.seal();
     if (!this.fraud()) return null;
     if (alert === 'reused') return 'Comprobante repetido';
     if (alert === 'scheduled') return 'Transferencia programada';
-    return score !== null ? `Puntaje ${score}/100` : null;
+    if (score !== null) return `Puntaje ${score}/100`;
+    return alert === 'altered' ? 'Comprobante sospechoso' : null;
   });
   readonly ariaLabel = computed(() => {
     const detail = this.detail();

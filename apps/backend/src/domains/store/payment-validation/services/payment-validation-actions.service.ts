@@ -423,7 +423,7 @@ export class PaymentValidationActionsService {
     const parsed = parseValidatableRef(ref);
     const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref);
     const ctx = this.context();
-    if (payment.collected) return this.markNotArrived(ctx, ref, parsed, reason);
+    if (payment.collected) return this.markNotArrived(ctx, payment, parsed, reason);
 
     if (payment.source_type === 'order_payment') {
       await this.orderFlowService.rejectManualPayment(
@@ -474,10 +474,11 @@ export class PaymentValidationActionsService {
    */
   private async markNotArrived(
     ctx: ActionContext,
-    ref: string,
+    payment: LoadedPayment,
     parsed: { source_type: PaymentSourceType; source_id: number },
     reason: string,
   ) {
+    const ref = payment.ref;
     await this.prisma.$transaction(async (tx: any) => {
       await this.lockCollected(tx, ctx.storeId, ref, false);
       const record = await this.saveRecord(
@@ -505,6 +506,7 @@ export class PaymentValidationActionsService {
       newValues: { status: 'rejected', reason },
       metadata: { payment_ref: ref, source_type: parsed.source_type, money_unchanged: true },
     });
+    this.refreshOrder(ctx.storeId, payment);
     return { payment_ref: ref, status: 'rejected' as const, reason };
   }
 
@@ -739,13 +741,20 @@ export class PaymentValidationActionsService {
     } catch (error) {
       this.logger.warn(`[confirmed] ${payment.ref} sin anunciar: ${(error as Error)?.message}`);
     }
-    // QUI-1520: lo que se cobra ahora ya avisa por su cobro. Verificar lo ya cobrado
-    // no mueve dinero ni estado: sin esto, la orden abierta y Ventas no se enteran.
+    this.refreshOrder(storeId, payment);
+  }
+
+  /**
+   * QUI-1520: lo que se cobra ahora ya avisa por su cobro. Verificar lo ya cobrado, o
+   * marcarlo «No llegó», no mueve dinero ni estado: sin esto, la orden abierta y Ventas
+   * no se enteran.
+   */
+  private refreshOrder(storeId: number, payment: LoadedPayment): void {
     if (!payment.collected || payment.order_id == null) return;
     try {
-      this.events.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: payment.order_id });
+      this.events?.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: payment.order_id });
     } catch (error) {
-      this.logger.warn(`[confirmed] ${payment.ref} sin refrescar la orden: ${(error as Error)?.message}`);
+      this.logger.warn(`[refresh] ${payment.ref} sin refrescar la orden: ${(error as Error)?.message}`);
     }
   }
 

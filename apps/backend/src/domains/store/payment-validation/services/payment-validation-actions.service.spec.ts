@@ -239,6 +239,15 @@ describe('PaymentValidationActionsService.validate', () => {
     expect(fresh.events.emit).not.toHaveBeenCalledWith('order.payments_changed', expect.anything());
   });
 
+  it('QUI-1520: «No llegó» sobre lo ya cobrado refresca su orden, sin tocar el cobro', async () => {
+    const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
+    const t = build({ payment });
+    jest.spyOn(PaymentMatchingService.prototype, 'loadMatchablePayment').mockResolvedValue(payment);
+    await t.service.reject('order_payment:10', { reason: 'No aparece en el banco' });
+    expect(t.events.emit.mock.calls).toEqual([['order.payments_changed', { store_id: 100, order_id: 910 }]]);
+    expect(t.orderFlow.rejectManualPayment).not.toHaveBeenCalled();
+  });
+
   it('si el aviso falla, el pago queda validado igual; si el cobro falla, no se avisa', async () => {
     const ok = build();
     ok.events.emit.mockImplementation(() => {

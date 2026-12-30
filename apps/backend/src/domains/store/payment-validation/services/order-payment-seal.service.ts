@@ -17,7 +17,7 @@ export interface OrderPaymentSeal {
   status: 'validated' | 'possible_fraud';
   /** Pago al que lleva el sello. */
   payment_ref: string;
-  /** 0-100; null si el pago no tiene un aviso del banco con el cual puntuarlo. */
+  /** 0-100; null sin un aviso del banco con el cual puntuarlo, o si el puntaje no contó la alerta. */
   score: number | null;
   /** Por qué se duda del comprobante; null en el sello verde. */
   alert: ReceiptAlert | null;
@@ -103,6 +103,7 @@ export class OrderPaymentSealService {
     const live = new Set(orders.map((order) => order.id));
     const seals = await this.fraudSeals(
       rows.filter((row) => row.validation_state === 'pending' && live.has(Number(row.order_id))),
+      settings.ai_enabled,
     );
 
     for (const order of orders) {
@@ -123,7 +124,7 @@ export class OrderPaymentSealService {
   }
 
   /** Pagos por verificar con alerta en el comprobante, con el puntaje del mismo cruce que muestra Pagos. */
-  private async fraudSeals(pending: SourceRow[]): Promise<Map<number, OrderPaymentSeal>> {
+  private async fraudSeals(pending: SourceRow[], aiEnabled: boolean): Promise<Map<number, OrderPaymentSeal>> {
     const seals = new Map<number, OrderPaymentSeal>();
     if (!pending.length) return seals;
     const payments = pending.map((row) => ({ order_id: Number(row.order_id), payment: this.toMatchable(row) }));
@@ -133,12 +134,15 @@ export class OrderPaymentSealService {
     const matches = await this.matching.summarize(suspects.map(({ payment }) => payment));
     for (const { order_id, payment } of suspects) {
       if (seals.has(order_id)) continue;
+      const alert = alerts.get(payment.ref) ?? null;
+      // Con la IA apagada el puntaje no resta la alteración: podría decir «100/100».
+      const unweighted = alert === 'altered' && !aiEnabled;
       seals.set(order_id, {
         order_id,
         status: 'possible_fraud',
         payment_ref: payment.ref,
-        score: matches.get(payment.ref)?.score ?? null,
-        alert: alerts.get(payment.ref) ?? null,
+        score: unweighted ? null : (matches.get(payment.ref)?.score ?? null),
+        alert,
         validated_at: null,
       });
     }

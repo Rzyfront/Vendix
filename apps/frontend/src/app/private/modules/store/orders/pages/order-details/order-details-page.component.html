@@ -3596,7 +3596,7 @@
                   </div>
                 }
               </div>
-            } @else if (!isCancelledOrder()) {
+            } @else if (!isCancelledOrder() && !paymentSeal()) {
               <div
                 class="mt-4 p-3 bg-[var(--color-surface)] rounded-lg border border-border flex items-center justify-between"
                 data-testid="payment-status-pending"

@@ -28,7 +28,7 @@ describe('OrderPaymentSealService', () => {
     const $queryRaw = jest.fn().mockResolvedValue(rows);
     const prisma = { withoutScope: () => ({ $queryRaw }), orders: { findMany: jest.fn().mockResolvedValue(orders) } };
     const matching = {
-      getSettings: jest.fn().mockResolvedValue({ enabled: true, mode: 'auto', auto_enabled_at: new Date(), ...opts.settings }),
+      getSettings: jest.fn().mockResolvedValue({ enabled: true, ai_enabled: true, mode: 'auto', auto_enabled_at: new Date(), ...opts.settings }),
       receiptAlerts: jest.fn().mockResolvedValue(new Map(Object.entries(opts.alerts ?? {}))),
       summarize: jest.fn().mockResolvedValue(new Map(Object.entries(opts.scores ?? {}).map(([ref, score]) => [ref, { score }]))),
     };
@@ -85,6 +85,15 @@ describe('OrderPaymentSealService', () => {
     ]);
     // Solo se puntúan los sospechosos.
     expect(matching.summarize.mock.calls[0][0].map((p: { ref: string }) => p.ref)).toEqual(['order_payment:12', 'order_payment:13']);
+  });
+
+  it('con la IA apagada, un comprobante alterado avisa sin un puntaje que no lo contó', async () => {
+    const { service } = build([row(12, 5, { validation_state: 'pending' })], [order(5, [])], {
+      settings: { ai_enabled: false }, alerts: { 'order_payment:12': 'altered' }, scores: { 'order_payment:12': 100 },
+    });
+    expect(await service.ofOrders([5])).toEqual([
+      { order_id: 5, status: 'possible_fraud', payment_ref: 'order_payment:12', score: null, alert: 'altered', validated_at: null },
+    ]);
   });
 
   it('una orden cancelada no avisa', async () => {
