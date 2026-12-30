@@ -82,8 +82,8 @@ const detail = async (w: World, id: number, view: { archive_id: number; row_numb
 const brief = (body: any) => body.data.map((p: any) => [p.number, p.date, p.total]);
 const linesOf = (view: any) => view.lines.map((l: any) => [l.sku, l.quantity, l.total]);
 
-/** What the real cascade, without AI, says each sheet is. */
-async function kindsOf(sheets: [string, unknown[][]][]): Promise<string[]> {
+/** What the real cascade, without AI, says each sheet is; `answers`, what the person says of the ones it asks about. */
+async function kindsOf(sheets: [string, unknown[][]][], answers: Record<string, string>): Promise<string[]> {
   const normalizer = new TableNormalizer({ today: '2026-12-29' });
   const tables = sheets.map(([name, rows], i) => {
     const table_key = `s${i + 1}`;
@@ -91,14 +91,17 @@ async function kindsOf(sheets: [string, unknown[][]][]): Promise<string[]> {
     return { table_id: table_key, source_id: 1, table_key, locator: name, format: 'sheet' as const, table, sheet_name: name };
   });
   const cascade = new ImportCascadeService(new RegistryCascadeTargetCatalog(), {} as never, {} as never, undefined, undefined, IMPORT_DEFERRED_KINDS);
-  const found = await cascade.classify({ run_id: 1, run_public_id: 'p', revision: 0, attempt: 1, store_id: 1, organization_id: 1, ai_disabled: true, tables });
-  expect(found.tables.flatMap((table) => table.decisions.filter((d) => d.status === 'open'))).toEqual([]);
+  const run = { run_id: 1, run_public_id: 'p', revision: 0, attempt: 1, store_id: 1, organization_id: 1, ai_disabled: true, tables };
+  const open = (all: Awaited<ReturnType<typeof cascade.classify>>['tables']) => all.filter((table) => table.decisions.some((d) => d.status === 'open')).map((table) => sheets[tables.findIndex((t) => t.table_id === table.table_id)][0]);
+  expect(open((await cascade.classify(run)).tables)).toEqual(Object.keys(answers));
+  const found = await cascade.classify({ ...run, person_targets: Object.fromEntries(Object.entries(answers).map(([name, answer]) => [`1|s${sheets.findIndex(([sheet]) => sheet === name) + 1}`, answer])) });
+  expect(open(found.tables)).toEqual([]);
   return found.tables.map((table) => table.unsupported_kind ?? '');
 }
 
 /** A workbook of an import, recognised by the real cascade and archived by the real writer. */
-async function keepWorkbook(w: World, h: TwoStoreHarness, sheets: [string, unknown[][]][]) {
-  const kinds = await kindsOf(sheets);
+async function keepWorkbook(w: World, h: TwoStoreHarness, sheets: [string, unknown[][]][], answers: Record<string, string> = {}) {
+  const kinds = await kindsOf(sheets, answers);
   const book = XLSX.utils.book_new();
   for (const [name, rows] of sheets) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
   const body: Buffer = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
@@ -123,7 +126,7 @@ async function keepWorkbook(w: World, h: TwoStoreHarness, sheets: [string, unkno
     });
   }
   expect(await w.writer.execute({ id: run.id, store_id: run.store_id })).toBe('complete');
-  return run;
+  return { run, kinds };
 }
 
 describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
@@ -570,6 +573,152 @@ describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
         await w.keep(h.a, [heads([['FV-3', '2025-01-01', '52123456', 'Laura', '300', 'Ana']]), products([['FV-3', 'CAFE', 'Café', '3', '300']], 'historical_sales', SOLD), products([['FV-3', 'CAFE', 'Café', '3']], 'historical_sales', SOLD.slice(0, 4))]);
         expect(await opened(w, laura)).toEqual([['FV-1', ['Café', 'Té'], null], ['FV-2', [], AMBIGUOUS], ['FV-3', ['Café'], null]]);
       });
+    });
+  });
+
+  describe('con hojas que traen devoluciones (cascada y escritor reales)', () => {
+    const SOLD = ['Factura', 'SKU', 'Producto', 'Cantidad', 'Total'];
+    const FACTURAS: [string, unknown[][]] = ['Facturas', [SALES, ['FV-1', '2025-03-01', '52123456', 'Laura', '300', 'Ana'], ['FV-2', '2025-02-01', '52123456', 'Laura', '50', 'Ana']]];
+    const DETALLE: [string, unknown[][]] = ['Detalle', [SOLD, ['FV-1', 'CAFE', 'Café', '1', '100'], ['FV-1', 'TE', 'Té', '1', '200'], ['FV-2', 'PAN', 'Pan', '1', '50']]];
+    const names = async (w: World, id: number) => {
+      const body = await list(w, id);
+      return Promise.all(body.data.map(async (p: any) => {
+        const view = await detail(w, id, p);
+        expect([view.date, view.total, view.note]).toEqual([p.date, p.total, p.note]);
+        return [p.number, p.date, p.total, view.lines.map((l: any) => l.name), view.lines_note];
+      }));
+    };
+    const EXPECTED = [['FV-1', '2025-03-01', '300.0000', ['Café', 'Té'], null], ['FV-2', '2025-02-01', '50.0000', ['Pan'], null]];
+
+    it.each(['unsupported:historical_sales', 'unsupported:inventory_movements'])('la factura devuelta muestra lo que se vendió, con «Devoluciones» elegida como %s', async (answer) => {
+      await within(async (w, h) => {
+        const laura = await customer(h, h.a, '52123456');
+        const { kinds } = await keepWorkbook(w, h, [FACTURAS, DETALLE, ['Devoluciones', [SOLD, ['FV-1', 'TE', 'Té', '-1', '-200']]]], { Devoluciones: answer });
+        expect(kinds).toEqual(['historical_sales', 'historical_sales', answer.split(':')[1]]);
+        expect(await names(w, laura)).toEqual(EXPECTED);
+      });
+    });
+
+    it('una devolución con fecha y cliente no sale como otra compra, ni suma ni tapa la original', async () => {
+      await within(async (w, h) => {
+        const laura = await customer(h, h.a, '52123456');
+        const returned: [string, unknown[][]] = ['Devoluciones', [['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'], ['FV-1', '2025-03-09', '52123456', 'TE', 'Té', '1', '200']]];
+        const { kinds } = await keepWorkbook(w, h, [FACTURAS, DETALLE, returned]);
+        expect(kinds).toEqual(['historical_sales', 'historical_sales', 'historical_sales']);
+        expect(await names(w, laura)).toEqual(EXPECTED);
+        const { id } = await h.tx.import_archives.findFirstOrThrow({ where: { store_id: h.a.store_id, name: 'Devoluciones' }, select: { id: true } });
+        await get(w, url(laura, `/${id}/2`)).expect(404);
+      });
+    });
+  });
+
+  describe('en una sola hoja, otra factura con el mismo número no se suma', () => {
+    const columns = ['Factura', 'Fecha', 'NIT cliente', 'Cliente', 'SKU', 'Producto', 'Cantidad', 'Total'];
+    const LOOSE = 'no deja claro si son de esta compra';
+    const other = ['7', '2025-03-01', '10203040', 'Otro', 'PAN', 'Pan', '1', '50'];
+    /** `[number, date, total, products]` of each one, and that the list and the detail say the same. */
+    const seen = async (rows: string[][], headers = columns) => {
+      let found: any[] = [];
+      await within(async (w, h) => {
+        const laura = await customer(h, h.a, '52123456');
+        await w.keep(h.a, [products(rows, 'historical_sales', headers)]);
+        const { data } = await list(w, laura);
+        found = await Promise.all(data.map(async (p: any) => {
+          const view = await detail(w, laura, p);
+          expect([view.number, view.date, view.total, view.note]).toEqual([p.number, p.date, p.total, p.note]);
+          return [p.number, p.date, p.total, view.lines.map((l: any) => l.name), p.note];
+        }));
+      });
+      return found;
+    };
+    const apart = (rows: string[][]) => rows.flatMap((row) => [row, other]);
+    const without = (at: number, rows: string[][]) => rows.map((row) => row.filter((_, i) => i !== at));
+
+    const CASH = [['1', '2025-03-01', '52123456', 'Laura Gómez', 'CAFE', 'Café', '1', '300'], ['1', '2025-03-01', '', 'Consumidor final', 'TV', 'Televisor', '1', '900'], ['1', '2025-03-01', '', '', 'HDMI', 'Cable', '1', '20']];
+    it.each<[string, string[][]]>([['seguidas', CASH], ['separadas', [CASH[0], other, CASH[1], CASH[2]]]])('dos cajas, el mismo «1» y el mismo día, con sus filas %s: la de consumidor final no es de Laura', async (_, rows) => {
+      expect(await seen(rows)).toEqual([['1', '2025-03-01', '300', ['Café'], null]]);
+    });
+
+    it('si nada dice de quién es esa fila, no se suma y se avisa', async () => {
+      const nameless = without(3, CASH.slice(0, 2));
+      expect(await seen([nameless[0], without(3, [other])[0], nameless[1]], without(3, [columns])[0])).toEqual([['1', '2025-03-01', null, ['Café'], expect.stringContaining(LOOSE)]]);
+    });
+
+    const YEARS = [
+      ['1', '2024-03-01', '52123456', 'Laura', 'CAFE', 'Café', '1', '300'], ['1', '', '', '', 'TE', 'Té', '1', '100'],
+      ['1', '2025-03-01', '10203040', 'Otro', 'TV', 'Televisor', '1', '900'], ['1', '', '', '', 'CTRL', 'Control', '1', '80'],
+    ];
+    it('el número vuelve a empezar cada año y solo la primera fila trae cliente y fecha: cada una con lo suyo', async () => {
+      const whole = [['1', '2024-03-01', '400', ['Café', 'Té'], null]];
+      expect(await seen(YEARS)).toEqual(whole);
+      expect(await seen([YEARS[0], YEARS[1], other, YEARS[2], YEARS[3]])).toEqual(whole);
+      expect(await seen([YEARS[2], YEARS[3], YEARS[0], YEARS[1]])).toEqual(whole);
+    });
+    it('esas mismas filas, separadas: no se sabe de cuál son, y se avisa', async () => {
+      expect(await seen(apart(YEARS))).toEqual([['1', '2024-03-01', null, ['Café'], expect.stringContaining(LOOSE)]]);
+    });
+
+    it('las dos de Laura, de otro año, con la fecha solo en la primera fila: dos compras completas', async () => {
+      const rows = YEARS.map((row) => [row[0], row[1], '52123456', 'Laura', ...row.slice(4)]);
+      expect(await seen(rows)).toEqual([['1', '2025-03-01', '980', ['Televisor', 'Control'], null], ['1', '2024-03-01', '400', ['Café', 'Té'], null]]);
+    });
+
+    it('una factura normal con el cliente solo en la primera fila sigue completa', async () => {
+      const normal = [['FV-1', '2025-03-01', '52123456', 'Laura', 'A', 'Café', '1', '300'], ['FV-1', '2025-03-01', '', '', 'B', 'Té', '1', '100'], ['FV-1', '', '', '', 'C', 'Pan', '1', '50'], ['FV-2', '2025-03-01', '10203040', 'Otro', 'D', 'Miel', '1', '9']];
+      expect(await seen(normal)).toEqual([['FV-1', '2025-03-01', '450', ['Café', 'Té', 'Pan'], null]]);
+      // Also when it says neither how many nor at what price.
+      const short = ['Factura', 'Fecha', 'NIT cliente', 'Producto', 'Total'];
+      expect(await seen(normal.map((row) => [row[0], row[1], row[2], row[5], row[7]]), short)).toEqual([['FV-1', '2025-03-01', '450', ['Café', 'Té', 'Pan'], null]]);
+    });
+
+    it('una fila sin número con el nombre de otro cliente es de otra venta', async () => {
+      expect(await seen([CASH[0], ['', '', '', '', 'TE', 'Té', '1', '100'], ['', '', '', 'Consumidor final', 'TV', 'Televisor', '1', '900']])).toEqual([['1', '2025-03-01', '400', ['Café', 'Té'], null]]);
+    });
+  });
+
+  it('con varios totales muestra el de la venta en la lista y al abrirla, no el costo ni el bruto; si ninguno es claro, lo dice', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const own = ['Factura', 'Fecha', 'NIT cliente'];
+      const keep = (n: number, columns: string[], cells: string[], lines: string[][]) =>
+        w.keep(h.a, [{ ...heads([]), lines: [[...own, ...columns], [`FV-${n}`, `2025-03-0${n}`, '52123456', ...cells]] }, products(lines.map((line) => [`FV-${n}`, ...line]), 'historical_sales', ['Factura', 'SKU', 'Producto', 'Cantidad', 'Total'])]);
+      await keep(4, ['Total costo', 'Total venta', 'Utilidad'], ['600', '1190', '590'], [['A', 'Café', '1', '1000'], ['B', 'Té', '1', '190']]);
+      // The same total in every row is the one of the sale: its sheet of sales says it.
+      await keep(3, ['Total bruto', 'IVA', 'Total'], ['1000', '190', '1190'], [['A', 'Café', '1', '1190'], ['B', 'Té', '1', '1190']]);
+      const { sets } = await keep(2, ['Total bruto', 'Total descuentos', 'Total IVA'], ['1000', '0', '190'], [['A', 'Café', '1', '1190']]);
+      const { data } = await list(w, laura);
+      expect(brief({ data })).toEqual([['FV-4', '2025-03-04', '1190.0000'], ['FV-3', '2025-03-03', '1190.0000'], ['FV-2', '2025-03-02', null]]);
+      expect(data[2]).toMatchObject({ archive_id: sets[0], note: expect.stringContaining('varios totales') });
+      const views = await Promise.all(data.map((p: any) => detail(w, laura, p)));
+      expect(views.map((v) => [v.number, v.date, v.total, v.note])).toEqual(data.map((p: any) => [p.number, p.date, p.total, p.note]));
+      expect(views.map(linesOf)).toEqual([[['A', 1, 1000], ['B', 1, 190]], [['A', 1, null], ['B', 1, null]], [['A', 1, 1190]]]);
+      // Without its object, the cost is not shown as the total.
+      w.hooks.before = (name) => {
+        if (name === 'GetObjectCommand') throw new Error('S3 down');
+      };
+      expect((await list(w, laura)).data.map((p: any) => [p.total, p.note])).toEqual([null, null, null].map((total) => [total, expect.stringContaining('No pudimos leer')]));
+    });
+  });
+
+  it('el producto enlazado es el que está activo, no uno archivado con su mismo SKU; y la fecha de la lista no se pierde al abrirla', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const product = (name: string, state: string) => h.insert('products', { store_id: h.a.store_id, name, slug: name.toLowerCase().replace(/ /g, '-'), sku: 'A', state } as any);
+      const active = await product('Café nuevo', 'active');
+      await product('Café viejo', 'archived');
+      const only = await h.insert('products', { store_id: h.a.store_id, name: 'Té viejo', slug: 'te-viejo', sku: 'B', state: 'archived' } as any);
+      await w.keep(h.a, [
+        products([['FV-1', '2025-03-01', '52123456', 'Combo', '300'], ['FV-2', '2025-02-01', '52123456', 'Mesa', '80'], ['FV-2', '2025-02-01', '52123456', 'Silla', '20']], 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'Producto', 'Total']),
+      ]);
+      await w.keep(h.a, [
+        products([['FV-9', '2025-01-01', '52123456', 'Combo', '300']], 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'Producto', 'Total']),
+        products([['FV-9', 'A', 'Café', '1', '200'], ['FV-9', 'B', 'Té', '1', '100']], 'historical_sales', ['Factura', 'SKU', 'Producto', 'Cantidad', 'Total']),
+      ]);
+      const { data } = await list(w, laura);
+      expect(brief({ data })).toEqual([['FV-1', '2025-03-01', '300.0000'], ['FV-2', '2025-02-01', '100'], ['FV-9', '2025-01-01', '300.0000']]);
+      const views = await Promise.all(data.map((p: any) => detail(w, laura, p)));
+      expect(views.map((v) => v.date)).toEqual(data.map((p: any) => p.date));
+      expect(views[2].lines.map((l: any) => l.product)).toEqual([{ id: active, name: 'Café nuevo' }, { id: only, name: 'Té viejo' }]);
     });
   });
 

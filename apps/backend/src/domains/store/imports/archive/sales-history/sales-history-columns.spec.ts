@@ -1,4 +1,5 @@
-import { SalesHistoryColumns, saleKey, saleTotalOf, settledLines, type SaleLineCells } from './sales-history-columns';
+import { ImportArchiveIndexer } from '../import-archive-index';
+import { SalesHistoryColumns, isOfReturns, mentionsReturns, saleKey, saleTotalOf, settledLines, type SaleLineCells } from './sales-history-columns';
 
 /**
  * u6-06 · qué columnas de un archivo dicen la factura y sus productos (§18.3).
@@ -30,6 +31,56 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
   ])('«%s»: puede ser el número de cualquier cosa, %s', (header, generic) => {
     const columns = new SalesHistoryColumns([header, 'SKU', 'Cantidad']);
     expect([columns.hasNumber, columns.genericNumber]).toEqual([true, generic]);
+  });
+
+  // «Total…» after the number, the date and the customer; each one with its figure.
+  it.each<[string, string | null, boolean]>([
+    ['Total costo=600|Total venta=1190|Utilidad=590', '1190.0000', false],
+    ['Total bruto=1000|IVA=190|Total=1190', '1190.0000', false],
+    ['Total bruto=1000|Total descuentos=0|Total IVA=190|Total neto=1190', '1190.0000', false],
+    ['Total gravado=1000|Total exento=0|Total=1190', '1190.0000', false],
+    ['Total efectivo=190|Total tarjeta=1000|Total=1190', '1190.0000', false],
+    ['Total pagado=500|Total factura=1190', '1190.0000', false],
+    ['Total propina=100|Total factura=1190', '1190.0000', false],
+    // The one of the invoice, not the one before its tax nor the one of its order.
+    ['Total neto=1000|IVA=190|Total=1190', '1190.0000', false],
+    ['Total pedido=1500|Total factura=1190', '1190.0000', false],
+    // As the index has it.
+    ['Total=1190', '1190.0000', false],
+    ['Valor=1190', '1190.0000', false],
+    ['Total compra=1190', '1190.0000', false],
+    ['Total pagado=500|Valor=1190', '1190.0000', false],
+    // None is clear: it is said, and none is shown.
+    ['Total bruto=1000|Total descuentos=100', null, true],
+    ['Total costo=600|Total bruto=1000', null, true],
+    ['Total venta=1000|Total a pagar=1190', null, true],
+    ['Total venta=1190|Total a pagar=1190', '1190.0000', false],
+    ['Total costo=600', null, false],
+    ['Total costo=600|Total venta=', null, false],
+  ])('hoja con una fila por venta, «%s»: su total es %s', (cells, total, unclear) => {
+    const said = cells.split('|').map((cell) => cell.split('='));
+    const headers = ['Factura', 'Fecha', 'NIT cliente', ...said.map(([header]) => header)];
+    const row = ['FV-1', '2025-03-01', '52123456', ...said.map(([, value]) => value)];
+    const columns = new SalesHistoryColumns(headers, [row]);
+    const indexed = new ImportArchiveIndexer(headers, [row], false, { secret: 's', store_id: 1 }).read(row).total;
+    expect(columns.headTotalOf(row, indexed)).toEqual({ total, unclear });
+    // Without the row, what the index has is only taken when it is that one.
+    if (columns.indexedTotal) expect(indexed).toBe(total);
+  });
+
+  it('qué hoja habla de devoluciones, y cuál trae solo devoluciones', () => {
+    const lines = ['Factura', 'SKU', 'Producto', 'Cantidad', 'Total'];
+    const both = (name: string, columns = lines) => [mentionsReturns(name, columns), isOfReturns(name, columns)];
+    for (const name of ['Devoluciones', 'ventas.xlsx · Devoluciones', 'Devoluciones de ventas', 'Garantías', 'Cambios', 'Notas de crédito', 'Productos devueltos']) expect([name, ...both(name)]).toEqual([name, true, true]);
+    for (const name of ['Detalle', 'Ventas', 'devoluciones.xlsx · Detalle']) expect([name, ...both(name)]).toEqual([name, false, false]);
+    // What was sold is there too: it is not left out.
+    for (const name of ['Ventas y devoluciones', 'Ventas sin devoluciones']) expect([name, ...both(name)]).toEqual([name, true, false]);
+    expect(both('Hoja3', [...lines, 'Motivo devolución'])).toEqual([true, true]);
+    expect(both('Hoja3', ['Factura', 'Producto', 'Cantidad devuelta'])).toEqual([true, true]);
+    expect(both('Hoja3', [...lines, 'Cantidad devuelta'])).toEqual([true, false]);
+    expect(both('Ventas', [...lines, 'Motivo devolución'])).toEqual([true, false]);
+    // What the cash register gave back, and a currency.
+    expect(both('Detalle', [...lines, 'Cambio', 'Tipo de cambio'])).toEqual([false, false]);
   });
 
   it('el prefijo en su columna es parte del número, y no se repite si ya viene en él', () => {

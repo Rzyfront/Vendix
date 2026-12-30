@@ -7,9 +7,9 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import { IMPORT_PERMISSIONS } from '../../contracts/imports-contract';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
-import { canonicalImportDocument, importArchiveSecret } from '../import-archive-index';
+import { canonicalImportDocument, importArchiveSecret, importNameWords } from '../import-archive-index';
 import { IMPORT_ARCHIVE_AUDIT_ACTIONS, ImportArchiveQueryService, columnNames, type ImportArchiveChunk, type ImportArchiveSet } from '../import-archive-query.service';
-import { SalesHistoryColumns, saleKey, saleTotalOf, settledLines, type SaleLineCells, type SaleNumber } from './sales-history-columns';
+import { SalesHistoryColumns, isOfReturns, saleKey, saleTotalOf, settledLines, type SaleLineCells, type SaleNumber } from './sales-history-columns';
 
 export const CUSTOMERS_READ = 'store:customers:read';
 /** «Ventas y facturas anteriores» of §18.3. */
@@ -42,6 +42,8 @@ const FAILED_TEXT = 'No pudimos guardar todos los datos de tu sistema anterior: 
 const UNCHECKED_TEXT = 'Hay ventas que no pudimos comprobar si son de este cliente, y no las mostramos.';
 const TOTAL_TEXT = 'El archivo no deja claro si el total es de cada producto o de toda la compra.';
 const NO_TOTAL_TEXT = 'No encontramos el total de esta compra en el archivo.';
+const MANY_TOTALS_TEXT = 'El archivo trae varios totales y no deja claro cuál es el de esta compra.';
+const LOOSE_TEXT = 'Hay más productos con este número y el archivo no deja claro si son de esta compra. Búscalos en los datos del sistema anterior.';
 const LONG_TEXT = 'Hay filas sin número de factura que no pudimos separar aquí. Búscalas en los datos del sistema anterior.';
 const NO_LINES_TEXT = 'El archivo no trae los productos de esta compra.';
 const LINES_NOT_FOUND_TEXT = 'No encontramos los productos de esta compra en el archivo.';
@@ -114,6 +116,10 @@ interface SalesSet {
   indexed: boolean;
   /** «Cédula vendedor»: a document of the index may be of whoever sold. */
   somebody_else: boolean;
+  /** Its rows are returns: they have the number of a sale and are not another one. */
+  returns: boolean;
+  /** The index has the total of the sale, not its cost nor its gross. */
+  indexed_total: boolean;
 }
 
 /** Where a page ended. */
@@ -125,6 +131,18 @@ interface SaleRow {
   line: SaleLineCells | null;
   /** The row is of the customer; `null`: it does not say whose. */
   theirs: boolean | null;
+  /** Who bought, by their name; `null`: it does not say. */
+  customer: string | null;
+  /** Of the whole sale, when the row is all of it. */
+  total: string | null;
+  /** It has several totals, and none is sure. */
+  many_totals: boolean;
+}
+
+/** The rows of a sale. `loose`: there are more with its number, and nobody knows whose they are. */
+interface Sale {
+  rows: SaleRow[];
+  loose: boolean;
 }
 
 /** A row with what the one above it says for it. */
@@ -132,6 +150,7 @@ interface PlacedRow {
   row: SaleRow;
   day: string | null;
   theirs: boolean | null;
+  customer: string | null;
 }
 
 /** The customer asked for: their documents, canonical, and the HMAC of each one. */
@@ -206,7 +225,7 @@ export class CustomerSalesHistoryService {
     const documents = await this.documentsOf(customerId);
     const limit = query.limit ?? 10;
     const after = query.cursor === undefined ? null : this.cursorFrom(customerId, query.cursor);
-    const kept = documents.length ? related(await this.archive.openSets([SALES_KIND])) : [];
+    const kept = documents.length ? related(await this.archive.openSets([SALES_KIND])).filter((s) => !s.returns) : [];
     const coming = documents.length > 0 && (kept.some(({ set }) => set.status === 'pending' || set.status === 'writing') || (await this.isToBeKept()));
     if (kept.length === 0) return { data: [], next_cursor: null, ...(coming ? { notice: PENDING_TEXT } : {}) };
     const whose = this.whose(kept[0].set, documents);
@@ -237,7 +256,7 @@ export class CustomerSalesHistoryService {
     const documents = await this.documentsOf(customerId);
     const found = documents.length ? related(await this.archive.openSets(LINES_KINDS)) : [];
     const sets = found.length ? await this.withLines(found, this.whose(found[0].set, documents)) : [];
-    const own = sets.find(({ set }) => set.id === archiveId && set.kind === SALES_KIND);
+    const own = sets.find(({ set, returns }) => !returns && set.id === archiveId && set.kind === SALES_KIND);
     const whose = own ? this.whose(own.set, documents) : { documents: new Set<string>(), hmacs: [] };
     const [entry] = own ? await this.entries(Prisma.sql`e."archive_id" = ${archiveId} AND e."row_number" = ${rowNumber} AND e."document_hmac" = ANY(${[...whose.hmacs]}::text[])`, 1) : [];
     if (!own || !entry) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, PURCHASE_TEXT);
@@ -245,15 +264,15 @@ export class CustomerSalesHistoryService {
     const chunks = new Chunks(this.archive);
     const [head] = await this.read([entry], sets, whose, chunks);
     if (!head.theirs) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, PURCHASE_TEXT);
-    const sale = own.lines ? await this.saleFrom(head, sets, whose, chunks) : [head];
+    const { rows: sale, loose } = own.lines ? await this.saleFrom(head, sets, whose, chunks) : { rows: [head], loose: false };
     // One row that names a product may be the whole sale, with its products in another sheet.
     const by_itself = own.lines && !(own.may_have_lines && sale.length === 1);
     const elsewhere = by_itself ? { rows: sale, note: null } : await this.linesElsewhere(own, head, sets, whose, chunks);
     const { rows, note } = own.may_have_lines && head.line && elsewhere.note === NO_LINES_TEXT ? { rows: sale, note: null } : elsewhere;
     const sold = rows.flatMap((row) => (row.line ? [{ row_number: row.entry.row_number, line: row.line }] : []));
-    const { total, by_line } = saleTotalOf(sold.map(({ line }) => line), by_itself || entry.total === null ? null : Number(entry.total));
+    const { total, by_line } = saleTotalOf(sold.map(({ line }) => line), by_itself || head.total === null ? null : Number(head.total));
     // Cut, the sum of its lines is not its total.
-    const said = by_itself ? (sold.length > MAX_LINES && by_line ? null : textOf(total)) : entry.total;
+    const said = loose ? null : by_itself ? (sold.length > MAX_LINES && by_line ? null : textOf(total)) : head.total;
     const shown = sold.slice(0, MAX_LINES);
     const totals = settledLines(sold.map(({ line }) => line)).map((line) => line.total);
     const untold = by_line === null && totals.some((one) => one !== null) ? TOTAL_TEXT : null;
@@ -262,11 +281,11 @@ export class CustomerSalesHistoryService {
     return {
       archive_id: archiveId,
       row_number: rowNumber,
-      date: own.lines ? dateOf(rows) : entry.entry_date,
+      date: entry.entry_date ?? dateOf(sale),
       number: numberOf(head, whose),
       total: said,
       source_state: head.state,
-      note: noteOf(said, by_itself && by_line === null, by_itself && sold.length > MAX_LINES),
+      note: loose ? LOOSE_TEXT : !by_itself && head.many_totals ? MANY_TOTALS_TEXT : noteOf(said, by_itself && by_line === null, by_itself && sold.length > MAX_LINES),
       lines: shown.map(({ row_number, line }, at) => ({
         row_number,
         sku: line.sku,
@@ -334,11 +353,11 @@ export class CustomerSalesHistoryService {
   /**
    * «Factura, Cliente, Producto, Total» may have a row per sale or per
    * product. For this customer it is per product when a number of theirs is in
-   * several rows of a day, or the row below leaves it blank; not next to a
-   * sheet that does have the products.
+   * several rows of a day, or the row below leaves blank the number or whose it
+   * is; not next to a sheet that does have the products.
    */
   private async withLines(sets: readonly SalesSet[], whose: Whose): Promise<SalesSet[]> {
-    const sales = sets.filter((s) => s.set.kind === SALES_KIND);
+    const sales = sets.filter((s) => s.set.kind === SALES_KIND && !s.returns);
     const beside = (s: SalesSet, same: (other: SalesSet) => boolean) => sales.some((other) => other.lines && same(other));
     const doubtful = sales.filter((s) => s.may_have_lines && !beside(s, (other) => other.set.source.sha256 === s.set.source.sha256));
     if (doubtful.length === 0) return [...sets];
@@ -352,7 +371,7 @@ export class CustomerSalesHistoryService {
         ) e
         WHERE e."archive_id" = ANY(${idsOf(doubtful)}::int[]) AND e."state" <> 'erased' AND (EXISTS (
           SELECT 1 FROM "import_archive_entries" o WHERE ${tenantSql(store, 'o')} AND o."document_number" = e."document_number" AND o."archive_id" = e."archive_id" AND o."row_number" <> e."row_number"
-            AND o."state" <> 'erased' AND o."document_hmac" = ANY(${theirs}::text[]) AND (o."entry_date" IS NULL OR e."entry_date" IS NULL OR o."entry_date" = e."entry_date")
+            AND o."state" <> 'erased' AND (o."document_hmac" = ANY(${theirs}::text[]) OR (o."document_hmac" IS NULL AND o."row_number" = e."row_number" + 1)) AND (o."entry_date" IS NULL OR e."entry_date" IS NULL OR o."entry_date" = e."entry_date")
         ) OR (e."document_number" IS NOT NULL AND e."archive_id" = ANY(${idsOf(alone)}::int[]) AND EXISTS (
           SELECT 1 FROM "import_archive_entries" o WHERE ${tenantSql(store, 'o')} AND o."archive_id" = e."archive_id" AND o."row_number" = e."row_number" + 1 AND o."document_number" IS NULL
             AND o."state" <> 'erased' AND (o."document_hmac" IS NULL OR o."document_hmac" = ANY(${theirs}::text[])) AND (o."entry_date" IS NULL OR o."entry_date" = e."entry_date")
@@ -377,7 +396,8 @@ export class CustomerSalesHistoryService {
     const entries = onceEach(await this.entries(Prisma.sql`e."archive_id" = ANY(${idsOf(doubtful)}::int[]) AND e."document_hmac" = ANY(${[...whose.hmacs]}::text[])`, null), doubtful);
     const copyOf = new Map(doubtful.map(({ set, copy }) => [set.id, copy]));
     const objects = new Map<string, Entry[]>();
-    for (const entry of entries) {
+    // The newest first: if not all of them can be read, the old ones are left.
+    for (const entry of [...entries].sort((a, b) => (b.entry_date ?? '').localeCompare(a.entry_date ?? ''))) {
       const key = `${entry.archive_id}:${entry.chunk}`;
       objects.set(key, [...(objects.get(key) ?? []), entry]);
     }
@@ -488,34 +508,39 @@ export class CustomerSalesHistoryService {
 
   /** What a list shows of a group. If its object cannot be read, what the index says and why there is no more. */
   private async viewsOf(group: Group, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ views: CustomerPurchaseView[]; cut: boolean }> {
-    const { lines, may_have_lines } = setOf(sets, group);
+    const { lines, may_have_lines, indexed_total } = setOf(sets, group);
     const view = { archive_id: group.archive_id, row_number: group.row_number, date: group.entry_date, number: group.document_number, total: lines ? null : group.total, source_state: null, note: null };
     try {
       if (!lines) {
         const [head] = await this.read([group], sets, whose, chunks);
-        return { views: [{ ...view, number: numberOf(head, whose), source_state: head.state, note: noteOf(group.total) }], cut: false };
+        return { views: [{ ...view, number: numberOf(head, whose), total: head.total, source_state: head.state, note: head.many_totals ? MANY_TOTALS_TEXT : noteOf(head.total) }], cut: false };
       }
       const views: CustomerPurchaseView[] = [];
       const add = async (head: ReadRow): Promise<SaleRow[]> => {
-        const rows = await this.saleFrom(head, sets, whose, chunks);
+        const { rows, loose } = await this.saleFrom(head, sets, whose, chunks);
         const whole = may_have_lines && rows.length === 1;
         const { total, by_line } = saleTotalOf(rows.flatMap((row) => (row.line ? [row.line] : [])));
-        const said = whole ? head.entry.total : rows.length > MAX_LINES && by_line ? null : textOf(total);
+        const said = loose ? null : whole ? head.total : rows.length > MAX_LINES && by_line ? null : textOf(total);
         views.push({
           ...view,
           archive_id: head.entry.archive_id,
           row_number: head.entry.row_number,
+          date: group.entry_date ?? dateOf(rows),
           number: numberOf(head, whose),
           total: said,
           source_state: head.state,
-          note: noteOf(said, !whole && by_line === null, rows.length > MAX_LINES),
+          note: loose ? LOOSE_TEXT : whole && head.many_totals ? MANY_TOTALS_TEXT : noteOf(said, !whole && by_line === null, rows.length > MAX_LINES),
         });
         return rows;
       };
       if (group.document_number !== null) {
         // «9» may be FE-9 and POS-9, with the prefix in another column.
         const heads = new Map<string | undefined, ReadRow>();
-        for (const row of await this.sameNumber(group, sets, whose, chunks)) if (row.theirs && !heads.has(row.number?.key)) heads.set(row.number?.key, row);
+        const { rows, cut } = await this.sameNumber(group, group.entry_date, sets, whose, chunks);
+        // It is opened by a row with their document.
+        for (const { row, theirs } of rows) if (theirs && row.theirs && !heads.has(row.number?.key)) heads.set(row.number?.key, row);
+        if (cut && heads.size === 0) heads.set(undefined, (await this.read([group], sets, whose, chunks))[0]);
+        // None: they are of the row above them, in the sale of its day.
         for (const head of heads.values()) await add(head);
         return { views, cut: false };
       }
@@ -533,7 +558,7 @@ export class CustomerSalesHistoryService {
     } catch (error) {
       // Already told by `readChunk`.
       if (!(error instanceof VendixHttpException)) throw error;
-      return { views: [{ ...view, note: UNREAD_TEXT }], cut: false };
+      return { views: [{ ...view, total: indexed_total ? view.total : null, note: UNREAD_TEXT }], cut: false };
     }
   }
 
@@ -543,35 +568,37 @@ export class CustomerSalesHistoryService {
    * Every row of the sale `head` starts, in its own sheet: the ones with its
    * number, or the ones that follow it when the index does not have the number.
    */
-  private async saleFrom(head: ReadRow, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<SaleRow[]> {
-    if (head.entry.document_number === null) return this.withNext([head], sets, whose, chunks);
-    const rows = (await this.sameNumber(head.entry, sets, whose, chunks)).filter((row) => row.number?.key === head.number?.key);
-    return this.withNext(rows.length ? rows : [head], sets, whose, chunks);
+  private async saleFrom(head: ReadRow, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<Sale> {
+    if (head.entry.document_number === null) return { rows: await this.withNext([head], sets, whose, chunks), loose: false };
+    const { rows, cut } = await this.sameNumber(head.entry, undefined, sets, whose, chunks);
+    const same = rows.filter(({ row }) => row.number?.key === head.number?.key);
+    const theirs = same.flatMap(({ row, theirs: own }) => (own ? [row] : []));
+    return { rows: await this.withNext(theirs.length ? theirs : [head], sets, whose, chunks), loose: cut || same.some((row) => row.theirs === null) };
   }
 
-  /** The rows of its sheet with the number the index has, of its day: a blank one is the one of the others. */
-  private async sameNumber(entry: Entry, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<ReadRow[]> {
+  /**
+   * The rows of its sheet with the number the index has, that are of the
+   * customer on that day or may be: other sales may have that number, of
+   * somebody else or of another year, so all of them are looked at to know
+   * whose is each one ({@link placed}). `day`: by default, the one of `entry`.
+   * `cut`: there may be more.
+   */
+  private async sameNumber(entry: Entry, day: string | null | undefined, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: PlacedRow[]; cut: boolean }> {
     const { copy } = setOf(sets, entry);
-    const rows = await this.numbered(sets.filter((s) => s.copy === copy), [entry.document_number!], sets, whose, chunks);
-    const days = new Set(rows.flatMap((row) => row.entry.entry_date ?? []));
-    return days.size <= 1 ? rows : rows.filter((row) => row.entry.entry_date === entry.entry_date);
+    const entries = await this.withNumber(sets.filter((s) => s.copy === copy), [entry.document_number!]);
+    const placed = this.placed(await this.read(entries, sets, whose, chunks), sets);
+    const of = day === undefined ? (placed.find(({ row }) => row.entry.row_number === entry.row_number)?.day ?? null) : day;
+    const theirs = placed.filter((row) => row.theirs);
+    // As the list groups them ({@link groups}): by the days of the rows with their document. A blank one is the one of the others, when they have only one.
+    const days = [...new Set(theirs.flatMap(({ row, day: own }) => (row.theirs && own) || []))];
+    const said = days.length > 1 ? of : (days[0] ?? null);
+    const own = theirs.filter((row) => (days.length > 1 ? row.day === said : sameOrBlank(row.day, said)));
+    return { rows: [...own, ...placed.filter((row) => row.theirs === null && sameOrBlank(row.day, said))], cut: entries.length >= MAX_FOUND };
   }
 
-  /** Rows with one of those numbers, one of each row of the file. A sale of somebody else is left out. */
-  private async numbered(sheets: readonly SalesSet[], numbers: readonly string[], sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<ReadRow[]> {
-    // In a sheet with the document of the seller, only the row says whose it is.
-    const sure = idsOf(sheets.filter((s) => !s.somebody_else));
-    const entries = await this.withNumber(
-      sheets,
-      numbers,
-      Prisma.sql`AND (e."document_hmac" IS NULL OR e."document_hmac" = ANY(${[...whose.hmacs]}::text[]) OR NOT (e."archive_id" = ANY(${sure}::int[])))`,
-    );
-    return (await this.read(entries, sets, whose, chunks)).filter((row) => row.theirs !== false);
-  }
-
-  private async withNumber(sheets: readonly SalesSet[], numbers: readonly string[], where: Prisma.Sql = Prisma.empty): Promise<Entry[]> {
+  private async withNumber(sheets: readonly SalesSet[], numbers: readonly string[]): Promise<Entry[]> {
     const found = await this.entries(
-      Prisma.sql`e."archive_id" = ANY(${idsOf(sheets)}::int[]) ${where}`,
+      Prisma.sql`e."archive_id" = ANY(${idsOf(sheets)}::int[])`,
       MAX_FOUND,
       Prisma.sql`(SELECT f.* FROM unnest(${[...numbers]}::text[]) AS n(number) CROSS JOIN LATERAL (
         SELECT * FROM "import_archive_entries" x WHERE ${tenantSql({ store_id: this.access.context().store_id }, 'x')} AND x."document_number" = n.number OFFSET 0
@@ -604,7 +631,7 @@ export class CustomerSalesHistoryService {
       const rows = await this.read(end < 0 ? next : next.slice(0, end), sets, whose, chunks);
       // Without a number to tell, a row that says whose it is or when starts another sale.
       const stop = rows.findIndex(
-        (row) => row.line === null || (row.number ? row.number.key !== head.number?.key : head.number === null && (row.entry.document_hmac !== null || row.entry.entry_date !== null)),
+        (row) => row.line === null || (row.customer !== null && head.customer !== null && !isSameName(row.customer, head.customer)) || (row.number ? row.number.key !== head.number?.key : head.number === null && (row.entry.document_hmac !== null || row.entry.entry_date !== null)),
       );
       found.push(...(stop < 0 ? rows : rows.slice(0, stop)));
       if (end >= 0 || stop >= 0 || next.length < NEXT_ROWS) break;
@@ -621,7 +648,7 @@ export class CustomerSalesHistoryService {
    */
   private async linesElsewhere(own: SalesSet, head: SaleRow, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: SaleRow[]; note: string | null }> {
     const inFile = (s: SalesSet): boolean => s.set.source.sha256 === own.set.source.sha256;
-    const ofSales = (s: SalesSet): boolean => s.set.kind === SALES_KIND;
+    const ofSales = (s: SalesSet): boolean => s.set.kind === SALES_KIND && !s.returns;
     const all = sets.filter((s) => s.book === own.book && s.lines && !s.may_have_lines && s.copy !== own.copy && (ofSales(s) || !PURCHASES_SHEET.test(s.set.name)));
     const sheets = all.some((s) => inFile(s) && ofSales(s)) ? all.filter(inFile) : all;
     if (sheets.length === 0) return { rows: [], note: NO_LINES_TEXT };
@@ -642,23 +669,24 @@ export class CustomerSalesHistoryService {
   }
 
   /** The rows of those sheets with the number of the sale. `cut`: not all of them were looked at. */
-  private async linesIn(sheets: readonly SalesSet[], number: SaleNumber, { document_number }: Entry, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: SaleRow[]; cut: boolean }> {
+  private async linesIn(sheets: readonly SalesSet[], number: SaleNumber, { document_number }: Entry, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: PlacedRow[]; cut: boolean }> {
     // «FV» in a column and «120» in another, and only «120» with the products.
-    const isIt = (row: SaleRow): boolean => row.theirs !== false && row.number !== null && (row.number.key === number.key || (isBare(row.number) && row.number.key === saleKey(number.bare)));
+    const isIt = (row: SaleRow): boolean => row.number !== null && (row.number.key === number.key || (isBare(row.number) && row.number.key === saleKey(number.bare)));
     // The index may have the order instead: the sheet of sales has the same one.
     const numbers = [...writtenAs(number), ...(document_number === null ? [] : [document_number])];
-    let rows = (await this.numbered(sheets, numbers, sets, whose, chunks)).filter(isIt);
-    if (rows.length === 0) rows = (await this.read(await this.alike(sheets, number), sets, whose, chunks)).filter(isIt);
+    // The ones of somebody else say whose are the blank ones below them.
+    const among = async (entries: readonly Entry[]) => this.placed((await this.read(entries, sets, whose, chunks)).filter(isIt), sets).filter((row) => row.theirs !== false);
+    let rows = await among(await this.withNumber(sheets, numbers));
+    if (rows.length === 0) rows = await among(await this.alike(sheets, number));
     if (rows.length > 0) return { rows, cut: false };
     // «Número», «Documento»: the index does not take them for the number of a sale.
     const { entries, more } = await this.withoutNumber(sheets);
-    return { rows: (await this.read(entries, sets, whose, chunks)).filter(isIt), cut: more };
+    return { rows: await among(entries), cut: more };
   }
 
   /** Those rows with the ones below them, if they are of this sale and of no other with its number. */
-  private async onlyOfThis(found: readonly SaleRow[], own: SalesSet, head: SaleRow, number: SaleNumber, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: SaleRow[]; note: string | null }> {
+  private async onlyOfThis(placed: readonly PlacedRow[], own: SalesSet, head: SaleRow, number: SaleNumber, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: SaleRow[]; note: string | null }> {
     const { entry_date } = head.entry;
-    const placed = this.placed(found, sets);
     const sameDay = placed.filter(({ day }) => sameOrBlank(day, entry_date));
     // On another day it is another sale with that number, unless the same file says it («Fecha de entrega»).
     const rows = sameDay.length ? sameDay : placed.filter(({ row }) => row.theirs === null && setOf(sets, row.entry).set.source.sha256 === own.set.source.sha256);
@@ -666,11 +694,11 @@ export class CustomerSalesHistoryService {
 
     const files = new Set(rows.map(({ row }) => setOf(sets, row.entry).set.source.sha256));
     const oneFile = files.size === 1 && files.has(own.set.source.sha256);
-    const sales = sets.filter((s) => s.book === own.book && (!s.lines || s.may_have_lines) && s.set.kind === SALES_KIND && (!oneFile || s.set.source.sha256 === own.set.source.sha256));
+    const sales = sets.filter((s) => s.book === own.book && (!s.lines || s.may_have_lines) && s.set.kind === SALES_KIND && !s.returns && (!oneFile || s.set.source.sha256 === own.set.source.sha256));
     const { rows: others, cut } = await this.salesWith(number, sales, sets, whose, chunks);
     if (cut) return { rows: [], note: TOO_LONG_TEXT };
     // The same sale in another export, or twice in this one, is not another sale.
-    const isSame = ({ entry, number: said, theirs }: SaleRow): boolean => said!.key === number.key && theirs !== false && sameOrBlank(entry.entry_date, entry_date) && sameOrBlank(entry.total, head.entry.total);
+    const isSame = ({ entry, number: said, theirs, total }: SaleRow): boolean => said!.key === number.key && theirs !== false && sameOrBlank(entry.entry_date, entry_date) && sameOrBlank(total, head.total);
     const rivals = others.filter((other) => !isSame(other));
     const mayBeOf = ({ row, day, theirs }: PlacedRow, rival: SaleRow): boolean =>
       (row.number!.key === rival.number!.key || (isBare(row.number!) && row.number!.key === saleKey(rival.number!.bare))) &&
@@ -685,16 +713,30 @@ export class CustomerSalesHistoryService {
     return new Set(versions.map(soldIn)).size > 1 ? { rows: [], note: AMBIGUOUS_TEXT } : { rows: versions[0], note: null };
   }
 
-  /** Each row with its day and whose it is: a blank one has the ones of the row above it, if it is of the same number. */
+  /**
+   * Each row with its day and whose it is. One that leaves them blank has the
+   * ones of the row above it, if it goes on with the same number and nothing
+   * says it is another sale: another day, or the name of somebody else
+   * («Consumidor final», without a document). Apart from them, only a name
+   * tells: `theirs` is `null` when nothing does.
+   */
   private placed(rows: readonly SaleRow[], sets: readonly SalesSet[]): PlacedRow[] {
     const byPlace = new Map<string, PlacedRow>();
+    const names = rows.flatMap((row) => (row.theirs && row.customer !== null ? [row.customer] : []));
     return [...rows]
       .sort((a, b) => a.entry.row_number - b.entry.row_number)
       .map((row) => {
         const { copy } = setOf(sets, row.entry);
         const above = byPlace.get(`${copy}:${row.entry.row_number - 1}`);
-        const same = above?.row.number?.key === row.number?.key ? above : undefined;
-        const placed = { row, day: row.entry.entry_date ?? same?.day ?? null, theirs: row.theirs ?? same?.theirs ?? null };
+        const goesOn =
+          above?.row.number?.key === row.number?.key &&
+          above !== undefined &&
+          sameOrBlank(row.entry.entry_date, above.day) &&
+          (row.theirs === null || row.theirs === above.theirs) &&
+          (row.customer === null || (above.customer !== null && isSameName(row.customer, above.customer)));
+        const same = goesOn ? above : undefined;
+        const byName = row.customer === null || names.length === 0 ? null : names.some((name) => isSameName(name, row.customer!));
+        const placed = { row, day: row.entry.entry_date ?? same?.day ?? null, theirs: row.theirs ?? same?.theirs ?? byName, customer: row.customer ?? same?.customer ?? null };
         byPlace.set(`${copy}:${row.entry.row_number}`, placed);
         return placed;
       });
@@ -768,26 +810,27 @@ export class CustomerSalesHistoryService {
         if (!row) throw this.archive.unreadable(set, new Error(`row ${entry.row_number} is not in chunk ${entry.chunk} of archive ${set.id}`), true);
         const { cells } = row;
         const theirs = somebody_else ? columns.isOf(cells, whose.documents) : entry.document_hmac === null ? null : whose.hmacs.includes(entry.document_hmac);
-        return { entry, number: columns.numberOf(cells), line: columns.lineOf(cells), theirs, state: columns.stateOf(cells)?.slice(0, STATE_CHARS) ?? null };
+        const { total, unclear } = columns.headTotalOf(cells, entry.total);
+        return { entry, number: columns.numberOf(cells), line: columns.lineOf(cells), theirs, customer: columns.customerOf(cells), total, many_totals: unclear, state: columns.stateOf(cells)?.slice(0, STATE_CHARS) ?? null };
       }),
     );
   }
 
   // ─── Products and trace ─────────────────────────────────────────────────
 
-  /** The products of the store by SKU, also by the one of a variant. */
+  /** The products of the store by SKU, also by the one of a variant. An archived one may have the SKU of another that is not: it is the last choice. */
   private async productsOf(skus: readonly string[]): Promise<Map<string, { id: number; name: string }>> {
     if (skus.length === 0) return new Map();
     const { store_id } = this.access.context();
     const sku = { in: [...new Set(skus)], mode: 'insensitive' as const };
     const [products, variants] = await Promise.all([
-      this.prisma.products.findMany({ where: { store_id, sku }, select: { id: true, name: true, sku: true } }),
-      this.prisma.product_variants.findMany({ where: { sku, products: { store_id } }, select: { sku: true, products: { select: { id: true, name: true } } } }),
+      this.prisma.products.findMany({ where: { store_id, sku }, select: { id: true, name: true, sku: true, state: true } }),
+      this.prisma.product_variants.findMany({ where: { sku, products: { store_id } }, select: { sku: true, products: { select: { id: true, name: true, state: true } } } }),
     ]);
-    return new Map([
-      ...variants.map((variant) => [variant.sku.toLowerCase(), { id: variant.products.id, name: variant.products.name }] as const),
-      ...products.flatMap((product) => (product.sku ? [[product.sku.toLowerCase(), { id: product.id, name: product.name }] as const] : [])),
-    ]);
+    const all = [...variants.map((variant) => ({ ...variant.products, sku: variant.sku })), ...products];
+    const isArchived = ({ state }: { state: string | null }): boolean => state === 'archived';
+    // Of a SKU, the last one stays.
+    return new Map([...all.filter(isArchived), ...all.filter((product) => !isArchived(product))].flatMap(({ id, name, sku: own }) => (own ? [[own.toLowerCase(), { id, name }] as const] : [])));
   }
 
   /** Whose purchases were looked at, never their document. */
@@ -847,7 +890,7 @@ function related(sets: readonly ImportArchiveSet[]): SalesSet[] {
     if (set.kind !== SALES_KIND && !(lines && columns.hasNumber)) return [];
     const key = `${set.source.sha256}:${set.table_key}`;
     if (!copies.has(key)) copies.set(key, copies.size);
-    return [{ set, book: top(at), copy: copies.get(key)!, lines, may_have_lines: columns.mayHaveLines, in_index: columns.inIndex, prefix: columns.hasPrefix, indexed: columns.indexed, somebody_else: columns.mayBeOfSomebodyElse }];
+    return [{ set, book: top(at), copy: copies.get(key)!, lines, may_have_lines: columns.mayHaveLines, in_index: columns.inIndex, prefix: columns.hasPrefix, indexed: columns.indexed, somebody_else: columns.mayBeOfSomebodyElse, returns: isOfReturns(set.name, columnNames(set.columns)), indexed_total: columns.indexedTotal }];
   });
 }
 
@@ -889,6 +932,12 @@ function numberOf({ number, entry }: SaleRow, { documents }: Whose): string | nu
 const dateOf = (rows: readonly SaleRow[]): string | null => rows.find((row) => row.entry.entry_date !== null)?.entry.entry_date ?? null;
 
 const sameOrBlank = (a: string | null, b: string | null): boolean => a === null || b === null || a === b;
+
+/** One has the words of the other: «Laura Gómez» and «GÓMEZ RUIZ, LAURA». */
+function isSameName(a: string, b: string): boolean {
+  const [some, all] = [importNameWords(a), importNameWords(b)].sort((x, y) => x.length - y.length);
+  return some.length === 0 || some.every((word) => all.includes(word));
+}
 
 /** Without the prefix that other sheets have. */
 const isBare = ({ text, bare }: SaleNumber): boolean => text === bare;

@@ -36,7 +36,51 @@ const SUBTOTAL = [/^ (subtotal|sub total|valor bruto|base gravable|base)( (linea
 const TAX = [/^ ((valor|vr|vlr|monto|total|porcentaje|tarifa) )?(del? )?(iva|impuesto|impuestos|inc|impoconsumo)( \d+)?( (linea|item|producto))? $/];
 const DISCOUNT = [/^ ((valor|vr|vlr|monto|total|porcentaje) )?(del? )?(descuento|descuentos|dcto|dto)( (linea|item|producto))? $/];
 
+/**
+ * The total of a sale in a sheet with a row per sale, from the surest to the
+ * least. Next to it may come its cost, its gross, its tax, its tip or how it
+ * was paid, and all of them say «total».
+ */
+const HEAD_TOTAL = [
+  /^ ((valor |vr |vlr )?total (de )?(la )?(factura|comprobante|documento)( con iva)?|valor (de )?(la )?factura|neto factura|doctotal|gran total|total general|total facturado) $/,
+  /^ ((valor |vr |vlr )?total (de )?(la )?venta( con iva)?|total vendido|total a pagar|neto a pagar) $/,
+  /^ (valor |vr |vlr )?total (del? )?(la )?(pedido|orden) $/,
+  /^ (total|total (con iva|iva incluido)|valor total|vr total|vlr total|precio total|importe total) $/,
+  /^ (total neto|valor neto|neto) $/,
+];
+const TOTAL_LIKE = / (total|totales|neto|doctotal) /;
+/** It is not what was sold for, even when no other column says «total». */
+const NOT_OF_THE_SALE =
+  / (costos?|utilidad|ganancia|margen|pagad[oa]|pagos?|abonad[oa]|abonos?|recibido|cambio|saldo|propinas?|efectivo|tarjetas?|transferencias?|credito|iva|inc|impuestos?|retencion(es)?|descuentos?|dcto|gravad[oa]|exent[oa]|excluid[oa]|unidades|cantidad|items|productos|articulos|lineas) /;
+const AMOUNT = /^ (importe|valor|monto) $/;
+
+const RETURNS = 'devolucion(es)?|devuelt[oa]s?|reembolsos?|notas? (de )?credito';
+const RETURNS_NAME = new RegExp(` (${RETURNS}|garantias?|cambios?) `);
+/** «Cambio» alone is what the cash register gave back, and «Tipo de cambio» the one of a currency. */
+const RETURNS_HEADER = new RegExp(` (${RETURNS}|garantias?|(motivo|causa|fecha|numero|no|nro|cantidad) (del? )?cambio) `);
+/** «Ventas y devoluciones», «Ventas sin devoluciones»: what was sold is there too. */
+const SOLD_TOO = / (ventas?|facturas?|facturacion) (y|e|con|sin|mas|menos) | (y|e|mas) (de )?(ventas?|facturas?|facturacion) /;
+/** Whose rows are returns, one by one. A sale may also say how many came back, or for how long it has a warranty. */
+const OF_A_RETURN = /^ ((motivo|causa) (del? )?(la )?(devolucion|cambio|garantia)|(fecha|numero|no|nro|n) (de )?(la )?devolucion) $/;
+const RETURNED = /^ (cantidad|cant|unidades|total|valor) (devuelt[oa]s?|(de )?(la )?devolucion) $/;
+
 const words = (header: string): string => ` ${headerKey(header)} `;
+/** «ventas.xlsx · Devoluciones» is «Devoluciones». */
+const sheetOf = (name: string): string => words(name.replace(/^.*\.(?:xlsx|xlsm|xls|ods) · /i, ''));
+
+/** The name of a sheet or one of its columns speaks of returns, warranties, exchanges or credit notes: it is not taken by itself for what was sold. */
+export function mentionsReturns(name: string, columns: readonly string[]): boolean {
+  return RETURNS_NAME.test(sheetOf(name)) || columns.some((header) => RETURNS_HEADER.test(words(header)));
+}
+
+/** Its rows are returns, not sales, also when it was kept as past sales: they have the number of a sale, and are not another one. */
+export function isOfReturns(name: string, columns: readonly string[]): boolean {
+  const sheet = sheetOf(name);
+  if (RETURNS_NAME.test(sheet) && !/^ (tipos? de )?cambio /.test(sheet) && !SOLD_TOO.test(sheet)) return true;
+  if (/ (ventas?|facturas?|facturacion) /.test(sheet)) return false;
+  const headers = columns.map(words);
+  return headers.some((header) => OF_A_RETURN.test(header)) || (headers.some((header) => RETURNED.test(header)) && !headers.some((header) => QUANTITY[0].test(header)));
+}
 
 /** «FV-0120», «fv 120» and «FV120» are the same sale; «FV-1-20» is another one. */
 export function saleKey(number: string): string {
@@ -81,6 +125,11 @@ export class SalesHistoryColumns {
   private readonly discount: number | null;
   private readonly documents: readonly number[];
   private readonly party: ImportArchiveParty;
+  /** Columns of the total of a sale with one row; several of them have to say the same. */
+  private readonly head_totals: readonly number[];
+  private readonly head_total: 'column' | 'index' | 'unclear' | 'none';
+  /** The total the index has is the one of the sale. */
+  readonly indexedTotal: boolean;
   /** The index of the archive looks for a sale by this same column; if not, by the one of its order. */
   readonly indexed: boolean;
   /** «Número», «No.»: it may be the one of the sale or the one of the row, and the index has none. */
@@ -121,8 +170,15 @@ export class SalesHistoryColumns {
     this.documents = documents.party;
     this.mayBeOfSomebodyElse = documents.others.length > 0;
     this.party = new ImportArchiveParty(columns);
+    const at = (pattern: RegExp): number[] => headers.flatMap((header, i) => (pattern.test(header) ? [i] : []));
+    const like = at(TOTAL_LIKE).filter((i) => !/ sub total /.test(headers[i]));
+    const clear = HEAD_TOTAL.map(at).find((found) => found.length > 0);
+    const other = like.length === 1 && NOT_OF_THE_SALE.test(headers[like[0]]);
+    this.head_totals = clear ?? (other ? at(AMOUNT) : []);
+    this.head_total = this.head_totals.length ? 'column' : like.length > 1 ? 'unclear' : other ? 'none' : 'index';
+    this.indexedTotal = this.head_total === 'index' || (this.head_totals.length === 1 && like.every((i) => i === this.head_totals[0]));
     this.rendered = new Set(
-      [this.quantity, this.unit_price, this.total, this.sale_total, this.subtotal, this.tax, this.discount].filter((at): at is number => {
+      [this.quantity, this.unit_price, this.total, this.sale_total, this.subtotal, this.tax, this.discount, ...this.head_totals].filter((at): at is number => {
         if (at === null) return false;
         const values = sample.map((cells) => (cells[at] ?? '').trim()).filter((value) => value !== '');
         return inferColumnSemantics(columns[at], values, NORMALIZER_DEFAULT_LOCALE, undefined, workbook ? { textRendering: 'sheetjs' } : {}).decimal_separator === '.';
@@ -182,6 +238,28 @@ export class SalesHistoryColumns {
   isOf(cells: readonly string[], documents: ReadonlySet<string>): boolean | null {
     const said = this.documents.map((at) => canonicalImportDocument(cells[at] ?? '')).filter((document) => document !== null);
     return said.length === 0 ? null : said.some((document) => documents.has(document));
+  }
+
+  /** Who bought, as the row names them; `null`: it does not say. */
+  customerOf(cells: readonly string[]): string | null {
+    return this.party.kind === 'supplier' || this.party.kind === 'worker' ? null : this.party.nameOf(cells);
+  }
+
+  /**
+   * The total of a sale that is one row. The index has the first column that
+   * says «total», which may be its cost or its gross: it is only used when no
+   * other one says it better. `unclear`: there are several and none is sure.
+   */
+  headTotalOf(cells: readonly string[], indexed: string | null): { total: string | null; unclear: boolean } {
+    if (this.head_total !== 'column') return { total: this.head_total === 'index' ? indexed : null, unclear: this.head_total === 'unclear' };
+    const said = this.head_totals.flatMap((at) => {
+      const value = this.figure(cells, at);
+      if (value === null) return [];
+      // The same figure, as the index read it: it looked at more rows to know how they are written.
+      const text = this.text(cells, at)!;
+      return indexed !== null && [value, parseRenderedNumber(text), parseNumberCell(text)].includes(Number(indexed)) ? [indexed] : [value.toFixed(4)];
+    });
+    return new Set(said).size > 1 ? { total: null, unclear: true } : { total: said[0] ?? null, unclear: false };
   }
 
   stateOf(cells: readonly string[]): string | null {
