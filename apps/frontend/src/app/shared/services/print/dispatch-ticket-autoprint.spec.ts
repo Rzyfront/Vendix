@@ -1,4 +1,9 @@
 import {
+  dispatchTicketSettings,
+  effectiveTicketPrint,
+  isShippingOrder,
+  printsTicketOnDispatch,
+  printsTicketOnSale,
   shouldAutoPrintDispatchTicket,
   type ShouldAutoPrintDispatchTicketContext,
 } from './dispatch-ticket-autoprint';
@@ -197,5 +202,42 @@ describe('shouldAutoPrintDispatchTicket (predicado del tiquete de despacho)', ()
     };
     expect(shouldAutoPrintDispatchTicket('automatic', context)).toBe(false);
     expect(shouldAutoPrintDispatchTicket('explicit', context)).toBe(false);
+  });
+});
+
+describe('despacho rápido — cuándo sale el tiquete de un envío', () => {
+  const policy = (ticket_print?: 'never' | 'on_sale' | 'on_dispatch' | 'both' | null, kitchen_mode?: string) =>
+    dispatchTicketSettings({ dispatch: { ticket_print }, restaurant: { kitchen_mode } });
+
+  it('la elección de la tienda manda en los dos momentos', () => {
+    const table = [
+      ['never', false, false],
+      ['on_sale', true, false],
+      ['on_dispatch', false, true],
+      ['both', true, true],
+    ] as const;
+    for (const [choice, sale, dispatch] of table) {
+      for (const kitchen of ['physical', 'virtual']) {
+        expect(printsTicketOnSale(policy(choice, kitchen))).withContext(choice).toBe(sale);
+        expect(printsTicketOnDispatch(policy(choice, kitchen))).withContext(choice).toBe(dispatch);
+        expect(effectiveTicketPrint(policy(choice, kitchen), !sale)).toBe(choice);
+      }
+    }
+  });
+
+  it('sin elección: al vender sigue el formato y al despachar solo la cocina física', () => {
+    expect(printsTicketOnSale(policy(null, 'physical'))).toBeNull();
+    expect(effectiveTicketPrint(policy(null, 'physical'), true)).toBe('both');
+    expect(effectiveTicketPrint(policy(null, 'physical'), false)).toBe('on_dispatch');
+    expect(effectiveTicketPrint(policy(undefined, 'virtual'), true)).toBe('on_sale');
+    expect(effectiveTicketPrint(dispatchTicketSettings(null), false)).toBe('never');
+  });
+
+  it('solo un domicilio cuenta como envío; el tipo de entrega manda sobre la marca del POS', () => {
+    expect(isShippingOrder({ delivery_type: 'home_delivery' })).toBeTrue();
+    expect(isShippingOrder({ isShippingSale: true })).toBeTrue();
+    expect(isShippingOrder({ delivery_type: 'pickup', isShippingSale: true })).toBeFalse();
+    expect(isShippingOrder({ delivery_type: 'direct_delivery' })).toBeFalse();
+    expect(isShippingOrder(null)).toBeFalse();
   });
 });

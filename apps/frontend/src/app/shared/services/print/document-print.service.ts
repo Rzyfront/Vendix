@@ -622,9 +622,17 @@ export class DocumentPrintService {
      * Print did not answer. For callers that print another way on `null`.
      */
     throwIfUnanswered?: boolean;
+    /**
+     * The caller already decided this automatic print with a setting that outranks
+     * `paper.auto_print` (`dispatch.ticket_print`): skip that gate only.
+     */
+    autoPrintDecided?: boolean;
+    /** See `DirectPrintRequest.occasion`. */
+    occasion?: string;
   }): Promise<PrintResult | null> {
     if (
       params.trigger === 'automatic' &&
+      !params.autoPrintDecided &&
       !(await this.canAutoPrint(params.formatType, params.timeoutMs))
     ) {
       return {
@@ -641,6 +649,7 @@ export class DocumentPrintService {
         documentId: params.documentId,
         automatic: params.trigger === 'automatic',
         quiet: params.quiet ?? params.trigger === 'automatic',
+        ...(params.occasion && { occasion: params.occasion }),
       });
       if (direct) {
         if (!direct.browserDocuments.length) return direct.result;

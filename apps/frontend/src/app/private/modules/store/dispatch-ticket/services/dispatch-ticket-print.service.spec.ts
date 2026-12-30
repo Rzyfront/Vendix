@@ -1,9 +1,12 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import Decimal from 'decimal.js';
 import { of, throwError } from 'rxjs';
 import { DocumentPrintService } from '../../../../../shared/services/print/document-print.service';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import type { Order } from '../../orders/interfaces/order.interface';
 import { DispatchTicketData } from '../models/dispatch-ticket-data.model';
 import type { CartItem } from '../../pos/models/cart.model';
 import { cartDispatchLineTexts, dispatchTicketLineTexts } from '../utils/dispatch-ticket-line.util';
@@ -17,6 +20,8 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
   let documentPrint: jasmine.SpyObj<DocumentPrintService>;
   let gateway: jasmine.SpyObj<PrintGatewayClientService>;
   let detail: any;
+  let toast: jasmine.SpyObj<ToastService>;
+  const settings = signal<any>(null);
 
   const data: DispatchTicketData = {
     orderId: 41,
@@ -84,15 +89,17 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
     );
     gateway.getFormatDetail.and.callFake(() => of(detail));
 
+    settings.set(null);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'show', 'dismiss']);
+    toast.show.and.returnValue('toast-1');
+
     TestBed.configureTestingModule({
       providers: [
         DispatchTicketPrintService,
         { provide: DocumentPrintService, useValue: documentPrint },
         { provide: PrintGatewayClientService, useValue: gateway },
-        {
-          provide: ToastService,
-          useValue: { success: jasmine.createSpy(), error: jasmine.createSpy() },
-        },
+        { provide: ToastService, useValue: toast },
+        { provide: StoreSettingsFacade, useValue: { settings } },
       ],
     });
     service = TestBed.inject(DispatchTicketPrintService);
@@ -494,5 +501,131 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       .map(([params]) => params.fallbackRequest!.body);
     expect(after).toBe(before);
     expect(after).toContain('>1000</td>');
+  });
+
+  /** Industria → Despachos decide en los envíos; lo demás sigue con el formato. */
+  describe('despacho rápido', () => {
+    const order = (over: Partial<Order> = {}): Order =>
+      ({
+        id: 41,
+        order_number: 'ORD-41',
+        state: 'processing',
+        delivery_type: 'home_delivery',
+        order_items: [],
+        ...over,
+      }) as unknown as Order;
+    const choose = (ticket_print: string | null, kitchen_mode = 'virtual') =>
+      settings.set({ dispatch: { ticket_print }, restaurant: { kitchen_mode } });
+    const prints = () => documentPrint.printViaGateway.calls.allArgs().map(([params]) => params);
+    /** Contra entrega: con elección, el tiquete no espera el pago. */
+    const unpaid = { payment_status: 'pending', total_paid: '0', remaining_balance: '119.25' };
+
+    it('al vender imprime solo con «Al vender» y «Ambos», aunque el formato diga lo contrario', async () => {
+      detail = makeDetail({ auto_print: false });
+      const orderIds = { never: 1, on_sale: 2, on_dispatch: 3, both: 4 };
+      for (const [choice, id] of Object.entries(orderIds)) {
+        choose(choice);
+        await service.printFromPos({ ...data, orderId: id }, makeContext({ order: { id, ...unpaid } }));
+      }
+      expect(prints().map((p) => p.documentId)).toEqual([2, 4]);
+    });
+
+    it('no imprime una venta anulada ni con el formato inactivo', async () => {
+      choose('on_sale');
+      await service.printFromPos(data, makeContext({ order: { state: 'cancelled' } }));
+      detail = makeDetail({ is_active: false });
+      await service.printFromPos(data, makeContext());
+      expect(prints()).toEqual([]);
+    });
+
+    it('la elección no toca mostrador, recogida ni mesas', async () => {
+      choose('never');
+      for (const [index, delivery_type] of ['direct_delivery', 'pickup', 'dine_in'].entries()) {
+        const id = 41 + index;
+        await service.printFromPos({ ...data, orderId: id }, makeContext({ order: { id, delivery_type } }));
+      }
+      expect(prints().length).toBe(3);
+    });
+
+    it('al despachar imprime una vez por remisión, con el nombre del domiciliario', async () => {
+      choose('on_dispatch');
+      const dispatched = { orderId: 41, noteId: 9, courierName: ' Juan ', order: order() };
+      await Promise.all([service.printOnDispatch(dispatched), service.printOnDispatch(dispatched)]);
+      expect(prints().length).toBe(1);
+      expect(prints()[0].fallbackRequest!.body).toContain('Juan');
+      expect(toast.success).toHaveBeenCalledOnceWith('Tiquete de despacho enviado a imprimir');
+    });
+
+    it('sin elección, al despachar imprime solo en cocina física', async () => {
+      choose(null, 'virtual');
+      await service.printOnDispatch({ orderId: 41, noteId: 1, order: order() });
+      expect(prints().length).toBe(0);
+      choose(null, 'physical');
+      await service.printOnDispatch({ orderId: 41, noteId: 2, order: order() });
+      expect(prints().length).toBe(1);
+    });
+
+    it('«Nunca», «Al vender» y una recogida no imprimen al despachar', async () => {
+      const load = jasmine.createSpy('load').and.resolveTo(order());
+      choose('never');
+      await service.printOnDispatch({ orderId: 41, noteId: 1, order: load });
+      choose('on_sale');
+      await service.printOnDispatch({ orderId: 41, noteId: 2, order: load });
+      expect(load).not.toHaveBeenCalled();
+      choose('both');
+      await service.printOnDispatch({ orderId: 41, noteId: 3, order: order({ delivery_type: 'pickup' }) });
+      expect(prints().length).toBe(0);
+    });
+
+    it('«Ambos»: despachar enseguida saca los dos, primero el de la venta', async () => {
+      choose('both');
+      service.holdForSale(data, makeContext());
+      const dispatched = service.printOnDispatch({
+        orderId: 41,
+        noteId: 9,
+        courierName: 'Juan',
+        order: order(),
+      });
+      await Promise.resolve();
+      expect(prints().length).toBe(0);
+      await service.releaseSale(41, { afterReceipt: true });
+      await dispatched;
+      expect(prints().length).toBe(2);
+      expect(prints()[0].fallbackRequest!.body).not.toContain('Juan');
+      expect(prints()[1].fallbackRequest!.body).toContain('Juan');
+      expect(new Set(prints().map((p) => p.occasion)).size).toBe(2);
+    });
+
+    it('un fallo no lanza y «Reimprimir» lo vuelve a intentar', async () => {
+      choose('on_dispatch');
+      documentPrint.printViaGateway.and.rejectWith(new Error('Impresora desconectada'));
+      await service.printOnDispatch({ orderId: 41, noteId: 9, courierName: 'Juan', order: order() });
+      const shown = toast.show.calls.mostRecent().args[0] as {
+        action: { label: string; onClick: () => void };
+      };
+      expect(shown.action.label).toBe('Reimprimir');
+
+      documentPrint.printViaGateway.and.resolveTo(printResult);
+      shown.action.onClick();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(toast.dismiss).toHaveBeenCalledOnceWith('toast-1');
+      expect(prints().at(-1)!.trigger).toBe('explicit');
+      expect(toast.success).toHaveBeenCalledTimes(1);
+    });
+
+    it('si nadie suelta la venta, su tiquete sale solo', async () => {
+      choose('on_sale');
+      jasmine.clock().install();
+      try {
+        service.holdForSale(data, makeContext());
+        jasmine.clock().tick(59_999);
+        expect(service.hasHeldSale(41)).toBeTrue();
+        jasmine.clock().tick(1);
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        expect(prints().length).toBe(1);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
   });
 });

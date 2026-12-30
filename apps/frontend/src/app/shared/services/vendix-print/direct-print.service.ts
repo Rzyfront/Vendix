@@ -50,6 +50,11 @@ export interface DirectPrintRequest {
    * servidor rechaza esta, vuelve sin trabajos en vez de `null`: las demás sí van.
    */
   silent?: boolean;
+  /**
+   * Qué hecho pide el papel (p. ej. `dispatch:55`): dos hechos distintos del mismo
+   * documento son dos hojas, aunque lleguen seguidos.
+   */
+  occasion?: string;
 }
 
 /** Un documento que arma la pantalla, ya listo y con las medidas de su papel. */
@@ -153,7 +158,9 @@ export class DirectPrintService {
     const trigger = request.automatic ? 'auto' : 'manual';
     const document_id = String(request.documentId);
     const notices = request.notices ?? [];
-    const key = [trigger, format, document_id, ...notices].join('|');
+    const key = [trigger, format, document_id, ...notices, request.occasion]
+      .filter(Boolean)
+      .join('|');
     // La comanda automática va sin identificador: entra una sola vez aunque la
     // pidan varias pantallas. Cada envío a cocina es un ticket nuevo.
     const request_id =
