@@ -45,6 +45,6 @@ export class LearningStarsComponent {
   );
 
   protected starClass(star: number): string {
-    return star <= this.filled() ? 'text-warning [&_svg]:fill-current' : 'text-muted';
+    return star <= this.filled() ? 'text-warning fill-current' : 'text-muted';
   }
 }

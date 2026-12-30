@@ -74,7 +74,7 @@
             }
             <span class="min-w-0 break-words text-xs text-text-secondary">{{ item.route_title }}</span>
             <time class="text-xs text-text-secondary" [attr.datetime]="item.created_at">{{
-              item.created_at | panelDate: 'd MMM y, h:mm a'
+              item.created_at | panelDate: 'd MMM y, h:mm a' : undefined : 'es-CO'
             }}</time>
             @if (item.status === 'hidden') {
               <app-badge variant="neutral" size="xs">Oculto</app-badge>

@@ -51,7 +51,7 @@ import type { RouteCardView } from '../state/route-cards';
           <span>{{ item.meta }}</span>
           @if (item.rating; as rating) {
             <span class="inline-flex items-center gap-1">
-              <app-icon name="star" [size]="12" class="text-warning" />
+              <app-icon name="star" [size]="12" class="fill-current text-warning" />
               <span class="sr-only">Calificación:</span>
               <strong class="font-bold text-text-primary">{{ average() }}</strong>
               ({{ rating.count }})

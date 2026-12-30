@@ -1,3 +1,5 @@
+import { registerLocaleData } from '@angular/common';
+import localeEsCO from '@angular/common/locales/es-CO';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Observable, Subject, of, throwError } from 'rxjs';
@@ -7,6 +9,8 @@ import { ToastService } from '../../components/toast/toast.service';
 import { LearningComment, LearningCommunity, LearningQuestion } from '../learning-routes.contract';
 import { LearningCommunityPanelComponent } from './learning-community-panel.component';
 import { LearningCommunityService } from './learning-community.service';
+
+registerLocaleData(localeEsCO, 'es-CO');
 
 const comment = (over: Partial<LearningComment> = {}): LearningComment => ({
   id: 'c1',
@@ -129,6 +133,12 @@ describe('LearningCommunityPanelComponent (QUI-1503)', () => {
     await fixture.whenStable();
     expect(text()).toContain('Corta.');
     expect(el().querySelector('textarea')!.value).toBe('');
+  });
+
+  it('la fecha sale en español y las estrellas de la calificación, llenas', async () => {
+    await show();
+    expect(el().querySelector('time')!.textContent).toMatch(/29 dic\.? 2026/);
+    expect(el().querySelectorAll('svg.fill-current').length).toBe(10);
   });
 
   it('si no se puede publicar dice por qué y no pierde lo escrito', async () => {

@@ -98,7 +98,7 @@
                       <app-learning-stars [value]="item.stars" [size]="12"></app-learning-stars>
                     }
                     <time class="text-xs text-text-secondary" [attr.datetime]="item.created_at">{{
-                      item.created_at | panelDate: 'd MMM y'
+                      item.created_at | panelDate: 'd MMM y' : undefined : 'es-CO'
                     }}</time>
                   </div>
                   <p class="mt-0.5 whitespace-pre-line break-words text-sm text-text-primary">{{ item.body }}</p>

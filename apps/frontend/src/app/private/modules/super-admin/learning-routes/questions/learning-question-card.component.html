@@ -18,7 +18,7 @@
         }
       }
       <time class="text-xs text-text-secondary" [attr.datetime]="item().created_at">{{
-        item().created_at | panelDate: 'd MMM y, h:mm a'
+        item().created_at | panelDate: 'd MMM y, h:mm a' : undefined : 'es-CO'
       }}</time>
     </div>
   </header>

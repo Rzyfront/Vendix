@@ -1,3 +1,5 @@
+import { registerLocaleData } from '@angular/common';
+import localeEsCO from '@angular/common/locales/es-CO';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
@@ -11,6 +13,8 @@ import {
   LearningQuestionInboxItem,
 } from '../../../../../shared/learning-routes/learning-routes.contract';
 import { LearningInboxPage } from './learning-inbox.page';
+
+registerLocaleData(localeEsCO, 'es-CO');
 
 const item = (over: Partial<LearningQuestionInboxItem> = {}): LearningQuestionInboxItem => ({
   id: 'q1',
