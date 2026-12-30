@@ -7,7 +7,7 @@ import {
   signal,
   computed,
 } from '@angular/core';
-import { NgClass, NgStyle } from '@angular/common';
+import { NgClass, NgStyle, NgTemplateOutlet } from '@angular/common';
 import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
 import type { TooltipColor } from '../tooltip/tooltip.component';
@@ -26,7 +26,7 @@ export type ItemListActionsDisplay = 'buttons' | 'dropdown';
   selector: 'app-item-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AppImageDirective, NgClass, NgStyle, IconComponent, TooltipComponent],
+  imports: [AppImageDirective, NgClass, NgStyle, NgTemplateOutlet, IconComponent, TooltipComponent],
   templateUrl: './item-list.component.html',
   styleUrl: './item-list.component.scss',
 })

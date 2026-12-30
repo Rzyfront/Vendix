@@ -174,6 +174,9 @@ describe('KdsBoardPageComponent · toques repetidos con la confirmación encendi
     };
     await settle();
     const card = () => root.querySelector<HTMLElement>('[data-ticket-id="1"]')!;
+    // Lo que otras pruebas dejen en la página puede sacar la tarjeta de la ventana,
+    // y fuera de ella `elementFromPoint` no encuentra nada.
+    card().scrollIntoView({ block: 'center', behavior: 'instant' });
     const button = (scope: HTMLElement, text: string) =>
       [...scope.querySelectorAll('button')].find((b) => b.textContent!.trim() === text)!;
     const centre = (element: HTMLElement) => {
