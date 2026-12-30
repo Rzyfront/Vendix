@@ -26,6 +26,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 /** QUI-1368 — «Entregar» aparece solo cuando la Barra marca listo. */
 describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
   const kitchenChange = signal(0);
+  const printCorrection = jasmine.createSpy('printCorrection');
   const order = (canDeliver: boolean, over: Record<string, unknown> = {}) => ({
     id: 1596,
     order_number: 'ORD-1596',
@@ -89,7 +90,7 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
             tipPolicy: () => null,
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false, printCorrection } },
         {
           provide: OrderDetailSseService,
           useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null), kitchenChange },
@@ -117,6 +118,23 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
     });
   });
   afterEach(() => jasmine.clock().uninstall());
+
+  it('QUI-1512 — la nota de la orden se guarda y su corrección se imprime', () => {
+    printCorrection.calls.reset();
+    const { page } = open();
+    page.openOrderNoteEditor();
+    page.noteEditorText.set(' todo sin sal ');
+    page.saveItemNote();
+    const request = TestBed.inject(HttpTestingController).expectOne((r) =>
+      r.url.endsWith('/store/orders/1596/flow/notes'),
+    );
+    expect(request.request.method).toBe('PATCH');
+    expect(request.request.body).toEqual({ notes: 'todo sin sal' });
+    const correction_document_ids = ['90:correction:details:7'];
+    request.flush({ success: true, data: { id: 1596, notes: 'todo sin sal', correction_document_ids } });
+    expect(printCorrection).toHaveBeenCalledOnceWith(correction_document_ids);
+    expect(page.noteEditorOpen()).toBeFalse();
+  });
 
   function open() {
     const fixture = TestBed.createComponent(OrderDetailsPageComponent);

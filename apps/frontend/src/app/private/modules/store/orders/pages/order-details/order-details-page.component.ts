@@ -1502,6 +1502,7 @@ export function orderEventLabel(
     if (count === 0) return base;
     return `${base} — ${count} ${count === 1 ? 'plato' : 'platos'}`;
   }
+  if (evt.event_type === 'kitchen_corrected') return 'Comanda corregida';
   if (evt.event_type === 'item_ready') {
     // QUI-1366: primer paso de la entrega por KDS, de la estación al mesero.
     const station = evt.payload?.['station_name'];
@@ -8519,6 +8520,20 @@ export class OrderDetailsPageComponent {
   readonly noteEditorItem = signal<OrderItem | null>(null);
   readonly noteEditorText = signal('');
   readonly noteSaving = signal(false);
+  /** QUI-1512 — el mismo editor sirve para la nota general de la orden. */
+  readonly noteEditorForOrder = signal(false);
+  readonly orderNotesMaxLength = 500;
+  readonly noteEditorMaxLength = computed(() =>
+    this.noteEditorForOrder() ? this.orderNotesMaxLength : this.itemNotesMaxLength,
+  );
+  readonly canEditOrderNotes = computed(() => {
+    const state = this.order()?.state;
+    return !!state && state !== 'cancelled' && state !== 'refunded';
+  });
+  /** Sin nota todavía: en un restaurante se ofrece agregarla para la comanda. */
+  readonly canAddOrderNote = computed(
+    () => this.isRestaurant() && this.canEditOrderNotes() && !this.cleanOrderNotes(),
+  );
 
   // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
   readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
@@ -8594,10 +8609,19 @@ export class OrderDetailsPageComponent {
 
   openItemNoteEditor(item: OrderItem): void {
     if (!this.canEditItemNotes(item)) return;
+    this.noteEditorForOrder.set(false);
     this.noteEditorItem.set(item);
     // QUI-1152: se edita el texto de la persona; la reserva guardada en la nota
     // la conserva el servidor.
     this.noteEditorText.set(bookingNoteText(item.notes) ?? '');
+    this.noteEditorOpen.set(true);
+  }
+
+  openOrderNoteEditor(): void {
+    if (!this.canEditOrderNotes()) return;
+    this.noteEditorForOrder.set(true);
+    this.noteEditorItem.set(null);
+    this.noteEditorText.set(this.cleanOrderNotes());
     this.noteEditorOpen.set(true);
   }
 
@@ -8615,14 +8639,19 @@ export class OrderDetailsPageComponent {
     if (this.noteSaving()) return;
     const item = this.noteEditorItem();
     const orderId = this.order()?.id;
-    if (!item || !orderId) return;
-    const text = this.noteEditorText().trim();
+    const forOrder = this.noteEditorForOrder();
+    if (!orderId || (!item && !forOrder)) return;
+    const text = this.noteEditorText().trim() || null;
     this.noteSaving.set(true);
-    this.ordersFlowService
-      .updateItemNotes(orderId, item.id, text === '' ? null : text)
+    (forOrder
+      ? this.ordersFlowService.updateOrderNotes(orderId, text)
+      : this.ordersFlowService.updateItemNotes(orderId, item!.id, text)
+    )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (result) => {
+          // La comanda que ya estaba en papel se corrige (QUI-1512).
+          this.kitchenTicketPrint.printCorrection(result?.correction_document_ids);
           this.noteSaving.set(false);
           this.noteEditorOpen.set(false);
           this.noteEditorItem.set(null);

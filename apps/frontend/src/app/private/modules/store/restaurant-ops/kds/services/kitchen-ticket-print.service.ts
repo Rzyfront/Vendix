@@ -20,6 +20,8 @@ import { KitchenTicketsService } from './kitchen-tickets.service';
  * (`<antes>` opcional en ids viejos; `<ktiId>` negativo: solo va en papel, QUI-1507).
  */
 const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:-?\d+:\d+(?::\d+)?$/;
+/** QUI-1512 — cambió una nota o «Para llevar»: `"<ticketId>:correction:details:<eventId>"`. */
+const KITCHEN_DETAIL_CORRECTION_DOCUMENT_RE = /^(\d+):correction:details:\d+(?::\d+)?$/;
 
 /** Aviso cuando la hoja de corrección no sale: cocina seguiría con el papel viejo. */
 export const KITCHEN_CORRECTION_PRINT_FAILED =
@@ -30,6 +32,11 @@ export const KITCHEN_PRINT_UNANSWERED =
   'No sabemos si la impresora recibió la comanda. Mira la impresora antes de volver a imprimirla.';
 export const KITCHEN_CORRECTION_UNANSWERED =
   'No sabemos si la corrección para cocina salió. Mira la impresora; si no está, avísale a cocina las unidades canceladas.';
+
+export const KITCHEN_DETAIL_CORRECTION_PRINT_FAILED =
+  'No se pudo imprimir la corrección para cocina. Avísale a cocina el cambio o reimprime con «Imprimir comanda».';
+export const KITCHEN_DETAIL_CORRECTION_UNANSWERED =
+  'No sabemos si la corrección para cocina salió. Mira la impresora; si no está, avísale a cocina el cambio.';
 
 /** Aviso de una comanda que no salió o de la que no hubo respuesta. */
 export const kitchenPrintFailureText = (
@@ -236,12 +243,20 @@ export class KitchenTicketPrintService {
   printCorrection(documentIds: ReadonlyArray<string | null | undefined> | null | undefined): void {
     if (!documentIds?.length || !this.canPrintTickets()) return;
     for (const documentId of new Set(documentIds)) {
-      const match = documentId ? KITCHEN_CORRECTION_DOCUMENT_RE.exec(documentId) : null;
-      if (!match || !documentId) continue;
+      if (!documentId) continue;
+      const detail = KITCHEN_DETAIL_CORRECTION_DOCUMENT_RE.exec(documentId);
+      const match = detail ?? KITCHEN_CORRECTION_DOCUMENT_RE.exec(documentId);
+      if (!match) continue;
       this.enqueue(Number(match[1]), 'explicit', {
         onFailure: (_ticketId, error) =>
           this.toast.warning(
-            kitchenPrintFailureText(error, KITCHEN_CORRECTION_PRINT_FAILED, KITCHEN_CORRECTION_UNANSWERED),
+            detail
+              ? kitchenPrintFailureText(
+                  error,
+                  KITCHEN_DETAIL_CORRECTION_PRINT_FAILED,
+                  KITCHEN_DETAIL_CORRECTION_UNANSWERED,
+                )
+              : kitchenPrintFailureText(error, KITCHEN_CORRECTION_PRINT_FAILED, KITCHEN_CORRECTION_UNANSWERED),
           ),
         documentId,
         quiet: true,
