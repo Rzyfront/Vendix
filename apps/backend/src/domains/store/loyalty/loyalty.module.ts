@@ -95,6 +95,7 @@ import { LoyaltySettingsService } from './settings/loyalty-settings.service';
     LoyaltySecretsService,
     LoyaltyLedgerService,
     LoyaltyCardsService,
+    LoyaltyRewardsService,
     IssuerResolver,
     PassImagesService,
     GooglePassService,

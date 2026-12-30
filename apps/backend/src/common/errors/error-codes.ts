@@ -7927,6 +7927,11 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
   },
+  LOYALTY_REWARD_SIGN_IN: {
+    code: 'LOYALTY_REWARD_SIGN_IN',
+    httpStatus: 403,
+    devMessage: 'Entra con tu cuenta, o muestra tu tarjeta una vez en la caja, para usar tus premios en línea.',
+  },
   LOYALTY_REWARD_SAME_SALE: {
     code: 'LOYALTY_REWARD_SAME_SALE',
     httpStatus: 422,

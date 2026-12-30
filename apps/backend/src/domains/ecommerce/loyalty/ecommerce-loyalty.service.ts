@@ -18,6 +18,10 @@ import {
 } from '../../store/loyalty/cards/loyalty-cards.service';
 import { GooglePassService } from '../../store/loyalty/passes/google/google-pass.service';
 import {
+  LoyaltyRewardsService,
+  type PreparedLoyaltyReward,
+} from '../../store/loyalty/rewards/loyalty-rewards.service';
+import {
   isLoyaltyAvailable,
   isLoyaltyOpen,
   LoyaltySettingsService,
@@ -49,6 +53,7 @@ export class EcommerceLoyaltyService {
     private readonly gate: SubscriptionGateConfig,
     private readonly s3: S3Service,
     private readonly google: GooglePassService,
+    private readonly rewards: LoyaltyRewardsService,
   ) {}
 
   /** La oferta de la tienda, o `null` si hoy no recibe clientes nuevos. */
@@ -136,6 +141,27 @@ export class EcommerceLoyaltyService {
   async saveToGoogle(site: LoyaltySite, token: unknown): Promise<{ url: string }> {
     const card = await this.find(site, token);
     return { url: await this.google.saveUrl(card.id, site.store_id) };
+  }
+
+  /**
+   * El código para usar un premio en un pedido en línea. Aquí todavía no se aparta. Solo
+   * quien ya mostró la tarjeta en la caja, o entró con la cuenta de su dueño.
+   */
+  async prepareReward(
+    site: LoyaltySite,
+    token: unknown,
+    public_id: string,
+  ): Promise<PreparedLoyaltyReward> {
+    const { link_status, account } = await this.find(site, token);
+    if (!canRedeemOnline(link_status) && site.customer_id !== account.customer_id) {
+      throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_SIGN_IN);
+    }
+    const reward = await this.prisma.loyalty_rewards.findFirst({
+      where: { public_id, account_id: account.id },
+      select: { id: true },
+    });
+    if (!reward) throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_NOT_FOUND);
+    return this.rewards.prepare(reward.id, site.store_id);
   }
 
   async close(site: LoyaltySite, token: unknown): Promise<{ closed: true }> {

@@ -92,6 +92,10 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - Un premio que ya es de una orden abierta se cobra aunque venza o se apague la función.
 - `validate` solo acepta un premio de quien también lo aparta (`opts.loyalty`); para los demás el código no existe.
 - `loyalty-reward-sweep`, cada 5 minutos, pone cada premio como dice su orden.
+- En línea (`checkout.service.ts`, pedido web y por WhatsApp) se aparta en la misma transacción que crea el pedido (`takeRewardInTx`), y en $0 queda usado. Solo con un premio el pedido guarda `coupon_id`: así cancelar, reactivar, cobrar y el barrido lo mueven igual que en la caja. Un cupón normal sigue sin guardarse ahí.
+- En línea se cotiza con el total CON impuesto de cada línea, para que descuente lo mismo que la caja.
+- En línea lo usa quien entró con la cuenta del dueño, o un invitado con el enlace confirmado (`x-loyalty-card`) cuyo pedido queda a nombre del dueño. Escribir su celular no basta: `LOYALTY_REWARD_SIGN_IN`.
+- A las 2 horas sin pago el pedido se cancela y el premio vuelve. Uno de $0 con premio no se cancela solo; con cualquier otro cupón, sí.
 - IVA e INC: la misma regla de los cupones (`coupon-line-discount.util`, `order-discount-tax.util`); se cambia ahí.
 
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
@@ -113,7 +117,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
-- [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
+- [x] T5c Usar el premio en pedidos en línea y por WhatsApp (`fidelidad-premio-linea`)
+- [ ] T5b Saldo a favor (`fidelidad-saldo`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [ ] T6c Avisos y campañas (`fidelidad-avisos`)
@@ -163,3 +168,6 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.
 - 2026-12-30 · T5a, corrección 6. La caja no reconocía los rechazos `LOYALTY_*`: decía «el sistema no pudo» y frenaba el cobro. Ahora muestra el motivo y quita el código, igual que con un cupón. Una venta ya confirmada (contra entrega, por cobrar o enviada) se cobra aunque cambie el cliente de la orden; una sin confirmar (`draft`, `created`) sigue exigiendo al dueño o quitar el código. En la mesa, quitar un producto que no pasa por cocina también avisa que el premio volvió.
 - 2026-12-30 · Preguntas abiertas antes de encender, sin tocar: (1) premio de porcentaje o de valor fuera de una mesa: al cancelar un producto conserva su descuento completo (50 % sobre $30.000 y se cancela la hamburguesa de $22.000: la limonada queda en $0). Lo decide Rafael. (2) IVA del premio: hoy va igual que promociones y cupones (T268); falta que lo confirme el contador.
+- 2026-12-30 · T5c. Sin migraciones. Para `fidelidad-tienda`: `POST ecommerce/loyalty/card/reward/:id/prepare` (el `id` es el del premio en la tarjeta) da el código, y se manda como `coupon_code` con el encabezado `x-loyalty-card` en `coupon-preview`, `checkout` y `checkout/whatsapp`. El texto de `LOYALTY_REWARD_OTHER_CUSTOMER` está escrito para el cajero: ahí hay que cambiarlo.
+- 2026-12-30 · El plan suponía que cancelar y reactivar ya servían en línea. No: dependen de `orders.coupon_id`, que el checkout no guardaba.
+- 2026-12-30 · Límites conocidos: un pedido directo por WhatsApp queda en `created` y nadie lo cancela solo, así que el premio sigue apartado hasta que la tienda lo cancele; pagado en línea, pasa de apartado a usado con el barrido de 5 minutos si ningún cobro lo hizo antes.
