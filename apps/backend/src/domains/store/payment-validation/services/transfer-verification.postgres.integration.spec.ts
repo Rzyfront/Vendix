@@ -6,6 +6,7 @@ import { readSessionTransfers } from '../../cash-registers/sessions/session-tran
 import { PaymentTimeoutCleanupJob } from '../../../../jobs/payment-timeout-cleanup.job';
 import { UnseenTransfersJob } from '../alerts/unseen-transfers.job';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
+import { OrderPaymentSealService } from './order-payment-seal.service';
 import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentValidationActionsService } from './payment-validation-actions.service';
 import { PaymentValidationRevertService } from './payment-validation-revert.service';
@@ -292,6 +293,52 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
       status: 'validated', validation_source: 'assistant', notice_id: notice.id, collected: true,
     });
     expect(untouched).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1520: sello de la orden: validada sola, posible estafa con puntaje, y nada en las demás', async () => {
+    const seals = (ids: number[]) => asOwner(() => new OrderPaymentSealService(prisma, matching).ofOrders(ids));
+    const amount = nextAmount();
+    const automatic = await soldAtCounter(amount);
+    await bankNotice(amount);
+    expect(await asOwner(() => server().validateOne(automatic.ref))).toBe(true);
+    const byHand = await soldAtCounter(nextAmount());
+    await asOwner(() => actions.validate(byHand.ref));
+    const waiting = await soldAtCounter(nextAmount());
+    const cash = await soldAtCounter(nextAmount(), { method: cashId, account: null });
+
+    const suspectAmount = nextAmount();
+    const suspect = await soldAtCounter(suspectAmount);
+    await bankNotice(suspectAmount);
+    const unscored = await soldAtCounter(nextAmount());
+    for (const [index, { paymentId }] of [suspect, unscored].entries()) {
+      await db.payments.update({
+        where: { id: paymentId },
+        data: { receipt_s3_key: `prueba/${run}-${index}.png`, receipt_uploaded_at: new Date(Date.now() - MINUTE) },
+      });
+      await db.payment_ai_analyses.create({
+        data: {
+          store_id: storeId, kind: 'receipt_read', dedup_key: `read:order_payment:${paymentId}:${run}`,
+          source_type: 'order_payment', source_id: paymentId, status: 'done', receipt_sha256: `sha-${run}-${index}`,
+          result: { reuse: { reused: true, reasons: ['same_image'], matches: [] } },
+        },
+      });
+    }
+
+    const ids = [automatic, byHand, waiting, cash, suspect, unscored].map((sale) => sale.orderId);
+    const found = await seals(ids);
+    expect(found).toHaveLength(3);
+    const of = (sale: { orderId: number }) => found.find((seal) => seal.order_id === sale.orderId);
+    expect(of(automatic)).toMatchObject({ status: 'validated', payment_ref: automatic.ref, validated_at: expect.any(String) });
+    expect(of(suspect)).toMatchObject({ status: 'possible_fraud', payment_ref: suspect.ref, score: expect.any(Number) });
+    expect(of(unscored)).toMatchObject({ status: 'possible_fraud', payment_ref: unscored.ref, score: null });
+
+    // Con la validación automática apagada, todo se ve como siempre.
+    await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { mode: 'indicator' } });
+    try {
+      expect(await seals(ids)).toEqual([]);
+    } finally {
+      await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { mode: 'auto' } });
+    }
   });
 
   it('dos ventas con el mismo valor y un solo aviso: la automática no escoge', async () => {

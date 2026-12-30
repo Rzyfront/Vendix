@@ -406,6 +406,27 @@ export class PaymentMatchingService {
     return result;
   }
 
+  /**
+   * QUI-1520: pagos cuyo comprobante tiene señales de estafa (alterado, ya usado o
+   * de una transferencia programada), haya o no un aviso del banco para cruzarlo.
+   */
+  async receiptAlerts(payments: MatchablePayment[]): Promise<Set<string>> {
+    const alerts = new Set<string>();
+    if (!payments.length) return alerts;
+    const state = await this.loadAiState(await this.getSettings(), payments);
+    for (const [ref, ai] of state) {
+      const signals = buildScoreSignals({
+        reading: ai.reading,
+        verdict: ai.verdict,
+        reuse: ai.reuse,
+        coherent_with_notice: false,
+        ai_read_notice: false,
+      });
+      if (signals.fraud || signals.reused || signals.scheduled) alerts.add(ref);
+    }
+    return alerts;
+  }
+
   /** Cuándo pudo registrarse una venta a la que le sirvan esos avisos (la ventana de T154, al revés). */
   salesNear(notices: Array<{ occurred_at: Date | string | null }>, settings: ResolvedAssistantSettings): CollectedRange {
     const times = notices.flatMap((notice) => (notice.occurred_at ? [new Date(notice.occurred_at).getTime()] : []));

@@ -493,6 +493,7 @@ src/domains/store/payment-validation/inbound/email-signature-verifier.service.sp
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
 src/domains/store/payment-validation/insights/payment-insights.spec.ts
+src/domains/store/payment-validation/services/order-payment-seal.service.spec.ts
 src/domains/store/payment-validation/services/payment-assistant-settings.service.spec.ts
 src/domains/store/payment-validation/services/payment-assistant-test.service.spec.ts
 src/domains/store/payment-validation/services/payment-bank-guide.service.spec.ts
