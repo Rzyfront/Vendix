@@ -94,6 +94,24 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - `loyalty-reward-sweep`, cada 5 minutos, pone cada premio como dice su orden.
 - IVA e INC: la misma regla de los cupones (`coupon-line-discount.util`, `order-discount-tax.util`); se cambia ahí.
 
+**Avisos** (`loyalty/notices/`)
+| Aviso | Cuándo | Clase | Google | iPhone (cuando exista) | WhatsApp o correo |
+|---|---|---|---|---|---|
+| Premio listo | Al ganarlo | Servicio | suena | suena | no |
+| Premio por vencer | 3 días antes | Comercial | suena | suena | si aceptó |
+| Te falta 1 sello | Tras la compra que lo deja a uno | Comercial | suena | no | si aceptó |
+| Beneficio de campaña | Cuando lo anuncia `LoyaltyNoticePlanner.announceBenefit` | Comercial | suena | no | si aceptó |
+| Tiempo sin volver | A los 30 días sin comprar (la tienda lo cambia) | Comercial | suena | no | si aceptó |
+- Es el orden si chocan. Servicio sale al momento; si se atrasa más de 2 horas, espera el horario.
+- Comercial: `ley-2300-contact-policy.util`, la misma regla de la cobranza, en la hora de la sede. 1 al día y 2 por semana por cliente entre todas las sedes, por un solo canal en la semana. La tienda puede bajar el tope, no subirlo.
+- Un aviso suena por un solo medio: Google si guardó la tarjeta; si no, el que eligió la tienda, solo con `opted_in` en esa tienda.
+- Google: 2 en 24 horas y un tercero solo para «Premio listo».
+- `loyalty-notices` anota mirando el estado de la tarjeta (`dedupe_key`) y envía cada minuto con el turno de la persona (`pg_advisory_xact_lock`), leyendo todo otra vez. Lo que ya no es cierto queda `skipped` con su motivo.
+- Tres intentos. Antes de repetir en Google se mira si el mensaje ya está; por WhatsApp o correo, si pudo haber llegado no se repite.
+- Apagar los avisos en la tarjeta los calla todos, también «Premio listo». Un enlace sin confirmar no recibe ninguno.
+- Vendix silencia «Premio listo» o «Premio por vencer» en Sistema › Tarjeta de fidelidad.
+- La tienda elige medio, plantilla, tope y días en `GET/PATCH store/loyalty/notice-settings`.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -116,7 +134,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [ ] T5b Saldo a favor (`fidelidad-saldo`), pedidos en línea (`premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
-- [ ] T6c Avisos y campañas (`fidelidad-avisos`)
+- [x] T6c Avisos (`fidelidad-avisos`)
+- [ ] T6d Campañas (`fidelidad-campanas`)
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -163,3 +182,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.
 - 2026-12-30 · T5a, corrección 6. La caja no reconocía los rechazos `LOYALTY_*`: decía «el sistema no pudo» y frenaba el cobro. Ahora muestra el motivo y quita el código, igual que con un cupón. Una venta ya confirmada (contra entrega, por cobrar o enviada) se cobra aunque cambie el cliente de la orden; una sin confirmar (`draft`, `created`) sigue exigiendo al dueño o quitar el código. En la mesa, quitar un producto que no pasa por cocina también avisa que el premio volvió.
 - 2026-12-30 · Preguntas abiertas antes de encender, sin tocar: (1) premio de porcentaje o de valor fuera de una mesa: al cancelar un producto conserva su descuento completo (50 % sobre $30.000 y se cancela la hamburguesa de $22.000: la limonada queda en $0). Lo decide Rafael. (2) IVA del premio: hoy va igual que promociones y cupones (T268); falta que lo confirme el contador.
+- 2026-12-30 · T6c. Migración `20270705090000_loyalty_notice_delivery`: columnas en `loyalty_notices` y `store_loyalty_settings`. `PassPlatform` gana `notify`; quien agregue otra billetera debe implementarlo sin repetir un `id`.
+- 2026-12-30 · Pendiente en `fidelidad-config`: poner los avisos en la pantalla de la tienda (la API ya existe). En `fidelidad-campanas`: crear el beneficio, llamar a `announceBenefit` y decir en pantalla cuándo saldrá.
+- 2026-12-30 · Las campañas de publicidad miden el horario en hora de Colombia; los avisos, en la de la sede, como pide el ticket. Los topes cuentan solo avisos de la tarjeta, no campañas ni cobranza.
+- 2026-12-30 · Eliminar la tarjeta borra también su historial de avisos: si la persona la activa otra vez esa semana, los topes empiezan de cero.
+- 2026-12-30 · Pendiente antes de encender: el texto de activación aún no dice que la tarjeta avisa de sellos, premios y beneficios. Lo revisa el abogado.
