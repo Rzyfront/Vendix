@@ -28,3 +28,5 @@ Notas técnicas: la reserva necesita un servicio reservable y un cliente registr
 - L1. Pedido: QUI-1516, siguiente release después de QUI-1513.
 - Decisión: primero se crea la reserva y luego la orden; si la orden falla, la reserva no se repite.
 - Risk: item 1 (la migración agrega un bloque a `ai_engine_applications.system_prompt`; una fila, idempotente).
+- L2. Corrección 1 de la revisión: una reserva parecida (mismo cliente, servicio, día y hora, o ya creada desde la conversación después de esos mensajes) se avisa y la persona decide; solo la misma petición devuelve la que ya existe.
+- Decisión por confirmar con Rafael: la mesa del mensaje solo queda elegida si la reserva es para hoy; para otro día va en la nota, porque la agenda la marca reservada desde ya.

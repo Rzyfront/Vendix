@@ -116,6 +116,15 @@ export interface ChatOrderDraftReservation {
   table_id: number | null;
   note: string | null;
   phrase: string;
+  /** What was written where each datum comes from. */
+  phrases?: Partial<Record<'service' | 'date' | 'time' | 'people' | 'place' | 'note', string>>;
+}
+
+export interface ChatBookingRef {
+  booking_id: number;
+  booking_number: string;
+  date: string;
+  start_time: string;
 }
 
 export interface ChatOrderDraft {
@@ -139,6 +148,8 @@ export interface ChatOrderDraft {
   reservation?: ChatOrderDraftReservation | null;
   /** Null: this person cannot create reservations. */
   booking_options?: ChatBookingOptions | null;
+  /** Live reservations already made from this conversation after these messages. */
+  existing_bookings?: ChatBookingRef[];
 }
 
 export interface CreateChatOrderRequest {
@@ -158,6 +169,7 @@ export interface CreateChatOrderResult extends ChatOrderRef {
 export interface CreateChatBookingRequest {
   message_ids: number[];
   client_request_id: string;
+  confirm_duplicate?: boolean;
   customer_id: number;
   product_id: number;
   product_variant_id?: number;
@@ -175,11 +187,7 @@ export interface CreateChatBookingRequest {
   notes?: string;
 }
 
-export interface CreateChatBookingResult {
-  booking_id: number;
-  booking_number: string;
-  date: string;
-  start_time: string;
-  /** It already existed: the same request, or the same customer, service, day and hour. */
+export interface CreateChatBookingResult extends ChatBookingRef {
+  /** The same request had already created it. */
   replayed: boolean;
 }

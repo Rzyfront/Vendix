@@ -83,7 +83,7 @@ function setup(options: { messages?: any[]; events?: any[]; channel?: string } =
     validateBusinessHours: jest.fn(async (): Promise<any> => ({ isWithinBusinessHours: true })),
   };
   const bookings = {
-    propose: jest.fn(async (reservation: unknown): Promise<any> => ({ options: null, reservation })),
+    propose: jest.fn(async (reservation: unknown, _context: unknown): Promise<any> => ({ existing: [], options: null, reservation })),
   };
   const service = new ChatOrdersService(
     prisma as any,
@@ -179,7 +179,9 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(sent.today).toContain(draft.today);
       expect(bookings.propose).toHaveBeenCalledWith(
         expect.objectContaining({ service: 'mesa', date: '2026-12-25', time: '20:00', people: 4 }),
+        { conversation_id: 5, since: MESSAGES[0].created_at, today: draft.today },
       );
+      expect(draft.existing_bookings).toEqual([]);
       expect(draft.reservation).toMatchObject({ date: '2026-12-25' });
       expect(draft.customer).toMatchObject({ phone: '300 000 0000', phone_phrase: 'llámame al 300 000 0000' });
     });

@@ -12270,6 +12270,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'El servicio elegido ya no se puede reservar en la tienda.',
   },
+  // `details.bookings`: las que se parecen a la que se quiere crear.
+  CRM_CHAT_BOOKING_002: {
+    code: 'CRM_CHAT_BOOKING_002',
+    httpStatus: 409,
+    devMessage: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
+  },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',
     httpStatus: 422,

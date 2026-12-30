@@ -87,6 +87,11 @@ export class CreateChatBookingDto extends DraftChatOrderDto {
   })
   client_request_id!: string;
 
+  /** The person already saw the similar reservations and wants another one. */
+  @IsOptional()
+  @IsBoolean()
+  confirm_duplicate?: boolean;
+
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -167,8 +172,9 @@ export class CreateChatBookingDto extends DraftChatOrderDto {
   @Max(999)
   pax_children?: number;
 
+  /** What the person wrote plus what the window adds: phone, address, payment and order note. */
   @IsOptional()
   @IsString()
-  @MaxLength(500)
+  @MaxLength(3000)
   notes?: string;
 }

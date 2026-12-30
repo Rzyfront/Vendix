@@ -2,7 +2,7 @@ import { parseMoneyCell } from '../../../../../common/money-kernel/parse-money-c
 import { normalizeSearchText } from '../../../../../common/utils/search-text.util';
 import { amountsIn } from './chat-order-amount.util';
 import { matchTokens, wordSimilarity } from './chat-order-match.util';
-import { namedDay, realDate, saysDate, saysPeople, saysTime } from './chat-order-reservation.util';
+import { namedDay, namesWeekday, realDate, saysDate, saysPeople, saysTime } from './chat-order-reservation.util';
 
 /** AI Engine application that reads the messages (`ai_engine_applications.key`). */
 export const CHAT_ORDER_APP_KEY = 'crm_chat_order_draft';
@@ -62,7 +62,13 @@ export interface ExtractedReservation {
   place: string | null;
   note: string | null;
   phrase: string;
+  /** What was written where each datum comes from. */
+  phrases: ReservationPhrases;
 }
+
+export type ReservationPhrases = Partial<
+  Record<'service' | 'date' | 'time' | 'people' | 'place' | 'note', string>
+>;
 
 export interface ChatOrderExtraction {
   lines: ExtractedLine[];
@@ -120,7 +126,10 @@ class Evidence {
   private readonly amounts: Set<number>;
   readonly unconfirmed = new Set<string>();
 
-  constructor(private readonly sources: readonly ChatOrderSource[]) {
+  constructor(
+    private readonly sources: readonly ChatOrderSource[],
+    private readonly calendar?: ChatOrderCalendar,
+  ) {
     this.raw = sources.map((source) => source.text).join('\n');
     this.amounts = new Set(sources.flatMap((source) => amountsIn(source.text)));
     // `normalizeSearchText` reads up to 500 characters per call.
@@ -151,7 +160,43 @@ class Evidence {
     return this.raw.toLowerCase().includes(value.toLowerCase());
   }
 
-  /** Every message, for the checks of dates and hours. */
+  /** Some message names this day, counted from when it was sent. */
+  saysDate(date: string): boolean {
+    return this.sources.some((source) => this.dated(source, source.text, date));
+  }
+
+  /** The line that names this day, as `fragment`. */
+  dateFragment(date: string): string | null {
+    for (const source of [...this.sources].reverse()) {
+      const line = source.text
+        .split(/\n+/)
+        .reverse()
+        .find((text) => this.dated(source, text, date));
+      if (line) return asText(line);
+    }
+    return null;
+  }
+
+  /** The line with the most words of `text`; the latest one between equals. */
+  closest(text: string): string | null {
+    const wanted = matchTokens(text);
+    let best = { line: '', found: 0 };
+    for (const line of this.sources.flatMap((source) => source.text.split(/\n+/))) {
+      const said = matchTokens(line);
+      const found = wanted.filter((word) =>
+        said.some((other) => wordSimilarity(word, other) > 0),
+      ).length;
+      if (found && found >= best.found) best = { line, found };
+    }
+    return asText(best.line);
+  }
+
+  private dated(source: ChatOrderSource, text: string, date: string): boolean {
+    const sentOn = this.calendar?.dayOf(source.created_at);
+    return saysDate(text, date, sentOn, !namesWeekday(this.raw));
+  }
+
+  /** Every message, for the checks of hours and people. */
   get text(): string {
     return this.raw;
   }
@@ -338,9 +383,9 @@ function readReservation(value: unknown, evidence: Evidence): ExtractedReservati
   const time = asText(raw.time, 5);
   const people = Number(raw.people);
   const written = (text: string) => evidence.share(text) >= 0.5;
-  return {
+  const said = {
     service: keep('servicio', asText(raw.service, 120), (text) => evidence.share(text) > 0),
-    date: keep('fecha', realDate(raw.date), (date) => saysDate(evidence.text, date)),
+    date: keep('fecha', realDate(raw.date), (date) => evidence.saysDate(date)),
     time: keep(
       'hora',
       time && /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : null,
@@ -353,7 +398,23 @@ function readReservation(value: unknown, evidence: Evidence): ExtractedReservati
     ),
     place: keep('lugar', asText(raw.place, 100), written),
     note: keep('nota', asText(raw.note), written),
+  };
+  const phrases: Record<keyof typeof said, string | null> = {
+    service: said.service && evidence.closest(said.service),
+    date: said.date && evidence.dateFragment(said.date),
+    time: said.time && evidence.fragment((line) => saysTime(line, said.time!)),
+    people: said.people ? evidence.fragment((line) => saysPeople(line, said.people!)) : null,
+    place: said.place && evidence.closest(said.place),
+    note: said.note && evidence.closest(said.note),
+  };
+  // The hour and the people are bare numbers: the words that ask for the
+  // reservation go before any other line that happens to have the same one.
+  if (said.time && saysTime(phrase, said.time)) phrases.time = phrase;
+  if (said.people && saysPeople(phrase, said.people)) phrases.people = phrase;
+  return {
+    ...said,
     phrase,
+    phrases: Object.fromEntries(Object.entries(phrases).filter(([, text]) => text)),
   };
 }
 
@@ -361,9 +422,10 @@ function readReservation(value: unknown, evidence: Evidence): ExtractedReservati
 export function readExtraction(
   answer: unknown,
   sources: readonly ChatOrderSource[],
+  calendar?: ChatOrderCalendar,
 ): ChatOrderExtraction {
   const raw = asObject(answer);
-  const evidence = new Evidence(sources);
+  const evidence = new Evidence(sources, calendar);
   const note = asText(raw.order_note);
   const realNote = note && evidence.share(note) > 0 ? note : null;
   const lines = asArray(raw.lines)
@@ -393,14 +455,7 @@ export function readExtraction(
     payments,
     customer: readCustomer(raw.customer, evidence),
     order_note: realNote,
-    order_note_phrase: realNote
-      ? evidence.fragment((line) => {
-          const said = matchTokens(line);
-          return matchTokens(realNote).some((word) =>
-            said.some((other) => wordSimilarity(word, other) > 0),
-          );
-        })
-      : null,
+    order_note_phrase: realNote && evidence.closest(realNote),
     reservation,
   };
 }

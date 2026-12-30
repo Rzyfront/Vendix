@@ -1853,6 +1853,66 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(label()).toBe('Crear orden y reserva');
     });
 
+    const SIMILAR = { booking_id: 50, booking_number: 'RES50', date: '2026-12-25', start_time: '20:00' };
+
+    it('a similar reservation is said, never given as created, and another one can be made', async () => {
+      read({ ...booked, ...nothing });
+      inbox.createBooking.and.returnValue(
+        throwError(() => ({
+          status: 409,
+          error: { error_code: 'CRM_CHAT_BOOKING_002', message: 'x', details: { bookings: [SIMILAR] } },
+        })),
+      );
+      await open();
+      await change('booking-people', '8');
+      expect(all('similar-booking').length).toBe(0);
+      await press('create-order');
+      expect(text('similar-booking')).toContain('RES50');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      expect(created).toEqual([]);
+      inbox.createBooking.and.returnValue(of(DONE));
+      await press('confirm-similar-booking');
+      expect(bookingSent()).toEqual(jasmine.objectContaining({ people: 8, confirm_duplicate: true }));
+      expect(sent().confirm_duplicate).toBeUndefined();
+      expect(created.length).toBe(1);
+    });
+
+    it('says before creating that the conversation already has a reservation', async () => {
+      read({ ...booked, ...nothing, lines: [], existing_bookings: [SIMILAR] });
+      await open();
+      expect(text('similar-booking')).toContain('RES50');
+      expect(all('confirm-similar-booking').length).toBe(0);
+    });
+
+    it('a retry warns when the people, the table or the note changed after the lost answer', async () => {
+      read({ ...booked, ...nothing, lines: [] });
+      inbox.createBooking.and.returnValue(throwError(() => ({ status: 0 })));
+      await open();
+      await press('create-order');
+      await change('booking-people', '8');
+      inbox.createBooking.and.returnValue(of({ ...DONE, replayed: true }));
+      await press('create-order');
+      expect(toast.warning.calls.mostRecent().args[0]).toContain('sin tus últimos cambios');
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('a reservation alone keeps the payment and the note of the messages, and says it', async () => {
+      read({ ...booked, ...nothing, lines: [], payments: draftOf().payments, order_note: 'sin timbre' });
+      await open();
+      expect(text('booking-extras')).toContain('Pago acordado: Nequi · sin timbre');
+      await press('create-order');
+      expect(bookingSent().notes).toBe('Pago acordado: Nequi · sin timbre');
+    });
+
+    it('nobody said how to pay: the default method is not written as agreed', async () => {
+      read({ ...booked, ...nothing, lines: [] });
+      await open();
+      expect(all('booking-extras').length).toBe(0);
+      await press('create-order');
+      expect(bookingSent().notes).toBeUndefined();
+    });
+
     it('needs a registered customer, also when the store accepts an alias', async () => {
       settings = { pos: { allow_alias_sales: true, allow_anonymous_sales: true } };
       read({ ...booked, ...nothing, lines: [] });
@@ -1899,6 +1959,22 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect((all('alias-input')[0] as HTMLInputElement).value).toBe('Portería');
       await press('create-order');
       expect(sent().sale['customer_alias']).toBe('Portería');
+    });
+
+    it('an alias corrected or removed stays that way after «Volver a armar»', async () => {
+      settings = { pos: { allow_alias_sales: true } };
+      read({ ...nothing, customer: { ...draftOf().customer, name: 'Portería' } });
+      await open({ ...conversation, customer: null });
+      const again = async () => {
+        await (fixture.componentInstance as unknown as { read(): Promise<void> }).read();
+        await settle();
+      };
+      await change('alias-input', 'Portería torre B');
+      await again();
+      expect((all('alias-input')[0] as HTMLInputElement).value).toBe('Portería torre B');
+      await press('remove-alias');
+      await again();
+      expect(all('alias-input').length).toBe(0);
     });
   });
 });

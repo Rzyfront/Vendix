@@ -21,8 +21,28 @@ describe('QUI-1516 · datos de la reserva', () => {
     ['el 25', '2026-12-25', true],
     ['Buenos días, una mesa para 4', '2026-12-25', false],
     ['a las 8 de la mañana', '2026-12-25', false],
+    ['para el viernes, no, mejor el 2 de enero', '2027-01-02', true],
+    ['el viernes 26 de diciembre', '2026-12-26', false],
+    ['25 dic', '2026-12-25', true],
+    ['25 o 26 de diciembre', '2026-12-25', true],
+    ['el 25 de diciembre', '2027-01-25', false],
+    ['calle 5 #3-25', '2026-12-25', false],
+    ['el viernes de la otra semana', '2026-12-31', false],
   ])('«%s» dice %s: %s', (text, date, expected) => {
     expect(saysDate(text, date)).toBe(expected);
+  });
+
+  it.each([
+    ['para hoy', '2026-12-23', true],
+    ['para hoy', '2026-12-24', false],
+    ['para mañana en la noche', '2026-12-24', true],
+    ['para mañana', '2026-12-26', false],
+    ['pasado mañana', '2026-12-25', true],
+    ['pasado mañana', '2026-12-24', false],
+    ['esta mañana', '2026-12-23', true],
+    ['en 8 días', '2026-12-31', true],
+  ])('enviado el 23, «%s» dice %s: %s', (text, date, expected) => {
+    expect(saysDate(text, date, '2026-12-23')).toBe(expected);
   });
 
   it.each([

@@ -177,7 +177,11 @@ export class ChatOrdersService {
     const [lines, area, booking] = await Promise.all([
       extraction.lines.length ? this.matchLines(store_id, extraction.lines) : [],
       extraction.delivery.address ? this.storeArea(store_id, extraction.delivery.city) : null,
-      this.bookings.propose(extraction.reservation),
+      this.bookings.propose(extraction.reservation, {
+        conversation_id: conversationId,
+        since: firstDate(messages),
+        today,
+      }),
     ]);
 
     return {
@@ -201,6 +205,7 @@ export class ChatOrdersService {
       today,
       reservation: booking.reservation,
       booking_options: booking.options,
+      existing_bookings: booking.existing,
     };
   }
 
@@ -331,7 +336,7 @@ export class ChatOrdersService {
         return { extraction: emptyExtraction(), status: 'unavailable' };
       }
       return {
-        extraction: readExtraction(parseAiJson(response.content), sources),
+        extraction: readExtraction(parseAiJson(response.content), sources, calendar),
         status: 'ok',
       };
     } catch (error) {

@@ -171,8 +171,37 @@ describe('QUI-1312 · lectura de los mensajes', () => {
 
     it('lee fecha, hora, personas y lugar con su frase', () => {
       const result = readExtraction({ reservation: said }, sources(message));
-      expect(result.reservation).toEqual(said);
+      expect(result.reservation).toEqual({
+        ...said,
+        phrases: { service: message, date: message, time: message, people: message, place: message },
+      });
       expect(result.unconfirmed).toEqual([]);
+    });
+
+    it('cada dato trae la frase de su mensaje, también si otro nombró otro día', () => {
+      const result = readExtraction(
+        { reservation: { ...said, date: '2027-01-02', people: 6, place: 'mesa 5', phrase: 'Quiero una mesa para el viernes a las 8:00 p. m.' } },
+        sources('Quiero una mesa para el viernes a las 8:00 p. m.', 'mejor el 2 de enero', 'seremos 6', 'en la mesa 5'),
+      );
+      expect(result.unconfirmed).toEqual([]);
+      expect(result.reservation).toMatchObject({
+        date: '2027-01-02',
+        phrases: {
+          date: 'mejor el 2 de enero',
+          time: 'Quiero una mesa para el viernes a las 8:00 p. m.',
+          people: 'seremos 6',
+          place: 'en la mesa 5',
+        },
+      });
+    });
+
+    it('«mañana» se cuenta desde el día en que se envió el mensaje', () => {
+      const text = 'una mesa para mañana';
+      const calendar = { today: '2026-12-24', dayOf: () => '2026-12-23' };
+      const on = (date: string) =>
+        readExtraction({ reservation: { phrase: text, date } }, sources(text), calendar).reservation?.date;
+      expect(on('2026-12-24')).toBe('2026-12-24');
+      expect(on('2026-12-25')).toBeNull();
     });
 
     it('sin las palabras del cliente no hay reserva', () => {

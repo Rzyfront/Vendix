@@ -7,11 +7,14 @@ import { normalizeSearchText } from '../../../../../common/utils/search-text.uti
 
 /** Sunday first, as `Date.getUTCDay()`. */
 const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
+/** Each month with the ways it is written; January first. */
 const MONTHS = [
-  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
-  'septiembre', 'setiembre', 'octubre', 'noviembre', 'diciembre',
+  ['enero', 'ene'], ['febrero', 'feb'], ['marzo', 'mar'], ['abril', 'abr'], ['mayo', 'may'],
+  ['junio', 'jun'], ['julio', 'jul'], ['agosto', 'ago'], ['septiembre', 'setiembre', 'sept', 'sep'],
+  ['octubre', 'oct'], ['noviembre', 'nov'], ['diciembre', 'dic'],
 ];
-const RELATIVE_DAYS = ['hoy', 'manana', 'pasado', 'dias', 'semana', 'finde', 'festivo'];
+/** They name a day without saying which one: «en 8 días», «la otra semana». */
+const VAGUE_DAYS = ['dias', 'semana', 'finde', 'festivo'];
 /** They name no day: a greeting and «8 de la mañana». */
 const NOT_A_DAY = /\bbuen(os|as)? (dias?|tardes|noches)\b|\b(de|en|por) la (manana|tarde|noche)\b/g;
 const NUMBER_WORDS: Readonly<Record<string, number>> = {
@@ -40,27 +43,56 @@ export function realDate(value: unknown): string | null {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : null;
 }
 
+/** «25 de diciembre», «25 dic», «25/12», «el 25». A day after its weekday follows the weekday. */
+function writesDate(text: string, plain: string, date: string): boolean {
+  const month = Number(date.slice(5, 7));
+  const day = Number(date.slice(8, 10));
+  for (const [, first, second] of text.matchAll(/(?<!\d)(\d{1,2})\s*[/-]\s*(\d{1,2})(?!\d)/g)) {
+    if (Number(first) === day && Number(second) === month) return true;
+  }
+  const spelled = Object.keys(NUMBER_WORDS).filter((word) => NUMBER_WORDS[word] === day);
+  const number = `(?:0?${[day, ...spelled, ...(day === 1 ? ['primero'] : [])].join('|')})`;
+  const name = `(?:${MONTHS[month - 1].join('|')})`;
+  const anyMonth = `(?:${MONTHS.flat().join('|')})`;
+  const free = `(?<!\\b(?:${WEEKDAYS.join('|')}) )`;
+  return new RegExp(
+    `${free}\\b${number}(?: (?:y|o|al?) \\d{1,2})? (?:de )?${name}\\b|\\b${name} ${number}\\b|` +
+      `\\b(?:el|dia) ${number}\\b(?! (?:de )?${anyMonth}\\b)`,
+  ).test(plain);
+}
+
+/** Days from the one the message was sent: «hoy» 0, «mañana» 1, «pasado mañana» 2. */
+function relativeDays(plain: string): number[] {
+  const rest = plain.replace(/\bpasado manana\b/g, ' ');
+  const today = /\bhoy\b|\besta (noche|tarde|manana)\b/.test(rest);
+  const tomorrow = /\bmanana\b/.test(rest.replace(/\besta manana\b/g, ' '));
+  return [...(today ? [0] : []), ...(tomorrow ? [1] : []), ...(rest !== plain ? [2] : [])];
+}
+
+export function namesWeekday(text: string): boolean {
+  return words(text).some((word) => WEEKDAYS.includes(word));
+}
+
 /**
- * The messages name some day and it can be this one: «el viernes» is never a
- * Thursday. A message that names several weekdays only needs one to match.
+ * This message names a day and it can be this one: «el viernes» is never a
+ * Thursday. When it names several, one is enough. `sentOn` is the day it was
+ * sent, `YYYY-MM-DD`: «mañana» is counted from there. `vague`: «la otra semana»
+ * is enough; not when another message names the weekday.
  */
-export function saysDate(text: string, date: string): boolean {
-  const plain = words(text).join(' ').replace(NOT_A_DAY, ' ');
+export function saysDate(text: string, date: string, sentOn?: string, vague = true): boolean {
+  const plain = words(text).join(' ').replace(NOT_A_DAY, ' ').replace(/\s+/g, ' ').trim();
   const said = plain.split(' ');
   const weekdays = WEEKDAYS.filter((day) => said.includes(day));
-  const day = new Date(`${date}T00:00:00Z`);
-  const number = day.getUTCDate();
-  if (weekdays.length) {
-    return weekdays.includes(WEEKDAYS[day.getUTCDay()]);
+  const time = Date.parse(`${date}T00:00:00Z`);
+  if (weekdays.includes(WEEKDAYS[new Date(time).getUTCDay()])) return true;
+  if (writesDate(text, plain, date)) return true;
+  const relative = relativeDays(plain);
+  if (relative.length) {
+    if (!sentOn) return true;
+    const days = Math.round((time - Date.parse(`${sentOn}T00:00:00Z`)) / 86_400_000);
+    if (relative.includes(days)) return true;
   }
-  if (said.some((word) => MONTHS.includes(word)) || /\d{1,2}\s*[/-]\s*\d{1,2}/.test(text)) {
-    return numbersIn(text).includes(number) || said.includes('primero');
-  }
-  return (
-    said.some((word) => RELATIVE_DAYS.includes(word)) ||
-    /\besta (noche|tarde|manana)\b/.test(plain) ||
-    (/\b(el|dia) \d{1,2}\b/.test(plain) && numbersIn(text).includes(number))
-  );
+  return vague && !weekdays.length && said.some((word) => VAGUE_DAYS.includes(word));
 }
 
 /** `HH:mm` whose hour the messages say, in 12 or 24 hours. */

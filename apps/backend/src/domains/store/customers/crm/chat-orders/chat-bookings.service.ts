@@ -21,6 +21,38 @@ export const CHAT_BOOKING_PERMISSIONS = ['store:crm_inbox:manage', 'store:reserv
 const MAX_SERVICES = 300;
 const MAX_TABLES = 500;
 const DEFAULT_DURATION = 30;
+const MAX_SIMILAR = 5;
+
+const BOOKING_REF = {
+  id: true,
+  booking_number: true,
+  date: true,
+  start_time: true,
+} satisfies Prisma.bookingsSelect;
+
+export interface ChatBookingRef {
+  booking_id: number;
+  booking_number: string;
+  date: string;
+  start_time: string;
+}
+
+const bookingRef = (
+  row: Prisma.bookingsGetPayload<{ select: typeof BOOKING_REF }>,
+): ChatBookingRef => ({
+  booking_id: row.id,
+  booking_number: row.booking_number,
+  date: dateOnlyString(row.date),
+  start_time: row.start_time,
+});
+
+/** Where the messages come from and what day it is in the store. */
+export interface ChatBookingContext {
+  conversation_id: number;
+  /** Date of the first selected message. */
+  since: Date;
+  today: string;
+}
 
 const BOOKABLE_WHERE = {
   state: 'active',
@@ -91,18 +123,25 @@ export class ChatBookingsService {
   ) {}
 
   /** `options` null: this person cannot create reservations. */
-  async propose(said: ExtractedReservation | null) {
+  async propose(said: ExtractedReservation | null, context: ChatBookingContext) {
     if (!this.allowed()) {
-      return { options: null, reservation: said && { ...said, product_id: null, table_id: null } };
+      return { existing: [], options: null, reservation: said && { ...said, product_id: null, table_id: null } };
     }
     const services = await this.services();
     const tables = services.length ? await this.tables() : [];
-    if (!said) return { options: { services, tables }, reservation: null };
+    const existing = services.length
+      ? await this.similar(resolveInboxViewer().store_id, context.conversation_id, context.since)
+      : [];
+    if (!said) return { existing, options: { services, tables }, reservation: null };
 
-    const table = said.place ? this.matchTable(said.place, tables) : null;
-    // A table the store does not have by that name is not lost: it goes in the note.
+    // The agenda marks the table as reserved right away, so it is only proposed
+    // for a reservation of today; another day the person decides.
+    const table =
+      said.place && said.date === context.today ? this.matchTable(said.place, tables) : null;
+    // The place that is not chosen as a table is not lost: it goes in the note.
     const unplaced = said.place && !table ? said.place : null;
     return {
+      existing,
       options: { services, tables },
       reservation: {
         ...said,
@@ -116,10 +155,15 @@ export class ChatBookingsService {
   async create(conversationId: number, dto: CreateChatBookingDto) {
     if (!this.allowed()) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
     const { store_id } = resolveInboxViewer();
-    await assertWhatsappMessages(this.prisma, this.conversations, conversationId, dto.message_ids);
+    const messages = await assertWhatsappMessages(
+      this.prisma,
+      this.conversations,
+      conversationId,
+      dto.message_ids,
+    );
 
     const anchor = `chat-${dto.client_request_id}`;
-    const previous = await this.previous(store_id, anchor, dto);
+    const previous = await this.previous(store_id, anchor);
     if (previous) return { ...previous, replayed: true };
 
     const product = await this.prisma.products.findFirst({
@@ -133,6 +177,13 @@ export class ChatBookingsService {
       },
     });
     if (!product) throw new VendixHttpException(ErrorCodes.CRM_CHAT_BOOKING_001);
+    if (dto.confirm_duplicate !== true) {
+      // Oldest first.
+      const bookings = await this.similar(store_id, conversationId, messages[0].created_at, dto);
+      if (bookings.length) {
+        throw new VendixHttpException(ErrorCodes.CRM_CHAT_BOOKING_002, undefined, { bookings });
+      }
+    }
     const minutes =
       product.product_variants[0]?.service_duration_minutes ??
       product.service_duration_minutes ??
@@ -185,36 +236,61 @@ export class ChatBookingsService {
     };
   }
 
-  /**
-   * The same request again, or the same customer, service, day and hour: it is
-   * the reservation that already exists, also when it was made in the agenda.
-   */
-  private async previous(store_id: number, anchor: string, dto: CreateChatBookingDto) {
+  /** The same request again: the reservation it already created. */
+  private async previous(store_id: number, anchor: string): Promise<ChatBookingRef | null> {
     const row = await this.prisma.bookings.findFirst({
+      where: { store_id, ...occupyingBookingWhere(), cart_item_id: anchor },
+      orderBy: { id: 'desc' },
+      select: BOOKING_REF,
+    });
+    return row && bookingRef(row);
+  }
+
+  /**
+   * Live reservations made from this conversation after `since` (the first of
+   * the selected messages) or, with `same`, equal in customer, service, day and
+   * hour. The agenda allows them («padre e hijo»), so the person decides.
+   */
+  private async similar(
+    store_id: number,
+    conversationId: number,
+    since: Date,
+    same?: CreateChatBookingDto,
+  ): Promise<ChatBookingRef[]> {
+    const notes = await this.prisma.crm_messages.findMany({
+      where: {
+        conversation_id: conversationId,
+        channel: 'internal_note',
+        business_ref_type: 'booking',
+        created_at: { gte: since },
+      },
+      select: { business_ref_id: true },
+    });
+    const ids = notes.flatMap(({ business_ref_id }) => business_ref_id ?? []);
+    if (!ids.length && !same) return [];
+    const rows = await this.prisma.bookings.findMany({
       where: {
         store_id,
         ...occupyingBookingWhere(),
         OR: [
-          { cart_item_id: anchor },
-          {
-            customer_id: dto.customer_id,
-            product_id: dto.product_id,
-            date: new Date(dto.date),
-            ...(dto.start_time ? { start_time: dto.start_time } : {}),
-          },
+          ...(ids.length ? [{ id: { in: ids } }] : []),
+          ...(same
+            ? [
+                {
+                  customer_id: same.customer_id,
+                  product_id: same.product_id,
+                  date: new Date(same.date),
+                  ...(same.start_time ? { start_time: same.start_time } : {}),
+                },
+              ]
+            : []),
         ],
       },
       orderBy: { id: 'desc' },
-      select: { id: true, booking_number: true, date: true, start_time: true },
+      take: MAX_SIMILAR,
+      select: BOOKING_REF,
     });
-    return row
-      ? {
-          booking_id: row.id,
-          booking_number: row.booking_number,
-          date: dateOnlyString(row.date),
-          start_time: row.start_time,
-        }
-      : null;
+    return rows.map(bookingRef);
   }
 
   private allowed(): boolean {

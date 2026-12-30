@@ -11,6 +11,9 @@ import type {
 /** QUI-1516 · What the window creates with the messages. */
 export type ChatOrderTarget = 'order' | 'booking' | 'both';
 
+/** The server takes 3000: the rest is for what the window adds. */
+const MAX_BOOKING_NOTE = 1000;
+
 /** Fields the messages can fill; the person changes any of them. */
 type ReadField = 'product_id' | 'date' | 'time' | 'people' | 'table_id' | 'note';
 
@@ -145,6 +148,8 @@ export function bookingIssue(
   if (!form.date) return 'Elige la fecha de la reserva.';
   if (today && form.date < today) return 'La fecha de la reserva ya pasó: elige otra.';
   if (!form.time && !isDateOnlyBookingService(service)) return 'Elige la hora de la reserva.';
+  // The calendar lets write a longer one.
+  if (form.note.length > MAX_BOOKING_NOTE) return `Acorta la nota de la reserva: máximo ${MAX_BOOKING_NOTE} caracteres.`;
   return null;
 }
 
@@ -153,7 +158,7 @@ export function bookingRequest(
   form: ChatBookingForm,
   service: ChatBookingService,
   extra: ReadonlyArray<string | null>,
-): Omit<CreateChatBookingRequest, 'message_ids' | 'client_request_id' | 'customer_id'> {
+): Omit<CreateChatBookingRequest, 'message_ids' | 'client_request_id' | 'confirm_duplicate' | 'customer_id'> {
   const notes = [form.note.trim(), ...extra].filter(Boolean).join(' · ');
   const body = {
     ...form.scheduled,
@@ -175,6 +180,31 @@ export function dayLabel(date: string): string {
   const day = new Date(`${date}T00:00:00Z`);
   if (Number.isNaN(day.getTime())) return '';
   return day.toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+}
+
+const PHRASE_LABELS = [
+  ['service', 'Servicio'], ['date', 'Fecha'], ['time', 'Hora'], ['people', 'Personas'],
+  ['place', 'Lugar'], ['note', 'Nota'],
+] as const;
+
+/** Phrases other than the one that asks for the reservation, with what came from each one. */
+export function bookingPhrases(
+  read: ChatOrderDraftReservation | null | undefined,
+): Array<{ label: string; phrase: string }> {
+  const labels = new Map<string, string[]>();
+  for (const [field, label] of PHRASE_LABELS) {
+    const phrase = read?.phrases?.[field];
+    if (!phrase || phrase.includes(read.phrase)) continue;
+    labels.set(phrase, [...(labels.get(phrase) ?? []), label]);
+  }
+  return [...labels].map(([phrase, names]) => ({ label: names.join(', '), phrase }));
+}
+
+/** «viernes, 25 de diciembre, 8:00 p. m.» */
+export function bookingWhen(booking: { date: string; start_time: string }): string {
+  return [dayLabel(booking.date), booking.start_time ? hourLabel(booking.start_time) : null]
+    .filter(Boolean)
+    .join(', ');
 }
 
 /** «8:00 p. m.», or as the store reads the hours. */

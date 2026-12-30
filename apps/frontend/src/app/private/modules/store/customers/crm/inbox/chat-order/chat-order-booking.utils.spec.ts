@@ -2,6 +2,7 @@ import type { ChatBookingService, ChatOrderDraftReservation } from './chat-order
 import {
   ChatBookingForm,
   bookingIssue,
+  bookingPhrases,
   bookingRequest,
   dayLabel,
   editBooking,
@@ -45,6 +46,7 @@ describe('chat-order-booking.utils (QUI-1516)', () => {
     expect(issue({ date: '' })).toContain('fecha');
     expect(issue({ date: '2026-12-22' })).toContain('ya pasó');
     expect(issue({ time: '' })).toContain('hora');
+    expect(issue({ note: 'x'.repeat(1001) })).toContain('Acorta la nota');
     expect(issue({}, { ...table, product_variants: [{ id: 1, name: 'VIP' }] })).toContain('opción');
     expect(issue({ variant_id: 1 }, { ...table, product_variants: [{ id: 1, name: 'VIP' }] })).toBeNull();
   });
@@ -70,6 +72,19 @@ describe('chat-order-booking.utils (QUI-1516)', () => {
       product_id: 10, date: '2026-12-25', start_time: '20:00', people: 4,
       notes: 'cumpleaños · Teléfono de contacto: 300',
     });
+  });
+
+  it('says the phrase of each datum that came in another message', () => {
+    expect(bookingPhrases(null)).toEqual([]);
+    expect(
+      bookingPhrases({
+        ...read,
+        phrases: { service: 'Quiero una mesa para el viernes', date: 'mejor el 2 a las 9', time: 'mejor el 2 a las 9', people: 'seremos 6' },
+      }),
+    ).toEqual([
+      { label: 'Fecha, Hora', phrase: 'mejor el 2 a las 9' },
+      { label: 'Personas', phrase: 'seremos 6' },
+    ]);
   });
 
   it('reads the day without moving it and offers the closest free hours', () => {

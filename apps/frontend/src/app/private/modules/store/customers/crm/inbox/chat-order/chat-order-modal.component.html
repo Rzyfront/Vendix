@@ -185,6 +185,14 @@
             @if (bookingPhrase(); as phrase) {
               <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="booking-phrase">«{{ phrase }}»</p>
             }
+            @for (said of bookingPhrases(); track said.phrase) {
+              <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="booking-datum-phrase">{{ said.label }}: «{{ said.phrase }}»</p>
+            }
+            @if (bookingExtras().length) {
+              <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="booking-extras">
+                También queda en la nota de la reserva: {{ bookingExtras().join(' · ') }}
+              </p>
+            }
           </section>
         }
       }
@@ -293,7 +301,7 @@
             autocomplete="off"
             placeholder="Ej.: Portería torre B"
             [value]="alias()"
-            (input)="alias.set($any($event.target).value)"
+            (input)="setAlias($any($event.target).value)"
           />
           <div class="flex flex-wrap gap-x-4">
             <button type="button" class="cs-link" (click)="searchingCustomer.set(true)">Buscar cliente registrado</button>
@@ -520,6 +528,27 @@
         }
       </section>
 
+      @if (bookingOptions() && wantsBooking() && !bookingDone() && (existingBookings().length || similarBookings())) {
+        <div id="chat-order-similar-booking" class="rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert" data-testid="similar-booking">
+          <p>
+            {{ similarText() }}
+            Si es la misma, corrígela en
+            <a class="font-semibold text-primary underline" target="_blank" routerLink="/admin/reservations">Reservas</a>.
+          </p>
+          @if (similarBookings()) {
+            <app-button
+              class="mt-2 block"
+              variant="outline"
+              size="sm"
+              [loading]="creating()"
+              data-testid="confirm-similar-booking"
+              (clicked)="create('booking')"
+            >
+              Crear otra reserva de todos modos
+            </app-button>
+          }
+        </div>
+      }
       @if (outOfHours(); as reason) {
         <div id="chat-order-out-of-hours" class="rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert" data-testid="out-of-hours">
           <p class="font-semibold">POS fuera de horario: la orden no se creó.</p>
@@ -543,7 +572,7 @@
               size="sm"
               [loading]="creating()"
               data-testid="confirm-duplicate"
-              (clicked)="create(true)"
+              (clicked)="create('order')"
             >
               Crear otra orden de todos modos
             </app-button>
