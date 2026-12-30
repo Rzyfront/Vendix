@@ -384,6 +384,25 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     expect(await prisma.products.count({ where: { id: { in: [alive.id, foreign.id] } } })).toBe(2);
   });
 
+  it('una receta desactivada no aparece en la papelera y sobrevive al vaciado con sus ingredientes', async () => {
+    const dish = await newProduct({ state: 'active', name: 'Arroz con pollo' });
+    const rice = await newProduct({ state: 'active', name: 'Arroz' });
+    const trashed = await newProduct();
+    const recipe = await prisma.recipes.create({
+      data: {
+        store_id: store, product_id: dish.id, yield_quantity: 1, yield_unit: 'unit', is_active: false, status: 'archived',
+      } as never,
+    });
+    await prisma.recipe_items.create({
+      data: { recipe_id: recipe.id, component_product_id: rice.id, quantity: 1 } as never,
+    });
+
+    expect((await list()).items.map((item) => [item.type, item.id])).toEqual([['products', trashed.id]]);
+    expect(await asOwner(() => trash.empty())).toEqual({ deleted: 1, kept: 0, failed: 0, next: null });
+    expect(await prisma.recipes.count({ where: { id: recipe.id, status: 'archived' } })).toBe(1);
+    expect(await prisma.recipe_items.count({ where: { recipe_id: recipe.id } })).toBe(1);
+  });
+
   it('si se acaba el tiempo, entrega por dónde seguir y no repite', async () => {
     const [first, second] = [await newProduct(), await newProduct()];
     const real = Date.now;

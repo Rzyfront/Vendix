@@ -22,6 +22,8 @@ describe('Papelera de reciclaje', () => {
 
   it('rechaza filtros y cursores que no existen', async () => {
     expect(await errorsOf(TrashQueryDto, { type: 'orders' })).toEqual(['type']);
+    // Una receta archivada puede estar solo desactivada: tiene su propia «Eliminar definitiva».
+    expect(await errorsOf(TrashQueryDto, { type: 'recipes' })).toEqual(['type']);
     expect(await errorsOf(TrashQueryDto, { page: '2', limit: '20', type: 'products', search: ' x ' })).toEqual([]);
     expect(await errorsOf(EmptyTrashDto, { confirmation: 'ELIMINAR', cursor: 'products;1' })).toEqual(['cursor']);
   });

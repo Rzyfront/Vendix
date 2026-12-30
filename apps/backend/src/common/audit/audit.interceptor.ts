@@ -356,11 +356,8 @@ export class AuditInterceptor implements NestInterceptor {
     ipAddress: string,
     userAgent: string,
   ) {
-    // QUI-1530: archivar una receta no dejaba rastro y la papelera no sabía
-    // quién lo hizo. Solo esa ruta: sus líneas y `/hard` siguen igual.
-    const recipeId = /\/store\/recipes\/(\d{1,9})\/?(?:\?.*)?$/.exec(url)?.[1];
-    const resource = recipeId ? 'recipes' : this.extractResourceFromUrl(url);
-    const resourceId = recipeId ? Number(recipeId) : this.extractIdFromUrl(url);
+    const resource = this.extractResourceFromUrl(url);
+    const resourceId = this.extractIdFromUrl(url);
     if (resource && resourceId) {
       await this.auditService.log({
         userId,

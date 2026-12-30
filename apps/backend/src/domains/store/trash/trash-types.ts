@@ -12,10 +12,11 @@ import { Prisma } from '@prisma/client';
  * - `subscription_plans`: platform level.
  * - models whose delete only sets `is_active = false`: a paused row and a
  *   deleted one look the same.
+ * - `recipes`: switching one off also archives it, and the app promises it can
+ *   be restored. Recipes has its own permanent delete, with its kitchen checks.
  */
 export const TRASH_TYPES = [
   'products',
-  'recipes',
   'categories',
   'brands',
   'suppliers',
@@ -72,15 +73,6 @@ export const TRASH_DEFINITIONS: Readonly<Record<TrashType, TrashTypeDefinition>>
     detail: 't.sku',
     deletedAt: 't.updated_at',
     audit: { resource: 'products', actions: ['PRODUCT_ARCHIVE', 'DELETE'] },
-  },
-  recipes: {
-    label: 'Receta',
-    table: 'recipes',
-    inTrash: (storeId) => Prisma.sql`t.store_id = ${storeId} AND t.status = 'archived'`,
-    name: `COALESCE((SELECT p.name FROM products p WHERE p.id = t.product_id), 'Receta')`,
-    detail: 't.code',
-    deletedAt: 't.updated_at',
-    audit: { resource: 'recipes', actions: ['DELETE'] },
   },
   categories: {
     label: 'Categoría',

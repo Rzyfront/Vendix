@@ -25,6 +25,13 @@ import { TRASH_CONFIRMATION } from './trash.api';
       <form id="trash-confirm-form" class="flex flex-col gap-4" (ngSubmit)="confirm()">
         <div id="trash-confirm-text" class="flex flex-col gap-2 text-sm text-text-primary">
           <p class="break-words">{{ message() }}</p>
+          @if (details().length) {
+            <ul class="list-disc pl-5">
+              @for (detail of details(); track detail) {
+                <li>{{ detail }}</li>
+              }
+            </ul>
+          }
           <p class="font-semibold">Esta acción no se puede deshacer.</p>
         </div>
         <app-input
@@ -56,6 +63,8 @@ import { TRASH_CONFIRMATION } from './trash.api';
 export class TrashConfirmModalComponent {
   readonly title = input.required<string>();
   readonly message = input.required<string>();
+  /** What is affected, one line each. */
+  readonly details = input<readonly string[]>([]);
   readonly actionText = input.required<string>();
   readonly busy = input(false);
   readonly progress = input('');

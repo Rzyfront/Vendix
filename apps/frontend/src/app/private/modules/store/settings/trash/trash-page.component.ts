@@ -47,6 +47,8 @@ export interface TrashRow extends TrashItem {
 
 const elements = (count: number) => (count === 1 ? '1 elemento' : `${count.toLocaleString('es-CO')} elementos`);
 
+const withCount = ({ label, count }: TrashPage['types'][number]) => `${label} (${count.toLocaleString('es-CO')})`;
+
 /** Configuración › Datos › Papelera de reciclaje (QUI-1530). */
 @Component({
   selector: 'app-trash-page',
@@ -153,6 +155,7 @@ const elements = (count: number) => (count === 1 ? '1 elemento' : `${count.toLoc
       <app-trash-confirm-modal
         title="Vaciar la papelera"
         [message]="emptyMessage()"
+        [details]="typeCounts()"
         actionText="Vaciar papelera"
         [busy]="working()"
         [progress]="progress()"
@@ -204,7 +207,7 @@ export class TrashPageComponent {
       label: 'Tipo',
       type: 'select',
       placeholder: 'Todos',
-      options: this.types().map(({ type, label, count }) => ({ value: type, label: `${label} (${count})` })),
+      options: this.types().map((type) => ({ value: type.type, label: withCount(type) })),
     },
   ]);
   readonly barActions = computed<DropdownAction[]>(() =>
@@ -212,9 +215,12 @@ export class TrashPageComponent {
       ? [{ label: 'Vaciar papelera', icon: 'trash-2', action: 'empty', variant: 'destructive' }]
       : [],
   );
+  /** What the bin holds by type, whatever the filter: emptying takes them all. */
+  readonly typeCounts = computed(() => this.types().map(withCount));
   readonly emptyMessage = computed(
     () =>
-      `Se eliminará para siempre lo que hay en la papelera (${elements(this.inBin())}, de todos los tipos). ` +
+      `Se eliminará para siempre lo que hay en la papelera (${elements(this.inBin())}). ` +
+      'También lo archivado: ya no se podrá restaurar. ' +
       'Lo que tenga ventas, facturas u otros registros se conserva.',
   );
 

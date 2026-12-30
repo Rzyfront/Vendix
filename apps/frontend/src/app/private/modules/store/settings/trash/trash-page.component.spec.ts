@@ -145,6 +145,28 @@ describe('Papelera de reciclaje', () => {
     expect(toast.success).toHaveBeenCalledOnceWith('Se eliminó para siempre: 4 elementos. Se conservó: 1 elemento.');
   });
 
+  it('antes de vaciar dice cuánto hay de cada tipo, aunque haya un filtro, y que lo archivado no vuelve', async () => {
+    await open([item()]);
+    page().onFilter({ type: 'products' });
+    listRequest().flush({
+      data: {
+        items: [item()],
+        total: 1,
+        types: [
+          { type: 'products', label: 'Producto', count: 1 },
+          { type: 'crm_pipelines', label: 'Embudo de ventas', count: 2 },
+        ],
+      },
+    });
+    await fixture.whenStable();
+    page().onBarAction('empty');
+    await fixture.whenStable();
+    const lines = [...(fixture.nativeElement as HTMLElement).querySelectorAll('#trash-confirm-text li')];
+    expect(lines.map((line) => line.textContent?.trim())).toEqual(['Producto (1)', 'Embudo de ventas (2)']);
+    expect(text()).toContain('3 elementos');
+    expect(text()).toContain('ya no se podrá restaurar');
+  });
+
   it('si algo falla al vaciar, dice cuánto se eliminó y cuánto falta, sin decir que está en uso', async () => {
     await open([item(), BLOCKED]);
     void page().empty();
