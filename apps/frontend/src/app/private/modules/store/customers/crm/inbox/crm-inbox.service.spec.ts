@@ -32,6 +32,17 @@ describe('CrmInboxService · nota interna (QUI-1254 r1 H2)', () => {
 
     expect(await saved).toEqual(jasmine.objectContaining({ id: 801 }));
   });
+
+  it('QUI-1524 · uploads the file of a message as a form', async () => {
+    const file = new File(['%PDF-1.7'], 'a.pdf', { type: 'application/pdf' });
+    const saved = firstValueFrom(service.uploadAttachment(5, 'document', file));
+    const request = http.expectOne(`${service.baseUrl}/5/attachments`);
+    const form = request.request.body as FormData;
+    expect(form.get('type')).toBe('document');
+    expect((form.get('file') as File).name).toBe('a.pdf');
+    request.flush({ success: true, data: { key: 'k/a.pdf' } });
+    expect((await saved).key).toBe('k/a.pdf');
+  });
 });
 
 describe('CrmInboxService · cliente de la conversación (QUI-1256)', () => {

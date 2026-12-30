@@ -120,6 +120,7 @@ const SEVERITY_RANK: Record<PlatformAlertSeverity, number> = {
 const INCIDENT_SOURCE_LABELS: Record<string, string> = {
   bulk_upload_job: 'Carga masiva',
   ai_job: 'Proceso de IA',
+  loyalty_ledger: 'Sellos de fidelidad',
   loyalty_wallet: 'Tarjeta de fidelidad',
 };
 

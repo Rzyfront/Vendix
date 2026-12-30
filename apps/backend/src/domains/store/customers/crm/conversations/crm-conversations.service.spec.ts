@@ -306,6 +306,10 @@ function setup(agentState?: Record<string, jest.Mock>) {
       async (key: string, _ttl?: number, _options?: { downloadName?: string }) =>
         `https://signed.example/${key}`,
     ),
+    headObjectMeta: jest.fn<Promise<Row | null>, [string]>(async () => ({
+      contentType: 'image/jpeg',
+      contentLength: 2048,
+    })),
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const smsSpend = { assertAvailable: jest.fn().mockResolvedValue(undefined) };
@@ -930,6 +934,103 @@ describe('CrmConversationsService', () => {
         source: 'http:crm/enviar-mensaje',
       });
       expect(prisma.crm_conversations.rows.find((c) => c.id === 4)).toMatchObject({ status: 'open', closed_at: null });
+    });
+
+    describe('QUI-1524 · fotos y documentos', () => {
+      const keyOf = (storeId: number, conversationId: number, name = 'foto.jpg') =>
+        `organizations/org-1/stores/tienda-${storeId}/crm/whatsapp-media/outbound/${conversationId}/${name}`;
+      const photo = { type: 'image' as const, key: keyOf(STORE_A, 1), filename: 'foto.jpg' };
+
+      it('foto con pie: guarda la clave (no el enlace), la encola una vez y la devuelve firmada', async () => {
+        const { service, prisma, outbound } = setup();
+        as('ownerA');
+        const dto = { body: ' Mira ', attachments: [photo], client_request_id: 'req-00001524' };
+        const message = await service.send(1, dto);
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: 'Mira', status: 'queued' });
+        expect(row.media).toEqual([
+          { type: 'image', mime: 'image/jpeg', filename: 'foto.jpg', s3_key: photo.key, size_bytes: 2048 },
+        ]);
+        expect(message.media[0]).toMatchObject({
+          type: 'image',
+          url: `https://signed.example/${photo.key}`,
+        });
+
+        await expect(service.send(1, dto)).resolves.toMatchObject({ id: message.id, duplicate: true });
+        expect(outbound.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('documento sin texto: sale con su nombre', async () => {
+        const { service, prisma, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'application/pdf', contentLength: 9 });
+        as('ownerA');
+        const message = await service.send(1, {
+          attachments: [{ type: 'document', key: keyOf(STORE_A, 1, 'c.pdf'), filename: 'Cotización 5.pdf' }],
+          client_request_id: 'req-00001525',
+        });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row.body).toBeNull();
+        expect(row.media[0]).toMatchObject({ type: 'document', filename: 'Cotización 5.pdf' });
+      });
+
+      it('video: sale como video, y no con un archivo que no lo es', async () => {
+        const { service, prisma, s3 } = setup();
+        as('ownerA');
+        const video = { type: 'video' as const, key: keyOf(STORE_A, 1, 'v.mp4'), filename: 'v.mp4' };
+        await expect(
+          service.send(1, { attachments: [video], client_request_id: 'req-00001530' }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'video/mp4', contentLength: 9 });
+        const message = await service.send(1, {
+          body: 'Así funciona',
+          attachments: [video],
+          client_request_id: 'req-00001531',
+        });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: 'Así funciona', media: [{ type: 'video', mime: 'video/mp4' }] });
+      });
+
+      it('fuera de la ventana de 24 h no sale: CRM_WINDOW_CLOSED', async () => {
+        const { service, outbound, s3 } = setup();
+        as('ownerA');
+        await expect(
+          service.send(4, {
+            attachments: [{ ...photo, key: keyOf(STORE_A, 4) }],
+            client_request_id: 'req-00001526',
+          }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_WINDOW_CLOSED' });
+        expect(s3.headObjectMeta).not.toHaveBeenCalled();
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['de otra tienda', { key: keyOf(STORE_B, 1) }, 'CRM_INBOX_014'],
+        ['de otra conversación', { key: keyOf(STORE_A, 2) }, 'CRM_INBOX_014'],
+        ['de otra carpeta de la tienda', { key: `organizations/org-1/stores/tienda-${STORE_A}/receipts/a.jpg` }, 'CRM_INBOX_014'],
+        ['que no es del tipo que dice', { type: 'document' as const }, 'CRM_INBOX_012'],
+      ])('rechaza un archivo %s', async (_name, overrides, errorCode) => {
+        const { service, prisma, outbound } = setup();
+        as('ownerA');
+        await expect(
+          service.send(1, { attachments: [{ ...photo, ...overrides }], client_request_id: 'req-00001527' }),
+        ).rejects.toMatchObject({ errorCode });
+        expect(prisma.crm_messages.rows).toHaveLength(4);
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('rechaza un archivo que no terminó de subir, un pie muy largo y un adjunto con plantilla', async () => {
+        const { service, s3 } = setup();
+        as('ownerA');
+        const base = { attachments: [photo], client_request_id: 'req-00001528' };
+        await expect(service.send(1, { ...base, body: 'a'.repeat(1025) })).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_015',
+        });
+        await expect(
+          service.send(1, { ...base, template: { name: 'recordatorio', language: 'es_CO', variables: ['Ana'] } }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        s3.headObjectMeta.mockResolvedValue(null);
+        await expect(service.send(1, base)).rejects.toMatchObject({ errorCode: 'CRM_INBOX_014' });
+      });
     });
 
     describe('QUI-1337 · la plantilla se valida antes de llamar a WhatsApp', () => {

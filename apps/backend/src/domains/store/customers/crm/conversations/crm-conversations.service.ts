@@ -23,6 +23,7 @@ import {
   SendCrmMessageDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
+import { CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
 import { resolveInboxTemplate } from './crm-inbox-template-send';
 import { whatsappFailureText } from './whatsapp-failure-text';
 import {
@@ -49,7 +50,7 @@ import {
 
 /** QUI-1218 · Business document a message carries (payment link, quotation, order). */
 export interface CrmBusinessRef {
-  business_ref_type: 'payment_request' | 'quotation' | 'order';
+  business_ref_type: 'payment_request' | 'quotation' | 'order' | 'booking';
   business_ref_id: number;
 }
 
@@ -299,8 +300,20 @@ export class CrmConversationsService {
     const conversation = await this.findVisible(viewer, id);
     const body = dto.body?.trim() || null;
     const provider = PROVIDER_BY_CHANNEL[conversation.channel];
-    if ((!body && !dto.template) || !provider) {
+    const attachment = dto.attachments?.[0];
+    if ((!body && !dto.template && !attachment) || !provider) {
       throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
+    }
+    if (attachment && (dto.template || conversation.channel !== 'whatsapp')) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        dto.template
+          ? 'Una plantilla no lleva archivos adjuntos. Envíalos en otro mensaje.'
+          : 'Los archivos solo se envían por WhatsApp.',
+      );
+    }
+    if (attachment && body && body.length > CRM_CAPTION_MAX_LENGTH) {
+      throw new VendixHttpException(ErrorCodes.CRM_INBOX_015);
     }
     if (dto.template && conversation.channel !== 'whatsapp') {
       throw new VendixHttpException(
@@ -323,6 +336,10 @@ export class CrmConversationsService {
     const templateVariables = dto.template
       ? await resolveInboxTemplate(this.prisma, this.s3, dto.template)
       : undefined;
+    // QUI-1524: only a file uploaded for this conversation, already stored.
+    const media = attachment
+      ? await resolveOutboundMedia(this.s3, viewer.store_id, id, attachment)
+      : null;
 
     const key = `crm:inbox:send:${viewer.store_id}:${id}:${dto.client_request_id}`;
     const duplicate = await this.claimSend(key);
@@ -342,6 +359,8 @@ export class CrmConversationsService {
           template_name: dto.template?.name ?? null,
           template_language: dto.template?.language ?? null,
           template_variables: templateVariables,
+          // The queue signs the link right before sending; only the key is stored.
+          ...(media ? { media: [media] } : {}),
           provider,
           sent_by_user_id: viewer.user_id,
           created_at: now,
