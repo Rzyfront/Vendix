@@ -16,7 +16,8 @@ import { LearningViewerPage } from './learning-viewer.page';
 
 @Component({
   selector: 'app-fake-community',
-  template: `<p data-testid="community">{{ routeId() }}|{{ slideKey() }}|{{ slideTitle() }}</p>`,
+  template: `<p data-testid="community">{{ routeId() }}|{{ slideKey() }}|{{ slideTitle() }}</p>
+    <textarea data-testid="question"></textarea>`,
 })
 class FakeCommunityComponent {
   readonly routeId = input.required<number>();
@@ -338,6 +339,37 @@ describe('LearningViewerPage (QUI-1503)', () => {
     if (!at('viewer-panel')) await tap('viewer-panel-toggle');
     await tap('viewer-next');
     expect(at('community')!.textContent).toBe('7|b|Título b');
+  });
+
+  it('escribir pausa la ruta, y cerrar el panel no borra lo escrito', async () => {
+    await open(view(), { panel: true });
+    await tap('viewer-start');
+    if (at('viewer-panel-toggle')!.getAttribute('aria-expanded') !== 'true') await tap('viewer-panel-toggle');
+    if (at('viewer-toggle')!.getAttribute('aria-label') === 'Reproducir') await tap('viewer-toggle');
+    const field = at<HTMLTextAreaElement>('question')!;
+    field.value = '¿Cómo la muevo?';
+    field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await fixture.whenStable();
+    expect(at('viewer-toggle')!.getAttribute('aria-label')).toBe('Reproducir');
+
+    await tap('viewer-panel-toggle');
+    expect(getComputedStyle(at('viewer-panel')!).display).toBe('none');
+    await tap('viewer-panel-toggle');
+    expect(getComputedStyle(at('viewer-panel')!).display).not.toBe('none');
+    expect(at<HTMLTextAreaElement>('question')!.value).toBe('¿Cómo la muevo?');
+  });
+
+  it('al terminar invita a calificar si los comentarios están cerrados', async () => {
+    await open(view(), { panel: true });
+    await tap('viewer-start');
+    for (let step = 0; step < 3; step += 1) await tap('viewer-next');
+    if (at('viewer-panel-toggle')!.getAttribute('aria-expanded') === 'true') {
+      expect(at('viewer-rate')).toBeNull();
+      await tap('viewer-panel-toggle');
+    }
+    await tap('viewer-rate');
+    expect(at('viewer-panel-toggle')!.getAttribute('aria-expanded')).toBe('true');
+    expect(at('viewer-rate')).toBeNull();
   });
 
   it('una ruta que ya no está lo dice y deja volver', async () => {

@@ -107,6 +107,8 @@ export class LearningViewerPage {
   protected readonly panelOpen = signal(
     this.document.defaultView?.matchMedia?.(WIDE)?.matches === true,
   );
+  /** Una vez abierto se queda: cerrarlo no borra lo que se estaba escribiendo. */
+  protected readonly panelMounted = signal(this.panelOpen());
   protected readonly indexOpen = signal(false);
   protected readonly examOffered = signal(true);
   protected readonly examResult = signal<LearningExamResult | null>(null);
@@ -177,6 +179,7 @@ export class LearningViewerPage {
     this.state.set('loading');
     this.suggestion.set(null);
     this.indexOpen.set(false);
+    this.panelMounted.set(this.panelOpen());
     this.examOffered.set(true);
     if (!Number.isInteger(id) || id < 1) {
       this.state.set('error');
@@ -246,8 +249,14 @@ export class LearningViewerPage {
   protected togglePanel(): void {
     const open = !this.panelOpen();
     this.panelOpen.set(open);
+    if (open) this.panelMounted.set(true);
     // En celular la hoja tapa la lección: se pausa para no perderse nada.
     if (open && !this.document.defaultView?.matchMedia?.(WIDE)?.matches) this.player.pause();
+  }
+
+  /** Al escribir se pausa: la pregunta queda en la diapositiva que la motivó. */
+  protected onPanelFocus(event: FocusEvent): void {
+    if ((event.target as Element).closest('textarea')) this.player.pause();
   }
 
   protected offset(index: number): string {

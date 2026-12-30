@@ -49,6 +49,8 @@ export class LearningPlayerStore {
   private readonly voice = new VoicePlayer({
     time: (seconds) => this.tick(seconds),
     ended: () => this.segmentEnded(),
+    paused: () => this.pause(),
+    resumed: () => this.voiceResumed(),
     blocked: () => this.playing.set(false),
     failed: () => this.voiceFailed(),
   });
@@ -369,6 +371,12 @@ export class LearningPlayerStore {
     const key = this.slide()?.key;
     if (key && this.silent().has(key))
       this.silent.update((keys) => new Set([...keys].filter((item) => item !== key)));
+  }
+
+  /** Desde los controles del equipo solo sigue la voz que está de turno. */
+  private voiceResumed(): void {
+    if (this.phase() === 'playing' && this.segment()?.kind === 'voice') this.playing.set(true);
+    else this.voice.pause();
   }
 
   private voiceFailed(): void {

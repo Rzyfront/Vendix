@@ -269,11 +269,23 @@ export class LearningVideoComponent {
       if (Math.abs(element.currentTime - at) > 0.5 || element.ended) element.currentTime = at;
       return;
     }
-    if (!this.ready) return;
+    if (!this.ready) {
+      if (this.broken()) this.reloadFrame();
+      return;
+    }
     // Un video sin empezar ya está en cero: ubicarlo ahí solo lo haría cargar.
     if (at === 0 && this.frameState === 'idle' && !this.active()) return;
     if (this.source() === 'YOUTUBE') this.command('seekTo', [at, true]);
     else this.post({ method: 'setCurrentTime', value: at });
+  }
+
+  /** El marco que nunca contestó no va a contestar solo: se pide otra vez. */
+  private reloadFrame(): void {
+    this.broken.set(false);
+    const frame = this.frame();
+    const src = frame?.getAttribute('src');
+    if (src) frame!.setAttribute('src', src);
+    this.sync();
   }
 
   private sync(): void {

@@ -388,6 +388,31 @@ describe('LearningPlayerStore (QUI-1503)', () => {
     expect(saveRoute.calls.mostRecent().args).toEqual([7, { slide_key: 'a', seconds: 3 }, true]);
   });
 
+  it('si una llamada o los audífonos pausan la voz, el visor también se pausa y sigue con ella', () => {
+    store.open(route([slide('a'), slide('b')]));
+    store.start();
+    const audio = FakeAudio.playing(voice('a'));
+    audio.at(4);
+    audio.pause();
+    audio.dispatchEvent(new Event('pause'));
+    expect(store.playing()).toBeFalse();
+    expect(saveRoute.calls.mostRecent().args[1]).toEqual({ slide_key: 'a', seconds: 4 });
+
+    audio.paused = false;
+    audio.dispatchEvent(new Event('play'));
+    expect(store.playing()).toBeTrue();
+  });
+
+  it('terminar la voz también dispara una pausa y no detiene el visor', () => {
+    store.open(route([slide('a'), slide('b')]));
+    store.start();
+    const audio = FakeAudio.playing(voice('a'));
+    audio.ended = true;
+    audio.paused = true;
+    audio.dispatchEvent(new Event('pause'));
+    expect(store.playing()).toBeTrue();
+  });
+
   it('al salir del visor también guarda', () => {
     store.open(route([slide('a')]));
     store.start();

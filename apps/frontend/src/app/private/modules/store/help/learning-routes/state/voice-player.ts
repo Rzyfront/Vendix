@@ -8,6 +8,9 @@ const STALL_MS = 10_000;
 export interface VoiceEvents {
   time: (seconds: number) => void;
   ended: () => void;
+  /** La pausó o la siguió el equipo: una llamada, los audífonos o la pantalla bloqueada. */
+  paused: () => void;
+  resumed: () => void;
   /** El navegador no dejó sonar sin un toque. */
   blocked: () => void;
   /** El archivo no se pudo leer o se quedó cargando: la diapositiva sigue con su texto. */
@@ -25,6 +28,8 @@ export class VoicePlayer {
   private url: string | null = null;
   private muted = false;
   private unlocked = false;
+  /** Lo último que pidió el visor. */
+  private wanted = false;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly events: VoiceEvents) {}
@@ -53,6 +58,7 @@ export class VoicePlayer {
     if (player.getAttribute('src') !== url || player.error) player.src = url;
     if (Math.abs(player.currentTime - at) > 0.5 || player.ended) player.currentTime = at;
     player.muted = this.muted;
+    this.wanted = true;
     this.watch(player, url);
     player.play()?.catch((error: DOMException) => {
       // `AbortError`: la propia pausa o el cambio de archivo.
@@ -72,6 +78,7 @@ export class VoicePlayer {
   }
 
   pause(): void {
+    this.wanted = false;
     this.unwatch();
     this.players[this.active]?.pause();
   }
@@ -129,6 +136,17 @@ export class VoicePlayer {
       // El salto al segundo guardado también avisa, pero ahí la voz aún no suena.
       if (this.url && !player.seeking) this.watch(player, this.url);
       this.events.time(player.currentTime);
+    });
+    listen('pause', () => {
+      if (!this.wanted || !player.paused || player.ended) return;
+      this.wanted = false;
+      this.unwatch();
+      this.events.paused();
+    });
+    listen('play', () => {
+      if (this.wanted || player.paused) return;
+      this.wanted = true;
+      this.events.resumed();
     });
     listen('ended', () => this.events.ended());
     listen('error', () => this.events.failed());

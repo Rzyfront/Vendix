@@ -194,6 +194,12 @@
                   }
                 }
 
+                @if (hasPanel() && !panelOpen()) {
+                  <button type="button" class="lv-btn" data-testid="viewer-rate" (click)="togglePanel()">
+                    <app-icon name="star" [size]="16" /> Calificar y comentar
+                  </button>
+                }
+
                 @if (suggestion(); as next) {
                   <button type="button" class="lv-box lv-next" data-testid="viewer-next-route" (click)="openSuggestion(next)">
                     <small>Sigue con</small>
@@ -312,9 +318,17 @@
     }
   </main>
 
-  @if (state() === 'ready' && hasPanel() && panelOpen() && panel) {
-    <button type="button" class="lv-backdrop" tabindex="-1" aria-label="Cerrar comentarios y preguntas" (click)="togglePanel()"></button>
-    <aside class="lv-panel" aria-label="Comentarios y preguntas" data-testid="viewer-panel">
+  @if (state() === 'ready' && hasPanel() && panelMounted() && panel) {
+    @if (panelOpen()) {
+      <button type="button" class="lv-backdrop" tabindex="-1" aria-label="Cerrar comentarios y preguntas" (click)="togglePanel()"></button>
+    }
+    <aside
+      class="lv-panel"
+      aria-label="Comentarios y preguntas"
+      data-testid="viewer-panel"
+      [class.lv-panel-hidden]="!panelOpen()"
+      (focusin)="onPanelFocus($event)"
+    >
       <button type="button" class="lv-panel-close" aria-label="Cerrar comentarios y preguntas" (click)="togglePanel()">
         <app-icon name="x" [size]="18" />
       </button>

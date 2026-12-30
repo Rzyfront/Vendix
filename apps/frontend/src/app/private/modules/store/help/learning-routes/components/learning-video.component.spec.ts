@@ -93,6 +93,23 @@ describe('LearningVideoComponent (QUI-1503)', () => {
     expect(text()).toContain('No pudimos cargar este video');
   });
 
+  it('«Repetir» vuelve a pedir el video de YouTube que no respondió', () => {
+    mount(video({ video_source: 'YOUTUBE', video_url: 'x', external_id: 'abcdefghijk' }), true);
+    const frame = (fixture.nativeElement as HTMLElement).querySelector('iframe')!;
+    const reload = spyOn(frame, 'setAttribute').and.callThrough();
+    jasmine.clock().tick(10_500);
+    fixture.detectChanges();
+    expect(text()).toContain('No pudimos cargar este video');
+    expect(reload).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('cue', { at: 0, nonce: 1 });
+    fixture.detectChanges();
+    expect(reload).toHaveBeenCalledOnceWith('src', frame.getAttribute('src')!);
+    expect(text()).not.toContain('No pudimos cargar este video');
+    jasmine.clock().tick(10_500);
+    expect(failed).toHaveBeenCalledTimes(2);
+  });
+
   it('Loom no avisa nada: no se da por caído', () => {
     mount(video({ video_source: 'LOOM', video_url: 'x', external_id: '¿?' }), true);
     jasmine.clock().tick(30_000);
