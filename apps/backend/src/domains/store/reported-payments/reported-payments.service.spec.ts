@@ -90,7 +90,7 @@ describe('ReportedPaymentsService (QUI-1519)', () => {
   });
 
   it('apagado, o con un rol que no se eligió, no avisa', async () => {
-    const off = build({}, undefined);
+    const off = build({}, null);
     await expect(as(() => off.service.reportAsStaff(1, DTO, FILE))).rejects.toEqual(code('REPORTED_PAYMENT_FORBIDDEN_001'));
     const other = build();
     await expect(as(() => other.service.reportAsStaff(1, DTO, FILE), ['cashier'])).rejects.toEqual(code('REPORTED_PAYMENT_FORBIDDEN_001'));

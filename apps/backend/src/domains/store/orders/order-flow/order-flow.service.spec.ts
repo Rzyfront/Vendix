@@ -57,6 +57,8 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
       create: jest.fn(async () => { events.push('payment'); return { id: 99, gateway_response: {} }; }),
       update: jest.fn(async () => ({ id: 99, state: 'cancelled' })),
       updateMany: jest.fn(async () => ({ count: 1 })),
+      // QUI-1519 — relee la fila confirmada en sitio.
+      findFirst: jest.fn(async ({ where }: any) => ({ id: where.id, gateway_response: {} })),
       // B8/B4 — pre-chequeo de delivered/finished: pagos liquidados.
       count: jest.fn(async () => events.filter((e) => e === 'payment').length),
     };
