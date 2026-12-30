@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { readScanCode } from '../cards/card-codes';
 import { isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import {
   assertRewardUsable,
@@ -39,8 +40,11 @@ export class LoyaltyRewardsService {
     private readonly settings: LoyaltySettingsService,
   ) {}
 
-  /** Deja listo el cupón personal del premio en esa sede. Se puede repetir. */
-  async prepare(reward_id: number, store_id: number): Promise<PreparedLoyaltyReward> {
+  /**
+   * Deja listo el cupón personal del premio en esa sede. Se puede repetir.
+   * `card`: el código escaneado, o `true` si quien llama ya comprobó que es del dueño.
+   */
+  async prepare(reward_id: number, store_id: number, card?: string | true): Promise<PreparedLoyaltyReward> {
     const context = RequestContextService.getContext();
     if (!context?.store_id || context.store_id !== store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -48,6 +52,7 @@ export class LoyaltyRewardsService {
     if (!isLoyaltyOpen(await this.settings.switches(store_id))) {
       throw new VendixHttpException(ErrorCodes.LOYALTY_NOT_AVAILABLE);
     }
+    if (card !== true) await this.assertCardShown(reward_id, store_id, card);
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.prisma.$transaction((tx: LoyaltyTx) =>
@@ -60,6 +65,23 @@ export class LoyaltyRewardsService {
         if (!repeated || attempt === 3) throw error;
       }
     }
+  }
+
+  /** Si la tienda lo exige, el premio solo sale con la tarjeta de su dueño en la mano. */
+  private async assertCardShown(reward_id: number, store_id: number, card_code = ''): Promise<void> {
+    const options = await this.prisma.store_loyalty_settings.findUnique({
+      where: { store_id },
+      select: { redeem_requires_card: true },
+    });
+    if (!options?.redeem_requires_card) return;
+    const scan_code = readScanCode(card_code);
+    const card =
+      scan_code &&
+      (await this.prisma.loyalty_cards.findFirst({
+        where: { scan_code, link_status: 'confirmed', account: { rewards: { some: { id: reward_id } } } },
+        select: { id: true },
+      }));
+    if (!card) throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_CARD_REQUIRED);
   }
 
   private async prepareInTx(

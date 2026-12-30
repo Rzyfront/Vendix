@@ -21,6 +21,7 @@ import {
   GATEWAY_TABLE_PAYMENT_EVENT,
   type GatewayTablePaymentEvent,
 } from './gateway-table-payment.event';
+import { isFinalConsumerDocument } from '../invoicing/validators/customer-fiscal-identity.validator';
 import { SettingsService } from '../settings/settings.service';
 import {
   assertTableSessionSettled,
@@ -253,6 +254,8 @@ export interface TableSessionView {
       id: number;
       first_name: string;
       last_name: string;
+      /** QUI-1492 — la ficha compartida «Consumidor final». Ausente si no lo es. */
+      is_final_consumer?: true;
     } | null;
     /**
      * QUI-737 (B.4 / FB-21) — alias de la venta cuando la mesa se abrio sin
@@ -280,6 +283,8 @@ export interface TableSessionView {
     delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
     balance_due?: number;
+    /** QUI-1492 — el cupón de la cuenta, si tiene, y si es un premio. Ausente para cocina. */
+    coupon?: { code: string; is_reward: boolean };
     /** QUI-1333 r4 — solo las promociones con monto > 0 (bloquean la cancelación parcial). */
     order_promotions: Array<{ discount_amount: Prisma.Decimal | number }>;
     order_items: Array<{
@@ -3862,6 +3867,8 @@ export class TableSessionsService {
             },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
+            // QUI-1492 — la mesa muestra y quita el premio aplicado.
+            coupon_id: true,
             // Customer of the draft order. orders.customer_id is Int?
             // nullable; the Prisma relation is `users`. We remap it to
             // `customer` below.
@@ -3870,6 +3877,7 @@ export class TableSessionsService {
                 id: true,
                 first_name: true,
                 last_name: true,
+                document_number: true,
               },
             },
             order_items: {
@@ -4017,7 +4025,7 @@ export class TableSessionsService {
     >();
     const forStaff = !!order && !this.isKitchenRole();
     // QUI-1396 — lecturas independientes entre sí, en un solo viaje.
-    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId, deliveredCancel, kitchenPaper] =
+    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId, deliveredCancel, kitchenPaper, coupon] =
       await Promise.all([
         forStaff
           ? this.resolveLineRatesByProductId(order.order_items)
@@ -4036,6 +4044,13 @@ export class TableSessionsService {
             !it.kitchen_ticket_items?.some((row) => !row.is_delivery_only),
         )
           ? loadKitchenPaperView(this.prisma, order.store_id, order.id, settings)
+          : null,
+        // Sin cupón en la cuenta no hay nada que leer.
+        forStaff && order.coupon_id != null
+          ? this.prisma.coupons.findFirst({
+              where: { id: order.coupon_id },
+              select: { code: true, loyalty_reward_id: true },
+            })
           : null,
       ]);
     if (forStaff) {
@@ -4119,6 +4134,9 @@ export class TableSessionsService {
                   id: order.users.id,
                   first_name: order.users.first_name,
                   last_name: order.users.last_name,
+                  ...(isFinalConsumerDocument(order.users.document_number) && {
+                    is_final_consumer: true as const,
+                  }),
                 }
               : null,
             customer_alias: order.customer_alias ?? null,
@@ -4146,6 +4164,9 @@ export class TableSessionsService {
                   ),
                   // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
                   tip_amount: order.tip_amount,
+                  ...(coupon && {
+                    coupon: { code: coupon.code, is_reward: coupon.loyalty_reward_id != null },
+                  }),
                 }),
             order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({

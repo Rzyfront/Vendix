@@ -1,12 +1,13 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   IsArray,
   IsInt,
   IsNumber,
   IsOptional,
+  IsString,
   Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -42,8 +43,8 @@ export class LoyaltyPreviewDto {
   @Min(1)
   customer_id!: number;
 
+  /** Vacío: solo el avance y los premios del cliente. */
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(500)
   @ValidateNested({ each: true })
   @Type(() => LoyaltyPreviewItemDto)
@@ -55,6 +56,12 @@ export class LoyaltyPreviewDto {
   @Min(0)
   @Max(MAX_AMOUNT)
   discounts?: number;
+
+  /** El código puesto en la venta: la unidad que regala un premio no suma sellos. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  coupon_code?: string;
 
   /** Si la venta ya existe (mesa, orden por cobrar). */
   @IsOptional()

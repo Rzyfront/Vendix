@@ -31,6 +31,19 @@
       </div>
     }
 
+    @if (loyaltyCard()) {
+      <app-button
+        variant="outline"
+        size="lg"
+        [fullWidth]="true"
+        [disabled]="isProcessing()"
+        (clicked)="loyaltyCardRequested.emit()"
+      >
+        <app-icon slot="icon" name="qr-code" [size]="16"></app-icon>
+        Tarjeta de fidelidad
+      </app-button>
+    }
+
     <!-- Picked draft -->
     @if (picked(); as p) {
       <div class="picked-chip">

@@ -16,6 +16,7 @@ import type { FirePreview } from '../../../kds/interfaces';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 import type { PaymentPendingView, PayTableSessionResult, SplitResult, Table, TableSession, TableSessionOrderItem } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
+import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import { TablesService } from '../../services/tables.service';
 import { TableAccountWindowsComponent } from '../table-account-windows/table-account-windows.component';
 import type { TablePaymentSubmit } from '../table-payment-modal/table-payment-modal.component';
@@ -96,6 +97,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
       imports: [TableQuickActionsComponent],
       providers: [
         provideZonelessChangeDetection(),
+        { provide: LoyaltyCounterService, useValue: { open: () => false } },
         { provide: TablesService, useValue: api },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
