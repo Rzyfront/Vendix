@@ -671,6 +671,58 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
         expect(await everything(h, h.b)).toBe(before);
       });
     });
+
+    it('agregada en un reintento cuya página además se vuelve a leer: se carga, queda en la copia y se cuenta una sola vez; otra tienda no cambia (u5-59)', async () => {
+      await withTwoStores(async (h) => {
+        const options: HandlerOptions = { failSku: 'FAC-2' };
+        const w = await world(h, options);
+        const photo = await photoOf(400);
+        const parent = await w.upload(h.a, photo);
+        await w.read(h.a, parent, [linesOf('FAC', 3)]);
+        const theirs = await w.upload(h.b, photo);
+        await w.read(h.b, theirs, [linesOf('FAC', 3)]);
+        const before = await everything(h, h.b);
+        await w.setRun(parent, { status: 'ready' });
+        await w.writeRow(h.a, parent, 'ai-p1', 'AGREGADA');
+        await w.review(parent);
+        await w.load(h.a, parent);
+        const { public_id } = await w.as(h.a, () => w.env.control.retryErrors(parent.public_id));
+        const { id } = await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } });
+        const child = { ...parent, id, public_id };
+        // Today a retry has no working file and «Volver a leer» refuses it: here it has one.
+        const source = await w.sourceOf(child);
+        const s3_key = `imports/${child.organization_id}/${child.store_id}/${public_id}/${source.sha256}`;
+        w.bucket.seed(s3_key, photo, 'image/jpeg');
+        const batch = {
+          pages: [1], mode: 'reread', estimate: 4_500, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: `import:${public_id}:s${source.id}:1:1`,
+          status: 'in_flight', accepted_by: h.a.user_id, accepted_at: AT,
+        };
+        await h.tx.import_sources.updateMany({
+          where: { id: source.id, store_id: h.a.store_id },
+          data: { s3_key, storage_status: 'stored', deleted_at: null, pages_total: 1, pages_pending: [], ai_batches: [batch] },
+        });
+        await w.setRun(child, { status: 'analyzing' });
+        await w.read(h.a, child, [linesOf('LEIDA', 4)], { accepted_at: AT });
+
+        await w.setRun(child, { status: 'ready' });
+        const live = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: child.id, store_id: child.store_id, status: { not: 'skipped' } } });
+        await w.writeRow(h.a, child, live.table_key, 'NUEVA');
+        // A first «Importar» that did not go on had already counted the added row.
+        await w.as(h.a, async () => (w.archive as any).rowsArchive.handWritten(await w.runOf(child)));
+        options.failSku = undefined;
+        await w.review(child);
+        expect(await w.load(h.a, child)).toBe('completed');
+        await w.eightDaysLater(parent, child);
+        const facts = await FACTS(w, h.a, child)();
+        expect([...facts.loaded].sort()).toEqual(['LEIDA-1', 'LEIDA-2', 'LEIDA-3', 'LEIDA-4', 'NUEVA']);
+        expect(facts.count).toEqual({ received: 5, created: 5 });
+        expect(facts.outcomes.filter(([key, n]) => key === live.table_key && n === 5)).toEqual([[live.table_key, 5, 'created']]);
+        expect(facts.copy.filter(([, , , sku]) => sku === 'NUEVA')).toEqual([[live.table_key, 5, 1, 'NUEVA']]);
+        expect(facts.copy.filter(([, , , sku]) => String(sku).startsWith('LEIDA'))).toHaveLength(4);
+        expect(facts.copy.filter(([, , , sku]) => sku === 'AGREGADA')).toHaveLength(1);
+        expect(await everything(h, h.b)).toBe(before);
+      });
+    });
   });
 
   /**
