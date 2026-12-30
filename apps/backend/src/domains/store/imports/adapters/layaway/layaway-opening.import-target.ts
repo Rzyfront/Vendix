@@ -81,6 +81,7 @@ import {
   LAYAWAY_ADVANCE_LABEL,
   LAYAWAY_DECISION_KINDS,
   LAYAWAY_STOCK_KIND,
+  STARTED_AFTER_CUTOFF,
   layawayFlowOffMessage,
   planLayaways,
   type LayawayDraft,
@@ -156,7 +157,8 @@ interface LayawayOpeningReceipt {
 /** What is not there yet but this import brings, by SKU (`textKey`). */
 export interface ComingStock {
   owners: ReadonlyMap<string, { sku: string; name: string; tracks: boolean; variant_skus: string[] | null }>;
-  column: readonly { sku: string; quantity: number }[];
+  /** The «Cantidad» of its Products tables. */
+  column: readonly { table_id: string; sku: string; quantity: number }[];
 }
 
 export interface LayawayOpeningDeps extends AdvancesLedgerDeps {
@@ -308,25 +310,24 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
       products.push(product);
       bySku.set(sku, product);
     }
-    // Which location the column goes to is decided there: the load looks at the real one again.
     const add = (levels: number[], units: number): number[] => {
       const [first = 0, ...others] = [...levels].sort((a, b) => b - a);
       return [first + units, ...others];
     };
     // A product with batches comes with the units of its batches (u6-08): the sheets add them.
     const batched = await readBatchedSkus(db, tenant.store_id, run_id);
-    for (const { sku, quantity } of coming.column) {
-      if (batched.has(textKey(sku) ?? '')) continue;
-      const product = bySku.get(textKey(sku) ?? '');
-      if (product && Number.isInteger(quantity) && quantity > 0) stock.set(product.key, add(stock.get(product.key) ?? [], quantity));
-    }
-    await this.addSheets(db, tenant, run_id, bySku, stock, add);
+    const column = coming.column.filter(({ sku }) => !batched.has(textKey(sku) ?? ''));
+    await this.addSheets(db, tenant, run_id, column, bySku, stock, add);
   }
 
-  /** The stock sheets of this import, with the rule of their movement: a count SETS the units, the others add or take them. */
-  private async addSheets(db: Db, tenant: Tenant, run_id: number, bySku: ReadonlyMap<string, LayawayProduct>, stock: Map<string, number[]>, add: (levels: number[], units: number) => number[]): Promise<void> {
+  /**
+   * The «Cantidad» of the products first, then the stock sheets of this import,
+   * with the rule of their movement: a count SETS the units of its location,
+   * also the ones the column has just left there; the others add or take them.
+   */
+  private async addSheets(db: Db, tenant: Tenant, run_id: number, column: ComingStock['column'], bySku: ReadonlyMap<string, LayawayProduct>, stock: Map<string, number[]>, add: (levels: number[], units: number) => number[]): Promise<void> {
     const store = { store_id: tenant.store_id };
-    const rows = await query<{ table_id: string; movement: string | null; sku: string; quantity: string; location: string | null }>(
+    const sheets = await query<{ table_id: string; movement: string | null; sku: string; quantity: string; location: string | null }>(
       db,
       importScopedSql`SELECT t."id"::text AS table_id, t."movement", r."data" ->> 'sku' AS sku, r."data" ->> 'quantity' AS quantity, r."data" ->> 'location' AS location
         FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
@@ -336,6 +337,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
           AND r."data" ->> 'sku' IS NOT NULL AND r."data" ->> 'quantity' IS NOT NULL
         ORDER BY t."id", r."row_number"`,
     );
+    const rows = [...column.map(({ table_id, sku, quantity }) => ({ table_id, movement: 'initial_stock', sku, quantity: String(quantity), location: null })), ...sheets];
     if (rows.length === 0) return;
     const locations = await db.inventory_locations.findMany({ where: { ...store, is_active: true }, select: { id: true, code: true, name: true }, orderBy: { id: 'asc' } });
     const sells = new Set((await db.inventory_locations.findMany({ where: sellableLocationsWhere(tenant.store_id), select: { id: true } })).map((l) => l.id));
@@ -405,7 +407,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
     }));
   }
 
-  private async evaluate(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, rows: ImportStagingRow[], decisions: Decisions, person: Person, loading: boolean, ahead?: readonly LayawayDraft[]): Promise<Evaluation> {
+  private async evaluate(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, rows: ImportStagingRow[], decisions: Decisions, person: Person, loading: boolean, { ahead, posts: asked }: { ahead?: readonly LayawayDraft[]; posts?: boolean } = {}): Promise<Evaluation> {
     const info = await this.reader.tableInfo(db, tenant, table_id);
     const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     if (!loading) await this.reader.addComingAccounts(db, tenant, entity_id, info, accounts);
@@ -414,7 +416,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
     const own = await mappedAccount(this.deps.mappings, tenant, entity_id, LAYAWAY_ADVANCE_KEY, accounts);
     const equity = await mappedAccount(this.deps.mappings, tenant, entity_id, OPENING_EQUITY_KEY, accounts);
     const answer = own.account ? decisions[importDecisionKey(ADVANCES_KIND, advancesColumn(own.account.code))] : undefined;
-    const posts = !includesLayaway(answer);
+    const posts = asked ?? !includesLayaway(answer);
     const parties = await portfolioParties(db, OPENING_CUSTOMERS, tenant, info.run_id, rows, loading);
     const not_ready = await missingToPost(this.deps.readiness, tenant, cutoff, info, loading);
     const found = await this.storedProducts(db, tenant, rows);
@@ -436,6 +438,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
         ...(own.account ? [] : [{ label: LAYAWAY_ADVANCE_LABEL, configured_code: own.configured_code }]),
         ...(equity.account ? [] : [{ label: 'Apertura: patrimonio', configured_code: equity.configured_code }]),
       ],
+      excluded_rows: loading ? undefined : await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
       kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
       answered_repeats: loading ? await answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
       today: localDateString(new Date(), await resolveStoreTimezoneOrDefault(db as unknown as StorePrismaService, tenant.store_id)),
@@ -454,16 +457,24 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
     if (sheets.length === 0) return null;
     const entity_id = await this.deps.fiscalScope.findFiscalAccountingEntityId(tenant);
     const person = await this.reader.personOf(tenant.store_id);
-    let amount = D(0);
-    let cutoff = '';
-    let account: Account | null = null;
-    let shared: number | null = null;
-    for await (const found of this.inOrder(db, tenant, entity_id, run_id, sheets, person, [])) {
-      ({ advance: account, shared } = found);
-      amount = amount.plus(found.plan.total);
-      if (found.cutoff.date > cutoff) cutoff = found.cutoff.date;
-    }
-    return account && !amount.isZero() ? { source: 'layaway', account, amount, cutoff, shared, entity_id } : null;
+    // The card is the same whatever was answered: it reads both answers, with the rules of the load.
+    const read = async (posts: boolean) => {
+      const out = { amount: D(0), cutoff: '', account: null as Account | null, shared: null as number | null, late: D(0), any_late: false };
+      for await (const found of this.inOrder(db, tenant, entity_id, run_id, sheets, person, [], posts)) {
+        out.account = found.advance;
+        out.shared = found.shared;
+        out.amount = out.amount.plus(found.plan.total);
+        out.late = out.late.plus(found.plan.late);
+        out.any_late ||= [...found.plan.rows.values()].some((r) => r.issues.some((i) => i.code === STARTED_AFTER_CUTOFF));
+        if (found.cutoff.date > out.cutoff) out.cutoff = found.cutoff.date;
+      }
+      return out;
+    };
+    const { amount, cutoff, account, shared, late, any_late } = await read(true);
+    if (!account || amount.isZero()) return null;
+    // «Sí, los incluye» leaves out the plans of after the cut-off: the books of that day cannot have them.
+    const included = any_late ? (await read(false)).amount : amount;
+    return { source: 'layaway', account, amount, included, late, cutoff, shared, entity_id };
   }
 
   /**
@@ -487,11 +498,27 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
     return found.map((t) => t.id);
   }
 
-  /** Those sheets as they would load now, each one over what the ones before it set aside; `ahead` gathers it. */
-  private async *inOrder(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, sheets: readonly string[], person: Person, ahead: LayawayDraft[]): AsyncGenerator<Evaluation> {
+  /** What was answered about the advances, once for the whole import: the load gives it to every sheet. */
+  private async advancesAnswers(db: Db, tenant: Tenant, run_id: number): Promise<Decisions> {
+    const found = await query<{ column: string; value: string | null }>(
+      db,
+      importScopedSql`SELECT d."suggested" ->> 'column' AS "column", d."chosen" ->> 'value' AS value FROM "import_decisions" d
+        WHERE d."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'd')} AND d."table_id" IS NULL AND d."kind" = ${ADVANCES_KIND} AND d."status" = 'resolved'
+        ORDER BY d."id"`,
+    );
+    return Object.fromEntries(found.flatMap(({ column, value }) => (value === null ? [] : [[importDecisionKey(ADVANCES_KIND, column), value]])));
+  }
+
+  /**
+   * Those sheets as they would load now, each one over what the ones before it
+   * set aside; `ahead` gathers it. `posts`: as if that were the answer about
+   * the advances; without it, the one that was given.
+   */
+  private async *inOrder(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, sheets: readonly string[], person: Person, ahead: LayawayDraft[], posts?: boolean): AsyncGenerator<Evaluation> {
+    const given = sheets.length > 0 && posts === undefined ? await this.advancesAnswers(db, tenant, run_id) : {};
     for (const id of sheets) {
       const rows = await this.reader.tableRows(db, tenant.store_id, id);
-      const found = await this.evaluate(db, tenant, entity_id, id, rows, await this.reader.answersOf(db, tenant.store_id, run_id, id), person, false, ahead);
+      const found = await this.evaluate(db, tenant, entity_id, id, rows, { ...given, ...(await this.reader.answersOf(db, tenant.store_id, run_id, id)) }, person, false, { ahead, posts });
       ahead.push(...found.plan.drafts);
       yield found;
     }
@@ -522,7 +549,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
     const all = [...stored.map((r) => own.get(r.id) ?? r), ...rows.filter((r) => !ids.has(r.id))];
     const person = await this.reader.personOf(tenant.store_id);
     const ahead = await this.aheadOf(db, tenant, entity_id, scope.table_id, person);
-    const evaluation = await this.evaluate(db, tenant, entity_id, scope.table_id, all, (scope.decisions ?? {}) as Decisions, person, false, ahead);
+    const evaluation = await this.evaluate(db, tenant, entity_id, scope.table_id, all, (scope.decisions ?? {}) as Decisions, person, false, { ahead });
     scope.pass?.set(KEY, evaluation);
     return evaluation;
   }

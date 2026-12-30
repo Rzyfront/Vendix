@@ -123,7 +123,7 @@ describe('trabajos de separados · planes que cargó el importador', () => {
     }));
     const events = { emit: jest.fn() };
     const prisma = {
-      layaway_installments: { findMany: jest.fn().mockResolvedValue(installments), updateMany: jest.fn(async ({ where }) => ({ count: where.id.in.length })), update: jest.fn(), count: jest.fn(async ({ where }) => (where.state === 'overdue' ? 1 : 0)) },
+      layaway_installments: { findMany: jest.fn().mockResolvedValue(installments), updateMany: jest.fn(async ({ where }) => ({ count: where.id.in?.length ?? 1 })), count: jest.fn(async ({ where }) => (where.state === 'overdue' ? 1 : 0)) },
       layaway_plans: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       import_run_items: {
         findMany: jest.fn(async ({ where }) => [{ entity_id: 1, store_id: 10, applied_at: new Date(applied_at) }].filter((i) => where.entity === 'layaway_opening' && where.store_id.in.includes(i.store_id) && i.applied_at >= where.applied_at.gte)),
@@ -149,7 +149,9 @@ describe('trabajos de separados · planes que cargó el importador', () => {
     const reminders = world(applied_at);
     await new LayawayRemindersJob(reminders.prisma as never, reminders.events as never).handlePaymentReminders();
     expect(reminders.told()).toEqual(plans.map((id) => ['layaway.payment_reminder', id]));
-    expect(reminders.prisma.layaway_installments.update).toHaveBeenCalledTimes(plans.length);
+    expect(reminders.prisma.layaway_installments.updateMany.mock.calls.map(([{ where }]) => where)).toEqual(
+      plans.map((id) => ({ id, state: 'pending', reminder_sent_at: null, layaway_plan: { state: 'active' } })),
+    );
   });
 
   it('un plan que dejó de estar activo mientras corría no avisa', async () => {
@@ -157,6 +159,13 @@ describe('trabajos de separados · planes que cargó el importador', () => {
     prisma.layaway_plans.updateMany.mockResolvedValueOnce({ count: 0 });
     await new LayawayOverdueJob(prisma as never, events as never).handleOverdueDetection();
     expect(told()).toEqual([['layaway.overdue', 2]]);
+  });
+
+  it('u6-39 · un plan que se pagó, canceló o deshizo durante el recorrido no recibe el recordatorio', async () => {
+    const { prisma, events, told } = world('2027-01-10T15:00:00Z');
+    prisma.layaway_installments.updateMany.mockResolvedValueOnce({ count: 0 });
+    await new LayawayRemindersJob(prisma as never, events as never).handlePaymentReminders();
+    expect(told()).toEqual([['layaway.payment_reminder', 2]]);
   });
 
   it('la zona guardada solo en la configuración de la tienda también cuenta', async () => {
