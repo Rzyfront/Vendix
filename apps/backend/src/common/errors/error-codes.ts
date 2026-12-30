@@ -9423,6 +9423,12 @@ export const ErrorCodes = {
   PAYVAL_RECEIPT_TOO_LARGE: { code: 'PAYVAL_RECEIPT_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 10 MB. Comprime la imagen o el PDF e inténtalo de nuevo.' },
   PAYVAL_RECEIPT_PAYMENT_VOID: { code: 'PAYVAL_RECEIPT_PAYMENT_VOID', httpStatus: 409, devMessage: 'Este pago está anulado y no recibe comprobante.' },
   PAYVAL_RECEIPT_CONFLICT: { code: 'PAYVAL_RECEIPT_CONFLICT', httpStatus: 409, devMessage: 'El comprobante cambió mientras subías el tuyo. Recarga e inténtalo de nuevo.' },
+  // QUI-1519 — avisos de pago del mesero o del comensal.
+  REPORTED_PAYMENT_FORBIDDEN_001: { code: 'REPORTED_PAYMENT_FORBIDDEN_001', httpStatus: 403, devMessage: 'Tu rol no puede avisar pagos en esta tienda. Pídele a caja que lo registre.' },
+  REPORTED_PAYMENT_NOT_ALLOWED_001: { code: 'REPORTED_PAYMENT_NOT_ALLOWED_001', httpStatus: 409, devMessage: 'Esta cuenta no recibe avisos de pago.' },
+  REPORTED_PAYMENT_CLOSED_001: { code: 'REPORTED_PAYMENT_CLOSED_001', httpStatus: 409, devMessage: 'Caja ya registró o retiró este aviso. Actualiza la cuenta.' },
+  REPORTED_PAYMENT_LIMIT_001: { code: 'REPORTED_PAYMENT_LIMIT_001', httpStatus: 409, devMessage: 'Esta cuenta ya tiene 5 avisos de pago por registrar. Espera a que caja registre uno.' },
+  REPORTED_PAYMENT_RECEIPT_REQUIRED_001: { code: 'REPORTED_PAYMENT_RECEIPT_REQUIRED_001', httpStatus: 400, devMessage: 'Sube el comprobante para avisar el pago.' },
   // QUI-1351 — comprobante que sube el comensal desde su mesa.
   PAYVAL_RECEIPT_DINER_TOO_LARGE: { code: 'PAYVAL_RECEIPT_DINER_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.' },
   PAYVAL_RECEIPT_DINER_NOT_PENDING: { code: 'PAYVAL_RECEIPT_DINER_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente: no necesitas subir el comprobante.' },

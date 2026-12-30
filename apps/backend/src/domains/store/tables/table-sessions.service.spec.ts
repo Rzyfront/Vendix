@@ -458,7 +458,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
   });
 
   describe('QUI-1351: al saldar la cuenta se anulan los pagos que el comensal dejó por confirmar', () => {
-    const DINER = { id: 8, amount: 100, gateway_response: { table_session_id: 77, method_type: 'bank_transfer' } };
+    const via = (type: string) => ({ state: 'pending', store_payment_method: { system_payment_method: { type } } });
+    const DINER = { id: 8, amount: 100, gateway_response: { table_session_id: 77, method_type: 'bank_transfer' }, ...via('bank_transfer') };
     const arrange = (pending: unknown[], received: number, claimed = 0) => {
       prismaMock.table_sessions.findFirst.mockResolvedValue({ id: 77, paid_at: new Date() });
       prismaMock.table_sessions.findUnique.mockResolvedValue({ id: 77, paid_at: new Date(), order_id: 9001 });
@@ -507,9 +508,19 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     });
 
     it('no toca un pago pendiente que no pidió el comensal', async () => {
-      arrange([{ id: 9, amount: 100, gateway_response: null }], 100);
+      arrange([{ id: 9, amount: 100, gateway_response: null, ...via('bank_transfer') }], 100);
       await service.projectOrderPaymentToTableSession(9001, 501);
       expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1519: anula también lo avisado con otro método; un pago en línea en curso no se toca', async () => {
+      const mark = { source: 'staff', by_user_id: 4, by_name: 'M', at: 'x' };
+      arrange([
+        { id: 9, amount: 40, gateway_response: { reported_payment: mark }, ...via('voucher') },
+        { id: 10, amount: 60, gateway_response: { table_session_id: 77 }, ...via('wompi') },
+      ], 100);
+      await service.projectOrderPaymentToTableSession(9001, 501);
+      expect(prismaMock.payments.updateMany.mock.calls.map(([args]: any) => args.where.id)).toEqual([9]);
     });
 
     it('confirmar un pago ya anulado se rechaza: no dice «Pago confirmado»', async () => {

@@ -116,6 +116,19 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
     expect((result as any).payment_confirmation_applied).toBe(true);
   });
 
+  it('QUI-1519: valida el aviso de una orden guardada sin mesa', async () => {
+    const { service } = buildHarness();
+    const gateway_response = { reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' } };
+    jest.spyOn(service as any, 'getOrder')
+      .mockResolvedValue(pendingOrder([manualPayment({ gateway_response })], { state: 'created' }));
+    const result = await service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true });
+    expect((result as any).payment_confirmation_applied).toBe(true);
+    expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: ORDER_ID, state: 'created' }),
+      data: expect.objectContaining({ state: 'processing' }),
+    }));
+  });
+
   describe('QUI-1449: validación automática', () => {
     const confirmAlone = (service: OrderFlowService, guard: jest.Mock) =>
       service.confirmPayment(ORDER_ID, { source: 'job', paymentId: 5001, manualValidation: true, automatic: { guard } });

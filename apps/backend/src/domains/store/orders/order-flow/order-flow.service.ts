@@ -384,6 +384,13 @@ import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
 import {
+  evidenceFromReport,
+  isReportedAtTable,
+  isReportedPayment,
+  matchReportsToLegs,
+  type ReportEvidence,
+} from '../../reported-payments/reported-payment.util';
+import {
   awaitingBankAmount,
   cancelRejectedAwaitedTransfers,
   isAwaitedTablePayment,
@@ -3155,7 +3162,8 @@ export class OrderFlowService {
         // QUI-1351 — «Registrar pago» confirma en sitio el pago manual pendiente:
         // si lo pidió el comensal desde la mesa, vale la misma regla que confirmar.
         requestedAtTable = (probe.payments ?? []).some(isPendingTablePayment);
-        if (requestedAtTable) assertCanConfirmTablePayments();
+        // QUI-1519: lo que avisó un mesero también lo registra caja.
+        if (requestedAtTable || (probe.payments ?? []).some(isReportedPayment)) assertCanConfirmTablePayments();
       }
       const needsDispatch =
         (!probe?.delivery_type ||
@@ -3750,7 +3758,15 @@ export class OrderFlowService {
       isManualConfirmationPending(payment),
     );
     const isManualSettlement = manualPendingPayments.length > 0;
-    const settlementPendingPaymentIds = settlementPendingIds(order.payments);
+    // QUI-1519: cada tramo que caja confirma toma el aviso de su mismo método, con su
+    // comprobante. Lo que avisaron con otro método no se convierte: se anula.
+    const reports = manualPendingPayments.filter(isReportedPayment);
+    const reportsByLeg = matchReportsToLegs(
+      reports,
+      dto.payments?.length
+        ? dto.payments
+        : [{ store_payment_method_id: dto.store_payment_method_id, amount: dto.amount ?? amountToCharge }],
+    );
     // Origen para `gateway_response.metadata`/`payment_registered`: COD manda
     // (compatibilidad histórica) cuando hay ambos marcadores; sin COD, manual.
     // Sin marcadores no se usa (el bloque de metadata no se escribe).
@@ -3760,7 +3776,9 @@ export class OrderFlowService {
     // Comprobante del pago manual anulado → metadata del pago real. Gana el
     // primer marcador (el checkout crea uno por orden); sólo viaja si al menos
     // un campo trae valor.
-    const firstManualMarker = manualPendingPayments[0];
+    const firstManualMarker = reports.length
+      ? (reportsByLeg[0] ?? manualPendingPayments.find((payment) => !isReportedPayment(payment)))
+      : manualPendingPayments[0];
     const settlementReceipt =
       firstManualMarker &&
       (firstManualMarker.receipt_s3_key != null ||
@@ -3779,6 +3797,17 @@ export class OrderFlowService {
     // anular+crear histórico: su marcador no es un pago, es una promesa.
     const confirmInPlaceMarker =
       !isCodSettlement && firstManualMarker ? firstManualMarker : null;
+    // Un parcial no cierra los avisos que todavía no se registran.
+    const keepsOtherReports =
+      dto.amount != null &&
+      preClaimState === 'pending_payment' &&
+      Math.round(Number(dto.amount) * 100) < Math.round(amountToCharge * 100);
+    const settlementPendingPaymentIds = settlementPendingIds(order.payments).filter(
+      (id) =>
+        !keepsOtherReports ||
+        !reports.some((report) => report.id === id) ||
+        reportsByLeg.some((report) => report?.id === id),
+    );
     const markerIdsToVoid = confirmInPlaceMarker
       ? settlementPendingPaymentIds.filter((id) => id !== confirmInPlaceMarker.id)
       : settlementPendingPaymentIds;
@@ -3789,6 +3818,7 @@ export class OrderFlowService {
       settlementOrigin,
       settlementReceipt,
       confirmInPlacePayment: confirmInPlaceMarker,
+      reportsByLeg,
       settings: chargeSettings,
       deferCashMovementUntilFinish:
         !!confirmInPlaceMarker && order.delivery_type === 'direct_delivery',
@@ -5529,7 +5559,10 @@ export class OrderFlowService {
     // QUI-1488: el pago por QR que esperaba al banco se confirma en su mesa, como
     // cuando lo confirma el mesero: puede ser parcial y la cuenta sigue abierta.
     const atTable = opts?.manualValidation
-      ? initial.payments.find((payment) => payment.id === opts.paymentId && isAwaitedTablePayment(payment))
+      ? initial.payments.find(
+          (payment) =>
+            payment.id === opts.paymentId && (isAwaitedTablePayment(payment) || isReportedAtTable(payment)),
+        )
       : undefined;
     if (atTable) {
       const tableSessions = this.resolveTableSessions();
@@ -5550,7 +5583,12 @@ export class OrderFlowService {
     const result = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, initial.store_id);
       const order = await this.getOrder(orderId, tx);
-      if (!['pending_payment', 'shipped'].includes(order.state)) {
+      // QUI-1519: el aviso de una orden guardada se valida como la que ya espera el pago.
+      const reportedOnSaved =
+        order.state === 'created' &&
+        !!opts?.manualValidation &&
+        order.payments.some((payment) => payment.id === opts.paymentId && isReportedPayment(payment));
+      if (!['pending_payment', 'shipped'].includes(order.state) && !reportedOnSaved) {
         return {
           order,
           applied: false,
@@ -5723,9 +5761,9 @@ export class OrderFlowService {
         });
       }
 
-      if (order.state === 'pending_payment') {
+      if (order.state === 'pending_payment' || reportedOnSaved) {
         const claim = await tx.orders.updateMany({
-          where: { id: orderId, store_id: order.store_id, state: 'pending_payment' },
+          where: { id: orderId, store_id: order.store_id, state: order.state },
           data: { state: 'processing', completed_at: new Date(), updated_at: new Date() },
         });
         if (claim.count !== 1) throw new BadRequestException('La orden cambió durante la confirmación.');
@@ -5734,7 +5772,7 @@ export class OrderFlowService {
           storeId: order.store_id,
           organizationId: order.stores?.organization_id,
           type: 'state_changed',
-          fromState: 'pending_payment',
+          fromState: order.state,
           toState: 'processing',
           source: opts?.source,
         });
@@ -5875,16 +5913,17 @@ export class OrderFlowService {
       result.order.payments.some(
         (payment) =>
           payment.id === result.confirmedPaymentId &&
-          (payment.gateway_response as { metadata?: { awaiting_bank?: boolean } } | null)?.metadata?.awaiting_bank === true,
+          ((payment.gateway_response as { metadata?: { awaiting_bank?: boolean } } | null)?.metadata?.awaiting_bank === true ||
+            result.previousState === 'created'),
       )
     ) {
       this.requestAutoDeliveryAfterCharge(result.order, undefined, undefined);
     }
-    if (result.applied && result.previousState === 'pending_payment') {
+    if (result.applied && (result.previousState === 'pending_payment' || result.previousState === 'created')) {
       this.eventEmitter.emit('order.status_changed', {
         store_id: result.order.store_id, order_id: orderId,
         order_number: result.order.order_number,
-        old_state: 'pending_payment', new_state: 'processing',
+        old_state: result.previousState, new_state: 'processing',
       });
       // QUI-1484 — lo de caja se pide aquí: el oyente de ese aviso solo atiende
       // la tienda en línea y el chat.
@@ -6018,7 +6057,9 @@ export class OrderFlowService {
       const payment = order.payments.find((p) => p.id === paymentId);
       // QUI-1488: el pago del comensal que espera al banco se rechaza con la mesa abierta.
       const atTable =
-        !!payment && isAwaitedTablePayment(payment) && !['cancelled', 'refunded'].includes(order.state);
+        !!payment &&
+        (isAwaitedTablePayment(payment) || isReportedPayment(payment)) &&
+        !['cancelled', 'refunded'].includes(order.state);
       if (order.state !== 'pending_payment' && !atTable) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_ORDER_NOT_PENDING_PAYMENT);
       }
@@ -18229,6 +18270,8 @@ export class OrderFlowService {
        * comprobante y su `transaction_id`. Los tramos siguientes se crean.
        */
       confirmInPlacePayment?: any | null;
+      /** QUI-1519 — aviso que respalda cada tramo: el pago nuevo hereda su comprobante. */
+      reportsByLeg?: ReadonlyArray<ReportEvidence | null>;
       /** Ajustes que este cobro ya leyó; sin ellos se leen al registrar la caja. */
       settings?: StoreSettings;
     },
@@ -18452,6 +18495,11 @@ export class OrderFlowService {
               },
             },
           });
+          const report = historyCtx?.reportsByLeg?.[legIndex];
+          const evidence = report ? evidenceFromReport(report, payment) : {};
+          if (Object.keys(evidence).length) {
+            payment = await tx.payments.update({ where: { id: payment.id }, data: evidence });
+          }
         }
         if (
           inPlace &&

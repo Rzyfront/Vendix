@@ -12,6 +12,7 @@ import {
   table_status_enum,
 } from '@prisma/client';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
+import { isReportedPayment } from '../reported-payments/reported-payment.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -3279,17 +3280,19 @@ export class TableSessionsService {
           order_id: orderId,
           state: 'pending',
           financial_account_id: null,
-          store_payment_method: {
-            system_payment_method: { type: { in: [...STAFF_CONFIRMED_METHODS] } },
-          },
         },
-        select: { id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true },
+        select: {
+          id: true, state: true, amount: true, gateway_response: true, receipt_uploaded_at: true,
+          store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
+        },
       })
     ).filter(
       (payment) =>
         !isAwaitingBank(payment) &&
-        (payment.gateway_response as { table_session_id?: number } | null)
-          ?.table_session_id != null,
+        // QUI-1519: también los avisos, con cualquier método.
+        (isReportedPayment(payment) ||
+          (STAFF_CONFIRMED_METHODS.has(payment.store_payment_method?.system_payment_method?.type ?? '') &&
+            (payment.gateway_response as { table_session_id?: number } | null)?.table_session_id != null)),
     );
     if (!pending.length) return 0;
 
@@ -4594,6 +4597,7 @@ export class TableSessionsService {
       state: p.state,
       awaiting_bank: isAwaitingBank(p),
       bank_rejected: isRejectedAwaitedTransfer(p),
+      reported: isReportedPayment(p),
       created_at: p.created_at,
       paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,
@@ -4787,7 +4791,8 @@ export class TableSessionsService {
         payment.store_payment_method?.system_payment_method?.type ?? null;
       // 3. Manual-only gate. Wompi/webhook payments are finalized by the
       //    gateway; staff must not re-confirm them.
-      if (!methodType || !STAFF_CONFIRMED_METHODS.has(methodType)) {
+      const reported = isReportedPayment(payment);
+      if (!methodType || !(STAFF_CONFIRMED_METHODS.has(methodType) || reported)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_METHOD_DISABLED_001,
           `El método de pago (${methodType ?? 'desconocido'}) no puede ser confirmado por staff. Use el webhook del procesador.`,
@@ -4803,7 +4808,7 @@ export class TableSessionsService {
       }
 
       // Bajo el bloqueo: otro equipo pudo confirmarla o rechazarla en Pagos.
-      if (bank && !isAwaitingBank(payment)) {
+      if (bank && !isAwaitingBank(payment) && !reported) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
       if (!bank && isAwaitingBank(payment)) {

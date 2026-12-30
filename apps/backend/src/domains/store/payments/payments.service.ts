@@ -133,6 +133,13 @@ import type { WithholdingResolution } from '../withholding-tax/withholding-flow.
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
 import { resolveTransferVerification } from '../payment-validation/transfer-verification.settings';
+import {
+  isReportedPayment,
+  reportedMark,
+  settleReportsWithPayments,
+  type ReportEvidence,
+} from '../reported-payments/reported-payment.util';
+import { assertCanConfirmTablePayments } from './utils/payment-confirm-permission.util';
 import { cancelRejectedAwaitedTransfers } from '../payment-validation/awaited-transfer.util';
 import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import {
@@ -2985,6 +2992,14 @@ export class PaymentsService {
           // The prior payments may not be in `total_paid` (gateway payments).
           if (tableBalanceDue != null) {
             await syncOrderBalanceFromPayments(tx, order.id);
+          }
+          // QUI-1519: cada pago hereda el comprobante del aviso que registra.
+          if ('tableReportedPayments' in orderCreation && orderCreation.tableReportedPayments.length && payment) {
+            await settleReportsWithPayments(
+              tx,
+              orderCreation.tableReportedPayments,
+              payment.leg_payments?.length ? payment.leg_payments : [payment],
+            );
           }
           if (
             orderCreation.tableSessionOrderId != null &&
@@ -7199,6 +7214,8 @@ export class PaymentsService {
     tableBalanceDue: number | null;
     // QUI-1488 — the diner already left a payment to confirm on this check.
     tableHasDinerPayment: boolean;
+    /** QUI-1519: avisos de pago vigentes de la cuenta. */
+    tableReportedPayments: Array<ReportEvidence & { gateway_response?: unknown }>;
     // Regla de negocio (owner, 2026-09-28) — ver comentario en el `return`.
     discount_already_applied_to_lines: boolean;
   }> {
@@ -7282,12 +7299,19 @@ export class PaymentsService {
         amount: true,
         withheld_amount: true,
         gateway_response: true,
+        gateway_reference: true,
+        receipt_s3_key: true,
         receipt_uploaded_at: true,
+        store_payment_method_id: true,
       },
     });
     const pendingPayments = checkPayments.filter((payment: any) => payment.state === 'pending');
     const priorPayments = checkPayments.filter((payment: any) => payment.state !== 'pending');
     assertNoTransferAwaited(pendingPayments);
+    // QUI-1519: lo que avisó un mesero lo registra caja; avisar no da permiso de cobro.
+    if (pendingPayments.some((payment: any) => isReportedPayment(payment) && reportedMark(payment)?.source === 'staff')) {
+      assertCanConfirmTablePayments();
+    }
     const hasPriorPayments = priorPayments.length > 0;
     const priorSettled = getPaidTowardSale({
       ...session.order,
@@ -7821,6 +7845,7 @@ export class PaymentsService {
       tableHasDinerPayment: pendingPayments.some(
         (payment: any) => payment.gateway_response?.table_session_id != null,
       ),
+      tableReportedPayments: pendingPayments.filter(isReportedPayment),
       // Regla de negocio (owner, 2026-09-28): `orders.tax_amount` ya salió
       // post-descuento y `orders.discount_amount` ya es BASE-only (ver
       // `retaxMergedPosOrderItemsForTableClose`). Consumidores que recalculan

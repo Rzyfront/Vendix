@@ -35,6 +35,7 @@ import {
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
+import { isReportedAtTable, isReportedPayment } from '../../reported-payments/reported-payment.util';
 import { awaitingBankSince, isAwaitedTablePayment, isAwaitingBank } from '../awaited-transfer.util';
 import { rowsOfReceipt } from '../auto/payment-auto-rules';
 import { paymentSourceSql } from './payment-source.sql';
@@ -443,6 +444,9 @@ export class PaymentMatchingService {
           OR: [
             { orders: { state: 'pending_payment' } },
             { gateway_response: { path: ['metadata', 'awaiting_bank'], equals: true } },
+            // QUI-1519: la transferencia que avisó el mesero o el comensal.
+            { gateway_response: { path: ['reported_payment', 'source'], equals: 'staff' } },
+            { gateway_response: { path: ['reported_payment', 'source'], equals: 'diner' } },
           ],
         },
         include: ORDER_PAYMENT_INCLUDE,
@@ -477,7 +481,11 @@ export class PaymentMatchingService {
 
   private toLoadedOrderPayment(payment: any): LoadedPayment {
     const order = payment.orders;
-    const atTable = isAwaitedTablePayment(payment) && !['cancelled', 'refunded'].includes(order?.state);
+    const atTable =
+      (isAwaitedTablePayment(payment) || isReportedAtTable(payment)) &&
+      !['cancelled', 'refunded'].includes(order?.state);
+    const waitsPayment =
+      order?.state === 'pending_payment' || (order?.state === 'created' && isReportedPayment(payment));
     return {
       ref: formatPaymentRef({ source_type: 'order_payment', source_id: payment.id }),
       source_type: 'order_payment',
@@ -489,7 +497,7 @@ export class PaymentMatchingService {
       bank_account_id: payment.bank_account_id ?? null,
       receipt_reference: null,
       order_id: payment.order_id ?? order?.id ?? null,
-      pending_basis: (order?.state === 'pending_payment' || atTable) && isValidatableTransfer(payment),
+      pending_basis: (waitsPayment || atTable) && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
       receipt_key: payment.receipt_s3_key ?? null,
       awaiting_bank: isAwaitingBank(payment),

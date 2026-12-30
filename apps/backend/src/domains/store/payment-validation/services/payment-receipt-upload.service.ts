@@ -109,6 +109,24 @@ export class PaymentReceiptUploadService {
     return this.upload(parsed.source_id, null, file);
   }
 
+  /** Tamaño y tipo real del archivo, sin guardar nada. */
+  assertReceiptFile(
+    file: Express.Multer.File | undefined,
+    options: ReceiptUploadOptions,
+  ): { buffer: Buffer; contentType: string } {
+    const buffer = file?.buffer;
+    if (!buffer?.length) throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_FILE_REQUIRED);
+    const maxBytes = options.diner ? DINER_RECEIPT_MAX_BYTES : STORE_RECEIPT_MAX_BYTES;
+    if (buffer.length > maxBytes || (file?.size ?? 0) > maxBytes) {
+      throw new VendixHttpException(
+        options.diner ? ErrorCodes.PAYVAL_RECEIPT_DINER_TOO_LARGE : ErrorCodes.PAYVAL_RECEIPT_TOO_LARGE,
+      );
+    }
+    const contentType = sniffBinaryMime(buffer) ?? sniffHeicMime(buffer);
+    if (!contentType) throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_FILE_TYPE);
+    return { buffer, contentType };
+  }
+
   private async upload(
     paymentId: number,
     orderId: number | null,
@@ -126,16 +144,7 @@ export class PaymentReceiptUploadService {
       throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_DINER_NOT_PENDING);
     }
 
-    const buffer = file?.buffer;
-    if (!buffer?.length) throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_FILE_REQUIRED);
-    const maxBytes = options.diner ? DINER_RECEIPT_MAX_BYTES : STORE_RECEIPT_MAX_BYTES;
-    if (buffer.length > maxBytes || (file?.size ?? 0) > maxBytes) {
-      throw new VendixHttpException(
-        options.diner ? ErrorCodes.PAYVAL_RECEIPT_DINER_TOO_LARGE : ErrorCodes.PAYVAL_RECEIPT_TOO_LARGE,
-      );
-    }
-    const contentType = sniffBinaryMime(buffer) ?? sniffHeicMime(buffer);
-    if (!contentType) throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_FILE_TYPE);
+    const { buffer, contentType } = this.assertReceiptFile(file, options);
 
     const store = payment.orders.stores;
     const fileName = this.fileName(file?.originalname, contentType);
