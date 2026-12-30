@@ -62,6 +62,7 @@ const set = (over: Partial<ImportArchiveSet> = {}): ImportArchiveSet => ({
   import: { public_id: 'run-9', number: 9, completed_at: null },
   original: { source_id: 3, file_name: 'ventas.xlsx', available: true },
   missing_permissions: [],
+  can_import: false,
   ...over,
 });
 
@@ -130,8 +131,13 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
     request.flush({ success: true, data, meta });
     await painted();
   };
-  const refuse = async (request: TestRequest, status: number, message: string): Promise<void> => {
-    const body = { success: false, error_code: 'IMPORT_RUN_STATE_CONFLICT', message };
+  const refuse = async (
+    request: TestRequest,
+    status: number,
+    message: string,
+    { code = 'IMPORT_RUN_STATE_CONFLICT', details }: { code?: string; details?: unknown } = {},
+  ): Promise<void> => {
+    const body = { success: false, error_code: code, message, details };
     request.flush(request.request.responseType === 'blob' ? new Blob([JSON.stringify(body)]) : body, { status, statusText: 'x' });
     // The body of a download is read apart.
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -495,6 +501,240 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(byId('set-above')).toBeNull();
     expect(text(modal())).toContain('Su archivo original ya no está guardado');
+  });
+
+  /** What the person does: writes in the box and waits for it to look. */
+  const write = async (typed: string): Promise<void> => {
+    const box = root().querySelector<HTMLInputElement>('app-inputsearch input')!;
+    box.focus();
+    box.value = typed;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    await painted();
+    box.blur();
+  };
+  const written = (): string => root().querySelector<HTMLInputElement>('app-inputsearch input')!.value;
+  const canDownload = (): boolean => !button('Descargar')!.disabled;
+  const filterBy = async (from: string, to: string): Promise<void> => {
+    page().applyFilters({ date_from: from, date_to: to });
+    await painted();
+    await answer([entry()]);
+  };
+
+  describe('lo que faltaba de la búsqueda (u6-16)', () => {
+    it('buscar «Laura», limpiar filtros y buscar «Laura» otra vez vuelve a buscar', async () => {
+      await open();
+      await write('Laura');
+      await answerTo({ name: 'Laura' }, []);
+      button('Limpiar filtros')!.click();
+      await painted();
+      expect(written()).toBe('');
+      await answerTo({}, [entry()]);
+      // The box says it is empty: that is not another search.
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      http.expectNone(`${BASE}/kinds/historical_sales/entries`);
+      await write('Laura');
+      await answerTo({ name: 'Laura' }, [entry()]);
+      expect(text(byId('archive-count'))).toBe('1 venta encontrada');
+    });
+
+    it('con «Filtrar» en 2024, escribir «2023» no trae filas de 2023 y dice por qué', async () => {
+      await open();
+      await filterBy('2024-01-01', '2024-12-31');
+      await type('2023');
+      await answerTo({ number: '2023', date_from: '2024-01-01', date_to: '2024-12-31' }, []);
+      http.expectNone(`${BASE}/kinds/historical_sales/entries`);
+      expect(button('Filtrar. Fechas: 2024')).toBeDefined();
+      expect(text(byId('archive-notice'))).toBe('Buscaste 2023 y en «Filtrar» elegiste «2024»: ninguna fecha cumple las dos. Cambia una de las dos.');
+
+      // Only a date, outside: nothing is asked, and everything is not offered.
+      await type('15/04/2023');
+      http.expectNone(`${BASE}/kinds/historical_sales/entries`);
+      expect(text(byId('archive-notice'))).toContain('Buscaste 15/04/2023');
+      expect(canDownload()).toBeFalse();
+
+      await type('15/04/2024');
+      await answerTo({ date_from: '2024-04-15', date_to: '2024-04-15' }, [entry()]);
+      expect(canDownload()).toBeTrue();
+    });
+
+    it('«Descargar» no ofrece todo mientras busca, si falló ni si el servidor no pudo buscar', async () => {
+      await open();
+      expect(canDownload()).toBeTrue();
+      await type('L');
+      expect(canDownload()).withContext('buscando').toBeFalse();
+      await refuse(searchRequest(), 400, 'Escribe al menos una palabra completa del nombre.');
+      expect(canDownload()).withContext('rechazada').toBeFalse();
+      button('Descargar')!.click();
+      await painted();
+      expect(modal()).toBeNull();
+      await type('Laura');
+      await refuse(searchRequest(), 500, 'boom');
+      expect(canDownload()).withContext('caída').toBeFalse();
+      button('Reintentar')!.click();
+      await painted();
+      await answer([entry()]);
+      expect(canDownload()).toBeTrue();
+    });
+
+    it('«Tienda 24» sin resultado: se lee que el nombre se busca por palabras completas', async () => {
+      await open();
+      await type('Tienda 24');
+      await answerTo({ number: 'Tienda 24' }, []);
+      await answerTo({ name: 'Tienda 24' }, [], { notice: 'No encontramos ese nombre. Se busca por palabras completas.' });
+      expect(text(byId('archive-notice'))).toBe('No encontramos ese nombre. Se busca por palabras completas.');
+      expect(text()).not.toContain('Hay registros guardados sin número');
+    });
+
+    it('quien escribió un documento lee la sugerencia de documento; «FV-10482», la de número', async () => {
+      await open();
+      await type('52.123.456');
+      await answer([]);
+      await answerTo({ document: '52.123.456' }, []);
+      expect(text()).toContain('Escribe el documento completo');
+      expect(text()).not.toContain('Hay registros guardados sin número');
+      await type('FV-10482');
+      await answer([]);
+      await answer([]);
+      expect(text()).toContain('Hay registros guardados sin número');
+    });
+
+    it('un 503 nuestro se lee con sus palabras; otro 503, con las de la pantalla', async () => {
+      const why = 'Algo falló de nuestro lado; intenta de nuevo en unos minutos.';
+      await open();
+      await type('Laura');
+      await refuse(searchRequest(), 503, why, { code: 'IMPORT_INFRA_UNAVAILABLE' });
+      expect(text()).toContain(why);
+      await type('Ana');
+      await refuse(searchRequest(), 503, 'upstream', { code: 'OTHER' });
+      expect(text()).toContain('No pudimos buscar; intenta de nuevo');
+      expect(text()).not.toContain('upstream');
+    });
+
+    it('una fila que ajustó existencias abre su ajuste, no un producto con ese número', async () => {
+      await open();
+      button('Ver FV-10482')!.click();
+      await painted();
+      await flush(http.expectOne(`${BASE}/7/entries/12`), row({ state: 'loaded', state_text: 'Cargada', entity: 'inventory_adjustments', entity_id: 91 }));
+      expect(text(byId('row-record'))).toBe('Ver el ajuste en Vendix');
+      expect(byId('row-record')!.getAttribute('href')).toBe('/admin/inventory/adjustments?adjustmentId=91');
+    });
+
+    it('el filtro ofrece «Dato eliminado», y en Compras todo dice proveedor', async () => {
+      await open(undefined, undefined, undefined, [kind(), kind({ kind: 'purchases_history', label: 'Compras anteriores' })]);
+      button('Filtrar. Fechas: 2022 a 2023')!.click();
+      await painted();
+      const panel = harness.fixture.debugElement.query(By.directive(ImportArchiveFilterModalComponent)).componentInstance as ImportArchiveFilterModalComponent;
+      expect(panel.states.map((option) => option.label)).toContain('Dato eliminado');
+      panel.state.set('erased');
+      button('Aplicar', modal())!.click();
+      await painted();
+      await answerTo({ state: 'erased' }, []);
+      button('Quitar filtros')!.click();
+      await painted();
+      await answer([entry()]);
+
+      const box = (): HTMLInputElement => root().querySelector('app-inputsearch input')!;
+      expect(box().placeholder).toContain('cliente');
+      root().querySelector<HTMLButtonElement>('[data-kind="purchases_history"]')!.click();
+      await painted();
+      await flush(setsRequest(), [], { total: 0 });
+      await answer([entry()], {}, 'purchases_history');
+      expect(box().placeholder).toBe('Número, proveedor, documento o fecha');
+      expect(box().getAttribute('aria-label')).toBe('Buscar en Compras: número, proveedor, documento o fecha');
+      await type('FV-1');
+      await answer([], {}, 'purchases_history');
+      expect(text()).toContain('Busca por el nombre del proveedor');
+      expect(text()).not.toContain('cliente');
+    });
+  });
+
+  /**
+   * Como dueño que en enero importó un libro cuando Vendix aún no cargaba
+   * empleados, quiero pulsar «Importar ahora» en su hoja de Empleados y llegar
+   * a revisarla, sin buscar ni subir otra vez el archivo.
+   */
+  describe('«Importar ahora» (u6-16, §18.2)', () => {
+    const employees = kind({ kind: 'employees', label: 'Empleados', total: 3 });
+    const sheet = (over: Partial<ImportArchiveSet> = {}) => set({ kind: 'employees', label: 'Empleados', name: 'Empleados', can_import: true, ...over });
+    const show = async (sets = [sheet()]): Promise<void> => {
+      await harness.navigateByUrl('/admin/settings/imports/archive');
+      await flush(http.expectOne(`${BASE}/kinds`), [employees]);
+      await flush(setsRequest(), sets, { total: sets.length });
+      await answer([entry()], {}, 'employees');
+    };
+    const importRequest = (): TestRequest => http.expectOne(`${BASE}/7/import`);
+
+    it('sobre la lista: un toque crea la importación y abre su pantalla, sin subir nada', async () => {
+      const go = spyOn(router, 'navigate').and.resolveTo(true);
+      await show();
+      expect(text(byId('archive-importable'))).toContain('Empleados · Importación #9');
+      const now = button('Importar ahora: Empleados')!;
+      now.click();
+      await painted();
+      expect(now.disabled).toBeTrue();
+      now.click();
+      const request = importRequest();
+      expect([request.request.method, request.request.body]).toEqual(['POST', {}]);
+      await flush(request, { public_id: 'run-20', status: 'analyzing' });
+      expect(go).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-20']);
+    });
+
+    it('si ya se importó, lo dice con su enlace y deja hacerlo otra vez', async () => {
+      const go = spyOn(router, 'navigate').and.resolveTo(true);
+      await show();
+      button('Importar ahora: Empleados')!.click();
+      await refuse(importRequest(), 409, '«Empleados» de este archivo ya se importó en la importación #12.', {
+        details: { reason: 'already_imported', run_public_id: 'run-12', run_number: 12 },
+      });
+      expect(go).not.toHaveBeenCalled();
+      expect(text(byId('import-now-problem'))).toContain('ya se importó en la importación #12');
+      expect(byId('import-now-problem')!.querySelector('a')!.getAttribute('href')).toBe('/admin/settings/imports/run-12');
+      button('Importar otra vez: Empleados')!.click();
+      const again = importRequest();
+      expect(again.request.body).toEqual({ again: true });
+      await flush(again, { public_id: 'run-21', status: 'analyzing' });
+      expect(go).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-21']);
+    });
+
+    it('si el mismo archivo está abierto en otra, enlaza a esa y no ofrece hacerlo otra vez; una caída deja reintentar', async () => {
+      await show();
+      button('Importar ahora: Empleados')!.click();
+      await refuse(importRequest(), 409, 'Ese archivo ya está en otra importación abierta.', {
+        details: { reason: 'duplicate_active', run_public_id: 'run-12' },
+      });
+      expect(text(byId('import-now-problem'))).toBe('Ese archivo ya está en otra importación abierta. Ver esa importación');
+      expect(button('Importar otra vez: Empleados')).toBeUndefined();
+      button('Importar ahora: Empleados')!.click();
+      await refuse(importRequest(), 500, 'boom');
+      expect(text(byId('import-now-problem'))).toBe('No pudimos preparar la importación; intenta de nuevo');
+      expect(button('Importar ahora: Empleados')!.disabled).toBeFalse();
+    });
+
+    it('con muchos archivos ofrece tres y dice dónde están los demás; también en «Descargar»', async () => {
+      await show([7, 8, 9, 10, 11].map((id) => sheet({ id, name: `Empleados ${id}` })));
+      expect(byId('archive-importable')!.querySelectorAll('li').length).toBe(3);
+      expect(text(byId('archive-importable'))).toContain('Hay 2 archivos más en «Descargar».');
+      button('Descargar')!.click();
+      await painted();
+      modal().querySelector<HTMLButtonElement>('[aria-controls="archive-set-11"]')!.click();
+      await painted();
+      await flush(http.expectOne(`${BASE}/11`), { ...sheet({ id: 11 }), above: [] });
+      expect(button('Importar ahora: Empleados 11', modal())).toBeDefined();
+    });
+
+    it('lo que sigue siendo solo de consulta no lo ofrece', async () => {
+      await open();
+      expect(byId('archive-importable')).toBeNull();
+    });
+
+    it('sin permiso de importar no aparece', async () => {
+      permissions = ['store:imports:archive:read'];
+      await show();
+      expect(byId('archive-importable')).toBeNull();
+      await files();
+      expect(button('Importar ahora: Empleados', modal())).toBeUndefined();
+    });
   });
 
   it('nada en la pantalla deja editar, como mucho un botón sólido, y los iconos existen', async () => {
