@@ -375,7 +375,7 @@ export class MetaWhatsappInboundService {
       if (editedAt) {
         await this.applyEdit(channel.store_id, existing, message, editedAt, contact);
       } else {
-        await this.completeEditedFirst(existing, message);
+        await this.completeEditedFirst(channel, existing, message, options);
       }
       return false;
     }
@@ -546,7 +546,7 @@ export class MetaWhatsappInboundService {
       if (editedAt) {
         await this.applyEdit(channel.store_id, existing, echo, editedAt, contact);
       } else {
-        await this.completeEditedFirst(existing, echo);
+        await this.completeEditedFirst(channel, existing, echo, options);
       }
       return 'duplicate';
     }
@@ -688,25 +688,99 @@ export class MetaWhatsappInboundService {
 
   /**
    * QUI-1517: the original arrived after its edit, which already created the
-   * row: only what it said before and its real date were missing.
+   * row with the date of the edit. Adds what only the original brings: what it
+   * said, its file, its real date and the ad that opened the chat. Also runs
+   * on every re-delivery of a stored message; there the dates match and it
+   * does nothing. The row goes last: until then, a retry starts over.
    */
   private async completeEditedFirst(
+    channel: WhatsappChannelRow,
     stored: crm_messages,
     message: any,
+    options: InboundProcessOptions,
   ): Promise<void> {
-    const original = this.extractBody(message);
+    const sentAt = this.toDate(message.timestamp);
     if (
+      stored.store_id !== channel.store_id ||
       !stored.edited_at ||
-      stored.body_before_edit ||
-      !original ||
-      original === stored.body
+      stored.created_at <= sentAt
     ) {
       return;
     }
-    const sentAt = this.toDate(message.timestamp);
+    const inbound = stored.direction === 'inbound';
+    const conversation = await this.prisma.crm_conversations.findUnique({
+      where: { id: stored.conversation_id },
+      select: { assigned_user_id: true, customer_id: true },
+    });
+    const media = stored.media
+      ? null
+      : await this.collectMedia(channel, message, options);
+
+    const referral = inbound ? parseMetaAdReferral(message) : null;
+    if (referral) {
+      const earlier = await this.prisma.crm_messages.findFirst({
+        where: {
+          conversation_id: stored.conversation_id,
+          id: { lt: stored.id },
+        },
+        select: { id: true },
+      });
+      await captureMetaAdReferral(this.prisma, {
+        store_id: stored.store_id,
+        conversation_id: stored.conversation_id,
+        customer_id: conversation?.customer_id ?? null,
+        provider_message_id: message.id,
+        new_contact: !earlier && !conversation?.customer_id,
+        at: sentAt,
+        referral,
+      });
+    }
+
+    if (inbound) {
+      // The edit left its own date as the last message of the customer, and
+      // the 24h window counts from there.
+      const other = await this.prisma.crm_messages.findFirst({
+        where: {
+          conversation_id: stored.conversation_id,
+          direction: 'inbound',
+          id: { not: stored.id },
+        },
+        orderBy: { created_at: 'desc' },
+        select: { created_at: true },
+      });
+      await this.prisma.crm_conversations.updateMany({
+        where: {
+          id: stored.conversation_id,
+          last_inbound_at: stored.created_at,
+        },
+        data: {
+          last_inbound_at:
+            other && other.created_at > sentAt ? other.created_at : sentAt,
+        },
+      });
+    }
+
+    const original = this.extractBody(message);
     await this.prisma.crm_messages.updateMany({
-      where: { id: stored.id, body_before_edit: null },
-      data: { body_before_edit: original, sent_at: sentAt, created_at: sentAt },
+      where: { id: stored.id },
+      data: {
+        sent_at: sentAt,
+        created_at: sentAt,
+        ...(!stored.body_before_edit && original && original !== stored.body
+          ? { body_before_edit: original }
+          : {}),
+        ...(media ? { media: media as unknown as Prisma.InputJsonValue } : {}),
+      },
+    });
+
+    await this.events.publish({
+      type: 'crm.message',
+      store_id: stored.store_id,
+      conversation_id: stored.conversation_id,
+      assigned_user_id: conversation?.assigned_user_id ?? null,
+      message_id: stored.id,
+      status: stored.status,
+      direction: stored.direction,
     });
   }
 

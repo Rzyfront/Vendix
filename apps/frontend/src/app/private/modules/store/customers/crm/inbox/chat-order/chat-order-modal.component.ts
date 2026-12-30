@@ -93,7 +93,14 @@ import {
 } from './chat-order-lines.utils';
 import { ChatOrderPaymentsComponent } from './chat-order-payments.component';
 import type { ChatOrderAiStatus, ChatOrderDraft, ChatOrderRef, CreateChatOrderResult } from './chat-order.interface';
-import { MAX_ORDER_MESSAGES, isOrderSource, mediaLabel, mediaOf } from './chat-order-messages.utils';
+import {
+  MAX_ORDER_MESSAGES,
+  type OrderSources,
+  isOrderSource,
+  mediaLabel,
+  mediaOf,
+  sameSources,
+} from './chat-order-messages.utils';
 
 const ALREADY_EXISTS = 'CRM_INBOX_007';
 const DUPLICATE_ORDER = 'CRM_CHAT_ORDER_002';
@@ -170,8 +177,12 @@ export class ChatOrderModalComponent implements OnInit {
   /** Kept apart: a refresh of the chat never drops a chosen message. */
   private readonly known = signal<ReadonlyMap<number, CrmMessage>>(new Map());
   protected readonly selectedIds = signal<number[]>([]);
+  /** Chosen messages with the text they have now. */
+  private readonly selectedSources = computed<OrderSources>(
+    () => new Map(this.selectedIds().map((id) => [id, this.known().get(id)?.body ?? ''])),
+  );
   /** Messages the proposal on screen was made with. */
-  private readonly readIds = signal<number[]>([]);
+  private readonly readSources = signal<OrderSources>(new Map());
   /**
    * Messages the order comes from: the ones read plus the ones the AI could not
    * read, because the person may have completed the order from them.
@@ -192,15 +203,20 @@ export class ChatOrderModalComponent implements OnInit {
     ),
   );
   protected readonly selectionChanged = computed(
-    () => [...this.selectedIds()].sort().join() !== [...this.readIds()].sort().join(),
+    () => !sameSources(this.selectedSources(), this.readSources()),
   );
   /** Messages of the last reading, also when the AI could not read them. */
-  private readonly triedIds = signal<number[]>([]);
-  /** Messages were added or removed and the order was not made again with them. */
+  private readonly triedSources = signal<OrderSources>(new Map());
+  /** Messages were added, removed or edited and the order was not made again with them. */
   private readonly unreadChange = computed(
     () =>
-      this.selectionChanged() &&
-      [...this.selectedIds()].sort().join() !== [...this.triedIds()].sort().join(),
+      this.selectionChanged() && !sameSources(this.selectedSources(), this.triedSources()),
+  );
+  /** QUI-1517: the customer edited a chosen message after it was read. */
+  protected readonly editedSinceRead = computed(() =>
+    [...this.selectedSources()].some(
+      ([id, text]) => this.triedSources().has(id) && this.triedSources().get(id) !== text,
+    ),
   );
   protected readonly canAddMessage = computed(() => this.selectedIds().length < MAX_ORDER_MESSAGES);
 
@@ -406,13 +422,7 @@ export class ChatOrderModalComponent implements OnInit {
     });
     effect(() => {
       const messages = this.messages();
-      untracked(() =>
-        this.known.update((map) => {
-          const next = new Map(map);
-          for (const message of messages) next.set(message.id, message);
-          return next;
-        }),
-      );
+      untracked(() => this.remember(messages));
     });
     // The cart follows whatever is on screen; it is synchronous and local.
     effect(() => {
@@ -462,8 +472,18 @@ export class ChatOrderModalComponent implements OnInit {
   }
 
   // ── Reading ───────────────────────────────────────────────────────────────
+  private remember(messages: CrmMessage[]): void {
+    this.known.update((map) => {
+      const next = new Map(map);
+      for (const message of messages) next.set(message.id, message);
+      return next;
+    });
+  }
+
   private async start(): Promise<void> {
     if (this.destroyed) return;
+    // The first reading needs their text, and the effect has not run yet.
+    this.remember(this.messages());
     this.selectedIds.set([...this.initialIds()].slice(0, MAX_ORDER_MESSAGES));
     void this.loadMethods();
     void this.loadShipping();
@@ -475,6 +495,8 @@ export class ChatOrderModalComponent implements OnInit {
   protected async read(): Promise<void> {
     const ids = this.selectedIds();
     if (!ids.length) return;
+    // Taken before asking: an edit that arrives meanwhile may not be read.
+    const sources = this.selectedSources();
     const seq = ++this.seq;
     this.loading.set(true);
     this.addingMessages.set(false);
@@ -486,7 +508,7 @@ export class ChatOrderModalComponent implements OnInit {
       this.toast.error(parseApiError(error).userMessage);
     }
     if (seq !== this.seq) return;
-    this.triedIds.set(ids);
+    this.triedSources.set(sources);
     if (!draft) {
       // The window opens anyway: the order can be filled by hand.
       this.draft.update((current) => current ?? emptyDraft(this.conversation().id));
@@ -526,7 +548,7 @@ export class ChatOrderModalComponent implements OnInit {
     this.draft.set(draft);
     this.keptAfter.set(null);
     if (!failed) this.readOnce = true;
-    this.readIds.set(ids);
+    this.readSources.set(sources);
     this.usedIds.set(ids);
     this.duplicates.set(null);
     if (!this.noteTouched()) {
@@ -990,9 +1012,11 @@ export class ChatOrderModalComponent implements OnInit {
     if (this.unreadChange()) {
       return {
         section: 'messages',
-        text: this.selectedIds().length
-          ? 'Cambiaste los mensajes: toca «Volver a armar» antes de crear la orden.'
-          : 'Elige al menos un mensaje del cliente.',
+        text: !this.selectedIds().length
+          ? 'Elige al menos un mensaje del cliente.'
+          : this.editedSinceRead()
+            ? 'El cliente editó un mensaje: toca «Volver a armar» antes de crear la orden.'
+            : 'Cambiaste los mensajes: toca «Volver a armar» antes de crear la orden.',
       };
     }
     if (!this.lines().length) {

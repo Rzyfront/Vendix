@@ -80,7 +80,12 @@
           >
             Volver a armar
           </app-button>
-          <span class="text-xs text-[var(--color-text-secondary)]">Se conserva lo que ya cambiaste a mano.</span>
+          <span class="text-xs text-[var(--color-text-secondary)]">
+            @if (editedSinceRead()) {
+              <span class="font-semibold text-[var(--color-text-primary)]" role="status" data-testid="edited-since-read">El cliente editó un mensaje.</span>
+            }
+            Se conserva lo que ya cambiaste a mano.
+          </span>
         </div>
       }
     </section>
