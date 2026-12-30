@@ -602,6 +602,7 @@ export class DispatchNoteEventsListener {
     dispatch_note_items: {
       product_id: number | null;
       product_variant_id: number | null;
+      sales_order_item_id?: number | null;
     }[];
   }): Promise<void> {
     if (!dispatch_note.order_id) return;
@@ -639,12 +640,15 @@ export class DispatchNoteEventsListener {
       targetIds = [];
       for (const line of dispatch_note.dispatch_note_items || []) {
         if (line.product_id == null) continue;
-        const match = pending.find(
-          (it) =>
-            !claimed.has(it.id) &&
-            it.product_id === line.product_id &&
-            (it.product_variant_id ?? null) ===
-              (line.product_variant_id ?? null),
+        // La remisión sabe qué línea lleva: con el mismo plato repetido, buscar
+        // por producto marcaría la otra cuando la suya ya está entregada.
+        const match = pending.find((it) =>
+          line.sales_order_item_id != null
+            ? it.id === line.sales_order_item_id
+            : !claimed.has(it.id) &&
+              it.product_id === line.product_id &&
+              (it.product_variant_id ?? null) ===
+                (line.product_variant_id ?? null),
         );
         if (match) {
           claimed.add(match.id);

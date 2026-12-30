@@ -1121,6 +1121,22 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
     expect(arg.where.id.in).toEqual([11]);
   });
 
+  it('(despacho rápido) parcial con el mismo plato repetido: la línea ya entregada no marca a la otra', async () => {
+    // La 11 ya quedó sellada al despachar; sigue pendiente la 12, del mismo producto.
+    arrange(
+      [{ id: 12, product_id: 1, product_variant_id: null }],
+      [{ status: 'delivered' }, { status: 'confirmed' }],
+    );
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue({
+      ...note,
+      dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 11 }],
+    });
+
+    await fire();
+
+    expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
+  });
+
   it('(C.2) logs only stamped lines without a kitchen ticket, not linked lines', async () => {
     arrange(
       [

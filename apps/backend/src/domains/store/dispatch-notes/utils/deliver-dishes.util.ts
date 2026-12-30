@@ -1,0 +1,130 @@
+import { Prisma } from '@prisma/client';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { closeSupersededKitchenRows } from '../../kitchen-fire/kitchen-superseded-rows.util';
+import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
+import type { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import {
+  isDeliveredByDispatch,
+  kitchenDispatchBlocker,
+  kitchenDispatchError,
+} from '../../orders/order-flow/order-action-policy.util';
+import type { DeliverDishesPolicy } from '../../settings/utils/dispatch-kitchen-policy.util';
+
+export interface DeliverDishesInput {
+  order_id: number;
+  store_id: number;
+  organization_id: number | null;
+  user_id: number | null;
+  /** Líneas que lleva la remisión: solo sus platos se entregan. */
+  order_item_ids: number[];
+  isRestaurant: boolean;
+  policy: DeliverDishesPolicy;
+}
+
+/**
+ * Entrega los platos de un despacho dentro de SU transacción: si la remisión
+ * no se crea, ningún plato queda entregado. La orden ya viene bloqueada.
+ *
+ * No mueve inventario: un plato enviado a cocina descontó sus insumos al
+ * enviarse, y lo demás lo descuenta la remisión al entregarse. Por eso no usa
+ * `deliverOrderItem`, que descontaría aquí y dejaría sin costo a la remisión.
+ *
+ * Devuelve los tickets tocados, para avisar a los tableros tras el commit.
+ */
+export async function deliverDishesInTx(
+  tx: Prisma.TransactionClient,
+  input: DeliverDishesInput,
+  history?: Pick<OrderHistoryService, 'recordMany'>,
+): Promise<number[]> {
+  const { order_id, order_item_ids, policy } = input;
+  if (order_item_ids.length === 0) return [];
+
+  // La cocina no bloquea la orden: se bloquean sus filas antes de leerlas.
+  await tx.$queryRaw(Prisma.sql`
+    SELECT id FROM kitchen_ticket_items
+    WHERE order_item_id IN (${Prisma.join(order_item_ids)})
+    ORDER BY id
+    FOR UPDATE`);
+  const lines = await tx.order_items.findMany({
+    where: { id: { in: order_item_ids }, order_id },
+    select: {
+      id: true,
+      product_name: true,
+      cancelled_at: true,
+      skip_kds: true,
+      products: { select: { product_type: true } },
+      kitchen_ticket_items: {
+        select: { id: true, status: true, kitchen_ticket_id: true },
+        orderBy: { id: 'desc' },
+        take: 1,
+      },
+    },
+  });
+  const cancelled = lines.find((line) => line.cancelled_at);
+  if (cancelled) {
+    throw new VendixHttpException(
+      ErrorCodes.DSP_ORDER_CONCURRENT_001,
+      `Acaban de cancelar «${cancelled.product_name}». Actualiza la orden y vuelve a despachar.`,
+    );
+  }
+  const blocker = kitchenDispatchBlocker(lines, {
+    isRestaurant: input.isRestaurant,
+    deliverDishes: policy,
+  });
+  if (blocker) throw kitchenDispatchError(blocker, policy);
+
+  const dishes = lines.filter((line) => isDeliveredByDispatch(line, policy));
+  if (dishes.length === 0) return [];
+  const dish_ids = dishes.map((dish) => dish.id);
+  const rows = dishes.map((dish) => dish.kitchen_ticket_items[0]);
+  const now = new Date();
+
+  await tx.kitchen_ticket_items.updateMany({
+    where: { id: { in: rows.map((row) => row.id) } },
+    data: { status: 'delivered', updated_at: now },
+  });
+  const ticket_ids = [...new Set(rows.map((row) => row.kitchen_ticket_id))];
+  const superseded = await closeSupersededKitchenRows(tx, dish_ids);
+
+  const siblings = await tx.kitchen_ticket_items.findMany({
+    where: { kitchen_ticket_id: { in: ticket_ids } },
+    select: { kitchen_ticket_id: true, status: true },
+  });
+  const open = new Set(
+    siblings
+      .filter((row) => !['delivered', 'cancelled', 'expired'].includes(row.status))
+      .map((row) => row.kitchen_ticket_id),
+  );
+  const closed = ticket_ids.filter((id) => !open.has(id));
+  if (closed.length > 0) {
+    await tx.kitchen_tickets.updateMany({
+      where: { id: { in: closed } },
+      data: { status: 'delivered', ...kitchenTicketStatusTimes('delivered', now), updated_at: now },
+    });
+  }
+
+  // La primera entrega es la que ocurrió: no se mueve su hora.
+  const unstamped = await tx.order_items.findMany({
+    where: { id: { in: dish_ids }, delivered_at: null },
+    select: { id: true },
+  });
+  if (unstamped.length > 0) {
+    await tx.order_items.updateMany({
+      where: { id: { in: unstamped.map((line) => line.id) } },
+      data: { delivered_at: now, delivered_by_user_id: input.user_id, updated_at: now },
+    });
+    await history?.recordMany(
+      tx,
+      unstamped.map((line) => ({
+        type: 'item_delivered' as const,
+        orderId: order_id,
+        storeId: input.store_id,
+        organizationId: input.organization_id,
+        orderItemId: line.id,
+        actorUserId: input.user_id,
+        payload: { from: 'order' },
+      })),
+    );
+  }
+  return [...new Set([...ticket_ids, ...superseded])];
+}

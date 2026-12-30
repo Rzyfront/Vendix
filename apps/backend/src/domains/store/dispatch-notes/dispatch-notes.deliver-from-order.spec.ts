@@ -1,0 +1,364 @@
+import { DispatchNotesService } from './dispatch-notes.service';
+import { DispatchNotesController } from './dispatch-notes.controller';
+import { RequestContextService } from '@common/context/request-context.service';
+
+/**
+ * Despacho rápido (S3, S4, S5) — «Entrega completa» en una sola operación. La
+ * base es de memoria y revierte la transacción completa si algo falla.
+ */
+const STORE_ID = 100;
+const ORDER_ID = 590;
+
+interface Line {
+  id: number;
+  product_id: number;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  tax_amount_item: number;
+  cancelled_at: Date | null;
+  delivered_at: Date | null;
+  skip_kds: boolean;
+  products: { product_type: string };
+}
+interface Row {
+  id: number;
+  order_item_id: number;
+  kitchen_ticket_id: number;
+  status: string;
+}
+interface Db {
+  state: string;
+  settings: Record<string, unknown>;
+  lines: Line[];
+  rows: Row[];
+  tickets: Array<{ id: number; status: string }>;
+  notes: any[];
+  history: any[];
+}
+
+const line = (id: number, product_name: string, product_type = 'prepared'): Line => ({
+  id,
+  product_id: 300 + id,
+  product_name,
+  quantity: 1,
+  unit_price: 20000,
+  tax_amount_item: 0,
+  cancelled_at: null,
+  delivered_at: null,
+  skip_kds: false,
+  products: { product_type },
+});
+
+function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: boolean) {
+  let db: Db = {
+    state: 'processing',
+    settings: { restaurant: { kitchen_mode }, dispatch: { deliver_dishes_on_dispatch: chosen } },
+    lines: statuses.map((_, i) => line(i + 1, ['Bandeja', 'Sopa', 'Arroz'][i])),
+    rows: statuses.flatMap((status, i) =>
+      status ? [{ id: i + 1, order_item_id: i + 1, kitchen_ticket_id: 70, status }] : [],
+    ),
+    tickets: [{ id: 70, status: 'in_preparation' }],
+    notes: [],
+    history: [],
+  };
+  const lastRow = (id: number) =>
+    db.rows.filter((row) => row.order_item_id === id).sort((a, b) => b.id - a.id).slice(0, 1);
+  const withKitchen = (l: Line) => ({ ...l, kitchen_ticket_items: lastRow(l.id) });
+
+  const client: any = {
+    $queryRaw: jest.fn(async () => [{ state: db.state }]),
+    store_settings: { findFirst: jest.fn(async () => ({ settings: db.settings })) },
+    stock_reservations: { findFirst: jest.fn(async () => ({ location_id: 50 })) },
+    orders: {
+      findFirst: jest.fn(async () => ({
+        id: ORDER_ID,
+        state: db.state,
+        delivery_type: 'pickup',
+        shipping_address_snapshot: null,
+        addresses_orders_shipping_address_idToaddresses: null,
+        customer_id: 9,
+        currency: 'COP',
+        shipping_cost: 0,
+        remaining_balance: 0,
+        stores: { industries: ['restaurant'] },
+        users: { first_name: 'Ana', last_name: 'Ríos', document_number: '123' },
+        order_items: db.lines.map(withKitchen),
+      })),
+    },
+    order_items: {
+      findMany: jest.fn(async ({ where }: any) =>
+        db.lines
+          .filter((l) => where.id.in.includes(l.id))
+          .filter((l) => !('delivered_at' in where) || l.delivered_at === null)
+          .map(withKitchen),
+      ),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const hit = db.lines.filter((l) => where.id.in.includes(l.id));
+        hit.forEach((l) => Object.assign(l, data));
+        return { count: hit.length };
+      }),
+    },
+    kitchen_ticket_items: {
+      findFirst: jest.fn(async ({ where }: any) => lastRow(where.order_item_id)[0] ?? null),
+      findMany: jest.fn(async ({ where }: any) =>
+        where.order_item_id
+          ? db.rows.filter(
+              (row) =>
+                row.order_item_id === where.order_item_id &&
+                row.id < where.id.lt &&
+                !where.status.notIn.includes(row.status),
+            )
+          : db.rows.filter((row) =>
+              (where.kitchen_ticket_id.in ?? [where.kitchen_ticket_id]).includes(row.kitchen_ticket_id),
+            ),
+      ),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        db.rows.filter((row) => where.id.in?.includes(row.id)).forEach((row) => Object.assign(row, data));
+      }),
+    },
+    kitchen_tickets: {
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        db.tickets.filter((t) => where.id.in.includes(t.id)).forEach((t) => Object.assign(t, data));
+      }),
+    },
+    dispatch_notes: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        [...db.notes].reverse().find((n) => !where.id?.gt || n.id > where.id.gt) ?? null,
+      ),
+      findMany: jest.fn(async () => [...db.notes].reverse()),
+      create: jest.fn(async ({ data }: any) => {
+        const note = {
+          ...data,
+          id: db.notes.length + 1,
+          sales_order_id: null,
+          dispatch_note_items: data.dispatch_note_items.create,
+        };
+        db.notes.push(note);
+        return note;
+      }),
+    },
+  };
+  // Una transacción a la vez (la orden queda bloqueada) y todo o nada.
+  let queue: Promise<unknown> = Promise.resolve();
+  client.$transaction = jest.fn((run: (tx: unknown) => Promise<unknown>) => {
+    const turn = queue.then(async () => {
+      const before = structuredClone(db);
+      try {
+        return await run(client);
+      } catch (error) {
+        db = before;
+        throw error;
+      }
+    });
+    queue = turn.catch(() => undefined);
+    return turn;
+  });
+
+  const events = { emit: jest.fn() };
+  const couriers = { recordUse: jest.fn() };
+  const kitchenFire = { emitTicketUpdatedEvent: jest.fn() };
+  const deps: any[] = [
+    client,
+    { generateNextNumber: jest.fn(async () => `REM-${db.notes.length + 1}`) },
+    {},
+    events,
+    {},
+    {},
+    {},
+    { recomputeOrderFulfillment: jest.fn() },
+  ];
+  while (deps.length < DispatchNotesService.length) deps.push(undefined);
+  deps.splice(-3, 3, kitchenFire, {
+    recordMany: jest.fn(async (_tx: unknown, rows: any[]) => db.history.push(...rows)),
+  }, couriers);
+  const service = new (DispatchNotesService as any)(...deps) as DispatchNotesService;
+  const stock = jest.spyOn(service as any, 'validateDispatchItemsStock').mockResolvedValue(undefined);
+  const delivered = () => events.emit.mock.calls.filter(([name]) => name === 'dispatch_note.delivered');
+  return { service, client, couriers, kitchenFire, stock, delivered, db: () => db };
+}
+
+describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: STORE_ID, user_id: 1, organization_id: 5 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('física: entrega todos los platos, crea la remisión entregada y avisa una vez', async () => {
+    const t = setup('physical', ['in_preparation', 'pending', 'ready']);
+    const res: any = await t.service.deliverFromOrder(ORDER_ID, { courier_name: '  Juan   Pérez ' });
+
+    expect(res).toMatchObject({ already_dispatched: false, status: 'delivered', courier_name: 'Juan Pérez' });
+    expect(t.db().rows.map((row) => row.status)).toEqual(['delivered', 'delivered', 'delivered']);
+    expect(t.db().tickets[0].status).toBe('delivered');
+    expect(t.db().lines.every((l) => l.delivered_at)).toBe(true);
+    expect(t.db().history.map((h) => [h.type, h.orderItemId])).toEqual([
+      ['item_delivered', 1],
+      ['item_delivered', 2],
+      ['item_delivered', 3],
+    ]);
+    // El inventario sale por este evento: uno solo.
+    expect(t.delivered()).toHaveLength(1);
+    expect(t.couriers.recordUse).toHaveBeenCalledTimes(1);
+    expect(t.kitchenFire.emitTicketUpdatedEvent).toHaveBeenCalledWith(70);
+  });
+
+  it.each(['virtual', 'hybrid'])('%s encendida: con todo listo despacha', async (mode) => {
+    const t = setup(mode, ['ready', 'delivered'], true);
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    expect(t.db().rows.map((row) => row.status)).toEqual(['delivered', 'delivered']);
+    expect(t.db().notes).toHaveLength(1);
+  });
+
+  it('pantalla encendida: uno pendiente bloquea, lo nombra y no cambia nada', async () => {
+    const t = setup('virtual', ['ready', 'pending'], true);
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+      message: expect.stringContaining('Falta que la cocina marque listo: Sopa.'),
+    });
+    expect(t.db().rows.map((row) => row.status)).toEqual(['ready', 'pending']);
+    expect(t.db().notes).toHaveLength(0);
+  });
+
+  it.each([
+    ['virtual', undefined],
+    ['physical', false],
+  ])('%s con el ajuste apagado: bloquea como siempre', async (mode, chosen) => {
+    const t = setup(mode, ['ready'], chosen);
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+    expect(t.db().rows[0].status).toBe('ready');
+  });
+
+  it('física: una comanda cancelada sigue bloqueando', async () => {
+    const t = setup('physical', ['in_preparation', 'cancelled']);
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+    expect(t.db().rows[0].status).toBe('in_preparation');
+  });
+
+  it('sin existencias: ningún plato, remisión ni orden cambia', async () => {
+    const t = setup('physical', ['in_preparation']);
+    const before = structuredClone(t.db());
+    t.stock.mockRejectedValue(new Error('No alcanza'));
+    await expect(t.service.deliverFromOrder(ORDER_ID, { courier_name: 'Juan' })).rejects.toThrow('No alcanza');
+    expect(t.db()).toEqual(before);
+    expect(t.delivered()).toHaveLength(0);
+    expect(t.couriers.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('si la remisión falla después de entregar los platos, todo se revierte', async () => {
+    const t = setup('physical', ['in_preparation']);
+    const before = structuredClone(t.db());
+    t.client.dispatch_notes.create.mockRejectedValue(new Error('caída'));
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toThrow('caída');
+    expect(t.client.kitchen_ticket_items.updateMany).toHaveBeenCalled();
+    expect(t.db()).toEqual(before);
+    expect(t.delivered()).toHaveLength(0);
+  });
+
+  it('la cocina cambia entre el aviso y la transacción: no despacha', async () => {
+    const t = setup('virtual', ['ready'], true);
+    t.stock.mockImplementation(async () => {
+      t.db().rows[0].status = 'in_preparation';
+    });
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+    expect(t.db().notes).toHaveLength(0);
+  });
+
+  it('doble clic: una sola remisión, un solo aviso y la misma respuesta', async () => {
+    const t = setup('physical', ['in_preparation']);
+    const [a, b]: any[] = await Promise.all([
+      t.service.deliverFromOrder(ORDER_ID, { courier_name: 'Juan' }),
+      t.service.deliverFromOrder(ORDER_ID, { courier_name: 'Juan' }),
+    ]);
+    expect(t.db().notes).toHaveLength(1);
+    expect([a.id, b.id]).toEqual([1, 1]);
+    expect([a.already_dispatched, b.already_dispatched].sort()).toEqual([false, true]);
+    expect(t.delivered()).toHaveLength(1);
+    expect(t.couriers.recordUse).toHaveBeenCalledTimes(1);
+  });
+
+  it('reintento con la orden ya avanzada: devuelve la misma remisión sin repetir el aviso', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    t.db().state = 'delivered';
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).resolves.toMatchObject({
+      id: 1,
+      already_dispatched: true,
+    });
+    expect(t.delivered()).toHaveLength(1);
+  });
+
+  it('el servidor se detuvo tras guardar: el reintento repite el aviso marcado como repetido', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    t.db().notes[0].delivered_at = new Date(Date.now() - 60_000);
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    expect(t.db().notes).toHaveLength(1);
+    expect(t.delivered()[1][1]).toMatchObject({ dispatch_note_id: 1, replayed: true });
+  });
+
+  it('una orden cancelada no se da por despachada', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    t.db().state = 'cancelled';
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+      errorCode: 'DSP_ORDER_STATE_001',
+    });
+  });
+
+  it('asistente: entrega solo los platos que lleva la remisión', async () => {
+    const t = setup('physical', ['in_preparation', 'in_preparation']);
+    await t.service.createFromOrder(
+      ORDER_ID,
+      {
+        target_status: 'confirmed',
+        items: [{ order_item_id: 2, dispatched_quantity: 1, location_id: 50 }],
+      } as any,
+      { deliver_dishes: true },
+    );
+    expect(t.db().rows.map((row) => row.status)).toEqual(['in_preparation', 'delivered']);
+    expect(t.db().tickets[0].status).toBe('in_preparation');
+    expect(t.db().notes[0].status).toBe('confirmed');
+    expect(t.delivered()).toHaveLength(0);
+  });
+
+  it('los demás caminos (masivo, repartidor, agentes) siguen esperando a la cocina', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await expect(t.service.createFromOrder(ORDER_ID, { items: [] } as any)).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+    expect(t.client.store_settings.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST from-order/:orderId/deliver — permisos', () => {
+  const call = (names: string[]) => {
+    const service = { deliverFromOrder: jest.fn().mockResolvedValue({}) };
+    const controller = Object.assign(Object.create(DispatchNotesController.prototype), {
+      dispatchNotesService: service,
+      responseService: { success: (data: unknown) => data },
+    }) as DispatchNotesController;
+    const user = { permissions: names.map((name) => ({ name, status: 'active' })) };
+    return { service, run: () => controller.deliverFromOrder(ORDER_ID, {}, { user }) };
+  };
+
+  it('entregar sin poder crear remisiones no alcanza', async () => {
+    const t = call(['store:dispatch_notes:deliver']);
+    await expect(t.run()).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    expect(t.service.deliverFromOrder).not.toHaveBeenCalled();
+  });
+
+  it('con los dos permisos despacha', async () => {
+    const t = call(['store:dispatch_notes:deliver', 'store:dispatch_notes:create']);
+    await t.run();
+    expect(t.service.deliverFromOrder).toHaveBeenCalledWith(ORDER_ID, {});
+  });
+});

@@ -6,6 +6,7 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import { DispatchCouriersService } from '../../dispatch-couriers/dispatch-couriers.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -147,6 +148,8 @@ export class DispatchNoteFlowService {
     // QUI-893 B3 — cash-session gate of an off-route contra entrega invoice.
     // `@Optional()` keeps the manual 4-arg constructions of older specs.
     @Optional() private readonly orderFlowService?: OrderFlowService,
+    // Despacho rápido: guarda el nombre usado. Opcional por la misma razón.
+    @Optional() private readonly couriers?: DispatchCouriersService,
   ) {}
 
   /**
@@ -646,6 +649,7 @@ export class DispatchNoteFlowService {
       origin: 'dispatch_note_flow',
     };
     this.eventEmitter.emit('dispatch_note.delivered', deliveredEvent);
+    await this.couriers?.recordUse(updated.store_id, dto.courier_name);
 
     this.logger.log(`Dispatch note #${id} delivered`);
     return updated;

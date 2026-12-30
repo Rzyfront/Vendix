@@ -32,6 +32,7 @@ import { ReturnReplacementService } from './return-replacement.service';
 import { CreateReplacementDto } from './dto/create-replacement.dto';
 import {
   ReplacementRequestUser,
+  userHasPermission,
   userMayCreateOrders,
 } from './utils/return-replacement.util';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
@@ -50,6 +51,7 @@ import {
   CreateFromOrdersBatchDto,
   VoidDispatchNoteDto,
   DeliverDispatchNoteDto,
+  DeliverFromOrderDto,
   ConfirmDispatchNoteDto,
   CreateTransferDispatchDto,
   CreateReturnDispatchDto,
@@ -140,11 +142,34 @@ export class DispatchNotesController {
     const result = await this.dispatchNotesService.createFromOrder(
       order_id,
       dto,
+      { deliver_dishes: true },
     );
     return this.responseService.created(
       result,
       'Remisión creada desde orden exitosamente',
     );
+  }
+
+  /**
+   * «Entrega completa» en una sola operación. Exige los permisos de los dos
+   * pasos que reemplaza: entregar la remisión (guard) y crearla.
+   */
+  @Post('from-order/:orderId/deliver')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:dispatch_notes:deliver')
+  async deliverFromOrder(
+    @Param('orderId', ParseIntPipe) order_id: number,
+    @Body() dto: DeliverFromOrderDto,
+    @Req() req: { user?: ReplacementRequestUser },
+  ) {
+    if (!userHasPermission(req?.user, 'store:dispatch_notes:create')) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    }
+    const result = await this.dispatchNotesService.deliverFromOrder(
+      order_id,
+      dto,
+    );
+    return this.responseService.success(result, 'Orden despachada');
   }
 
   /**

@@ -89,6 +89,7 @@ import {
   canDirectDeliver,
   canCollectViaShip,
   hasKitchenLinesAwaitingHandoff,
+  kitchenDispatchBlocker,
   computePendingOrderFingerprint,
   describeKitchenHandoffBlocker,
   kitchenHandoffBlocker,
@@ -222,6 +223,7 @@ import { requestAutoDelivery, type AutoDeliveryTrigger } from '../../kitchen-fir
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { loadDeliverDishesPolicy } from '../../settings/utils/dispatch-kitchen-policy.util';
 import {
   autoFireSourceOf,
   autoFiresSource,
@@ -7213,6 +7215,14 @@ export class OrderFlowService {
     const hasPendingKitchen = hasKitchenLinesAwaitingHandoff(itemsWithKitchen, {
       isRestaurant: storeIsRestaurant((order as any).stores?.industries),
     });
+    // «Despachar» puede entregar platos por su cuenta; sin platos por entregar
+    // no hace falta leer el ajuste.
+    const hasKitchenBlockingDispatch =
+      hasPendingKitchen &&
+      kitchenDispatchBlocker(itemsWithKitchen, {
+        isRestaurant: storeIsRestaurant((order as any).stores?.industries),
+        deliverDishes: await loadDeliverDishesPolicy(this.prisma, order.store_id),
+      }) !== null;
     const offersDispatchFlow = requiresDispatch || isKitchenOrder;
 
     const snapshot: OrderActionSnapshot & {
@@ -7220,12 +7230,14 @@ export class OrderFlowService {
       shipping_method_id?: number | null;
       payment_form?: string | null;
       isKitchenOrder?: boolean;
+      hasKitchenBlockingDispatch?: boolean;
       hasOrderItems?: boolean;
       remaining_balance?: Prisma.Decimal | number | string | null;
     } = {
       ...order,
       refunds,
       hasPendingKitchen,
+      hasKitchenBlockingDispatch,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
       // Only the refund predicate reads it: resolved for the refundable states alone.
