@@ -63,6 +63,8 @@ export class FakeEditor extends LearningEditorContext {
   readonly selectedKey = signal<string | null>('a');
   readonly calls: string[] = [];
   readonly images: { slide: string; key: string }[] = [];
+  /** Diapositivas cuya voz quedó vieja. */
+  readonly outdated = new Set<string>();
   saves = true;
 
   applyDraft(draft: LearningRouteDraftInput): boolean {
@@ -76,6 +78,9 @@ export class FakeEditor extends LearningEditorContext {
   }
   async refreshMedia(): Promise<void> {
     this.calls.push('refreshMedia');
+  }
+  voiceOutdated(slideKey: string): boolean {
+    return this.outdated.has(slideKey);
   }
   useSlideImage(slide: string, image: { key: string; url: string | null }): void {
     this.images.push({ slide, key: image.key });

@@ -117,6 +117,10 @@ export class LearningRouteEditorStore extends LearningEditorContext {
     this.slides().filter((slide) => slideAudio(slide, this.media().audio).state === 'outdated'),
   );
 
+  voiceOutdated(slideKey: string): boolean {
+    return this.outdatedSlides().some((slide) => slide.key === slideKey);
+  }
+
   constructor() {
     super();
     inject(DestroyRef).onDestroy(() => (this.destroyed = true));

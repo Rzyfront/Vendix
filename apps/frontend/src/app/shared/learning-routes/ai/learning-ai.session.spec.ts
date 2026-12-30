@@ -54,6 +54,39 @@ describe('Sesión de IA de una ruta (QUI-1503)', () => {
     expect(session.open()).toBeNull();
   });
 
+  it('una voz que ya no dice el guion se pide aunque esté lista; la que viene en camino no', async () => {
+    await session.create([{ kind: 'audio', slide_key: 'a' }]);
+    const again = () => proposalOf(draftOf([slideOf('a', { title: 'Otro' }), slideOf('b')]), ['a']);
+    editor.outdated.add('a');
+    offer(again());
+    await session.apply();
+    expect(api.requested.length).toBe(1);
+
+    api.finish('a', 'audio');
+    await tick();
+    offer(again());
+    await session.apply();
+    expect(api.requested.at(-1)).toEqual([{ kind: 'audio', slide_key: 'a' }]);
+    expect(api.requested.length).toBe(2);
+  });
+
+  it('una pieza rechazada no aparece como lista porque el servidor recuerde la anterior', async () => {
+    await session.create([{ kind: 'audio', slide_key: 'a' }]);
+    api.finish('a', 'audio');
+    await tick();
+    api.requestMedia.and.returnValues(
+      of([{ kind: 'audio', slide_key: 'a', status: 'failed', error: 'Escribe el guion.' }]),
+      of([{ kind: 'audio', slide_key: 'b', status: 'pending', error: null }]),
+    );
+    await session.create([{ kind: 'audio', slide_key: 'a' }]);
+    api.server = [...api.server, { kind: 'audio', slide_key: 'b', status: 'pending', error: null }];
+    await session.create([{ kind: 'audio', slide_key: 'b' }]);
+    await tick();
+    expect(session.job('a', 'audio')).toEqual(
+      jasmine.objectContaining({ status: 'failed', error: 'Escribe el guion.' }),
+    );
+  });
+
   it('descartar no cambia nada', () => {
     offer(proposalOf(draftOf([slideOf('z')]), ['z']));
     session.discard();

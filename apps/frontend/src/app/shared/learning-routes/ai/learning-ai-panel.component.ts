@@ -114,6 +114,8 @@ interface PieceRow {
                         }
                         @if (!offer.slideKey && proposal.draft.exam.enabled) {
                           <li><strong>Examen:</strong> {{ proposal.draft.exam.questions.length }} preguntas que puedes editar</li>
+                        } @else if (!offer.slideKey && ctx.draft()?.exam?.enabled) {
+                          <li data-testid="ai-exam-removed"><strong>Examen:</strong> se quita</li>
                         }
                       </ul>
                       <div class="flex flex-col gap-1.5">
@@ -321,7 +323,7 @@ interface PieceRow {
   `,
 })
 export class LearningAiPanelComponent {
-  private readonly ctx = inject(LearningEditorContext);
+  protected readonly ctx = inject(LearningEditorContext);
   protected readonly session = useLearningAiSession();
 
   protected readonly startIdeas = START_IDEAS;

@@ -968,6 +968,7 @@
 **/super-admin/fiscal/invoicing/components/platform-invoice-note-modal/platform-invoice-note-payload.util.spec.ts
 **/super-admin/fiscal/invoicing/pages/invoices/platform-invoice-create.component.spec.ts
 **/super-admin/fiscal/invoicing/pages/resolutions/platform-resolutions.component.spec.ts
+**/super-admin/learning-routes/components/learning-audio-bar.component.spec.ts
 **/super-admin/learning-routes/components/learning-route-history.component.spec.ts
 **/super-admin/learning-routes/components/learning-route-preview.component.spec.ts
 **/super-admin/learning-routes/components/learning-slide-canvas.component.spec.ts

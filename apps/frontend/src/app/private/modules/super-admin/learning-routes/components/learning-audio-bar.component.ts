@@ -2,6 +2,14 @@ import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, input
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { NO_AUDIO, clockLabel, type SlideAudio } from '../state/learning-route-doc';
 
+/** La misma voz se puede oír desde el lienzo y desde el panel «Voz»: suena una a la vez. */
+let sounding: HTMLAudioElement | null = null;
+
+export function stopLearningAudio(): void {
+  sounding?.pause();
+  sounding = null;
+}
+
 /** Reproductor de la voz guardada. Solo reproduce: nunca la genera. */
 @Component({
   selector: 'app-learning-audio-bar',
@@ -17,7 +25,7 @@ import { NO_AUDIO, clockLabel, type SlideAudio } from '../state/learning-route-d
           class="hidden"
           preload="none"
           [src]="url"
-          (play)="playing.set(true)"
+          (play)="onPlay(player)"
           (pause)="playing.set(false)"
           (ended)="playing.set(false)"
           (timeupdate)="time.set(player.currentTime)"
@@ -87,6 +95,12 @@ export class LearningAudioBarComponent {
       this.time.set(0);
       this.failed.set(false);
     });
+  }
+
+  protected onPlay(player: HTMLAudioElement): void {
+    if (sounding !== player) stopLearningAudio();
+    sounding = player;
+    this.playing.set(true);
   }
 
   protected toggle(): void {

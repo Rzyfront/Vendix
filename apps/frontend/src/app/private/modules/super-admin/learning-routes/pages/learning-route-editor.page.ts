@@ -1,5 +1,5 @@
 import { NgComponentOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -25,7 +25,7 @@ import {
 } from '../../../store/settings/templates/shared/template-editor-layout.component';
 import { formatTemplateDate, isPhoneWidth } from '../../../store/settings/templates/shared/templates-ui';
 import { warnOnUnload } from '../../../store/settings/templates/shared/unsaved-changes.guard';
-import { LearningAudioBarComponent } from '../components/learning-audio-bar.component';
+import { LearningAudioBarComponent, stopLearningAudio } from '../components/learning-audio-bar.component';
 import { ICON_BUTTON_CLASS } from '../components/learning-field';
 import { LearningFormatBarComponent } from '../components/learning-format-bar.component';
 import { LearningImageDialogComponent, type PickedImage } from '../components/learning-image-dialog.component';
@@ -264,7 +264,10 @@ export class LearningRouteEditorPage {
   protected readonly date = (value: string) => formatTemplateDate(value);
 
   protected readonly view = signal<TemplateEditorMobileView>('edit');
-  protected readonly panel = signal<string | null>(isPhoneWidth() ? null : 'blocks');
+  /** «Con IA» primero, que es como empieza una ruta; en celular taparía el lienzo. */
+  protected readonly panel = signal<string | null>(
+    isPhoneWidth() ? null : this.ai?.panel ? 'ai' : 'blocks',
+  );
   protected readonly phone = signal(false);
   protected readonly imageOpen = signal(false);
   protected readonly videoOpen = signal(false);
@@ -285,6 +288,9 @@ export class LearningRouteEditorPage {
   ];
 
   protected readonly status = computed<TemplateEditorStatus>(() => {
+    // Con un panel abierto en celular, el aviso del lienzo queda tapado.
+    const saving = this.store.saveState();
+    if (saving === 'error' || saving === 'conflict') return { text: 'Cambios sin guardar', color: 'red' };
     const head = this.store.head();
     if (head?.status !== 'published') return { text: 'Borrador', color: 'gray' };
     return head.has_unpublished_changes || this.store.dirty()
@@ -331,6 +337,10 @@ export class LearningRouteEditorPage {
   constructor() {
     warnOnUnload(this.store.dirty);
     this.watchPhone();
+    // La voz del lienzo no puede seguir sonando encima de la vista previa.
+    effect(() => {
+      if (this.view() !== 'edit') stopLearningAudio();
+    });
     // «Duplicar» abre la copia en la misma página: se recarga con cada id distinto.
     this.route.paramMap.pipe(takeUntilDestroyed()).subscribe((params) => void this.open(Number(params.get('id'))));
   }
@@ -484,8 +494,10 @@ export class LearningRouteEditorPage {
 
   protected goToIssue(issue: LearningIssue): void {
     this.view.set('edit');
-    if (issue.slide_key) this.store.select(issue.slide_key);
-    else if (issue.message.startsWith('Examen') || issue.message.startsWith('El examen')) this.panel.set('exam');
+    if (issue.slide_key) {
+      this.store.select(issue.slide_key);
+      if (isPhoneWidth()) this.panel.set(null);
+    } else if (issue.message.startsWith('Examen') || issue.message.startsWith('El examen')) this.panel.set('exam');
     else this.panel.set('route');
   }
 

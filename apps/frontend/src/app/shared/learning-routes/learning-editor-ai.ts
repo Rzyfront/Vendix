@@ -17,6 +17,8 @@ export abstract class LearningEditorContext {
   abstract flush(): Promise<boolean>;
   /** Vuelve a leer voces y enlaces del servidor sin tocar lo que se está editando. */
   abstract refreshMedia(): Promise<void>;
+  /** La voz guardada ya no dice el guion que se ve. */
+  abstract voiceOutdated(slideKey: string): boolean;
   /** Pone una imagen ya subida como la principal de una diapositiva. */
   abstract useSlideImage(slideKey: string, image: { key: string; url: string | null; alt?: string }): void;
 }

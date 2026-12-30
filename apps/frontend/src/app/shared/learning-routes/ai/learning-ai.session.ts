@@ -103,6 +103,8 @@ export class LearningAiSession {
   /** El pedido del que se dejó de saber. */
   private cut: { jobId: string; asked: Asked } | null = null;
   private readonly origins = new Map<string, ImageOrigin>();
+  /** Lo que el servidor no aceptó: allá sigue su estado de antes. */
+  private readonly refused = new Set<string>();
 
   constructor(
     private readonly ctx: LearningEditorContext,
@@ -126,6 +128,7 @@ export class LearningAiSession {
     this.asking = null;
     this.cut = null;
     this.origins.clear();
+    this.refused.clear();
     this.held.set(new Map());
     this.routeId = id;
     this.turns.set([]);
@@ -290,6 +293,9 @@ export class LearningAiSession {
       this.seen.update((set) => new Set([...set, ...pieces]));
       this.hidden.update((set) => new Set([...set].filter((piece) => !pieces.includes(piece))));
       const asked = new Set(jobs.map(pieceOf));
+      for (const job of jobs)
+        if (job.status === 'failed') this.refused.add(pieceOf(job));
+        else this.refused.delete(pieceOf(job));
       this.jobs.update((list) => [...list.filter((job) => !asked.has(pieceOf(job))), ...jobs]);
       // Las que ya existían llegan listas: se ponen de una vez, sin volver a pagarlas.
       await this.deliver(jobs.filter((job) => job.status === 'ready'));
@@ -322,12 +328,13 @@ export class LearningAiSession {
   private readonly sameOrigin = (slideKey: string): ImageOrigin | undefined =>
     this.undone(slideKey) ? undefined : this.origins.get(slideKey);
 
-  /** Si solo cambió la imagen, la voz que ya tiene o viene en camino sirve. */
+  /** Si solo cambió la imagen, la voz que viene en camino o la que ya dice este guion sirve. */
   private needsVoice(slide: LearningSlideInput, before: LearningSlideInput | undefined): boolean {
     const text = learningScriptText(slide.script);
     if (!text) return false;
     const status = this.job(slide.key, 'audio')?.status;
-    const hasVoice = status === 'ready' || status === 'pending';
+    const hasVoice =
+      status === 'pending' || (status === 'ready' && !this.ctx.voiceOutdated(slide.key));
     return !hasVoice || !before || learningScriptText(before.script) !== text;
   }
 
@@ -383,12 +390,15 @@ export class LearningAiSession {
       const jobs = await firstValueFrom(this.api.media(routeId));
       if (this.routeId !== routeId || !this.users) return;
       const before = new Map(this.jobs().map((job) => [pieceOf(job), job.status]));
-      const known = new Set(jobs.map(pieceOf));
-      // Una pieza que se está pidiendo todavía puede venir con su estado viejo, y la que
-      // no se pudo ni pedir (sin guion, por ejemplo) no está en el servidor.
+      const known = new Map(jobs.map((job) => [pieceOf(job), job.status]));
+      // Una pieza rechazada (sin guion, por ejemplo) conserva allá su resultado anterior:
+      // mostrarlo diría que lo nuevo quedó listo.
+      const failedHere = (piece: string) =>
+        !known.has(piece) || (this.refused.has(piece) && known.get(piece) === 'ready');
+      // Una pieza que se está pidiendo todavía puede venir con su estado viejo.
       const kept = this.jobs().filter(
         (job) =>
-          this.sending().has(pieceOf(job)) || (job.status === 'failed' && !known.has(pieceOf(job))),
+          this.sending().has(pieceOf(job)) || (job.status === 'failed' && failedHere(pieceOf(job))),
       );
       const busy = new Set(kept.map(pieceOf));
       this.jobs.set([...jobs.filter((job) => !busy.has(pieceOf(job))), ...kept]);

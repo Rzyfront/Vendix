@@ -79,6 +79,16 @@ describe('Piezas de IA del editor de rutas (QUI-1503)', () => {
     fixture.destroy();
   });
 
+  it('dice si la propuesta quita el examen', async () => {
+    editor.draft.set(draftOf([slideOf('a')], { exam: { enabled: true, questions: [] } }));
+    api.propose.and.returnValue(of(proposalOf(draftOf([slideOf('a')]), [])));
+    const fixture = await open(LEARNING_AI_PARTS.panel);
+    await write(fixture, 'ai-input', 'Quita el examen');
+    await click(fixture, 'ai-send');
+    expect(find(fixture, 'ai-exam-removed')?.textContent).toContain('se quita');
+    fixture.destroy();
+  });
+
   it('las ideas rápidas se pueden pedir solo para la diapositiva elegida', async () => {
     api.propose.and.returnValue(of(proposalOf(draftOf([slideOf('a'), slideOf('b')]), ['a'])));
     const fixture = await open(LEARNING_AI_PARTS.panel);

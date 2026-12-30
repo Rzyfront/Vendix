@@ -1,8 +1,17 @@
 import { TestBed } from '@angular/core/testing';
 import type { ActivatedRouteSnapshot, RouterStateSnapshot } from '@angular/router';
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
-import { leaveLearningEditorGuard } from './learning-routes.routes';
+import { LEARNING_AI_PARTS } from '../../../../shared/learning-routes/ai/learning-ai-parts';
+import { LEARNING_EDITOR_AI } from '../../../../shared/learning-routes/learning-editor-ai';
+import { LEARNING_ROUTES_ADMIN_ROUTES, leaveLearningEditorGuard } from './learning-routes.routes';
 import type { LearningRouteEditorPage } from './pages/learning-route-editor.page';
+
+describe('Rutas del editor (QUI-1503)', () => {
+  it('el editor recibe el panel de Vex y los botones de voz e imagen', () => {
+    const editor = LEARNING_ROUTES_ADMIN_ROUTES.find((route) => route.path === ':id');
+    expect(editor?.providers).toContain({ provide: LEARNING_EDITOR_AI, useValue: LEARNING_AI_PARTS });
+  });
+});
 
 describe('leaveLearningEditorGuard (QUI-1503)', () => {
   let dialog: jasmine.SpyObj<DialogService>;

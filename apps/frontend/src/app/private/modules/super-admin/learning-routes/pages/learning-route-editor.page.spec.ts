@@ -1,7 +1,7 @@
 import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { LEARNING_EDITOR_AI, type LearningEditorAi } from '../../../../../shared/learning-routes/learning-editor-ai';
 import { LearningRoutesAdminService } from '../../../../../shared/learning-routes/learning-routes-admin.service';
@@ -131,6 +131,7 @@ describe('LearningRouteEditorPage (QUI-1503)', () => {
   it('con las piezas de IA, el editor les da su lugar', async () => {
     await open({ panel: AiPieceComponent, voiceActions: AiPieceComponent });
     expect(byId('template-editor-panel-ai')).not.toBeNull();
+    if (innerWidth >= 1280) expect(byId('palette-list')).toBeNull();
     expect(byId('audio-bar')?.querySelector('[data-testid="ai-piece"]')).not.toBeNull();
   });
 
@@ -152,6 +153,18 @@ describe('LearningRouteEditorPage (QUI-1503)', () => {
     await publish();
     expect(byId('publish-issues')?.textContent).toContain('Examen, pregunta 1');
     expect(byId('publish-confirm')!.querySelector('button')!.disabled).toBeTrue();
+  });
+
+  it('si dejó de guardar, el encabezado lo dice aunque un panel tape el lienzo', async () => {
+    await open();
+    api.saveDraft.and.returnValue(throwError(() => new Error('sin conexión')));
+    await publish();
+    byId('publish-confirm')!.querySelector('button')!.click();
+    await settle();
+    expect(byId('save-problem')).not.toBeNull();
+    const header = (fixture.nativeElement as HTMLElement).querySelector('app-sticky-header')!;
+    const badge = header.textContent!.match(/Cambios sin guardar/g) ?? [];
+    expect(badge.length).toBeGreaterThanOrEqual(2);
   });
 
   it('agrega un bloque desde la paleta y deshacer lo quita', async () => {
