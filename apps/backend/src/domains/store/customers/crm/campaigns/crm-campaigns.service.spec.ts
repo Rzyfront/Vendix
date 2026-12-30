@@ -552,7 +552,7 @@ describe('CrmCampaignsService', () => {
       };
       const on = setup({ templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }] });
       await asStore(() => on.service.create(dto));
-      expect(on.prisma.coupons.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77 } }));
+      expect(on.prisma.coupons.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77, loyalty_reward_id: null } }));
       expect(on.prisma.crm_campaigns.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ coupon_id: 77 }) }),
       );
@@ -664,7 +664,7 @@ describe('CrmCampaignsService', () => {
           }),
         );
         expect(prisma.coupons.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 77 } }),
+          expect.objectContaining({ where: { id: 77, loyalty_reward_id: null } }),
         );
         expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
           expect.objectContaining({ data: expect.objectContaining({ coupon_id: 77 }) }),

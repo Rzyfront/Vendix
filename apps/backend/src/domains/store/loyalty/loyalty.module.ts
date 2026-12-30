@@ -13,17 +13,22 @@ import { IssuersService } from './passes/issuers.service';
 import { PassImagesService } from './passes/pass-images.service';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
+import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
+import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
+import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
 import { LoyaltySettingsService } from './settings/loyalty-settings.service';
 
 /** QUI-1492 — tarjeta de fidelidad (`odd/tasks/fidelidad.md`). */
 @Module({
   imports: [PrismaModule, ResponseModule, S3Module],
-  controllers: [LoyaltyAdminController, LoyaltyIssuersController],
+  controllers: [LoyaltyAdminController, LoyaltyIssuersController, LoyaltyRewardsController],
   providers: [
     LoyaltySettingsService,
     LoyaltySecretsService,
     LoyaltyLedgerService,
+    LoyaltyRewardsService,
+    LoyaltyRewardSweepJob,
     PlatformOrgService,
     IssuerHealthService,
     IssuerResolver,

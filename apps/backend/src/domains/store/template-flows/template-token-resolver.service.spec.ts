@@ -35,7 +35,7 @@ describe('TemplateTokenResolver · coupon (QUI-1131)', () => {
     });
     const data = await resolver.resolve(3, { coupon_id: 77 });
     expect(prisma.coupons.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 77, store_id: 3 } }),
+      expect.objectContaining({ where: { id: 77, store_id: 3, loyalty_reward_id: null } }),
     );
     expect(data.promotion).toEqual({
       name: 'Navidad',

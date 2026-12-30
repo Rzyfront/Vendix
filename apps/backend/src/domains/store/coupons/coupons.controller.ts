@@ -87,7 +87,7 @@ export class CouponsController {
   @Permissions('store:coupons:validate')
   async validate(@Body() dto: ValidateCouponDto) {
     try {
-      const result = await this.couponsService.validate(dto);
+      const result = await this.couponsService.validateForOrder(dto);
       return this.responseService.success(
         result,
         'Cupón validado exitosamente',

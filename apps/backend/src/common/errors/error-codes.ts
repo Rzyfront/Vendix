@@ -7872,6 +7872,56 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
   },
+  LOYALTY_REWARD_NOT_FOUND: {
+    code: 'LOYALTY_REWARD_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No se encontró ese premio.',
+  },
+  LOYALTY_REWARD_TAKEN: {
+    code: 'LOYALTY_REWARD_TAKEN',
+    httpStatus: 409,
+    devMessage: 'Este premio ya se usó en otra venta.',
+  },
+  LOYALTY_REWARD_EXPIRED: {
+    code: 'LOYALTY_REWARD_EXPIRED',
+    httpStatus: 409,
+    devMessage: 'Este premio venció. Quítalo de la venta para poder cobrarla.',
+  },
+  LOYALTY_REWARD_VOID: {
+    code: 'LOYALTY_REWARD_VOID',
+    httpStatus: 409,
+    devMessage: 'Este premio ya no vale: se devolvió la compra con la que se ganó.',
+  },
+  LOYALTY_REWARD_OTHER_CUSTOMER: {
+    code: 'LOYALTY_REWARD_OTHER_CUSTOMER',
+    httpStatus: 422,
+    devMessage: 'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  },
+  LOYALTY_REWARD_SAME_SALE: {
+    code: 'LOYALTY_REWARD_SAME_SALE',
+    httpStatus: 422,
+    devMessage: 'Este premio se ganó con esta misma compra. Se puede usar en la próxima.',
+  },
+  LOYALTY_REWARD_STORE: {
+    code: 'LOYALTY_REWARD_STORE',
+    httpStatus: 422,
+    devMessage: 'Este premio no se puede usar en esta sede.',
+  },
+  LOYALTY_REWARD_CARD_BLOCKED: {
+    code: 'LOYALTY_REWARD_CARD_BLOCKED',
+    httpStatus: 409,
+    devMessage: 'La tarjeta de fidelidad de este cliente está bloqueada.',
+  },
+  LOYALTY_REWARD_STORE_CREDIT: {
+    code: 'LOYALTY_REWARD_STORE_CREDIT',
+    httpStatus: 422,
+    devMessage: 'Este premio es saldo a favor: se usa como medio de pago.',
+  },
+  LOYALTY_REWARD_PRODUCT_MISSING: {
+    code: 'LOYALTY_REWARD_PRODUCT_MISSING',
+    httpStatus: 422,
+    devMessage: 'Agrega a la venta el producto del premio.',
+  },
 
   // MCP (Model Context Protocol)
   // Conexión de una IA externa (QUI-1385)
