@@ -148,7 +148,7 @@ describe('GiveRewardModalComponent (QUI-1531)', () => {
   });
 
   it('searches the store among those with an active subscription', () => {
-    jasmine.clock().install();
+    jasmine.clock().install().mockDate();
     try {
       api.stores.and.returnValue(
         of([{ id: 8, name: 'Otra tienda', organization_name: 'Grupo', plan_name: 'Pro' }]),
